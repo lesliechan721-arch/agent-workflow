@@ -25,7 +25,7 @@ metadata:
 
 ## 覆盖范围与同步基准
 
-- **Sync Commit**：`b3ba714c91235b4e8c286f2e34f27609f35ad2c9`（已同步至该已提交 `HEAD`，受覆盖的 `process-lock.ts` 与 `aw-home-mutation-lock.ts` 无未提交改动，全 3 组 profile / 6 项不变量 TLC 穷举通过）。
+- **Sync Commit**：`ea1e15136e3ec3984ee3fad46eb990925c2fe840`（已同步至该已提交 `HEAD`，受覆盖的 `process-lock.ts` 与 `aw-home-mutation-lock.ts` 无未提交改动，全 3 组 profile / 6 项不变量 TLC 穷举通过）。
 - **覆盖文件与符号**：
   - `<repo>/packages/cli/src/utils/process-lock.ts:defaultFileSystem.rename`（L70-L72）— 原生 `fsPromises.rename` 原子发布边界（绕过 `fs-extra`/`graceful-fs` 60 秒重试与 symlink 跟随回退）
   - `<repo>/packages/cli/src/utils/process-lock.ts:readProcessStartIdentity` & `ownerIsRecoverable`（L121-L205）— 模型 `OwnerIsRecoverable`（跨环境固定的 `darwin` `lstart`、经 `@lesliechan721/aw-process-runtime` 读取的 Windows 原生启动时间与进程退出/PID 复用判定）

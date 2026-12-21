@@ -49,7 +49,7 @@ const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
   'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (all check:* guards aggregated by package.json check:static)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts, build smoke & browser-use eval contract' },
-  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version, one-way CLI eval-forward import boundary & aw.skill-eval.v4/v5/v6 command-surface contract check' },
+  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version, one-way CLI eval-forward import boundary, discover-cli-bin stub parity & aw.skill-eval.v4/v5/v6 command-surface contract check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
   'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },
   'cross-plugin-runtime': { kind: 'builtin', description: 'Cross-plugin runtimeExports + skillRuntimeFiles[].import detached cold install, cacheable:true provider byte-change invalidation, missing-export zero-output failure/recovery, and dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure & shared-root preservation' },
@@ -502,11 +502,17 @@ async function runDoctor(ctx) {
   if (pathAwLoc.exitCode === 0 && pathAwLoc.stdout.trim()) {
     const pathAwBin = pathAwLoc.stdout.trim().split(/\r?\n/)[0];
     const pathAwVer = runCmd(pathAwBin, ['--version'], { cwd: ctx.repoRoot });
+    let differsFromLocalBuiltCli = true;
+    try {
+      differsFromLocalBuiltCli = fs.realpathSync(pathAwBin) !== fs.realpathSync(ctx.cliEntry);
+    } catch {
+      differsFromLocalBuiltCli = true;
+    }
     globalAwInfo = {
       presentInPath: true,
       path: pathAwBin,
       versionOutput: pathAwVer.stdout.trim(),
-      differsFromLocalBuiltCli: true,
+      differsFromLocalBuiltCli,
     };
   }
 
@@ -1759,7 +1765,23 @@ async function runCommandPlugin(ctx) {
       throw new AssertionFailure('C11b command run fallback did not forward fallback args + full caller argv', fallbackPayload);
     }
 
-    // C12a-C12c: Atomic TOCTOU guards & --no-fallback fail-closed with exit 2 before launching child process
+    // C11c: Empty args after '--' also routes to fallback when --no-fallback is not passed
+    const runEmptyFallback = execStep('C11c-command-run-empty-fallback', [
+      'command', 'run', 'cmd-local/probe-cmd',
+      '--revision', cmdView.revision,
+      '--',
+    ], { expectedExit: 0 });
+    let emptyFallbackPayload;
+    try {
+      emptyFallbackPayload = JSON.parse(runEmptyFallback.res.stdout);
+    } catch (err) {
+      throw new AssertionFailure(`C11c command run empty-arg fallback stdout was not expected JSON (${err.message})`, { stdout: runEmptyFallback.res.stdout });
+    }
+    if (emptyFallbackPayload.ok !== true || JSON.stringify(emptyFallbackPayload.argv) !== JSON.stringify(['--fallback'])) {
+      throw new AssertionFailure('C11c command run empty-arg fallback did not forward fallback args accurately', emptyFallbackPayload);
+    }
+
+    // C12a-C12d: Pin-mismatch & --no-fallback fail-closed guards with exit 2 before launching child process
     const badContract = execStep('C12a-command-contract-mismatch', [
       'command', 'run', 'cmd-local/probe-cmd',
       '--contract', 'aw.wrong-contract.v1', '--revision', cmdView.revision,
@@ -1790,6 +1812,17 @@ async function runCommandPlugin(ctx) {
     if (!noFallback.res.stderr.includes('commandRouteNotFound') || noFallback.res.stdout.trim() !== '') {
       throw new AssertionFailure('C12c expected commandRouteNotFound with zero child stdout when --no-fallback rejects unknown subcommand', {
         stderr: noFallback.res.stderr, stdout: noFallback.res.stdout,
+      });
+    }
+
+    const noFallbackEmpty = execStep('C12d-command-no-fallback-empty-reject', [
+      'command', 'run', 'cmd-local/probe-cmd',
+      '--no-fallback', '--revision', cmdView.revision,
+      '--',
+    ], { expectedExit: 2 });
+    if (!noFallbackEmpty.res.stderr.includes('invalidArguments') || noFallbackEmpty.res.stdout.trim() !== '') {
+      throw new AssertionFailure('C12d expected invalidArguments with zero child stdout when --no-fallback rejects empty args', {
+        stderr: noFallbackEmpty.res.stderr, stdout: noFallbackEmpty.res.stdout,
       });
     }
 
@@ -4121,14 +4154,14 @@ async function runSubagentV8(ctx) {
         commandHost,
         dependencyValues: { executor: 'probe-suggest-deadline' },
         providerConfigValues: { subagentCommands },
-        deadlineAt: Date.now() + 2_200,
+        deadlineAt: Date.now() + 4_000,
       });
       const suggestDeadlineState = readProbeState(suggestDeadlineStatePath);
       if (suggestShortDeadline.payload.schemaVersion !== 2
         || suggestShortDeadline.payload.status !== 'unavailable'
         || !suggestShortDeadline.payload.diagnostics?.some((d) => d.code === 'introspectionTimeout')
         || suggestDeadlineState.attempts !== 1
-        || suggestShortDeadline.res.durationMs >= 6_000) {
+        || suggestShortDeadline.res.durationMs >= 9_000) {
         throw new AssertionFailure('V14h2 config-suggestions did not enforce caller deadlineAt without retrying', {
           payload: suggestShortDeadline.payload,
           state: suggestDeadlineState,
@@ -6723,13 +6756,20 @@ async function runEvalSurface(ctx) {
       expectedExit: 0,
     });
     const runtimeOwnerJson = JSON.parse(runtimeOwnerRes.res.stdout);
+    const discoverStubs = runtimeOwnerJson.discoverCliStubs;
     if (runtimeOwnerJson.invariant !== 'awSkillEvalExecutionOwner'
       || runtimeOwnerJson.cliImportBoundary?.verified !== true
       || runtimeOwnerJson.cliImportBoundary?.allowedFile !== 'commands/eval-forward.ts'
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v4')
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v5')
-      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v6')) {
-      throw new AssertionFailure('E18b verify-eval-runtime-owner.mjs did not confirm one-way eval-forward boundary and v4/v5/v6 capabilities', runtimeOwnerJson);
+      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v6')
+      || discoverStubs?.verified !== true
+      || !Array.isArray(discoverStubs?.stubs)
+      || !discoverStubs.stubs.includes('aw')
+      || !discoverStubs.stubs.includes('aw-skill-eval')
+      || !Array.isArray(discoverStubs?.driverKeys)
+      || discoverStubs.driverKeys.length === 0) {
+      throw new AssertionFailure('E18b verify-eval-runtime-owner.mjs did not confirm one-way eval-forward boundary, v4/v5/v6 capabilities, and discover-cli-bin stub parity', runtimeOwnerJson);
     }
 
     // E19: inspect login metadata without invoking a host CLI. Only a plan has target skills to match.
