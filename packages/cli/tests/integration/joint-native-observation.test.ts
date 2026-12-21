@@ -893,7 +893,7 @@ it('settles healthy static User pi target with neutral cwd during Project specia
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
     sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env: isolation.env });
   await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env: isolation.env });
-  installNativeTestDiscovery({ platforms: ['pi'] });
+  installNativeTestDiscovery({ platforms: ['pi'], executable: process.execPath });
   const piRoot = resolvePlatformConfigRoot('pi', { cwd, env: isolation.env });
   const piSettings = path.join(piRoot, 'settings.json');
   const piRunner: NativeCliRunner = async ({ args }) => {
@@ -967,7 +967,7 @@ it('catches cross-platform subtree collisions between a P3a static no-op target 
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
     sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
   await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
-  installNativeTestDiscovery({ platforms: ['pi', 'opencode'] });
+  installNativeTestDiscovery({ platforms: ['pi', 'opencode'], executable: process.execPath });
   const piRoot = resolvePlatformConfigRoot('pi', { cwd, env });
   const piSettings = path.join(piRoot, 'settings.json');
   const piRunner: NativeCliRunner = async ({ args }) => {
