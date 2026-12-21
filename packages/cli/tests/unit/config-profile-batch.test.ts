@@ -53,11 +53,13 @@ async function fixture(common = false) {
   const root = path.join(cwd, 'catalog');
   await setTargets({ env, cwd, scope: 'user' }, [...platforms]);
   const refresh = async (version = '1.0.0', native = false, source = 'original') => {
-    if (!common && version === '1.0.0' && !native && source === 'original') await copyProfileCatalog(root);
-    else await writeProfileCatalog(root, common, version, native, source);
+    if (!common && version === '1.0.0' && !native && source === 'original' && !await fs.pathExists(root)) {
+      await copyProfileCatalog(root);
+    } else {
+      await writeProfileCatalog(root, common, version, native, source);
+    }
     await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
   };
-  await fs.ensureDir(root);
   await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
     config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: root, primary: true }] } });
   await refresh();

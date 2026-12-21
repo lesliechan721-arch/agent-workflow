@@ -52,9 +52,10 @@ const copyWorkspace = useFixtureTemplate(async (directory, env) => {
 async function createWorkspace(version?: string) {
   if (version) return createVersionedWorkspace(version);
   const directory = await temporaryRoot('aw-journal-');
-  copyWorkspace(directory);
-  const root = path.join(directory, 'workspace');
-  const remote = path.join(directory, 'remote');
+  const base = path.join(directory, 'fixture');
+  copyWorkspace(base);
+  const root = path.join(base, 'workspace');
+  const remote = path.join(base, 'remote');
   await git(root, ['remote', 'add', 'origin', remote]);
   return { root, remote };
 }

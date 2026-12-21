@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { cpSync } from 'node:fs';
+import { cpSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 
 import fs from 'fs-extra';
@@ -20,6 +20,9 @@ export function useFixtureTemplate(build: (root: string, env: NodeJS.ProcessEnv)
   });
   return (destination: string): void => {
     const root = registerCurrentTestReadonlyFixtureRoot(template.layout.fixtureCwd, 'fixture template');
+    if (lstatSync(destination, { throwIfNoEntry: false }) !== undefined) {
+      throw Object.assign(new Error(`Fixture template destination already exists: ${destination}`), { code: 'EEXIST' });
+    }
     cpSync(root, destination, { recursive: true, force: false, errorOnExist: true });
   };
 }
