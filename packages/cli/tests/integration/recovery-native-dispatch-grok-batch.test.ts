@@ -6,6 +6,7 @@ import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
@@ -14,6 +15,48 @@ import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
 import type { LifecycleData } from '../../src/commands/public-lifecycle-result.js';
+
+const removalNames = ['alpha', 'rule-only', 'beta', 'keep'] as const;
+
+async function writeRemovalCatalog(catalog: string, names: readonly string[], ruleName: string) {
+  for (const name of names) {
+    if (name === ruleName || name === 'perm-only') continue;
+    const skill = path.join(catalog, 'plugins', name, 'skills', name);
+    await fs.outputFile(path.join(skill, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}.\n---\nUse ${name}.\n`);
+    await fs.outputFile(path.join(skill, 'README.md'), `Use ${name}.\n`);
+  }
+  await createDependencyCatalogSnapshotFixture(catalog, names.map((name) => ({
+    name,
+    dependencies: [],
+    configureManifest(manifest) {
+      manifest.platforms = ['grok'];
+      delete manifest.extensions;
+      if (name === ruleName) {
+        manifest.extensions = {
+          instructions: [{ name: 'only-rule', title: 'Only Rule', content: 'Rule only content.', coverage: ['main'] }],
+        };
+      } else if (name === 'perm-only') {
+        manifest.extensions = {
+          permissions: [{ name: 'p1', deny: ['report perm-only-a', 'report perm-only-b'] }],
+        };
+      } else if (name === 'pkg-perm') {
+        manifest.skills = './skills';
+        manifest.extensions = {
+          permissions: [{ name: 'p2', deny: ['report pkg-perm-a', 'report pkg-perm-b'] }],
+        };
+      } else {
+        manifest.skills = './skills';
+        if (name === 'beta') {
+          manifest.extensions = {
+            hooks: [{ id: 'start', event: 'session_start', feedback: 'notify', command: 'true' }],
+          };
+        }
+      }
+    },
+  })));
+}
+
+const copyRemovalCatalog = useCatalogTemplate((catalog) => writeRemovalCatalog(catalog, removalNames, 'rule-only'));
 
 describe('Grok native recovery batch evidence', () => {
   // The next Project package must recognize its dependencies' confirmed writes
@@ -579,42 +622,9 @@ describe('Grok native recovery batch evidence', () => {
       ? ['perm-only', 'pkg-perm'] as const
       : isRuleFirstScenario
         ? ['alpha-rule', 'beta', 'keep'] as const
-        : ['alpha', 'rule-only', 'beta', 'keep'] as const;
-    for (const name of names) {
-      if (name === ruleName || name === 'perm-only') continue;
-      const skill = path.join(catalog, 'plugins', name, 'skills', name);
-      await fs.outputFile(path.join(skill, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}.\n---\nUse ${name}.\n`);
-      await fs.outputFile(path.join(skill, 'README.md'), `Use ${name}.\n`);
-    }
-    await createDependencyCatalogSnapshotFixture(catalog, names.map((name) => ({
-      name,
-      dependencies: [],
-      configureManifest(manifest) {
-        manifest.platforms = ['grok'];
-        delete manifest.extensions;
-        if (name === ruleName) {
-          manifest.extensions = {
-            instructions: [{ name: 'only-rule', title: 'Only Rule', content: 'Rule only content.', coverage: ['main'] }],
-          };
-        } else if (name === 'perm-only') {
-          manifest.extensions = {
-            permissions: [{ name: 'p1', deny: ['report perm-only-a', 'report perm-only-b'] }],
-          };
-        } else if (name === 'pkg-perm') {
-          manifest.skills = './skills';
-          manifest.extensions = {
-            permissions: [{ name: 'p2', deny: ['report pkg-perm-a', 'report pkg-perm-b'] }],
-          };
-        } else {
-          manifest.skills = './skills';
-          if (name === 'beta') {
-            manifest.extensions = {
-              hooks: [{ id: 'start', event: 'session_start', feedback: 'notify', command: 'true' }],
-            };
-          }
-        }
-      },
-    })));
+        : removalNames;
+    if (isPermScenario || isRuleFirstScenario) await writeRemovalCatalog(catalog, names, ruleName);
+    else await copyRemovalCatalog(catalog);
     const config = await readCatalogSourcesConfigSnapshot(env);
     await replaceCatalogSourcesConfig({
       config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] },

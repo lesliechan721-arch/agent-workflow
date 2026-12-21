@@ -1,5 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
+import { useEmptyGitRepositoryFixture } from '../helpers/git-repository-fixture.js';
+import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { runCli } from '../../src/index.js';
 import { createCapturedCliIo, runCliEntry } from '../helpers/cli-entry.js';
@@ -75,13 +77,10 @@ async function runPublicLifecycle(...args: Parameters<typeof executePublicLifecy
   });
 }
 
-async function fixture(options: { active?: boolean; confirmCommand?: boolean; targets?: string[]; sourceId?: string; name?: string; platforms?: Array<'generic' | 'pi' | 'claude'>; manualSkill?: boolean }={}) {
-  const isolation=getCurrentSourceTestIsolation();
-  const sourceId = options.sourceId ?? 'team';
+type FixtureOptions = { active?: boolean; confirmCommand?: boolean; targets?: string[]; sourceId?: string; name?: string; platforms?: Array<'generic' | 'pi' | 'claude'>; manualSkill?: boolean };
+
+async function writePublicCatalog(source: string, options: FixtureOptions) {
   const name = options.name ?? 'demo';
-  const cwd=path.join(isolation.layout.fixtureCwd, 'public-project');
-  const source=path.join(isolation.layout.fixtureCwd, `public-source-${sourceId}`);
-  await fs.ensureDir(cwd); await git(cwd, ['init', '--quiet']);
   const root=path.join(source, 'plugins', name);
   const platforms = options.platforms ?? ['generic', 'pi'];
   for(const folder of ['skills', ...platforms.map((platform) => `${platform}/skills`)]) {
@@ -111,6 +110,24 @@ async function fixture(options: { active?: boolean; confirmCommand?: boolean; ta
     entries.push(await createCatalogManifestV7Entry(await readPluginManifest(helperRoot, { mode: 'bundle' }), helperRoot));
   }
   await fs.writeJson(catalog, { ...await fs.readJson(catalog), entries });
+}
+
+const createEmptyGitRepository = useEmptyGitRepositoryFixture();
+const copyDemo = useCatalogTemplate((source) => writePublicCatalog(source, {}));
+
+async function fixture(options: FixtureOptions = {}) {
+  const isolation=getCurrentSourceTestIsolation();
+  const sourceId = options.sourceId ?? 'team';
+  const name = options.name ?? 'demo';
+  const cwd=path.join(isolation.layout.fixtureCwd, 'public-project');
+  const source=path.join(isolation.layout.fixtureCwd, `public-source-${sourceId}`);
+  if (!await fs.pathExists(path.join(cwd, '.git'))) await createEmptyGitRepository(cwd);
+  const root = path.join(source, 'plugins', name);
+  if (name === 'demo' && !options.platforms && !options.manualSkill && !options.confirmCommand) {
+    await copyDemo(source);
+  } else {
+    await writePublicCatalog(source, options);
+  }
   const current=await readCatalogSourcesConfigSnapshot(isolation.env);
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: sourceId, type: 'path', primary: true, path: source }] }, expectedDigest: current.digest, env: isolation.env });
   if(options.active!==false) await syncCatalogSourceGeneration({ sourceId, cliVersion: '1.0.0', env: isolation.env });

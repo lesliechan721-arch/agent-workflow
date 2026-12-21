@@ -11,12 +11,15 @@ import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
 import * as registry from '../../src/platforms/registry.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
-import { git, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { useEmptyGitRepositoryFixture } from '../helpers/git-repository-fixture.js';
+import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { createNativeDependencyCatalog, snapshotRegularTree } from '../helpers/write-command-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
+
+const createEmptyGitRepository = useEmptyGitRepositoryFixture();
 
 function discoverAntigravityApp() {
   const adapterFor = registry.getAgentPluginAdapter;
@@ -37,7 +40,7 @@ function discoverAntigravityApp() {
 async function chain(target: 'grok' | 'antigravity' | 'opencode' | 'generic', leaf: 'static' | 'config' | 'hook' | 'role' | 'rule' | 'empty user') {
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = await fs.realpath(layout.fixtureCwd);
-  await git(cwd, ['init', '--quiet']);
+  await createEmptyGitRepository(cwd);
   if (target === 'antigravity') discoverAntigravityApp();
   else if (target !== 'generic') installNativeTestDiscovery({ platforms: [target], executable: process.execPath });
   const catalog = path.join(cwd, 'catalog');
@@ -479,7 +482,7 @@ it.each(['visible', 'hidden'] as const)('verifies Grok Project visibility after 
 it.each(['intentionalEmpty', 'capabilityOnlyEmpty'] as const)('switches User->Project when a transitive Project dependency is %s', async (kind) => {
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = await fs.realpath(layout.fixtureCwd);
-  await git(cwd, ['init', '--quiet']);
+  await createEmptyGitRepository(cwd);
   installNativeTestDiscovery({ platforms: ['opencode'], executable: process.execPath });
   const catalog = path.join(cwd, 'catalog');
   await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
@@ -519,7 +522,7 @@ it.each(['intentionalEmpty', 'capabilityOnlyEmpty'] as const)('switches User->Pr
 it('switches Grok Project->User with a rules-only transitive dependency', async () => {
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = await fs.realpath(layout.fixtureCwd);
-  await git(cwd, ['init', '--quiet']);
+  await createEmptyGitRepository(cwd);
   installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
   const catalog = path.join(cwd, 'catalog');
   await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
@@ -643,7 +646,7 @@ it('protects retained undeclared Pi consumers when User packages are filtered in
   const source = path.join(cwd, 'pi-catalog');
   const bin = path.join(cwd, 'bin');
   const env = { ...isolation.env, PATH: bin };
-  await git(cwd, ['init', '--quiet']);
+  await createEmptyGitRepository(cwd);
   await fs.outputFile(path.join(bin, process.platform === 'win32' ? 'pi.exe' : 'pi'), 'fixture entry', { mode: 0o755 });
   for (const name of ['provider', 'root']) {
     await fs.outputFile(path.join(source, 'plugins', name, 'skills', name + '-skill', 'SKILL.md'), `---\nname: ${name}-skill\ndescription: ${name}\n---\n`);

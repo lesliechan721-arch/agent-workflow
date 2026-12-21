@@ -13,6 +13,7 @@ import * as registry from '../../src/platforms/registry.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { addCatalogSource, readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import * as safeFiles from '../../src/utils/safe-fs.js';
+import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { createCapturedCliIo } from '../helpers/cli-entry.js';
 import { createCommandTestTiming } from '../helpers/command-timing.js';
@@ -30,32 +31,9 @@ const managedAllow = shellRule('aw command run local/probe -- show *', 'allow');
 const managedAsk = shellRule('aw command run local/probe -- confirm *', 'ask');
 const managedDeny = shellRule('aw command run local/probe -- blocked *', 'deny');
 
-async function createPermissionFixture(secondRestriction?: 'exact' | 'unrepresentable', withConfig = false, userBatch = false, extraPrefixes: string[] = []) {
-  const { env, layout } = getCurrentSourceTestIsolation();
-  const catalog = path.join(layout.fixtureCwd, 'catalog');
-  const projectA = path.join(layout.fixtureCwd, 'project-a');
-  const projectB = path.join(layout.fixtureCwd, 'project-b');
-  const userRoot = path.join(layout.xdgConfigHomeDir, 'opencode');
-  const userConfig = path.join(userRoot, 'opencode.json');
-  const projectConfig = path.join(projectA, 'opencode.json');
-  const ownershipRoot = path.join(layout.awHomeDir, 'platforms/opencode/permission-ownership');
-  const secondUserPackageRoot = path.join(userRoot, 'plugins', 'aw-local-second');
-  const getAdapter = registry.getAgentPluginAdapter;
-  const discovery = vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((platform) => {
-    const adapter = getAdapter(platform);
-    if (platform !== 'opencode') return adapter;
-    return { ...adapter, discover: async () => ({
-      platform, availability: 'available', diagnostics: [], installations: [{
-        id: 'fixture-opencode', product: 'cli', version: '2.2.6', availability: 'available', reasonCodes: [],
-        entry: { kind: 'cli', executable: path.join(layout.fixtureCwd, 'opencode'), configRoot: userRoot },
-      }],
-    }) };
-  });
-  onTestFinished(() => discovery.mockRestore());
-
+async function writePermissionCatalog(catalog: string, restriction?: 'exact' | 'unrepresentable',
+  withConfig = false, userBatch = false, extraPrefixes: string[] = [], upgrade = false) {
   await Promise.all([
-    fs.ensureDir(path.join(projectA, '.git')),
-    fs.ensureDir(path.join(projectB, '.git')),
     fs.outputFile(path.join(catalog, 'plugins/probe/tools/report.mjs'), 'console.log("report");\n'),
     fs.outputFile(path.join(catalog, 'plugins/probe/skills/report/SKILL.md'),
       '---\nname: report\ndescription: Shows a harmless local report.\n---\nUse the report command.\n'),
@@ -75,7 +53,7 @@ async function createPermissionFixture(secondRestriction?: 'exact' | 'unrepresen
       "console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));",
     ].join('\n'));
   }
-  const writeCatalog = (restriction: typeof secondRestriction, upgrade = false) => createDependencyCatalogSnapshotFixture(catalog, [{
+  await createDependencyCatalogSnapshotFixture(catalog, [{
     name: 'probe', configureManifest(manifest) {
       manifest.platforms = ['opencode'];
       if (userBatch && upgrade) manifest.version = '1.0.1';
@@ -106,7 +84,42 @@ async function createPermissionFixture(secondRestriction?: 'exact' | 'unrepresen
         : { name: 'report', allow: ['aw-other report', 'aw-other manual', ...(userBatch ? ['aw-other second', ...extraPrefixes] : [])] }] };
     },
   }]);
-  await writeCatalog(secondRestriction);
+}
+
+const copyDefault = useCatalogTemplate((catalog) => writePermissionCatalog(catalog));
+const copyExact = useCatalogTemplate((catalog) => writePermissionCatalog(catalog, 'exact'));
+
+async function createPermissionFixture(secondRestriction?: 'exact' | 'unrepresentable', withConfig = false, userBatch = false, extraPrefixes: string[] = []) {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const catalog = path.join(layout.fixtureCwd, 'catalog');
+  const projectA = path.join(layout.fixtureCwd, 'project-a');
+  const projectB = path.join(layout.fixtureCwd, 'project-b');
+  const userRoot = path.join(layout.xdgConfigHomeDir, 'opencode');
+  const userConfig = path.join(userRoot, 'opencode.json');
+  const projectConfig = path.join(projectA, 'opencode.json');
+  const ownershipRoot = path.join(layout.awHomeDir, 'platforms/opencode/permission-ownership');
+  const secondUserPackageRoot = path.join(userRoot, 'plugins', 'aw-local-second');
+  const getAdapter = registry.getAgentPluginAdapter;
+  const discovery = vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((platform) => {
+    const adapter = getAdapter(platform);
+    if (platform !== 'opencode') return adapter;
+    return { ...adapter, discover: async () => ({
+      platform, availability: 'available', diagnostics: [], installations: [{
+        id: 'fixture-opencode', product: 'cli', version: '2.2.6', availability: 'available', reasonCodes: [],
+        entry: { kind: 'cli', executable: path.join(layout.fixtureCwd, 'opencode'), configRoot: userRoot },
+      }],
+    }) };
+  });
+  onTestFinished(() => discovery.mockRestore());
+
+  await Promise.all([
+    fs.ensureDir(path.join(projectA, '.git')),
+    fs.ensureDir(path.join(projectB, '.git')),
+  ]);
+  const writeCatalog = (restriction: typeof secondRestriction, upgrade = false) =>
+    writePermissionCatalog(catalog, restriction, withConfig, userBatch, extraPrefixes, upgrade);
+  if (withConfig || userBatch || secondRestriction === 'unrepresentable') await writeCatalog(secondRestriction);
+  else await (secondRestriction === 'exact' ? copyExact : copyDefault)(catalog);
 
   async function cli(cwd: string, args: string[]) {
     const captured = createCapturedCliIo();

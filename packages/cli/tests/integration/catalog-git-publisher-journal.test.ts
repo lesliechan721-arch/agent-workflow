@@ -18,6 +18,7 @@ import {
   prepareCatalogPublicationInspection,
 } from '../../src/commands/catalog-publication-inspection.js';
 import { runCli } from '../../src/index.js';
+import { useFixtureTemplate } from '../helpers/fixture-template.js';
 import {
   apply,
   createPublisherFixture,
@@ -25,9 +26,38 @@ import {
   git,
   plan,
   pushPreparedRef,
+  quietIo,
 } from '../helpers/catalog-publisher-fixture.js';
 
-const { createWorkspace, temporaryRoot, isolatedPublisherCase } = createPublisherFixture();
+const { createWorkspace: createVersionedWorkspace, temporaryRoot, isolatedPublisherCase } = createPublisherFixture();
+
+const copyWorkspace = useFixtureTemplate(async (directory, env) => {
+  const cwd = path.join(directory, 'workspace');
+  const remote = path.join(directory, 'remote');
+  await fs.ensureDir(cwd);
+  const repository = (args: string[]) => execFileAsync('git', args, { cwd, env });
+  await repository(['init', '--bare', '--quiet', remote]);
+  await repository(['init', '--quiet']);
+  for (const args of [
+    ['catalog', 'create', '--catalog-version', '1.0.0', '--owner-url', 'https://catalog.example.com/journal-test'],
+    ['plugin', 'create', 'journal-test', '--description', 'Journal test.', '--no-skills'],
+  ]) {
+    const result = await runCli(['dev', ...args, '--workspace-root', cwd], { cwd, env, io: quietIo() });
+    if (result !== 0) throw new Error('Cannot prepare journal fixture for ' + args[0]);
+  }
+  await repository(['add', '.']);
+  await repository(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', 'initial']);
+});
+
+async function createWorkspace(version?: string) {
+  if (version) return createVersionedWorkspace(version);
+  const directory = await temporaryRoot('aw-journal-');
+  copyWorkspace(directory);
+  const root = path.join(directory, 'workspace');
+  const remote = path.join(directory, 'remote');
+  await git(root, ['remote', 'add', 'origin', remote]);
+  return { root, remote };
+}
 
 function captureIo() {
   let stdout = '';

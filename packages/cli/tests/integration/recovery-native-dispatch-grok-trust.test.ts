@@ -6,6 +6,7 @@ import { runRecovery } from '../../src/lifecycle/operation.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -22,13 +23,7 @@ import type { RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
 
 const createEmptyGitRepository = useEmptyGitRepositoryFixture();
 
-async function grokTrustFixture({ failProject = false, baseHook = false, commandPermissions = false, permissionOnly = false, grokOnly = false } = {}) {
-  installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
-  const { env, layout } = getCurrentSourceTestIsolation();
-  const cwd = layout.fixtureCwd;
-  await createEmptyGitRepository(cwd);
-  const catalog = path.join(cwd, 'grok-catalog');
-  const host = resolvePlatformConfigRoot('grok', { cwd, env });
+async function writeTrustCatalog(catalog: string, { baseHook = false, commandPermissions = false, permissionOnly = false, grokOnly = false } = {}) {
   const names = ['base', 'bundle'];
   const platforms = grokOnly ? ['grok'] as const : ['grok', 'generic'] as const;
   for (const name of permissionOnly ? [] : names) {
@@ -48,6 +43,24 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
       if (baseHook && name === 'base') manifest.extensions = { hooks: [{ id: 'start', event: 'session_start', feedback: 'notify', command: 'true' }] };
     },
   })));
+}
+
+const copyMixed = useCatalogTemplate((root) => writeTrustCatalog(root));
+const copyGrok = useCatalogTemplate((root) => writeTrustCatalog(root, { grokOnly: true }));
+const copyPermissions = useCatalogTemplate((root) => writeTrustCatalog(root, { permissionOnly: true }));
+
+async function grokTrustFixture({ failProject = false, baseHook = false, commandPermissions = false, permissionOnly = false, grokOnly = false } = {}) {
+  installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const cwd = layout.fixtureCwd;
+  await createEmptyGitRepository(cwd);
+  const catalog = path.join(cwd, 'grok-catalog');
+  const host = resolvePlatformConfigRoot('grok', { cwd, env });
+  const platforms = grokOnly ? ['grok'] as const : ['grok', 'generic'] as const;
+  if (baseHook || commandPermissions || (permissionOnly && grokOnly)) {
+    await writeTrustCatalog(catalog, { baseHook, commandPermissions, permissionOnly, grokOnly });
+  } else if (permissionOnly) await copyPermissions(catalog);
+  else await (grokOnly ? copyGrok : copyMixed)(catalog);
   const config = await readCatalogSourcesConfigSnapshot(env);
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] },
     expectedDigest: config.digest, env });
