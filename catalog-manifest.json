@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.159",
+  "catalogVersion": "0.1.0-beta.160",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "c78f33651149fa21bf3f4649ae9e5af960e39238"
+    "sourceHead": "747e007e3302992c414ab16b0f719b4efb87498d"
   },
   "entries": [
     {
@@ -346,7 +346,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.30",
+      "version": "0.4.0-beta.31",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -387,9 +387,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:58e278aee435f9c66c1aa5bf8ad64da863c53b4636975e5d50deee7404d49176",
-      "manifestDigest": "sha256:85f25cf1c2bd4ab66477bed8a015dd379ecb74eac0366ac40ff9a93486fb3bf5",
-      "contentDigest": "sha256:d0066a4abf793e89a9917973526ce1243fcf7c083bde63467844f282f4da4a19"
+      "artifactDigest": "sha256:c9e8ccdfb21c14a0cfa741150fbac85deee74ee250aff423f9d6bd74337ec6c9",
+      "manifestDigest": "sha256:0318e157a6c6f3b24c06fb0a9703d544615c0e30a66900b7b1f1b529d3f4e91c",
+      "contentDigest": "sha256:652a8e436583504991d40f7c09b997543d56187da27c684d08d99f0d2b816661"
     },
     {
       "name": "aw-development-toolkit",
@@ -604,7 +604,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.28",
+      "version": "0.1.0-beta.29",
       "dependencies": [
         "agent-subagent",
         "human-content"
@@ -619,9 +619,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:b4da9a131c17cdc15f416e7c5d67a318135df18aa63665aae584268317637411",
-      "manifestDigest": "sha256:314dcbda945fa0837e965ed8b696e192fd8a164fca33f5b5cbe08b94e9d1dd98",
-      "contentDigest": "sha256:b8a499cbcb186f2abba5acdd571c94b7a546c911a155b19aa5dc0ffaac3aac96"
+      "artifactDigest": "sha256:e6dd41d638bf9cfd714dc947a7a7c8a96ec9bd954020a85a928f1a76ff31cdcb",
+      "manifestDigest": "sha256:7f79f3a66e54e4f4c980f5555bafb9946987b9526c6913cf208bbe876e1ce794",
+      "contentDigest": "sha256:ca1294b6e0e43f3a34631ff56a54e1ff96db7dfe123011e98c2d80215831a6d3"
     },
     {
       "name": "dev-workflow",
