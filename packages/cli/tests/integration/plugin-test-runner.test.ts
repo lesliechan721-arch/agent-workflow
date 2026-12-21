@@ -487,6 +487,44 @@ describe('plugin script test runner', () => {
 
   // Test Value Gate: a false explicit declaration cannot silently skip a
   // target even when an environment read is optional or its error is caught.
+  it('freezes test inputs before the first batch and isolates writes to each run', async () => {
+    const repoRoot = await makeTempRepo();
+    await configureTestManifest({
+      repoRoot,
+      platforms: ['codex', 'claude'],
+      testEntries: ['./scripts/first.test.mjs', './scripts/target.test.mjs'],
+      buildPath: './scripts/build.mjs',
+    });
+    await fs.outputJson(path.join(pluginRoot(repoRoot), '.agents-plugin', 'test-platform-agnostic.json'),
+      ['scripts/first.test.mjs']);
+    await writeNodeTestFile(repoRoot, 'build.mjs', [
+      'import { writeFile } from "node:fs/promises";',
+      'const fixture = new URL("./input.mjs", import.meta.url);',
+      'await writeFile(fixture, "export default " + JSON.stringify(fixture.href));',
+    ].join('\n'));
+    const probe = [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { writeFileSync } from "node:fs";',
+      'import staged from "./input.mjs";',
+      'test("original input", () => {',
+      '  assert.match(staged, /^file:/);',
+      '  writeFileSync(new URL("./input.mjs", import.meta.url), "export default \\"run mutation\\"");',
+    ];
+    await writeNodeTestFile(repoRoot, 'first.test.mjs', [
+      ...probe,
+      '  writeFileSync(new URL(staged), "export default \\"staging mutation\\"");',
+      '});',
+    ].join('\n'));
+    await writeNodeTestFile(repoRoot, 'target.test.mjs', [...probe, '});'].join('\n'));
+    const output = captureOutput();
+    const code = await runPluginScriptTests(['git-commit'], { repoRoot, ...output });
+    expect(code, output.readStdout() + output.readStderr()).toBe(0);
+    for (const batch of ['target-platform-agnostic', 'codex', 'claude']) {
+      expect(output.readStdout()).toContain(`git-commit / ${batch}: passed`);
+    }
+  });
+
   it('runs only explicitly independent tests without target context and rejects context reads', async () => {
     const repoRoot = await makeTempRepo();
     await configureTestManifest({

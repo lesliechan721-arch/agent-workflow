@@ -14,7 +14,8 @@
   "scripts": {
     "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
     "build:dev": "tsc -p tsconfig.dev.json",
-    "test": "pnpm run build && node --test tests/*.test.mjs && node ../../scripts/test/run-vitest.mjs run --pool=forks --maxWorkers=1 --no-file-parallelism"
+    "test": "pnpm run build && pnpm run test:unit",
+    "test:unit": "node -e \"if (!require('node:fs').statSync('dist/index.js', { throwIfNoEntry: false })?.isFile()) { console.error('Missing dist/index.js. Run pnpm build first.'); process.exit(1); }\" && node --test tests/*.test.mjs && node ../../scripts/test/run-vitest.mjs run --pool=forks --maxWorkers=1 --no-file-parallelism"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

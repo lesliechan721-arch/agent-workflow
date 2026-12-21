@@ -1,0 +1,507 @@
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { expect, it, vi } from 'vitest';
+import { runPlan, regrade, buildHtmlReportModel, renderHtmlReport, terminalTable } from '../../src/index.js';
+import * as runtime from '@lesliechan721/aw-process-runtime';
+import { temp, bin, plan, fake, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
+
+it.skipIf(process.platform === 'win32')(
+  'keeps OAuth paths and identity intact while scrubbing every evidence stream',
+  async () => {
+    const cwd = await temp();
+    const out = path.join(cwd, 'run');
+    await write(cwd, 'auth.json', {
+      type: 'oauth',
+      auth_mode: 'chatgpt',
+      tokens: { access_token: 'private-string' },
+    });
+    await write(cwd, 'cases.json', {
+      ...suiteDoc,
+      suite: { id: 'chatgpt-prompts' },
+      cases: [{ id: 'one', prompt: 'go', checks: [{ id: 'f', kind: 'file-match', path: 'src/oauth.ts' }] }],
+    });
+    await write(cwd, 'plan.json', {
+      ...plan,
+      variants: [{ id: 'v', subject: { kind: 'none' } }],
+      targets: [{ ...plan.targets[0], agent: { driver: 'codex' } }],
+    });
+    await fs.writeFile(
+      path.join(cwd, 'codex'),
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv.includes('--version')) { console.log('fake'); process.exit(0); }
+process.stdin.resume();
+fs.mkdirSync('src');
+const text = 'export const mode = "oauth"; // private-string';
+fs.writeFileSync('src/oauth.ts', text);
+console.log(JSON.stringify({type:'item.completed', model:'chatgpt-private-string', item:{type:'agent_message', text}}));
+console.log('{"type":"turn.completed"}');
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('CODEX_HOME', cwd);
+    vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+    try {
+      await runPlan(path.join(cwd, 'plan.json'), out);
+      const [ref] = JSON.parse(await fs.readFile(path.join(out, 'trials.json'), 'utf8'));
+      for (const file of [
+        'trajectory.jsonl',
+        'final-output.md',
+        'workspace-diff.patch',
+        'artifacts/src/oauth.ts',
+        'trial-meta.json',
+      ]) {
+        const content = await fs.readFile(path.join(out, ref.trialPath, file), 'utf8');
+        expect(content).not.toContain('private-string');
+        expect(content).toContain('[REDACTED]');
+        expect(content).toContain(file === 'trial-meta.json' ? 'chatgpt-prompts::one' : 'oauth');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it('marks a trial as errored on unconfirmed live check cleanup even for optional checks', async () => {
+  const cwd = await fixture();
+  const run = runtime.runProviderProcess;
+  const audit = vi.spyOn(runtime, 'runProviderProcess').mockImplementation(async (...args) => {
+    if (args[0].executable === 'live-check')
+      throw Object.assign(new Error(), { name: 'ProviderProcessCleanupError' });
+    return run(...args);
+  });
+  try {
+    const grade = await localRun(cwd, [
+      {
+        id: 'one',
+        prompt: 'go',
+        checks: [
+          { id: 'ok', kind: 'file-diff-scope', unchanged: true },
+          { id: 'probe', kind: 'command', command: ['live-check'], required: false },
+        ],
+      },
+    ]);
+    expect(grade.trials[0]).toMatchObject({
+      status: 'error',
+      code: 'processCleanupUnconfirmed',
+      meta: {
+        status: 'error',
+        cleanupConfirmed: false,
+        isolation: 'host-shared',
+        diagnostics: ['processCleanupUnconfirmed', expect.stringContaining('host-shared')],
+      },
+    });
+  } finally {
+    audit.mockRestore();
+  }
+});
+
+it('preserves validated caseKey identities matching credential words and marks unfinished reads unscored', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'unfinished-read'),
+    trials: 1,
+    variants: [{ id: 'plain', subject: { kind: 'none' } }],
+  });
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    suite: { id: 'token' },
+    cases: [
+      {
+        id: 'alpha',
+        prompt: 'go',
+        checks: [{ id: 'absent', kind: 'trigger-loaded', skill: 'demo', expectedLoaded: false }],
+      },
+    ],
+  });
+  const grade = await runPlan(path.join(cwd, 'plan.json'), root);
+  expect(grade.trials).toHaveLength(1);
+  expect(grade.trials[0]!.caseKey).toBe('token::alpha');
+  expect(grade.trials[0]!.status).toBe('unscored');
+  expect(grade.trials[0]!.checks[0]).toMatchObject({ status: 'unscored', code: 'observabilityGap' });
+  const again = await regrade(root, { gradeId: 'v2' });
+  expect(again.trials[0]!.status).toBe('unscored');
+});
+
+it('previews effective calls and side effects without creating output or executing commands', async () => {
+  const cwd = await fixture();
+  const c = suiteDoc.cases[0];
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    cases: [
+      {
+        ...c,
+        workspace: { ...c.workspace, setupCommands: [`echo sk-canary12345 > "${path.join(cwd, 'marker')}"`] },
+      },
+    ],
+  });
+  const before = await fs.readdir(cwd);
+  const result = invoke(cwd, 'run', '--plan', 'plan.json', '--dry-run', '--allow-unrestricted-judge');
+  expect(result.exit, result.output).toBe(0);
+  expect(result.data).toMatchObject({
+    mode: 'run',
+    selectedCaseCount: 1,
+    applicableCellCount: 1,
+    estimatedCalls: {
+      subjectTrials: 2,
+      maxSubjectTurns: 4,
+      maxJudgeCalls: 2,
+      maxEngineInvocations: 6,
+      hasShortCircuitableRubrics: true,
+    },
+    sideEffects: {
+      hasAnyExternalSideEffects: true,
+      awMaterializeVariants: ['with'],
+      acpCommands: [{ role: 'target' }, { role: 'judge' }],
+      pathPrepend: [{ dirs: ['bin'] }],
+    },
+    canAutoAuthorizeForExplicitUserRequest: false,
+  });
+  expect(result.data.warnings.map((w: { code: string }) => w.code)).toEqual(
+    expect.arrayContaining([
+      'multiTurnCostUnboundedByTurnCount',
+      'unrestrictedJudgeCredentialRisk',
+      'hostSharedIsolation',
+    ]),
+  );
+  expect(result.output).not.toContain('canary12345');
+  expect(result.data.humanSummary).toContain('echo [REDACTED]');
+  expect(result.data.humanSummary).toContain('凭据');
+  expect(result.data.humanSummary).toContain('插件');
+  expect(result.data.sideEffects.setupCommands[0].commands[0]).toContain('[REDACTED]');
+  expect(await fs.readdir(cwd)).toEqual(before);
+  const bad = invoke(cwd, 'run', '--plan', 'sk-canary12345', '--dry-run');
+  expect(bad.exit).not.toBe(0);
+  expect(bad.output).not.toContain('canary12345');
+});
+
+it('scrubs command arguments, URL credentials and short tokens in successful CLI reports', async () => {
+  const cwd = await temp();
+  const command = ['tool', '--token', 'plain-canary', 'ssh://user:other-canary@host', 'sk-short'];
+  await write(cwd, 'suite.json', {
+    ...suiteDoc,
+    cases: [
+      {
+        id: 'one',
+        prompt: 'go',
+        workspace: { files: { ghp_keyCanary: 'fixture' } },
+        checks: [{ id: 'check', kind: 'command', command }],
+      },
+    ],
+  });
+  const result = invoke(cwd, 'cases', 'validate', 'suite.json');
+  expect(result.exit).toBe(0);
+  expect(result.output).not.toMatch(/plain-canary|other-canary|sk-short|keyCanary/);
+  expect(result.data.cases[0].checks[0].command).toEqual([
+    'tool',
+    '--token',
+    '[REDACTED]',
+    'ssh://[REDACTED]@host',
+    '[REDACTED]',
+  ]);
+});
+
+it('recovers only unconditional compound reads backed by the materialized SKILL.md', async () => {
+  const cwd = await fixture();
+  const header = '---\nname: demo\ndescription: demo\n---\n';
+  const disk = header + 'real body\n'.repeat(30);
+  const file = '.agents/skills/demo/SKILL.md';
+  await fs.mkdir(path.join(cwd, 'demo'));
+  await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), disk);
+  const read = 'cat ' + file;
+  const calls = {
+    full: { command: 'zsh -lc "' + read + '; false"', output: 'before\n' + disk.replaceAll('\n', '\r\n') },
+    head: { command: 'bash -c "head -n 25 ' + file + '; false"', output: disk.slice(0, 200) },
+    sed: { command: "sed -n '1,25p' " + file + '\nfalse', output: disk.slice(0, 220) },
+    cmd: { command: 'cmd /c "type ' + file + ' & exit 1"', output: disk },
+    ps: { command: 'powershell -Command "Get-Content ' + file + '; exit 1"', output: disk },
+    single: { command: read, output: disk },
+    and: { command: 'false && ' + read, output: disk },
+    or: { command: 'true || ' + read, output: disk },
+    exit: { command: "printf '" + header + "'; exit 1; " + read, output: disk },
+    ret: { command: 'return; ' + read, output: disk },
+    exec: { command: 'exec false; ' + read, output: disk },
+    forged: { command: read + '; false', output: header + 'fake body'.repeat(40) },
+    partial: { command: read + '; false', output: disk.slice(0, 220) },
+    short: { command: 'head ' + file + '; false', output: disk.slice(0, 199) },
+    missing: { command: read + '; false', output: disk + 'cat: ' + file + ': No such file or directory' },
+    denied: { command: read + '; false', output: disk + 'cat: ' + file + ': Permission denied' },
+    outside: { command: 'cat ../demo/SKILL.md; exit 1', output: disk },
+  };
+  const grade = await localRun(cwd, [{
+    id: 'compound', prompt: JSON.stringify(calls),
+    checks: [{ id: 'load', kind: 'trigger-loaded', skill: 'demo' }],
+  }], { variants: [{ id: 'local', subject: { kind: 'skill-dirs', dirs: ['demo'] } }] }, 'compound');
+  const log = await fs.readFile(path.join(cwd, 'run', grade.trials[0].trialPath!, 'trajectory.jsonl'), 'utf8');
+  const events = log.trim().split('\n').map((line) => JSON.parse(line));
+  expect(events.filter((e) => e.type === 'tool_result')).toHaveLength(Object.keys(calls).length);
+  expect(events.flatMap((e, i) => e.type === 'skill_load' ? [events[i - 1].callId] : []))
+    .toEqual(['full', 'head', 'sed', 'cmd', 'ps']);
+  expect(grade.trials[0].status).toBe('passed');
+});
+
+const rubric = { id: 'rubric', kind: 'judge-rubric', criterion: 'ok', evidence: ['final-output'] };
+
+async function checkFailureReports(cwd: string, causes: string[]) {
+  const root = path.join(cwd, 'run');
+  const model = await buildHtmlReportModel(root);
+  const grade = model.grades[0];
+  for (const text of [JSON.stringify(grade), terminalTable(grade), renderHtmlReport(model)]) {
+    expect(text).not.toMatch(/stderr-canary|rpc-canary|native-canary|literal-sensitive/);
+    for (const cause of causes) expect(text.includes(cause), cause).toBe(true);
+  }
+}
+
+it.skipIf(process.platform === 'win32')('reports scrubbed native judge failures through grade, terminal and HTML', async () => {
+  const cwd = await fixture();
+  const messages = {
+    codex: [{ type: 'error', message: 'network down' }, { type: 'turn.failed', error: { message: 'no quota' } }],
+    pi: [
+      { type: 'error', error: 'bad request' },
+      ...['error', 'aborted'].map((stopReason) => ({
+        type: 'message_end', message: { role: 'assistant', content: [], stopReason, errorMessage: 'pi ' + stopReason },
+      })),
+    ],
+    claude: [{ type: 'result', is_error: true, result: 'unavailable token=native-canary' }],
+  };
+  for (const [driver, events] of Object.entries(messages)) {
+    const lines = events.map((e) => JSON.stringify(e)).join('\n');
+    await fs.writeFile(path.join(cwd, driver), `#!/usr/bin/env node
+process.stdin.resume();
+console.log(${JSON.stringify(lines)});
+console.error('backend failed token=stderr-canary');
+process.exitCode = 9;
+`, { mode: 0o755 });
+  }
+  vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+  for (const key of ['HOME', 'USERPROFILE', 'CODEX_HOME', 'PI_CODING_AGENT_DIR', 'CLAUDE_CONFIG_DIR']) vi.stubEnv(key, cwd);
+  try {
+    const checks = Object.keys(messages).map((driver) => ({ ...rubric, id: driver, judge: { driver } }));
+    const grade = await localRun(cwd, [{ id: 'bad', prompt: 'go', checks }]);
+    for (const check of grade.trials[0].checks) {
+      expect(check).toMatchObject({ status: 'error', code: 'judgeFailed' });
+      expect(check.diagnostic).toContain('backend failed');
+      expect(check.diagnostic).toContain('9');
+    }
+    await checkFailureReports(cwd, ['network down', 'no quota', 'pi error', 'pi aborted', 'bad request', 'unavailable', '[REDACTED]']);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('reports scrubbed ACP failures from handshake through prompt and early exit', async () => {
+  const cwd = await fixture();
+  const methods = ['initialize', 'session/new', 'session/set_model', 'session/set_config_option', 'session/prompt'];
+  const checks = [...methods, 'early-exit'].map((method, i) => ({
+    ...rubric, id: 'judge' + i,
+    judge: { driver: 'acp', model: 'new', acpCommand: [process.execPath, fake, method === 'early-exit' ? method : 'fail-' + method] },
+  }));
+  const grade = await localRun(cwd, [{ id: 'bad', prompt: 'go', checks }], { grader: { allowUnrestrictedJudge: true } });
+  for (const [index, check] of grade.trials[0].checks.entries()) {
+    expect(check).toMatchObject({ status: 'error', code: 'judgeFailed' });
+    expect(check.diagnostic).toContain('provider refused');
+    if (index < methods.length) {
+      expect(check.diagnostic).toContain('RPC denied');
+      expect(check.diagnostic).toContain(methods[index]);
+    }
+  }
+  await checkFailureReports(cwd, ['RPC denied', 'provider refused', '[REDACTED]', ...methods]);
+});
+
+it('freezes only confirmed ACP models alongside requested model and effort', async () => {
+  const cwd = await fixture();
+  const modes = ['local', 'config_option', 'confirm-model', 'confirm-config_option'];
+  const targets = modes.map((mode) => {
+    const target = fixturePlan(cwd, mode).targets[0];
+    return { ...target, id: mode, agent: { ...target.agent, model: 'wanted', effort: 'high' } };
+  });
+  const grade = await localRun(cwd, [{
+    id: 'model', prompt: 'go', checks: [{ kind: 'file-diff-scope', id: 'clean', unchanged: true }],
+  }], { targets });
+  expect(grade.summary.passed).toBe(4);
+  const metas = await Promise.all(grade.trials.map(async (trial) =>
+    JSON.parse(await fs.readFile(path.join(cwd, 'run', trial.trialPath!, 'trial-meta.json'), 'utf8'))));
+  expect(metas.map((m) => m.observedModel)).toEqual([null, null, 'reported', 'reported']);
+  for (const meta of metas) expect(meta).toMatchObject({ requestedModel: 'wanted', requestedEffort: 'high' });
+});
+
+it('deduplicates projected judges by source and omits raw command arguments', async () => {
+  const cwd = await fixture();
+  const agent = { driver: 'acp', model: 'reviewer', acpCommand: [process.execPath, fake, 'judge'] };
+  const checks = [
+    rubric,
+    { ...rubric, id: 'explicit', judge: agent },
+    { ...rubric, id: 'unsafe', judge: { ...agent, extraArgs: ['private-canary'] } },
+    { ...rubric, id: 'sensitive', judge: { ...agent, model: 'sk-sensitive', extraArgs: ['private-canary'] } },
+  ];
+  const grade = await localRun(cwd, [{ id: 'graded', prompt: 'go', checks }], {
+    grader: { defaultJudge: agent, allowUnrestrictedJudge: true },
+  });
+  const projected = { driver: 'acp', acpPreset: 'custom', model: 'reviewer', customCommand: true };
+  const hidden = { ...projected, model: '[REDACTED]' };
+  expect(grade.resolvedJudges).toEqual([
+    { source: 'plan', agent: projected }, { source: 'check', agent: projected }, { source: 'check', agent: hidden },
+  ]);
+  expect(grade.trials[0].checks.map((c) => c.resolvedJudge)).toEqual([projected, projected, projected, hidden]);
+  const root = path.join(cwd, 'run');
+  const again = await regrade(root, { judge: { ...agent, driver: 'acp' }, gradeId: 'again' });
+  expect(again.judgeOverride).toEqual(projected);
+  expect(again.resolvedJudges).toEqual([{ source: 'cli', agent: projected }]);
+  for (const id of ['v1', 'again']) {
+    for (const name of ['grade.json', 'summary.json']) {
+      const raw = await fs.readFile(path.join(root, 'grades', id, name), 'utf8');
+      expect(raw).not.toMatch(/private-canary|sk-sensitive|acp\.mjs|extraArgs|acpCommand/);
+      expect(JSON.parse(raw).resolvedJudges).toEqual(id === 'v1' ? grade.resolvedJudges : again.resolvedJudges);
+    }
+  }
+});
+
+it.skipIf(process.platform === 'win32')('attributes native tail failures to the affected file only', async () => {
+  const cwd = await fixture();
+  await fs.copyFile('tests/fixtures/native.mjs', path.join(cwd, 'codex'));
+  await fs.chmod(path.join(cwd, 'codex'), 0o755);
+  await fs.mkdir(path.join(cwd, 'demo'));
+  const disk = '---\nname: demo\ndescription: test\n---\nRead this.\n';
+  await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), disk);
+  vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+  vi.stubEnv('HOME', cwd);
+  vi.stubEnv('CODEX_HOME', cwd);
+  try {
+    const grade = await localRun(cwd, [{
+      id: 'native', prompt: 'compound-tail',
+      workspace: { files: { 'sample/SKILL.md': disk.replace('demo', 'sample') } },
+      checks: [{ kind: 'trigger-loaded', id: 'read', expectedLoadedSkills: ['demo'] }],
+    }], {
+      targets: [{ ...plan.targets[0], agent: { driver: 'codex' } }],
+      variants: [{ id: 'local', subject: { kind: 'skill-dirs', dirs: ['demo'] } }],
+    });
+    expect(grade.trials[0].meta?.status).toBe('completed');
+    expect(grade.trials[0].checks[0].status).toBe('pass');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('uses the model confirmed when only the reasoning effort is changed', async () => {
+  const cwd = await fixture();
+  const targets = ['confirm-config_option', 'config_option'].map((mode) => {
+    const target = fixturePlan(cwd, mode).targets[0];
+    return { ...target, id: mode, agent: { ...target.agent, model: 'fake', effort: 'high' } };
+  });
+  const grade = await localRun(cwd, [{
+    id: 'model', prompt: 'go', checks: [{ kind: 'file-diff-scope', id: 'clean', unchanged: true }],
+  }], { targets });
+  const metas = await Promise.all(grade.trials.map(async (trial) =>
+    JSON.parse(await fs.readFile(path.join(cwd, 'run', trial.trialPath!, 'trial-meta.json'), 'utf8'))));
+  expect(metas.map((m) => m.observedModel)).toEqual(['reported', 'fake']);
+});
+
+it('keeps command boundaries and only active variants on the authorization card', async () => {
+  const cwd = await fixture();
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'local'), trials: 1,
+    variants: ['active', 'idle'].map((id) => ({ id, subject: { kind: 'none' } })),
+  });
+  const preview = async (command: string) => {
+    await write(cwd, 'external/s.json', { ...suiteDoc, cases: [{
+      id: 'setup', prompt: 'go', applicableVariants: ['active'], workspace: { setupCommands: [command] },
+      checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+    }] });
+    return invoke(cwd, 'run', '--plan', 'plan.json', '--dry-run').data;
+  };
+  const first = await preview('echo init touch marker');
+  const second = await preview('echo init\ntouch marker');
+  expect(second.humanSummary).not.toBe(first.humanSummary);
+  expect(second.humanSummary).toContain('echo init\\ntouch marker');
+  expect(second.variants).toEqual([{ id: 'active' }]);
+  expect(second.humanSummary).not.toContain('idle');
+});
+
+it('rejects HTML overwriting the explicit or default preset before starting a run', async () => {
+  const cwd = await fixture();
+  const config = path.join(cwd, 'aw-skill-eval', 'config.json');
+  await fs.mkdir(path.dirname(config));
+  const saved = '{"schemaVersion":"aw.eval-config.v1"}';
+  await fs.writeFile(config, saved);
+  await write(cwd, 'plan.json', { ...fixturePlan(cwd, 'local'), trials: 1,
+    variants: [{ id: 'plain', subject: { kind: 'none' } }] });
+  await write(cwd, 'external/s.json', { ...suiteDoc, cases: [{
+    id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+  }] });
+  const env = spawnSync(process.execPath, [bin, 'run', '--plan', 'plan.json', '--out', 'run',
+    '--html', config, '--json'], {
+    cwd, encoding: 'utf8', env: { ...process.env, HOME: cwd, XDG_CONFIG_HOME: cwd, AW_SKILL_EVAL_CONFIG: config },
+  });
+  expect(env.status).toBe(2);
+  expect(JSON.parse(env.stdout).code).toBe('invalidArguments');
+  expect(await fs.readFile(config, 'utf8')).toBe(saved);
+  for (const flags of [['--config', config], []]) {
+    const result = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run', '--html', './aw-skill-eval/config.json', ...flags);
+    expect(result).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
+    expect(await fs.readFile(config, 'utf8')).toBe(saved);
+    await expect(fs.stat(path.join(cwd, 'run'))).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+});
+
+it.skipIf(process.platform === 'win32')('bounds native judge diagnostics for early exits and split emoji', async () => {
+  const cwd = await fixture();
+  await fs.writeFile(path.join(cwd, 'codex'), `#!/bin/sh
+echo "Auth expired token=stderr-canary ${'Z'.repeat(650)}" >&2
+exit 1
+`, { mode: 0o755 });
+  await fs.writeFile(path.join(cwd, 'pi'), `#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on('end', () => console.log(JSON.stringify({ type: 'error', error: 'x'.repeat(511) + '😀' })));
+`, { mode: 0o755 });
+  vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+  for (const key of ['HOME', 'USERPROFILE', 'CODEX_HOME', 'PI_CODING_AGENT_DIR']) vi.stubEnv(key, cwd);
+  try {
+    const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['f' + i, 'data']));
+    const grade = await localRun(cwd, [{
+      id: 'bad', prompt: 'go', workspace: { files },
+      checks: [
+        { ...rubric, id: 'auth', mode: 'readonly-agent', judge: { driver: 'codex' } },
+        { ...rubric, id: 'emoji', judge: { driver: 'pi' } },
+      ],
+    }]);
+    const [auth, emoji] = grade.trials[0].checks;
+    expect(auth).toMatchObject({ status: 'error', code: 'judgeFailed' });
+    expect(auth.diagnostic).toContain('Auth expired token=[REDACTED]');
+    expect(auth.diagnostic).not.toMatch(/Invalid closed session|stderr-canary/);
+    expect(auth.diagnostic!.length).toBeLessThanOrEqual(512);
+    expect(emoji).toMatchObject({ code: 'judgeFailed', diagnostic: 'x'.repeat(511) });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('accepts --user-simulator only on run and requires confirmation below the automatic call limit', async () => {
+  const cwd = await temp();
+  await write(cwd, 'cases.json', {
+    ...suiteDoc, cases: [{
+      id: 'chat', prompt: 'go', checks: [{ id: 'x', kind: 'file-diff-scope', unchanged: true }],
+      interaction: { mode: 'simulated-user', persona: 'owner', goal: 'choose', stopCondition: 'done', maxTurns: 3 },
+    }],
+  });
+  await write(cwd, 'plan.json', {
+    ...plan, targets: [{ ...plan.targets[0], agent: { driver: 'codex' } }],
+    variants: [{ id: 'v', subject: { kind: 'none' } }], userSimulator: 'acp/opencode:unsafe',
+  });
+  const run = (...args: string[]) => invoke(cwd, 'run', '--plan', 'plan.json', '--no-config', ...args);
+  const preview = run('--user-simulator', 'pi:operator', '--dry-run');
+  expect(preview.exit, preview.output).toBe(0);
+  expect(preview.data).toMatchObject({
+    estimatedCalls: { maxSubjectTurns: 3, maxUserSimulatorCalls: 2, maxEngineInvocations: 5 },
+    canAutoAuthorizeForExplicitUserRequest: false,
+  });
+  expect(preview.data.humanSummary).toMatch(/模拟用户.*operator.*2.*次/);
+  expect(preview.data.humanSummary).toContain('含动态多轮须人工确认');
+  expect(run('--user-simulator', 'unknown', '--out', 'out')).toMatchObject({ exit: 2, data: { code: 'unknownPreset' } });
+  expect(run('--allow-unrestricted-judge', '--out', 'out')).toMatchObject({
+    exit: 1, data: { code: 'simulatorSafetyInsufficient' },
+  });
+  expect(invoke(cwd, 'regrade', 'out', '--user-simulator', 'pi:operator').exit).toBe(2);
+  await expect(fs.stat(path.join(cwd, 'out'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
