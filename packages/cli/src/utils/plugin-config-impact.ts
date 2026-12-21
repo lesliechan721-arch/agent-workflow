@@ -770,6 +770,7 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
     catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
     catalogContextMode: 'current',
     catalogReadScope: options.rebuildRuntime?.catalogReadScope,
+    nativeObservationBatch: options.rebuildRuntime?.nativeObservationBatch,
     nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner }).catch((error: unknown) => {
     if (recoveryInterruptionCode(error, options.rebuildRuntime?.signal)) throw error;
     return undefined;

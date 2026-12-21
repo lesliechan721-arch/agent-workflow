@@ -227,7 +227,8 @@ export async function executeJointRecovery(plan: RecoveryPlan,
                   if (!target.platformDeployment) return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'));
                   if (!refreshedPlatforms.has(target.identity.platform)) {
                     refreshedPlatforms.add(target.identity.platform);
-                    prepared.batch.refreshExecutionInspection(target.identity.platform);
+                    if (pureLockedUserInstall) prepared.batch.refreshExecutionInspectionIfDirty(target.identity.platform);
+                    else prepared.batch.refreshExecutionInspection(target.identity.platform);
                   }
                   await target.platformDeployment.verify();
                 }
