@@ -5,8 +5,7 @@ import type { PublicResultCommandId } from './public-command-ids.js';
 import type { CommandManagementResult } from '../commands/managed-commands.js';
 
 export type { CommandResult, CommandStatus, Confirmation, ConfirmationEffect, Diagnostic, NextAction, PermissionRuleChange } from '../ui/ui-contract.js';
-export { renderPublicResult } from './render/views/index.js';
-export type { RenderOptions } from './render/style.js';
+export type { RenderOptions } from './render/terminal.js';
 export const CLI_OUTPUT_SCHEMA_VERSION = 2;
 
 export type PublicCommandProducerResult = Omit<CommandProducerResult, 'errors' | 'recoveryActions'> & { blockerCodes: string[] };

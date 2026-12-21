@@ -43,14 +43,34 @@ runs:
       id: native-tool
       shell: bash
       run: node --input-type=module -e 'import fs from "node:fs"; const tool=JSON.parse(fs.readFileSync("native-tools/windows-job/tool.json","utf8")); fs.appendFileSync(process.env.GITHUB_OUTPUT, `go=${tool.goVersion.slice(2)}\n`);'
-    - uses: actions/setup-go@v6
+    - name: Cache Windows Job helper build artifacts
       if: inputs.os == 'win32'
+      id: windows-job-cache
+      uses: actions/cache@v6
+      with:
+        path: .native/windows-job
+        key: windows-job-helper-v1-${{ runner.os }}-${{ hashFiles('native-tools/windows-job/**', 'packages/cli/package.json', 'packages/aw-windows-job-win32-*/package.json') }}
+    - name: Verify and pack cached Windows Job helper
+      if: inputs.os == 'win32' && steps.windows-job-cache.outputs.cache-hit == 'true'
+      id: windows-job-pack-cached
+      shell: bash
+      run: |
+        if pnpm native:windows-job:pack; then
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Cached Windows Job helper verification failed; clearing cache directory for clean rebuild." >&2
+          rm -rf .native/windows-job
+          echo "verified=false" >> "$GITHUB_OUTPUT"
+        fi
+    - uses: actions/setup-go@v6
+      if: inputs.os == 'win32' && steps.windows-job-pack-cached.outputs.verified != 'true'
       with:
         go-version: ${{ steps.native-tool.outputs.go }}
         cache: false
-    - shell: bash
-      run: pnpm native:windows-job:prepare
-      if: inputs.os == 'win32'
+    - name: Build and pack Windows Job helper cleanly
+      if: inputs.os == 'win32' && steps.windows-job-pack-cached.outputs.verified != 'true'
+      shell: bash
+      run: rm -rf .native/windows-job && pnpm native:windows-job:prepare
     - shell: bash
       run: node native-tools/windows-job/test-environment.mjs --context-file "$RUNNER_TEMP/aw-native-context.json" --github-env
       if: inputs.os == 'win32'

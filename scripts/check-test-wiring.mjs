@@ -404,20 +404,22 @@ function isJobActive(job) {
   return cond === '' || cond === 'success()' || cond === 'always()';
 }
 
-function stepIfMatchesCombo(rawIf, combo) {
+function evaluateStepCondition(rawIf, combo) {
   const cond = normalizeActionExpr(rawIf);
-  if (cond === '') return true;
-  if (cond === 'false' || /\b(?:failure|cancelled)\s*\(\s*\)/u.test(cond)) return false;
+  if (cond === '') return 'always';
+  if (cond === 'false' || /\b(?:failure|cancelled)\s*\(\s*\)/u.test(cond)) return 'never';
 
+  let uncertain = false;
   for (const rawClause of cond.split('&&')) {
     const clause = rawClause.trim();
     if (clause === 'success()' || clause === 'always()') continue;
+    if (clause === 'false' || /\b(?:failure|cancelled)\s*\(\s*\)/u.test(clause)) return 'never';
 
     let match = /^matrix\.([A-Za-z0-9_-]+)\s*(==|!=)\s*'([^']*)'$/u.exec(clause);
     if (match) {
       const [, key, op, expected] = match;
       const actual = combo && key in combo ? String(combo[key]) : undefined;
-      if (op === '==' ? actual !== expected : actual === expected) return false;
+      if (op === '==' ? actual !== expected : actual === expected) return 'never';
       continue;
     }
 
@@ -425,7 +427,7 @@ function stepIfMatchesCombo(rawIf, combo) {
     if (match) {
       const [, expected, op, key] = match;
       const actual = combo && key in combo ? String(combo[key]) : undefined;
-      if (op === '==' ? actual !== expected : actual === expected) return false;
+      if (op === '==' ? actual !== expected : actual === expected) return 'never';
       continue;
     }
 
@@ -433,15 +435,19 @@ function stepIfMatchesCombo(rawIf, combo) {
     if (match) {
       const [, negated, key] = match;
       const truthy = Boolean(combo?.[key]);
-      if (negated ? truthy : !truthy) return false;
+      if (negated ? truthy : !truthy) return 'never';
       continue;
     }
 
-    // Fail closed on arbitrary gating conditions (e.g. vars.*, github.event_name == ...).
-    return false;
+    // Cannot prove whether an arbitrary runtime gating expression is true or false.
+    uncertain = true;
   }
 
-  return true;
+  return uncertain ? 'maybe' : 'always';
+}
+
+function stepIfMatchesCombo(rawIf, combo) {
+  return evaluateStepCondition(rawIf, combo) === 'always';
 }
 
 function collectActiveCiInvocations(workflow) {
@@ -828,33 +834,263 @@ export function findMissingCiStaticCheck(rootDir) {
     }];
 }
 
+function isNode24Version(value) {
+  return typeof value === 'string' && /^24(?:\.|$)/u.test(value.trim());
+}
+
+function readLocalCompositeAction(rootDir, uses) {
+  const rel = uses.trim().replace(/^\.\//u, '');
+  if (!rel || rel.includes('\\') || rel.split('/').some((part) => part === '' || part === '.' || part === '..')) {
+    return null;
+  }
+  const baseDir = path.join(rootDir, ...rel.split('/'));
+  for (const name of ['action.yml', 'action.yaml']) {
+    const filePath = path.join(baseDir, name);
+    if (!statSync(filePath, { throwIfNoEntry: false })?.isFile()) continue;
+    const parsed = parseYaml(readFileSync(filePath, 'utf8'));
+    if (parsed && typeof parsed === 'object' && parsed.runs?.using === 'composite' && Array.isArray(parsed.runs.steps)) {
+      return parsed;
+    }
+    return null;
+  }
+  return null;
+}
+
+function resolveActionExpression(raw, context) {
+  if (raw === undefined || raw === null) return undefined;
+  const text = String(raw).trim();
+  if (!text.includes('${{')) return text;
+  const exact = /^\$\{\{\s*(.+?)\s*\}\}$/u.exec(text);
+  if (!exact) return null;
+  const terms = exact[1].split('||').map((term) => term.trim());
+  for (const term of terms) {
+    const literal = /^(['"])(.*)\1$/u.exec(term);
+    if (literal) {
+      if (literal[2].length > 0) return literal[2];
+      continue;
+    }
+    const matrixRef = /^matrix\.([A-Za-z0-9_-]+)$/u.exec(term);
+    if (matrixRef) {
+      const value = context.combo && matrixRef[1] in context.combo ? context.combo[matrixRef[1]] : undefined;
+      if (value !== undefined && value !== null && String(value).trim() !== '') return String(value).trim();
+      continue;
+    }
+    const inputRef = /^inputs\.([A-Za-z0-9_-]+)$/u.exec(term);
+    if (inputRef) {
+      if (context.inputs && inputRef[1] in context.inputs) {
+        const value = context.inputs[inputRef[1]];
+        if (value === null) return null;
+        if (value !== undefined && String(value).trim() !== '') return String(value).trim();
+      }
+      continue;
+    }
+    return null;
+  }
+  return '';
+}
+
+function isLinuxCombo(job, combo) {
+  if (combo && 'os' in combo) {
+    return String(combo.os) === 'linux';
+  }
+  if (combo && 'runner' in combo) {
+    return String(combo.runner).startsWith('ubuntu');
+  }
+  if (typeof job['runs-on'] === 'string' && !job['runs-on'].includes('${{')) {
+    return job['runs-on'].startsWith('ubuntu');
+  }
+  return true;
+}
+
+function jobHasExplicitNodeSetup(rootDir, steps, depth = 0) {
+  if (depth > 4 || !Array.isArray(steps)) return true;
+  for (const step of steps) {
+    if (!step || typeof step !== 'object' || typeof step.uses !== 'string') continue;
+    const uses = step.uses.trim();
+    if (/^actions\/setup-node(?:@|$)/u.test(uses)) return true;
+    if (uses.startsWith('./')) return true;
+  }
+  return false;
+}
+
+function applySetupNodeState(currentState, rootDir, steps, context, depth = 0) {
+  if (depth > 4 || !Array.isArray(steps)) return 'uncertain';
+  let state = currentState;
+  for (const step of steps) {
+    state = advanceNodeStateForStep(state, rootDir, step, context, depth);
+  }
+  return state;
+}
+
+function advanceNodeStateForStep(currentState, rootDir, step, context, depth = 0) {
+  if (!step || typeof step !== 'object' || typeof step.uses !== 'string') return currentState;
+  const cond = evaluateStepCondition(step.if, context.combo);
+  if (cond === 'never') return currentState;
+  const definitive = cond === 'always' && isFailingStepAllowed(step['continue-on-error']);
+  const uses = step.uses.trim();
+  if (/^actions\/setup-node(?:@|$)/u.test(uses)) {
+    const version = resolveActionExpression(step.with?.['node-version'], context);
+    const provenNode24 = typeof version === 'string' && isNode24Version(version);
+    if (definitive) {
+      return provenNode24 ? 'node24' : 'other';
+    }
+    return provenNode24 ? currentState : 'uncertain';
+  }
+  if (uses.startsWith('./')) {
+    const action = readLocalCompositeAction(rootDir, uses);
+    if (!action) return 'uncertain';
+    const childInputs = {};
+    if (action.inputs && typeof action.inputs === 'object') {
+      for (const [key, spec] of Object.entries(action.inputs)) {
+        if (spec && typeof spec === 'object' && spec.default !== undefined && spec.default !== null) {
+          childInputs[key] = String(spec.default).trim();
+        }
+      }
+    }
+    if (step.with && typeof step.with === 'object') {
+      for (const [key, rawValue] of Object.entries(step.with)) {
+        const resolved = resolveActionExpression(rawValue, context);
+        if (resolved !== undefined) childInputs[key] = resolved;
+      }
+    }
+    const nextState = applySetupNodeState(currentState, rootDir, action.runs.steps, {
+      combo: context.combo,
+      inputs: childInputs,
+    }, depth + 1);
+    if (definitive) return nextState;
+    return nextState === 'node24' ? currentState : 'uncertain';
+  }
+  return currentState;
+}
+
+function collectExpandedPnpmInvocations(scripts, command, visited = new Set(), result = {
+  targeted: new Map(),
+  recursive: new Set(),
+  root: new Set(),
+}) {
+  const parsed = parsePnpmInvocations(command);
+  for (const [filter, scriptNames] of parsed.targeted.entries()) {
+    if (!result.targeted.has(filter)) result.targeted.set(filter, new Set());
+    for (const name of scriptNames) result.targeted.get(filter).add(name);
+  }
+  for (const name of parsed.recursive) result.recursive.add(name);
+  for (const name of parsed.root) {
+    result.root.add(name);
+    if (visited.has(name)) continue;
+    visited.add(name);
+    const body = scripts?.[name];
+    if (typeof body === 'string' && body.trim()) {
+      collectExpandedPnpmInvocations(scripts, body, visited, result);
+    }
+  }
+  return result;
+}
+
+function collectActiveLinuxNode24CiSteps(rootDir, workflow) {
+  const activeRuns = [];
+  if (!workflow || typeof workflow !== 'object' || !workflow.jobs || typeof workflow.jobs !== 'object') {
+    return activeRuns;
+  }
+  for (const job of Object.values(workflow.jobs)) {
+    if (!job || !Array.isArray(job.steps) || !isJobActive(job)) continue;
+    const combos = job.strategy?.matrix
+      ? expandActiveMatrixCombinations(job.strategy.matrix)
+      : [null];
+    const linuxCombos = combos.filter((combo) => isLinuxCombo(job, combo));
+    if (linuxCombos.length === 0) continue;
+
+    const explicitSetup = jobHasExplicitNodeSetup(rootDir, job.steps);
+    for (const combo of linuxCombos) {
+      const matrixNodeDisagrees = Boolean(combo && 'node' in combo && !isNode24Version(String(combo.node)));
+      let nodeState = explicitSetup
+        ? 'unset'
+        : (combo && 'node' in combo && isNode24Version(String(combo.node)) ? 'node24' : 'unset');
+
+      for (const step of job.steps) {
+        nodeState = advanceNodeStateForStep(nodeState, rootDir, step, { combo, inputs: {} });
+        if (!step || typeof step.run !== 'string') continue;
+        if (!isFailingStepAllowed(step['continue-on-error'])) continue;
+        if (!stepIfMatchesCombo(step.if, combo)) continue;
+        if (nodeState === 'node24' && !matrixNodeDisagrees) {
+          activeRuns.push(step.run);
+        }
+      }
+    }
+  }
+  return activeRuns;
+}
+
 export function findMissingCiQualificationHarness(rootDir) {
   const resolvedRoot = assertRootDirectory(rootDir);
   const workflow = readCiWorkflow(resolvedRoot);
-  const linuxTests = workflow?.jobs?.['linux-tests'];
-  const matrix = linuxTests?.strategy?.matrix;
-  const activeNode24Unit = expandActiveMatrixCombinations(matrix).some(
-    (combo) => String(combo.suite) === 'unit' && String(combo.node) === '24',
-  );
-  const jobActive = isJobActive(linuxTests);
-  const hasFailingQualificationStep = Array.isArray(linuxTests?.steps) && linuxTests.steps.some((step) => {
-    if (!/^pnpm[ \t]+(?:run[ \t]+)?test:qualification:harness$/u.test(String(step.run ?? '').trim())) return false;
-    if (!isFailingStepAllowed(step['continue-on-error'])) return false;
-    const cond = normalizeActionExpr(step.if);
-    return cond === ''
-      || /^matrix\.suite\s*==\s*'unit'$/u.test(cond)
-      || /^matrix\.suite\s*==\s*'unit'\s*&&\s*matrix\.node\s*==\s*'24'$/u.test(cond)
-      || /^matrix\.node\s*==\s*'24'\s*&&\s*matrix\.suite\s*==\s*'unit'$/u.test(cond);
-  });
+  const activeRuns = collectActiveLinuxNode24CiSteps(resolvedRoot, workflow);
+  const hasFailingQualificationStep = activeRuns.some((run) =>
+    parsePnpmInvocations(run).root.has('test:qualification:harness'));
 
-  return activeNode24Unit && jobActive && hasFailingQualificationStep
+  return hasFailingQualificationStep
     ? []
     : [{
       rule: 'missing-ci-qualification-harness',
       file: '.github/workflows/ci.yml',
-      message: '.github/workflows/ci.yml jobs.linux-tests does not run pnpm test:qualification:harness in its active Node 24 unit lane.',
-      remediation: "Add `run: pnpm test:qualification:harness` with `if: matrix.suite == 'unit' && matrix.node == '24'` (or `if: matrix.suite == 'unit'`) to `.github/workflows/ci.yml` `jobs.linux-tests` without excluding the Node 24 unit job or setting `continue-on-error: true`.",
+      message: '.github/workflows/ci.yml does not run pnpm test:qualification:harness in an active required Linux Node 24 job.',
+      remediation: 'Add an unconditional active failing `run: pnpm test:qualification:harness` step to a required Linux Node 24 job in `.github/workflows/ci.yml` (without excluding the job or setting `continue-on-error: true`).',
     }];
+}
+
+export function findMissingCiNode24UnitCoverage(rootDir) {
+  const resolvedRoot = assertRootDirectory(rootDir);
+  const workflow = readCiWorkflow(resolvedRoot);
+  if (!workflow) return [];
+  const rootPkg = readJsonIfExists(path.join(resolvedRoot, 'package.json'));
+  const scripts = rootPkg?.scripts ?? {};
+  const packagesDir = path.join(resolvedRoot, 'packages');
+  const activeRuns = collectActiveLinuxNode24CiSteps(resolvedRoot, workflow);
+  const combined = {
+    targeted: new Map(),
+    recursive: new Set(),
+    root: new Set(),
+  };
+  for (const run of activeRuns) {
+    collectExpandedPnpmInvocations(scripts, run, new Set(), combined);
+  }
+
+  const violations = [];
+  if (statSync(packagesDir, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const entry of readdirSync(packagesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory()) continue;
+      const pkg = readJsonIfExists(path.join(packagesDir, entry.name, 'package.json'));
+      if (!pkg) continue;
+      const hasTest = typeof pkg.scripts?.test === 'string' && pkg.scripts.test.trim().length > 0;
+      const hasUnit = typeof pkg.scripts?.['test:unit'] === 'string' && pkg.scripts['test:unit'].trim().length > 0;
+      if (!hasTest && !hasUnit) continue;
+
+      const pkgName = pkg.name;
+      const relDir = `packages/${entry.name}`;
+      const pkgScripts = combined.targeted.get(pkgName);
+      const covered = hasUnit
+        ? combined.recursive.has('test:unit') || combined.recursive.has('test') || pkgScripts?.has('test:unit') || pkgScripts?.has('test')
+        : combined.recursive.has('test') || pkgScripts?.has('test');
+      if (!covered) {
+        violations.push({
+          rule: 'missing-ci-package-unit-test',
+          file: '.github/workflows/ci.yml',
+          message: `.github/workflows/ci.yml required Linux Node 24 jobs omit unit tests for ${pkgName} (${relDir}).`,
+          remediation: `Ensure an active required Linux Node 24 job in .github/workflows/ci.yml executes "${hasUnit ? `pnpm --filter ${pkgName} test:unit` : `pnpm --filter ${pkgName} test`}" (directly or via a root script) without continue-on-error or conditional exclusion.`,
+        });
+      }
+    }
+  }
+
+  if (typeof scripts['test:workers'] === 'string' && scripts['test:workers'].trim() && !combined.root.has('test:workers')) {
+    violations.push({
+      rule: 'missing-ci-package-unit-test',
+      file: '.github/workflows/ci.yml',
+      message: '.github/workflows/ci.yml required Linux Node 24 jobs omit pnpm test:workers.',
+      remediation: 'Ensure an active required Linux Node 24 job in .github/workflows/ci.yml executes pnpm test:workers (directly or via a unit test script) without continue-on-error.',
+    });
+  }
+
+  return violations;
 }
 
 function inspectPluginTests(rootDir, validExceptionPaths) {
@@ -971,7 +1207,7 @@ function inspectScriptTests(rootDir, validExceptionPaths) {
   const ciInvocations = collectActiveCiInvocations(workflow);
   const ciTargets = [...ciInvocations.directNodeTestTargets];
   for (const scriptName of ciInvocations.rootScripts) {
-    if (scriptName === 'test:unit' || scriptName === 'test') continue;
+    if (scriptName === 'test:unit' || scriptName.startsWith('test:unit:') || scriptName === 'test') continue;
     ciTargets.push(...collectActiveNodeTestTargets(scripts, scriptName));
   }
   const ciMatchers = ciTargets.map(globToRegExp);
@@ -1032,6 +1268,7 @@ export function checkTestWiring({ root = DEFAULT_ROOT, today, exceptions } = {})
   const staticCheckViolations = findMissingStaticChecks(resolvedRoot);
   const ciStaticViolations = findMissingCiStaticCheck(resolvedRoot);
   const ciQualificationViolations = findMissingCiQualificationHarness(resolvedRoot);
+  const ciNode24UnitViolations = findMissingCiNode24UnitCoverage(resolvedRoot);
 
   const pluginReport = inspectPluginTests(resolvedRoot, validByPath);
   const nativeToolReport = inspectNativeToolTests(resolvedRoot, validByPath);
@@ -1081,6 +1318,7 @@ export function checkTestWiring({ root = DEFAULT_ROOT, today, exceptions } = {})
       ...staticCheckViolations,
       ...ciStaticViolations,
       ...ciQualificationViolations,
+      ...ciNode24UnitViolations,
       ...pluginReport.violations,
       ...nativeToolReport.violations,
       ...scriptReport.violations,

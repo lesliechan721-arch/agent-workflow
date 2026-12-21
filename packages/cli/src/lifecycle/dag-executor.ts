@@ -16,7 +16,8 @@ import { awHomeMutationEpoch, isActiveAwHomeMutationToken, type AwHomeMutationTo
 import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { executeCheckedScopedInstall, executeScopedRecovery, refreshRecoveryNativePreviews } from './scoped-delivery.js';
 import type { CheckedPortableProgress, JointRecoveryState, RecoveryPlan } from './operation-types.js';
-import { createInstallAdmission, runInstallTasks, type InstallResource, type InstallTask } from '../recovery/install-concurrency.js';
+import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/cli-metadata';
+import { createInstallAdmission, runInstallTasks, type InstallAdmission, type InstallResource, type InstallTask } from '../recovery/install-concurrency.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
 import { createOperationPlan, type OperationPlan } from '../commands/operation-plan.js';
 import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
@@ -356,10 +357,27 @@ export async function executeJointInstall(options: {
     }
   }
 
+  const allowedWaitLabels = new Set<string>([...PLATFORM_TARGETS, 'commands', 'shared']);
+  const onAdmissionWait = options.runtime.debugLogger
+    ? ({ label, waitMs }: { label?: string; resources: readonly InstallResource[]; waitMs: number }) => {
+        const platform = label && allowedWaitLabels.has(label) ? label : 'shared';
+        void Promise.resolve().then(() => options.runtime.debugLogger!.log({
+          type: 'dag.admission.writeWait',
+          level: 'debug',
+          target: 'debugLog',
+          data: { platform, waitMs: Number(waitMs.toFixed(2)) },
+        })).catch(() => undefined);
+      }
+    : undefined;
   const stop = new AbortController();
   const signal = options.runtime.signal ? AbortSignal.any([options.runtime.signal, stop.signal]) : stop.signal;
-  const admission = createInstallAdmission({ signal });
-  const transitionAdmission = createInstallAdmission({ signal });
+  const admission = createInstallAdmission({ signal, onWait: onAdmissionWait });
+  const transitionAdmission = createInstallAdmission({ signal, onWait: onAdmissionWait });
+  const labeledAdmission = (label: string): InstallAdmission => ({
+    get exclusiveGeneration() { return admission.exclusiveGeneration; },
+    run: (resources, action, callSignal, explicitLabel) =>
+      admission.run(resources, action, callSignal, explicitLabel ?? label),
+  });
   const portableProgress: CheckedPortableProgress = { completed: [], failed: [] };
   const failed = new Set<string>();
   const produced = new Map<PackageTarget, CommandProducerResult[]>();
@@ -467,7 +485,7 @@ export async function executeJointInstall(options: {
   async function applyStandalone(entry: PackageTarget, callerAgent?: AgentId): Promise<void> {
     const awHome = children[0]?.context.awHome;
     await admission.run(awHome ? [{ kind: 'path', value: path.join(awHome, 'commands') }] : [{ kind: 'exclusive' }],
-      () => applyPackage(entry, callerAgent));
+      () => applyPackage(entry, callerAgent), undefined, 'commands');
   }
   const receipts = new Map<InstallGroup, RecoveryReceipt>();
   const confirmedProvider = (status: RecoveryStatus, check: ProviderCheck, copy: 'owned' | 'absent') =>
@@ -536,7 +554,7 @@ export async function executeJointInstall(options: {
     };
     if (observeContext && observeCwd) {
       await runWithInventoryReadAdmission(
-        admission,
+        labeledAdmission(position.agent),
         {
           cwd: observeCwd,
           env: observeContext.env,
@@ -565,7 +583,7 @@ export async function executeJointInstall(options: {
     const observeCwd = observeContext?.projectRoot ?? observeContext?.executionCwd;
     const current = () => observeContext && observeCwd
       ? runWithInventoryReadAdmission(
-          admission,
+          labeledAdmission(check.target),
           {
             cwd: observeCwd,
             env: observeContext.env,
@@ -615,7 +633,7 @@ export async function executeJointInstall(options: {
         // The reviewed writer rechecks ownership immediately before retirement.
         // Keep lock order transitionAdmission -> admission so surplus cleanup shares leaf exclusion with siblings.
         const receipt = await transitionAdmission.run([{ kind: 'key', value: `cleanup:${check.target}` }], () =>
-          executeScopedRecovery(cleanup, { yes: options.yes, runtime }));
+          executeScopedRecovery(cleanup, { yes: options.yes, runtime }), undefined, check.target);
         receipts.set(group, receipt);
         state(old, 'completed');
         if (!receipt.ok) { block('providerSwitchCleanupFailed'); return; }
@@ -672,6 +690,7 @@ export async function executeJointInstall(options: {
           return migration ? [[target.pluginId, migration] as const] : [];
         }));
         const childRuntime: RebuildCommandRuntime = { ...runtime,
+          installAdmission: labeledAdmission(platform),
           batchInstallPlatform: child.runtime.batchInstallPlatform ?? (child.command === 'cleanup' && platform !== 'generic'
             ? platform : undefined),
           codexActivationMigrations: migrations,
@@ -711,7 +730,7 @@ export async function executeJointInstall(options: {
         };
         const receipt = await measureRecoveryPerformanceStage(runtime, 'recovery.child.execute', () =>
           options.transitionDispatch && !generic
-            ? transitionAdmission.run(nativeTransitionResources(child), execute)
+            ? transitionAdmission.run(nativeTransitionResources(child), execute, undefined, platform)
             : execute());
         receipts.set(group, receipt);
         for (const target of receipt.targetResults) {

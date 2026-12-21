@@ -7,7 +7,7 @@ import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-sourc
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
-import { renderPublicResult } from '../../src/output/public-result.js';
+import { renderPublicResult } from '../../src/output/render/views/index.js';
 
 async function invoke(args: string[], options: Parameters<typeof runCli>[1] = {}) {
   let stdout = '';

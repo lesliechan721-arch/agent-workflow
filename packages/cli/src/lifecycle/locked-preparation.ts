@@ -354,6 +354,12 @@ function childEvidence(child: RecoveryPlan): string {
     command: child.command, scope: child.options.scope, rebuildTargets: child.options.rebuildTargets,
     targets: child.receipt.targetResults.map((target) => [unitActionId(target), target.blockers.map((error) => error.code)]),
     native: child.nativeGroups.map((group) => [group.command, group.pluginIds, group.preview.operationPlan && createOperationPlan(group.preview.operationPlan).planFingerprint]),
+    staticHealthyNoop: child.staticHealthyNoopTargets?.map((entry) => [
+      entry.pluginId, entry.platform, entry.scope,
+      entry.bindings.map((binding) => [binding.id, binding.physicalKey, binding.activationKey]),
+      entry.clientProducts,
+      entry.expectedDeployments,
+    ]),
     portable: child.portableGroups.map((group) => [group.options.selector, group.logicalIdentity, group.generation, group.evidenceDigest,
       group.targets.map((target) => [target.physicalPath, target.sourcePath, target.providerPluginId, target.observation,
         target.disposition, target.ownership, target.expectedDigest, target.configDigest, target.observationEvidence?.evidenceDigest])]),
@@ -403,6 +409,12 @@ export function executionGraphMatches(graph: ActionGraph | undefined, children: 
             if (entry.disposition === 'remove' ? entry.observation !== 'absent' : entry.observation !== 'satisfied' || rebuild) return false;
           }
         }
+      }
+      const staticNoop = child.staticHealthyNoopTargets?.find((entry) =>
+        entry.pluginId === target.pluginId && entry.platform === target.agent && entry.scope === target.scope);
+      if (staticNoop) {
+        if ((node.action !== 'keep' && node.action !== 'no-write-settle') || staticNoop.bindings.length === 0) return false;
+        if (staticNoop.bindings.some((binding) => !node.physicalKeys.includes(binding.physicalKey))) return false;
       }
       const native = child.nativeGroups.flatMap((group) => group.preview.operationPlan?.deploymentPlans ?? [])
         .filter(({ binding }) => binding.plugin.pluginId === target.pluginId && binding.platform === target.agent

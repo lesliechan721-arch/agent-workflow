@@ -646,6 +646,7 @@ describe('public plugin lifecycle', () => {
     const installed = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true });
     expect(installed.status, JSON.stringify(installed)).toBe('success');
     const stages: string[] = [];
+    const staticSkips: string[] = [];
     let finalRead = false;
     let finalLists = 0;
     const synced = await runPublicLifecycle('sync', ['team/demo'], { ...location, yes: true }, {
@@ -655,6 +656,9 @@ describe('public plugin lifecycle', () => {
       },
       debugLogger: { log(event) {
         if (event.data?.name === 'recovery.status' && event.data.phase === 'start') finalRead = true;
+        if (event.type === 'recovery.sync.skipStaticHealthyBuild' && typeof event.data?.pluginId === 'string') {
+          staticSkips.push(event.data.pluginId);
+        }
         if (event.type === 'performance:stage' && event.data?.phase === 'success'
           && typeof event.data.name === 'string') stages.push(event.data.name);
       } },
@@ -665,7 +669,8 @@ describe('public plugin lifecycle', () => {
     }));
     expect(stages.filter((name) => name === 'recovery.plan')).toHaveLength(1);
     expect(stages).not.toContain('recovery.locked.recheck');
-    expect(stages.filter((name) => name === 'target.build')).toHaveLength(1);
+    expect(stages.filter((name) => name === 'target.build')).toHaveLength(0);
+    expect(staticSkips).toEqual(['team/demo']);
     expect(finalRead).toBe(true);
     expect(finalLists).toBe(0);
   });

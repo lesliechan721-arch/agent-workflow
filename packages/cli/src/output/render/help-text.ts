@@ -1,5 +1,5 @@
 import { renderShellCommand } from '../equivalent-command.js';
-import { paint, plainText, type RenderOptions } from './style.js';
+import { paint, plainText, type RenderOptions } from './terminal.js';
 
 export interface HelpData {
   command: string;

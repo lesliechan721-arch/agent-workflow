@@ -1909,6 +1909,35 @@ describe('plugin test native preparation', () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
+  it('isolates single-batch test writes from plugin source without creating an extra bundle copy', async () => {
+    const repoRoot = await makeTempRepo();
+    await configureTestManifest({
+      repoRoot,
+      platforms: ['codex'],
+      testEntries: ['./scripts/single-batch.test.mjs'],
+    });
+    await writeNodeTestFile(repoRoot, 'fixture-data.mjs', 'export default "original";\n');
+    await writeNodeTestFile(repoRoot, 'single-batch.test.mjs', [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'import data from "./fixture-data.mjs";',
+      'test("single batch isolates mutations from sourceRoot", () => {',
+      '  assert.equal(data, "original");',
+      '  assert.notEqual(process.env.AW_PLUGIN_ROOT, process.env.AW_PLUGIN_SOURCE_ROOT);',
+      '  fs.writeFileSync(new URL("./fixture-data.mjs", import.meta.url), "export default \\"mutated\\";\\n", "utf8");',
+      '  const sourceBytes = fs.readFileSync(path.join(process.env.AW_PLUGIN_SOURCE_ROOT, "scripts", "fixture-data.mjs"), "utf8");',
+      '  assert.equal(sourceBytes, "export default \\"original\\";\\n");',
+      '});',
+    ].join('\n'));
+    const output = captureOutput();
+    const code = await runPluginScriptTests(['git-commit', '--platform', 'codex'], { repoRoot, ...output });
+    expect(code, output.readStdout() + output.readStderr()).toBe(0);
+    expect(output.readStdout()).toContain('git-commit / codex: passed (1 test file)');
+    expect(await fs.readFile(pluginScriptPath(repoRoot, 'fixture-data.mjs'), 'utf8')).toBe('export default "original";\n');
+  });
+
   // Test Value Gate: pnpm plugin:test must reject missing or invalid CLI arguments
   // before spending seconds compiling TypeScript and embedding native runtime assets.
   it('fails fast on invalid plugin:test arguments before running compile steps', async () => {

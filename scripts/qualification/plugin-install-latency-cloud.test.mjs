@@ -10,6 +10,11 @@ import { promisify } from 'node:util';
 import { clients, repoRoot } from './native-platform-runtime.mjs';
 import { cloudCatalog } from './plugin-install-latency-catalog.mjs';
 import { verifySample } from './plugin-install-latency-matrix.mjs';
+import {
+  inferNativeAgentFromInvocation,
+  isWindowsPowerShellProcess,
+  summarizeLatencyBreakdown,
+} from './plugin-install-latency-observation.mjs';
 
 const exec = promisify(execFile);
 const script = fileURLToPath(new URL('./plugin-install-latency-cloud.mjs', import.meta.url));
@@ -56,7 +61,7 @@ else if (action === 'marketplace' && id === 'list') {
     plugins[id] = [{ scope: 'user', version, installPath }];
   }
   write(registry, { version: 2, plugins });
-  write(settings, { enabledPlugins: { ...enabledPlugins, [id]: !['disable', 'uninstall'].includes(action) } });
+  write(settings, { ...read(settings), enabledPlugins: { ...enabledPlugins, [id]: !['disable', 'uninstall'].includes(action) } });
 } else process.exit(1);
 `;
   if (process.platform === 'win32') {
@@ -140,13 +145,153 @@ test('current staging Catalog supports all paired bundles and a real budgetProfi
   const context = { scenario, caseName: 'config-apply', host: report.host,
     arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4 },
     plan: { mode: 'paired', activeDigest, clientVersions: { claude: clients.claude.version } } };
-  const { issues } = verifySample(report, context);
+  const { issues, metrics } = verifySample(report, context);
   assert.deepEqual(issues, [], JSON.stringify({ issues, clients: report.measuredClients }));
   assert.equal(report.completeReceipt.data.effective.values.budgetProfile, 'quality');
+  assert.ok(metrics.operationBreakdown.versionProbes.count > 0);
+  assert.ok(metrics.operationBreakdown.listQueries.count > 0);
+  assert.ok(metrics.operationBreakdown.nativeWrites.count > 0);
+  assert.equal(typeof metrics.operationBreakdown.windowsPowerShellStarts, 'number');
+  assert.equal(typeof metrics.operationBreakdown.writeConcurrencyWaitMs, 'number');
+  assert.ok(metrics.operationBreakdownByTarget.claude.versionProbes.count > 0);
+  assert.ok(Object.keys(metrics.stageBreakdown).length > 0);
   const [skill] = report.skillOutputs.outputs;
   assert.notEqual(skill.files['SKILL.md'], report.beforeProfiles[skill.path]);
   skill.files['SKILL.md'] = report.beforeProfiles[skill.path];
   assert.deepEqual(verifySample(report, context).issues, ['official/agent-subagent:claude rendered budget profile did not change']);
+});
+
+test('dynamic-sync-noop verifies dynamic + fragment plugins and desensitized telemetry breakdown', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-dyn-noop-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const catalog = path.join(root, 'catalog');
+  const { activeDigest } = await materializeCurrentStagingCatalog(catalog);
+  const output = path.join(root, 'dynamic-sync-noop.json');
+  await installFixtureClaude(root);
+  const gitName = process.platform === 'win32' ? 'git.exe' : 'git';
+  const paths = process.env.PATH.split(path.delimiter).filter(path.isAbsolute);
+  const gitBin = (await Promise.all(paths.map(async (dir) =>
+    fs.access(path.join(dir, gitName)).then(() => dir, () => null)))).find(Boolean);
+  assert.ok(gitBin);
+  const env = { ...process.env, PATH: [root, path.dirname(process.execPath), gitBin, ...(process.platform === 'win32'
+    ? [path.join(process.env.SystemRoot, 'System32')] : ['/bin', '/usr/bin'])].join(path.delimiter) };
+  const scenario = {
+    scenario: 'dynamic-sync-noop',
+    targets: ['claude', 'generic'],
+    plugins: ['agent-subagent', 'agent-advisor'],
+    declarations: 'empty',
+    entry: 'cli',
+  };
+  await exec(process.execPath, [path.join(repoRoot, 'scripts/qualification/plugin-install-latency.mjs'),
+    '--build-root', repoRoot, '--catalog', catalog, '--expected-active-digest', activeDigest, '--output', output,
+    '--target', 'claude', '--target', 'generic',
+    '--plugin', 'agent-subagent', '--plugin', 'agent-advisor',
+    '--scenario', 'dynamic-sync-noop', '--declarations', 'empty'], { env });
+  const report = JSON.parse(await fs.readFile(output, 'utf8'));
+  const context = { scenario, caseName: 'dynamic-sync-noop', host: report.host,
+    arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4 },
+    plan: { mode: 'paired', activeDigest, clientVersions: { claude: clients.claude.version } } };
+  const { issues, metrics } = verifySample(report, context);
+  assert.deepEqual(issues, [], JSON.stringify({ issues, clients: report.measuredClients }));
+  assert.equal(report.completeReceipt.data.changes.outputs, 'none');
+  const advisorFixture = report.skillOutputs.fixtures.find((item) => item.skill === 'consult-advisor');
+  const advisorOutput = report.skillOutputs.outputs.find((item) => item.skill === 'consult-advisor' && item.path.startsWith('claude/'));
+  assert.ok(advisorFixture && advisorOutput);
+  assert.notEqual(advisorOutput.files['SKILL.md'], advisorFixture.files['SKILL.md']);
+  assert.deepEqual(advisorOutput.files, report.beforeSkillDigests[advisorOutput.path]);
+  // Desensitized telemetry must never contain raw sandbox paths or CLI flags.
+  const serializedTelemetry = JSON.stringify({
+    operationBreakdown: metrics.operationBreakdown,
+    operationBreakdownByTarget: metrics.operationBreakdownByTarget,
+    stageBreakdown: metrics.stageBreakdown,
+  });
+  assert.doesNotMatch(serializedTelemetry, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')));
+  assert.doesNotMatch(serializedTelemetry, /--value-json|CLAUDE_CONFIG_DIR/u);
+  // Fail closed when rendered dynamic output drifts across sync.
+  const original = report.beforeSkillDigests[advisorOutput.path]['SKILL.md'];
+  report.beforeSkillDigests[advisorOutput.path]['SKILL.md'] = '0'.repeat(64);
+  assert.ok(verifySample(report, context).issues.some((msg) => msg.includes('rendered output changed during dynamic-sync-noop')));
+  report.beforeSkillDigests[advisorOutput.path]['SKILL.md'] = original;
+});
+
+test('summarizeLatencyBreakdown aggregates Windows PowerShell starts, npm shims, failures, target.build, and sanitizes keys', async () => {
+  const { installationInvocation } = await import('../../packages/cli/dist/src/platforms/discovery.js');
+  const jsShimInvocation = await installationInvocation({
+    id: JSON.stringify(['claude', 'cli', '/tmp/fake/cli.js', '/tmp/claude']),
+    product: 'cli',
+    version: '2.1.12',
+    availability: 'available',
+    reasonCodes: [],
+    entry: { kind: 'cli', executable: '/tmp/fake/cli.js', configRoot: '/tmp/claude' },
+  }, { cwd: repoRoot, env: process.env }, ['--version']);
+  assert.equal(jsShimInvocation.agentKind, 'claude');
+  assert.equal(inferNativeAgentFromInvocation(jsShimInvocation), 'claude');
+  assert.equal(inferNativeAgentFromInvocation({
+    command: 'C:\\Program Files\\nodejs\\node.exe',
+    args: ['C:\\Users\\runner\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js', '--version'],
+  }), 'claude');
+  assert.equal(inferNativeAgentFromInvocation({
+    command: 'C:\\Program Files\\nodejs\\node.exe',
+    args: ['C:\\Users\\runner\\AppData\\Roaming\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js', '--version'],
+  }), 'pi');
+  assert.equal(isWindowsPowerShellProcess({
+    label: 'aw-windows-job.exe',
+    systemRole: 'windows-job-helper',
+    nativeLabel: 'powershell.exe',
+  }), true);
+
+  const summary = summarizeLatencyBreakdown({
+    scenario: 'install',
+    measuredTargets: ['claude', 'codex', 'pi', 'generic'],
+    measuredClients: { claude: [{ executable: '/tmp/secret-user/claude' }], codex: [{ executable: 'C:\\secret\\codex.exe' }] },
+    writeConcurrencyWaitMs: 42.346,
+    writeConcurrencyWaitByPlatform: { codex: 30.123, '/private/leak': 12.222 },
+    stages: {
+      review: {
+        processes: [
+          { label: 'powershell.exe', systemRole: 'windows-powershell', startedMs: 10, finishedMs: 90 },
+          { label: 'aw-windows-job.exe', systemRole: 'windows-job-helper', nativeLabel: 'powershell.exe', startedMs: 91, finishedMs: 99 },
+          { label: 'node.exe --version', nativeLabel: 'node.exe --version', nativeAgent: 'claude', startedMs: 100, finishedMs: 145.5 },
+          { label: 'node.exe --version', nativeLabel: 'node.exe --version', nativeAgent: 'pi', startedMs: 146, finishedMs: 150 },
+          { label: 'codex plugin list', nativeLabel: 'codex plugin list', nativeAgent: 'codex', startedMs: 150, finishedMs: 210.25 },
+        ],
+      },
+      execute: {
+        processes: [
+          { label: 'codex plugin add', nativeLabel: 'codex plugin add', nativeAgent: 'codex', startedMs: 300, finishedMs: 480 },
+        ],
+      },
+    },
+    recoveryStages: [
+      { name: 'recovery.plan', event: 'start' },
+      { name: 'recovery.plan', event: 'success', durationMs: 120.4 },
+      { name: 'target.build', event: 'success', durationMs: 14.2 },
+      { name: 'recovery.status', event: 'failure', durationMs: 85.1 },
+      { name: '/unsafe/path', event: 'success', durationMs: 999 },
+    ],
+  });
+  assert.deepEqual(summary.operationBreakdown, {
+    versionProbes: { count: 2, totalMs: 49.5 },
+    listQueries: { count: 1, totalMs: 60.25 },
+    nativeWrites: { count: 1, totalMs: 180 },
+    windowsPowerShellStarts: 2,
+    writeConcurrencyWaitMs: 42.35,
+  });
+  assert.deepEqual(summary.operationBreakdownByTarget.claude.versionProbes, { count: 1, totalMs: 45.5 });
+  assert.deepEqual(summary.operationBreakdownByTarget.pi.versionProbes, { count: 1, totalMs: 4 });
+  assert.deepEqual(summary.operationBreakdownByTarget.codex, {
+    versionProbes: { count: 0, totalMs: 0 },
+    listQueries: { count: 1, totalMs: 60.25 },
+    nativeWrites: { count: 1, totalMs: 180 },
+    writeConcurrencyWaitMs: 30.12,
+  });
+  assert.deepEqual(summary.stageBreakdown, {
+    'recovery.plan': { count: 1, totalMs: 120.4 },
+    'target.build': { count: 1, totalMs: 14.2 },
+    'recovery.status': { count: 1, totalMs: 85.1 },
+  });
+  assert.equal(Object.hasOwn(summary.writeConcurrencyWaitByPlatform, '/private/leak'), false);
+  assert.equal(JSON.stringify(summary).includes('secret'), false);
 });
 
 test('offline paired plan accepts nested independent checkouts and never rewrites builds', async (t) => {
@@ -196,6 +341,11 @@ test('offline paired plan accepts nested independent checkouts and never rewrite
   assert.deepEqual(second.plan.arms.baseline, arms.baseline);
   assert.notEqual(second.plan.arms.candidate.artifactDigest, arms.candidate.artifactDigest);
   assert.equal(await fs.readFile(path.join(candidate, entry), 'utf8'), 'export default 3;');
+  const dynamicPlan = await plan('dynamic-opencode', '--scenario', 'dynamic-sync-noop', '--include-opencode');
+  assert.equal(dynamicPlan.schedule.length, 10);
+  assert.deepEqual(dynamicPlan.caseDetails['dynamic-sync-noop'].plugins, ['agent-subagent', 'agent-advisor']);
+  assert.deepEqual(dynamicPlan.caseDetails['dynamic-sync-noop'].targets, ['claude', 'pi', 'codex', 'opencode', 'generic']);
+  assert.equal(dynamicPlan.plan.clientVersions.opencode, clients.opencode.version);
   await t.test('rejects a nested build borrowing the enclosing Git checkout', async () => {
     const nested = path.join(candidate, 'copied-build');
     await fs.cp(path.join(baseline, 'packages'), path.join(nested, 'packages'), { recursive: true });

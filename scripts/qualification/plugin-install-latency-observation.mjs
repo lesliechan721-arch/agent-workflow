@@ -15,6 +15,182 @@ export function commandLabel({ command, args }) {
   return [path.basename(command), ...words].join(' ');
 }
 
+const readOptions = new Set(['--help', '--version', '-h', '-v', 'version', 'help']);
+const inventoryWords = new Set(['list', 'ls', 'inspect', 'GET']);
+const mutationWords = new Set(['add', 'install', 'update', 'enable', 'disable', 'remove', 'uninstall']);
+const allowedTargets = new Set(['antigravity', 'claude', 'codex', 'copilot', 'generic', 'grok', 'opencode', 'pi']);
+const allowedWaitPlatforms = new Set([...allowedTargets, 'commands', 'shared']);
+const powerShellPattern = /^(?:powershell|pwsh)(?:\.exe)?$/iu;
+const nodeExecutablePattern = /^node(?:\.(?:exe|cmd|bat))?$/iu;
+const packageTargetHints = [
+  ['/@anthropic-ai/claude-code/', 'claude'],
+  ['/@earendil-works/pi-coding-agent/', 'pi'],
+  ['/opencode-ai/', 'opencode'],
+  ['/@github/copilot/', 'copilot'],
+  ['/@xai-official/grok/', 'grok'],
+  ['/@openai/codex/', 'codex'],
+];
+const binaryTargetByBase = new Map([
+  ['claude', 'claude'],
+  ['codex', 'codex'],
+  ['agy', 'antigravity'],
+  ['antigravity', 'antigravity'],
+  ['opencode', 'opencode'],
+  ['opencode-cli', 'opencode'],
+  ['pi', 'pi'],
+  ['copilot', 'copilot'],
+  ['grok', 'grok'],
+]);
+
+export function inferNativeAgentFromInvocation(invocation) {
+  if (typeof invocation?.agentKind === 'string' && allowedTargets.has(invocation.agentKind)) {
+    return invocation.agentKind;
+  }
+  const commandBase = path.posix.basename(String(invocation?.command ?? '').replaceAll('\\', '/')).toLowerCase();
+  const strippedCommand = commandBase.replace(/\.(?:exe|cmd|bat|com)$/u, '');
+  if (binaryTargetByBase.has(strippedCommand)) return binaryTargetByBase.get(strippedCommand);
+  if (nodeExecutablePattern.test(commandBase) && typeof invocation?.args?.[0] === 'string') {
+    const normalizedScript = invocation.args[0].replaceAll('\\', '/').toLowerCase();
+    for (const [marker, target] of packageTargetHints) {
+      if (normalizedScript.includes(marker)) return target;
+    }
+    const scriptBase = path.posix.basename(normalizedScript).replace(/\.(?:[cm]?js)$/u, '');
+    if (binaryTargetByBase.has(scriptBase)) return binaryTargetByBase.get(scriptBase);
+  }
+  return null;
+}
+
+export function sanitizeWaitPlatform(value) {
+  return typeof value === 'string' && allowedWaitPlatforms.has(value) ? value : 'shared';
+}
+
+export function classifyNativeOperation(call, nativeExecutables) {
+  if (!call?.nativeLabel) return null;
+  const [executable, ...words] = call.nativeLabel.split(' ');
+  if (!call.nativeAgent && !nativeExecutables.has(executable.toLowerCase())) return null;
+  if (words.some((word) => readOptions.has(word))) return 'probe';
+  if (words.some((word) => inventoryWords.has(word))) return 'inventory';
+  if (words.some((word) => mutationWords.has(word))) return 'mutation';
+  return 'unclassified';
+}
+
+export function isWindowsPowerShellProcess(call) {
+  if (!call) return false;
+  if (call.systemRole === 'windows-powershell') return true;
+  const labelExec = String(call.label ?? '').split(' ')[0] ?? '';
+  const nativeExec = String(call.nativeLabel ?? '').split(' ')[0] ?? '';
+  return powerShellPattern.test(labelExec) || powerShellPattern.test(nativeExec);
+}
+
+function roundMs(value) {
+  return Number(Math.max(0, value).toFixed(2));
+}
+
+function emptyOpStats() {
+  return {
+    versionProbes: { count: 0, totalMs: 0 },
+    listQueries: { count: 0, totalMs: 0 },
+    nativeWrites: { count: 0, totalMs: 0 },
+  };
+}
+
+/**
+ * Aggregate strictly desensitized per-operation, per-target and per-stage latency
+ * telemetry from a qualification sample report (safe for public summary.json).
+ */
+export function summarizeLatencyBreakdown(report) {
+  const stages = report.scenario === 'config-apply' ? ['execute'] : ['review', 'execute'];
+  const processes = stages.flatMap((stage) => report.stages?.[stage]?.processes ?? []);
+  const measuredTargets = (report.measuredTargets ?? []).filter((target) => allowedTargets.has(target));
+  const targetByExecutable = new Map();
+  const nativeExecutables = new Set();
+  for (const target of measuredTargets.filter((item) => item !== 'generic')) {
+    const names = [
+      target,
+      ...(target === 'antigravity' ? ['agy'] : []),
+      ...(report.measuredClients?.[target] ?? []).flatMap((entry) =>
+        entry?.executable ? [path.basename(entry.executable).toLowerCase()] : []),
+    ];
+    for (const base of names) {
+      for (const variant of [base, `${base}.exe`, `${base}.cmd`]) {
+        nativeExecutables.add(variant);
+        targetByExecutable.set(variant, target);
+      }
+    }
+  }
+  const totals = emptyOpStats();
+  const byTarget = Object.fromEntries(measuredTargets.map((target) => [target, emptyOpStats()]));
+  const bucketFor = {
+    probe: 'versionProbes',
+    inventory: 'listQueries',
+    mutation: 'nativeWrites',
+  };
+  let windowsPowerShellStarts = 0;
+  for (const row of processes) {
+    if (isWindowsPowerShellProcess(row)) windowsPowerShellStarts += 1;
+    const kind = classifyNativeOperation(row, nativeExecutables);
+    const bucket = kind ? bucketFor[kind] : undefined;
+    if (!bucket) continue;
+    const durationMs = row.finishedMs !== null && Number.isFinite(row.finishedMs) && Number.isFinite(row.startedMs)
+      ? Math.max(0, row.finishedMs - row.startedMs) : 0;
+    totals[bucket].count += 1;
+    totals[bucket].totalMs += durationMs;
+    const rawExec = String(row.nativeLabel ?? '').split(' ')[0]?.toLowerCase() ?? '';
+    const agent = (typeof row.nativeAgent === 'string' && allowedTargets.has(row.nativeAgent) ? row.nativeAgent : null)
+      ?? targetByExecutable.get(rawExec)
+      ?? null;
+    if (agent && Object.hasOwn(byTarget, agent)) {
+      byTarget[agent][bucket].count += 1;
+      byTarget[agent][bucket].totalMs += durationMs;
+    }
+  }
+  const waitTotalMs = Number.isFinite(report.writeConcurrencyWaitMs) ? roundMs(report.writeConcurrencyWaitMs) : 0;
+  const rawWaitByPlatform = report.writeConcurrencyWaitByPlatform ?? {};
+  const waitByPlatform = Object.fromEntries(
+    Object.entries(rawWaitByPlatform)
+      .filter(([key, value]) => allowedWaitPlatforms.has(key) && Number.isFinite(value))
+      .map(([key, value]) => [key, roundMs(value)]),
+  );
+  const roundOps = (ops) => ({
+    versionProbes: { count: ops.versionProbes.count, totalMs: roundMs(ops.versionProbes.totalMs) },
+    listQueries: { count: ops.listQueries.count, totalMs: roundMs(ops.listQueries.totalMs) },
+    nativeWrites: { count: ops.nativeWrites.count, totalMs: roundMs(ops.nativeWrites.totalMs) },
+  });
+  const operationBreakdown = {
+    ...roundOps(totals),
+    windowsPowerShellStarts,
+    writeConcurrencyWaitMs: waitTotalMs,
+  };
+  const operationBreakdownByTarget = Object.fromEntries(
+    Object.entries(byTarget).map(([target, ops]) => [
+      target,
+      {
+        ...roundOps(ops),
+        ...(Object.hasOwn(waitByPlatform, target) ? { writeConcurrencyWaitMs: waitByPlatform[target] } : {}),
+      },
+    ]),
+  );
+  const stageBreakdown = {};
+  for (const entry of report.recoveryStages ?? []) {
+    if (!entry || typeof entry.name !== 'string') continue;
+    if (entry.name !== 'target.build' && !/^(?:recovery|status)\.[a-zA-Z0-9._-]+$/u.test(entry.name)) continue;
+    if (entry.event !== 'success' && entry.event !== 'failure' && entry.event !== 'error') continue;
+    const durationMs = Number.isFinite(entry.durationMs) ? Math.max(0, entry.durationMs) : 0;
+    const slot = stageBreakdown[entry.name] ??= { count: 0, totalMs: 0 };
+    slot.count += 1;
+    slot.totalMs += durationMs;
+  }
+  for (const slot of Object.values(stageBreakdown)) {
+    slot.totalMs = roundMs(slot.totalMs);
+  }
+  return {
+    operationBreakdown,
+    operationBreakdownByTarget,
+    stageBreakdown,
+    ...(Object.keys(waitByPlatform).length ? { writeConcurrencyWaitByPlatform: waitByPlatform } : {}),
+  };
+}
+
 // Observe direct children of the qualification worker, including system tools
 // launched outside the native runner. Do not record arguments or environment.
 export function observeProcesses(currentStage) {
@@ -27,6 +203,7 @@ export function observeProcesses(currentStage) {
     const executable = path.basename(options.file).toLowerCase();
     const psOutput = executable === 'ps' && options.args.at(-1);
     const systemRole = executable === 'aw-windows-job.exe' ? 'windows-job-helper'
+      : powerShellPattern.test(executable) ? 'windows-powershell'
       : psOutput === 'pid=,ppid=,pgid=,state=,lstart=,command=' ? 'posix-marker-scan'
       : psOutput === 'pid=,ppid=,pgid=,state=,lstart=' ? 'posix-identity-scan'
       : undefined;

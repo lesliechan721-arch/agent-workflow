@@ -423,4 +423,51 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
       loadedStandalone: true,
     })
   })
+
+  it('defers loading re2-wasm until a configuration pattern is actually evaluated and keeps cli-metadata zero-dep', () => {
+    const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+    const probe = `
+      import { createRequire } from 'node:module';
+      const req = createRequire(import.meta.url);
+      const hasLoaded = (fragment) => Object.keys(req.cache).some((id) => id.includes(fragment));
+      const meta = await import('@lesliechan721/aw-plugin-core/cli-metadata');
+      const metaLoadedHeavy = hasLoaded('re2-wasm') || hasLoaded('ajv') || hasLoaded('yaml') || hasLoaded('fs-extra');
+      const manifest = await import('@lesliechan721/aw-plugin-core/manifest');
+      const re2BeforePattern = hasLoaded('re2-wasm');
+      const compiled = manifest.compilePluginConfigDefinition({
+        schemaVersion: 5,
+        fields: { tag: { type: 'string', validation: { pattern: '^[a-z]+$', maxLength: 64 } } },
+      });
+      const validErrors = manifest.validatePluginConfigValue(compiled.fields.tag, 'alpha');
+      const invalidErrors = manifest.validatePluginConfigValue(compiled.fields.tag, '123');
+      const re2AfterPattern = hasLoaded('re2-wasm');
+      console.log(JSON.stringify({
+        platformTargets: meta.PLATFORM_TARGETS.length,
+        localeOk: meta.isPluginLocaleTag('zh-CN'),
+        localeBad: meta.isPluginLocaleTag('bad_locale'),
+        surfaces: meta.PLUGIN_AUTHORING_CAPABILITY_SURFACES.length,
+        metaLoadedHeavy,
+        re2BeforePattern,
+        re2AfterPattern,
+        validCount: validErrors.length,
+        invalidCount: invalidErrors.length,
+      }));
+    `
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+      cwd: packageRoot, encoding: 'utf8',
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(JSON.parse(result.stdout.trim())).toEqual({
+      platformTargets: PLATFORM_TARGETS.length,
+      localeOk: true,
+      localeBad: false,
+      surfaces: 12,
+      metaLoadedHeavy: false,
+      re2BeforePattern: false,
+      re2AfterPattern: true,
+      validCount: 0,
+      invalidCount: 1,
+    })
+  })
 })

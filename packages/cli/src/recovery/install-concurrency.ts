@@ -91,7 +91,7 @@ export interface InstallTaskProgress {
 export interface InstallAdmission {
   /** An opaque writer may change the inputs of otherwise independent targets. */
   readonly exclusiveGeneration: number;
-  run<T>(resources: readonly InstallResource[], action: () => Promise<T>, signal?: AbortSignal): Promise<T>;
+  run<T>(resources: readonly InstallResource[], action: () => Promise<T>, signal?: AbortSignal, label?: string): Promise<T>;
 }
 
 function canonicalResource(resource: InstallResource): InstallResource {
@@ -120,7 +120,11 @@ function conflicts(left: readonly InstallResource[], right: readonly InstallReso
 }
 
 /** Acquire all resources for one leaf operation together, under the existing AW_HOME lock. */
-export function createInstallAdmission(options: { signal?: AbortSignal; limit?: number } = {}): InstallAdmission {
+export function createInstallAdmission(options: {
+  signal?: AbortSignal;
+  limit?: number;
+  onWait?: (info: { label?: string; resources: readonly InstallResource[]; waitMs: number }) => void;
+} = {}): InstallAdmission {
   const limit = concurrencyLimit(options.limit ?? installConcurrencyLimits().writes);
   interface Entry { resources: InstallResource[]; start(): void }
   const stopped = new AbortController();
@@ -139,12 +143,19 @@ export function createInstallAdmission(options: { signal?: AbortSignal; limit?: 
   }
   return {
     get exclusiveGeneration() { return generation; },
-    async run<T>(resources: readonly InstallResource[], action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    async run<T>(resources: readonly InstallResource[], action: () => Promise<T>, signal?: AbortSignal, label?: string): Promise<T> {
       const cancellation = signal && signal !== options.signal ? AbortSignal.any([operationSignal, signal]) : operationSignal;
       cancellation.throwIfAborted();
       return new Promise<T>((resolve, reject) => {
+        let waited = false;
+        const enqueuedAt = options.onWait ? performance.now() : 0;
         const entry: Entry = { resources: resources.map(canonicalResource), start() {
           cancellation.removeEventListener('abort', abort);
+          if (waited && options.onWait) {
+            const waitMs = Math.max(0, performance.now() - enqueuedAt);
+            try { options.onWait({ label, resources: entry.resources, waitMs }); }
+            catch { /* Wait telemetry must not affect scheduling. */ }
+          }
           const execute = async () => {
             try { cancellation.throwIfAborted(); resolve(await action()); }
             catch (error) {
@@ -167,6 +178,7 @@ export function createInstallAdmission(options: { signal?: AbortSignal; limit?: 
         waiting.push(entry);
         cancellation.addEventListener('abort', abort, { once: true });
         dispatch();
+        if (waiting.includes(entry)) waited = true;
       });
     },
   };

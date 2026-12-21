@@ -9,7 +9,7 @@
   "shardInitialSeconds": {
     "win32": { "6": [0, 0, 0, 0, 0, 30] },
     "darwin": { "2": [0, 30] },
-    "linux": { "2": [20, 60] }
+    "linux": { "2": [220, 160] }
   },
   "seconds": {
     "win32": {

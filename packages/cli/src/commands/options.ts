@@ -7,7 +7,7 @@ import type {
   Scope,
   StatusCommandOptions,
 } from '../types.js';
-import { isPlatformTarget, NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
+import { isPlatformTarget, NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/cli-metadata';
 
 export interface NormalizeCommandOptionsDefaults {
   cwd?: string;

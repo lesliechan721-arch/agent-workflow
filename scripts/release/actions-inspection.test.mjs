@@ -759,7 +759,10 @@ test('main CI reuse requires exactly the workflow checks before beta', async () 
   assert.deepEqual([...REQUIRED_MAIN_CI_JOBS].sort(), names.sort());
   assert.deepEqual([...beta.needs].sort(), [...Object.keys(direct), 'native-windows-job'].sort());
   const plugins = direct['plugin-tests'];
-  assert.equal(plugins.strategy['max-parallel'], 5);
+  assert.equal(plugins.strategy['max-parallel'], undefined);
+  assert.equal(native.with?.['qualification-max-parallel'], 1);
+  assert.equal(windows.on.workflow_call.inputs['qualification-max-parallel'].default, 2);
+  assert.equal(windows.jobs.qualification.strategy['max-parallel'], '${{ inputs.qualification-max-parallel || 2 }}');
   const minimum = plugins.strategy.matrix.include.find((entry) => entry.name === 'Linux x64 / Node 22.0.0 / plugins');
   assert.equal(minimum?.node, '22.0.0');
   assert.equal(minimum?.node22_compat, true);
@@ -768,21 +771,58 @@ test('main CI reuse requires exactly the workflow checks before beta', async () 
   assert.ok(plugins.steps.some((step) => step.if === 'matrix.node22_compat' && step.run?.includes('--project process-lifecycle')));
   const linuxPlugins = plugins.strategy.matrix.include.find((entry) => entry.name === 'Linux x64 / Node 24 / plugins');
   assert.equal(linuxPlugins?.shipped_catalog, true);
+  assert.equal(linuxPlugins?.eval_unit, true);
   assert.ok(plugins.steps.some((step) => step.if === 'matrix.shipped_catalog' && step.run === 'node scripts/qualification/shipped-catalog-user.mjs'));
+  assert.ok(plugins.steps.some((step) => step.if === 'matrix.eval_unit' && step.run === 'pnpm --filter @lesliechan721/agent-skill-eval test:unit'));
   const action = plugins.steps.find((step) => step.uses === './.github/actions/plugin-tests');
   assert.equal(action.with['node-version'], "${{ matrix.node || '24' }}");
   const platform = direct.platform;
   const linuxShards = platform.strategy.matrix.include.filter((entry) => entry.os === 'linux');
-  assert.deepEqual(linuxShards.map((entry) => [entry.name, entry.integration_shard, entry.process_lifecycle, entry.role_boundary]), [
-    ['Linux x64 / Node 24 / integration 1 of 2', '1/2', false, true],
-    ['Linux x64 / Node 24 / integration 2 of 2', '2/2', true, false],
+  assert.deepEqual(linuxShards.map((entry) => [entry.name, entry.integration_shard, entry.process_lifecycle, entry.role_boundary, entry.qualification_harness]), [
+    ['Linux x64 / Node 24 / integration 1 of 2', '1/2', false, true, false],
+    ['Linux x64 / Node 24 / integration 2 of 2', '2/2', true, false, true],
   ]);
   assert.ok(platform.steps.some((step) => step.if === 'matrix.role_boundary' && step.run === 'pnpm eval:role-boundary:verify'));
-  // Peak concurrency stays <= 20: linux-tests (2) + platform (10) + release-delivery (1) + native-windows-job peak (2) + plugin-tests max-parallel (5).
+  assert.ok(platform.steps.some((step) => step.if === 'matrix.qualification_harness' && step.run === 'pnpm test:qualification:harness'));
+  assert.ok(!direct['linux-tests'].steps.some((step) => step.run === 'pnpm eval:runtime-owner:verify'));
+  // Peak concurrency stays <= 20: linux-tests (2) + platform (10) + release-delivery (1) + native-windows-job peak (1) + plugin-tests (6).
   const linuxTestsCount = jobNames('linux-tests', direct['linux-tests']).length;
   const platformCount = jobNames('platform', platform).length;
-  assert.equal(linuxTestsCount + platformCount + 1 + 2 + plugins.strategy['max-parallel'], 20);
+  const pluginTestsCount = jobNames('plugin-tests', plugins).length;
+  const nativePeak = Math.max(1, Number(native.with?.['qualification-max-parallel'] ?? 2));
+  assert.equal(linuxTestsCount + platformCount + 1 + nativePeak + pluginTestsCount, 20);
   const pluginTests = parse(await fs.readFile(new URL('../../.github/actions/plugin-tests/action.yml', import.meta.url), 'utf8'));
+  const platformIntegration = parse(await fs.readFile(new URL('../../.github/actions/platform-integration/action.yml', import.meta.url), 'utf8'));
+  const expectedCacheKey = "windows-job-helper-v1-${{ runner.os }}-${{ hashFiles('native-tools/windows-job/**', 'packages/cli/package.json', 'packages/aw-windows-job-win32-*/package.json') }}";
+  for (const [label, composite, expectCandidateGuard] of [
+    ['platform-integration', platformIntegration, false],
+    ['plugin-tests', pluginTests, true],
+  ]) {
+    const cacheStep = composite.runs.steps.find((step) => step.uses === 'actions/cache@v6' && step.with?.path === '.native/windows-job');
+    assert.ok(cacheStep, `${label}: expected .native/windows-job cache step`);
+    assert.equal(cacheStep.with.key, expectedCacheKey, `${label}: exact cache key`);
+    assert.equal(cacheStep.with['restore-keys'], undefined, `${label}: must not configure restore-keys`);
+    if (expectCandidateGuard) {
+      assert.match(cacheStep.if, /inputs\.candidate-artifact-id == ''/u, `${label}: cache must be disabled for candidate artifacts`);
+    }
+    const verifyStep = composite.runs.steps.find((step) => step.id === 'windows-job-pack-cached');
+    assert.ok(verifyStep?.run.includes('pnpm native:windows-job:pack'), `${label}: cache hit must verify via pack`);
+    assert.ok(verifyStep?.run.includes('rm -rf .native/windows-job'), `${label}: failed cache verification must clear directory`);
+    const setupGo = composite.runs.steps.find((step) => step.uses?.startsWith('actions/setup-go@'));
+    assert.match(setupGo?.if ?? '', /steps\.windows-job-pack-cached\.outputs\.verified != 'true'/u, `${label}: setup-go skipped on verified cache hit`);
+  }
+  // Qualification and release-candidate workflows must never cache .native/windows-job.
+  const releaseCandidate = await readWorkflow('release-candidate');
+  for (const [label, workflow] of [['windows-job.yml', windows], ['release-candidate.yml', releaseCandidate]]) {
+    for (const job of Object.values(workflow.jobs)) {
+      const steps = Array.isArray(job.steps) ? job.steps : [];
+      assert.equal(
+        steps.some((step) => step.uses?.startsWith('actions/cache@') && String(step.with?.path ?? '').includes('.native/windows-job')),
+        false,
+        `${label}: must not cache .native/windows-job`,
+      );
+    }
+  }
   assert.equal(pluginTests.inputs['node-version'].default, '24');
   const setup = pluginTests.runs.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
   assert.equal(setup.with['node-version'], '${{ inputs.node-version }}');

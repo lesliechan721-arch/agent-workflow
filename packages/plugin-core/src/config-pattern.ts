@@ -11,8 +11,19 @@
  *
  * Pattern translation adapted from re2-wasm 1.0.2, src/re2.ts.
  */
-import re2Wasm from 're2-wasm/build/wasm/re2.js'
+import { createRequire } from 'node:module'
 import type { WrappedRE2 } from 're2-wasm/build/wasm/re2.js'
+
+type Re2WasmModule = typeof import('re2-wasm/build/wasm/re2.js')
+let loadedRe2Wasm: Re2WasmModule | undefined
+
+function getRe2Wasm(): Re2WasmModule {
+  if (!loadedRe2Wasm) {
+    const require = createRequire(import.meta.url)
+    loadedRe2Wasm = require('re2-wasm/build/wasm/re2.js') as Re2WasmModule
+  }
+  return loadedRe2Wasm
+}
 
 // The high-level RE2 constructor leaks its native handle on invalid patterns
 // and allocates capture-name containers without deleting them. Own the native
@@ -121,6 +132,7 @@ export function testConfigPattern(pattern: string, value?: string): boolean {
   let matched: boolean
   try {
     // re2-wasm's declarations omit the embind delete() method.
+    const re2Wasm = getRe2Wasm()
     const regex = new re2Wasm.WrappedRE2(translatePattern(pattern), false, false, false) as WrappedRE2 & NativeHandle
     try {
       if (!regex.ok()) throw new SyntaxError('Invalid configuration pattern.')

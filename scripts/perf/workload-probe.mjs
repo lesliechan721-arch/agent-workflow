@@ -21,6 +21,8 @@ export const FORBIDDEN_STARTUP_SUBSYSTEMS = [
   'portable',
   'review',
   'authoring',
+  'output/render/views',
+  're2-wasm',
 ];
 
 function emptyFsWork(includeCopy) {
@@ -209,6 +211,10 @@ export async function probeCliStartupModules(cliEntry, args, options = {}) {
       || /[\\/]node_modules[\\/]@lesliechan721[\\/]agent-skill-eval[\\/]/u.test(file)
     ) {
       subsystem = 'agent-skill-eval';
+    } else if (/[\\/]node_modules[\\/]re2-wasm[\\/]/u.test(file)) {
+      subsystem = 're2-wasm';
+    } else if (relative?.slice(0, 7).join('/') === 'packages/cli/dist/src/output/render/views') {
+      subsystem = 'output/render/views';
     } else if (
       relative?.slice(0, 4).join('/') === 'packages/cli/dist/src'
       && FORBIDDEN_STARTUP_SUBSYSTEMS.includes(relative[4])

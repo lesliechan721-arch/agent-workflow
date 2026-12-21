@@ -343,6 +343,7 @@ export class CatalogPreparationReadScope {
   #verifiedConfigManifests = new Map<string, Promise<PluginMeta>>();
   #verifiedConfigManifestFileDigests = new Map<string, { manifestPath: string; digest: string }>();
   #verifiedScriptBundles = new Map<string, Promise<PluginMeta>>();
+  #verifiedPortableGenerationClosures = new Set<string>();
   readonly #staticDeclarations = new Map<string, { files: RawStaticPluginFileReadScope; variants: Map<string, Promise<ExpectedComponentSet>> }>();
   readonly #bundleFingerprints = new Map<string, Promise<string>>();
   #snapshotBindingSources = new Map<string, Promise<unknown>>();
@@ -846,6 +847,14 @@ export class CatalogPreparationReadScope {
     return undefined;
   }
 
+  hasVerifiedPortableGenerationClosure(generationDir: string, logicalSkillDigest: string): boolean {
+    return this.#verifiedPortableGenerationClosures.has(JSON.stringify([path.resolve(generationDir), logicalSkillDigest]));
+  }
+
+  markVerifiedPortableGenerationClosure(generationDir: string, logicalSkillDigest: string): void {
+    this.#verifiedPortableGenerationClosures.add(JSON.stringify([path.resolve(generationDir), logicalSkillDigest]));
+  }
+
   /** A new read window or an opaque script must never reuse previous bundle bytes. */
   invalidateBundleReads(): void {
     this.#invalidationEpoch += 1;
@@ -857,6 +866,7 @@ export class CatalogPreparationReadScope {
     this.#verifiedConfigManifests = new Map();
     this.#verifiedConfigManifestFileDigests = new Map();
     this.#verifiedScriptBundles = new Map();
+    this.#verifiedPortableGenerationClosures.clear();
     this.#snapshotBindingSources = new Map();
     // Retain only the completed transport binding; its entry validator loses
     // all original byte digests and successful manifests. Later entry checks

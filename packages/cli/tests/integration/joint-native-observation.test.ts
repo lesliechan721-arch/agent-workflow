@@ -9,12 +9,13 @@ import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { addRequirements } from '../../src/commands/intent-command.js';
 import { getAgentPluginAdapter } from '../../src/platforms/registry.js';
-import { prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
+import { executeRecovery, prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import type { DebugLogger } from '../../src/output/model.js';
 import { NativeCliError, type NativeCliRunner } from '../../src/utils/native-cli.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { createCodexNativeTestRuntime, createNativeDependencyCatalog } from '../helpers/write-command-fixture.js';
-import { isolateCodexAppDiscoveryQueries } from '../helpers/native-execution-fixture.js';
+import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { installNativeTestDiscovery, isolateCodexAppDiscoveryQueries } from '../helpers/native-execution-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
 
@@ -43,8 +44,10 @@ it.each(['transient timeout', 'persistent timeout', 'version change'] as const)(
   const lifecycle = getAgentPluginAdapter('codex').lifecycle;
   const execute = lifecycle.execute;
   let inLifecycle = false;
-  // Inject only during lifecycle execution. The independent preflight probes still run normally.
+  // Inject only during lifecycle execution after simulating a discovery-invalidating
+  // boundary (onMutation('all')) so execution must re-probe client version fresh.
   const execution = vi.spyOn(lifecycle, 'execute').mockImplementation(async (...args) => {
+    args[0].onMutation?.('all');
     inLifecycle = true;
     try { return await execute(...args); }
     finally { inLifecycle = false; }
@@ -339,9 +342,10 @@ it.each(['steady', 'changed at seal'] as const)('checks its Claude baseline and 
   } finally { await plan.context.dispose(); }
 }, 30_000);
 
-// Direct single sync can combine the adjacent post-render checks, but must
-// still detect drift both at the combined seal and at the independent execution gate.
-it.each(['steady', 'changed at seal', 'changed before execution'] as const)('seals a direct locked single sync without a duplicate post-render wave (%s)', async (scenario) => {
+// Direct single sync combines the adjacent post-render checks, detects client
+// version drift after its renderer script invalidates discovery, and reuses that
+// post-render verified discovery into locked execution without re-probing --version.
+it.each(['steady', 'changed at seal'] as const)('seals a direct locked single sync without a duplicate post-render wave (%s)', async (scenario) => {
   const { claude, options } = await claudeCatalog(['first'], ['claude'], true);
   expect(await runRecovery('install', ['team/first'], options, claude.runtime)).toMatchObject({ ok: true });
   const marker = path.join(options.cwd, 'rendered-first');
@@ -359,20 +363,21 @@ it.each(['steady', 'changed at seal', 'changed before execution'] as const)('sea
     if (!claude.isClaudeInvocation(request) || request.args.at(-1) !== '--version') return output;
     const rendered = await fs.pathExists(marker);
     versions.push({ phase, rendered });
-    return rendered && ((scenario === 'changed at seal' && phase === 'prepare')
-      || (scenario === 'changed before execution' && phase === 'execute'))
+    return rendered && scenario === 'changed at seal' && phase === 'prepare'
       ? { ...output, stdout: '2.1.300 (Claude Code)' } : output;
   };
   const result = await runCliEntry(['plugin', 'sync', 'team/first', '--context', 'user', '--yes', '--json'],
     { ...options, nativeCliRunner, debugLogger });
   expect(versions.filter((version) => version.phase === 'prepare').map((version) => version.rendered)).toEqual([false, true]);
-  if (scenario === 'steady') expect(result.exitCode, result.stdout).toBe(0);
-  else {
+  if (scenario === 'steady') {
+    expect(result.exitCode, result.stdout).toBe(0);
+    // Same-lock execution reuses the post-render verified discovery without a redundant --version probe.
+    expect(versions.filter((version) => version.phase === 'execute')).toEqual([]);
+  } else {
     expect(result.exitCode, result.stdout).not.toBe(0);
     expect(result.stdout).toContain('operationPlanStale');
     expect(await fs.readFile(claude.installedPath, 'utf8')).toBe(installedBefore);
   }
-  if (scenario !== 'changed at seal') expect(versions).toContainEqual({ phase: 'execute', rendered: true });
 }, 30_000);
 
 // Independent same-scope host groups must not seal between a sibling's script
@@ -500,21 +505,25 @@ it('shares three read windows for eleven selected plugins on Claude and Codex', 
 }, 30_000);
 
 // Test Value Gate: known native plugin writes change inventory, not the client
-// installation. The real adapter still verifies each new inventory and both
-// registered packages, without relaunching the same executable version probe.
-it('shares the execution discovery across confirmed Claude plugin writes', async () => {
+// installation. Within one locked batch with no author scripts, verified discovery
+// is probed once across preparation, execution writes, and final status.
+it('shares verified discovery across locked preparation and confirmed Claude plugin writes', async () => {
   const names = ['first', 'second', 'third'];
   const { claude, options } = await claudeCatalog(names);
+  let locked = false;
   let executing = false;
+  const lockedVersions: string[] = [];
   const executionVersions: string[] = [];
   const nativeCliRunner: NativeCliRunner = async (request) => {
-    if (executing && claude.isClaudeInvocation(request) && request.args.at(-1) === '--version') {
-      executionVersions.push(request.command);
+    if (claude.isClaudeInvocation(request) && request.args.at(-1) === '--version') {
+      if (locked) lockedVersions.push(request.command);
+      if (executing) executionVersions.push(request.command);
     }
     return claude.nativeCliRunner(request);
   };
   const receipt = await runRecovery('install', names.map((name) => `team/${name}`), options, {
     nativeCliRunner, debugLogger: { log(event) {
+      if (event.data?.name === 'recovery.lock.wait' && event.data.phase === 'success') locked = true;
       if (event.data?.name === 'recovery.child.execute') executing = event.data.phase === 'start';
     } },
   });
@@ -523,7 +532,8 @@ it('shares the execution discovery across confirmed Claude plugin writes', async
   })) });
   const registrations = Object.keys((await fs.readJson(claude.installedPath)).plugins);
   expect(registrations).toHaveLength(names.length);
-  expect(executionVersions).toHaveLength(1);
+  expect(lockedVersions).toHaveLength(1);
+  expect(executionVersions).toHaveLength(0);
 }, 30_000);
 
 // The marketplace command may change arbitrary plugins. Only its own registration transition is authorized.
@@ -565,3 +575,565 @@ it('rejects a peer activation that changes while Codex registers the shared mark
   expect(addedPlugins).toEqual([]);
   expect(receipt.ok).toBe(false);
 });
+
+// Test Value Gate: non-available or failed discovery must never be negatively cached
+// across windows of a locked NativeObservationBatch, and fail-fast invariants hold.
+it('never negatively caches unavailable discovery and enforces locked status reuse invariants', async () => {
+  const { createNativeObservationBatch } = await import('../../src/platforms/inspection-query.js');
+  const { discoverPlatform } = await import('../../src/platforms/discovery.js');
+  const { claude, options } = await claudeCatalog(['first'], ['claude']);
+  const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+  let versionCalls = 0;
+  const flakyRunner: NativeCliRunner = async (request) => {
+    if (claude.isClaudeInvocation(request) && request.args.at(-1) === '--version') {
+      versionCalls += 1;
+      if (versionCalls === 1) return { exitCode: 1, stdout: '', stderr: 'transient probe failure' };
+    }
+    return claude.nativeCliRunner(request);
+  };
+  const batch = createNativeObservationBatch({
+    phase: 'locked-execution',
+    runner: flakyRunner,
+    debugLogger: { log(event) { events.push({ type: event.type, data: event.data as Record<string, unknown> }); } },
+  });
+  try {
+    const ordinaryCtx = batch.readContextFor('claude', 'ordinary', { cwd: options.cwd, env: options.env });
+    const first = await discoverPlatform('claude', ordinaryCtx);
+    expect(first.availability).not.toBe('available');
+    expect(versionCalls).toBe(1);
+
+    // Second window must re-probe because the first non-available outcome was evicted.
+    const sealCtx = batch.readContextFor('claude', 'seal', { cwd: options.cwd, env: options.env });
+    const second = await discoverPlatform('claude', sealCtx);
+    expect(second.availability).toBe('available');
+    expect(versionCalls).toBe(2);
+
+    // Third window reuses the verified available discovery without another --version probe.
+    const execCtx = batch.readContextFor('claude', 'execution', { cwd: options.cwd, env: options.env });
+    const third = await discoverPlatform('claude', execCtx);
+    expect(third.availability).toBe('available');
+    expect(versionCalls).toBe(2);
+
+    // invalidateAll clears shared discovery so the next probe runs fresh.
+    const epochBefore = batch.platformWriteEpoch('claude');
+    batch.invalidatePlatform('claude', 'inspect');
+    expect(() => batch.readContextForStatus('claude', true, { cwd: options.cwd, env: options.env }, epochBefore))
+      .toThrow('nativeObservationStatusPlatformWriteEpochAdvanced');
+
+    batch.invalidateAll();
+    const afterInvalidateCtx = batch.readContextFor('claude', 'ordinary', { cwd: options.cwd, env: options.env });
+    const fourth = await discoverPlatform('claude', afterInvalidateCtx);
+    expect(fourth.availability).toBe('available');
+    expect(versionCalls).toBe(3);
+
+    expect(events.some((e) => e.type === 'native.discovery.evictNonAvailable' && e.data?.platform === 'claude')).toBe(true);
+    expect(events.some((e) => e.type === 'native.discovery.reuseShared' && e.data?.platform === 'claude')).toBe(true);
+  } finally {
+    await batch.dispose();
+  }
+  expect(() => batch.readContextForStatus('claude', false, { cwd: options.cwd, env: options.env }))
+    .toThrow('nativeObservationBatchDisposed');
+
+  const previewBatch = createNativeObservationBatch({ phase: 'unlocked-preview', runner: flakyRunner });
+  try {
+    expect(() => previewBatch.readContextForStatus('claude', false, { cwd: options.cwd, env: options.env }))
+      .toThrow('nativeObservationStatusReuseRequiresLockedExecution');
+  } finally {
+    await previewBatch.dispose();
+  }
+});
+
+// Test Value Gate: P2a reuses execution inventory only for unchanged platforms in
+// recovery.status while mutated platforms re-read live inventory and report status faults.
+it('reuses unchanged platform inventory in recovery.status while re-reading mutated platforms', async () => {
+  const { claude, options } = await claudeCatalog(['first'], ['claude', 'codex']);
+  const codex = await createCodexNativeTestRuntime({ env: options.env, layout: { fixtureCwd: options.cwd } }, '0.167.0');
+  isolateCodexAppDiscoveryQueries();
+  const baseRunner: NativeCliRunner = (request) => claude.isClaudeInvocation(request)
+    ? claude.nativeCliRunner(request) : codex.nativeCliRunner(request);
+  // Install first on both Claude and Codex.
+  expect(await runRecovery('install', ['team/first'], options, { nativeCliRunner: baseRunner })).toMatchObject({ ok: true });
+  // Disable Codex only so sync mutates Codex while leaving Claude unchanged.
+  const codexConfig = path.join(options.env.CODEX_HOME!, 'config.toml');
+  await fs.writeFile(codexConfig, (await fs.readFile(codexConfig, 'utf8')).replace(/enabled\s*=\s*true/gu, 'enabled = false'));
+
+  let inFinalStatus = false;
+  const finalClaudeLists: string[][] = [];
+  const finalCodexLists: string[][] = [];
+  const reusedPlatforms: string[] = [];
+  const runner: NativeCliRunner = async (request) => {
+    if (inFinalStatus) {
+      if (claude.isClaudeInvocation(request) && request.args.includes('list')) finalClaudeLists.push(request.args);
+      if (!claude.isClaudeInvocation(request) && request.args.includes('list')) finalCodexLists.push(request.args);
+    }
+    return baseRunner(request);
+  };
+  const result = await runCliEntry(['plugin', 'sync', 'team/first', '--context', 'user', '--yes', '--json'], {
+    ...options,
+    nativeCliRunner: runner,
+    debugLogger: {
+      log(event) {
+        if (event.type === 'performance:stage' && event.data?.name === 'recovery.status' && event.data.phase === 'start') {
+          inFinalStatus = true;
+        }
+        if (event.type === 'native.status.reuseUnchangedPlatform' && typeof event.data?.platform === 'string') {
+          reusedPlatforms.push(event.data.platform);
+        }
+      },
+    },
+  });
+  expect(result.exitCode, result.stdout).toBe(0);
+  expect(reusedPlatforms).toEqual(['claude']);
+  expect(finalClaudeLists).toEqual([]);
+  expect(finalCodexLists.length).toBeGreaterThan(0);
+}, 30_000);
+
+// Test Value Gate: P3a skips target.build for healthy static targets during locked sync,
+// still fails closed on live drift, and never skips targets with transitive dynamic/fragment deps.
+it('skips target.build for healthy static sync while keeping transitive dynamic/fragment targets on full build', async () => {
+  const isolation = getCurrentSourceTestIsolation();
+  const claude = await createClaudeNativeTestRuntime(isolation);
+  const cwd = isolation.layout.fixtureCwd;
+  const env = { ...isolation.env, PATH: claude.binRoot };
+  const source = path.join(cwd, 'p3a-source');
+  await fs.outputFile(path.join(source, 'plugins', 'pure-static', 'skills', 'pure-skill', 'SKILL.md'),
+    '---\nname: pure-skill\ndescription: Pure static.\n---\nhello\n');
+  await fs.outputFile(path.join(source, 'plugins', 'pure-static', 'skills', 'pure-skill', 'README.md'), 'Pure.\n');
+  await fs.outputFile(path.join(source, 'plugins', 'frag-provider', 'scripts', 'fragments.mjs'), `
+    import fs from 'node:fs';
+    const req = JSON.parse(fs.readFileSync(0, 'utf8'));
+    console.log(JSON.stringify({ schemaVersion: 1, fragments: Object.fromEntries(req.requests.map(({ id }) => [id, { text: 'dynamic-fragment' }])) }));
+  `);
+  await fs.outputFile(path.join(source, 'plugins', 'frag-provider', 'skills', 'prov-skill', 'SKILL.md'),
+    '---\nname: prov-skill\ndescription: Provider.\n---\nprov\n');
+  await fs.outputFile(path.join(source, 'plugins', 'frag-provider', 'skills', 'prov-skill', 'README.md'), 'Prov.\n');
+  await fs.outputFile(path.join(source, 'plugins', 'frag-consumer', 'skills', 'cons-skill', 'SKILL.md'),
+    '---\nname: cons-skill\ndescription: Consumer.\n---\n{{aw.fragment:body}}\n');
+  await fs.outputFile(path.join(source, 'plugins', 'frag-consumer', 'skills', 'cons-skill', 'README.md'), 'Cons.\n');
+  await createNativeDependencyCatalog(source, [
+    { name: 'pure-static', configureManifest(manifest) { manifest.platforms = ['claude']; } },
+    { name: 'frag-provider', configureManifest(manifest) {
+      manifest.platforms = ['claude'];
+      manifest.fragmentProviders = { body: {} };
+      manifest.scripts = { fragments: { render: { runner: 'node', path: './scripts/fragments.mjs' } } };
+    } },
+    { name: 'frag-consumer', dependencies: ['frag-provider'], configureManifest(manifest) {
+      manifest.platforms = ['claude'];
+      manifest.fragments = { body: { plugin: 'frag-provider', provider: 'body' } };
+    } },
+  ]);
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  await setTargets({ cwd, env, scope: 'user' }, ['claude']);
+
+  const installRes = await runCliEntry(['plugin', 'install', 'team/pure-static', 'team/frag-consumer', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: claude.nativeCliRunner });
+  expect(installRes.exitCode, installRes.stdout).toBe(0);
+
+  // 1) Pure static sync-noop skips target.build completely and emits skipStaticHealthyBuild.
+  const staticEvents: string[] = [];
+  let staticTargetBuilds = 0;
+  const staticSync = await runCliEntry(['plugin', 'sync', 'team/pure-static', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'target.build') staticTargetBuilds += 1;
+      if (event.type === 'recovery.sync.skipStaticHealthyBuild') staticEvents.push(String(event.data?.pluginId));
+    } },
+  });
+  expect(staticSync.exitCode, staticSync.stdout).toBe(0);
+  expect(staticTargetBuilds).toBe(0);
+  expect(staticEvents).toEqual(['team/pure-static']);
+  expect(staticSync.parseJsonStdout()).toMatchObject({
+    status: 'success',
+    data: {
+      changes: { outputs: 'none' },
+      nodeResults: [expect.objectContaining({ pluginId: 'team/pure-static', target: 'claude', execution: 'no-op' })],
+    },
+  });
+
+  // 2) --rebuild MUST NOT skip target.build even for a healthy static plugin.
+  let rebuildTargetBuilds = 0;
+  const rebuildRes = await runCliEntry(['plugin', 'sync', 'team/pure-static', '--rebuild', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'target.build') rebuildTargetBuilds += 1;
+    } },
+  });
+  expect(rebuildRes.exitCode, rebuildRes.stdout).toBe(0);
+  expect(rebuildTargetBuilds).toBeGreaterThan(0);
+
+  // 3) Static consumer with transitive dynamic fragment dependency MUST NOT skip target.build.
+  let fragTargetBuilds = 0;
+  const fragSkips: string[] = [];
+  const fragSync = await runCliEntry(['plugin', 'sync', 'team/frag-consumer', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'target.build') fragTargetBuilds += 1;
+      if (event.type === 'recovery.sync.skipStaticHealthyBuild') fragSkips.push(String(event.data?.pluginId));
+    } },
+  });
+  expect(fragSync.exitCode, fragSync.stdout).toBe(0);
+  expect(fragTargetBuilds).toBeGreaterThan(0);
+  expect(fragSkips).toEqual([]);
+
+  // 4) Tampered installed static package MUST fail closed (not skip target.build) and repair output.
+  const installedPlugins = (await fs.readJson(claude.installedPath)).plugins as Record<string, Array<{ installPath: string }>>;
+  const pureInstallPath = Object.entries(installedPlugins).find(([id]) => id.startsWith('pure-static@'))?.[1]?.[0]?.installPath;
+  expect(pureInstallPath).toBeTruthy();
+  const tamperedSkill = path.join(pureInstallPath!, 'skills', 'pure-skill', 'SKILL.md');
+  const beforeSkill = await fs.readFile(tamperedSkill, 'utf8');
+  await fs.writeFile(tamperedSkill, `${beforeSkill}\ntampered\n`);
+  let repairTargetBuilds = 0;
+  const repairSkips: string[] = [];
+  const repairSync = await runCliEntry(['plugin', 'sync', 'team/pure-static', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'target.build') repairTargetBuilds += 1;
+      if (event.type === 'recovery.sync.skipStaticHealthyBuild') repairSkips.push(String(event.data?.pluginId));
+    } },
+  });
+  expect(repairSync.exitCode, repairSync.stdout).toBe(0);
+  expect(repairTargetBuilds).toBeGreaterThan(0);
+  expect(repairSkips).toEqual([]);
+  expect(await fs.readFile(tamperedSkill, 'utf8')).toBe(beforeSkill);
+}, 30_000);
+
+// Test Value Gate (R1 F6): degraded discovery (available primary candidate plus
+// secondary probe failure diagnostic) must be evicted from sharedDiscoveryCaches.
+it('evicts available discovery carrying non-advisory diagnostics from sharedDiscoveryCaches', async () => {
+  const { createNativeObservationBatch } = await import('../../src/platforms/inspection-query.js');
+  const { discoverPlatform } = await import('../../src/platforms/discovery.js');
+  const { claude, options } = await claudeCatalog(['first'], ['claude']);
+  const extraBin = path.join(options.cwd, 'extra-claude-bin');
+  const extraExec = path.join(extraBin, process.platform === 'win32' ? 'claude.exe' : 'claude');
+  await fs.outputFile(extraExec, '#!/bin/sh\necho "2.1.292 (Claude Code)"\n', { mode: 0o755 });
+  const env = { ...options.env, PATH: `${claude.binRoot}${path.delimiter}${extraBin}` };
+
+  let extraProbeCount = 0;
+  const runner: NativeCliRunner = async (request) => {
+    if (request.command === await fs.realpath(extraExec) && request.args.at(-1) === '--version') {
+      extraProbeCount += 1;
+      if (extraProbeCount === 1) {
+        return { exitCode: 1, stdout: '', stderr: 'transient secondary candidate failure' };
+      }
+      return { exitCode: 0, stdout: '2.1.292 (Claude Code)', stderr: '' };
+    }
+    return claude.nativeCliRunner(request);
+  };
+
+  const batch = createNativeObservationBatch({ phase: 'locked-execution', runner });
+  try {
+    const first = await discoverPlatform('claude', batch.readContextFor('claude', 'ordinary', { cwd: options.cwd, env }));
+    expect(first.availability).toBe('available');
+    expect(first.diagnostics.some((entry) => entry.code === 'clientProbeFailed')).toBe(true);
+    expect(extraProbeCount).toBe(1);
+
+    // Second window must re-probe because the degraded discovery was evicted.
+    const second = await discoverPlatform('claude', batch.readContextFor('claude', 'seal', { cwd: options.cwd, env }));
+    expect(second.availability).toBe('available');
+    expect(second.diagnostics).toEqual([]);
+    expect(extraProbeCount).toBe(2);
+
+    // Third window reuses the clean available discovery without re-probing.
+    const third = await discoverPlatform('claude', batch.readContextFor('claude', 'execution', { cwd: options.cwd, env }));
+    expect(third.availability).toBe('available');
+    expect(third.diagnostics).toEqual([]);
+    expect(extraProbeCount).toBe(2);
+  } finally {
+    await batch.dispose();
+  }
+}, 30_000);
+
+// Test Value Gate (R1 F3): unlocked Review -> Execute must reject client version
+// drift on P3a static healthy no-op targets even when package bytes are unchanged.
+it('rejects client version drift between unlocked Review and Execute for P3a static no-op targets', async () => {
+  const { claude, options } = await claudeCatalog(['first'], ['claude']);
+  expect(await runRecovery('install', ['team/first'], options, claude.runtime)).toMatchObject({ ok: true });
+
+  let versionOutput = '2.1.292 (Claude Code)';
+  const runner: NativeCliRunner = async (request) => {
+    if (claude.isClaudeInvocation(request) && request.args.at(-1) === '--version') {
+      return { exitCode: 0, stdout: versionOutput, stderr: '' };
+    }
+    return claude.nativeCliRunner(request);
+  };
+
+  const plan = await prepareRecovery('sync', ['team/first'], options, { nativeCliRunner: runner });
+  try {
+    const noopTarget = plan.joint?.children.flatMap((child) => child.staticHealthyNoopTargets ?? [])[0];
+    expect(noopTarget).toBeDefined();
+    expect(noopTarget?.clientProducts[0]?.version).toBe('2.1.292');
+    versionOutput = '2.1.300 (Claude Code)';
+    const receipt = await executeRecovery(plan, { yes: true, runtime: { nativeCliRunner: runner } });
+    expect(receipt.ok).toBe(false);
+    expect(receipt.blockers.map(({ code }) => code)).toContain('operationReviewStale');
+  } finally {
+    await plan.context.dispose();
+  }
+}, 30_000);
+
+// Test Value Gate (R1 F1 & F2): when sync triggers specialTransitions (retiring a
+// Project generic duplicate alongside a healthy static User pi target), the User
+// noopChild must keep a neutral User executionCwd and settle via executeScopedRecovery.
+it('settles healthy static User pi target with neutral cwd during Project specialTransitions sync', async () => {
+  const { resolvePlatformConfigRoot } = await import('../../src/platforms/discovery.js');
+  const isolation = getCurrentSourceTestIsolation();
+  const cwd = isolation.layout.fixtureCwd;
+  await fs.ensureDir(path.join(cwd, '.git'));
+  const source = path.join(cwd, 'p3a-transition-source');
+  const skillDir = path.join(source, 'plugins', 'pure-static', 'skills', 'pure-static');
+  await fs.outputFile(path.join(skillDir, 'SKILL.md'), '---\nname: pure-static\ndescription: Pure static.\n---\nUse pure static.\n');
+  await fs.outputFile(path.join(skillDir, 'README.md'), 'Pure static.\n');
+  await createDependencyCatalogSnapshotFixture(source, [
+    { name: 'pure-static', configureManifest(manifest) { manifest.platforms = ['pi', 'generic']; manifest.skills = './skills'; delete manifest.extensions; } },
+  ]);
+  const config = await readCatalogSourcesConfigSnapshot(isolation.env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env: isolation.env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env: isolation.env });
+  installNativeTestDiscovery({ platforms: ['pi'] });
+  const piRoot = resolvePlatformConfigRoot('pi', { cwd, env: isolation.env });
+  const piSettings = path.join(piRoot, 'settings.json');
+  const piRunner: NativeCliRunner = async ({ args }) => {
+    const reply = (stdout: string) => ({ exitCode: 0, stdout, stderr: '' });
+    const current = await fs.readJson(piSettings, { throws: false }).catch(() => null) ?? {};
+    const packages: string[] = current.packages ?? [];
+    if (args[0] === 'list') {
+      return reply(packages.length ? ['User packages:',
+        ...packages.flatMap((item) => [`  ${item}`, `    ${path.join(piRoot, item)}`]), ''].join('\n') : 'No packages installed.\n');
+    }
+    if (args[0] === 'install') {
+      const installedPath = args.at(-1)!;
+      const registration = path.relative(piRoot, installedPath).split(path.sep).join('/');
+      await fs.outputJson(piSettings, { ...current, packages: [...new Set([...packages, registration])] });
+      return reply(`Installed ${installedPath}`);
+    }
+    throw new Error(`Unexpected Pi args: ${JSON.stringify(args)}`);
+  };
+  await setTargets({ cwd, env: isolation.env, scope: 'user' }, ['pi', 'generic']);
+
+  // Install in User scope first (pi + generic), then install a Project generic copy,
+  // then drop the Project intent file so Project sync retires the extra Project generic
+  // copy via specialTransitions while User pi stays a healthy static no-op.
+  expect(await runRecovery('install', ['team/pure-static'],
+    { cwd, env: isolation.env, context: 'user', scope: 'user', cliVersion: '1.0.0', yes: true },
+    { nativeCliRunner: piRunner })).toMatchObject({ ok: true });
+  expect(await runRecovery('install', ['team/pure-static'],
+    { cwd, env: isolation.env, context: 'project', scope: 'project', targets: ['generic'], cliVersion: '1.0.0', yes: true },
+    { nativeCliRunner: piRunner })).toMatchObject({ ok: true });
+  await fs.remove(path.join(cwd, '.agent-workflows', 'plugin-intents.json'));
+
+  const skipEvents: string[] = [];
+  const syncRes = await runCliEntry(['plugin', 'sync', '--context', 'project', '--yes', '--json'], {
+    cwd,
+    env: isolation.env,
+    nativeCliRunner: piRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'recovery.sync.skipStaticHealthyBuild') skipEvents.push(`${event.data?.target}:${event.data?.scope}`);
+    } },
+  });
+  expect(syncRes.exitCode, syncRes.stdout).toBe(0);
+  expect(skipEvents).toContain('pi:user');
+  expect(syncRes.parseJsonStdout()).toMatchObject({
+    status: 'success',
+    data: {
+      remainingTargets: [],
+      nodeResults: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'team/pure-static', target: 'pi', scope: 'user', execution: 'no-op' }),
+      ]),
+    },
+  });
+}, 30_000);
+
+// Test Value Gate (R1 F4): checkFootprints must detect cross-platform subtree
+// collisions involving a healthy static no-op target.
+it('catches cross-platform subtree collisions between a P3a static no-op target and another native target', async () => {
+  const { resolvePlatformConfigRoot } = await import('../../src/platforms/discovery.js');
+  const isolation = getCurrentSourceTestIsolation();
+  const cwd = isolation.layout.fixtureCwd;
+  const source = path.join(cwd, 'p3a-footprint-source');
+  const skillDir = path.join(source, 'plugins', 'pure-static', 'skills', 'pure-static');
+  await fs.outputFile(path.join(skillDir, 'SKILL.md'), '---\nname: pure-static\ndescription: Pure static.\n---\nUse pure static.\n');
+  await fs.outputFile(path.join(skillDir, 'README.md'), 'Pure static.\n');
+  await createDependencyCatalogSnapshotFixture(source, [
+    { name: 'pure-static', configureManifest(manifest) { manifest.platforms = ['pi', 'opencode']; manifest.skills = './skills'; delete manifest.extensions; } },
+  ]);
+  const piDir = path.join(cwd, 'pi-agent');
+  const nestedXdgConfigHome = path.join(piDir, 'aw-packages', 'aw-team-pure-static', 'nested-xdg');
+  const env = { ...isolation.env, XDG_CONFIG_HOME: nestedXdgConfigHome, PI_CODING_AGENT_DIR: piDir };
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  installNativeTestDiscovery({ platforms: ['pi', 'opencode'] });
+  const piRoot = resolvePlatformConfigRoot('pi', { cwd, env });
+  const piSettings = path.join(piRoot, 'settings.json');
+  const piRunner: NativeCliRunner = async ({ args }) => {
+    const reply = (stdout: string) => ({ exitCode: 0, stdout, stderr: '' });
+    const current = await fs.readJson(piSettings, { throws: false }).catch(() => null) ?? {};
+    const packages: string[] = current.packages ?? [];
+    if (args[0] === 'list') {
+      return reply(packages.length ? ['User packages:',
+        ...packages.flatMap((item) => [`  ${item}`, `    ${path.join(piRoot, item)}`]), ''].join('\n') : 'No packages installed.\n');
+    }
+    if (args[0] === 'install') {
+      const installedPath = args.at(-1)!;
+      const registration = path.relative(piRoot, installedPath).split(path.sep).join('/');
+      await fs.outputJson(piSettings, { ...current, packages: [...new Set([...packages, registration])] });
+      return reply(`Installed ${installedPath}`);
+    }
+    throw new Error(`Unexpected Pi args: ${JSON.stringify(args)}`);
+  };
+
+  // Install healthy static Pi target first.
+  await setTargets({ cwd, env, scope: 'user' }, ['pi']);
+  expect(await runRecovery('install', ['team/pure-static'],
+    { cwd, env, context: 'user', scope: 'user', cliVersion: '1.0.0', yes: true },
+    { nativeCliRunner: piRunner })).toMatchObject({ ok: true });
+
+  // Enable OpenCode alongside Pi: Pi takes P3a static no-op while OpenCode plans a build
+  // whose packageRoot is nested INSIDE Pi's healthy static packageRoot. checkFootprints must block both.
+  await setTargets({ cwd, env, scope: 'user' }, ['pi', 'opencode']);
+  const plan = await prepareRecovery('sync', ['team/pure-static'],
+    { cwd, env, context: 'user', scope: 'user', cliVersion: '1.0.0', yes: true },
+    { nativeCliRunner: piRunner });
+  try {
+    expect(plan.joint?.children.some((child) => (child.staticHealthyNoopTargets?.length ?? 0) > 0)).toBe(true);
+    const piTarget = plan.receipt.targetResults.find((entry) => entry.agent === 'pi');
+    const opencodeTarget = plan.receipt.targetResults.find((entry) => entry.agent === 'opencode');
+    expect(piTarget?.blockers.map(({ code }) => code)).toContain('artifactCollision');
+    expect(opencodeTarget?.blockers.map(({ code }) => code)).toContain('artifactCollision');
+  } finally {
+    await plan.context.dispose();
+  }
+}, 30_000);
+
+// Test Value Gate (R1 F5): P2a must not reuse Grok's pre-write inventory in
+// recovery.status when Generic mutates in the same execution batch.
+it('invalidates Grok status inventory reuse when Generic mutates in the same batch', async () => {
+  const { resolvePlatformConfigRoot } = await import('../../src/platforms/discovery.js');
+  const isolation = getCurrentSourceTestIsolation();
+  const cwd = isolation.layout.fixtureCwd;
+  const source = path.join(cwd, 'p2a-grok-generic-source');
+  const skillDir = path.join(source, 'plugins', 'first', 'skills', 'first');
+  await fs.outputFile(path.join(skillDir, 'SKILL.md'), '---\nname: first\ndescription: First skill.\n---\nUse first.\n');
+  await fs.outputFile(path.join(skillDir, 'README.md'), 'First skill.\n');
+  await createDependencyCatalogSnapshotFixture(source, [
+    { name: 'first', configureManifest(manifest) { manifest.platforms = ['grok', 'generic']; manifest.skills = './skills'; delete manifest.extensions; } },
+  ]);
+  const env = { ...isolation.env };
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
+  const grokHost = resolvePlatformConfigRoot('grok', { cwd, env });
+
+  const registered = new Map<string, { name: string; path: string; source: string }>();
+  let inFinalStatus = false;
+  let finalGrokInspectOrListCalls = 0;
+  const reusedPlatforms: string[] = [];
+  const grokRunner: NativeCliRunner = async ({ args }) => {
+    const plugins = [...registered.values()];
+    if (args.includes('--version')) return { exitCode: 0, stdout: 'grok 1.0.77', stderr: '' };
+    if (args[0] === 'plugin' && args[1] === 'list') {
+      if (inFinalStatus) finalGrokInspectOrListCalls += 1;
+      return { exitCode: 0, stdout: JSON.stringify(plugins.map((plugin) =>
+        ({ ...plugin, repo_key: `team-${plugin.name}`, version: '1.0.0', status: 'installed' }))), stderr: '' };
+    }
+    if (args[0] === 'inspect') {
+      if (inFinalStatus) finalGrokInspectOrListCalls += 1;
+      return { exitCode: 0, stdout: JSON.stringify({
+        grokVersion: '1.0.77',
+        projectTrusted: true,
+        plugins: plugins.map(({ name, path: installed }) => ({ name, path: installed, scope: 'user', enabled: true })),
+        skills: [], agents: [], mcpServers: [],
+      }), stderr: '' };
+    }
+    throw new Error(`Unexpected Grok args: ${JSON.stringify(args)}`);
+  };
+
+  // Install Grok only first (completing the manual trust handoff) so Grok is healthy & unchanged.
+  await setTargets({ cwd, env, scope: 'user' }, ['grok']);
+  const firstAttempt = await runCliEntry(['plugin', 'install', 'team/first', '--scope', 'user', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: grokRunner,
+  });
+  const firstJson = firstAttempt.parseJsonStdout<{ diagnostics: Array<{ code: string; detail?: { path?: string } }> }>();
+  const trustSource = firstJson.diagnostics.find((entry) => entry.code === 'grokNativeInstallRecovery')?.detail?.path;
+  expect(trustSource, firstAttempt.stdout).toBeTruthy();
+  const grokInstalled = path.join(grokHost, 'installed-plugins', 'team-first');
+  await fs.copy(trustSource!, grokInstalled);
+  registered.set('first', { name: 'first', path: grokInstalled, source: trustSource! });
+  const settledGrok = await runCliEntry(['plugin', 'sync', 'team/first', '--context', 'user', '--target', 'grok', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: grokRunner,
+  });
+  expect(settledGrok.exitCode, settledGrok.stdout).toBe(0);
+
+  // Add Generic and run sync: Generic mutates (applied), Grok stays unchanged,
+  // yet Grok must NOT reuse pre-write inventory in recovery.status.
+  await setTargets({ cwd, env, scope: 'user' }, ['grok', 'generic']);
+  const syncRes = await runCliEntry(['plugin', 'sync', 'team/first', '--context', 'user', '--yes', '--json'], {
+    cwd,
+    env,
+    nativeCliRunner: grokRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'recovery.status' && event.data.phase === 'start') {
+        inFinalStatus = true;
+      }
+      if (event.type === 'native.status.reuseUnchangedPlatform' && typeof event.data?.platform === 'string') {
+        reusedPlatforms.push(event.data.platform);
+      }
+    } },
+  });
+  expect(syncRes.exitCode, syncRes.stdout).toBe(0);
+  expect(reusedPlatforms).not.toContain('grok');
+  expect(finalGrokInspectOrListCalls).toBeGreaterThan(0);
+}, 30_000);
+
+// Test Value Gate (R2-1): when client discovery succeeds with a non-advisory
+// diagnostic (e.g. clientEntryUnresolved on POSIX or clientProbeFailed on Windows),
+// preparation must fall back from P3a static shortcut so normal sync succeeds.
+it('falls back from P3a static shortcut when discovery reports degraded diagnostics alongside an available client', async () => {
+  const { claude, options } = await claudeCatalog(['first'], ['claude']);
+  const brokenDir = path.join(options.cwd, 'broken-claude-entry');
+  const brokenExec = path.join(brokenDir, process.platform === 'win32' ? 'claude.exe' : 'claude');
+  await fs.outputFile(brokenExec, '#!/bin/sh\necho broken\n', { mode: 0o644 });
+  const brokenReal = await fs.realpath(brokenExec);
+  const env = { ...options.env, PATH: `${options.env.PATH}${path.delimiter}${brokenDir}` };
+  const runner: NativeCliRunner = async (request) => {
+    if (request.command === brokenReal) return { exitCode: 1, stdout: '', stderr: 'broken secondary entry' };
+    return claude.nativeCliRunner(request);
+  };
+
+  const installRes = await runCliEntry(
+    ['plugin', 'install', 'team/first', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+    { cwd: options.cwd, env, nativeCliRunner: runner },
+  );
+  expect(installRes.exitCode, installRes.stdout).toBe(0);
+
+  const skipEvents: string[] = [];
+  let targetBuilds = 0;
+  const syncRes = await runCliEntry(
+    ['plugin', 'sync', 'team/first', '--context', 'user', '--yes', '--json'],
+    {
+      cwd: options.cwd,
+      env,
+      nativeCliRunner: runner,
+      debugLogger: { log(event) {
+        if (event.type === 'recovery.sync.skipStaticHealthyBuild') skipEvents.push(String(event.data?.pluginId));
+        if (event.type === 'performance:stage' && event.data?.name === 'target.build') targetBuilds += 1;
+      } },
+    },
+  );
+  expect(syncRes.exitCode, syncRes.stdout).toBe(0);
+  expect(skipEvents).toEqual([]);
+  expect(targetBuilds).toBeGreaterThan(0);
+  expect(syncRes.parseJsonStdout()).toMatchObject({
+    status: 'success',
+    data: {
+      nodeResults: [expect.objectContaining({ pluginId: 'team/first', target: 'claude', execution: 'no-op' })],
+    },
+  });
+}, 30_000);

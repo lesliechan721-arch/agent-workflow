@@ -48,6 +48,7 @@ async function mixedWorkloads() {
           mixed: true,
           observeFanout: true,
           countNativeCalls: true,
+          observeStages: true,
         });
         currentVariant = neededVariant;
         dirty = false;
@@ -64,6 +65,8 @@ async function mixedWorkloads() {
         nativeSystemDiscoveryCalls: fixture.getNativeSystemDiscoveryCalls(),
         nativeListCalls: fixture.getNativeListCalls(),
         fanoutProviderInvocations: fixture.getFanoutProviderInvocations(),
+        targetBuilds: fixture.getTargetBuilds(),
+        staticHealthyNoopSkips: fixture.getStaticHealthyNoopSkips(),
       };
       await fixture.verify(name, result);
       if (workloadMutatesFixture(name)) dirty = true;

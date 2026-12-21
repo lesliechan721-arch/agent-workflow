@@ -1,33 +1,19 @@
-import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
+import { isPlatformTarget } from '@lesliechan721/aw-plugin-core/cli-metadata';
 import type { InstallTaskProgress } from '../recovery/install-concurrency.js';
 import type { RebuildActionName, RebuildCommand } from '../types.js';
 import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import { CLI_PHASES, type CliPhase, type CommandEvent, type CommandReporter } from './model.js';
 import { redactString } from './redact.js';
-import { paint, truncateWidth, type TerminalCapabilities } from './render/style.js';
+import { paint, truncateWidth } from './render/style.js';
+import type { CliProgressMode } from './cli-progress-mode.js';
 
-export type CliProgressMode =
-  | { kind: 'silent' }
-  | { kind: 'tty'; width: number; color: boolean; delayMs: number; throttleMs: number }
-  | { kind: 'lines'; readStartDelayMs: number };
+export { resolveCliProgressMode, type CliProgressMode } from './cli-progress-mode.js';
 
 export interface CliProgressController {
   readonly reporter: CommandReporter;
   reportInstallProgress(progress: InstallTaskProgress): void;
   activate(mode: CliProgressMode): void;
   finish(): void;
-}
-
-export function resolveCliProgressMode(input: {
-  json: boolean; verbose: boolean; noProgress: boolean; bypass: boolean; capabilities: TerminalCapabilities;
-}): CliProgressMode {
-  const { json, verbose, noProgress, bypass, capabilities } = input;
-  const nonInteractive = !capabilities.stderrIsTty || capabilities.isCi || capabilities.isDumbTerm;
-  if (noProgress || bypass || (!verbose && (json || nonInteractive))) return { kind: 'silent' };
-  if (json || nonInteractive) {
-    return { kind: 'lines', readStartDelayMs: 200 };
-  }
-  return { kind: 'tty', get width() { return capabilities.stderrColumns; }, color: capabilities.colorStderr, delayMs: 200, throttleMs: 100 };
 }
 
 const PLUGIN_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;

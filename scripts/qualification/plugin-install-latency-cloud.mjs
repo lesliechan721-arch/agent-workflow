@@ -16,16 +16,26 @@ const packages = ['agent-skill-eval', 'cli', 'plugin-core'];
 const buildArtifactRoots = packages.flatMap((name) => [`packages/${name}/dist`, `packages/${name}/package.json`]);
 const runtimeResources = ['packages/plugin-core/schemas', 'packages/cli/authoring/assets'];
 const nativeClients = ['codex', 'pi', 'claude'];
-const batch = {
-  targets: ['claude', 'pi', 'codex', 'generic'],
-  plugins: ['human-content', 'frontend-design', 'decision-kit'],
-  declarations: 'empty', entry: 'cli',
-};
-const scenarios = {
-  install: batch,
-  'config-apply': { ...batch, plugins: ['agent-subagent'], targets: ['claude', 'codex'], scenario: 'config-apply' },
-  'sync-noop': { ...batch, scenario: 'sync-noop' },
-};
+const defaultScenarios = ['install', 'config-apply', 'sync-noop'];
+function buildScenarios(includeOpenCode) {
+  const batchTargets = includeOpenCode
+    ? ['claude', 'pi', 'codex', 'opencode', 'generic']
+    : ['claude', 'pi', 'codex', 'generic'];
+  const batch = {
+    targets: batchTargets,
+    plugins: ['human-content', 'frontend-design', 'decision-kit'],
+    declarations: 'empty', entry: 'cli',
+  };
+  return {
+    batch,
+    scenarios: {
+      install: batch,
+      'config-apply': { ...batch, plugins: ['agent-subagent'], targets: ['claude', 'codex'], scenario: 'config-apply' },
+      'sync-noop': { ...batch, scenario: 'sync-noop' },
+      'dynamic-sync-noop': { ...batch, plugins: ['agent-subagent', 'agent-advisor'], scenario: 'dynamic-sync-noop' },
+    },
+  };
+}
 const hash = (value) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 const writeJson = (file, value) => fs.writeFile(file, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
@@ -128,14 +138,17 @@ async function main(args) {
     'build-root': { type: 'string', default: repoRoot },
     'plan-only': { type: 'boolean' },
     scenario: { type: 'string', multiple: true },
+    'include-opencode': { type: 'boolean' },
     'marker-diagnostics': { type: 'boolean' },
   } });
   if (values.help) {
     console.log(`Usage: node scripts/qualification/plugin-install-latency-cloud.mjs [<frozen Catalog>] <new public evidence directory>
   --baseline-build-root <built checkout> [--build-root <candidate checkout, default current repository>]
-  [--scenario install|config-apply|sync-noop]... [--plan-only] [--marker-diagnostics]
-Five alternating pairs per scenario (default all). Real runs require Linux or Windows and the frozen Catalog.
+  [--scenario install|config-apply|sync-noop|dynamic-sync-noop]... [--include-opencode] [--plan-only] [--marker-diagnostics]
+Five alternating pairs per scenario (default install, config-apply, sync-noop; dynamic-sync-noop is opt-in).
+Real runs require Linux or Windows and the frozen Catalog.
 Offline --plan-only may omit the Catalog and never downloads clients. Both builds must have distinct digests.
+--include-opencode appends pinned OpenCode to batch, sync-noop and dynamic-sync-noop matrices.
 --marker-diagnostics checks POSIX marker scan availability without modifying either build.`);
     return;
   }
@@ -143,10 +156,18 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
   if (!values['baseline-build-root'] || !values['build-root'] || !(positionals.length === 2 || planOnly && positionals.length === 1)) {
     throw new Error('Supply --baseline-build-root and the required paths. See --help.');
   }
-  const selected = values.scenario ?? Object.keys(scenarios);
+  const includeOpenCode = Boolean(values['include-opencode']);
+  const { batch, scenarios } = buildScenarios(includeOpenCode);
+  const selected = values.scenario ?? defaultScenarios;
   if (selected.some(name => !Object.hasOwn(scenarios, name)) || new Set(selected).size !== selected.length) {
     throw new Error('Unsupported scenario or duplicate. See --help.');
   }
+  const requiredClients = [...new Set(selected.flatMap((name) =>
+    scenarios[name].targets.filter((target) => target !== 'generic')))];
+  const activeNativeClients = [...new Set([
+    ...nativeClients,
+    ...(includeOpenCode ? ['opencode'] : []),
+  ])].filter((client) => requiredClients.includes(client) || batch.targets.includes(client));
   if (!planOnly && !['linux', 'win32'].includes(process.platform)) throw new Error('cloud-qualification-requires-linux-or-windows');
   const catalog = positionals.length === 2 ? await fs.realpath(positionals[0]) : undefined;
   const output = path.resolve(positionals.at(-1));
@@ -163,7 +184,7 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
     if (baseline.artifactDigest === candidate.artifactDigest) throw new Error('identical-build-digests');
     if (process.env.EXPECTED_SOURCE_SHA && process.env.EXPECTED_SOURCE_SHA !== candidate.revision) throw new Error('unexpected-source-commit');
     if (process.env.EXPECTED_BASELINE_SHA && process.env.EXPECTED_BASELINE_SHA !== baseline.revision) throw new Error('unexpected-baseline-commit');
-    const clientVersions = Object.fromEntries(nativeClients.map(name => [name, fixedClientVersion(name)]));
+    const clientVersions = Object.fromEntries(activeNativeClients.map(name => [name, fixedClientVersion(name)]));
     const plan = { mode: 'paired', platform: process.platform, markerScans: Boolean(values['marker-diagnostics']), catalog,
       activeDigest: frozenCatalog.activeDigest, clientVersions, scopes: ['user'], arms: { baseline, candidate },
       scenarios: Object.fromEntries(selected.map(name => [name === 'install' ? 'batch' : name, scenarios[name]])) };
@@ -179,7 +200,7 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
     const processManagement = await processManagementInfo();
     const acquisitions = {};
     const directories = [];
-    for (const client of nativeClients) {
+    for (const client of activeNativeClients) {
       phase = `acquire-${client}`;
       console.log(`Acquiring fixed public ${client} CLI.`);
       const { launcher, binDirectory, acquisition } = await acquireClient(client, path.join(scratch, client));
@@ -213,6 +234,11 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
     const { issues, metrics } = verifySample(report, { plan, scenario: batch, arm: baseline, host, caseName: 'batch' });
     await writeJson(path.join(output, 'preflight.json'), {
       exit: preflightExit, issues: publicIssues(issues), psStarts: metrics?.psStarts,
+      windowsPowerShellStarts: metrics?.windowsPowerShellStarts,
+      writeConcurrencyWaitMs: metrics?.writeConcurrencyWaitMs,
+      operationBreakdown: metrics?.operationBreakdown,
+      operationBreakdownByTarget: metrics?.operationBreakdownByTarget,
+      stageBreakdown: metrics?.stageBreakdown,
       markerScans: metrics?.posixMarkerScans, windowsJobHelperStarts: metrics?.windowsJobHelperStarts,
       catalog: frozenCatalog, processManagement, acquisitions, evidence: sampleEvidence(report),
     });
@@ -221,7 +247,9 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
     phase = 'paired-matrix';
     const result = await runPrivate('plugin-install-latency-matrix.mjs', [input, raw], path.join(scratch, 'matrix.log'), env);
     await publishCampaign(raw, output, { catalog: frozenCatalog, processManagement, acquisitions,
-      scope: 'Hosted Linux/Windows 3×4 with Codex, Claude, Pi and Generic; Antigravity omitted without a qualified matching hosted CLI.' });
+      scope: includeOpenCode
+        ? 'Hosted Linux/Windows 3×5 with Codex, Claude, Pi, OpenCode and Generic; Antigravity omitted without a qualified matching hosted CLI.'
+        : 'Hosted Linux/Windows 3×4 with Codex, Claude, Pi and Generic; Antigravity omitted without a qualified matching hosted CLI.' });
     if (result.code !== 0) process.exitCode = 1;
   } catch (error) {
     const code = [error.code, error.message].find((value) => typeof value === 'string' && /^[\w-]{1,64}$/u.test(value)) ?? 'qualification-error';

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
+import { commandResult } from '../../src/output/public-result.js';
+import { renderPublicResult } from '../../src/output/render/views/index.js';
 
 describe('configuration result presentation', () => {
   it('shows configured and invalid fields separately from their stored values and fallback', () => {

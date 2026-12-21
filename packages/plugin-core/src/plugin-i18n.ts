@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import type { PluginLocaleTag } from './generated/plugin-manifest-v4.js'
+import { isPluginLocaleTag } from './cli-metadata.js'
 import { getConfigSourceFacts } from './plugin-config-source-facts.js'
 import { resolveCanonicalRuntimeSourceIdentity } from './runtime-export-source.js'
 import type { NormalizedPluginManifest, PlatformTarget, PluginConfigCompiledDefinition, PluginManifestSource } from './types.js'
@@ -42,9 +43,7 @@ export interface LocaleResolutionMeta {
 
 const maxBytes = 256 * 1024
 
-export function isPluginLocaleTag(value: unknown): value is PluginLocaleTag {
-  return typeof value === 'string' && /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2})?$/u.test(value)
-}
+export { isPluginLocaleTag }
 
 export function pluginLocalePath(locale: string): string {
   if (!isPluginLocaleTag(locale)) throw new Error('Invalid i18n locale tag.')

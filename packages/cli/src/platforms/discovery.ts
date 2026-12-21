@@ -10,7 +10,7 @@ import { DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS, MINIMUM_AGENT_VERSIONS } from '
 import { discoverCodexExecutables, rethrowFatalError } from '../utils/codex-executable-discovery.js';
 import { extractStrictSemVerTokenFromVersionOutput } from '../utils/agent-version.js';
 import { compareStrictSemVer } from '../utils/manifest.js';
-import { NativeCliError, runNativeCli, type NativeCliCleanupAuditPolicy, type NativeCliInvocation, type NativeCliRunner } from '../utils/native-cli.js';
+import { NativeCliError, runNativeCli, type NativeCliAgentKind, type NativeCliCleanupAuditPolicy, type NativeCliInvocation, type NativeCliRunner } from '../utils/native-cli.js';
 import { getCodexHome, getClaudeHome, readEnvironmentValue, resolveUserHome } from '../utils/state-paths.js';
 import { canRetryReadOnlyProbeTimeout, resolveReadOnlyProbeBudget } from './read-only-retry-policy.js';
 import { resolveWindowsNpmCommand } from '../utils/windows-npm-shim.js';
@@ -58,6 +58,8 @@ export interface ReadContext {
   runner?: NativeCliRunner;
   /** Read-only operation snapshot only. Do not reuse across writes or commands. */
   discoveryCache?: Map<string, Array<{ runner?: NativeCliRunner; signal?: AbortSignal; result: Promise<DiscoveryResult> }>>;
+  /** Internal structured trace callback for shared discovery cache admission and reuse. */
+  onDiscoveryCacheEvent?: (event: { kind: 'reuseShared' | 'evictNonAvailable'; platform: PlatformTarget; availability?: Availability }) => void;
   codexObservationSession?: import('../utils/codex-native-observation.js').CodexNativeObservationSession;
   /** Ordinary observations in one read-only phase. Never pass into independent checks or writes. */
   nativeQuerySession?: import('./inspection-query.js').NativeQuerySession;
@@ -174,9 +176,10 @@ export function resolvePlatformConfigRoot(platform: PlatformTarget, ctx: ReadCon
   return path.join(home, platform === 'antigravity' ? '.gemini/config' : `.${platform}`);
 }
 async function probe(ctx: ReadContext, command: string, args: string[],
-  timeoutMs = DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS, cleanupAudit: NativeCliCleanupAuditPolicy = 'always'): Promise<string> {
+  timeoutMs = DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS, cleanupAudit: NativeCliCleanupAuditPolicy = 'always',
+  agentKind?: NativeCliAgentKind): Promise<string> {
   ctx.signal?.throwIfAborted();
-  const result = await runNativeCli({ command, args, cwd: ctx.cwd, env: ctx.env,
+  const result = await runNativeCli({ command, args, ...(agentKind ? { agentKind } : {}), cwd: ctx.cwd, env: ctx.env,
     signal: ctx.signal, timeoutMs, cleanupAudit }, ctx.runner);
   if (result.exitCode !== 0 || Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > MAX_PROBE_OUTPUT_BYTES) {
     throw new Error('probeFailed');
@@ -256,26 +259,45 @@ async function cliPaths(names: readonly string[], ctx: ReadContext): Promise<{ p
   }
   return { paths: [...new Set(result)], incomplete };
 }
+function agentKindForProduct(product: ProductInstallation): NativeCliAgentKind | undefined {
+  try {
+    const parsed: unknown = JSON.parse(product.id);
+    if (Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0] !== 'generic'
+      && (PLATFORM_TARGETS as readonly string[]).includes(parsed[0])) {
+      return parsed[0] as NativeCliAgentKind;
+    }
+  } catch { /* fall back to executable name */ }
+  if (product.entry?.kind !== 'cli') return undefined;
+  const commandName = path.basename(product.entry.executable).replace(/\.(?:cmd|exe|com|bat|js)$/iu, '').toLowerCase();
+  if (commandName === 'codex') return 'codex';
+  for (const [platform, profile] of Object.entries(cliProfiles) as Array<[keyof typeof cliProfiles, (typeof cliProfiles)[keyof typeof cliProfiles]]>) {
+    if (profile.names.some((name) => name === commandName)) return platform;
+  }
+  return undefined;
+}
+
 export async function installationInvocation(product: ProductInstallation, ctx: ReadContext,
   args: string[]): Promise<NativeCliInvocation> {
   if (product.entry?.kind !== 'cli') throw new Error('clientEntryUnavailable');
   const executable = product.entry.executable;
-  if (executable.endsWith('.js')) return { command: process.execPath, args: [executable, ...args], cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, cleanupAudit: 'always' };
+  const agentKind = agentKindForProduct(product);
+  const agentField = agentKind ? { agentKind } : {};
+  if (executable.endsWith('.js')) return { command: process.execPath, args: [executable, ...args], ...agentField, cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, cleanupAudit: 'always' };
   const commandName = path.basename(executable).replace(/\.(?:cmd|exe|com|bat)$/iu, '');
   const profile = Object.values(cliProfiles).find((candidate) => candidate.names.some((name) => name === commandName));
   if ((ctx.platform ?? process.platform) === 'win32' && profile && 'packageName' in profile) {
     const resolved = await resolveWindowsNpmCommand({ command: executable, packageName: profile.packageName,
       binName: profile.names[0], cwd: ctx.cwd, env: ctx.env });
-    return { command: resolved.command, args: [...resolved.argsPrefix, ...args], cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, cleanupAudit: 'always' };
+    return { command: resolved.command, args: [...resolved.argsPrefix, ...args], ...agentField, cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, cleanupAudit: 'always' };
   }
   if (/\.(?:cmd|bat)$/iu.test(executable)) throw new Error('clientLauncherUnsupported');
   if (commandName === 'agy' || product.id === productId('antigravity', product.product, product.entry)) {
     const trusted = product.availability === 'available' && product.nativeAuditImage && agyAuditCommand(args)
       && sameNativeImage(product.nativeAuditImage, await agyNativeAuditImage(executable, ctx));
-    return { command: executable, args, cwd: ctx.cwd, env: ctx.env, signal: ctx.signal,
+    return { command: executable, args, ...agentField, cwd: ctx.cwd, env: ctx.env, signal: ctx.signal,
       cleanupAudit: trusted ? 'on-failure' : 'always' };
   }
-  return { command: executable, args, cwd: ctx.cwd, env: ctx.env, signal: ctx.signal,
+  return { command: executable, args, ...agentField, cwd: ctx.cwd, env: ctx.env, signal: ctx.signal,
     ...(product.availability !== 'available' ? { cleanupAudit: 'always' as const } : {}) };
 }
 
@@ -366,12 +388,12 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
       const startedAt = extraVersionBudgetMs > 0 ? performance.now() : undefined;
       let versionOutput: string;
       try {
-        versionOutput = await probe(ctx, invocation.command, invocation.args, versionTimeoutMs + extraVersionBudgetMs);
+        versionOutput = await probe(ctx, invocation.command, invocation.args, versionTimeoutMs + extraVersionBudgetMs, 'always', platform);
       } catch (error) {
         if (!(error instanceof NativeCliError) || error.reason !== 'timeout') throw error;
         extraVersionBudgetMs = 0;
         if (!canRetryReadOnlyProbeTimeout(error, budget, ctx.signal)) throw error;
-        versionOutput = await probe(ctx, invocation.command, invocation.args, budget.retryTimeoutMs!);
+        versionOutput = await probe(ctx, invocation.command, invocation.args, budget.retryTimeoutMs!, 'always', platform);
       } finally {
         if (startedAt !== undefined) {
           const extraElapsedMs = Math.max(0, Math.ceil(performance.now() - startedAt) - versionTimeoutMs);
@@ -380,7 +402,7 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
       }
       if (!profile.identity.test(versionOutput)
         && !(platform === 'pi' && await isPinnedPiEntry(ctx, invocation, versionOutput.trim()))) {
-        const help = await probe(ctx, invocation.command, [...invocation.args.slice(0, -1), '--help']);
+        const help = await probe(ctx, invocation.command, [...invocation.args.slice(0, -1), '--help'], undefined, 'always', platform);
         if (!profile.identity.test(help)) {
           product.reasonCodes = ['clientIdentityUnconfirmed']; throw new Error('clientIdentityUnconfirmed');
         }
@@ -392,8 +414,8 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
       if (platform === 'grok') {
         // Grok has an interface gate instead of an invented numeric minimum.
         const baseArgs = invocation.args.slice(0, -1);
-        const help = await probe(ctx, invocation.command, [...baseArgs, 'plugin', '--help']);
-        const list = await probe(ctx, invocation.command, [...baseArgs, 'plugin', 'list', '--help']);
+        const help = await probe(ctx, invocation.command, [...baseArgs, 'plugin', '--help'], undefined, 'always', platform);
+        const list = await probe(ctx, invocation.command, [...baseArgs, 'plugin', 'list', '--help'], undefined, 'always', platform);
         if (!grokManagementInterfaceConfirmed(help, list)) {
           product.availability = 'unsupported'; product.reasonCodes = ['clientInstallInterfaceUnsupported'];
           return { product };
@@ -449,10 +471,10 @@ async function discoverCodex(ctx: ReadContext): Promise<DiscoveryResult> {
       const budget = resolveReadOnlyProbeBudget({ kind: 'first-version', platform: 'codex', isFirstCandidate: candidate === found.candidates[0] }, host, arch, env);
       let output: string;
       try {
-        output = await probe(ctx, candidate.manager.command, args, budget.initialTimeoutMs);
+        output = await probe(ctx, candidate.manager.command, args, budget.initialTimeoutMs, 'always', 'codex');
       } catch (error) {
         if (!canRetryReadOnlyProbeTimeout(error, budget, ctx.signal)) throw error;
-        output = await probe(ctx, candidate.manager.command, args, budget.retryTimeoutMs!);
+        output = await probe(ctx, candidate.manager.command, args, budget.retryTimeoutMs!, 'always', 'codex');
       }
       const version = extractStrictSemVerTokenFromVersionOutput(output);
       if (!version || !/\bcodex(?:-cli)?\b/iu.test(output) || candidate.expectedVersion && version !== candidate.expectedVersion) {
@@ -509,7 +531,7 @@ async function inspectOpenCodeAppRuntime(root: string, product: ProductInstallat
     const value = (await smallText(versionFile)).trim();
     version = extractStrictSemVerTokenFromVersionOutput(value) === value ? value : null;
   } else {
-    const output = await probe(ctx, runtime, ['--version']);
+    const output = await probe(ctx, runtime, ['--version'], undefined, 'always', 'opencode');
     if (/\bopencode\b/iu.test(output)) version = extractStrictSemVerTokenFromVersionOutput(output.replace(/\bopencode\s+v(?=\d)/giu, 'opencode '));
   }
   if (!version) { product.availability = 'unknown'; product.reasonCodes = ['clientRuntimeVersionUnknown']; return; }
@@ -645,9 +667,40 @@ export async function discoverPlatform(platform: PlatformTarget, ctx: ReadContex
     ctx.discoveryCache.set(key, entries);
   }
   let cached = entries.find((entry) => entry.runner === ctx.runner && entry.signal === ctx.signal);
-  if (!cached) {
-    cached = { runner: ctx.runner, signal: ctx.signal, result: discoverPlatformUncached(platform, ctx) };
-    entries.push(cached);
+  if (cached) {
+    if (platform !== 'generic') {
+      ctx.onDiscoveryCacheEvent?.({ kind: 'reuseShared', platform });
+    }
+  } else {
+    const cache = ctx.discoveryCache;
+    let entry!: { runner?: NativeCliRunner; signal?: AbortSignal; result: Promise<DiscoveryResult> };
+    const evict = (availability?: Availability): void => {
+      const current = cache.get(key);
+      if (current) {
+        const index = current.indexOf(entry);
+        if (index >= 0) current.splice(index, 1);
+        if (current.length === 0) cache.delete(key);
+      }
+      if (platform !== 'generic') {
+        ctx.onDiscoveryCacheEvent?.({ kind: 'evictNonAvailable', platform, availability });
+      }
+    };
+    const pending = discoverPlatformUncached(platform, ctx).then(
+      (discovered) => {
+        const degraded = discovered.diagnostics.some((item) => item.code !== 'appDiscoveryUnverified');
+        if (discovered.availability !== 'available' || degraded) {
+          evict(discovered.availability);
+        }
+        return discovered;
+      },
+      (error) => {
+        evict(undefined);
+        throw error;
+      },
+    );
+    entry = { runner: ctx.runner, signal: ctx.signal, result: pending };
+    entries.push(entry);
+    cached = entry;
   }
   const result = await cached.result;
   ctx.signal?.throwIfAborted();
