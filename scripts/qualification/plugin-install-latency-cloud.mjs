@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { computeTreeDigest } from '../build/build-cache.mjs';
-import { acquireClient, fixedClientVersion, processManagementInfo, repoRoot } from './native-platform-runtime.mjs';
+import { acquireClient, assertCommand, execute, fixedClientVersion, prepareEnvironment, processManagementInfo, repoRoot } from './native-platform-runtime.mjs';
+import { versionFrom } from './native-platforms.mjs';
 import { cloudCatalog as frozenCatalog } from './plugin-install-latency-catalog.mjs';
 import { deploymentEvidence, verifySample } from './plugin-install-latency-matrix.mjs';
 
@@ -17,13 +18,14 @@ const buildArtifactRoots = packages.flatMap((name) => [`packages/${name}/dist`, 
 const runtimeResources = ['packages/plugin-core/schemas', 'packages/cli/authoring/assets'];
 const nativeClients = ['codex', 'pi', 'claude'];
 const defaultScenarios = ['install', 'config-apply', 'sync-noop'];
+const ACQUIRED_CLIENT_VERSION_TIMEOUT_MS = 60_000;
 function buildScenarios(includeOpenCode) {
   const batchTargets = includeOpenCode
     ? ['claude', 'pi', 'codex', 'opencode', 'generic']
     : ['claude', 'pi', 'codex', 'generic'];
   const batch = {
     targets: batchTargets,
-    plugins: ['human-content', 'frontend-design', 'decision-kit'],
+    plugins: ['human-content', 'frontend-design', 'browser-use'],
     declarations: 'empty', entry: 'cli',
   };
   return {
@@ -74,10 +76,11 @@ function diagnostics(rows) {
   return (rows ?? []).map(({ code }) => code).filter((code) => typeof code === 'string' && /^[\w-]{1,64}$/u.test(code));
 }
 
-function receiptEvidence(receipt) {
+export function receiptEvidence(receipt) {
   if (!receipt) return null;
   return {
     ok: receipt.ok, errors: diagnostics(receipt.errors), blockers: diagnostics(receipt.blockers),
+    diagnostics: diagnostics(receipt.diagnostics),
     targets: receipt.targets.map(({ pluginId, agent, scope, execution, observation, content, blockers, backendDiagnostics }) => ({
       pluginId, agent, scope, execution, observation, content, blockers: diagnostics(blockers), backendDiagnostics: diagnostics(backendDiagnostics),
     })),
@@ -129,6 +132,60 @@ async function publishCampaign(raw, output, details) {
   }
   await writeJson(path.join(output, 'summary.json'), { ...decision, samples: publicSamples });
   console.log(`Paired matrix ${decision.outcome}; ${samples.length} scheduled samples recorded.`);
+}
+
+export async function prepareAcquiredClients(
+  activeNativeClients,
+  clientVersions,
+  scratch,
+  { acquire = acquireClient, onPhase = () => {}, verifyTimeoutMs = ACQUIRED_CLIENT_VERSION_TIMEOUT_MS } = {},
+) {
+  const acquisitions = {};
+  const directories = [];
+  for (const client of activeNativeClients) {
+    onPhase(`acquire-${client}`);
+    console.log(`Acquiring fixed public ${client} CLI.`);
+    const { launcher, binDirectory, acquisition } = await acquire(client, path.join(scratch, client));
+    if (clientVersions[client] !== acquisition.version) throw new Error('unexpected-client-version');
+    // Verify and warm the freshly unpacked binary outside AW's 5s probe budget
+    // (on hosted Windows runners, Defender's first-launch scan of native binaries
+    // like claude.exe can block >20s before subsequent launches return cleanly).
+    onPhase(`verify-${client}`);
+    console.log(`Verifying acquired ${client} CLI version.`);
+    const verifyRoot = path.join(scratch, `verify-${client}`);
+    await fs.mkdir(verifyRoot, { recursive: true, mode: 0o700 });
+    const verifyEnv = await prepareEnvironment(verifyRoot);
+    verifyEnv.OPENCODE_DISABLE_AUTOUPDATE = '1';
+    verifyEnv.OPENCODE_DISABLE_MODELS_FETCH = '1';
+    const startedAt = performance.now();
+    const probe = await execute(launcher, ['--version'], {
+      cwd: verifyRoot,
+      env: verifyEnv,
+      timeoutMs: verifyTimeoutMs,
+      nativeClient: client,
+      nativeClientVersion: clientVersions[client],
+    });
+    assertCommand(probe);
+    const observedVersion = versionFrom(`${probe.stdout}\n${probe.stderr}`);
+    if (observedVersion !== clientVersions[client]) throw new Error('acquired-client-version-mismatch');
+    acquisition.versionCheck = {
+      version: observedVersion,
+      elapsedMs: Math.round(performance.now() - startedAt),
+      mode: probe.containmentMode,
+    };
+    acquisitions[client] = acquisition;
+    if (client === 'pi' && process.platform === 'win32') {
+      // AW resolves a verified .cmd next to the prefix's node_modules, so
+      // the npm install's nested node_modules/.bin launcher is unsuitable.
+      onPhase('expose-windows-pi-entry');
+      const { preparePublicClientEntry } = await import('./native-platform-public-aw.mjs');
+      const { directory } = await preparePublicClientEntry({ platform: client, clientBin: binDirectory, launcher });
+      directories.push(directory);
+    } else {
+      directories.push(client === 'pi' ? path.join(binDirectory, 'node_modules', '.bin') : path.dirname(launcher.executable));
+    }
+  }
+  return { acquisitions, directories };
 }
 
 async function main(args) {
@@ -198,25 +255,9 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
       return;
     }
     const processManagement = await processManagementInfo();
-    const acquisitions = {};
-    const directories = [];
-    for (const client of activeNativeClients) {
-      phase = `acquire-${client}`;
-      console.log(`Acquiring fixed public ${client} CLI.`);
-      const { launcher, binDirectory, acquisition } = await acquireClient(client, path.join(scratch, client));
-      if (clientVersions[client] !== acquisition.version) throw new Error('unexpected-client-version');
-      acquisitions[client] = acquisition;
-      if (client === 'pi' && process.platform === 'win32') {
-        // AW resolves a verified .cmd next to the prefix's node_modules, so
-        // the npm install's nested node_modules/.bin launcher is unsuitable.
-        phase = 'expose-windows-pi-entry';
-        const { preparePublicClientEntry } = await import('./native-platform-public-aw.mjs');
-        const { directory } = await preparePublicClientEntry({ platform: client, clientBin: binDirectory, launcher });
-        directories.push(directory);
-      } else {
-        directories.push(client === 'pi' ? path.join(binDirectory, 'node_modules', '.bin') : path.dirname(launcher.executable));
-      }
-    }
+    const { acquisitions, directories } = await prepareAcquiredClients(activeNativeClients, clientVersions, scratch, {
+      onPhase: (next) => { phase = next; },
+    });
     // Windows ignores PATH key case and Node accepts only one variant.
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH'));
     env.PATH = [...directories, path.dirname(process.execPath), process.env.PATH ?? process.env.Path].filter(Boolean).join(path.delimiter);
@@ -260,7 +301,9 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
   }
 }
 
-main(process.argv.slice(2)).catch((error) => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

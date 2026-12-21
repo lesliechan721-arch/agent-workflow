@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { clients, repoRoot } from './native-platform-runtime.mjs';
 import { cloudCatalog } from './plugin-install-latency-catalog.mjs';
+import { prepareAcquiredClients, receiptEvidence } from './plugin-install-latency-cloud.mjs';
 import { verifySample } from './plugin-install-latency-matrix.mjs';
 import {
   inferNativeAgentFromInvocation,
@@ -124,7 +125,7 @@ test('current staging Catalog supports all paired bundles and a real budgetProfi
   const catalog = path.join(root, 'catalog');
   const { activeDigest } = await materializeCurrentStagingCatalog(catalog);
   const { readPluginManifest } = await import('../../packages/cli/dist/src/utils/manifest.js');
-  for (const name of ['human-content', 'frontend-design', 'decision-kit', 'agent-subagent']) {
+  for (const name of ['human-content', 'frontend-design', 'browser-use', 'agent-subagent']) {
     const plugin = await readPluginManifest(path.join(catalog, 'plugins', name), { mode: 'bundle' });
     assert.equal(plugin.manifest.name, name);
   }
@@ -159,6 +160,61 @@ test('current staging Catalog supports all paired bundles and a real budgetProfi
   assert.notEqual(skill.files['SKILL.md'], report.beforeProfiles[skill.path]);
   skill.files['SKILL.md'] = report.beforeProfiles[skill.path];
   assert.deepEqual(verifySample(report, context).issues, ['official/agent-subagent:claude rendered budget profile did not change']);
+});
+
+test('default batch plugins stay a closed pure-static set across install and sync-noop', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-batch-static-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const candidate = path.join(root, 'head');
+  const baseline = path.join(root, 'base');
+  for (const [checkout, marker] of [[candidate, '1'], [baseline, '2']]) {
+    await exec('git', ['clone', '--quiet', '--no-checkout', '--shared', repoRoot, checkout]);
+    for (const name of ['cli', 'plugin-core', 'agent-skill-eval']) {
+      const dir = path.join(checkout, 'packages', name);
+      await fs.mkdir(path.join(dir, 'dist/src'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'package.json'), '{}');
+      await fs.writeFile(path.join(dir, 'dist/src/index.js'), `export default ${marker};`);
+    }
+    for (const resource of ['packages/cli/authoring/assets', 'packages/plugin-core/schemas']) {
+      await fs.mkdir(path.join(checkout, resource), { recursive: true });
+    }
+  }
+  const planOut = path.join(root, 'plan');
+  await cloud(planOut, '--plan-only', '--baseline-build-root', baseline, '--build-root', candidate);
+  const { caseDetails } = JSON.parse(await fs.readFile(path.join(planOut, 'plan.json'), 'utf8'));
+  const batchPlugins = caseDetails.batch.plugins;
+  assert.equal(batchPlugins.length, 3);
+  assert.deepEqual(caseDetails['sync-noop'].plugins, batchPlugins);
+
+  const catalog = path.join(root, 'catalog');
+  const { activeDigest } = await materializeCurrentStagingCatalog(catalog);
+  await installFixtureClaude(root);
+  const gitName = process.platform === 'win32' ? 'git.exe' : 'git';
+  const paths = process.env.PATH.split(path.delimiter).filter(path.isAbsolute);
+  const gitBin = (await Promise.all(paths.map(async (dir) =>
+    fs.access(path.join(dir, gitName)).then(() => dir, () => null)))).find(Boolean);
+  assert.ok(gitBin);
+  const env = { ...process.env, PATH: [root, path.dirname(process.execPath), gitBin, ...(process.platform === 'win32'
+    ? [path.join(process.env.SystemRoot, 'System32')] : ['/bin', '/usr/bin'])].join(path.delimiter) };
+
+  for (const [caseName, scenarioName] of [['batch', 'install'], ['sync-noop', 'sync-noop']]) {
+    const output = path.join(root, `${caseName}.json`);
+    await exec(process.execPath, [path.join(repoRoot, 'scripts/qualification/plugin-install-latency.mjs'),
+      '--build-root', repoRoot, '--catalog', catalog, '--expected-active-digest', activeDigest, '--output', output,
+      '--target', 'claude', '--target', 'generic',
+      ...batchPlugins.flatMap((plugin) => ['--plugin', plugin]),
+      '--scenario', scenarioName, '--declarations', 'empty'], { env });
+    const report = JSON.parse(await fs.readFile(output, 'utf8'));
+    const scenario = { scenario: scenarioName, targets: ['claude', 'generic'], plugins: batchPlugins, declarations: 'empty', entry: 'cli' };
+    const context = { scenario, caseName, host: report.host,
+      arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4 },
+      plan: { mode: 'paired', activeDigest, clientVersions: { claude: clients.claude.version } } };
+    const { issues, metrics } = verifySample(report, context);
+    assert.deepEqual(issues, [], `${caseName}: ${JSON.stringify(issues)}`);
+    if (scenarioName === 'sync-noop') {
+      assert.equal(metrics.stageBreakdown['target.build']?.count ?? 0, 0);
+    }
+  }
 });
 
 test('dynamic-sync-noop verifies dynamic + fragment plugins and desensitized telemetry breakdown', async (t) => {
@@ -212,6 +268,90 @@ test('dynamic-sync-noop verifies dynamic + fragment plugins and desensitized tel
   report.beforeSkillDigests[advisorOutput.path]['SKILL.md'] = '0'.repeat(64);
   assert.ok(verifySample(report, context).issues.some((msg) => msg.includes('rendered output changed during dynamic-sync-noop')));
   report.beforeSkillDigests[advisorOutput.path]['SKILL.md'] = original;
+});
+
+test('prepareAcquiredClients verifies and warms each acquired client with --version before preflight', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-verify-client-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const marker = path.join(root, 'version-probed.txt');
+  const goodScript = path.join(root, 'good-claude.cjs');
+  await fs.writeFile(goodScript, `const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(' '));
+console.log('${clients.claude.version} (Claude Code)');
+`);
+  const phases = [];
+  const { acquisitions } = await prepareAcquiredClients(
+    ['claude'],
+    { claude: clients.claude.version },
+    path.join(root, 'scratch-good'),
+    {
+      onPhase: (phase) => phases.push(phase),
+      acquire: async () => ({
+        launcher: { executable: process.execPath, prefix: [goodScript] },
+        binDirectory: root,
+        acquisition: { package: clients.claude.package, version: clients.claude.version },
+      }),
+    },
+  );
+  assert.equal(await fs.readFile(marker, 'utf8'), '--version');
+  assert.deepEqual(phases, ['acquire-claude', 'verify-claude']);
+  assert.equal(acquisitions.claude.versionCheck?.version, clients.claude.version);
+  assert.equal(typeof acquisitions.claude.versionCheck?.elapsedMs, 'number');
+  assert.ok(acquisitions.claude.versionCheck.elapsedMs >= 0);
+  assert.equal(JSON.stringify(acquisitions.claude.versionCheck).includes(root), false);
+
+  const wrongScript = path.join(root, 'wrong-claude.cjs');
+  await fs.writeFile(wrongScript, `console.log('1.0.0 (Claude Code)');\n`);
+  await assert.rejects(
+    prepareAcquiredClients(['claude'], { claude: clients.claude.version }, path.join(root, 'scratch-wrong'), {
+      acquire: async () => ({
+        launcher: { executable: process.execPath, prefix: [wrongScript] },
+        binDirectory: root,
+        acquisition: { package: clients.claude.package, version: clients.claude.version },
+      }),
+    }),
+    /acquired-client-version-mismatch/,
+  );
+
+  const failingScript = path.join(root, 'fail-claude.cjs');
+  await fs.writeFile(failingScript, 'process.exit(2);\n');
+  await assert.rejects(
+    prepareAcquiredClients(['claude'], { claude: clients.claude.version }, path.join(root, 'scratch-fail'), {
+      acquire: async () => ({
+        launcher: { executable: process.execPath, prefix: [failingScript] },
+        binDirectory: root,
+        acquisition: { package: clients.claude.package, version: clients.claude.version },
+      }),
+    }),
+    /command-failed/,
+  );
+
+  const hangingScript = path.join(root, 'hang-claude.cjs');
+  await fs.writeFile(hangingScript, 'setTimeout(() => {}, 30000);\n');
+  await assert.rejects(
+    prepareAcquiredClients(['claude'], { claude: clients.claude.version }, path.join(root, 'scratch-hang'), {
+      verifyTimeoutMs: 250,
+      acquire: async () => ({
+        launcher: { executable: process.execPath, prefix: [hangingScript] },
+        binDirectory: root,
+        acquisition: { package: clients.claude.package, version: clients.claude.version },
+      }),
+    }),
+    /command-timeout/,
+  );
+});
+
+test('receiptEvidence preserves desensitized v2 CLI diagnostic codes on failure', () => {
+  const projected = receiptEvidence({
+    ok: false,
+    diagnostics: [
+      { code: 'nativeCliTimeout', message: '/private/runner/claude.exe timed out' },
+      { code: 'unsafe/path:leak', message: 'should be dropped' },
+    ],
+    targets: [],
+  });
+  assert.deepEqual(projected.diagnostics, ['nativeCliTimeout']);
+  assert.equal(JSON.stringify(projected).includes('/private/runner'), false);
 });
 
 test('summarizeLatencyBreakdown aggregates Windows PowerShell starts, npm shims, failures, target.build, and sanitizes keys', async () => {

@@ -22,7 +22,7 @@ const clientSkillRoots = {
   codex: 'codex/plugins/cache/', opencode: 'config/opencode/plugins/',
   pi: 'pi/aw-packages/', generic: 'home/.agents/skills/',
 };
-const mainPlugins = ['human-content', 'frontend-design', 'decision-kit'];
+const mainPlugins = ['human-content', 'frontend-design', 'browser-use'];
 const mainTargets = ['claude', 'pi', 'codex', 'antigravity', 'generic'];
 const scenarios = {
   batch: { plugins: mainPlugins, targets: mainTargets, declarations: 'empty', entry: 'cli' },
