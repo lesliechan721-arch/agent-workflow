@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { constants } from 'node:fs';
+import { cp } from 'node:fs/promises';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
@@ -6,6 +8,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 import fs from 'fs-extra';
+import { copyFilterExcludingOsMetadata, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { readNativeTool } from '@lesliechan721/aw-native-runtime/reader';
 import type { prepareWindowsJobHelper } from '@lesliechan721/aw-process-runtime';
 import {
@@ -88,30 +91,10 @@ interface ParsedArgs {
   progressMode: PluginTestProgressMode;
 }
 
-interface PreparedPluginTestBundle {
-  pluginName: string;
+type PreparedPluginTestSelection = Awaited<ReturnType<typeof prepareLocalPluginBundleSource>> & {
   sourceRoot: string;
-  baselineRoot: string;
-  bundleRoot: string;
-  manifest: NormalizedPluginManifest;
-  runtimeContext: Awaited<ReturnType<typeof prepareLocalPluginBundleSource>>['runtimeContext'];
-  cleanup(): Promise<void>;
-}
-
-interface StagedPluginTestBundleSource {
-  pluginName: string;
-  sourceRoot: string;
-  baselineRoot: string;
-  bundleRoot: string;
-  stagedPlugin: PluginMeta;
-  manifest: NormalizedPluginManifest;
-  runtimeContext: Awaited<ReturnType<typeof prepareLocalPluginBundleSource>>['runtimeContext'];
-  cleanup(): Promise<void>;
-}
-
-interface PreparedPluginTestSelection extends StagedPluginTestBundleSource {
   platforms: PlatformTarget[];
-}
+};
 
 interface NodeTestResult {
   exitCode: number | null;
@@ -162,7 +145,7 @@ function normalizeRelativePath(value: string): string {
 }
 
 async function listFiles(rootDir: string): Promise<string[]> {
-  const entries = await fs.readdir(rootDir, { withFileTypes: true }).catch(() => []);
+  const entries = await readDirectoryEntries(rootDir).catch(() => []);
   const files: string[] = [];
   for (const entry of entries) {
     if (entry.name === 'node_modules' || entry.name === '.git') {
@@ -233,54 +216,6 @@ async function resolvePluginRuntimeSourceSet(
   const sourceSet = [...plugins.values()];
   resolvePluginMetaDependencyClosure(sourceSet, initialPlugins.map((plugin) => plugin.manifest.name));
   return sourceSet;
-}
-
-async function stagePluginTestBundleSource(
-  plugin: PluginMeta,
-  runtimeResolver: CatalogRuntimeImportResolver,
-): Promise<StagedPluginTestBundleSource> {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-test-bundle-'));
-  const prepared = await prepareLocalPluginBundleSource(plugin, {
-    buildMode: 'staging',
-    runtimeResolver,
-  });
-  try {
-    return {
-      pluginName: prepared.plugin.manifest.name,
-      sourceRoot: plugin.rootDir,
-      baselineRoot: prepared.plugin.rootDir,
-      bundleRoot: path.join(tempRoot, 'bundle'),
-      stagedPlugin: prepared.plugin,
-      manifest: prepared.plugin.manifest,
-      runtimeContext: prepared.runtimeContext,
-      cleanup: async () => {
-        await prepared.cleanup();
-        await fs.remove(tempRoot);
-      },
-    };
-  } catch (error) {
-    await prepared.cleanup();
-    await fs.remove(tempRoot);
-    throw error;
-  }
-}
-
-async function buildPreparedPluginTestBundle(
-  staged: StagedPluginTestBundleSource,
-): Promise<PreparedPluginTestBundle> {
-  const result = await bundleLocalPlugin(staged.stagedPlugin, staged.bundleRoot, {
-    buildMode: 'prepared',
-    preparedRuntimeContext: staged.runtimeContext,
-  });
-  return {
-    pluginName: result.plugin.manifest.name,
-    sourceRoot: staged.sourceRoot,
-    baselineRoot: staged.baselineRoot,
-    bundleRoot: staged.bundleRoot,
-    manifest: result.plugin.manifest,
-    runtimeContext: staged.runtimeContext,
-    cleanup: staged.cleanup,
-  };
 }
 
 function platformSelectionError(options: {
@@ -424,7 +359,7 @@ async function copyTestPackageNodeModules(options: {
 
   const targetNodeModules = path.join(targetPackageRoot, 'node_modules');
   await fs.remove(targetNodeModules);
-  await fs.copy(sourceNodeModules, targetNodeModules, { dereference: false });
+  await fs.copy(sourceNodeModules, targetNodeModules, { dereference: false, filter: copyFilterExcludingOsMetadata });
 }
 
 async function writeTestContext(options: {
@@ -584,14 +519,17 @@ function runNodeTest(options: {
 
 async function runPreparedPluginTests(options: {
   referencePlugins: readonly PluginMeta[];
-  prepared: PreparedPluginTestBundle;
+  prepared: {
+    readonly manifest: NormalizedPluginManifest;
+    readonly sourceRoot: string;
+  };
+  copyBundle(destination: string): Promise<void>;
   native: Pick<ParsedArgs, 'nativeMode' | 'nativeContext'>;
   nativePlatform?: NodeJS.Platform;
   nativePrepare?: typeof prepareWindowsJobHelper;
   scope: Scope;
   platform?: PlatformTarget;
   entries: string[];
-  bundleEntries: string[];
   testName?: string;
   testConcurrency?: string;
   testShard?: string;
@@ -606,7 +544,7 @@ async function runPreparedPluginTests(options: {
   const { entries, nodeTestShard } = options;
   const target = options.platform ?? 'target-platform-agnostic';
   if (entries.length === 0) {
-    print(options.stdout, `${options.prepared.pluginName} / ${target}: skipped (no tests matched)`);
+    print(options.stdout, `${options.prepared.manifest.name} / ${target}: skipped (no tests matched)`);
     return 0;
   }
 
@@ -616,13 +554,8 @@ async function runPreparedPluginTests(options: {
     const projectRoot = path.join(runRoot, 'project');
     const awHome = path.join(runRoot, 'aw-home');
     const tempDir = path.join(runRoot, 'tmp');
-    await fs.copy(options.prepared.bundleRoot, bundleRoot);
+    await options.copyBundle(bundleRoot);
     bundleRoot = await fs.realpath(bundleRoot);
-    await copyTestPackageNodeModules({
-      baselineRoot: options.prepared.baselineRoot,
-      bundleRoot,
-      manifest: options.prepared.manifest,
-    });
     await fs.ensureDir(projectRoot);
     if (options.scope === 'project') {
       await fs.outputFile(path.join(projectRoot, 'pnpm-workspace.yaml'), 'packages: []\n');
@@ -632,15 +565,6 @@ async function runPreparedPluginTests(options: {
     await preparePluginScriptDirectories(tempDir);
     const canonicalProjectRoot = await fs.realpath(projectRoot);
     const canonicalSourceRoot = await fs.realpath(options.prepared.sourceRoot);
-    // Keep the original test staging/import closure. Tests may dynamically
-    // read support files brought in by a different declared test entry.
-    await copyTestsIntoBundle({
-      baselineRoot: options.prepared.baselineRoot,
-      bundleRoot,
-      entries: options.bundleEntries,
-      manifest: options.prepared.manifest,
-    });
-
     const env = {
       ...options.env,
       AW_HOME: awHome,
@@ -715,7 +639,7 @@ async function runPreparedPluginTests(options: {
       const file = typeof event.file === 'string' ? path.relative(bundleRoot, event.file).split(path.sep).join('/') : undefined;
       const name = event.name === event.file ? file : event.name;
       const line = JSON.stringify({
-        plugin: options.prepared.pluginName, platform: target,
+        plugin: options.prepared.manifest.name, platform: target,
         elapsedMs: Math.round(performance.now() - started), ...event, file, name,
       }, (_key, value: unknown) => {
         if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return value;
@@ -787,10 +711,10 @@ async function runPreparedPluginTests(options: {
       const coverage = options.testShard
         ? `test shard ${options.testShard}`
         : `${entries.length} test file${entries.length === 1 ? '' : 's'}`;
-      print(options.stdout, `${options.prepared.pluginName} / ${target}: passed (${coverage})`);
+      print(options.stdout, `${options.prepared.manifest.name} / ${target}: passed (${coverage})`);
       return 0;
     }
-    print(options.stderr, `${options.prepared.pluginName} / ${target}: failed`);
+    print(options.stderr, `${options.prepared.manifest.name} / ${target}: failed`);
     return result.exitCode ?? 1;
   } finally {
     await fs.remove(runRoot);
@@ -802,16 +726,16 @@ async function preparePluginSelection(options: {
   parsed: ParsedArgs;
   runtimeResolver: CatalogRuntimeImportResolver;
 }): Promise<PreparedPluginTestSelection> {
-  const staged = await stagePluginTestBundleSource(options.plugin, options.runtimeResolver);
+  const staged = await prepareLocalPluginBundleSource(options.plugin, {
+    buildMode: 'staging',
+    runtimeResolver: options.runtimeResolver,
+  });
   try {
-    const platforms = resolveSelectedPlatforms(
-      staged.manifest,
-      options.parsed.platform,
-      staged.pluginName,
-    );
+    const { manifest } = staged.plugin;
     return {
       ...staged,
-      platforms,
+      sourceRoot: options.plugin.rootDir,
+      platforms: resolveSelectedPlatforms(manifest, options.parsed.platform, manifest.name),
     };
   } catch (error) {
     await staged.cleanup();
@@ -830,20 +754,21 @@ async function runPreparedPluginSelection(options: {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
 }): Promise<number> {
-  let cleaned = false;
-  const cleanup = async (): Promise<void> => {
-    if (cleaned) {
-      return;
-    }
-    cleaned = true;
-    await options.selection.cleanup();
-  };
-
+  const { selection } = options;
   try {
-    const prepared = await buildPreparedPluginTestBundle(options.selection);
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-test-bundle-'));
     try {
+      const bundleRoot = path.join(tempRoot, 'bundle');
+      const { plugin } = await bundleLocalPlugin(selection.plugin, bundleRoot, {
+        buildMode: 'prepared',
+        preparedRuntimeContext: selection.runtimeContext,
+      });
+      const prepared = {
+        manifest: plugin.manifest,
+        sourceRoot: selection.sourceRoot,
+      };
       const parsed = options.parsed;
-      const matched = await matchTestEntries(prepared.baselineRoot, prepared.manifest.scripts?.tests?.node);
+      const matched = await matchTestEntries(selection.plugin.rootDir, prepared.manifest.scripts?.tests?.node);
       if (parsed.testFile && !matched.includes(parsed.testFile)) {
         throw new Error(`No declared test file matches ${parsed.testFile}.`);
       }
@@ -853,11 +778,11 @@ async function runPreparedPluginSelection(options: {
       let nodeTestShard = parsed.testShard;
       if (parsed.testShardProfile && nodeTestShard) {
         const shardIndex = Number(nodeTestShard.split('/')[0]);
-        nodeTestShard = `${WINDOWS_CI_NODE_TEST_SHARDS.get(prepared.pluginName)?.[shardIndex - 1] ?? shardIndex}/3`;
+        nodeTestShard = `${WINDOWS_CI_NODE_TEST_SHARDS.get(prepared.manifest.name)?.[shardIndex - 1] ?? shardIndex}/3`;
       }
       const selected = selectNodeShard(entries, nodeTestShard);
       if (entries.length > 0 && selected.length === 0) {
-        print(options.stdout, `${prepared.pluginName}: passed (test shard ${parsed.testShard})`);
+        print(options.stdout, `${prepared.manifest.name}: passed (test shard ${parsed.testShard})`);
         return 0;
       }
       const batches: Array<{ platform?: PlatformTarget; entries: string[] }> = [];
@@ -868,9 +793,23 @@ async function runPreparedPluginSelection(options: {
         const independentEntries = selected.filter((entry) => independent.has(entry));
         if (independentEntries.length > 0) batches.push({ entries: independentEntries });
         if (targetEntries.length > 0 || selected.length === 0) {
-          for (const platform of options.selection.platforms) batches.push({ platform, entries: targetEntries });
+          for (const platform of selection.platforms) batches.push({ platform, entries: targetEntries });
         }
       }
+      if (selected.length > 0) {
+        // Include support imported by other declared entries, even on a partial shard.
+        const inputs = { baselineRoot: selection.plugin.rootDir, bundleRoot, manifest: prepared.manifest };
+        await copyTestPackageNodeModules(inputs);
+        await copyTestsIntoBundle({ ...inputs, entries: matched });
+      }
+      // Only expose independent copies to batches. Preserve relative pnpm links
+      // and use copy-on-write where supported, with ordinary copies elsewhere.
+      const copyBundle = (destination: string) => cp(bundleRoot, destination, {
+        recursive: true,
+        verbatimSymlinks: true,
+        mode: constants.COPYFILE_FICLONE,
+        filter: copyFilterExcludingOsMetadata,
+      });
       let exitCode = 0;
       for (const batch of batches) {
         const batchExitCode = await runPreparedPluginTests({
@@ -881,7 +820,7 @@ async function runPreparedPluginSelection(options: {
           nativePrepare: options.nativePrepare,
           scope: parsed.scope,
           ...batch,
-          bundleEntries: matched,
+          copyBundle,
           testName: parsed.testName,
           testConcurrency: parsed.testConcurrency,
           testShard: parsed.testShard,
@@ -897,11 +836,10 @@ async function runPreparedPluginSelection(options: {
       }
       return exitCode;
     } finally {
-      await cleanup();
+      await fs.remove(tempRoot);
     }
-  } catch (error) {
-    await cleanup();
-    throw error;
+  } finally {
+    await selection.cleanup();
   }
 }
 
@@ -969,7 +907,7 @@ export async function runPluginScriptTests(
         } catch (error) {
           print(
             stderr,
-            `${selection.pluginName}: ${error instanceof Error ? error.message : String(error)}`,
+            `${selection.plugin.manifest.name}: ${error instanceof Error ? error.message : String(error)}`,
           );
           exitCode = 1;
         }
