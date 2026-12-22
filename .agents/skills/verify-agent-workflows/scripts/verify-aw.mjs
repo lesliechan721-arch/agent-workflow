@@ -7,7 +7,7 @@
  *   cli-lifecycle   Run full isolated CLI help, target policy reset, authoring, config, deploy, generic host managed-command lifecycle, confirmation, and cleanup loop.
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
  *   subagent-v8     Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
- *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only batch ingest.
+ *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack (incl. --choices), MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only v1/v2 batch ingest (choices, styleTweaks, textOverride, move).
  *   eval-surface    Verify aw dev eval materialize, aw dev eval passthrough (version/--version/--help, config set-target/unset + corrupt reject, --tier & humanSummary, safe regrade, compare & blind HTML, scripted branches, simulator safety and ACP isolation), aw-skill-eval-runner offline-export, verify-eval-runtime-owner, and standalone aw-skill-eval CLI.
  *   web-console     Verify CLI protocol extensions (--dry-run, config patch --value-stdin, --locale, config schema presentation), aw ui entry/exit boundaries, loopback security/static/shutdown, and optional headless Chromium (agent-browser) E2E gate.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
@@ -69,7 +69,7 @@ Commands:
   cli-lifecycle    Run isolated CLI help, target policy reset, authoring, config gate, deploy, generic host managed-command lifecycle, confirmation, and cleanup loop
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
   subagent-v8      Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
-  web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only ingest
+  web-feedback     Verify shipped official web-feedback generic managed commands, pack (incl. --choices), MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only v1/v2 ingest
   eval-surface     Verify aw dev eval materialize, aw dev eval passthrough (2c compare, blind HTML, multi-turn and ACP isolation), runner offline-export, runtime-owner gate & standalone aw-skill-eval offline in an isolated sandbox
   web-console      Verify --dry-run, config patch --value-stdin, --locale/presentation, aw config profile CLI, aw ui loopback server & optional headless Chromium E2E
   delivery         Run selected repo delivery smoke gates serially
@@ -5564,6 +5564,74 @@ async function runWebFeedback(ctx) {
       throw new AssertionFailure('W04c unclosed HTML input must fail with invalidHtmlInput and zero output', { json: packBad.json, badOutExists: fs.existsSync(badOut) });
     }
 
+    // W04d-W04e: pack --choices (multi-candidate with whenCandidate/candidateId + standalone invalidChoices negative guard)
+    const compareChoicesOut = path.join(fixturesDir, 'compare-choices.html');
+    const choicesPath = path.join(fixturesDir, 'choices.json');
+    const compareChoices = [
+      {
+        id: 'filter-style',
+        label: '筛选区交互',
+        mode: 'single',
+        options: [
+          { id: 'popover', label: '顶部弹层', candidateId: 'A' },
+          { id: 'drawer', label: '右侧抽屉', candidateId: 'B' },
+        ],
+      },
+      {
+        id: 'a-density',
+        label: '方案 A 列表密度',
+        mode: 'single',
+        whenCandidate: 'A',
+        options: [
+          { id: 'compact', label: '紧凑' },
+          { id: 'comfortable', label: '舒展' },
+        ],
+      },
+    ];
+    writeJson(choicesPath, compareChoices);
+    const packChoices = execAw('W04d-pack-compare-choices', [
+      'command', 'run', selector, '--', 'pack',
+      '--candidate', `A:方案A=${pageA}`,
+      '--candidate', `B:方案B=${pageB}`,
+      '--selection-mode', 'multi',
+      '--choices', choicesPath,
+      '--revision', 'r1',
+      '--out', compareChoicesOut,
+      '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    const compareChoicesHtml = fs.existsSync(compareChoicesOut) ? fs.readFileSync(compareChoicesOut, 'utf8') : '';
+    const compareChoicesBootMatch = /<script>window\.__WF_BOOTSTRAP__ = ([^\n]+);/.exec(compareChoicesHtml);
+    const compareChoicesBoot = compareChoicesBootMatch ? JSON.parse(compareChoicesBootMatch[1]) : null;
+    if (packChoices.json?.ok !== true || packChoices.json?.mode !== 'compare'
+      || packChoices.json?.choiceCount !== 2
+      || !Array.isArray(compareChoicesBoot?.choices)
+      || compareChoicesBoot.choices.length !== 2
+      || compareChoicesBoot.choices[1]?.whenCandidate !== 'A') {
+      throw new AssertionFailure('W04d pack --choices did not emit expected choiceCount=2 and bootstrap choices', {
+        json: packChoices.json,
+        bootstrapChoices: compareChoicesBoot?.choices ?? null,
+      });
+    }
+
+    const badChoicesPath = path.join(fixturesDir, 'bad-choices.json');
+    const badChoicesOut = path.join(fixturesDir, 'bad-choices-out.html');
+    writeJson(badChoicesPath, [
+      { id: 'bad-dim', label: '单页误用条件', whenCandidate: 'A', options: [{ id: 'o1', label: '一' }, { id: 'o2', label: '二' }] },
+    ]);
+    const packBadChoices = execAw('W04e-pack-invalid-choices-neg', [
+      'command', 'run', selector, '--', 'pack',
+      '--input', pageA,
+      '--choices', badChoicesPath,
+      '--out', badChoicesOut,
+      '--json',
+    ], { expectedExit: 2, parseAwEnvelope: false });
+    if (packBadChoices.json?.ok !== false || packBadChoices.json?.code !== 'invalidChoices' || fs.existsSync(badChoicesOut)) {
+      throw new AssertionFailure('W04e standalone pack with whenCandidate choices must fail with invalidChoices (exit 2) and zero output', {
+        json: packBadChoices.json,
+        outExists: fs.existsSync(badChoicesOut),
+      });
+    }
+
     // W05: Chrome MV3 extension export + foreign preservation + unowned conflict fail-closed
     const extDir = path.join(sandbox.root, 'mv3-ext');
     const extExport = execAw('W05a-extension-export', [
@@ -5858,9 +5926,9 @@ async function runWebFeedback(ctx) {
         throw new AssertionFailure('W07d2 receiver start --serve with raw unpacked HTML must exit 2 with invalidServeInput', serveUnpacked.json);
       }
 
-      const compareOutDigest = sha256File(compareOut);
+      const compareOutDigest = sha256File(compareChoicesOut);
       const recvServeStart = execAw('W07e1-receiver-start-serve', [
-        'command', 'run', selector, '--', 'receiver', 'start', '--out', fbDir, '--serve', compareOut, '--ttl-minutes', '10', '--json',
+        'command', 'run', selector, '--', 'receiver', 'start', '--out', fbDir, '--serve', compareChoicesOut, '--ttl-minutes', '10', '--json',
       ], { expectedExit: 0, parseAwEnvelope: false });
       receiverStarted = true;
       const serveEndpoint = recvServeStart.json?.endpoint;
@@ -5872,9 +5940,9 @@ async function runWebFeedback(ctx) {
         || !/^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{64}\/$/.test(previewUrl ?? '')
         || recvServeStart.json?.cursor !== 'v1:1-2'
         || recvServeStart.json?.batchCount !== 2
-        || recvServeStart.json?.servedFile !== fs.realpathSync(compareOut)
-        || sha256File(compareOut) !== compareOutDigest
-        || fs.readFileSync(compareOut, 'utf8').includes('<script data-wf-auto-pair="1">window.__WF_AUTO_PAIR__ = ')) {
+        || recvServeStart.json?.servedFile !== fs.realpathSync(compareChoicesOut)
+        || sha256File(compareChoicesOut) !== compareOutDigest
+        || fs.readFileSync(compareChoicesOut, 'utf8').includes('<script data-wf-auto-pair="1">window.__WF_AUTO_PAIR__ = ')) {
         throw new AssertionFailure('W07e1 receiver start --serve violated previewUrl/cursor/servedFile or source-purity invariants', recvServeStart.json);
       }
 
@@ -5883,7 +5951,7 @@ async function runWebFeedback(ctx) {
       ], { expectedExit: 0, parseAwEnvelope: false });
       if (recvServeStatus.json?.ok !== true || recvServeStatus.json?.state !== 'running'
         || recvServeStatus.json?.cursor !== 'v1:1-2'
-        || recvServeStatus.json?.servedFile !== fs.realpathSync(compareOut)) {
+        || recvServeStatus.json?.servedFile !== fs.realpathSync(compareChoicesOut)) {
         throw new AssertionFailure('W07e2 receiver status did not reflect servedFile and cursor v1:1-2', recvServeStatus.json);
       }
 
@@ -5921,8 +5989,8 @@ async function runWebFeedback(ctx) {
         || autoPair.endpoint !== serveEndpoint
         || !/^[0-9a-f]{64}$/.test(autoPair.token ?? '')
         || autoPair.token === serveSessionToken
-        || sha256File(compareOut) !== compareOutDigest
-        || fs.readFileSync(compareOut, 'utf8').includes(autoPair.token)) {
+        || sha256File(compareChoicesOut) !== compareOutDigest
+        || fs.readFileSync(compareChoicesOut, 'utf8').includes(autoPair.token)) {
         throw new AssertionFailure('W07f3 GET previewUrl did not inject distinct submit-only auto-pair token while keeping source HTML untouched', {
           status: previewResp.status,
           contentType: previewResp.headers.get('content-type'),
@@ -5967,25 +6035,100 @@ async function runWebFeedback(ctx) {
         'command', 'run', selector, '--', 'receiver', 'wait', '--out', fbDir, '--cursor', 'v1:1-2', '--timeout-ms', '15000', '--json',
       ]);
       await new Promise((resolve) => setTimeout(resolve, 350));
+      const v2SourceEl = {
+        kind: 'element',
+        precision: 'element',
+        tag: 'button',
+        role: 'button',
+        text: '保存',
+        containerLabel: '工具栏',
+        sourceRef: null,
+        stableId: 'save-btn',
+        selectorHint: '#save-btn',
+        rect: { x: 10, y: 20, w: 80, h: 32 },
+        point: { x: 50, y: 36 },
+        depthAdjusted: 0,
+      };
+      const v2DestEl = {
+        kind: 'element',
+        precision: 'element',
+        tag: 'button',
+        role: 'button',
+        text: '筛选',
+        containerLabel: '工具栏',
+        sourceRef: null,
+        stableId: 'filter-btn',
+        selectorHint: '#filter-btn',
+        rect: { x: 120, y: 20, w: 80, h: 32 },
+        point: { x: 160, y: 36 },
+        depthAdjusted: 0,
+      };
       const batch3Payload = {
-        schemaVersion: 1,
+        schemaVersion: 2,
         idempotencyKey: crypto.randomUUID(),
         source: 'compare-shell',
-        title: 'Hosted Preview Wakeup',
+        title: 'Hosted Preview Wakeup V2',
         revision: 'r1',
         candidates: [{ id: 'A', label: '方案A' }, { id: 'B', label: '方案B' }],
-        preference: { status: 'preferred', mode: 'single', candidateIds: ['B'] },
-        annotations: [{
-          id: 'ann-3',
-          createdAt: new Date().toISOString(),
-          pagePath: '/preview-hosted',
-          candidateId: 'B',
-          viewport: { w: 1280, h: 720 },
-          target: { kind: 'page', precision: 'page' },
-          comment: 'Submitted via same-origin auto-pair preview token',
-          attachments: [],
-        }],
-        summaryNote: 'Hosted preview batch',
+        preference: { status: 'preferred', mode: 'single', candidateIds: ['A'] },
+        choices: [
+          {
+            id: 'filter-style',
+            label: '筛选区交互',
+            mode: 'single',
+            whenCandidate: null,
+            options: [
+              { id: 'popover', label: '顶部弹层', candidateId: 'A' },
+              { id: 'drawer', label: '右侧抽屉', candidateId: 'B' },
+            ],
+          },
+          {
+            id: 'a-density',
+            label: '方案 A 列表密度',
+            mode: 'single',
+            whenCandidate: 'A',
+            options: [
+              { id: 'compact', label: '紧凑', candidateId: null },
+              { id: 'comfortable', label: '舒展', candidateId: null },
+            ],
+          },
+        ],
+        choiceAnswers: [
+          { dimensionId: 'filter-style', status: 'preferred', mode: 'single', optionIds: ['popover'] },
+          { dimensionId: 'a-density', status: 'preferred', mode: 'single', optionIds: ['compact'] },
+        ],
+        annotations: [
+          {
+            id: 'ann-3-style',
+            createdAt: new Date().toISOString(),
+            pagePath: '/preview-hosted',
+            candidateId: 'A',
+            viewport: { w: 1280, h: 720 },
+            target: v2SourceEl,
+            comment: '',
+            attachments: [],
+            styleTweaks: [{ property: 'padding', original: '8px 12px', value: '12px 16px' }],
+            textOverride: { original: '保存', value: '确认保存' },
+          },
+          {
+            id: 'ann-3-move',
+            createdAt: new Date().toISOString(),
+            pagePath: '/preview-hosted',
+            candidateId: 'A',
+            viewport: { w: 1280, h: 720 },
+            target: {
+              kind: 'move',
+              precision: 'element-to-element',
+              source: v2SourceEl,
+              destination: v2DestEl,
+              relation: 'before',
+              delta: { dx: 110, dy: 0 },
+            },
+            comment: '',
+            attachments: [],
+          },
+        ],
+        summaryNote: 'Hosted preview v2 batch',
         verdictSemantics: 'feedback-only',
       };
       const post3Resp = await fetch(`${serveEndpoint}/batches`, {
@@ -5999,13 +6142,16 @@ async function runWebFeedback(ctx) {
       });
       const post3Body = await post3Resp.json();
       steps.push({ id: 'W07h1-http-post-batch3-autopair', exitCode: post3Resp.status, status: post3Body?.batchId ?? null });
-      if (post3Resp.status !== 201 || post3Body?.ok !== true || post3Body?.batchId !== 'batch-003') {
-        throw new AssertionFailure('W07h1 same-origin auto-pair POST /batches did not commit batch-003', {
+      if (post3Resp.status !== 201 || post3Body?.ok !== true || post3Body?.batchId !== 'batch-003'
+        || post3Body?.annotationCount !== 2) {
+        throw new AssertionFailure('W07h1 same-origin auto-pair POST /batches did not commit v2 batch-003', {
           status: post3Resp.status,
           body: post3Body,
         });
       }
       const waitBatchRes = await waitBatchTask.done;
+      const batch3JsonPath = path.join(fbDir, 'batches', 'batch-003.json');
+      const batch3MdPath = path.join(fbDir, 'batches', 'batch-003.md');
       if (waitBatchRes.exitCode !== 0 || waitBatchRes.json?.ok !== true
         || waitBatchRes.json?.status !== 'batch'
         || waitBatchRes.json?.batchCount !== 3
@@ -6013,9 +6159,31 @@ async function runWebFeedback(ctx) {
         || !Array.isArray(waitBatchRes.json?.batches)
         || waitBatchRes.json.batches.length !== 1
         || waitBatchRes.json.batches[0]?.batchId !== 'batch-003'
-        || !fs.existsSync(path.join(fbDir, 'batches', 'batch-003.json'))
-        || !fs.existsSync(path.join(fbDir, 'batches', 'batch-003.md'))) {
-        throw new AssertionFailure('W07h receiver wait did not wake cleanly with batch-003 and cursor v1:1-3', waitBatchRes);
+        || waitBatchRes.json.batches[0]?.choiceAnswerCount !== 2
+        || waitBatchRes.json.batches[0]?.annotationCount !== 2
+        || !fs.existsSync(batch3JsonPath)
+        || !fs.existsSync(batch3MdPath)) {
+        throw new AssertionFailure('W07h receiver wait did not wake cleanly with v2 batch-003, choiceAnswerCount=2, and cursor v1:1-3', waitBatchRes);
+      }
+      const batch3Disk = JSON.parse(fs.readFileSync(batch3JsonPath, 'utf8'));
+      const batch3Md = fs.readFileSync(batch3MdPath, 'utf8');
+      if (batch3Disk.schemaVersion !== 2
+        || batch3Disk.verdictSemantics !== 'feedback-only'
+        || !Array.isArray(batch3Disk.choiceAnswers) || batch3Disk.choiceAnswers.length !== 2
+        || batch3Disk.annotations?.[0]?.styleTweaks?.[0]?.property !== 'padding'
+        || batch3Disk.annotations?.[0]?.textOverride?.value !== '确认保存'
+        || batch3Disk.annotations?.[1]?.target?.kind !== 'move'
+        || batch3Disk.annotations?.[1]?.target?.precision !== 'element-to-element'
+        || !batch3Md.includes('## 细项偏好')
+        || !batch3Md.includes('筛选区交互：顶部弹层')
+        || !batch3Md.includes('方案 A 列表密度：紧凑')
+        || !batch3Md.includes('样式微调')
+        || !batch3Md.includes('文案改字')
+        || !batch3Md.includes('移动关系 放到前面')) {
+        throw new AssertionFailure('W07h persisted v2 batch-003 JSON/Markdown violated schemaVersion 2 choices/styleTweaks/textOverride/move invariants', {
+          batch3Disk,
+          batch3MdSnippet: batch3Md.slice(0, 800),
+        });
       }
 
       const waitStopTask = spawnAwAsync('W07i-receiver-wait-live-stop-wakeup', [
@@ -6045,6 +6213,55 @@ async function runWebFeedback(ctx) {
         || waitStopRes.json?.cursor !== 'v1:1-3'
         || sha256File(batch1JsonPath) !== batch1JsonDigest) {
         throw new AssertionFailure('W07i receiver wait did not wake with stopped/user-stop while preserving existing batches', waitStopRes);
+      }
+
+      // W07j1-W07j3: schemaVersion 2 & unsupportedSchemaVersion fail-closed ingest guards
+      const ingestUnsupportedSchema = execAw('W07j1-ingest-unsupported-schema-neg', [
+        'command', 'run', selector, '--', 'ingest', '--out', fbDir, '--stdin', '--json',
+      ], {
+        input: JSON.stringify({ ...batch3Payload, schemaVersion: 3, idempotencyKey: crypto.randomUUID() }),
+        expectedExit: 2,
+        parseAwEnvelope: false,
+      });
+      if (ingestUnsupportedSchema.json?.ok !== false || ingestUnsupportedSchema.json?.code !== 'unsupportedSchemaVersion') {
+        throw new AssertionFailure('W07j1 schemaVersion 3 must fail with unsupportedSchemaVersion (exit 2)', ingestUnsupportedSchema.json);
+      }
+
+      const ingestHiddenWhen = execAw('W07j2-ingest-v2-hidden-when-candidate-neg', [
+        'command', 'run', selector, '--', 'ingest', '--out', fbDir, '--stdin', '--json',
+      ], {
+        input: JSON.stringify({
+          ...batch3Payload,
+          idempotencyKey: crypto.randomUUID(),
+          preference: { status: 'preferred', mode: 'single', candidateIds: ['B'] },
+        }),
+        expectedExit: 2,
+        parseAwEnvelope: false,
+      });
+      if (ingestHiddenWhen.json?.ok !== false || ingestHiddenWhen.json?.code !== 'invalidPayload') {
+        throw new AssertionFailure('W07j2 hidden whenCandidate choiceAnswer must fail with invalidPayload (exit 2)', ingestHiddenWhen.json);
+      }
+
+      const ingestStyleMoveMutex = execAw('W07j3-ingest-v2-style-move-mutex-neg', [
+        'command', 'run', selector, '--', 'ingest', '--out', fbDir, '--stdin', '--json',
+      ], {
+        input: JSON.stringify({
+          ...batch3Payload,
+          idempotencyKey: crypto.randomUUID(),
+          annotations: [{
+            ...batch3Payload.annotations[1],
+            styleTweaks: [{ property: 'fontSize', original: '14px', value: '16px' }],
+          }],
+        }),
+        expectedExit: 2,
+        parseAwEnvelope: false,
+      });
+      if (ingestStyleMoveMutex.json?.ok !== false || ingestStyleMoveMutex.json?.code !== 'invalidPayload'
+        || fs.existsSync(path.join(fbDir, 'batches', 'batch-004.json'))) {
+        throw new AssertionFailure('W07j3 styleTweaks on move target must fail with invalidPayload (exit 2) and zero batch-004 output', {
+          json: ingestStyleMoveMutex.json,
+          batch4Exists: fs.existsSync(path.join(fbDir, 'batches', 'batch-004.json')),
+        });
       }
     } finally {
       for (const child of activeWaitChildren) {
@@ -6097,6 +6314,7 @@ async function runWebFeedback(ctx) {
       steps,
       loopbackReceiverStoppedCleanly: true,
       hostedPreviewAndAsyncWaitVerified: true,
+      schemaV2ChoicesStyleMoveVerified: true,
       batchesPersistedAndPreservedOnStop: true,
       sandboxCleanup: cleanupResult,
     };
