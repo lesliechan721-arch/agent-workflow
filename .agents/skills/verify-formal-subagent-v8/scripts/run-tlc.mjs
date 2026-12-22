@@ -20,6 +20,7 @@ const COVERED_FILES = [
   'plugins/agent-subagent/commands/scripts/worker.mjs',
   'plugins/agent-subagent/commands/scripts/runtime/adapter-channel.mjs',
   'plugins/agent-subagent/commands/scripts/runtime/commands.mjs',
+  'plugins/agent-subagent/commands/scripts/runtime/processes.mjs',
   'plugins/agent-subagent/commands/scripts/runtime/store.mjs',
   'plugins/agent-subagent/commands/scripts/runtime/protocol.mjs',
 ];
@@ -58,7 +59,12 @@ const PROFILES = {
   'lifecycle-observe': {
     tla: 'SubagentLifecycle.tla',
     cfg: 'SubagentLifecycleObserve.cfg',
-    description: 'Two-step owner.json -> final.json observation refresh & stopRun concurrent expiry cleanup',
+    description: 'Two-step owner.json -> final.json observation refresh & POSIX stopRun expiry/scope cleanup',
+  },
+  'lifecycle-stop-win32': {
+    tla: 'SubagentLifecycle.tla',
+    cfg: 'SubagentLifecycleStopWin32.cfg',
+    description: 'Two-step owner.json -> final.json observation refresh & Windows two-phase expired stopRun cleanup',
   },
 };
 
@@ -70,13 +76,14 @@ const DEFAULT_ALL_PROFILES = [
   'lifecycle-core',
   'lifecycle-recovery',
   'lifecycle-observe',
+  'lifecycle-stop-win32',
 ];
 
 function printHelp() {
   process.stdout.write(`Usage: node .agents/skills/verify-formal-subagent-v8/scripts/run-tlc.mjs [options]
 
 Options:
-  --profile <all|comm-delivery-none|comm-delivery-in-turn|comm-delivery-turn-boundary|comm-wakeup|lifecycle-core|lifecycle-recovery|lifecycle-observe>
+  --profile <all|comm-delivery-none|comm-delivery-in-turn|comm-delivery-turn-boundary|comm-wakeup|lifecycle-core|lifecycle-recovery|lifecycle-observe|lifecycle-stop-win32>
                                    Profile to run (default: all)
   --format <text|json>             Output format (default: text)
   --tla <path>                     Override TLA+ spec path (requires single profile)
