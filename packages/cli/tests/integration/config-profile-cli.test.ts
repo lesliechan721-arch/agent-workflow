@@ -193,7 +193,10 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     const applying = runCli(['config', 'profile', 'apply', 'work', '--yes', '--json'],
       { cwd, env, io: io.io, interactive: false, signal: controller.signal });
     try {
-      await vi.waitFor(async () => expect(await fs.pathExists(log)).toBe(true), { timeout: 10_000 });
+      await vi.waitFor(async () => {
+        expect(await fs.pathExists(log)).toBe(true);
+        expect(await fs.readFile(log, 'utf8')).toBe('start');
+      }, { timeout: 10_000 });
     } finally {
       controller.abort();
       expect.soft(await applying).toBe(1);
