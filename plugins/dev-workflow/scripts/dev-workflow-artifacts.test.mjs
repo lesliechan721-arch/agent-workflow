@@ -387,7 +387,6 @@ if (isBuiltBundle) {
         'references/workspace.md',
         'references/recovery.md',
         'references/parallel-worktree.md',
-        'scripts/decision-log.mjs',
         'assets/plan-template.md',
         'assets/task-template.md',
         'assets/resume-template.md',
@@ -397,6 +396,8 @@ if (isBuiltBundle) {
         assert.ok(Object.hasOwn(implement, file), `dev-implement missing ${file}`);
         assert.equal(workflow[file], implement[file], `dev-workflow and dev-implement diverged on ${file}`);
       }
+      assert.ok(Object.hasOwn(workflow, 'scripts/decision-log.mjs'), 'dev-workflow must ship scripts/decision-log.mjs for hillclimb and compose');
+      assert.ok(!Object.hasOwn(implement, 'scripts/decision-log.mjs'), 'dev-implement must not ship scripts/decision-log.mjs');
       assert.ok(!Object.hasOwn(workflow, 'assets/implementation-task-template.md'), 'dev-workflow must retire legacy implementation-task-template.md');
       assert.ok(!Object.hasOwn(implement, 'assets/implementation-task-template.md'), 'dev-implement must retire legacy implementation-task-template.md');
       // Static contract exception: implementer-instructions.md is forwarded verbatim to isolated external/native subagents where relative principles/*.md paths 404, <task>/tmp/ pollutes non-gitignored repos or clean worktrees, and bare dev-tdd skip references lack local skip criteria; behavior test is not suitable because static absence of these cross-sandbox hazards must be checked directly on the shipped file.
@@ -505,6 +506,12 @@ if (isBuiltBundle) {
       );
     });
 
+    test(`${label}: keeps the shared implementation playbook within its context budget`, async () => {
+      // Static contract exception: oversized implement.md inflates both the embedded and standalone implementation instructions; behavior test is not suitable because the UTF-8 byte budget is a property of the shared artifact.
+      const bytes = (await readFile(path.join(skillsRoot, 'dev-workflow/playbooks/implement.md'))).byteLength;
+      assert.ok(bytes <= 13312, `implement.md is ${bytes} UTF-8 bytes, exceeding the 13312-byte limit`);
+    });
+
     test(`${label}: enforces implementer-instructions byte budget, plan-template line budget, and retro cross-playbook link guard`, async () => {
       const workflow = await collectFiles(path.join(skillsRoot, 'dev-workflow'));
       const retro = await collectFiles(path.join(skillsRoot, 'dev-retro'));
@@ -517,16 +524,20 @@ if (isBuiltBundle) {
       );
 
       const planTemplate = workflow['assets/plan-template.md'];
+      // Static contract exception: allowing a local-edit exemption in multi-slice dispatch bypasses mandatory delegation; behavior test is not suitable because the Throughput Check is a model-consumed template without an executable dispatcher.
+      const throughput = planTemplate.match(/^## Throughput Check[\s\S]*?(?=^## |(?![\s\S]))/mu)?.[0];
+      assert.ok(throughput, 'plan-template.md must contain the conditional Throughput Check');
+      assert.doesNotMatch(throughput, /局部轻改/u, 'Throughput Check must not allow 局部轻改');
       const planTemplateLines = planTemplate.replace(/\r?\n$/u, '').split(/\r?\n/u).length;
       assert.ok(
         planTemplateLines <= 60,
         `[${label}] [plan-template-line-budget] dev-workflow/assets/plan-template.md (source: plugins/dev-workflow/shared/implement/assets/plan-template.md) has ${planTemplateLines} lines, exceeding the 60-line template budget. Fix: keep the template concise (<=60 lines) with its fixed 6-column Tasks table and conditional Locked Contract & Invariants section in plugins/dev-workflow/shared/implement/assets/plan-template.md.`,
       );
-      // Static contract exception: omitting the persisted `Read Before Coding` metadata line (outside removable `>` template comments), the fixed 6-column Tasks table header (`Contract, Scope & Verify`, `Evidence / Commit`), or the conditional `Locked Contract & Invariants` section from plan-template.md leaves post-compaction or spec-less runs without authoritative re-read anchors and contract slots; behavior test is not suitable because markdown template structure consumed by LLMs cannot be deterministically verified offline without model evals.
+      // Static contract exception: omitting the persisted `Required Reads` metadata line (outside removable `>` template comments), the fixed 6-column Tasks table header (`Contract, Scope & Verify`, `Evidence / Commit`), or the conditional `Locked Contract & Invariants` section from plan-template.md leaves post-compaction or spec-less runs without authoritative re-read anchors and contract slots; behavior test is not suitable because markdown template structure consumed by LLMs cannot be deterministically verified offline without model evals.
       assert.match(
         planTemplate,
-        /^- \*\*Read Before Coding\*\*:/mu,
-        `[${label}] dev-workflow/assets/plan-template.md must keep a persisted top-level '- **Read Before Coding**:' metadata line outside template comments`,
+        /^- \*\*Required Reads\*\*:/mu,
+        `[${label}] dev-workflow/assets/plan-template.md must keep a persisted top-level '- **Required Reads**:' metadata line outside template comments`,
       );
       const tasksSection = planTemplate.match(/^## Tasks\r?\n[\s\S]*?(?=^## |(?![\s\S]))/mu)?.[0] ?? '';
       assert.ok(tasksSection, `[${label}] dev-workflow/assets/plan-template.md must contain ## Tasks section`);
@@ -726,12 +737,25 @@ if (isBuiltBundle) {
         ['dev-implement/SKILL.md', implement['SKILL.md']],
       ]) {
         assert.doesNotMatch(content, /无跨边界且未外派编码的 Tier 0 单点改动/u, `${name} must retire legacy Tier 0 undelegated-only exemption`);
+        // Static contract exception: default coordinator implementation bypasses clean-context delegation; behavior test is not suitable because no deterministic runtime enforces these model instructions.
+        assert.doesNotMatch(content, /默认由主控直做/u, `${name} must not default to coordinator implementation`);
         assert.doesNotMatch(content, /同步重跑定向独立 `dev-verify` \+ 第 2 轮独立 `dev-review`/u, `${name} Phase 4.3 must retire mandatory R2 dev-verify + multi-seat review`);
         assert.doesNotMatch(content, /物化走查|\bLane 0\b/u, `${name} must remain carrier-neutral without AW materialization jargon or one-off Lane 0 labels`);
         assert.match(content, /待并行验审回执汇合后统一分诊修复[^\n]*禁在在途席位退出前改写共享工作区/u, `${name} Phase 4.2 must enforce parallel convergence barrier before editing shared workspace`);
         assert.match(content, /`plan\.md`（如有）置 `Stage: verifying`/u, `${name} Phase 4.2 must preserve zero-runs optional plan.md guard`);
         assert.match(content, /存在 `plan\.md` 则置 `Stage: delivered`/u, `${name} Phase 4.4 must preserve zero-runs optional plan.md guard`);
         assert.match(content, /置 `in_progress` 同步打开/u, `${name} Phase 3.2 must bind opening authoritative contracts to the in_progress transition`);
+        // Static contract exception: missing dirty-workspace protections risk silent loss of uncommitted user changes; behavior test is not suitable because LLM adherence to prompt prohibitions cannot be deterministically verified offline.
+        assert.match(content, /禁静默[^\n]*暂存\/覆盖无关改动/u, `${name} Phase 1.2 must forbid silently stashing or overwriting unrelated dirty-workspace changes`);
+      }
+      // Static contract exception: both entrypoints must isolate read-only and verify/review subagents from implementation instructions and source edits; behavior test is not suitable because LLM routing from delegation prose cannot be deterministically verified offline.
+      for (const [name, files] of [['dev-workflow', workflow], ['dev-implement', implement]]) {
+        const delegation = files['SKILL.md'].match(/^## [^\n]*子代理委派[\s\S]*?(?=^## |^---$)/mu)?.[0] ?? '';
+        assert.match(
+          delegation,
+          /只读与验审子代理[^\n]*(?:禁|不)附带[^\n]*`assets\/implementer-instructions\.md`[^\n]*禁改产品源码/u,
+          `${name}/SKILL.md delegation section must include the read-only/verify-review subagent isolation prohibition`,
+        );
       }
       assert.doesNotMatch(workflow['SKILL.md'], /物化走查|重审红线/u, 'dev-workflow/SKILL.md must remain carrier-neutral without AW materialization jargon or undefined 重审红线');
 
@@ -782,16 +806,17 @@ if (isBuiltBundle) {
   }
 }
 
+const decisionLogSource = isBuiltBundle
+  ? path.join(root, 'skills/dev-workflow/scripts/decision-log.mjs')
+  : path.join(sourceRoot, 'shared/scripts/decision-log.mjs');
+
 // Test Value Gate: execute the shipped append-only decision ledger, checking its file and exit status.
 test('shipped decision ledger accepts implement phase, escapes literal flags, preserves history, and rejects invalid logs', async (t) => {
-  const scriptSource = isBuiltBundle
-    ? path.join(root, 'skills/dev-implement/scripts/decision-log.mjs')
-    : path.join(sourceRoot, 'shared/scripts/decision-log.mjs');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'aw-dev-workflow-ledger-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const script = path.join(directory, 'decision-log.mjs');
   const log = path.join(directory, 'decisions.tsv');
-  await writeFile(script, await readFile(scriptSource, 'utf8'));
+  await writeFile(script, await readFile(decisionLogSource, 'utf8'));
 
   const invoke = (command, ...args) => spawnSync(process.execPath, [script, command, log, ...args, '--json'], { encoding: 'utf8' });
   const success = (command, ...args) => {
@@ -914,15 +939,12 @@ test('shipped decision ledger accepts implement phase, escapes literal flags, pr
 });
 
 test('decision-log supports --file <path> and --file=<path> aliases and rejects invalid --file combinations', async (t) => {
-  const scriptSource = isBuiltBundle
-    ? path.join(root, 'skills/dev-implement/scripts/decision-log.mjs')
-    : path.join(sourceRoot, 'shared/scripts/decision-log.mjs');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'aw-dev-workflow-ledger-file-flag-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const script = path.join(directory, 'decision-log.mjs');
   const logSpace = path.join(directory, 'space-decisions.tsv');
   const logEquals = path.join(directory, 'equals-decisions.tsv');
-  await writeFile(script, await readFile(scriptSource, 'utf8'));
+  await writeFile(script, await readFile(decisionLogSource, 'utf8'));
 
   const runJson = (args) => {
     const result = spawnSync(process.execPath, [script, ...args, '--json'], { encoding: 'utf8' });

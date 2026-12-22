@@ -168,6 +168,7 @@
           "kind": "file-diff-scope",
           "allowedPaths": [
             ".dev-workflows/notify/spec.md",
+            ".dev-workflows/notify/evidence",
             "src/notifier.js",
             "test"
           ]

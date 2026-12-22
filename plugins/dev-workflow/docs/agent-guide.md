@@ -11,7 +11,8 @@
 
 - **主流程与资产维护入口（仅用户显式手动调用，不自动触发）**：
   - `dev-workflow` 为一站式总控，按目标路由至 10 条正交 Playbook：**`research`**（调研）、**`design`**（设计）、**`implement`**（按需切片实现）、**`bug-fix`**（故障修复）、**`refactor`**（重构简化）、**`perf`**（单次性能优化）、**`hillclimb`**（预算内持续寻优）、**`compose`**（自定义多阶段元路线）、**`backlog`**（全量分诊 `.dev-workflows/backlog.md` 5 类卡片或点名 `ID`，批准后清理、挂靠或就地开工）、**`retro`**（会话/历史复盘硬化）；需求模糊时自动先过前置设计。本插件不设独立 `dev-backlog` 命令。
-  - `dev-research`（对话直答不落 `spec.md`）、`dev-design`（严格停在写代码前）、`dev-implement`（按需建 `plan.md` 与多代理切片收口，支持只拆片停开工前、中断续跑与点名卡片 `ID` 消费）为对应单阶段直达入口。
+  - `dev-research` 对话直答不落 `spec.md`，`dev-design` 停在写代码前。
+  - `dev-implement` 将执行隔离、过程落盘与验审收口分开判断。Gate A 默认外派干净上下文实现子代理，极小单点微改可直写。Gate B 按需建 `plan.md`。Gate C 按累计改动判断能否轻直收，曾外派不影响资格。支持只拆片停在开工前、中断续跑与点名卡片 `ID` 消费。
   - `dev-retro`（复盘快捷入口，与 `dev-workflow` `retro` 路线共用权威复盘正文与 16 条工程判据；仅按需读 `retro` 与本仓一手 `skill` 卡片，不做全量 5 类分诊）、`dev-guard-author`（历史仓建基与常态维护原生静态门禁、自缩减棘轮、双形态行内特例与 CI 接线；维护期阶段 1 严守零工作区写入暂停、运行/形式化验证资产与 Agent 指令文档漂移只探不代劳）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
 - **专项工程与验证入口（模型可自动触发，也可显式调用）的高频易混分流**：
 

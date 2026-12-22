@@ -5,7 +5,7 @@
 - **Paused At**: `<YYYY-MM-DD HH:MM>`
 - **Trigger**: `<用户显式暂停 | 预算上限 | 不可逆动作待授权 | 产品前提待裁决 | 中断交接>`
 - **Stage / Budget**: `<awaiting_approval | executing | verifying | delivered> · <原预算上限与已用量（换会话不重置）>`
-- **Authoritative Pointers**: 任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`）下的 `runs/<round>/plan.md` · `spec.md` 或独立规格（如有） · `prototypes/<topic>/verdict.md`（如有） · 活跃 `tasks/<NN>`（如有） · `decisions.tsv`（如有）
+- **Authoritative Pointers**: 任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`）下的 `runs/<round>/plan.md` · `spec.md` 或独立规格（如有） · `prototypes/<topic>/verdict.md`（如有） · 活跃 `tasks/<NN>`（如有）
 
 ## Stop Point & Delta
 

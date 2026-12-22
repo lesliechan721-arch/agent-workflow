@@ -237,11 +237,6 @@
       },
       {
         "skill": "dev-implement",
-        "target": "scripts/decision-log.mjs",
-        "source": "./shared/scripts/decision-log.mjs"
-      },
-      {
-        "skill": "dev-implement",
         "target": "assets/plan-template.md",
         "source": "./shared/implement/assets/plan-template.md"
       },
@@ -525,7 +520,7 @@
       ],
       "params": {
         "poolKey": "verifyPool",
-        "listPrefix": "**独立验真视角**：仅当宿主具子代理能力，且（待验改动由当前会话刚编写或由本轮多代理实现合入、非纯文档或清晰单点小改，并存在前置同版本非 mock 真实测试尚未覆盖的承诺运行表面——如浏览器 UI、真实外部宿主二进制/容器、无自动化 e2e 的活体服务或缺非 mock 集成测试的 CLI/存储路径；或用户/上游显式要求额外独立实测）时，",
+        "listPrefix": "**独立验真视角**：仅当具备可用子代理能力，且（待验改动由当前会话刚编写或由本轮多代理实现合入、非纯文档或清晰单点小改，并存在前置同版本非 mock 真实测试尚未覆盖的承诺运行表面——如浏览器 UI、真实外部宿主二进制/容器、无自动化 e2e 的活体服务或缺非 mock 集成测试的 CLI/存储路径；或用户/上游显式要求额外独立实测）时，",
         "lead": "启动 **1 席**全新干净上下文独立验真者",
         "targetTier": "standard",
         "effortGuidance": "单表面常规实测保持基线；极简冒烟或单条命令复核偏轻，多表面联动、异步恢复或复杂状态对照偏重",
