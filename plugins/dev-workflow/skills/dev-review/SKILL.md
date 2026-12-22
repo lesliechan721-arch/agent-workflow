@@ -1,7 +1,7 @@
 ---
 name: dev-review
 description: 审查代码改动、PR、架构设计、实施计划或评估变更影响面（blast radius）时使用，也覆盖要求对抗压测、找可复现隐藏 bug 与契约缺陷的审查请求。只读报告、按“目标与 Spec 反盲从”和“代码质量与影响面”分账核查并对子代理或外部评审意见逐条核验分诊；命中核心高危或显式压测条件时按需并轨独立边界实测。仅需在真实运行表面核验改动功能是否跑通时改用 dev-verify；不自动修改产品代码。
-compatibility: AW 支持的宿主或通用 Agent 宿主；独立视角审查与独立边界复现验证依赖可用的 spawn-subagent，Agent-Facing 与 Skill 制品审查依赖 agent-content-toolkit 与 agent-skill-toolkit，候选池与外部执行器能力随宿主与插件配置生效，可选账本 CLI 依赖 Node.js 22+。
+compatibility: AW 支持的宿主或通用 Agent 宿主；独立视角审查与独立边界复现验证优先经 spawn-subagent，Agent-Facing 与 Skill 制品审查依赖 agent-content-toolkit 与 agent-skill-toolkit，候选池与外部执行器能力随宿主与插件配置生效，可选账本 CLI 依赖 Node.js 22+。
 metadata:
   short-description: 只读双轴审查规格反盲从、代码质量与影响面，核心高危按需并轨异构边界实测
 ---
@@ -22,6 +22,8 @@ metadata:
 
 {{aw.fragment:review-independent}}
 
+未安装 `spawn-subagent` 但具宿主原生子代理时，上述启动退回宿主原生通道。
+
 | 被审范围 | ≥2 可用异构家族 | 仅单模型家族 |
 | --- | --- | --- |
 | 日常改动/设计（未命中 3 类） | **1 席**常规双轴（`strong`，与作者异构） | **1 席**常规双轴（干净上下文，披露单家族） |
@@ -31,14 +33,14 @@ metadata:
 | 完整复审 R2（命中第 4.2 节门槛） | **1 席可执行增量复审**（`strong`，核 `R1..R2` diff、同族兄弟入口与 R1 回归；R1 零阻塞未改面**严禁重开**） | 同左（1 席，披露单家族） |
 
 - **直调、视觉与分片**：未参与编写/合入的会话可直接承接常规席或席 A（按需外派其余席）；外观保真签字归 `dev-verify` 对图，禁无看图能力席位冒充（未核对或争议时增开看图席，否则记限制）；分片须明跨片接缝归属。
-- **转发与统一提示**：纯边界实测席（显式压测、多家族高危席 B、定向争议实测）按 `references/adversarial-interrogate.md` 仅原样转发 `assets/boundary-instructions.md`，不附带 `dev-review/SKILL.md`、`references/adversarial-interrogate.md` 或 `references/code-smells.md`；其余双轴/单家族高危融合/Agent-Facing/R2 增量席原生按名加载，外部执行器经 `spawn-subagent` 文件通道按序原样传全文（必附 `dev-review/SKILL.md`；代码附 `references/code-smells.md`；Agent-Facing 附 `agent-content/SKILL.md`，重构加 `agent-content/references/refactoring-methods.md`；涉 Skill 附 `agent-skill/SKILL.md`，跨 Skill 加 `agent-skill/references/skill-composition.md` 及其他命中参考），缺项记覆盖限制。委派提示（禁喂作者私有推理）：
+- **转发与统一提示**：纯边界实测席（显式压测、多家族高危席 B、定向争议实测）按 `references/adversarial-interrogate.md` 仅原样转发 `assets/boundary-instructions.md`，不附带 `dev-review/SKILL.md`、`references/adversarial-interrogate.md` 或 `references/code-smells.md`；其余双轴/单家族高危融合/Agent-Facing/R2 增量席均以以下权威文件清单为依据（必含 `dev-review/SKILL.md`；代码附 `references/code-smells.md`；Agent-Facing 附 `agent-content/SKILL.md`，重构加 `agent-content/references/refactoring-methods.md`；涉 Skill 附 `agent-skill/SKILL.md`，跨 Skill 加 `agent-skill/references/skill-composition.md` 及其他命中参考）——原生子代理按名加载对应 Skill 与参考，不可达时在提示中按序原样内联清单全文；外部执行器经 `spawn-subagent` 文件通道按序原样传入清单全文，缺项记覆盖限制。委派提示（禁喂作者私有推理）：
 
 > 你是本次独立审查执行者，严守只读不改产品源码，不再委派。
 > - **本席职责与探针隔离**：`<日常双轴 | 高危席 A（仅静态与契约核查，不跑运行探针）| 单家族高危融合 | 排他 Agent-Facing | R2 增量（仅核 R1..R2 diff、同族兄弟入口与 R1 回归，严禁重开 R1 零阻塞未改评审面）>`；临时探针仅在系统临时目录运行并随手清理，严禁写入产品工作区或干扰并行实测实例。
-> - **方法来源**：按 `dev-review` 做第 2–3 节并按「交付」汇报（跳过第 1、4 节；外部按随附顺序适用；Agent-Facing/Skill 标准仅作轴 B 第 6 项准则，其写入/脚本与未附引用记限制不停工）。
+> - **方法来源**：按 `dev-review` 做第 2–3 节并按「交付」汇报（跳过第 1、4 节；随附/内联全文时按顺序适用；Agent-Facing/Skill 标准仅作轴 B 第 6 项准则，其写入/脚本与未附引用记限制不停工）。
 > - **输入依据**：`<被审对象与版本（含 Agent-Facing 附净增字数）、排他范围与跨片接缝、原始意图与 spec.md §4/Out of Scope（如有；未逐项确认方案可质疑）、UI 原型 verdict.md 与快照（如有）、前置实测 / dev-verify 回执、Delta/对图与盲区（如有；并行 dev-verify 在途时明示）；R2 增附 R1..R2 范围、R1 已采纳阻塞项/复现探针与已锁零阻塞面>`
 
-主会话委派后直入第 4 节分诊，不在作者上下文复审；仅作者会话无子代理能力时标明「作者自查覆盖」。
+主会话委派后直入第 4 节分诊，不在作者上下文复审；仅作者会话当前无法委派子代理时标明「作者自查覆盖」。
 
 ## 2. 证据阶梯、三档严重度与基线隔离
 

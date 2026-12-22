@@ -33,10 +33,10 @@
 2. **混合批准（先收敛账本，再就地消费）**：
    - 先落盘获批删卡与改态（含批量转 `deferred` 与 `<base-sha>` 刷新）；点选 `需手动切入 <entry>` 卡时禁宣称自动拉起，保留原卡并复述切换提示；
    - 对获批的 `🟢` / `🟠` 仓内项按路由与规模执行：
-     - **规模分流**：单执行者可顺手闭环的单卡直走对应路线；多卡合批或单大卡需多切片/外派隔离推进时，**先完成各卡必过前置**（`bug-fix` 复现定因、`refactor` 行为基线、`retro` 未定型或高风险提案阶段 1 确认），再携锚点、谓词及来源门禁切入 `playbooks/implement.md`（沿外部路线升级承接建 `plan.md` 与 `dev-architect`）。**`perf`/`hillclimb` 卡严禁混入多卡 `plan.md`**，保持独立复测回滚。
+     - **开发卡分流**。仅符合入口直写豁免①的单卡可留在对应路线。单卡超界或多卡合批，先完成各卡前置（故障复现定因、重构行为基线、复盘复核与确认等），再携锚点、谓词与来源硬门禁转 `playbooks/implement.md`。豁免②只改变执行者。**`perf`/`hillclimb` 卡严禁混入多卡 `plan.md`**，须独立复测与回滚。
      - **逐卡验删与局部受阻**：仅当对应落地/切片与来源门禁全达 `VERIFIED` 后调 `remove --reason landed` 删卡回显；独立受阻卡撤净未验改动、留原态并说明（多卡批标 `dropped` 移出 `Done Predicate`）。
      - **实施/修复/重构/性能**（`playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md`）：完成实施、真实验证与必要审查后按上条删卡；
-     - **复盘硬化与本仓一手 Skill**（`playbooks/retro.md`，不含已分流 `dev-guard-author`/`audit-agent-content` 卡）：**命中高风险红线且拟走 `playbooks/retro.md` 的卡严禁凭分诊页跳过前置独立复核直入施工**，获选后须先经 `playbooks/retro.md` 阶段 1 完成复核（或按退化规则）并确认再落地（点名 `--id` 已在阶段 1 完成复核并获批除外）；未命中红线且已明示路径与最小改动并获批的局部项，可直走阶段 2 与第 3 节护栏（需多切片/分批推进时携第 3 节门禁切 `playbooks/implement.md`）；
+     - **复盘硬化与本仓一手 Skill**。拟走 `playbooks/retro.md` 的高风险卡须先按其阶段 1 独立复核（或按退化规则处理）并确认，严禁凭分诊页直接施工。点名 `--id` 已复核获批则免重复。未命中红线且已明示路径与最小改动并获批的局部项可直走阶段 2，未定型提案先过阶段 1 确认。转入实施仍须携第 3 节硬门禁。
      - **设计或并入 `<task>/spec.md`**（`playbooks/design.md` 或写入 §4/§6；**仅写 `spec.md` 不算落地**）：
        - **完整吸收**：默认 `set-state --state deferred --recheck <cond> --ref <spec-rel-path>`（**禁依赖 `spec.md` 顶部状态**）；`重看条件` 写机械信号且含无 `plan.md` 兜底（承接目录不存在、`runs/*/plan.md` 达 `Stage: delivered`，或目标文件 `<paths>` 在 `<base-sha>` 后有新提交；缺精确文件或属宽目录时改写观察日期上限）；明确要求关闭时 `remove --reason closed --anchor <spec-rel-path>`；
        - **部分吸收**：保持 `open`，调 `set-state --state open --summary <收窄摘要> --predicate <收窄谓词> --ref <spec-rel-path>` 原位收窄补录（不拆卡、不增样本）；
