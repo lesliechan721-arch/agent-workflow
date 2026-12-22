@@ -407,7 +407,7 @@
       "reviewPool": {
         "type": "object",
         "title": "Review 独立审查候选池",
-        "description": "可选。用于 dev-review 常规与 R2 增量独立审查（目标档位为 strong，默认 1 席与作者异构，实质 Agent-Facing 或超大改动按需排他拆席）；未配置 adversarialReviewPool 时，也自动作为边界实测的回退候选池；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。用于 dev-review 常规与 R2 增量独立审查（目标档位为 strong，默认 1 席与作者异构）。首轮单独审查面向 Agent 的内容（等义机械修正除外）。超大改动按需分片，各席范围互不重叠。未配置 adversarialReviewPool 时，也自动作为边界实测的回退候选池；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"

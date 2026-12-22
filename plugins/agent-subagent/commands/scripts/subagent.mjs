@@ -29,7 +29,7 @@ Exit: 0 accepted or successful, 1 operation failed, 2 invalid input.
 `;
 
 const commandUsage = {
-  run: 'run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PATH) [--wait | --wait-ms N] [--no-interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics] [--deadline-ms N] [--name NAME] [--workspace DIR] [--instructions-file FILE]... [--model MODEL] [--reasoning-effort EFFORT]',
+  run: 'run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PATH) [--wait-ms N] [--no-interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics] [--deadline-ms N] [--name NAME] [--workspace DIR] [--instructions-file FILE]... [--model MODEL] [--reasoning-effort EFFORT]',
   wait: 'wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]',
   read: 'read --run HANDLE [--execution EXEC_ID] [--meta | --offset N --limit N] [--output-file PATH] [--inline-bytes N] [--since SEQ] [--recover] [--json] [--diagnostics]',
   stop: 'stop --run HANDLE [--json] [--diagnostics]',
@@ -45,8 +45,8 @@ Usage: ${commandUsage.run}
 --prompt - reads UTF-8 from stdin. The task must be nonblank, without NUL, and at most 256 KiB.
 New runs prepend the installed default instructions and up to 16 optional instructions files.
 Communication is enabled by default when supported and allowed by the executor. Use --no-interactive to disable it for this execution.
-By default the command returns as soon as the worker identity is recorded.
---wait is equivalent to --wait-ms 600000. Range: 0-1800000. Keep --wait-ms shorter than any host command timeout, or use default async run followed by wait.
+--wait-ms N waits up to N ms (0-${MAX_WAIT_MS}). The default (0) returns as soon as the worker identity is recorded. Use 600000 for 10 minutes.
+Keep --wait-ms shorter than any host command timeout, or use default async run followed by wait.
 If the child is waiting for a reply, the command returns immediately with its unanswered events. Reaching the wait window returns the handle with exit 0 and leaves the execution running. Non-completed terminal states exit 1 and retain any saved answer.
 --deadline-ms applies to the execution itself. Use a positive integer.
 --output-file creates a new file with the complete answer when available.
@@ -111,14 +111,14 @@ const options = {
   model: { type: 'string' }, 'reasoning-effort': { type: 'string' }, 'deadline-ms': { type: 'string' },
   run: { type: 'string', multiple: true }, text: { type: 'string' }, 'text-file': { type: 'string' },
   'timeout-ms': { type: 'string' }, 'output-file': { type: 'string' }, 'inline-bytes': { type: 'string' },
-  resume: { type: 'string' }, wait: { type: 'boolean' }, 'wait-ms': { type: 'string' }, 'no-interactive': { type: 'boolean' },
+  resume: { type: 'string' }, 'wait-ms': { type: 'string' }, 'no-interactive': { type: 'boolean' },
   mode: { type: 'string' }, since: { type: 'string' }, execution: { type: 'string' }, meta: { type: 'boolean' },
   offset: { type: 'string' }, limit: { type: 'string' }, recover: { type: 'boolean' },
   'all-workspaces': { type: 'boolean' }, state: { type: 'string' },
 };
 const newRunOptions = ['name', 'workspace', 'instructions-file', 'model', 'reasoning-effort'];
 const allowed = {
-  run: ['executor', 'resume', 'prompt', 'prompt-file', ...newRunOptions, 'deadline-ms', 'wait', 'wait-ms', 'no-interactive', 'output-file', 'inline-bytes'],
+  run: ['executor', 'resume', 'prompt', 'prompt-file', ...newRunOptions, 'deadline-ms', 'wait-ms', 'no-interactive', 'output-file', 'inline-bytes'],
   wait: ['run', 'mode', 'timeout-ms', 'since', 'inline-bytes'],
   read: ['run', 'execution', 'meta', 'offset', 'limit', 'output-file', 'inline-bytes', 'since', 'recover'],
   stop: ['run'], list: ['all-workspaces', 'state', 'limit'], send: ['run', 'text', 'text-file'],
@@ -282,13 +282,12 @@ export function parseCommand(argv) {
       if (newRunOptions.some((name) => supplied.has(name))) invalid('--resume uses the original executor configuration.');
     }
     checkTextOptions(value.prompt, value['prompt-file'], 'prompt', invalid);
-    if (value.wait && supplied.has('wait-ms')) invalid('Supply either --wait or --wait-ms.');
     if (value.name !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.name)) fail('nameInvalid', 'Use 1-64 ASCII letters, digits, dot, underscore, or hyphen; start with a letter or digit.');
     const instructionsFiles = value['instructions-file'] ?? [];
     if (instructionsFiles.length > 16 || instructionsFiles.includes('-')) invalid('Supply at most 16 regular instructions files.');
     return { ...base, executor, resume, prompt: value.prompt, promptFile: value['prompt-file'], name: value.name, workspace: value.workspace,
       instructionsFiles, model: value.model, reasoningEffort: value['reasoning-effort'], outputFile, inlineBytes,
-      waitMs: value.wait ? DEFAULT_WAIT_MS : intOption(value['wait-ms'] ?? '0', '--wait-ms', 0, MAX_WAIT_MS),
+      waitMs: intOption(value['wait-ms'] ?? '0', '--wait-ms', 0, MAX_WAIT_MS),
       noInteractive: value['no-interactive'] === true,
       deadlineMs: value['deadline-ms'] === undefined ? undefined : intOption(value['deadline-ms'], '--deadline-ms', 1, Number.MAX_SAFE_INTEGER - Date.now()),
     };

@@ -3244,12 +3244,12 @@ async function runSubagentV8(ctx) {
     }
     const gRun = subGeneric('V09b2-generic-verb-run-wait', [
       'run', '--executor', 'probe-v8', '--model', 'probe-fast', '--name', 'generic-v8-sync',
-      '--prompt', 'GENERIC_V8_SYNC_OK', '--no-interactive', '--wait', '--json',
+      '--prompt', 'GENERIC_V8_SYNC_OK', '--no-interactive', '--wait-ms', '600000', '--json',
     ], { expectedExit: 0 });
     const gHandle = gRun.payload.run;
     if (!gHandle || gRun.payload.state !== 'completed' || gRun.payload.answer !== 'complete'
       || gRun.payload.text !== 'GENERIC_V8_SYNC_OK' || !gRun.payload.path) {
-      throw new AssertionFailure('V09b2 generic run --wait did not satisfy v8 contract', gRun.payload);
+      throw new AssertionFailure('V09b2 generic run --wait-ms 600000 did not satisfy v8 contract', gRun.payload);
     }
     const gExecDir = path.dirname(gRun.payload.path);
     const gOwner = JSON.parse(fs.readFileSync(path.join(gExecDir, 'owner.json'), 'utf8'));
@@ -3550,7 +3550,7 @@ async function runSubagentV8(ctx) {
       throw new AssertionFailure('V09e6 override static efforts pre-check must reject unsupported --reasoning-effort with reasoningEffortUnsupported (exit 2)', overrideEffortRejected.payload);
     }
     const overrideEffortAllowed = subGeneric('V09e7-run-override-effort-allowed', [
-      'run', '--executor', 'probe-override', '--model', 'override-only', '--reasoning-effort', 'medium', '--wait', '--prompt', 'OVERRIDE_ALLOW_OK', '--json',
+      'run', '--executor', 'probe-override', '--model', 'override-only', '--reasoning-effort', 'medium', '--wait-ms', '600000', '--prompt', 'OVERRIDE_ALLOW_OK', '--json',
     ], { expectedExit: 0 });
     if (overrideEffortAllowed.payload.state !== 'completed' || overrideEffortAllowed.payload.answer !== 'complete') {
       throw new AssertionFailure('V09e7 override static efforts pre-check must allow supported --reasoning-effort', overrideEffortAllowed.payload);
@@ -3570,7 +3570,7 @@ async function runSubagentV8(ctx) {
       throw new AssertionFailure('V09e9a explicit empty efforts: [] must reject --reasoning-effort even in merge mode', mergeOptOutRejected.payload);
     }
     const mergeFallbackAllowed = subGeneric('V09e9b-run-merge-fallback-effort-allowed', [
-      'run', '--executor', 'probe-routing', '--model', 'matrix-alpha', '--reasoning-effort', 'high', '--wait', '--prompt', 'MERGE_FALLBACK_ALLOW', '--json',
+      'run', '--executor', 'probe-routing', '--model', 'matrix-alpha', '--reasoning-effort', 'high', '--wait-ms', '600000', '--prompt', 'MERGE_FALLBACK_ALLOW', '--json',
     ], { expectedExit: 0 });
     if (mergeFallbackAllowed.payload.state !== 'completed' || mergeFallbackAllowed.payload.answer !== 'complete') {
       throw new AssertionFailure('V09e9b non-empty static efforts fallback in merge mode must not reject online-supported --reasoning-effort', mergeFallbackAllowed.payload);
@@ -3760,7 +3760,7 @@ async function runSubagentV8(ctx) {
       const runHelp = execAw('V12e-subagent-run-help', [
         'command', 'run', `staged/agent-subagent/${selectedNativeTarget}`, '--', 'run', '--help',
       ], { expectedExit: 0 });
-      for (const flag of ['--executor', '--resume', '--no-interactive', '--wait', '--output-file']) {
+      for (const flag of ['--executor', '--resume', '--no-interactive', '--wait-ms', '--output-file']) {
         if (!runHelp.res.stdout.includes(flag)) {
           throw new AssertionFailure(`V12e subagent run --help output missing "${flag}"`, { stdout: runHelp.res.stdout });
         }
@@ -4203,7 +4203,7 @@ async function runSubagentV8(ctx) {
         throw new AssertionFailure('V15a expected argumentsInvalid with compact run Usage (and no inverted --no-interactive hint) for --interactive', negComm.payload);
       }
       const policyOff = sub('V15b-run-respects-communication-policy', [
-        'run', '--executor', 'probe-no-comm', '--prompt', 'POLICY_OFF', '--wait', '--json',
+        'run', '--executor', 'probe-no-comm', '--prompt', 'POLICY_OFF', '--wait-ms', '600000', '--json',
       ], { expectedExit: 0 });
       if (policyOff.payload.communication !== false || policyOff.payload.state !== 'completed' || policyOff.payload.text !== 'POLICY_OFF') {
         throw new AssertionFailure('V15b configured communication:false did not disable the bridge', policyOff.payload);
@@ -4240,12 +4240,12 @@ async function runSubagentV8(ctx) {
         throw new AssertionFailure('V15d2 cross-subcommand option without token match must omit fuzzy suggestion while keeping compact read Usage', crossVerbNoFuzzy.payload);
       }
 
-      // V16: Verb run --wait --output-file + durable file layout & 0600 permissions
+      // V16: Verb run --wait-ms 600000 --output-file + durable file layout & 0600 permissions
       const mirrorPath = path.join(sandbox.project, 'mirrored-answer.md');
       const expectedAnswer = 'VERIFIED_OK_中文边界测试_12345';
       const runWait = sub('V16-verb-run-wait-mirror', [
         'run', '--executor', 'probe-v8', '--model', 'probe-fast', '--reasoning-effort', 'low',
-        '--name', 'verify-v8', '--prompt', expectedAnswer, '--no-interactive', '--wait', '--output-file', mirrorPath, '--json',
+        '--name', 'verify-v8', '--prompt', expectedAnswer, '--no-interactive', '--wait-ms', '600000', '--output-file', mirrorPath, '--json',
       ], { expectedExit: 0 });
       const handle = runWait.payload.run;
       const execA = runWait.payload.execution;
@@ -4255,7 +4255,7 @@ async function runSubagentV8(ctx) {
         || runWait.payload.state !== 'completed' || runWait.payload.answer !== 'complete'
         || runWait.payload.communication !== false || runWait.payload.local_stopped !== true
         || runWait.payload.exported !== fs.realpathSync(mirrorPath)) {
-        throw new AssertionFailure('V16 run --wait --output-file response did not satisfy v8 contract', runWait.payload);
+        throw new AssertionFailure('V16 run --wait-ms 600000 --output-file response did not satisfy v8 contract', runWait.payload);
       }
       const execDirA = path.dirname(answerPath);
       const answerBuf = fs.readFileSync(answerPath);
@@ -4281,11 +4281,11 @@ async function runSubagentV8(ctx) {
       const terminalLine = (run, file) => `run ${run} state=completed answer=complete bytes=${answerBuf.length} exported=${receiptPath(fs.realpathSync(file))}`;
       const startArgs = ['run', '--executor', 'probe-v8', '--model', 'probe-fast', '--no-interactive', '--prompt', expectedAnswer];
       const textMirror = path.join(sandbox.project, 'text-mirror.md');
-      const textRun = sub('V16b-run-inline-mirror', [...startArgs, '--wait', '--output-file', textMirror], { expectedExit: 0 }).res.stdout;
+      const textRun = sub('V16b-run-inline-mirror', [...startArgs, '--wait-ms', '600000', '--output-file', textMirror], { expectedExit: 0 }).res.stdout;
       const textHandle = /^run (aw8-\S+) /.exec(textRun)?.[1];
       if (!textHandle || textRun !== `${terminalLine(textHandle, textMirror)}\n---\n${expectedAnswer}`
         || fs.readFileSync(textMirror, 'utf8') !== expectedAnswer) {
-        throw new AssertionFailure('V16b run --wait must inline a short mirrored answer with one delivery path', textRun);
+        throw new AssertionFailure('V16b run --wait-ms 600000 must inline a short mirrored answer with one delivery path', textRun);
       }
       const asyncMirror = path.join(sandbox.project, 'async-mirror.md');
       const asyncRun = sub('V16c-run-async-compact', [...startArgs, '--output-file', asyncMirror], { expectedExit: 0 }).res.stdout;
@@ -4308,7 +4308,7 @@ async function runSubagentV8(ctx) {
         'run', '--executor', 'probe-no-comm',
         '--instructions-file', instAlphaPath,
         '--instructions-file', instBetaPath,
-        '--prompt', 'ECHO_FULL_PROMPT', '--wait', '--json',
+        '--prompt', 'ECHO_FULL_PROMPT', '--wait-ms', '600000', '--json',
       ], { expectedExit: 0 });
       const instText = instRun.payload.text ?? '';
       const alphaIdx = instText.indexOf('INSTR_ALPHA_规则一');
@@ -4450,20 +4450,20 @@ async function runSubagentV8(ctx) {
         throw new AssertionFailure('V22c historical execution A was not preserved or readable via --execution', readHistorical.payload);
       }
 
-      // V22d: run --resume --wait --output-file via /tmp symlink path (macOS /tmp -> /private/tmp) + list updated_at
+      // V22d: run --resume --wait-ms 600000 --output-file via /tmp symlink path (macOS /tmp -> /private/tmp) + list updated_at
       const symlinkBase = process.platform === 'win32' ? os.tmpdir() : '/tmp';
       const symlinkExportDir = path.join(symlinkBase, `aw-verify-subagent-sym-${ctx.runId}`);
       fs.mkdirSync(symlinkExportDir, { recursive: true });
       tempCleanupPaths.push(symlinkExportDir);
       const symlinkExportPath = path.join(symlinkExportDir, 'resumed-sync.md');
       const resumeWait = sub('V22d-resume-wait-symlink-export', [
-        'run', '--resume', handle, '--prompt', 'RESUME_SYMLINK_OK', '--no-interactive', '--wait', '--output-file', symlinkExportPath, '--json',
+        'run', '--resume', handle, '--prompt', 'RESUME_SYMLINK_OK', '--no-interactive', '--wait-ms', '600000', '--output-file', symlinkExportPath, '--json',
       ], { expectedExit: 0 });
       const execC = resumeWait.payload.execution;
       if (resumeWait.payload.state !== 'completed' || resumeWait.payload.answer !== 'complete'
         || resumeWait.payload.exported !== fs.realpathSync(symlinkExportPath)
         || fs.readFileSync(symlinkExportPath, 'utf8') !== 'RESUME_SYMLINK_OK') {
-        throw new AssertionFailure('V22d run --resume --wait --output-file symlink export failed', resumeWait.payload);
+        throw new AssertionFailure('V22d run --resume --wait-ms 600000 --output-file symlink export failed', resumeWait.payload);
       }
       const ownerC = JSON.parse(fs.readFileSync(path.join(path.dirname(resumeWait.payload.path), 'owner.json'), 'utf8'));
       const listPostResume = sub('V22e-list-post-resume', ['list', '--json'], { expectedExit: 0 });
@@ -4518,7 +4518,7 @@ async function runSubagentV8(ctx) {
       const askingHandle = /^run (aw8-\S+) state=running\b/.exec(ask)?.[1];
       const asksParent = (text) => text.includes('awaiting_parent=true next_since=1')
         && /^event .*\btext=READY_FOR_PARENT_INPUT(?= |$)/m.test(text) && !text.includes('\n---\n');
-      if (!askingHandle || !asksParent(ask)) throw new AssertionFailure('V23e run --wait missed the child’s blocking question', ask);
+      if (!askingHandle || !asksParent(ask)) throw new AssertionFailure('V23e run --wait-ms 10000 missed the child’s blocking question', ask);
       const wake = sub('V23f-wait-all-auto-wake', [
         'wait', '--run', handle2, '--run', askingHandle, '--mode', 'all', '--timeout-ms', '5000',
       ], { expectedExit: 0 }).res.stdout;
@@ -4539,7 +4539,7 @@ async function runSubagentV8(ctx) {
 
       // V24: Built-in ACP through the installed Guide and recoveryUnsupported.
       const acpRun = sub('V24a-acp-linkage-run-wait', [
-        'run', '--executor', 'acp-offline', '--name', 'verify-acp-link', '--prompt', 'Run ACP linkage', '--wait', '--json',
+        'run', '--executor', 'acp-offline', '--name', 'verify-acp-link', '--prompt', 'Run ACP linkage', '--wait-ms', '600000', '--json',
       ], { expectedExit: 0 });
       if (acpRun.payload.state !== 'completed' || acpRun.payload.answer !== 'complete'
         || !acpRun.payload.text?.includes('ACP_VERIFIED_中文_OK')

@@ -119,15 +119,13 @@ test('resuming with a positive wait observes the new worker on POSIX', { timeout
   const first = await f.run({ resume: true, finishImmediately: true });
   successful(first, 'run');
   await f.stopped(first.run);
-  for (const extra of [['--wait'], ['--wait-ms', '10000']]) {
-    const resumed = await f.resume(first, 'Continue the bound session.', {
-      resume: true, finishImmediately: true, readyDelay: 250, finalText: 'Resumed answer.',
-    }, { extra: [...extra, '--json'] });
-    successful(resumed, 'run');
-    const data = JSON.parse(resumed.stdout);
-    assert.equal(data.state, 'completed');
-    assert.equal(data.answer, 'complete');
-    assert.equal(data.text, 'Resumed answer.');
-    await f.stopped(first.run);
-  }
+  const resumed = await f.resume(first, 'Continue the bound session.', {
+    resume: true, finishImmediately: true, readyDelay: 250, finalText: 'Resumed answer.',
+  }, { extra: ['--wait-ms', '10000', '--json'] });
+  successful(resumed, 'run');
+  const data = JSON.parse(resumed.stdout);
+  assert.equal(data.state, 'completed');
+  assert.equal(data.answer, 'complete');
+  assert.equal(data.text, 'Resumed answer.');
+  await f.stopped(first.run);
 });

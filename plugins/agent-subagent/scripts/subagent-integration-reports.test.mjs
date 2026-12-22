@@ -82,7 +82,7 @@ test('adapter exit and stderr overflow preserve a separately published answer', 
     [{ adapterExitCode: 4 }, 'adapterExitNonzero'],
     [{ stderrAfterAnswer: true }, 'diagnosticLimitExceeded'],
   ]) {
-    const run = await f.run({ ...scenario, finalText: text, finishImmediately: true }, { extra: ['--wait', '--json'] });
+    const run = await f.run({ ...scenario, finalText: text, finishImmediately: true }, { extra: ['--wait-ms', '600000', '--json'] });
     assert.equal(run.code, 1, run.stdout + run.stderr);
     const data = JSON.parse(run.stdout);
     assert.equal(data.state, 'unknown');
@@ -98,7 +98,7 @@ test('run mirrors stdin-based output and retains answer on a late output collisi
   const answer = '镜像 output.\r\n';
   const prompt = '  从 stdin 读取\r\n原文 🧪\n';
   const run = await f.run({ finishImmediately: true, finalText: answer }, {
-    prompt: '-', stdin: prompt, extra: ['--wait', '--output-file', 'answer.md', '--json'],
+    prompt: '-', stdin: prompt, extra: ['--wait-ms', '600000', '--output-file', 'answer.md', '--json'],
   });
   assert.equal(run.code, 0, run.stdout + run.stderr);
   assert.equal((await run.observed()).request.prompt.split('\n\nTask:\n').at(-1), prompt);
@@ -144,7 +144,7 @@ test('run mirrors stdin-based output and retains answer on a late output collisi
 test('run mirrors keep short answers inline, including after a separate wait', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const answer = 'Short UTF-8 answer. 汉字\n';
-  const sync = await f.run({ finishImmediately: true, finalText: answer }, { extra: ['--wait', '--output-file', 'sync.md'] });
+  const sync = await f.run({ finishImmediately: true, finalText: answer }, { extra: ['--wait-ms', '600000', '--output-file', 'sync.md'] });
   const async = await f.run({ finishImmediately: true, finalText: answer }, { extra: ['--output-file', 'async.md'] });
   assert.equal(async.stdout, `run ${async.run} state=starting\n`);
   const wait = await f.command(['wait', '--run', async.run, '--mode', 'all']);

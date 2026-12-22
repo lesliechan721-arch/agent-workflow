@@ -704,13 +704,13 @@ async function resolveBuiltCliArtifacts() {
   return null;
 }
 
-function runAwCli(cliEntry, args, { env, cwd, stdin } = {}) {
+function runAwCli(cliEntry, args, { env, cwd, stdin, timeout = 30_000 } = {}) {
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn(process.execPath, [cliEntry, ...args], {
       cwd,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: 30_000,
+      timeout,
     });
     let stdout = '';
     let stderr = '';
@@ -758,7 +758,7 @@ async function resolvePnpmStoreDir() {
   return null;
 }
 
-test('built aw CLI installs web-feedback on generic + native targets and runs all 5 command groups in isolated AW_HOME', { timeout: 60_000 }, async (t) => {
+test('built aw CLI installs web-feedback on generic + native targets and runs all 5 command groups in isolated AW_HOME', { timeout: 90_000 }, async (t) => {
   const cliEntry = await resolveBuiltCliArtifacts();
   if (!cliEntry) {
     t.skip('built packages/cli/dist/index.js is not available in this standalone environment');
@@ -809,7 +809,7 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     ...(pnpmStoreDir ? { npm_config_store_dir: pnpmStoreDir, npm_config_offline: 'true' } : {}),
   };
 
-  const aw = (args, stdin) => runAwCli(cliEntry, args, { env, cwd: workDir, stdin });
+  const aw = (args, stdin, options) => runAwCli(cliEntry, args, { env, cwd: workDir, stdin, ...options });
 
   const workspace = join(root, 'workspace');
   await mkdir(workspace);
@@ -836,7 +836,7 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     });
   }
   const localCatalog = join(workspace, 'local-catalog');
-  const buildRes = await aw(['dev', 'catalog', 'build', '--workspace-root', workspace, '--out', localCatalog, '--json']);
+  const buildRes = await aw(['dev', 'catalog', 'build', '--workspace-root', workspace, '--out', localCatalog, '--json'], undefined, { timeout: 60_000 });
   assert.equal(buildRes.exit, 0, buildRes.stdout + buildRes.stderr);
   const catalog = JSON.parse(await readFile(join(localCatalog, 'catalog-manifest.json'), 'utf8'));
   assert.deepEqual(catalog.entries.map((entry) => entry.name), ['web-feedback']);

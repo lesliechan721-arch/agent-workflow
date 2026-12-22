@@ -6,11 +6,11 @@
 
 6 个运行动词（`run`/`wait`/`read`/`stop`/`list`/`send`）默认输出**极简键值文本**（仅报增量与异常），均支持 `--json` 输出完整单行 JSON、`--diagnostics` 展开完整字段与诊断（`read --meta` 亦输出完整元数据；`inspect` 仅在 `--executor`/`--all` 探针时支持 `--json`）。所有运行动词使用不透明句柄 `aw8-…`（区分大小写，不可用展示名代替）。
 
-- **文件优先、短回答自动内联与导出保内联**：完整回答落盘至私有运行目录 `answer.md`，过程草稿落盘为 `draft.md`，后置收尾故障不清空已有正文。单句柄终态 `run --wait`、单句柄终态 `wait` 与常规 `read` 在 `bytes <= 6144`（可用 `--inline-bytes 0..32768` 调整）时于 `---` 后内联正文——**即使 `run --output-file PATH` 已成功导出，短回答仍照常内联**（仅显式导出动作 `read --output-file` 不内联）。**单席需要阅读结果时不要传 `--inline-bytes 0`；正文已在 `---` 后内联时直接使用，不要再二次读盘读取导出文件。**超限、非终态或多句柄 `wait` 不内联，仅返回交付路径与 `bytes`（已内联或导出成功时省略私有 `path`，未内联且未导出时给出 `path`）。
+- **文件优先、短回答自动内联与导出保内联**：完整回答落盘至私有运行目录 `answer.md`，过程草稿落盘为 `draft.md`，后置收尾故障不清空已有正文。单句柄终态 `run --wait-ms N`、单句柄终态 `wait` 与常规 `read` 在 `bytes <= 6144`（可用 `--inline-bytes 0..32768` 调整）时于 `---` 后内联正文——**即使 `run --output-file PATH` 已成功导出，短回答仍照常内联**（仅显式导出动作 `read --output-file` 不内联）。**单席需要阅读结果时不要传 `--inline-bytes 0`；正文已在 `---` 后内联时直接使用，不要再二次读盘读取导出文件。**超限、非终态或多句柄 `wait` 不内联，仅返回交付路径与 `bytes`（已内联或导出成功时省略私有 `path`，未内联且未导出时给出 `path`）。
 - **退出码与通道**：
   - `0`：已受理或读取成功（含异步 `run`、窗口到期仍在运行、遇阻事件唤醒及 `wait`/`read` 读到非完成终态）。
-  - `1`：操作失败、`run --wait` 落入非 `completed` 终态、多句柄 `wait` 局部错误或停止未确认。
-  - `2`：参数或输入校验无效；`130`/`143`：`run --wait` 被宿主信号中断（已尽量先输出句柄且后台继续运行，按原句柄续等不重跑）。
+  - `1`：操作失败、`run --wait-ms N` 落入非 `completed` 终态、多句柄 `wait` 局部错误或停止未确认。
+  - `2`：参数或输入校验无效；`130`/`143`：`run --wait-ms N` 被宿主信号中断（已尽量先输出句柄且后台继续运行，按原句柄续等不重跑）。
   - 无结构化回执的失败写 stderr（`--json` 时写入 stdout 的 `error` 对象）；已返回结构化回执的 `exit=1` 仍在 stdout 输出回执与 `code`/`message`（必要告警以 `diagnostic code=… message=…` 输出）。
 - **正交状态与异常凸显**：回执独立报告 `state`、`answer`（`complete`/`draft`/`missing`；回拉结果附 `source=recovered`）与异常信号——终态未确认停净必显 `local_stopped=false`，启动未传 `--model` 或实际模型不一致显 `model=<actual>`，请求通信被策略/平台降级显 `communication=unsupported`（任务按原权限模式继续），不支持续跑显 `resume=false`，非 `completed` 终态附 `generation_started`/`backend_exit_code`/`remote_stop_confirmed`/`code`/`message`。按以下规则交叉决策，不要仅凭 `exit=1` 或 `state=unknown` 丢弃已落盘结果：
 
@@ -24,7 +24,7 @@
 
 ## run：启动任务
 
-默认异步返回 `run <handle> state=starting`（`exit=0`，适合并行扇出），且**默认开启双向通信**（除非传 `--no-interactive` 或执行器配置 `communication: false`）。单席一步直出加 `--wait`（或 `--wait-ms N`）；需将正文落盘到工作区时加 `--output-file`（短回答仍同步内联，省去二次读盘）。
+默认异步返回 `run <handle> state=starting`（`exit=0`，适合并行扇出），**默认开启双向通信**（除非传 `--no-interactive` 或执行器配置 `communication: false`）。单席等待结果时加 `--wait-ms 600000`。用 `--output-file` 将正文写入工作区（短回答仍内联）。
 
 ```text
 {{aw.command}} run --executor "<key>" --prompt-file "<path>"
@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | `--executor KEY` / `--resume HANDLE` | 二选一必填 | 新建传 `--executor`；续跑传 `--resume`（详见 `references/communication.md`，不可与新建配置项混用）。 |
 | `--prompt TEXT` / `--prompt-file PATH` | 二选一必填 | 非空 UTF-8（≤256 KiB，无 NUL）；`--prompt-file` 须为普通文件（禁末段 symlink 及 `-`）；多行、含反引号/`$`/引号或较长正文见表下「正文输入防展开」。 |
-| `--wait` / `--wait-ms N` | 可选，默认 `0` | `--wait` 等价 `--wait-ms 600000`（`0..1800000`）；遇阻自动返回 `state=running awaiting_parent=true`（`exit=0`），窗口到期返回 `state=running`（`exit=0`）不中断任务。`--wait-ms` 须明显小于宿主命令超时；不确定时用默认异步 `run` 再 `wait`。 |
+| `--wait-ms N` | 默认 `0`（异步） | 最多等 N 毫秒（`0..1800000`），常用 `600000`（10 分钟）。遇阻即返回 `state=running awaiting_parent=true`，到期返回 `state=running`，均 `exit=0` 且不中断任务。等待时长须明显小于宿主命令超时，不确定时用异步 `run` 再 `wait`。 |
 | `--no-interactive` | 可选，默认关闭 | 关闭本次双向通信桥。仅在调用方/用户显式要求非交互或无主代理交互会话时传入（不因只读任务自行关闭；配置 `communication: false` 时自动静默关闭，不报错）。若策略或平台限制无法建桥，任务自动降级 `communication=unsupported` 并按原权限模式继续完成。 |
 | `--output-file PATH` | 可选 | 启动前校验父目录存在、目标不存在且非 symlink；`answer.md` 落盘后以 `0600` 独占新建同步写出，镜像失败保留 `answer.md` 并附 `mirrorOutputFailed` 与私有 `path`。 |
 | `--inline-bytes N` | 可选，默认 `6144` | 单任务自动内联上限（`0..32768`）；单席需阅读结果时保持默认，勿传 `0`。 |

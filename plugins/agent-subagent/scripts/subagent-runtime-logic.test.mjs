@@ -74,9 +74,26 @@ test('run accepts stdin and defaults to an asynchronous receipt', () => {
   assert.equal(run.waitMs, 0);
   assert.equal(run.noInteractive, false);
   assert.equal(cli.parseCommand([...args, '--no-interactive']).noInteractive, true);
-  assert.equal(cli.parseCommand([...args, '--wait']).waitMs, 600000);
-  assert.throws(() => cli.parseCommand([...args, '--wait', '--wait-ms', '5']), { code: 'argumentsInvalid' });
 });
+
+for (const [option, target] of [['--executor', 'fixture'], ['--resume', handle]]) {
+  test(`run ${option} accepts only a single bounded wait in milliseconds`, () => {
+    const args = ['run', option, target, '--prompt', '-'];
+    for (const ms of [0, 5, 600000, 1800000]) {
+      assert.equal(parseCommand([...args, '--wait-ms', String(ms)]).waitMs, ms);
+    }
+    assert.throws(() => parseCommand([...args, '--wait-ms', '-1']), { code: 'argumentsInvalid' });
+    assert.throws(
+      () => parseCommand([...args, '--wait-ms', '1800001']),
+      { code: 'argumentsInvalid', message: /--wait-ms must be an integer.*Usage: run .*Use run --help/u },
+    );
+    assert.throws(() => parseCommand([...args, '--wait-ms', '1', '--wait-ms', '5']), { code: 'argumentsInvalid' });
+    assert.throws(
+      () => parseCommand([...args, '--wait']),
+      { code: 'argumentsInvalid', message: /^Unknown option --wait\. Did you mean --wait-ms\? Usage: run .*Use run --help/u },
+    );
+  });
+}
 
 // Test Value Gate: markdown bullet prompts and replies starting with '-' must not
 // be misread as CLI flags, while omitted values before real flags still fail.
@@ -86,7 +103,7 @@ test('prompt and text accept leading-hyphen prose while rejecting omitted flag v
   assert.equal(cli.parseCommand(['run', '--executor', 'fixture', '--prompt', '---']).prompt, '---');
   assert.equal(cli.parseCommand(['send', '--run', handle, '--text', '- answer 1\n- answer 2']).text, '- answer 1\n- answer 2');
   for (const invalidArgs of [
-    ['run', '--executor', 'fixture', '--prompt', '--wait'],
+    ['run', '--executor', 'fixture', '--prompt', '--wait-ms'],
     ['run', '--executor', 'fixture', '--prompt', '-h'],
     ['run', '--executor', 'fixture', '--prompt', '--'],
     ['run', '--executor', 'fixture', '--prompt', '--unknown-flag'],
@@ -105,7 +122,7 @@ test('seven public commands reject invalid flags and preserve the explicit contr
     [...run, '--prompt-file', 'task.txt'], [...run, '--instructions-file', '-'],
     [...run, ...Array.from({ length: 17 }, (_, i) => ['--instructions-file', `${i}.md`]).flat()],
     [...run, '--mode', 'all'], [...run, '--platform', 'codex'], [...run, '--file', 'task.txt'], [...run, '--interactive'],
-    [...run, '--wait-ms', '1800001'], [...run, '--wait-ms', '-1'], [...run, '--inline-bytes', '32769'],
+    [...run, '--inline-bytes', '32769'],
     ['run', '--resume', handle, '--prompt', 'task', '--model', 'changed'],
     ['send', '--run', handle, '--text-file', '-'],
     ['send', '--run', handle, '--text', 'a', '--text', 'b'],
@@ -229,10 +246,6 @@ test('seven public commands reject invalid flags and preserve the explicit contr
   assert.throws(
     () => parseCommand(['inspect', '--include-explicit']),
     { code: 'argumentsInvalid', message: /--include-explicit.*Usage: inspect .*Use inspect --help/u },
-  );
-  assert.throws(
-    () => parseCommand(['run', '--executor', 'codex', '--prompt', 'hi', '--wait', '--wait-ms', '1']),
-    { code: 'argumentsInvalid', message: /--wait or --wait-ms.*Usage: run .*Use run --help/u },
   );
   assert.throws(
     () => parseCommand(['--unknown']),

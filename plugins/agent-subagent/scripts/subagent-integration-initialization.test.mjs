@@ -25,7 +25,7 @@ test('async run and run wait windows preserve the same execution and ready evide
   await f.initialized(timed);
   await timed.finish();
   await f.stopped(timed.run);
-  const complete = await f.run({ finishImmediately: true, finalText: 'Waited report.\n' }, { extra: ['--wait', '--json'] });
+  const complete = await f.run({ finishImmediately: true, finalText: 'Waited report.\n' }, { extra: ['--wait-ms', '600000', '--json'] });
   assert.equal(complete.code, 0);
   assert.equal(JSON.parse(complete.stdout).state, 'completed');
   assert.equal(JSON.parse(complete.stdout).text, 'Waited report.\n');
@@ -57,7 +57,7 @@ for (const environment of [{ status: 'available' }, { status: 'unavailable', cod
   test(`initialization failure preserves ${environment.status} evidence`, { timeout: testTimeoutMs }, async (t) => {
     const f = await fixture(t);
     const run = await f.run({ initializationFailure: true, initialization: { environment, capabilities: {} } },
-      { extra: ['--wait', '--json'] });
+      { extra: ['--wait-ms', '600000', '--json'] });
     assert.equal(run.code, 1);
     const data = JSON.parse(run.stdout);
     assert.equal(data.state, 'failed');

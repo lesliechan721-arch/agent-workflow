@@ -33,7 +33,7 @@
 | 字段 | 消费入口与用途 | 目标档位与选席策略 | 配置陷阱 |
 | --- | --- | --- | --- |
 | `verifyPool` | `dev-verify` 按需独立干净上下文实测（**1 席**，仅未自动化真实表面或显式要求时触发） | 目标档位 `standard`；UI/视觉与 CLI/API 可用 `modelProfiles.strengths`/`avoid` 或 `useWhen` 分流，视觉核对避开纯文本模型 | 留空沿用 `agent-subagent` 路由与自省；推荐 `scope: "prefer"` |
-| `reviewPool` | `dev-review` 常规与 R2 增量独立审查（默认 **1 席**与作者异构，实质 Agent-Facing 或超大改动按需排他拆席）；未配置 `adversarialReviewPool` 时自动回退兼任边界实测池 | 目标档位 `strong`（回退给边界实测时按 `frontier` 调度） | 若将慢速高耗深推模型放入 `reviewPool`，建议单独配置 `adversarialReviewPool` 实现结构隔离，避免靠互斥 `useWhen` 软排除 |
+| `reviewPool` | `dev-review` 常规与 R2 增量独立审查（默认 **1 席**与作者异构）。首轮单独审查面向 Agent 的内容（等义机械修正除外）。超大改动按需分片，各席范围互不重叠。未配置 `adversarialReviewPool` 时自动回退兼任边界实测池 | 目标档位 `strong`（回退给边界实测时按 `frontier` 调度） | 若将慢速高耗深推模型放入 `reviewPool`，建议单独配置 `adversarialReviewPool` 实现结构隔离，避免靠互斥 `useWhen` 软排除 |
 | `adversarialReviewPool` | `dev-review` 核心高危并轨席 B、显式边界压测与关键运行时争议定向实测（高危并轨 **1 席**与席 A 跨家族异构，显式压测双家族 **2 席**、单家族 **1 席**禁克隆） | 目标档位 `frontier`；留空自动回退复用当前平台生效的 `reviewPool`（已显式配置则与 `reviewPool` 物理隔离，因禁外发或 `routingMode=native-only` 剥离外部项后回落基座策略、不反向漏回 `reviewPool`） | 多席异构补位条目请留空 `useWhen`，避免因互斥 `useWhen` 全部排除导致 `strict` 池无可用条目 |
 
 - **配置顺序与动态建议**：

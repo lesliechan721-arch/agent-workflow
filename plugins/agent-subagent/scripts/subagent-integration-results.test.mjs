@@ -151,7 +151,7 @@ for (const source of ['envFrom', 'AUTH']) test(`redaction-expanded answers compl
   const answerFile = path.join(f.directory, 'backend-answer.md');
   await fs.writeFile(answerFile, (secret + ' ').repeat(count) + tail);
   const run = await f.run({}, {
-    extra: ['--wait', '--json'],
+    extra: ['--wait-ms', '600000', '--json'],
     env: { ...environment, FIXTURE_ANSWER_FILE: answerFile, ...(source === 'envFrom' ? { SOURCE: secret } : { FIXTURE_AUTH: secret }) },
   });
   successful(run, 'run');
@@ -278,7 +278,7 @@ test('exports resolve linked parents and reject final symbolic links', { timeout
     const saved = `read-${index}.md`;
     const output = (name) => relative ? './' + name : path.join(parent, name);
     const run = await f.run({ finishImmediately: true }, {
-      cwd: parent, extra: ['--output-file', output(mirror), '--wait', '--json'],
+      cwd: parent, extra: ['--output-file', output(mirror), '--wait-ms', '600000', '--json'],
     });
     successful(run, 'run');
     const canonical = await fs.realpath(parent);
@@ -346,7 +346,7 @@ test('blocking runs collect expired answers and standalone wait leaves them on d
   f.snapshot.values.subagentRetentionHours = 0;
   await f.save();
   const clock = await f.clock(['worker', 'run'], { now: Date.now() - 2 * 60 * 60 * 1000 });
-  const expired = await f.run({ finishImmediately: true }, { env: clock.environment, extra: ['--wait'] });
+  const expired = await f.run({ finishImmediately: true }, { env: clock.environment, extra: ['--wait-ms', '600000'] });
   successful(expired, 'run');
   const { directory } = await f.stopped(expired.run);
   const answer = path.join(directory, 'answer.md');
@@ -358,7 +358,7 @@ test('blocking runs collect expired answers and standalone wait leaves them on d
   assert.equal(JSON.parse(waited.stdout).runs[0].code, 'runExpired');
   await fs.access(answer);
 
-  const next = await f.run({ finishImmediately: true }, { extra: ['--wait'] });
+  const next = await f.run({ finishImmediately: true }, { extra: ['--wait-ms', '600000'] });
   successful(next, 'run');
   const kept = await f.stopped(next.run);
   await eventually(() => fs.access(answer).then(() => false, (error) => error.code === 'ENOENT'), 'expired answer removed');
@@ -417,10 +417,10 @@ test('wait does not inline draft text before a run reaches a terminal state', { 
   assert.equal(final.runs[0].text, 'Final answer.');
 });
 
-// Test Value Gate: interrupting run --wait with SIGTERM after worker launch
+// Test Value Gate: interrupting run --wait-ms 60000 with SIGTERM after worker launch
 // must print the launched handle receipt before exiting 143 and keep the
 // detached worker running for follow-up wait/read/stop.
-test('run --wait interrupted by SIGTERM prints the handle and leaves worker running', { timeout: testTimeoutMs, skip: process.platform === 'win32' }, async (t) => {
+test('run --wait-ms 60000 interrupted by SIGTERM prints the handle and leaves worker running', { timeout: testTimeoutMs, skip: process.platform === 'win32' }, async (t) => {
   const f = await fixture(t);
   const runDirectory = path.join(f.directory, 'sigterm-wait');
   await fs.mkdir(runDirectory);
