@@ -391,7 +391,7 @@ jobs:
           os: ${{ matrix.os }}
           arch: ${{ matrix.arch }}
           shard: ${{ matrix.integration_shard }}
-          # Wave 2 concurrency control experiment: win32 2w, darwin 3w, linux 4w.
+          # Verified ordinary CI concurrency: win32 2w, darwin 3w, linux 4w.
           workers: ${{ matrix.os == 'win32' && '2' || vars.AW_TEST_WORKERS || (matrix.os == 'linux' && '4' || '3') }}
           process-lifecycle: ${{ matrix.process_lifecycle }}
       - name: Verify agent-subagent role-boundary public contract

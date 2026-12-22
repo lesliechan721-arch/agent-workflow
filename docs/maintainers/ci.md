@@ -30,11 +30,11 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
 - **Linux Node 22/24 单元测试**：`jobs['linux-tests']` 保留 `node: ['22', '24']` × `suite: [unit]` 共 2 个 runner，默认最多 4 workers：
   - **Unit 入口**：名称 `Linux x64 / Node <22|24> / unit`，保留前置 `pnpm build`（部分真实作者验证单测依赖已构建的 Core 导出和 CLI dist 合同），然后运行 package 单元测试（Node 22 运行完整 `pnpm test:unit`；Node 24 运行 `pnpm test:unit:without-eval` 并将 `@lesliechan721/agent-skill-eval test:unit` 卸载至 `Linux x64 / Node 24 / plugins`，同时保持本地根 `pnpm test:unit` 全量覆盖不变）、`test:workers`，随后运行 `test:types` 与 `pnpm check:static`（统一执行 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills`、`check:secret-literals` 与 `check:test-wiring`）。
 - **Linux Node 24 普通集成测试**：经 `jobs.platform`（调用共享 `.github/actions/platform-integration`）按历史耗时分为两个独立 runner（`Linux x64 / Node 24 / integration 1 of 2` 与 `2 of 2`），默认最多 4 workers；分片 1 完成后运行 `pnpm eval:role-boundary:verify`（离线零模型 `agent-subagent` 公开角色边界契约），分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试并承接 `pnpm test:qualification:harness`（并发覆盖全部离线资格 harness 测试文件，`scripts/qualification/*.test.mjs`）。
-- **macOS arm64 普通测试**：普通 integration 按历史耗时分为两个独立 runner，每片默认最多 2 workers；分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试。
+- **macOS arm64 普通测试**：普通 integration 按历史耗时分为两个独立 runner，每片默认最多 3 workers；分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试。
 - **Linux 插件环境与 Node 22.0.0 兼容烟测**：普通 CI 在 Linux x64 上分别使用 Node 24 和最低支持版本 Node 22.0.0 运行全量插件合同。每个作业执行一次正式构建，并将构建出的 CLI 严格配置到 `PATH` 中；随后通过 `pnpm plugin:test:built` 运行已有 runner，不重复编译。`Linux x64 / Node 24 / plugins` 在插件合同后运行 `@lesliechan721/agent-skill-eval test:unit` 与一次 shipped Catalog User capability matrix（`node scripts/qualification/shipped-catalog-user.mjs`）；`Linux x64 / Node 22.0.0 / plugins` 承接精确最低版本兼容验证，在插件合同后复用本次构建追加运行 Core 公共导出合同 `pnpm --filter @lesliechan721/aw-plugin-core test:dist`、串行 `process-lifecycle`（`tests/integration`、`process-tree`、`process-lock` 与 `vitest-process-runtime-dependency`）及核心 CLI 集成烟测 `pnpm test:integration:node22-compat`（不再运行浮动 Node 22 全量集成）。
   - **最低版本 `Node 22.0.0` 本地粗筛与 PR CI 边界**：本机未装精确 `Node 22.0.0` 时，用较新 `Node 22.x` 加 `NODE_OPTIONS=--no-experimental-detect-module` **仅能作粗筛**（可暴露无扩展名 ESM 与 Node 22 全线事件循环行为），**不可替代精确 `22.0.0` 验证**——仍会漏掉早期小版本特异行为（如 `MockTimers` 与 POSIX `fs/promises` 内部行为差异）。
   - 改动 CI 矩阵或最低版本兼容代码时，须在精确 `Node 22.0.0` 环境实跑验证，或先提 PR 触发 Hosted CI 实跑变绿后再合入 `main`（避免直推 `main` 失败而阻塞自动 `beta.yml`）。
-- **矩阵复合 Action**：普通 CI 和 release candidate 的插件矩阵均调用共享的 `.github/actions/plugin-tests` 复合 action，默认使用 Node 24。普通 CI 不再对 6 个插件作业设 `max-parallel` 限流（改由 `ci.yml` 向 `windows-job.yml` 传入 `qualification-max-parallel: 1`，使整轮峰值恒定 `<= 20` 槽位；release candidate 与独立运行沿用默认 `qualification-max-parallel: 2`），release candidate 保持 5 个 Node 24 作业。两个矩阵均覆盖 Linux x64（默认 3 workers）、macOS arm64（默认 2 workers）和 Windows x64（显式 1 worker）。Linux/macOS 普通测试及非 Windows 插件测试的默认并发可由仓库变量 `AW_TEST_WORKERS` 覆盖；普通 Windows 集成与插件测试固定 1 worker，不受该仓库变量覆盖；显式参数与串行约束优先。
+- **矩阵复合 Action**：普通 CI 和 release candidate 的插件矩阵均调用共享的 `.github/actions/plugin-tests` 复合 action，默认使用 Node 24。普通 CI 不再对 6 个插件作业设 `max-parallel` 限流（改由 `ci.yml` 向 `windows-job.yml` 传入 `qualification-max-parallel: 1`，使整轮峰值恒定 `<= 20` 槽位；release candidate 与独立运行沿用默认 `qualification-max-parallel: 2`），release candidate 保持 5 个 Node 24 作业。两个矩阵均覆盖 Linux x64（默认 3 workers）、macOS arm64（默认 2 workers）和 Windows x64（普通 CI 显式 2 workers，release candidate 消费 `candidate-artifact-id` 时保持显式 1 worker）。Linux/macOS 普通测试及非 Windows 插件测试的默认并发可由仓库变量 `AW_TEST_WORKERS` 覆盖；普通 Windows 集成固定 2 workers、普通 Windows 插件固定 2 workers（分片 3 `eval_suite` 步骤显式 2 workers），不受该仓库变量覆盖；显式参数与串行约束优先。
 - **原生打包 smoke**：macOS arm64 的插件 job 和 Windows 插件分片 2 在插件合同完成后运行 `pnpm test:smoke:pack:cli`，复用该 job 的 Node、构建产物与 Windows native context，并保留失败诊断。Linux 的打包 smoke 继续由 release delivery 执行；集成测试 job 不再串行等待打包测试。macOS 与 Windows 的 pack job 另行缓存 npm 的 `_cacache` 下载数据，并显式向 smoke 传入该缓存目录；安装 prefix 仍每次新建，不缓存已安装产物。
 
 ### 2.2 Windows 独立测试分片与长时任务
@@ -49,7 +49,7 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
   ```bash
   node ../../scripts/test/run-vitest.mjs run --project integration tests/integration --config vitest.integration-shard.config.ts --shard "<index>/6"
   ```
-- **并发与 Runner**：采用六个独立的 Vitest runner，普通 CI 使用固定 1 worker（不受仓库变量覆盖）。普通平台集成步骤由 `.github/actions/platform-integration` 共享，Windows 最后一片的 process-lifecycle、command-runtime-config 仍串行。整轮 CI 峰值恒定为 20 个槽位（Linux 单元测试 2、跨平台集成 10［Linux 2 + macOS 2 + Windows 6］、插件 6、release delivery 1、Windows 原生资格经 `qualification-max-parallel: 1` 串行占 1）。
+- **并发与 Runner**：采用六个独立的 Vitest runner，普通 CI 使用固定 2 workers（不受仓库变量覆盖）。普通平台集成步骤由 `.github/actions/platform-integration` 共享，Windows 最后一片的 process-lifecycle、command-runtime-config 仍串行。整轮 CI 峰值恒定为 20 个槽位（Linux 单元测试 2、跨平台集成 10［Linux 2 + macOS 2 + Windows 6］、插件 6、release delivery 1、Windows 原生资格经 `qualification-max-parallel: 1` 串行占 1）。
 - **完整互斥校验入口**：
   在 `packages/cli` 目录下执行：
   ```bash
@@ -69,7 +69,7 @@ Linux 两片、macOS 两片与 Windows 六片均使用 `packages/cli/scripts/int
 
 可选的 `shardInitialSeconds[平台][分片总数]` 按分片编号从 1 开始依次预留串行尾段的等效文件秒。缺少对应配置时各片从零开始。分片总数使用正整数键，数组长度必须与键一致，每项必须是有限非负数。平台、键或数组无效时，分片和刷新都会报错。刷新脚本保留初值，报告中的分片总秒数与比值计入预留量。
 
-初值按尾段预计墙钟秒数乘以普通集成测试的默认 worker 数估算。暂按每次 `process-lifecycle` 预留 15 秒，Windows 额外的锁和诊断测试及 `command-runtime-config` 合计再预留 15 秒，Linux 分片 1 的 `role-boundary` 按实测 48–66 秒墙钟中值预留 55 秒，Linux 分片 2 承接 `process-lifecycle`（15 秒）与 `test:qualification:harness`（25 秒）合计预留 40 秒。由此 Windows 第 6 片为 30 × 1，macOS 第 2 片为 15 × 2，Linux 两片分别为 55 × 4 = 220 和 40 × 4 = 160。其他片为零。这些预算固定在耗时表中，覆盖 `AW_TEST_WORKERS` 不会自动换算。调整时应核对完整 CI 作业的尾段耗时与实际并发。
+初值按尾段预计墙钟秒数乘以普通集成测试的默认 worker 数估算。暂按每次 `process-lifecycle` 预留 15 秒，Windows 额外的锁和诊断测试及 `command-runtime-config` 合计再预留 15 秒，Linux 分片 1 的 `role-boundary` 按实测 48–66 秒墙钟中值预留 55 秒，Linux 分片 2 承接 `process-lifecycle`（15 秒）与 `test:qualification:harness`（25 秒）合计预留 40 秒。由此 Windows 第 6 片按 2 workers 尾段预留 55（保留至 5 轮主干权重重标定），macOS 第 2 片沿用 30，Linux 两片分别为 55 × 4 = 220 和 40 × 4 = 160。其他片为零。这些预算固定在耗时表中，覆盖 `AW_TEST_WORKERS` 不会自动换算。调整时应核对完整 CI 作业的尾段耗时与实际并发。
 
 Linux 与 macOS 使用相同分片命令（`<index>/2`），job 名分别为 `Linux x64 / Node 24 / integration 1 of 2`、`2 of 2` 与 `darwin arm64 / Node 24 / integration 1 of 2`、`2 of 2`。Windows 分片 6、Linux 分片 2 与 macOS 分片 2 的串行生命周期步骤不参与普通 integration 分片。插件测试仍采用下面的独立算法。
 
@@ -81,9 +81,9 @@ CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；�
 
 - **Job 名称**：`Windows x64 / Node 24 / plugins 1 of 3`、`2 of 3`、`3 of 3`。
 - **复合 Action**：调用 `.github/actions/plugin-tests/action.yml`。
-- **执行命令**：
+- **执行命令**（普通源码 CI 使用 `--test-concurrency 2`，release candidate 消费 `candidate-artifact-id` 时保持 `--test-concurrency 1`）：
   ```bash
-  pnpm plugin:test:built --all --test-concurrency 1 --test-shard "$env:TEST_SHARD" --test-shard-profile windows-ci --native-mode source-candidate --native-context "$env:RUNNER_TEMP/aw-native-context.json"
+  pnpm plugin:test:built --all --test-concurrency 2 --test-shard "$env:TEST_SHARD" --test-shard-profile windows-ci --native-mode source-candidate --native-context "$env:RUNNER_TEMP/aw-native-context.json"
   ```
 - **分片分配算法**：
   默认 `--test-shard` 沿用 Node 的文件相对路径排序、轮流分配规则，由测试入口先分片，再划分目标平台无关和平台相关批次，不拆分单个文件。Windows CI 显式使用 `--test-shard-profile windows-ci`，按历史耗时对少量插件的三个 Node 片做置换；同一插件的所有目标平台与 native/portable backend 使用同一映射。该 profile 只接受 `--all` 和 `<index>/3`，无效组合在准备插件前失败。
@@ -91,7 +91,7 @@ CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；�
   更新映射时按完整真实 runner 的每插件、每目标耗时测算（长 Windows 日志应经 `gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<id>/logs` 读取完整内容而非截断日志），依据入口文件的 dequeue 间隔计算目标平台无关去重的预期收益，并同时计入分片 2 的 `pack_smoke` 与分片 3 的 `eval_suite` 耗时；不能把共享 fixture 中的叶子测试位置当成入口文件。映射注释中的预估不是端到端壁钟。目标平台无关声明、运行时隔离及保留原生后端的规则见[测试指南](testing.md#插件测试与-native-mode)。真实 runner 回归检查各片并集、互斥、平台与 backend 完整性和失败传播；所有三个 CI 分片均属于发布前的必要检查项。
 - **分片 1 附加任务**：分片 1 额外承接真实文件占用与跨卷移动资格测试。
 - **分片 2 打包任务**：插件测试完成后运行 Windows x64 的 `pnpm test:smoke:pack:cli`，保留当前 source-candidate helper 和 native context。
-- **分片 3 Eval 套件**：插件测试完成后复用当前 source-candidate helper、native context 与 `pnpm build` 产物运行 `pnpm --filter @lesliechan721/agent-skill-eval test:unit && pnpm --filter @lesliechan721/agent-skill-eval test:dist`。
+- **分片 3 Eval 套件**：插件测试完成后复用当前 source-candidate helper、native context 与 `pnpm build` 产物，在步骤级 `AW_TEST_WORKERS=2` 下运行 `pnpm --filter @lesliechan721/agent-skill-eval test:unit && pnpm --filter @lesliechan721/agent-skill-eval test:dist`。
 - **作业超时与诊断**：
   插件 Job 超时上限设置为 90 分钟（此为故障观察上限，非正常等待时长）。
   每个分片均启用命令阶段耗时、PowerShell 调用次数、累计耗时及最大耗时诊断。
