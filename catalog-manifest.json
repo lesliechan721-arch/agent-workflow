@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.160",
+  "catalogVersion": "0.1.0-beta.161",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "747e007e3302992c414ab16b0f719b4efb87498d"
+    "sourceHead": "af319b564e1e4851c6f2f3c0ac728f03bfa5d7ba"
   },
   "entries": [
     {
@@ -836,10 +836,10 @@
     {
       "name": "web-feedback",
       "source": "./plugins/web-feedback",
-      "description": "为网页与多候选原型收集批注和图片反馈，保存为本地只读批次。",
+      "description": "为网页与多候选原型收集点选批注、细项偏好、可撤销样式/改字预览、零改写移动意图与图片反馈，保存为本地只读批次。",
       "interface": {
         "displayName": "Web Feedback",
-        "shortDescription": "收集网页批注和多候选原型反馈",
+        "shortDescription": "收集网页批注、细项偏好与轻样式微调反馈",
         "capabilities": [
           "Skills"
         ]
@@ -860,13 +860,14 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.7",
+      "version": "0.1.0-beta.8",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
             "aw.managed-commands-generic.v1",
             "aw.managed-commands.v3",
+            "aw.plugin-build-config.v1",
             "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
@@ -874,9 +875,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:fc2a1a0b1f4dedc8b18ea74ad761f6a065875103addcd674ef5758d0a8739a1c",
-      "manifestDigest": "sha256:feaec56d1e460f0dcc2816b9a965a9f8a88662f554b851789c5412609377d822",
-      "contentDigest": "sha256:0c14b4c5aea35e867878f23dea1f044d946e170990ee018d00871931aaa357b1"
+      "artifactDigest": "sha256:426c3b5de035edde7b95fd5b879d08318d30251ab3fe3d902f083dcbff6c3034",
+      "manifestDigest": "sha256:3634d5b8c0c43772c8aa0bba782b9553a1a1ce6263854c81e2ea46b32941d422",
+      "contentDigest": "sha256:3e358a07f1ea2b305b6cfc8026fd7874fa4f132cc25a83fc11ee542573dee9c7"
     }
   ]
 }

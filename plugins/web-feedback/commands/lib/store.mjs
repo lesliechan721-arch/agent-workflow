@@ -169,10 +169,17 @@ export async function readBatchEntries(output, entries) {
       });
       continue;
     }
+    const isUnknownVersion = parsed
+      && typeof parsed === 'object'
+      && !Array.isArray(parsed)
+      && parsed.schemaVersion !== undefined
+      && parsed.schemaVersion !== 1
+      && parsed.schemaVersion !== 2;
     if (
       !parsed
       || typeof parsed !== 'object'
       || Array.isArray(parsed)
+      || isUnknownVersion
       || parsed.batchId !== batchId
       || !Array.isArray(parsed.annotations)
     ) {
@@ -180,7 +187,9 @@ export async function readBatchEntries(output, entries) {
       corruptedBatches.push({
         batchId,
         jsonPath,
-        reason: '批次 JSON 结构无效或 batchId 不匹配。',
+        reason: isUnknownVersion
+          ? `不支持的批次协议版本 schemaVersion=${parsed.schemaVersion}。`
+          : '批次 JSON 结构无效或 batchId 不匹配。',
       });
       continue;
     }
@@ -190,6 +199,9 @@ export async function readBatchEntries(output, entries) {
       (sum, item) => sum + (Array.isArray(item?.attachments) ? item.attachments.length : 0),
       0,
     );
+    const choiceAnswerCount = Array.isArray(parsed.choiceAnswers)
+      ? parsed.choiceAnswers.filter((ans) => ans && ans.status && ans.status !== 'unanswered').length
+      : 0;
     batches.push({
       batchId,
       jsonPath,
@@ -199,6 +211,7 @@ export async function readBatchEntries(output, entries) {
       revision: parsed.revision ?? null,
       annotationCount: parsed.annotations.length,
       attachmentCount,
+      choiceAnswerCount,
       preference: parsed.preference ?? null,
       summaryNote: typeof parsed.summaryNote === 'string' ? parsed.summaryNote : null,
     });
