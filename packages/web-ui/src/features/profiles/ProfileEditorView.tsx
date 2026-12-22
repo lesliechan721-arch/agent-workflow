@@ -40,7 +40,6 @@ import type {
   ConfigGetData,
   ConfigSchemaData,
   ConfigSchemaField,
-  SuggestionsModalTarget,
 } from '../config/configTypes.ts';
 import configStyles from '../config/ConfigWorkspace.module.css';
 import {
@@ -54,7 +53,9 @@ import {
   kvRoot,
   type KvScopePath,
 } from '../config/rowIdentity.ts';
-import { SuggestionsModal } from '../config/SuggestionsModal.tsx';
+import { entityKey } from '../../utils/latestAsyncTask.ts';
+import { ConfigJsonEditor, type JsonChange } from '../config/ConfigJsonEditor.tsx';
+import { SuggestionsContext, useConfigSuggestions } from '../config/InlineSuggestions.tsx';
 import {
   countDocumentManagedFields,
   countDraftChanges,
@@ -107,7 +108,7 @@ function pruneScopedLayerRecords<T>(
 }
 
 interface LoadedLayerView {
-  layerKey: string | null;
+  viewKey: string | null;
   schema: ConfigSchemaData | null;
   entriesByKey: Record<string, ConfigFieldEntry>;
   externalPluginValues: Record<string, Record<string, unknown>>;
@@ -184,7 +185,7 @@ export function ProfileEditorView({
   const [saving, setSaving] = useState(false);
   const [layerLoading, setLayerLoading] = useState(false);
   const [layerView, setLayerView] = useState<LoadedLayerView>({
-    layerKey: null,
+    viewKey: null,
     schema: null,
     entriesByKey: {},
     externalPluginValues: {},
@@ -197,7 +198,8 @@ export function ProfileEditorView({
   >(() => new Map());
   const [validateDiagnostics, setValidateDiagnostics] = useState<Diagnostic[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [suggestionsTarget, setSuggestionsTarget] = useState<SuggestionsModalTarget | null>(null);
+  const [invalidJson, setInvalidJson] = useState(false);
+  const [jsonRevision, resetJson] = useState(0);
 
   const [rowIdentity] = useState(createRowIdentityRegistry);
   const [kvDraftRows, setKvDraftRows] = useState<Record<string, KvRowItem[]>>({});
@@ -227,6 +229,7 @@ export function ProfileEditorView({
   useEffect(() => {
     if (resetSignal === prevResetSignalRef.current) return;
     prevResetSignalRef.current = resetSignal;
+    resetJson(n => n + 1);
     setDraftDoc(cloneValue(baselineDoc));
     setUnresolvedRedacted([...baselineRedacted]);
     const keys = extractIncludedLayerKeys(baselineDoc);
@@ -251,6 +254,7 @@ export function ProfileEditorView({
     [activeLayerKey],
   );
   const activePluginId = activeParsed?.pluginId ?? null;
+  const viewKey = entityKey(profileId, contextQuery.projectRoot ?? null, locale, activeLayerKey);
   const activeLayer: ConfigProfileLayer = activeParsed?.layer ?? 'common';
   const isCommonLayer = activeLayer === 'common';
   const activePlatform: PlatformTarget | undefined = isCommonLayer ? undefined : activeLayer;
@@ -262,7 +266,7 @@ export function ProfileEditorView({
   // Load schema + offline synthesized config-view (injecting unsaved draft!) when active plugin/layer/locale changes
   useEffect(() => {
     if (!activeLayerKey || !activePluginId || !activeSourceId || !activePluginName) {
-      setLayerView({ layerKey: null, schema: null, entriesByKey: {}, externalPluginValues: {} });
+      setLayerView({ viewKey: null, schema: null, entriesByKey: {}, externalPluginValues: {} });
       setLayerLoading(false);
       return;
     }
@@ -340,7 +344,7 @@ export function ProfileEditorView({
           entriesByKey[entry.key] = entry;
         }
 
-        setLayerView({ layerKey: requestedLayerKey, schema, entriesByKey, externalPluginValues: {} });
+        setLayerView({ viewKey, schema, entriesByKey, externalPluginValues: {} });
         if (schema) {
           setSchemasByLayerKey((prev) => {
             const next = new Map(prev);
@@ -405,7 +409,7 @@ export function ProfileEditorView({
           next.delete(activePluginId);
           return next;
         });
-        setLayerView({ layerKey: requestedLayerKey, schema: null, entriesByKey: {}, externalPluginValues: {} });
+        setLayerView({ viewKey, schema: null, entriesByKey: {}, externalPluginValues: {} });
         setLayerLoading(false);
       }
     })();
@@ -529,8 +533,8 @@ export function ProfileEditorView({
     () => countDraftChanges(baselineDoc, draftDoc),
     [baselineDoc, draftDoc],
   );
-  const isDirty =
-    changeCount > 0
+  const isDirty = invalidJson
+    || changeCount > 0
     || unserializableSetFields.length > 0
     || Object.keys(kvDraftRows).length > 0
     || Object.keys(kvFieldErrors).length > 0;
@@ -584,7 +588,7 @@ export function ProfileEditorView({
     profileId,
   ]);
 
-  const isLayerViewReady = !layerLoading && layerView.layerKey === activeLayerKey;
+  const isLayerViewReady = !layerLoading && layerView.viewKey === viewKey;
   const fields = isLayerViewReady ? (layerView.schema?.fields ?? EMPTY_FIELDS) : EMPTY_FIELDS;
   const presentation = isLayerViewReady ? layerView.schema?.presentation : undefined;
   const activePatch = activePluginId ? getLayerPatch(draftDoc, activePluginId, activeLayer) : undefined;
@@ -606,6 +610,24 @@ export function ProfileEditorView({
     }
     return map;
   }, [fields, activePatch, layerView.entriesByKey]);
+
+  const suggestions = useConfigSuggestions(isLayerViewReady && activePluginId ? {
+    apiClient, context: contextQuery, pluginId: activePluginId, platform: activePlatform,
+    fields, values: localValues, profile: draftDoc,
+  } : null);
+  const jsonValues = {
+    ...activePatch?.set,
+    ...Object.fromEntries((activePatch?.unset ?? []).map(k => [k, null])),
+  };
+
+  function editJson(changes: JsonChange[]) {
+    if (!activePluginId || saving) return;
+    for (const { field, value } of changes) {
+      clearKvDraftForPrefix(kvRoot(field));
+      if (value == null) handleSetFieldMode(field, value === null ? 'unset' : 'excluded');
+      else handleChangeFieldValue(field, value);
+    }
+  }
 
   const setModeKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -1010,6 +1032,7 @@ export function ProfileEditorView({
 
   function handleDiscard(): void {
     if (saving) return;
+    resetJson(n => n + 1);
     setDraftDoc(cloneValue(baselineDoc));
     setUnresolvedRedacted([...baselineRedacted]);
     const keys = extractIncludedLayerKeys(baselineDoc);
@@ -1032,7 +1055,7 @@ export function ProfileEditorView({
 
   async function handleSave(): Promise<void> {
     if (saving) return;
-    if (unresolvedRedacted.length > 0 || totalLocalErrorCount > 0 || unserializableSetFields.length > 0) {
+    if (invalidJson || unresolvedRedacted.length > 0 || totalLocalErrorCount > 0 || unserializableSetFields.length > 0) {
       return;
     }
     setSaveError(null);
@@ -1230,7 +1253,6 @@ export function ProfileEditorView({
           }}
           onChange={(nextVal) => handleChangeFieldValue(key, nextVal)}
           onRestore={() => handleSetFieldMode(key, 'unset')}
-          onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
         />
       );
     } else {
@@ -1252,7 +1274,6 @@ export function ProfileEditorView({
             handleAddLayer(targetKey);
           }}
           onChange={(nextVal) => handleChangeFieldValue(key, nextVal)}
-          onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
         />
       );
     }
@@ -1331,7 +1352,7 @@ export function ProfileEditorView({
     validateDiagnostics.length + totalLocalErrorCount + unresolvedRedacted.length;
   const totalManagedCount = countDocumentManagedFields(draftDoc);
   const canSave =
-    isDirty
+    isDirty && !invalidJson
     && validateDiagnostics.length === 0
     && totalLocalErrorCount === 0
     && unserializableSetFields.length === 0
@@ -1709,7 +1730,9 @@ export function ProfileEditorView({
               {layerLoading || !isLayerViewReady ? (
                 <p className="modal-copy">{pm.editorLoadingLayer}</p>
               ) : (
-                <>
+                <ConfigJsonEditor key={viewKey + jsonRevision} profile locale={locale} disabled={saving}
+                  current={{ id: activePlatform ?? 'all', title: formatLayerLabel(activeLayer, locale), fields, values: jsonValues }}
+                  onEdit={editJson} onInvalid={setInvalidJson}>
                   {showTabs ? (
                     <div
                       className={configStyles.sectionTabs}
@@ -1738,6 +1761,7 @@ export function ProfileEditorView({
                     </div>
                   ) : null}
 
+                  <SuggestionsContext.Provider value={suggestions}>
                   <KvDraftContext.Provider value={kvDraftStore}>
                     <fieldset key={activeLayerKey} disabled={saving} className={configStyles.formFieldset}>
                       {activeSection ? (
@@ -1750,7 +1774,8 @@ export function ProfileEditorView({
                       ) : null}
                     </fieldset>
                   </KvDraftContext.Provider>
-                </>
+                  </SuggestionsContext.Provider>
+                </ConfigJsonEditor>
               )}
             </>
           )}
@@ -1893,25 +1918,6 @@ export function ProfileEditorView({
       >
         <p className="modal-copy">{pm.editorLeaveDesc}</p>
       </ModalDialog>
-
-      {/* Shared Async Suggestions Modal (injecting unsaved cross-plugin draft!) */}
-      {activePluginId ? (
-        <SuggestionsModal
-          target={suggestionsTarget}
-          sourceId={activeSourceId}
-          pluginName={activePluginName}
-          activeContext={activeContext}
-          platform={activePlatform}
-          locale={locale}
-          apiClient={apiClient}
-          profileDraftContext={{
-            profileId,
-            pluginId: activePluginId,
-            draft: draftDoc,
-          }}
-          onClose={() => setSuggestionsTarget(null)}
-        />
-      ) : null}
     </section>
   );
 }

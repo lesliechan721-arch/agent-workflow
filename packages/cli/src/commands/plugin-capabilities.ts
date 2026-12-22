@@ -22,6 +22,9 @@ const adapterFacts: Readonly<Partial<Record<
   Readonly<Record<string, AdapterCapabilityFacts>>
 >>> = {
   manifest: {
+    'marketplace.category': {
+      profiles: 'Recommended values for grouping. Other non-empty strings remain valid and group under other.',
+    },
     i18n: {
       requires: 'aw.plugin-i18n.v1 and a schemaVersion 1 dictionary per declared locale.',
       conflicts: 'Unknown or orphan keys and translations of logical values, IDs or suggestion hints.',

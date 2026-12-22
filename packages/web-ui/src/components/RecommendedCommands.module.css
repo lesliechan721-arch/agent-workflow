@@ -1,0 +1,30 @@
+.command {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+
+.heading, .heading button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.heading button {
+  color: var(--accent);
+  font-size: var(--text-meta);
+  font-weight: 500;
+  min-height: 24px;
+}
+
+.command p { margin: 3px 0 8px; }
+
+.command code {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--sidebar-bg);
+  white-space: pre-wrap;
+  font: var(--text-meta)/1.6 var(--font-mono);
+}

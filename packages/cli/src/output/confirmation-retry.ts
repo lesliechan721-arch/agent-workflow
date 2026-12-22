@@ -100,6 +100,7 @@ export function verifiedConfirmationRetrySpec(
     case 'config.profile.apply':
       return withOptions([context, ['--apply-only', raw.applyOnly], ['--sync', raw.sync], ['--progress-jsonl', raw.progressJsonl]],
         { requiresSameCwd: sameContext });
+    case 'plugin.config.purge':
     case 'config.profile.delete':
       return withOptions([]);
     case 'command.package.sync':

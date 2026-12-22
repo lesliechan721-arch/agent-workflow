@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { validateCommandEnvironment, type CommandLaunch } from '@lesliechan721/aw-plugin-core/manifest';
 
+import { observeNetworkProxy, resolveProxyEnvironment } from './network-proxy.js';
 import { resolveAwHomeCanonical } from './state-paths.js';
 import { prepareNativeToolContext, type NativeToolContext } from './native-tool-context.js';
 import type { prepareWindowsJobHelper } from '@lesliechan721/aw-process-runtime';
@@ -94,7 +95,7 @@ export async function prepareManagedCommandRun(options: ManagedCommandRunOptions
     executable: launch.runner === 'node' ? process.execPath : absoluteEntry,
     args: [...(launch.runner === 'node' ? [absoluteEntry] : []), ...launch.args, ...args],
     cwd: launch.cwd === 'resource' ? resourceRoot : options.cwd,
-    env: environment,
+    env: resolveProxyEnvironment(environment, await observeNetworkProxy(hostEnvironment)),
   };
 }
 

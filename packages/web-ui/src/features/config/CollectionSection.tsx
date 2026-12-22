@@ -19,7 +19,6 @@ import type {
   ConfigObject,
   ConfigPresentation,
   ConfigSchemaField,
-  SuggestionsModalTarget,
 } from './configTypes.ts';
 import {
   ObjectPropertiesEditor,
@@ -48,7 +47,6 @@ interface CollectionSectionProps {
   onSwitchPlatform: (target: PlatformTarget) => void;
   onChange: (nextValue: unknown) => void;
   onRestore: () => void;
-  onOpenSuggestions: (spec: SuggestionsModalTarget) => void;
 }
 
 export function CollectionSection({
@@ -70,7 +68,6 @@ export function CollectionSection({
   onSwitchPlatform,
   onChange,
   onRestore,
-  onOpenSuggestions,
 }: CollectionSectionProps): ReactElement {
   const m = getConfigMessages(locale);
   const kvDraftStore = useKvDraftStore();
@@ -267,7 +264,6 @@ export function CollectionSection({
                           const next = preserveRowId(item, nextObj);
                           onChange(items.map((entryItem, i) => (i === idx ? next : entryItem)));
                         }}
-                        onOpenSuggestions={onOpenSuggestions}
                       />
                       <div className={styles.editorFoot}>
                         <button
@@ -431,7 +427,6 @@ export function CollectionSection({
             skipPropertyKeys={new Set([primaryArrayProp])}
             onSwitchPlatform={onSwitchPlatform}
             onChange={onChange}
-            onOpenSuggestions={onOpenSuggestions}
           />
         </div>
       ) : null}
@@ -561,7 +556,6 @@ export function CollectionSection({
                             const next = preserveRowId(item, nextObj);
                             updatePrimaryItems(primaryItems.map((entryItem, i) => (i === idx ? next : entryItem)));
                           }}
-                          onOpenSuggestions={onOpenSuggestions}
                         />
                         <div className={styles.editorFoot}>
                           <button
@@ -603,7 +597,6 @@ export function CollectionSection({
             availablePlatforms={availablePlatforms}
             onSwitchPlatform={onSwitchPlatform}
             onChange={onChange}
-            onOpenSuggestions={onOpenSuggestions}
           />
         </div>
       ) : null}

@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError, type ApiClient } from '../src/api/apiClient.ts';
 import { App } from '../src/App.tsx';
 import { ConfigWorkspace } from '../src/features/config/ConfigWorkspace.tsx';
-import { OperationModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationModal.tsx';
-import { PluginDetailDrawer } from '../src/features/plugins/PluginDetailDrawer.tsx';
+import { OperationProgressModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationProgressModal.tsx';
+import { PluginWorkspacePage } from '../src/features/plugins/PluginWorkspacePage.tsx';
 import type {
   BootstrapResponse,
   CliReceipt,
@@ -36,10 +36,10 @@ function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapRes
       locale: 'en',
       onboardingDismissed: true,
       recentProjects: [],
-      lastActiveContext: 'user',
+      activeProjectRoot: null,
     },
     projects: [],
-    activeContext: 'user',
+    activeProjectRoot: null,
     ...overrides,
   };
 }
@@ -51,9 +51,9 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
   });
 
   /* =========================================================================
-     A2: Zero-target blocked host plugin with empty targetResults + drawer consistency + strict 6 command states
+     A2: Zero-target blocked host plugin with empty targetResults + workspace consistency + strict 6 command states
      ========================================================================= */
-  it('A2: marks zero-target blocked host plugins with empty targetResults as attention/blocked, keeps drawer consistent, and rejects invented command states', () => {
+  it('A2: marks zero-target blocked host plugins with empty targetResults as attention/blocked, keeps workspace consistent, and rejects invented command states', async () => {
     const items: PluginCatalogItem[] = [
       { pluginId: 'probe/aw-help', sourceId: 'probe', name: 'aw-help', kind: 'host', version: '1.0.0', displayName: 'AW Help' },
       { pluginId: 'probe/cmd-installed', sourceId: 'probe', name: 'cmd-installed', kind: 'command', version: '1.0.0', displayName: 'Cmd Installed' },
@@ -109,10 +109,13 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
     expect(byId.get('probe/cmd-unknown-ready')?.visualState).toBe('attention');
     expect(byId.get('probe/cmd-unknown-update')?.visualState).toBe('attention');
 
-    // PluginDetailDrawer MUST show blocked reason and NEVER contradict "Remove from All projects" with "Not installed in the current view."
+    // PluginWorkspacePage MUST show blocked reason and NEVER contradict "Uninstall globally" with "Not installed in the current view."
     render(
-      <PluginDetailDrawer
-        summary={hostSummary}
+      <PluginWorkspacePage
+        summaries={[hostSummary]}
+        route={{ pluginId: hostSummary.item.pluginId, sourceId: hostSummary.item.sourceId,
+          pluginName: hostSummary.item.name, pluginKind: hostSummary.kind, destination: 'overview' }}
+        targets={[]} onSaved={vi.fn()} onRefreshPlugins={vi.fn()}
         activeContext="user"
         locale="en"
         apiClient={{
@@ -142,17 +145,12 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
             commands: [],
           })),
         } as unknown as ApiClient}
-        onClose={vi.fn()}
-        onOpenConfig={vi.fn()}
-        onInstallScope={vi.fn()}
-        onRemoveScope={vi.fn()}
-        onUpdate={vi.fn()}
-        onRetryTargets={vi.fn()}
+        onBack={vi.fn()} onOpen={vi.fn()} onOperation={vi.fn()}
         onCopyText={vi.fn()}
       />,
     );
 
-    expect(screen.getByRole('button', { name: 'Remove from All projects' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Uninstall globally' })).toBeTruthy();
     expect(screen.queryByText('Not installed in the current view.')).toBeNull();
     expect(screen.getByText(/No local Agents are enabled/i)).toBeTruthy();
   });
@@ -175,7 +173,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
             locale: serverLocale,
             onboardingDismissed,
             recentProjects: [],
-            lastActiveContext: 'user',
+            activeProjectRoot: null,
           },
         }),
       ),
@@ -226,10 +224,10 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
             locale: serverLocale,
             onboardingDismissed,
             recentProjects: [],
-            lastActiveContext: 'user' as const,
+            activeProjectRoot: null,
           },
           projects: [],
-          activeContext: 'user' as const,
+          activeProjectRoot: null,
         };
       }),
     } as unknown as ApiClient;
@@ -266,13 +264,13 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
           locale: 'en',
           onboardingDismissed: true,
           recentProjects: [],
-          lastActiveContext: 'user',
+          activeProjectRoot: null,
         },
       }),
     );
 
     fireEvent.click(screen.getByRole('button', { name: '跳过，直接进入' }));
-    await screen.findByRole('heading', { name: '探索' });
+    await screen.findByRole('heading', { name: '插件' });
     expect(document.documentElement.lang).toBe('zh-CN');
   });
 
@@ -325,10 +323,10 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
           locale: patch.locale ?? 'zh-CN',
           onboardingDismissed: true,
           recentProjects: [],
-          lastActiveContext: 'user',
+          activeProjectRoot: null,
         },
         projects: [],
-        activeContext: 'user',
+        activeProjectRoot: null,
       });
     });
 
@@ -399,10 +397,11 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
     render(<App apiClient={appClient} initialToken="test-token" />);
 
     fireEvent.click(await screen.findByText('Demo'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Configure' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Configure' }));
     const input = (await screen.findByLabelText('Endpoint')) as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'https://updated.example' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(appClient.patchPluginConfig).toHaveBeenCalledTimes(1));
 
     // Toggle locale while config save is in flight, keeping the locale PATCH ALSO in flight
@@ -472,7 +471,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
     const apiClient = { previewLifecycle, executeLifecycle } as unknown as ApiClient;
 
     const { rerender } = render(
-      <OperationModal
+      <OperationProgressModal
         operation={op1}
         locale="en"
         apiClient={apiClient}
@@ -515,7 +514,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
 
     rerender(
-      <OperationModal
+      <OperationProgressModal
         operation={null}
         locale="en"
         apiClient={apiClient}
@@ -527,7 +526,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
 
     rerender(
-      <OperationModal
+      <OperationProgressModal
         operation={op2}
         locale="en"
         apiClient={apiClient}
@@ -573,7 +572,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
 
     try {
       const { container, rerender } = render(
-        <OperationModal
+        <OperationProgressModal
           operation={op}
           locale="en"
           apiClient={apiClient}
@@ -609,7 +608,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
       expect(await observedAtCommit).toBe('closerequest');
 
       rerender(
-        <OperationModal
+        <OperationProgressModal
           operation={null}
           locale="en"
           apiClient={apiClient}
@@ -748,15 +747,16 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
     expect(screen.queryByText(/Key cannot be empty/i)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
       'math',
       expect.objectContaining({
         context: 'user',
-        set: { weights: { z: 2, y: 4 } },
+        layers: { common: { set: { weights: { z: 2, y: 4 } } } },
         apply: false,
-      }),
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 });

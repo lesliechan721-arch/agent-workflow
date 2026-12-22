@@ -36,6 +36,9 @@ describe('current AW executable capabilities', () => {
     const registry = new Set(getAwCapabilityRegistry())
     expect(IMPLEMENTED_AW_CAPABILITIES.every((capability) => registry.has(capability))).toBe(true)
     const result = describeCurrentAw('1.2.3')
+    expect(result.capabilities).toEqual(expect.arrayContaining([
+      'aw.plugin-category.v1', 'aw.plugin-config-multilayer-patch.v1', 'aw.network-proxy.v1', 'aw.cli-progress.v1',
+    ]))
     expect(result).toMatchObject({
       schemaVersion: 1,
       command: 'self:describe',

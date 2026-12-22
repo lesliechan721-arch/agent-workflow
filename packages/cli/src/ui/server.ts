@@ -1,4 +1,4 @@
-import type { BootstrapResponse, ConfigProfileApplyStreamFrame } from './ui-contract.js';
+import type { BootstrapResponse, OperationStreamFrame } from './ui-contract.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -10,8 +10,9 @@ import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import { resolveCliPackageRoot } from '../utils/paths.js';
 import { createAwCliRunner, type AwCliRunner, type CliInput } from './cli-runner.js';
 import { cliRoute, matchRoute } from './cli-routes.js';
-import { listDirectories } from './fs-browse.js';
-import { ApiError, check, readBody } from './request.js';
+import { pickDirectory, type SpawnPicker } from './os-folder-picker.js';
+import { directory, listDirectories } from './fs-browse.js';
+import { ApiError, check, only, readBody } from './request.js';
 import { openUiState } from './ui-state-store.js';
 
 function json(res: ServerResponse, status: number, data: unknown): void {
@@ -19,10 +20,10 @@ function json(res: ServerResponse, status: number, data: unknown): void {
   res.end(JSON.stringify(data));
 }
 
-async function streamApply(res: ServerResponse, runner: AwCliRunner, input: CliInput): Promise<void> {
+async function streamOperation(res: ServerResponse, runner: AwCliRunner, input: CliInput): Promise<void> {
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
   res.flushHeaders();
-  function send(frame: ConfigProfileApplyStreamFrame): void {
+  function send(frame: OperationStreamFrame): void {
     if (!res.destroyed) res.write(JSON.stringify(frame) + '\n');
   }
   // Losing the response stops delivery only. The write guard outlives the connection.
@@ -73,7 +74,7 @@ async function serveStatic(res: ServerResponse, pathname: string, realWebRoot: s
 }
 
 export async function startUiServer(options: {
-  cwd: string; port: number; env: NodeJS.ProcessEnv; version: string; runner?: AwCliRunner;
+  cwd: string; port: number; env: NodeJS.ProcessEnv; version: string; runner?: AwCliRunner; spawnPicker?: SpawnPicker;
 }) {
   const realWebRoot = await realpath(path.join(resolveCliPackageRoot(), 'dist', 'web')).catch(() => null);
   const token = randomBytes(32).toString('base64url');
@@ -160,10 +161,24 @@ export async function startUiServer(options: {
     if (mutating) writing = true;
     const disconnected = new AbortController();
     res.once('close', () => disconnected.abort());
+    if (res.destroyed) disconnected.abort();
     const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
     try {
+      if (route.action === 'pickDirectory') {
+        only(body, ['prompt', 'initialDirectory']);
+        const { prompt, initialDirectory } = body;
+        check(prompt === undefined || typeof prompt === 'string' && !prompt.includes('\0'));
+        const initial = initialDirectory === undefined ? options.cwd : await directory(initialDirectory, options.cwd).catch(error => {
+          if (error instanceof ApiError && (error.code === 'pathNotFound' || error.code === 'notADirectory')) return options.cwd;
+          throw error;
+        });
+        const result = await pickDirectory({ prompt, signal, env: options.env, cwd: options.cwd,
+          spawnPicker: options.spawnPicker, initialDirectory: initial });
+        if (!res.destroyed) json(res, 200, result);
+        return;
+      }
       const stream = req.headers.accept?.split(',').some(type => type.split(';')[0].trim().toLowerCase() === 'application/x-ndjson')
-        ? (input: CliInput) => streamApply(res, runner, input) : undefined;
+        ? (input: CliInput) => streamOperation(res, runner, input) : undefined;
       const data = route.action === 'state'
         ? await state.update(method, url.pathname, body)
         : await cliRoute(runner, route, body, options.cwd, signal, stream);

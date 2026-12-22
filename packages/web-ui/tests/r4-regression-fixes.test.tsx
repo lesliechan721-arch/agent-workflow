@@ -9,7 +9,7 @@ import { ConfigWorkspace } from '../src/features/config/ConfigWorkspace.tsx';
 import { KvObjectControl } from '../src/features/config/FieldRenderers.tsx';
 import { createRowIdentityRegistry } from '../src/features/config/rowIdentity.ts';
 import type { ConfigPresentation, ConfigSchemaField } from '../src/features/config/configTypes.ts';
-import { OperationModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationModal.tsx';
+import { OperationProgressModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationProgressModal.tsx';
 import type { CliReceipt, LifecycleData, TargetAvailabilityEntry } from '../src/types.ts';
 
 const REPO_ROOT = path.resolve(process.cwd(), '../..');
@@ -65,9 +65,9 @@ const TARGETS: TargetAvailabilityEntry[] = [
 function makeSubagentApiClient(initialCommands: Array<Record<string, unknown>>) {
   let currentCommands = structuredClone(initialCommands);
   const patchPluginConfig = vi.fn(
-    async (_sourceId: string, _pluginName: string, body: { set?: Record<string, unknown> }) => {
-      if (body.set && Array.isArray(body.set.subagentCommands)) {
-        currentCommands = structuredClone(body.set.subagentCommands as Array<Record<string, unknown>>);
+    async (_sourceId: string, _pluginName: string, body: { layers: { common: { set?: Record<string, unknown> } } }) => {
+      if (body.layers.common.set && Array.isArray(body.layers.common.set.subagentCommands)) {
+        currentCommands = structuredClone(body.layers.common.set.subagentCommands as Array<Record<string, unknown>>);
       }
       return {
         exitCode: 0,
@@ -188,7 +188,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     };
 
     render(
-      <OperationModal
+      <OperationProgressModal
         operation={op}
         locale="en"
         apiClient={{ previewLifecycle, executeLifecycle } as unknown as ApiClient}
@@ -287,6 +287,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     expect(screen.queryByText(/Key cannot be empty/i)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
@@ -294,13 +295,13 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
       expect.objectContaining({
         context: 'user',
         apply: false,
-        set: {
+        layers: { common: { set: {
           subagentCommands: [
             { key: 'beta', adapter: 'codex', env: { B: 'second' } },
             { key: 'alpha', adapter: 'codex', env: { FIXED: 'first' } },
           ],
-        },
-      }),
+        } } },
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 
@@ -349,6 +350,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
 
     // Save only -> succeeds with [beta]
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
@@ -356,12 +358,12 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
       expect.objectContaining({
         context: 'user',
         apply: false,
-        set: {
+        layers: { common: { set: {
           subagentCommands: [
             { key: 'beta', adapter: 'codex', env: { B: 'second' } },
           ],
-        },
-      }),
+        } } },
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 
@@ -403,6 +405,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
 
     // Save only MUST succeed with zero ghost errors
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
@@ -410,12 +413,12 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
       expect.objectContaining({
         context: 'user',
         apply: false,
-        set: {
+        layers: { common: { set: {
           subagentCommands: [
             { key: 'alpha', adapter: 'codex', env: { A: 'first' } },
           ],
-        },
-      }),
+        } } },
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 
@@ -476,6 +479,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     // Switch to 'codex' and Save only -> succeeds with clean payload and no ghost errors
     fireEvent.change(adapterSelect, { target: { value: 'codex' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
@@ -483,12 +487,12 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
       expect.objectContaining({
         context: 'user',
         apply: false,
-        set: {
+        layers: { common: { set: {
           subagentCommands: [
             { key: 'plug', adapter: 'codex' },
           ],
-        },
-      }),
+        } } },
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 
@@ -641,6 +645,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
@@ -648,15 +653,15 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
       expect.objectContaining({
         context: 'user',
         apply: false,
-        set: {
+        layers: { common: { set: {
           providers: [
             {
               key: 'p1',
               routes: [{ id: 'r2', headers: { H2: 'two' } }],
             },
           ],
-        },
-      }),
+        } } },
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 
@@ -714,17 +719,18 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     change(keys()[0]!, 'FIXED');
     click('Done');
     click('Save only');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledExactlyOnceWith('official', 'demo', {
       context: 'user',
       apply: false,
-      set: {
+      layers: { common: { set: {
         providers: [
           { key: 'p2', routes: [] },
           { key: 'p3', routes: [] },
           { key: 'renamed', routes: [{ id: 'head' }, { id: 'edited', headers: { FIXED: 'two' } }] },
         ],
-      },
-    }));
+      } } },
+    }, expect.any(AbortSignal), expect.any(Function)));
   });
 
   /* =========================================================================
@@ -906,6 +912,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     fireEvent.change(screen.getByLabelText(/Env Key/i), { target: { value: 'K1_FIXED' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
@@ -913,7 +920,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
       expect.objectContaining({
         context: 'user',
         apply: false,
-        set: {
+        layers: { common: { set: {
           pool: {
             name: 'default-pool',
             meta: { owner: 'ops' },
@@ -922,8 +929,8 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
               { id: 'e3', env: { K3: 'v3' } },
             ],
           },
-        },
-      }),
+        } } },
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 
@@ -1055,6 +1062,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     // Clear the fixed object -> all descendant KV errors are pruned and Save submits unset: ['pool']
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
 
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
@@ -1063,8 +1071,8 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
       expect.objectContaining({
         context: 'user',
         apply: false,
-        unset: ['pool'],
-      }),
+        layers: { common: { unset: ['pool'] } },
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 });

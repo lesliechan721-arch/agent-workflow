@@ -10,7 +10,6 @@ import {
 import { getConfigMessages } from './configMessages.ts';
 import type {
   ConfigSchemaField,
-  SuggestionsModalTarget,
 } from './configTypes.ts';
 import {
   KvObjectControl,
@@ -118,7 +117,6 @@ export interface ConfigTopLevelFieldControlProps {
   hideTitleRow?: boolean;
   onSwitchPlatform: (target: PlatformTarget) => void;
   onChange: (nextValue: unknown) => void;
-  onOpenSuggestions: (spec: SuggestionsModalTarget) => void;
 }
 
 export function ConfigTopLevelFieldControl({
@@ -136,7 +134,6 @@ export function ConfigTopLevelFieldControl({
   hideTitleRow = false,
   onSwitchPlatform,
   onChange,
-  onOpenSuggestions,
 }: ConfigTopLevelFieldControlProps): ReactElement {
   const cm = getConfigMessages(locale);
   const label = field.title ?? fieldKey;
@@ -161,7 +158,6 @@ export function ConfigTopLevelFieldControl({
           error={validationErrors[fieldKey]}
           locale={locale}
           onChange={onChange}
-          onOpenSuggestions={onOpenSuggestions}
         />
       </div>
     );
@@ -187,7 +183,6 @@ export function ConfigTopLevelFieldControl({
             availablePlatforms={availablePlatforms}
             onSwitchPlatform={onSwitchPlatform}
             onChange={onChange}
-            onOpenSuggestions={onOpenSuggestions}
           />
         ) : (
           <div>
@@ -260,7 +255,6 @@ export function ConfigTopLevelFieldControl({
           error={validationErrors[fieldKey]}
           locale={locale}
           onChange={onChange}
-          onOpenSuggestions={onOpenSuggestions}
         />
       </div>
     );
@@ -283,7 +277,6 @@ export function ConfigTopLevelFieldControl({
           error={validationErrors[fieldKey]}
           locale={locale}
           onChange={onChange}
-          onOpenSuggestions={onOpenSuggestions}
         />
       </div>
     </div>

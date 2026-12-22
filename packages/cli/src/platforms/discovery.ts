@@ -1,4 +1,4 @@
-import type { TargetAvailabilityEntry, TargetAvailabilityState } from '../ui/ui-contract.js';
+import type { HostEntry, TargetAvailabilityEntry, TargetAvailabilityState } from '../ui/ui-contract.js';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
@@ -19,10 +19,7 @@ import type { Diagnostic } from '../output/public-result.js';
 
 export type { Diagnostic } from '../output/public-result.js';
 export type Availability = TargetAvailabilityState;
-export type HostEntry =
-  | { kind: 'cli'; executable: string; configRoot: string }
-  | { kind: 'directory'; configRoot: string }
-  | { kind: 'generic'; root: string };
+export type { HostEntry } from '../ui/ui-contract.js';
 export interface ProductInstallation {
   id: string;
   product: 'cli' | 'app' | 'generic';
@@ -92,7 +89,7 @@ function rethrowDiscoveryFatalError(error: unknown): void {
   if (error instanceof Error && error.name === 'TestPathFenceError') throw error;
 }
 export type TargetAvailabilityView = DiscoveryResult
-  & Required<Pick<TargetAvailabilityEntry, 'id' | 'displayName' | 'selected' | 'recovery'>>;
+  & Required<Pick<TargetAvailabilityEntry, 'minimumVersion' | 'id' | 'displayName' | 'selected' | 'recovery'>>;
 export const TARGET_DISPLAY_NAMES = {
   codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity',
   opencode: 'OpenCode', pi: 'Pi', copilot: 'GitHub Copilot CLI',
@@ -108,13 +105,18 @@ const cliProfiles = {
   copilot: { names: ['copilot'], minimum: '1.0.95', identity: /(?:GitHub Copilot|Copilot CLI)/iu, packageName: '@github/copilot' },
   grok: { names: ['grok'], identity: /\bgrok\b/iu, packageName: '@xai-official/grok' },
 } as const;
+export function minimumAgentVersion(platform: PlatformTarget): string | null {
+  if (platform === 'generic' || platform === 'grok') return null;
+  return platform === 'codex' ? MINIMUM_AGENT_VERSIONS.codex : cliProfiles[platform].minimum;
+}
+
 /** The same interface minimum applies to discovery and ordinary capability use. */
 export function platformVersionSupported(platform: PlatformTarget, version: string | null): boolean {
   if (platform === 'generic') return true;
   // Grok is gated by its native management interface, not a numeric minimum.
   if (platform === 'grok') return version === null || tryParseStrictSemVer(version) !== null;
   if (!version || !tryParseStrictSemVer(version)) return false;
-  const minimum = platform === 'codex' ? MINIMUM_AGENT_VERSIONS.codex : cliProfiles[platform].minimum;
+  const minimum = minimumAgentVersion(platform)!;
   return compareStrictSemVer(version, minimum) >= 0;
 }
 const MAX_PROBE_OUTPUT_BYTES = 1024 * 1024;
@@ -739,7 +741,7 @@ export async function discoverPlatforms(ctx: ReadContext,
   }));
 }
 export function targetAvailabilityViews(discovery: readonly DiscoveryResult[], selected: readonly PlatformTarget[]): TargetAvailabilityView[] {
-  return discovery.map((item) => ({ ...item, id: item.platform, displayName: TARGET_DISPLAY_NAMES[item.platform], selected: selected.includes(item.platform),
+  return discovery.map((item) => ({ ...item, id: item.platform, minimumVersion: minimumAgentVersion(item.platform), displayName: TARGET_DISPLAY_NAMES[item.platform], selected: selected.includes(item.platform),
     recovery: item.availability === 'available' ? [] : item.availability === 'notApplicable' ? ['General output. No client is required.']
       : [`Install or repair ${TARGET_DISPLAY_NAMES[item.platform]}, then check again.`, 'Forced selection saves the preference. It does not bypass installation requirements.'] }));
 }

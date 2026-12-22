@@ -52,3 +52,9 @@ export class LatestAsyncTask {
     this.cancel = undefined;
   }
 }
+
+export function entityKey(
+  entityId: string, projectRoot: string | null, locale: string, layerKey: string | null = null,
+): string {
+  return JSON.stringify([entityId, projectRoot, locale, layerKey]);
+}

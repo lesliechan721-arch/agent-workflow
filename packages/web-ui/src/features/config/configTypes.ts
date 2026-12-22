@@ -265,7 +265,7 @@ export interface ConfigApplyData {
 }
 
 export interface ConfigMutationData {
-  configWrite?: 'succeeded' | 'failed' | 'skipped';
+  configWrite?: 'notStarted' | 'succeeded' | 'failed' | 'skipped';
   apply?: ConfigApplyData;
   confirmation?: Confirmation | null;
   affectedFields?: Array<{
@@ -319,16 +319,4 @@ export interface ConfigReceiptBanner {
   diagnostics: Diagnostic[];
   otherProjectsMayRequireSync?: boolean;
   message?: string;
-}
-
-export interface SuggestionsModalTarget {
-  fieldPath: string;
-  title: string;
-  description?: string;
-  kind: 'scalar' | 'set' | 'object';
-  deps: Record<string, unknown>;
-  /** Logical hint from schema metadata (never localized) */
-  hint?: string;
-  onApplyScalar?: (value: ConfigScalar | ConfigScalarArray) => void;
-  onApplyObjectPatch?: (patch: { set?: Record<string, unknown>; unset?: string[] }) => void;
 }

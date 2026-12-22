@@ -22,10 +22,11 @@ export const PROJECTED_COMMAND_IDS = [
 ] as const;
 
 export const DIRECT_RESULT_COMMAND_IDS = [
+  'proxy.show', 'proxy.set', 'proxy.unset',
   'plugin.install', 'plugin.remove', 'plugin.sync',
   'plugin.list', 'plugin.show', 'plugin.status', 'plugin.guide',
   'dev.eval.materialize', 'dev.guide', 'dev.source.sync', 'dev.catalog.init-ci', 'dev.catalog.publish.ci',
-  'plugin.config.suggestions', 'help', 'version',
+  'plugin.config.purge', 'plugin.config.suggestions', 'help', 'version',
 ] as const;
 
 export const PUBLIC_RESULT_COMMAND_IDS = [...PROJECTED_COMMAND_IDS, ...DIRECT_RESULT_COMMAND_IDS] as const;
@@ -46,6 +47,16 @@ export const NON_RESULT_BYPASS_COMMAND_IDS = [
 
 export type ProjectedCommandId = (typeof PROJECTED_COMMAND_IDS)[number];
 export type PublicResultCommandId = (typeof PUBLIC_RESULT_COMMAND_IDS)[number];
+
+export type ProgressKind = 'lifecycle' | 'source' | 'config' | 'profile' | 'target' | 'command-package';
+export const PROGRESS_COMMANDS: Partial<Record<PublicResultCommandId, ProgressKind>> = {
+  'plugin.install': 'lifecycle', 'plugin.sync': 'lifecycle', 'plugin.remove': 'lifecycle',
+  'source.add': 'source', 'source.update': 'source', 'source.remove': 'source', 'source.sync': 'source',
+  'plugin.config.patch': 'config', 'plugin.config.apply': 'config', 'plugin.config.reset': 'config',
+  'plugin.config.purge': 'config', 'config.profile.apply': 'profile',
+  'target.set': 'target', 'target.exclude': 'target', 'target.include': 'target',
+  'command.package.sync': 'command-package',
+};
 
 const projected = new Set<string>(PROJECTED_COMMAND_IDS);
 const publicResults = new Set<string>(PUBLIC_RESULT_COMMAND_IDS);

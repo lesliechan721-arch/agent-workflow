@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 
 import type { ApiClient } from '../../api/apiClient.ts';
+import { FolderPickerField } from '../../components/FolderPickerField.tsx';
+import { RecommendedCommands } from '../../components/RecommendedCommands.tsx';
 import { Icon } from '../../components/Icons.tsx';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
 import { getMessages } from '../../i18n/messages.ts';
 import type {
-  ActiveWorkContextRef,
+  RecommendedCliCommand,
   CatalogSourceType,
   SourceMutationRequest,
   SourceRemoteEntry,
@@ -13,12 +15,13 @@ import type {
   UiLocale,
 } from '../../types.ts';
 import { createConcurrencyPool, type ConcurrencyPool } from '../../utils/concurrency.ts';
-import { sourceEditPolicy, sourceRefPatch } from '../../utils/sourcePolicy.ts';
+import { getSourceActiveIdentity, hasSourceUpdate, sourceEditPolicy, sourceRefPatch } from '../../utils/sourcePolicy.ts';
 import styles from './SourcesView.module.css';
 
 interface SourcesViewProps {
   locale: UiLocale;
-  activeContext: ActiveWorkContextRef;
+  initialDir?: string;
+  commands: readonly RecommendedCliCommand[];
   apiClient: ApiClient;
   sources: readonly SourceStatusEntry[];
   primarySourceId?: string;
@@ -34,69 +37,10 @@ interface RemoteCheckState {
   checkedActiveIdentity?: string;
 }
 
-export function getSourceActiveIdentity(src: SourceStatusEntry | undefined): string {
-  if (!src) return '';
-  return JSON.stringify({
-    snapshotDigest: src.active?.snapshotDigest ?? null,
-    manifestDigest: src.active?.manifestDigest ?? null,
-    resolvedCommit: src.active?.resolvedCommit ?? null,
-    requestedRef: src.active?.requestedRef ?? null,
-    activatedAt: src.active?.activatedAt ?? null,
-    catalogVersion: src.catalogVersion ?? null,
-    configMatchesActive: src.configMatchesActive ?? null,
-  });
-}
-
-export function hasSourceUpdate(
-  src: SourceStatusEntry,
-  remoteEntry: SourceRemoteEntry | undefined,
-): boolean {
-  if (src.configMatchesActive === false) return true;
-  if (!remoteEntry || remoteEntry.checked === false) return false;
-  const candidate = remoteEntry.candidate;
-  if (candidate && !src.active) {
-    return true;
-  }
-
-  let comparedIdentity = false;
-  if (candidate?.snapshotDigest && src.active?.snapshotDigest) {
-    comparedIdentity = true;
-    if (candidate.snapshotDigest !== src.active.snapshotDigest) return true;
-  }
-  if (candidate?.manifestDigest && src.active?.manifestDigest) {
-    comparedIdentity = true;
-    if (candidate.manifestDigest !== src.active.manifestDigest) return true;
-  }
-  if (candidate?.resolvedCommit && src.active?.resolvedCommit) {
-    comparedIdentity = true;
-    if (candidate.resolvedCommit !== src.active.resolvedCommit) return true;
-  }
-  if (comparedIdentity) {
-    return false;
-  }
-
-  const changes = remoteEntry.impact?.changes;
-  if (
-    changes
-    && ((changes.added?.length ?? 0) > 0
-      || (changes.changed?.length ?? 0) > 0
-      || (changes.removed?.length ?? 0) > 0)
-  ) {
-    return true;
-  }
-  if (
-    candidate?.catalogVersion
-    && src.catalogVersion
-    && candidate.catalogVersion !== src.catalogVersion
-  ) {
-    return true;
-  }
-  return false;
-}
-
 export function SourcesView({
   locale,
-  activeContext,
+  initialDir = '/',
+  commands,
   apiClient,
   sources,
   primarySourceId,
@@ -107,9 +51,8 @@ export function SourcesView({
   const m = getMessages(locale);
   const [checks, setChecks] = useState<Record<string, RemoteCheckState>>({});
   const [checkingAny, setCheckingAny] = useState(false);
-  const [formOpen, setFormOpen] = useState(false);
-  const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
-  const [editingSource, setEditingSource] = useState<SourceStatusEntry | null>(null);
+  const [form, setForm] = useState<'add' | SourceStatusEntry | null>(null);
+  const editingSource = form === 'add' ? null : form;
 
   // Add / Edit source form state
   const [sourceId, setSourceId] = useState('');
@@ -122,8 +65,6 @@ export function SourcesView({
   const [setPrimary, setSetPrimary] = useState(false);
 
   const mountedRef = useRef(true);
-  const sourcesRef = useRef(sources);
-  sourcesRef.current = sources;
   const poolRef = useRef<ConcurrencyPool | null>(null);
   if (poolRef.current === null) {
     poolRef.current = createConcurrencyPool(2, () => {
@@ -165,10 +106,10 @@ export function SourcesView({
     });
   }, [sources]);
 
-  const enqueueSourceCheck = useCallback((id: string) => {
+  function enqueueSourceCheck(srcAtStart: SourceStatusEntry) {
     const pool = poolRef.current;
     if (!pool) return;
-    const srcAtStart = sourcesRef.current.find((s) => s.sourceId === id);
+    const id = srcAtStart.sourceId;
     const accepted = pool.enqueue(id, async (signal) => {
       try {
         const receipt = await apiClient.checkSource(id, signal);
@@ -177,7 +118,6 @@ export function SourcesView({
           ?? receipt.result.data.remote?.[0];
         const checkedSource =
           receipt.result.data.sources?.find((s) => s.sourceId === id)
-          ?? sourcesRef.current.find((s) => s.sourceId === id)
           ?? srcAtStart;
         const ok = receipt.result.status === 'success' || receipt.result.status === 'partial';
         setChecks((prev) => ({
@@ -190,17 +130,13 @@ export function SourcesView({
           },
         }));
       } catch {
-        if (!mountedRef.current) return;
-        if (signal.aborted) {
-          setChecks((prev) => ({ ...prev, [id]: { ...prev[id], checking: false } }));
-          return;
-        }
+        if (!mountedRef.current || signal.aborted) return;
         setChecks((prev) => ({
           ...prev,
           [id]: {
             checking: false,
             failed: true,
-            checkedActiveIdentity: getSourceActiveIdentity(sourcesRef.current.find((s) => s.sourceId === id) ?? srcAtStart),
+            checkedActiveIdentity: getSourceActiveIdentity(srcAtStart),
           },
         }));
       }
@@ -209,7 +145,7 @@ export function SourcesView({
       setCheckingAny(true);
       setChecks((prev) => ({ ...prev, [id]: { ...prev[id], checking: true, failed: false } }));
     }
-  }, [apiClient]);
+  }
 
   function handleCheckAll(): void {
     if (sources.length === 0) return;
@@ -222,7 +158,7 @@ export function SourcesView({
       return next;
     });
     for (const src of sources) {
-      enqueueSourceCheck(src.sourceId);
+      enqueueSourceCheck(src);
     }
   }
 
@@ -239,8 +175,7 @@ export function SourcesView({
   }
 
   function openAddModal(): void {
-    setFormMode('add');
-    setEditingSource(null);
+    setForm('add');
     setSourceId('');
     setSourceType('git');
     setGitUrl('');
@@ -249,15 +184,13 @@ export function SourcesView({
     setSubdir('');
     setAutoCheck(true);
     setSetPrimary(false);
-    setFormOpen(true);
   }
 
   function openEditModal(src: SourceStatusEntry): void {
     const policy = sourceEditPolicy(src);
     const isPrimary = src.sourceId === primarySourceId || Boolean(src.configuration?.primary);
 
-    setFormMode('edit');
-    setEditingSource(src);
+    setForm(src);
     setSourceId(src.sourceId);
     setSourceType(policy.type);
     setGitUrl(src.configuration?.url ?? '');
@@ -266,16 +199,15 @@ export function SourcesView({
     setSubdir(src.configuration?.subdir ?? '');
     setAutoCheck(src.configuration?.autoCheck ?? true);
     setSetPrimary(isPrimary);
-    setFormOpen(true);
   }
 
   function handleFormSubmit(event: FormEvent): void {
     event.preventDefault();
-    const cleanId = formMode === 'edit' && editingSource ? editingSource.sourceId : sourceId.trim();
+    const cleanId = editingSource ? editingSource.sourceId : sourceId.trim();
     if (!cleanId) return;
 
     let req: SourceMutationRequest;
-    if (formMode === 'edit' && editingSource) {
+    if (editingSource) {
       const policy = sourceEditPolicy(editingSource);
       const prevSubdir = editingSource.configuration?.subdir;
       const cleanSubdir = subdir.trim();
@@ -316,26 +248,9 @@ export function SourcesView({
       };
     }
 
-    setFormOpen(false);
-    setEditingSource(null);
-    setSourceId('');
-    setGitUrl('');
-    setGitRef('');
-    setLocalPath('');
-    setSubdir('');
-    setAutoCheck(true);
-    setSetPrimary(false);
+    setForm(null);
     onRequestSourceMutation(req);
   }
-
-  const scopeArg = activeContext === 'user' ? 'user' : 'project';
-  const primaryId = primarySourceId ?? sources[0]?.sourceId ?? 'official';
-  const opsCommands = [
-    'aw cache prune',
-    `aw source sync ${primaryId}`,
-    `aw plugin remove ${primaryId}/<plugin> --scope ${scopeArg} --only outputs --target <target> --force`,
-    `aw plugin status --context ${scopeArg} --json`,
-  ];
 
   return (
     <section className={styles.inner}>
@@ -360,6 +275,7 @@ export function SourcesView({
           <button
             type="button"
             className="btn btn-primary"
+            disabled={loading}
             onClick={openAddModal}
           >
             <Icon name="plus" size="xs" />
@@ -388,6 +304,7 @@ export function SourcesView({
             );
             const check = checkStale ? undefined : rawCheck;
             const isPrimary = src.sourceId === primarySourceId || Boolean(src.configuration?.primary);
+            const startupCheck = src.configuration?.autoCheck !== false;
             const location = src.configuration?.url ?? src.configuration?.path ?? '';
             const hasUpdate = hasSourceUpdate(src, check?.entry);
 
@@ -403,6 +320,15 @@ export function SourcesView({
                   </div>
                   {location ? <div className={styles.rowMeta}>{location}</div> : null}
                   <div className={styles.rowState}>
+                    {src.configuration && (
+                      <button type="button" role="switch" aria-checked={startupCheck}
+                        aria-label={src.sourceId + ' · ' + m.sourceStartupCheck}
+                        className={'switch-btn ' + styles.startup} disabled={loading}
+                        onClick={() => onRequestSourceMutation({ action: 'update', id: src.sourceId, autoCheck: !startupCheck })}>
+                        <span className="switch-track"><span className="switch-thumb" /></span>
+                        {m.sourceStartupCheck}
+                      </button>
+                    )}
                     {check?.checking ? (
                       <span>{m.sourcesChecking}</span>
                     ) : check?.failed || src.errorCode ? (
@@ -429,7 +355,7 @@ export function SourcesView({
                     type="button"
                     className="btn btn-soft"
                     disabled={Boolean(check?.checking)}
-                    onClick={() => enqueueSourceCheck(src.sourceId)}
+                    onClick={() => enqueueSourceCheck(src)}
                   >
                     {check?.checking ? m.sourcesChecking : m.sourceCheckOne}
                   </button>
@@ -463,36 +389,24 @@ export function SourcesView({
         </ul>
       )}
 
-      <details className="quiet-disclosure">
-        <summary>
-          <Icon name="chevronRight" size="xs" className="chev" />
-          <span>{m.sourceOpsFoldTitle}</span>
-        </summary>
-        <div className="disclosure-body">
-          {opsCommands.map((cmd) => (
-            <div key={cmd} className="cmd-box">
-              <code>{cmd}</code>
-              <button
-                type="button"
-                className="btn btn-soft"
-                onClick={() => onCopyText(cmd)}
-              >
-                <Icon name="copy" size="xs" />
-                <span>{m.copyCommand}</span>
-              </button>
-            </div>
-          ))}
-        </div>
-      </details>
+      {commands.length > 0 && (
+        <details className="quiet-disclosure">
+          <summary>
+            <Icon name="chevronRight" size="xs" className="chev" />
+            <span>{m.sourceOpsFoldTitle}</span>
+          </summary>
+          <RecommendedCommands commands={commands} locale={locale} onCopyText={onCopyText} />
+        </details>
+      )}
 
       <ModalDialog
-        open={formOpen}
-        title={formMode === 'edit' ? m.sourceEditTitle : m.sourceAddTitle}
+        open={!!form}
+        title={editingSource ? m.sourceEditTitle : m.sourceAddTitle}
         closeLabel={m.close}
-        onClose={() => setFormOpen(false)}
+        onClose={() => setForm(null)}
         footer={
           <>
-            <button type="button" className="btn btn-quiet" onClick={() => setFormOpen(false)}>
+            <button type="button" className="btn btn-quiet" onClick={() => setForm(null)}>
               {m.cancel}
             </button>
             <button
@@ -504,7 +418,7 @@ export function SourcesView({
                 || (sourceType === 'git' ? !gitUrl.trim() : !localPath.trim())
               }
             >
-              {formMode === 'edit' ? m.sourceEditSubmit : m.sourceAddSubmit}
+              {editingSource ? m.sourceEditSubmit : m.sourceAddSubmit}
             </button>
           </>
         }
@@ -517,8 +431,8 @@ export function SourcesView({
               type="text"
               className="input"
               value={sourceId}
-              disabled={formMode === 'edit'}
-              readOnly={formMode === 'edit'}
+              disabled={!!editingSource}
+              readOnly={!!editingSource}
               onChange={(e) => setSourceId(e.target.value)}
               placeholder={m.sourceIdPlaceholder}
               required
@@ -527,7 +441,7 @@ export function SourcesView({
 
           <div className="field">
             <span className="field-label">{m.sourceTypeLabel}</span>
-            {formMode === 'edit' ? (
+            {editingSource ? (
               <p className={styles.readonlyType}>
                 {sourceType === 'git' ? m.sourceTypeGit : m.sourceTypePath}
               </p>
@@ -591,18 +505,9 @@ export function SourcesView({
               </div>
             </>
           ) : (
-            <div className="field">
-              <label htmlFor="aw-src-path" className="field-label">{m.sourcePathLabel}</label>
-              <input
-                id="aw-src-path"
-                type="text"
-                className="input"
-                value={localPath}
-                onChange={(e) => setLocalPath(e.target.value)}
-                placeholder={m.sourcePathPlaceholder}
-                required
-              />
-            </div>
+            <FolderPickerField apiClient={apiClient} locale={locale} allowAnyDirectory
+              initialDir={editingSource?.configuration?.path || initialDir}
+              value={localPath} onChange={setLocalPath} />
           )}
 
           <label className="check-row">

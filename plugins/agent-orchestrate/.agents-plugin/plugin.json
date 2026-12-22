@@ -15,7 +15,7 @@
   ],
   "skills": "./skills",
   "marketplace": {
-    "category": "workflow",
+    "category": "agents",
     "tags": [
       "orchestrate",
       "swarm",

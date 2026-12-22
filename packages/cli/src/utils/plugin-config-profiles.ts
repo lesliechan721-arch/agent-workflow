@@ -17,10 +17,11 @@ import type { PluginMeta } from '../types.js';
 import { withAwHomeMutationLock, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import { CatalogPreparationReadScope, type CatalogOperationContext } from './catalog-operation-context.js';
 import { rethrowFatalError } from './codex-executable-discovery.js';
-import { ConfigLayerError, resolveConfigurableLayers, type ConfigLayer } from './config-platforms.js';
+import type { MultiLayerConfigPatchPayload } from './plugin-config-write.js';
+import { assertConfigLayerWritable, ConfigLayerError, resolveConfigurableLayers, type ConfigLayer } from './config-platforms.js';
 import { checkAwCapabilitySupport } from './manifest.js';
 import {
-  assertNoConfigSymlink, atomicRemoveConfigFile, atomicReplaceConfigFile, pluginConfigStoreForLayer,
+  coercePluginConfigUpdates, assertNoConfigSymlink, atomicRemoveConfigFile, atomicReplaceConfigFile, pluginConfigStoreForLayer,
   projectUnsetEffectiveValue, readPluginConfigStore, replacePluginConfigStoreLayer, resolveEffectivePluginConfig,
   withProposedPluginConfigStores, withoutProposedPluginConfigStores, type PluginConfigStore, type ResolvedEffectivePluginConfig,
 } from './plugin-config.js';
@@ -279,14 +280,48 @@ export function buildJointProposedStores(beforeStores: ReadonlyMap<string, Bound
   return afterStores;
 }
 
-async function jointView(raw: ConfigProfileDocumentV1, catalog: ProfileCatalog) {
-  const document = normalizeForCatalog(raw, catalog);
+function jointView(raw: ConfigProfileDocumentV1, catalog: ProfileCatalog) {
+  return proposeChanges(normalizeForCatalog(raw, catalog), catalog);
+}
+
+async function proposeChanges<T extends Pick<ConfigProfileDocumentV1, 'plugins'>>(document: T, catalog: ProfileCatalog) {
   const beforeStores = await catalog.baseline();
   const afterStores = buildJointProposedStores(beforeStores, document.plugins);
   return { document, plugins: catalog.plugins, sourceContentDigests: catalog.sourceContentDigests, beforeStores, afterStores };
 }
 
-type JointView = Awaited<ReturnType<typeof jointView>>;
+type JointView = Awaited<ReturnType<typeof proposeChanges>>;
+
+/** A stdin patch can contain credentials. Keep it out of persisted profiles and their public diff views. */
+export async function validateMultiLayerPatch(options: ProfileOptions & MultiLayerConfigPatchPayload & {
+  pluginId: string; sourceIdentity: string;
+}) {
+  const { pluginId, sourceIdentity, layers } = options;
+  const catalog = await currentCatalog(options, [pluginId]);
+  const entry: ConfigProfilePluginEntry = { binding: { kind: 'source', sourceIdentity } };
+  const plugin = activePlugin(catalog, pluginId, entry.binding);
+  const before = [...(await catalog.baseline()).values()].find(item => item.pluginId === pluginId)!;
+  for (const layer of ['common', ...PLATFORM_TARGETS] as const) {
+    const patch = layer === 'common' ? layers.common : layers.platforms?.[layer];
+    if (!patch) continue;
+    const platform = platformOf(layer);
+    assertConfigLayerWritable(pluginId, plugin.manifest, catalog.preferences, platform);
+    const fields = selectPluginConfigLayer(plugin.manifest.config!, platform).fields;
+    const saved = pluginConfigStoreForLayer(before.store, platform).values;
+    if (patch.unset?.some(key => !Object.hasOwn(saved, key) || !Object.hasOwn(fields, key))
+      || Object.keys(patch.set ?? {}).some(key => !Object.hasOwn(fields, key))) {
+      throw invalidSchema(pluginId, 'Check the fields in each layer.');
+    }
+    const set = await coercePluginConfigUpdates({ schema: fields, cwd: options.cwd, updates: patch.set ?? {} })
+      .catch(() => { throw invalidSchema(pluginId, 'Check the values in each layer.'); });
+    const normalized = { set, unset: patch.unset };
+    if (platform) (entry.platforms ??= {})[platform] = normalized;
+    else entry.common = normalized;
+  }
+  const joint = await proposeChanges({ plugins: { [pluginId]: entry } }, catalog);
+  await validateJoint(options, joint, catalog);
+  return joint;
+}
 
 function effectiveLayer(options: ProfileOptions, joint: JointView, plugin: PluginMeta, platform?: PlatformTarget) {
   return resolveEffectivePluginConfig({

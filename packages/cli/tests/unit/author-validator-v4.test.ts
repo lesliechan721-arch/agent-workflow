@@ -106,6 +106,7 @@ console.log(JSON.stringify({version:3,components:[],omitted:[],unmet:context.all
     await fs.outputFile(path.join(plugin, 'skills/manual/README.md'), '# Manual\n');
     const result = await validate(plugin);
     expect(result).toMatchObject({ ok: true, errors: [] });
+    expect(result.warnings).toContainEqual(expect.stringMatching(/marketplace\.category.*workflow.*utilities/u));
     expect(result.warnings.join('\n')).not.toContain('component unmet');
   });
 

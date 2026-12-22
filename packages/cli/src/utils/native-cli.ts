@@ -6,7 +6,10 @@ import type { Readable } from 'node:stream';
 import { currentNativeCliInterruption } from './native-cli-interruption.js';
 import type { ProcessTreeObservation, WindowsJobInvocation, observeProcessTree, terminateProcessTree } from './process-tree.js';
 import type { SafeOperationErrorMetadata } from './safe-operation-diagnostic.js';
-import { getCodexHome } from './state-paths.js';
+import { redactProxyUrls } from '../output/redact.js';
+import { isProxyAgent, observeNetworkProxy, proxySecrets, resolveProxyEnvironment } from './network-proxy.js';
+import { collectSensitiveTokenRepresentations } from './sensitive-content.js';
+import { getCodexHome, readEnvironmentValue } from './state-paths.js';
 import { resolveWindowsClaudeCommand } from './windows-claude-shim.js';
 import { resolveWindowsNpmCommand } from './windows-npm-shim.js';
 
@@ -110,6 +113,19 @@ function renderNativeCliCleanupError(error: Error): string {
     .replace(/AW_NATIVE_CLI_PROCESS_MARKER=[^\s]+/gu, '[redacted process marker]');
 }
 
+function maskProxyOutput(text: string, secrets: string[]): string {
+  const redacted = redactProxyUrls(text);
+  const tokens = collectSensitiveTokenRepresentations(secrets).map((secret) => {
+    const literal = secret.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    return secret.length < 4 ? `(?<!\\w)${literal}(?!\\w)` : literal;
+  });
+  if (!tokens.length) return redacted;
+  // Consume masked addresses first, even when a credential matches the scheme or host.
+  const maskedAddress = /(\b\w+:\/\/\*{3}@(?:\[[\da-fA-F:.]+\]|[\w.-]+)(?::\d+)?)/u;
+  const pattern = new RegExp([maskedAddress.source, ...tokens].join('|'), 'gu');
+  return redacted.replace(pattern, (_, address) => address ?? '[redacted]');
+}
+
 export class NativeCliError extends Error {
   readonly invocation: NativeCliInvocation;
   readonly exitCode: number;
@@ -120,6 +136,19 @@ export class NativeCliError extends Error {
   readonly operationDiagnostic: SafeOperationErrorMetadata;
 
   constructor(options: NativeCliErrorOptions) {
+    const secrets = proxySecrets(options.invocation.env ?? process.env);
+    if (secrets.length) {
+      const { env: _env, ...invocation } = options.invocation;
+      const causeCode = readNativeCliErrorCode(options.cause);
+      options = {
+        ...options, invocation,
+        stdout: maskProxyOutput(options.stdout, secrets),
+        stderr: maskProxyOutput(options.stderr, secrets),
+        cause: options.cause instanceof Error
+          ? Object.assign(new Error(maskProxyOutput(options.cause.message, secrets)), { code: causeCode }) : undefined,
+        cleanupError: options.cleanupError && new Error(maskProxyOutput(options.cleanupError.message, secrets)),
+      };
+    }
     const renderedArgs = options.invocation.args.join(' ');
     const detail =
       options.stderr.trim() ||
@@ -1089,9 +1118,21 @@ export function createExecFileNativeCliRunner(
 
 let defaultProcessRunner: Promise<NativeCliRunner> | undefined;
 
-function runDefaultNativeCli(invocation: NativeCliInvocation): Promise<NativeCliResult> {
+async function runDefaultNativeCli(invocation: NativeCliInvocation): Promise<NativeCliResult> {
   defaultProcessRunner ??= import('./process-tree.js').then((operations) => createExecFileNativeCliRunner(operations));
-  return defaultProcessRunner.then((run) => run(invocation));
+  const run = await defaultProcessRunner;
+  // Resolve at the process boundary. Injected runners own their own admission and I/O.
+  const agent = invocation.agentKind ?? normalizeNativeCliCommandName(invocation.command);
+  if (!isProxyAgent(agent)) return run(invocation);
+  const base = invocation.env ?? process.env;
+  // A deliberately isolated caller without any home must not read the operator's home.
+  if (!readEnvironmentValue(base, 'AW_HOME') && !readEnvironmentValue(base, process.platform === 'win32' ? 'USERPROFILE' : 'HOME')) {
+    return run(invocation);
+  }
+  const env = resolveProxyEnvironment(base, await observeNetworkProxy(base), agent);
+  const result = await run(env === base ? invocation : { ...invocation, env });
+  const secrets = proxySecrets(env);
+  return secrets.length ? { ...result, stdout: redactProxyUrls(result.stdout), stderr: maskProxyOutput(result.stderr, secrets) } : result;
 }
 
 export const execFileNativeCliRunner: NativeCliRunner = async (invocation) => {

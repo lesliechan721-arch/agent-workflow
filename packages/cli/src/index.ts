@@ -4,7 +4,7 @@ import { createPublicCommandInterruption } from './commands/public-interruption.
 import { CLI_OUTPUT_SCHEMA_VERSION, commandResult, isCommandResult, publicExitCode, safePublicMessage, type CommandResult, type Confirmation } from './output/public-result.js';
 import type { SourceStatusData } from './ui/ui-contract.js';
 import type { ConfigLayerError } from './utils/config-platforms.js';
-import { EVAL_FORWARD_COMMANDS, isPublicResultCommandId, type PublicResultCommandId } from './output/public-command-ids.js';
+import { EVAL_FORWARD_COMMANDS, PROGRESS_COMMANDS, isPublicResultCommandId, type PublicResultCommandId } from './output/public-command-ids.js';
 import { resolveCliProgressMode } from './output/cli-progress-mode.js';
 import type { CliProgressController } from './output/cli-progress.js';
 import { resolveTerminalCapabilities } from './output/render/terminal.js';
@@ -36,7 +36,7 @@ import {
 import { createNoopReporter } from './output/reporter.js';
 import { redactString } from './output/redact.js';
 import { resolveCliPackageRoot } from './utils/cli-package-root.js';
-import type { ConfigApplyInterruptedError } from './utils/plugin-config-write.js';
+import type { ConfigApplyInterruptedError, ConfigLayerPatch, MultiLayerConfigPatchPayload } from './utils/plugin-config-write.js';
 import { assertStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import type { ResolvedConfigPlugin } from './utils/multi-source-catalog.js';
 import type { CatalogOperationContext, CatalogPreparationReadScope } from './utils/catalog-operation-context.js';
@@ -60,7 +60,7 @@ export type {
 } from './commands/catalog-store.js';
 export type CliRuntimeOptions = CliExecutionContextInput;
 type ProgramOptions = CliRuntimeOptions & {
-  profileProgress?: (text: string) => void;
+  operationProgress?: import('./output/progress-jsonl.js').OperationProgress;
   explicitJson?: boolean;
   uiContext?: CliExecutionContext;
   getUiContext?: () => Promise<CliExecutionContext>;
@@ -132,6 +132,7 @@ interface RawSourceMutationOptions extends RawDiagnosticsOptions {
 }
 
 interface RawConfigOptions extends RawDiagnosticsOptions {
+  dryRun?: boolean;
   profile?: string;
   profileDraftStdin?: boolean;
   locale?: string;
@@ -160,6 +161,7 @@ function normalizeWriteRequest<T>(normalize: () => T): T {
 }
 
 interface PreparsedConfigMutationJsonRequest {
+  dryRun?: boolean;
   command: ConfigMutationCommand;
   plugin?: string;
 }
@@ -230,6 +232,7 @@ async function writeConfigMutationFailureReceipt(
     // Do not echo an invalid selector from raw argv in an early failure receipt.
   }
   writeJsonReceipt(write, buildConfigMutationReceipt(request.command, {
+    ...(request.dryRun && { dryRun: true }),
     ok: false,
     overallState: failure.apply ? 'partial' : 'failed',
     configWrite: failure.configWrite,
@@ -289,11 +292,17 @@ function toCliDiagnosticsOptions(
 
 async function readUtf8Stdin(stdin: NodeJS.ReadableStream, strict = false): Promise<string> {
   const chunks: Buffer[] = [];
-  for await (const chunk of stdin as AsyncIterable<string | Buffer | Uint8Array>) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk));
+  try {
+    for await (const chunk of stdin as AsyncIterable<string | Buffer | Uint8Array>) {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk));
+      if (typeof chunk !== 'string') chunk.fill(0);
+    }
+    const bytes = Buffer.concat(chunks);
+    try { return strict ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8'); }
+    finally { bytes.fill(0); }
+  } finally {
+    for (const chunk of chunks) chunk.fill(0);
   }
-  const bytes = Buffer.concat(chunks);
-  return strict ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8');
 }
 
 async function readJsonStdin(stdin: NodeJS.ReadableStream, kind: string): Promise<unknown> {
@@ -311,13 +320,11 @@ async function profileReadOptions(raw: RawConfigOptions, stdin: NodeJS.ReadableS
   return { profileId: raw.profile, profileDraft: raw.profileDraftStdin ? await readJsonStdin(stdin, 'profile draft') : undefined };
 }
 
-async function readConfigPatch(stdin: NodeJS.ReadableStream): Promise<{
-  updates: Record<string, unknown>;
-  removeKeys: string[];
-}> {
-  const input = await readJsonStdin(stdin, 'patch');
-  const isObject = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' && value !== null && !Array.isArray(value);
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseLayerPatch(input: unknown): Required<ConfigLayerPatch> {
   if (!isObject(input) || Object.keys(input).some(key => key !== 'set' && key !== 'unset')) {
     throw new WriteCommandRequestError('A configuration patch accepts only set and unset.');
   }
@@ -329,7 +336,34 @@ async function readConfigPatch(stdin: NodeJS.ReadableStream): Promise<{
   if (!keys.length || keys.some(key => !key.trim()) || new Set(keys).size !== keys.length) {
     throw new WriteCommandRequestError('Specify at least one configuration field and use each field only once.');
   }
-  return { updates, removeKeys };
+  return { set: updates, unset: removeKeys };
+}
+
+async function readConfigPatch(stdin: NodeJS.ReadableStream, platform?: PlatformTarget) {
+  const input = await readJsonStdin(stdin, 'patch');
+  if (!isObject(input) || !Object.hasOwn(input, 'layers')) {
+    const { set: updates, unset: removeKeys } = parseLayerPatch(input);
+    return { updates, removeKeys };
+  }
+  const { layers } = input;
+  if (platform || Object.keys(input).length !== 1 || !isObject(layers)
+    || Object.keys(layers).some(key => key !== 'common' && key !== 'platforms')) {
+    throw new WriteCommandRequestError('Use layers.common or layers.platforms without --platform or other top-level keys.');
+  }
+  const result: MultiLayerConfigPatchPayload = { layers: {} };
+  if (Object.hasOwn(layers, 'common')) result.layers.common = parseLayerPatch(layers.common);
+  if (Object.hasOwn(layers, 'platforms')) {
+    if (!isObject(layers.platforms)) throw new WriteCommandRequestError('Expected a map of platform patches.');
+    const platforms: NonNullable<MultiLayerConfigPatchPayload['layers']['platforms']> = {};
+    for (const [key, patch] of Object.entries(layers.platforms)) {
+      const target = PLATFORM_TARGETS.find(value => value === key);
+      if (!target) throw new WriteCommandRequestError('Use a supported target name in layers.platforms.');
+      platforms[target] = parseLayerPatch(patch);
+    }
+    if (Object.keys(platforms).length) result.layers.platforms = platforms;
+  }
+  if (!Object.keys(result.layers).length) throw new WriteCommandRequestError('Specify at least one configuration layer.');
+  return result;
 }
 
 async function resolveStoredConfigResetIdentity(options: {
@@ -532,6 +566,7 @@ async function resolveMultiSourceConfigRead(options: {
 }
 
 interface RawRecoveryOptions extends RawDiagnosticsOptions {
+  dryRun?: boolean;
   context?: string;
   apply?: boolean;
   none?: boolean;
@@ -551,9 +586,11 @@ interface RawRecoveryOptions extends RawDiagnosticsOptions {
 function recoveryRuntime(
   context: CliExecutionContext,
   directCli: boolean,
+  progress?: ProgramOptions['operationProgress'],
 ) {
   return {
     ...context,
+    onInstallTargetState: progress?.onInstallTargetState,
     directCli,
   };
 }
@@ -1567,6 +1604,7 @@ export function buildProgram(
     command: ConfigMutationCommand,
     plugin: string | undefined,
     error: unknown,
+    dryRun = false,
   ): Promise<void> => {
     const { projectReceipt } = await import('./output/receipt-projection.js');
     const { ConfigLayerError } = await import('./utils/config-platforms.js');
@@ -1574,7 +1612,7 @@ export function buildProgram(
     const failure = await configMutationFailure(error, env, cwd);
     if (error instanceof ConfigLayerError) {
       const result = projectReceipt(command === 'config:edit' ? 'plugin.config.patch' : `plugin.${command.replace(':', '.')}`, buildConfigMutationReceipt(command, {
-        ok: false, overallState: 'failed', configWrite: failure.configWrite,
+        ok: false, overallState: 'failed', configWrite: failure.configWrite, ...(dryRun && { dryRun }),
         ...(plugin ? { pluginId: plugin } : {}),
         errors: [{ code: error.code, message: error.message }],
       }));
@@ -1591,7 +1629,7 @@ export function buildProgram(
       return;
     }
     await writeConfigMutationFailureReceipt(io.stdout, {
-      command,
+      command, dryRun,
       ...(plugin ? { plugin } : {}),
     }, failure);
     writeLine(writeLegacyDiagnostic, failure.message);
@@ -1604,63 +1642,62 @@ export function buildProgram(
     selector: string,
     consume: (
       resolution: ResolvedConfigPlugin,
-      awHomeMutationToken: AwHomeMutationToken,
+      awHomeMutationToken: AwHomeMutationToken | undefined,
       catalogOperationContext?: CatalogOperationContext,
     ) => Promise<T> | T,
-    options: { validationMode: 'manifest-only' | 'transport'; retainCompletedResultOnAbort?: true },
+    options: { dryRun?: boolean; validationMode: 'manifest-only' | 'transport'; retainCompletedResultOnAbort?: true },
   ) => {
     const { parsePluginId, withResolvedCatalogPlugin, withResolvedConfigPlugin } = await import('./utils/multi-source-catalog.js');
     const { CatalogPreparationReadScope } = await import('./utils/catalog-operation-context.js');
     const { withAwHomeMutationLock } = await import('./utils/aw-home-mutation-lock.js');
     const parsed = parsePluginId(selector);
     const { env, signal } = context;
-    return withAwHomeMutationLock({
-      env, signal,
-      onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status),
-      action: async (awHomeMutationToken) => {
-        const catalogReadScope = new CatalogPreparationReadScope({ env, signal, mutationToken: awHomeMutationToken });
-        const resolutionOptions = {
-          selector, cliVersion: resolveCliVersion(), env, signal, catalogReadScope,
-          retainCompletedResultOnAbort: options.retainCompletedResultOnAbort,
-        };
-        if (options.validationMode === 'manifest-only') {
-          const { readCatalogSourcesConfigSnapshot } = await import('./utils/catalog-sources.js');
-          const configSnapshot = await readCatalogSourcesConfigSnapshot(env);
-          if (parsed.sourceId && !configSnapshot.config.sources.some((source) => source.id === parsed.sourceId)) {
-            const { CatalogGenerationError } = await import('./utils/catalog-generation-error.js');
-            throw new CatalogGenerationError({
-              code: 'catalogGenerationSourceMissing',
-              sourceId: parsed.sourceId,
-              message: `Catalog source "${parsed.sourceId}" is not configured.`,
-            });
-          }
-          let started = false;
-          return withResolvedConfigPlugin({
-            ...resolutionOptions, configSnapshot,
-            consume: (resolution) => {
-              started = true;
-              return consume(resolution, awHomeMutationToken);
-            },
-          }).catch((error: unknown) => {
-            // The strict writer previously reported the underlying Active source error.
-            if (!started && error instanceof AggregateError && error.errors.length) throw error.errors[0];
-            throw error;
+    const resolve = async (awHomeMutationToken?: AwHomeMutationToken) => {
+      const catalogReadScope = new CatalogPreparationReadScope({ env, signal, mutationToken: awHomeMutationToken });
+      const resolutionOptions = {
+        selector, cliVersion: resolveCliVersion(), env, signal, catalogReadScope,
+        retainCompletedResultOnAbort: options.retainCompletedResultOnAbort,
+      };
+      if (options.validationMode === 'manifest-only') {
+        const { readCatalogSourcesConfigSnapshot } = await import('./utils/catalog-sources.js');
+        const configSnapshot = await readCatalogSourcesConfigSnapshot(env);
+        if (parsed.sourceId && !configSnapshot.config.sources.some((source) => source.id === parsed.sourceId)) {
+          const { CatalogGenerationError } = await import('./utils/catalog-generation-error.js');
+          throw new CatalogGenerationError({
+            code: 'catalogGenerationSourceMissing',
+            sourceId: parsed.sourceId,
+            message: `Catalog source "${parsed.sourceId}" is not configured.`,
           });
         }
-        const catalogOperationContext = await catalogReadScope.resolve({
-          ...(parsed.sourceId ? { sourceIds: [parsed.sourceId] } : {}),
-        }, true);
-        return withResolvedCatalogPlugin({
-          ...resolutionOptions,
-          operationContext: catalogOperationContext,
-          consume: (resolution) => consume(
-            { ...resolution, catalogReadScope },
-            awHomeMutationToken,
-            catalogOperationContext,
-          ),
+        let started = false;
+        return withResolvedConfigPlugin({
+          ...resolutionOptions, configSnapshot,
+          consume: (resolution) => {
+            started = true;
+            return consume(resolution, awHomeMutationToken);
+          },
+        }).catch((error: unknown) => {
+          // The strict writer previously reported the underlying Active source error.
+          if (!started && error instanceof AggregateError && error.errors.length) throw error.errors[0];
+          throw error;
         });
-      },
-    });
+      }
+      const catalogOperationContext = await catalogReadScope.resolve({
+        ...(parsed.sourceId ? { sourceIds: [parsed.sourceId] } : {}),
+      }, true);
+      return withResolvedCatalogPlugin({
+        ...resolutionOptions,
+        operationContext: catalogOperationContext,
+        consume: (resolution) => consume(
+          { ...resolution, catalogReadScope },
+          awHomeMutationToken,
+          catalogOperationContext,
+        ),
+      });
+    };
+    if (options.dryRun) return resolve();
+    return withAwHomeMutationLock({ env, signal, action: resolve,
+      onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) });
   };
 
   sourceMutation('sync')
@@ -1778,6 +1815,7 @@ export function buildProgram(
           : undefined;
         if (rawOptions.dryRun && preview) return writeJsonReceipt(io.stdout, sourceMutationPreview(preview));
         const context = await createActionContext('source.add', rawOptions);
+        options.operationProgress?.emit({ stage: 'source-sync', status: 'running' });
         const receipt = await addCatalogSourceCommand({
           runtime: { onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
           source,
@@ -1876,6 +1914,7 @@ export function buildProgram(
         });
         if (rawOptions.dryRun) return writeJsonReceipt(io.stdout, sourceMutationPreview(preview));
         const context = await createActionContext('source.update', rawOptions);
+        options.operationProgress?.emit({ stage: 'source-sync', status: 'running' });
         const receipt = await updateCatalogSourceCommand({
           runtime: { onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
           sourceId: id,
@@ -1914,6 +1953,7 @@ export function buildProgram(
         const preview = await preflightCatalogSourceMutation({ request: { action: 'remove', sourceId: id }, cwd, env });
         if (rawOptions.dryRun) return writeJsonReceipt(io.stdout, sourceMutationPreview(preview));
         const context = await createActionContext('source.remove', rawOptions);
+        options.operationProgress?.emit({ stage: 'cleanup', status: 'running' });
         const receipt = await removeCatalogSourceCommand({
           runtime: { onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
           sourceId: id,
@@ -2006,9 +2046,10 @@ export function buildProgram(
     rawOptions: RawRecoveryOptions,
     action: (context: CliExecutionContext) => Promise<RecoveryReceipt>,
   ): Promise<void> => {
+    if (rawOptions.dryRun && !rawOptions.apply) throw new WriteCommandRequestError('Use --dry-run with --apply.');
     const context = await createActionContext(command, rawOptions);
     const result = await runActionWithContext(context, () => action(context));
-    writeJsonReceipt(io.stdout, result);
+    writeJsonReceipt(io.stdout, rawOptions.dryRun ? { ...result, dryRun: true } : result);
     commandExitState.exitCode = result.ok ? 0
       : result.errors.some((error) => error.code === 'invalidArguments') ? 2 : 1;
   };
@@ -2021,10 +2062,12 @@ export function buildProgram(
       ...(rawOptions.scope === undefined ? {} : { scope: recoveryScope(rawOptions) }) });
   };
 
+  const previewPolicy = () => new Option('--dry-run', 'Preview --apply without saving the policy or changing outputs').conflicts('yes');
   const targets = program.command('target');
   const targetIds = new Argument('[targets...]');
   targetIds.argChoices = [...PLATFORM_TARGETS];
   contextualCommand(targets.command('set').addArgument(targetIds))
+    .addOption(previewPolicy())
     .option('--none', 'save an empty target set', false)
     .option('--force', 'save newly selected unavailable targets without bypassing installation requirements', false)
     .option('--apply', 'apply the saved target policy in this work context', false)
@@ -2038,10 +2081,10 @@ export function buildProgram(
       const normalized = normalizeWriteRequest(() => normalizeAgents(agents));
       await runRecoveryAction('targets:set', rawOptions, async (context) => {
         await validateTargetWorkContext(context, rawOptions);
-        return targetsSet({ cwd: context.cwd, env: context.env, targets: normalized,
+        return targetsSet({ cwd: context.cwd, env: context.env, targets: normalized, dryRun: rawOptions.dryRun,
           context: recoveryContext(rawOptions), apply: rawOptions.apply, yes: rawOptions.yes,
           force: rawOptions.force,
-          cliVersion: resolveCliVersion(), runtime: recoveryRuntime(context, true) });
+          cliVersion: resolveCliVersion(), runtime: recoveryRuntime(context, true, options.operationProgress) });
       });
     });
   contextualCommand(targets.command('list'))
@@ -2053,6 +2096,7 @@ export function buildProgram(
     });
   for (const action of ['exclude', 'include'] as const) {
     contextualCommand(targets.command(action).argument('<plugin>'))
+      .addOption(previewPolicy())
       .addOption(strictValueOption('--target <target>', 'one canonical platform target', PLATFORM_TARGETS).makeOptionMandatory())
       .option('--apply', 'apply the saved exclusion policy in this work context', false)
       .option('-y, --yes', 'confirm reviewed output changes', false)
@@ -2061,8 +2105,8 @@ export function buildProgram(
         await runRecoveryAction(`targets:${action}`, rawOptions, async (context) => {
           await validateTargetWorkContext(context, rawOptions);
           return targetsChangeExclusion({ cwd: context.cwd, env: context.env, context: recoveryContext(rawOptions),
-            selector, target: rawOptions.target, excluded: action === 'exclude', apply: rawOptions.apply,
-            yes: rawOptions.yes, cliVersion: resolveCliVersion(), runtime: recoveryRuntime(context, true) });
+            selector, target: rawOptions.target, excluded: action === 'exclude', apply: rawOptions.apply, dryRun: rawOptions.dryRun,
+            yes: rawOptions.yes, cliVersion: resolveCliVersion(), runtime: recoveryRuntime(context, true, options.operationProgress) });
         });
       });
   }
@@ -2095,8 +2139,7 @@ export function buildProgram(
       .addOption(new Option('--dry-run', 'Preview the planned changes without writing').conflicts('yes'))
       .addOption(new Option('--no-apply', 'Save settings only').conflicts(['applyOnly', 'sync']))
       .option('--apply-only', 'Refresh outputs only if the saved settings still match')
-      .option('--sync', 'Allow reviewed plugin and command package upgrades')
-      .option('--progress-jsonl', 'Stream JSON progress on stderr and return a single JSON result');
+      .option('--sync', 'Allow reviewed plugin and command package upgrades');
     if (verb === 'delete' || verb === 'apply') entry.option('-y, --yes', 'Confirm reviewed changes');
     entry.action(async () => {
       const { runConfigProfile } = await import('./commands/config-profile.js');
@@ -2104,7 +2147,7 @@ export function buildProgram(
       const context = await createActionContext(`config.profile.${verb}`, raw);
       const input = raw.specStdin || verb === 'edit' ? await readJsonStdin(context.stdin, 'profile') : undefined;
       const result = await runActionWithContext(context, () => runConfigProfile(verb, entry.args[0], raw, context, input,
-        options.profileProgress ? (event) => options.profileProgress!(JSON.stringify(event) + '\n') : undefined));
+        options.operationProgress));
       writeJsonReceipt(io.stdout, result);
       commandExitState.exitCode = publicExitCode(result);
     });
@@ -2267,7 +2310,8 @@ export function buildProgram(
 
   for (const command of ['set', 'unset', 'patch'] as const) {
     const entry = configMutation(config.command(command).argument('<plugin>'));
-    if (command === 'patch') entry.requiredOption('--value-stdin', 'read a JSON patch from stdin');
+    if (command === 'patch') entry.requiredOption('--value-stdin', 'read a JSON patch from stdin')
+      .addOption(new Option('--dry-run', 'Validate the patch and preview any refresh without saving').conflicts('yes'));
     else entry.argument('<field>');
     if (command === 'set') entry
       .option('--value-json <json>', 'set an exact JSON value')
@@ -2289,6 +2333,7 @@ export function buildProgram(
       } = await import('./utils/plugin-config.js');
       const {
         applyPluginConfigWrite,
+        preparePluginConfigWrite,
         buildConfigMutationReceipt,
         configApplyLayerFailure,
         disposePluginConfigApply,
@@ -2300,7 +2345,44 @@ export function buildProgram(
         const work = await configContext(context, rawOptions);
         const platform = configPlatform(rawOptions);
         const scriptTimeoutMs = normalizeWriteRequest(() => resolveScriptTimeoutMs(rawOptions));
-        const patch = command === 'patch' ? await readConfigPatch(context.stdin) : undefined;
+        const patch = command === 'patch' ? await readConfigPatch(context.stdin, platform) : undefined;
+        if (patch && 'layers' in patch) {
+          const { applyPluginConfigBatch } = await import('./utils/plugin-config-batch-write.js');
+          const { ConfigProfileError } = await import('./utils/plugin-config-profiles.js');
+          const receipt = await runActionWithContext(context, () => withResolvedConfigMutationPlugin(context, selector,
+            async ({ pluginId, source, catalogReadScope }, awHomeMutationToken, operationContext) => {
+              resolvedPluginId = pluginId;
+              const location = { cwd: context.cwd, env: context.env, signal: context.signal };
+              const result = await applyPluginConfigBatch({ ...location, progress: options.operationProgress, scriptTimeoutMs,
+                ...(awHomeMutationToken ? { awHomeMutationToken } : { dryRun: true }),
+                nativeCliRunner: context.nativeCliRunner, context: work.context, yes: rawOptions.yes,
+                mode: rawOptions.apply ? 'apply' : 'save-only',
+                patch: { ...location, ...patch, pluginId, sourceIdentity: source.sourceIdentity, catalogReadScope, operationContext },
+              }).catch((error: unknown) => {
+                if (error instanceof ConfigProfileError && error.code === 'profileSchemaInvalid') {
+                  throw new WriteCommandRequestError('Check the configuration values, fields and references in each layer.');
+                }
+                throw error;
+              });
+              const errors = [...result.blockers, ...result.configWrite.failedPlugins];
+              const ok = !errors.length && ['skipped', 'succeeded'].includes(result.apply.state);
+              return { pluginId, sourceId: source.sourceId, scope: 'user', context: work, ok, errors,
+                configWrite: result.configWrite.state, apply: result.apply, warnings: result.warnings, dryRun: result.dryRun,
+                otherProjectsMayRequireSync: result.configWrite.writtenPlugins.length > 0,
+                confirmation: result.confirmation ?? { required: false, provided: Boolean(rawOptions.yes), effects: [] },
+                confirmationRetryAllowed: errors.length === 1 && errors[0]?.code === 'confirmationRequired',
+                affectedFields: (['common', ...PLATFORM_TARGETS] as const).flatMap(layer => {
+                  const change = layer === 'common' ? patch.layers.common : patch.layers.platforms?.[layer];
+                  return [...Object.keys(change?.set ?? {}), ...change?.unset ?? []].map(key => ({
+                    key, layer, action: Object.hasOwn(change?.set ?? {}, key) ? 'set' : 'unset', scope: 'user',
+                  }));
+                }),
+              };
+            }, { dryRun: rawOptions.dryRun, validationMode: rawOptions.apply ? 'transport' : 'manifest-only' }));
+          writeJsonReceipt(io.stdout, receipt);
+          commandExitState.exitCode = receipt.ok ? 0 : receipt.configWrite === 'notStarted' ? 3 : 1;
+          return;
+        }
         const removeKeys = patch?.removeKeys ?? (command === 'unset' ? [key!] : []);
         const setKeys = patch ? Object.keys(patch.updates) : command === 'set' ? [key!] : [];
         const cleanupOnly = !setKeys.length;
@@ -2378,20 +2460,31 @@ export function buildProgram(
             }
             const mutation = { kind: 'patch' as const, ...request };
             const apply = rawOptions.apply === true && !cleanupApplyError;
-            const rebuildRuntime = { ...context, awHomeMutationToken, catalogSource: source, catalogReadScope, scriptTimeoutMs,
+            const rebuildRuntime = { ...context, onInstallTargetState: options.operationProgress?.onInstallTargetState, awHomeMutationToken, catalogSource: source, catalogReadScope, scriptTimeoutMs,
               ...(catalogOperationContext ? { catalogOperationContext, expectedGenerationSetDigest: catalogOperationContext.generationSetDigest } : {}) };
             const reviewed = apply ? await preparePublicConfigConfirmation({ plugin, scope: work.context,
               context: work.context, platform, cwd: context.cwd, env: context.env, cliVersion: resolveCliVersion(),
-              nativeCliRunner: context.nativeCliRunner, awHomeMutationToken, yes: rawOptions.yes, mutation, rebuildRuntime })
+              nativeCliRunner: context.nativeCliRunner, awHomeMutationToken, yes: rawOptions.yes, dryRun: rawOptions.dryRun, mutation, rebuildRuntime })
               : undefined;
             const confirmation = reviewed?.confirmation ?? { required: false, provided: rawOptions.yes === true, effects: [] };
+            const writeOptions = { plugin, pluginName: plugin.manifest.name, scope: work.context, context: work.context,
+              platform, cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, nativeCliRunner: context.nativeCliRunner,
+              rebuildRuntime, request };
+            if (!awHomeMutationToken) {
+              if (cleanupApplyError) throw cleanupApplyError;
+              await preparePluginConfigWrite(writeOptions, reviewed?.selection?.impact).catch(mapCandidateError);
+              const errors = reviewed?.previewBlockers ?? [];
+              return buildConfigMutationReceipt(receiptCommand, {
+                pluginId, sourceId: source.sourceId, context: work, platform: platform ?? 'common', scope: 'user',
+                dryRun: true, confirmation, configWrite: 'notStarted', ok: !errors.length, errors,
+                overallState: errors.length ? 'failed' : 'succeeded',
+                affectedFields: [...setKeys, ...removeKeys].map(key => ({ key, action: Object.hasOwn(updates, key) ? 'set' : 'unset' })),
+              });
+            }
             let writeReceipt: Awaited<ReturnType<typeof applyPluginConfigWrite>>;
             try {
-              writeReceipt = await applyPluginConfigWrite({ plugin, pluginName: plugin.manifest.name,
-                scope: work.context, context: work.context, platform, cliVersion: resolveCliVersion(),
-                cwd: context.cwd, env: context.env, nativeCliRunner: context.nativeCliRunner,
-                rebuildRuntime,
-                awHomeMutationToken, request,
+              options.operationProgress?.emit({ stage: 'config-write', status: 'running', pluginId });
+              writeReceipt = await applyPluginConfigWrite({ ...writeOptions, awHomeMutationToken,
                 reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
                 reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
                 expectedEvidence: reviewed?.evidence,
@@ -2417,7 +2510,7 @@ export function buildProgram(
                 ...(writeReceipt.staleRemovedKeys?.includes(name) ? { stale: true as const } : {}),
               })),
             });
-          }, { validationMode: rawOptions.apply ? 'transport' : 'manifest-only' }));
+          }, { dryRun: rawOptions.dryRun, validationMode: rawOptions.apply ? 'transport' : 'manifest-only' }));
         if (!receipt) return;
         if (cleanupApplyError) {
           const result = projectReceipt(`plugin.config.${command}`, receipt);
@@ -2425,12 +2518,43 @@ export function buildProgram(
         } else {
           writeJsonReceipt(io.stdout, receipt);
         }
-        commandExitState.exitCode = receipt.overallState === 'succeeded' ? 0 : 1;
+        commandExitState.exitCode = receipt.overallState === 'succeeded' ? 0 : rawOptions.dryRun ? 3 : 1;
       } catch (error) {
-        await writeConfigMutationFailure(receiptCommand, resolvedPluginId ?? selector, error);
+        await writeConfigMutationFailure(receiptCommand, resolvedPluginId ?? selector, error, rawOptions.dryRun);
       }
     });
   }
+
+  config.command('purge').argument('<plugin>')
+    .addOption(new Option('--dry-run', 'Inspect the configuration without deleting it').conflicts('yes'))
+    .option('-y, --yes', 'Delete the complete local configuration document')
+    .action(async (pluginId: string, raw: { yes?: boolean; dryRun?: boolean }) => {
+      const { parsePluginId } = await import('./utils/multi-source-catalog.js');
+      const { sourceId, pluginName } = normalizeWriteRequest(() => parsePluginId(pluginId));
+      if (!sourceId) throw new WriteCommandRequestError('Specify a source-qualified plugin ID.');
+      const confirmation: Confirmation = { required: true, provided: raw.yes === true, effects: [{
+        code: 'configPurge', impact: 'user-wide', subject: { pluginId },
+        message: 'Delete all local configuration layers and credentials for this plugin across projects.',
+      }] };
+      const data = { pluginId, sourceId, pluginName, confirmation, dryRun: raw.dryRun === true };
+      if (!raw.yes && !raw.dryRun) {
+        io.result?.(commandResult('plugin.config.purge', data, { status: 'blocked', diagnostics: [{
+          severity: 'error', code: 'confirmationRequired', message: 'Review the deletion and repeat with --yes.',
+        }] }));
+        return;
+      }
+      const { purgePluginConfig } = await import('./utils/plugin-config-write.js');
+      try {
+        if (!raw.dryRun) options.operationProgress?.emit({ stage: 'cleanup', status: 'running', pluginId });
+        const outcome = await purgePluginConfig({ ...data, cwd, env, signal: options.signal });
+        io.result?.(commandResult('plugin.config.purge', { ...data, ...outcome }));
+      } catch {
+        io.result?.(commandResult('plugin.config.purge', { ...data, confirmation: null }, { status: 'blocked', diagnostics: [{
+          severity: 'error', code: 'configPurgeBlocked',
+          message: 'Check the AW_HOME lock, permissions and configuration path for links or special files, then retry.',
+        }] }));
+      }
+    });
 
   configMutation(config.command('reset').argument('<plugin>'))
     .action(async (selector: string, rawOptions: RawConfigOptions) => {
@@ -2485,7 +2609,7 @@ export function buildProgram(
                 }
               }
               const apply = rawOptions.apply === true && !cleanupApplyError;
-              const rebuildRuntime = { ...context, awHomeMutationToken, catalogReadScope, scriptTimeoutMs,
+              const rebuildRuntime = { ...context, onInstallTargetState: options.operationProgress?.onInstallTargetState, awHomeMutationToken, catalogReadScope, scriptTimeoutMs,
                 ...(resolution ? { catalogSource: resolution.source } : {}),
                 ...(catalogOperationContext ? { catalogOperationContext, expectedGenerationSetDigest: catalogOperationContext.generationSetDigest } : {}) };
               const reviewed = plugin && apply ? await preparePublicConfigConfirmation({ plugin,
@@ -2496,6 +2620,7 @@ export function buildProgram(
               let receipt: Awaited<ReturnType<typeof resetPluginConfigWithHelper>>;
               try {
                 confirmation = reviewed?.confirmation ?? deletionReview ?? confirmDeletion();
+                options.operationProgress?.emit({ stage: 'config-write', status: 'running', pluginId: located.pluginId });
                 receipt = await resetPluginConfigWithHelper({ ...located, plugin, pluginError, platform, scope: work.context,
                   context: work.context, cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, awHomeMutationToken,
                   nativeCliRunner: context.nativeCliRunner, apply,
@@ -2584,12 +2709,13 @@ export function buildProgram(
           for (const selected of [...(platform ? [platform] : []), ...(targets ?? [])]) {
             assertConfigLayerWritable(pluginId, plugin.manifest, preferences, selected);
           }
-          const rebuildRuntime = { ...context, catalogOperationContext, catalogSource: source, catalogReadScope,
+          const rebuildRuntime = { ...context, onInstallTargetState: options.operationProgress?.onInstallTargetState, catalogOperationContext, catalogSource: source, catalogReadScope,
             expectedGenerationSetDigest: catalogOperationContext?.generationSetDigest, scriptTimeoutMs };
           const reviewed = await preparePublicConfigConfirmation({ plugin, scope: work.context, context: work.context, platform, targets,
             cwd: context.cwd, env: context.env, cliVersion: resolveCliVersion(), nativeCliRunner: context.nativeCliRunner,
             awHomeMutationToken, yes: rawOptions.yes, rebuildRuntime });
           confirmed = reviewed.confirmation;
+          options.operationProgress?.emit({ stage: 'deliver', status: 'running', pluginId });
           const applied = await applyPluginConfig({ plugin, scope: work.context, context: work.context, platform, targets,
             expectedEvidence: reviewed.evidence,
             reviewedConfirmation: reviewed.confirmation,
@@ -2735,6 +2861,28 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
     const { createCliExecutionContext } = await import('./commands/runtime.js');
     return createCliExecutionContext({ ...options, io, interactive: false, reporter: options.reporter ?? createNoopReporter(), diagnostics: toCliDiagnosticsOptions(name, raw, options.diagnostics) });
   };
+  const proxy = program.command('proxy');
+  for (const verb of ['show', 'set', 'unset'] as const) {
+    const cmd = proxy.command(verb);
+    if (verb !== 'show') cmd.addOption(strictValueOption('--agent <target>', 'Configure one agent', PLATFORM_TARGETS.filter((id) => id !== 'generic')));
+    if (verb === 'unset') cmd.option('--all', 'Reset the global policy and every agent override');
+    if (verb === 'set') {
+      const bypass = new Option('--no-proxy <list>', 'Comma-separated hosts that bypass the proxy');
+      bypass.negate = false; // This takes a value, unlike Commander's --no-* boolean switches.
+      cmd.addOption(strictValueOption('--mode <mode>', 'Choose the proxy policy', ['inherit', 'inherit-global', 'direct', 'custom']))
+        .option('--url <url>', 'Default HTTP, HTTPS and ALL proxy address')
+        .option('--url-stdin', 'Read a URL or JSON endpoint object from stdin')
+        .option('--http-proxy <url>', 'Override HTTP_PROXY')
+        .option('--https-proxy <url>', 'Override HTTPS_PROXY')
+        .option('--all-proxy <url>', 'Override ALL_PROXY')
+        .addOption(bypass);
+    }
+    cmd.action(async (raw) => {
+      const { proxyCommand } = await import('./commands/proxy-command.js');
+      io.result?.(await proxyCommand(verb, raw, options.env ?? process.env, options.stdin ?? process.stdin));
+    });
+  }
+
   const sourceStatus = find(source, 'status');
   sourceStatus.option('--remote', 'Check remote candidates without changing stored state');
   sourceStatus.action(async (id: string | undefined, raw: RawDiagnosticsOptions & { remote?: boolean }) => {
@@ -2883,6 +3031,9 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
 
 function attachGlobalOptions(command: Command): void {
   const id = commandId(command);
+  if (isPublicResultCommandId(id) && PROGRESS_COMMANDS[id] && id !== 'command.package.sync') {
+    command.option('--progress-jsonl', 'Stream JSON progress on stderr and return a single JSON result');
+  }
   const metadata = COMMAND_HELP[id || 'aw'];
   if (metadata) {
     command.description(metadata.description);
@@ -3079,6 +3230,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   };
   const progressReporter: CommandReporter = {
     event(event) {
+      commandOptions.operationProgress?.event(event);
       if (progressController) return progressController.reporter.event(event);
       if (options.reporter) return forwardReporter(() => options.reporter!.event(event));
     },
@@ -3094,7 +3246,6 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const program = buildProgram(commandOptions, (text) => { stderr.push({ kind: 'legacy-diagnostic', text }); });
   const presentation = scanPresentation(program, awArgs);
   const json = presentation.json || presentation.progressJsonl;
-  if (presentation.progressJsonl && !presentation.noProgress) commandOptions.profileProgress = io.stderr;
   commandOptions.explicitJson = json;
   commandOptions.getUiContext = getUiContext;
   const verbose = presentation.verbose || options.diagnostics?.verbose === true;
@@ -3147,6 +3298,11 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
           ? 'Process cleanup could not be confirmed.'
           : 'The command was interrupted. Completed changes are retained in the result.' });
       }
+    }
+    const progress = commandOptions.operationProgress;
+    if (progress) {
+      progress.finish(result.status);
+      result.data = { ...result.data, operationId: progress.operationId };
     }
     const wireResult = result.command === 'dev.eval.materialize' && result.status !== 'success'
       ? { ...result, data: null } : result;
@@ -3247,6 +3403,12 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
           authoringNeedsConfirmation = true;
           throw Object.assign(new Error('Repeat the command with --yes to confirm the listed effects.'), { code: 'confirmationRequired' });
         }
+      }
+      const kind = isPublicResultCommandId(current) ? PROGRESS_COMMANDS[current] : undefined;
+      if (kind && presentation.progressJsonl && !presentation.noProgress) {
+        const { streamOperationProgress } = await import('./output/progress-jsonl.js');
+        commandOptions.operationProgress = streamOperationProgress(kind, io.stderr,
+          current === 'plugin.remove' || current === 'target.exclude');
       }
       const phase = isPublicResultCommandId(current) ? authorPhases[current] : undefined;
       if (phase) {

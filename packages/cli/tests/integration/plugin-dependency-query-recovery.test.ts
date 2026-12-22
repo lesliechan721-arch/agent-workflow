@@ -127,3 +127,26 @@ it.each(['user', 'project'] as const)('gives one recovery action for a foreign d
     { kind: 'manual', message: expect.stringContaining(`team/leaf / opencode / ${scope}`) },
   ]);
 });
+
+it('projects a dependency installation consistently for full and single-plugin status without adding an intent', async () => {
+  const { cli, install, env } = await fixture('generic');
+  await install('root', 'user');
+  for (const selectors of [[], ['team/leaf']]) {
+    const result = await cli('status', ...selectors, '--context', 'user');
+    expect(result.parseJsonStdout()).toMatchObject({ data: {
+      requirements: { declarations: [{ roots: ['team/root'] }] },
+      residualConfigs: [],
+      dependencyInstallations: [{ pluginId: 'team/leaf', requiredBy: ['team/root'], targetResults: [{
+        target: 'generic', physicalScope: 'user', summary: 'ready', installedVersion: '1.0.0',
+        expectedVersion: '1.0.0', blockerCodes: [], deliveryPath: expect.stringContaining('skills'),
+      }] }],
+    } });
+  }
+  expect((await cli('status', 'team/root')).parseJsonStdout()).toMatchObject({ data: { dependencyInstallations: [] } });
+  await fs.outputFile(path.join(env.AW_HOME!, 'plugin-config/team/leaf/config.json'), '{');
+  expect((await cli('status', 'team/leaf')).parseJsonStdout()).toMatchObject({ data: {
+    residualConfigs: [], dependencyInstallations: [{ pluginId: 'team/leaf', targetResults: [{
+      summary: 'blocked', blockerCodes: expect.arrayContaining(['configInvalid']),
+    }] }],
+  } });
+});

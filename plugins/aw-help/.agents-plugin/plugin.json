@@ -16,7 +16,7 @@
   "dependencies": [],
   "skills": "./skills",
   "marketplace": {
-    "category": "workflow",
+    "category": "utilities",
     "tags": [
       "aw",
       "help",

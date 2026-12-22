@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { runCliEntry } from '../helpers/cli-entry.js';
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
 import { createNativeToolReaderSource, normalizePluginCommand, type ConfigProfileDocumentV1 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -81,6 +83,19 @@ async function fixture(common = false) {
   const batch = { env, cwd, mode: 'apply' as const, context: 'user' as const, plugins, yes: true };
   return { batch, store, file, refresh, current, binding, live: () => readManagedCommandPackage(current.producer, env) };
 }
+
+it('rejects a multilayer patch that invalidates a saved reference in another plugin', async () => {
+  const { batch: { cwd, env }, file, store } = await fixture();
+  await writePluginConfigStore({ ...store('beta'), values: { selected: 'old' } });
+  const patch = async (key: string) => runCliEntry(['plugin', 'config', 'patch', 'team/alpha', '--value-stdin', '--json'],
+    { cwd, env, stdin: Readable.from([JSON.stringify({ layers: { common: { set: { mode: 'first' } },
+      platforms: { codex: { set: { registry: [{ key }] } } } } })]) });
+  const result = await patch('new');
+  expect(result.parseJsonStdout()).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'configReferenceInUse' })] });
+  expect(await fs.pathExists(file('alpha'))).toBe(false);
+  expect((await patch('old')).exitCode).toBe(0);
+  expect(await fs.readJson(file('alpha'))).toMatchObject({ common: { mode: 'first' }, platforms: { codex: { registry: [{ key: 'old' }] } } });
+});
 
 describe('profile batch preparation and recovery', () => {
   it.each([0, 1])('stops before store %i on abort and releases staging and the write lock', async (stop) => {
@@ -244,8 +259,8 @@ it('reconciles both native and generic deliveries after interruption, retains sa
     { binding: { kind: 'source' as const, sourceIdentity }, common: { set: { mode: 'updated' } } }]));
   const events: string[] = [];
   const batch = { ...options, plugins, mode: 'apply' as const,
-    onProgress(event: import('../../src/utils/plugin-config-batch-write.js').ConfigProfileApplyProgressEvent) {
-      if (event.stage === 'target') events.push(event.target + '/' + event.state);
+    onProgress(event: import('../../src/output/progress-jsonl.js').OperationProgressFrame) {
+      if (event.stage === 'deliver') events.push(event.target + '/' + event.status);
     } };
   const partial = await applyPluginConfigBatch({ ...batch, onBeforeStoreWrite(_, index) { if (index === 1) throw Error(); } });
   expect(partial.configWrite, JSON.stringify(partial)).toMatchObject({ state: 'partial', writtenPlugins: ['team/one'] });
@@ -257,7 +272,7 @@ it('reconciles both native and generic deliveries after interruption, retains sa
     const native = path.join([...codex.marketplaces.values()][0]!, 'plugins', name, 'skills', name, 'SKILL.md');
     for (const file of [generic, native]) expect(await fs.readFile(file, 'utf8')).toContain('updated');
   }
-  for (const target of ['codex', 'generic']) for (const state of ['pending', 'running', 'completed']) expect(events).toContain(target + '/' + state);
+  for (const target of ['codex', 'generic']) for (const state of ['pending', 'running', 'done']) expect(events).toContain(target + '/' + state);
   plugins['team/one']!.common.set.mode = 'pending';
   await applyPluginConfigBatch({ ...batch, mode: 'save-only' });
   expect((await applyPluginConfigBatch({ ...batch, mode: 'apply-only', dryRun: true })).upgradeBlockers).toEqual([]);
@@ -265,7 +280,7 @@ it('reconciles both native and generic deliveries after interruption, retains sa
     const controller = new AbortController();
     const receipt = projectConfigProfileApplyReceipt(await applyPluginConfigBatch({ ...batch, mode: 'apply-only',
       signal: controller.signal, onProgress(event) {
-        if (event.stage === 'target' && event.state === state) controller.abort();
+        if (event.stage === 'deliver' && event.status === state) controller.abort();
       } }));
     expect.soft(receipt, state).toMatchObject({ status: state === 'pending' ? 'failed' : 'partial',
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'operationInterrupted' })]),

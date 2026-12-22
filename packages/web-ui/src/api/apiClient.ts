@@ -4,9 +4,15 @@ import type {
   CliReceipt,
   CommandPackageSyncData,
   ConfigProfileApplyData,
-  ConfigProfileApplyProgressEventDto,
+  OperationProgressFrame,
   ConfigProfileApplyRequest,
-  ConfigProfileApplyStreamFrame,
+  OperationStreamFrame,
+  NetworkProxyRequest,
+  NetworkProxyView,
+  PickDirectoryRequest,
+  PickDirectoryResult,
+  PluginConfigPatchRequest,
+  TargetExclusionRequest,
   ConfigProfileDeleteData,
   ConfigProfileEditData,
   ConfigProfileEditRequest,
@@ -26,10 +32,19 @@ import type {
   SourceMutationData,
   SourceMutationRequest,
   SourceStatusData,
+  SourcesResponse,
   TargetListData,
   UiLocale,
   UiStateSnapshot,
 } from '../types.ts';
+
+export type ProgressListener = (frame: OperationProgressFrame) => void;
+type TargetsRequest = ContextQuery & {
+  targets: PlatformTarget[];
+  force?: boolean;
+  apply?: boolean;
+  yes?: boolean;
+};
 
 export type ProfileApplyStreamOutcome =
   | { kind: 'receipt'; receipt: CliReceipt<ConfigProfileApplyData> }
@@ -75,37 +90,114 @@ export function contextRefToQuery(ref: ActiveWorkContextRef): ContextQuery {
 export function createApiClient(options: ApiClientOptions) {
   const doFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
 
-  async function request<T>(
+  async function send(
     path: string,
-    init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
-  ): Promise<T> {
-    const token = options.getToken();
+    init: { method?: string; body?: unknown; signal?: AbortSignal },
+    stream = false,
+  ): Promise<Response> {
     const headers: Record<string, string> = {};
+    const token = options.getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
+    if (stream) headers.Accept = 'application/x-ndjson';
     if (init.body !== undefined) headers['Content-Type'] = 'application/json';
-
     const response = await doFetch(`/api${path}`, {
-      method: init.method ?? 'GET',
-      headers,
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-      signal: init.signal,
+      method: init.method ?? 'GET', headers,
+      body: JSON.stringify(init.body), signal: init.signal,
     });
-
     if (response.status === 401) {
       options.onUnauthorized?.();
       throw new ApiClientError(401, 'unauthorized');
     }
-
-    const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
     if (!response.ok) {
-      const code = typeof payload?.code === 'string' ? payload.code : 'requestFailed';
-      throw new ApiClientError(response.status, code);
+      const payload = await response.json().catch(() => null);
+      throw new ApiClientError(response.status, typeof payload?.code === 'string' ? payload.code : 'requestFailed');
     }
-    return payload as T;
+    return response;
+  }
+
+  async function request<T>(
+    path: string,
+    init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+  ): Promise<T> {
+    const response = await send(path, init);
+    return response.json();
+  }
+
+  async function streamNdjson<T extends object>(
+    path: string, body: object, signal?: AbortSignal, onProgress?: ProgressListener,
+  ): Promise<CliReceipt<T>> {
+    function terminal(receipt: CliReceipt<T>): CliReceipt<T> {
+      const result = receipt?.result;
+      if (!Number.isInteger(receipt?.exitCode) || !result?.data || typeof result.data !== 'object'
+        || !Array.isArray(result.diagnostics) || !['success', 'partial', 'blocked', 'failed'].includes(result.status)) {
+        throw new ApiClientError(0, 'streamDisconnected');
+      }
+      return receipt;
+    }
+    try {
+      const response = await send(path, { method: 'POST', body, signal }, true);
+      if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
+        return terminal(await response.json());
+      }
+      if (!response.body) throw new ApiClientError(0, 'streamDisconnected');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let operationId: string | undefined;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          buffer += decoder.decode(value, { stream: !done });
+          const lines = buffer.split('\n');
+          buffer = done ? '' : lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const frame: OperationStreamFrame<T> = JSON.parse(line);
+            if (frame.event === 'error') throw new ApiClientError(frame.status, frame.code);
+            if (frame.event === 'result') {
+              const resultId = frame.receipt.result.data.operationId;
+              if (operationId && resultId && resultId !== operationId) throw new ApiClientError(0, 'streamDisconnected');
+              return terminal(frame.receipt);
+            }
+            if (frame.event === 'progress' && frame.protocol === 'aw.progress.v1') {
+              operationId ??= frame.operationId;
+              if (frame.operationId === operationId) onProgress?.(frame);
+            }
+          }
+          if (done) throw new ApiClientError(0, 'streamDisconnected');
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    } catch (error) {
+      if (signal?.aborted || error instanceof ApiClientError) throw error;
+      throw new ApiClientError(0, 'streamDisconnected');
+    }
+  }
+
+  function preview<T extends object>(path: string, body: ContextQuery & { yes?: boolean }, signal?: AbortSignal) {
+    const { yes: _yes, ...payload } = body;
+    return request<CliReceipt<T>>(`${path}/preview`, { method: 'POST', body: payload, signal });
+  }
+
+  function configPath(sourceId: string, name: string): string {
+    return `/plugins/${encodeURIComponent(sourceId)}/${encodeURIComponent(name)}/config`;
   }
 
   return {
     request,
+
+    pickDirectory(body: PickDirectoryRequest = {}, signal?: AbortSignal) {
+      return request<PickDirectoryResult>('/fs/pick-directory', { method: 'POST', body, signal });
+    },
+
+    getProxy(signal?: AbortSignal) {
+      return request<CliReceipt<NetworkProxyView>>('/proxy', { signal });
+    },
+
+    putProxy(body: NetworkProxyRequest, signal?: AbortSignal) {
+      return request<CliReceipt<NetworkProxyView>>('/proxy', { method: 'PUT', body, signal });
+    },
 
     getBootstrap(signal?: AbortSignal): Promise<BootstrapResponse> {
       return request<BootstrapResponse>('/bootstrap', { signal });
@@ -114,7 +206,7 @@ export function createApiClient(options: ApiClientOptions) {
     patchUiState(patch: {
       locale?: UiLocale | null;
       onboardingDismissed?: boolean;
-      lastActiveContext?: ActiveWorkContextRef;
+      activeProjectRoot?: string | null;
     }): Promise<UiStateSnapshot> {
       return request<UiStateSnapshot>('/ui-state', { method: 'PATCH', body: patch });
     },
@@ -148,13 +240,20 @@ export function createApiClient(options: ApiClientOptions) {
       return request<CliReceipt<TargetListData>>(`/targets${buildContextParams(ctx)}`, { signal });
     },
 
-    setTargets(body: ContextQuery & {
-      targets: PlatformTarget[];
-      force?: boolean;
-      apply?: boolean;
-      yes?: boolean;
-    }): Promise<CliReceipt<TargetListData & LifecycleData>> {
-      return request<CliReceipt<TargetListData & LifecycleData>>('/targets', { method: 'POST', body });
+    previewTargets(body: TargetsRequest & { apply: true }, signal?: AbortSignal) {
+      return preview<TargetListData & LifecycleData>('/targets', body, signal);
+    },
+
+    setTargets(body: TargetsRequest, signal?: AbortSignal, onProgress?: ProgressListener) {
+      return streamNdjson<TargetListData & LifecycleData>('/targets', body, signal, onProgress);
+    },
+
+    previewTargetExclusion(body: TargetExclusionRequest, signal?: AbortSignal) {
+      return preview<TargetListData & LifecycleData>('/targets/exclusion', body, signal);
+    },
+
+    executeTargetExclusion(body: TargetExclusionRequest, signal?: AbortSignal, onProgress?: ProgressListener) {
+      return streamNdjson<TargetListData & LifecycleData>('/targets/exclusion', body, signal, onProgress);
     },
 
     getPlugins(
@@ -212,23 +311,20 @@ export function createApiClient(options: ApiClientOptions) {
       );
     },
 
-    patchPluginConfig(
-      sourceId: string,
-      pluginName: string,
-      body: ContextQuery & {
-        set?: Record<string, unknown>;
-        unset?: string[];
-        platform?: PlatformTarget;
-        apply?: boolean;
-        yes?: boolean;
-        scriptTimeoutMs?: number;
-      },
-      signal?: AbortSignal,
-    ): Promise<CliReceipt> {
-      return request<CliReceipt>(
-        `/plugins/${encodeURIComponent(sourceId)}/${encodeURIComponent(pluginName)}/config`,
-        { method: 'POST', body, signal },
-      );
+    previewPluginConfigPatch(sourceId: string, name: string, body: PluginConfigPatchRequest, signal?: AbortSignal) {
+      return preview<LifecycleData>(configPath(sourceId, name), body, signal);
+    },
+
+    patchPluginConfig(sourceId: string, name: string, body: PluginConfigPatchRequest, signal?: AbortSignal, onProgress?: ProgressListener) {
+      return streamNdjson<Record<string, unknown>>(configPath(sourceId, name), body, signal, onProgress);
+    },
+
+    previewPluginConfigPurge(sourceId: string, name: string, body: ContextQuery = {}, signal?: AbortSignal) {
+      return preview<LifecycleData>(configPath(sourceId, name) + '/purge', body, signal);
+    },
+
+    purgePluginConfig(sourceId: string, name: string, body: ContextQuery & { yes: true }, signal?: AbortSignal, onProgress?: ProgressListener) {
+      return streamNdjson<LifecycleData>(configPath(sourceId, name) + '/purge', body, signal, onProgress);
     },
 
     applyPluginConfig(
@@ -241,11 +337,9 @@ export function createApiClient(options: ApiClientOptions) {
         scriptTimeoutMs?: number;
       },
       signal?: AbortSignal,
+      onProgress?: ProgressListener,
     ): Promise<CliReceipt> {
-      return request<CliReceipt>(
-        `/plugins/${encodeURIComponent(sourceId)}/${encodeURIComponent(pluginName)}/config/apply`,
-        { method: 'POST', body, signal },
-      );
+      return streamNdjson(configPath(sourceId, pluginName) + '/apply', body, signal, onProgress);
     },
 
     resetPluginConfig(
@@ -258,32 +352,21 @@ export function createApiClient(options: ApiClientOptions) {
         scriptTimeoutMs?: number;
       },
       signal?: AbortSignal,
+      onProgress?: ProgressListener,
     ): Promise<CliReceipt> {
-      return request<CliReceipt>(
-        `/plugins/${encodeURIComponent(sourceId)}/${encodeURIComponent(pluginName)}/config/reset`,
-        { method: 'POST', body, signal },
-      );
+      return streamNdjson(configPath(sourceId, pluginName) + '/reset', body, signal, onProgress);
     },
 
-    previewLifecycle(body: LifecycleRequest, signal?: AbortSignal): Promise<CliReceipt<LifecycleData>> {
-      const { yes: _omitYes, ...previewBody } = body;
-      return request<CliReceipt<LifecycleData>>('/lifecycle/preview', {
-        method: 'POST',
-        body: previewBody,
-        signal,
-      });
+    previewLifecycle(body: LifecycleRequest, signal?: AbortSignal) {
+      return preview<LifecycleData>('/lifecycle', body, signal);
     },
 
-    executeLifecycle(body: LifecycleRequest, signal?: AbortSignal): Promise<CliReceipt<LifecycleData>> {
-      return request<CliReceipt<LifecycleData>>('/lifecycle/execute', {
-        method: 'POST',
-        body,
-        signal,
-      });
+    executeLifecycle(body: LifecycleRequest, signal?: AbortSignal, onProgress?: ProgressListener) {
+      return streamNdjson<LifecycleData>('/lifecycle/execute', body, signal, onProgress);
     },
 
-    getSources(signal?: AbortSignal): Promise<CliReceipt<SourceStatusData>> {
-      return request<CliReceipt<SourceStatusData>>('/sources', { signal });
+    getSources(signal?: AbortSignal): Promise<SourcesResponse> {
+      return request<SourcesResponse>('/sources', { signal });
     },
 
     checkSource(sourceId: string, signal?: AbortSignal): Promise<CliReceipt<SourceStatusData>> {
@@ -294,21 +377,12 @@ export function createApiClient(options: ApiClientOptions) {
       });
     },
 
-    previewSourceMutation(body: SourceMutationRequest, signal?: AbortSignal): Promise<CliReceipt<SourceMutationData>> {
-      const { yes: _omitYes, ...previewBody } = body;
-      return request<CliReceipt<SourceMutationData>>('/sources/preview', {
-        method: 'POST',
-        body: previewBody,
-        signal,
-      });
+    previewSourceMutation(body: SourceMutationRequest, signal?: AbortSignal) {
+      return preview<SourceMutationData>('/sources', body, signal);
     },
 
-    executeSourceMutation(body: SourceMutationRequest, signal?: AbortSignal): Promise<CliReceipt<SourceMutationData>> {
-      return request<CliReceipt<SourceMutationData>>('/sources/execute', {
-        method: 'POST',
-        body,
-        signal,
-      });
+    executeSourceMutation(body: SourceMutationRequest, signal?: AbortSignal, onProgress?: ProgressListener) {
+      return streamNdjson<SourceMutationData>('/sources/execute', body, signal, onProgress);
     },
 
     shutdownSession(): Promise<{ accepted: boolean; waitingForWrite: boolean }> {
@@ -423,114 +497,20 @@ export function createApiClient(options: ApiClientOptions) {
       id: string,
       body: ConfigProfileApplyRequest,
       handlers: {
-        onProgress?: (event: ConfigProfileApplyProgressEventDto) => void;
+        onProgress?: (event: OperationProgressFrame) => void;
         signal?: AbortSignal;
       } = {},
     ): Promise<ProfileApplyStreamOutcome> {
-      const token = options.getToken();
-      const headers: Record<string, string> = {
-        Accept: 'application/x-ndjson, application/json',
-        'Content-Type': 'application/json',
-      };
-      if (token) headers.Authorization = `Bearer ${token}`;
-
-      let response: Response;
       try {
-        response = await doFetch(`/api/profiles/${encodeURIComponent(id)}/apply`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-          signal: handlers.signal,
-        });
-      } catch (err) {
-        if (handlers.signal?.aborted) {
-          throw err;
-        }
-        return {
-          kind: 'streamDisconnected',
-          message: err instanceof Error ? err.message : undefined,
-        };
-      }
-
-      if (response.status === 401) {
-        options.onUnauthorized?.();
-        throw new ApiClientError(401, 'unauthorized');
-      }
-
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
-        const code = typeof payload?.code === 'string' ? payload.code : 'requestFailed';
-        throw new ApiClientError(response.status, code);
-      }
-
-      const contentType = response.headers.get('content-type') ?? '';
-      if (!contentType.includes('application/x-ndjson')) {
-        const receipt = await response.json().catch(() => null) as CliReceipt<ConfigProfileApplyData> | null;
-        if (!receipt) return { kind: 'streamDisconnected' };
+        const receipt = await streamNdjson<ConfigProfileApplyData>(
+          `/profiles/${encodeURIComponent(id)}/apply`, body, handlers.signal, handlers.onProgress,
+        );
         return { kind: 'receipt', receipt };
+      } catch (error) {
+        if (handlers.signal?.aborted || !(error instanceof ApiClientError) || error.status === 401) throw error;
+        if (error.code === 'streamDisconnected') return { kind: 'streamDisconnected' };
+        return { kind: 'error', code: error.code, status: error.status };
       }
-
-      if (!response.body) {
-        return { kind: 'streamDisconnected' };
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let terminal: ProfileApplyStreamOutcome | null = null;
-
-      const processLine = (rawLine: string): void => {
-        const line = rawLine.trim();
-        if (!line) return;
-        let parsed: ConfigProfileApplyStreamFrame | null = null;
-        try {
-          parsed = JSON.parse(line) as ConfigProfileApplyStreamFrame;
-        } catch {
-          return;
-        }
-        if (!parsed || typeof parsed !== 'object' || !('event' in parsed)) return;
-        if (parsed.event === 'progress') {
-          handlers.onProgress?.(parsed);
-        } else if (parsed.event === 'result') {
-          terminal = { kind: 'receipt', receipt: parsed.receipt };
-        } else if (parsed.event === 'error') {
-          terminal = {
-            kind: 'error',
-            code: parsed.code,
-            status: parsed.status,
-            message: parsed.message,
-          };
-        }
-      };
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let newlineIdx = buffer.indexOf('\n');
-          while (newlineIdx !== -1) {
-            const line = buffer.slice(0, newlineIdx);
-            buffer = buffer.slice(newlineIdx + 1);
-            processLine(line);
-            newlineIdx = buffer.indexOf('\n');
-          }
-        }
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-          processLine(buffer);
-        }
-      } catch (err) {
-        if (terminal) return terminal;
-        return {
-          kind: 'streamDisconnected',
-          message: err instanceof Error ? err.message : undefined,
-        };
-      } finally {
-        reader.releaseLock();
-      }
-
-      return terminal ?? { kind: 'streamDisconnected' };
     },
 
     previewCommandPackageSync(
@@ -550,10 +530,11 @@ export function createApiClient(options: ApiClientOptions) {
       packageName: string,
       body: ContextQuery & { yes: true },
       signal?: AbortSignal,
+      onProgress?: ProgressListener,
     ): Promise<CliReceipt<CommandPackageSyncData>> {
-      return request<CliReceipt<CommandPackageSyncData>>(
+      return streamNdjson<CommandPackageSyncData>(
         `/commands/${encodeURIComponent(sourceId)}/${encodeURIComponent(packageName)}/sync`,
-        { method: 'POST', body, signal },
+        body, signal, onProgress,
       );
     },
   };

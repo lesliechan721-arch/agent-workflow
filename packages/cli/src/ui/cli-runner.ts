@@ -8,7 +8,7 @@ import { isCommandResult, type CommandResult } from '../output/public-result.js'
 import { resolveCliPackageRoot } from '../utils/paths.js';
 import { createWindowsJobInvocation, prepareWindowsJobHelper } from '../utils/process-tree.js';
 import { ApiError, record } from './request.js';
-import type { CliReceipt, ConfigProfileApplyData, ConfigProfileApplyProgressEventDto } from './ui-contract.js';
+import type { CliReceipt, OperationProgressFrame } from './ui-contract.js';
 
 export interface CliInput {
   argv: readonly string[];
@@ -18,12 +18,12 @@ export interface CliInput {
   mutating: boolean;
 }
 
-type ProgressHandler = (event: ConfigProfileApplyProgressEventDto) => void;
+type ProgressHandler = (event: OperationProgressFrame) => void;
 
 export interface AwCliRunner {
   runJson<TData extends object = Record<string, unknown>>(input: CliInput):
     Promise<CliReceipt<TData>>;
-  runJsonStream(input: CliInput, onProgress: ProgressHandler): Promise<CliReceipt<ConfigProfileApplyData>>;
+  runJsonStream(input: CliInput, onProgress: ProgressHandler): Promise<CliReceipt>;
 }
 
 function progressLine(line: string, emit: ProgressHandler): void {
@@ -31,15 +31,19 @@ function progressLine(line: string, emit: ProgressHandler): void {
   try { value = JSON.parse(line); }
   catch { return; }
   if (!record(value)) return;
-  const { protocol, event, operationId, stage, state, target, message } = value;
-  if (protocol !== 'aw.progress.v1' || event !== 'progress' || typeof operationId !== 'string') return;
-  if (stage === 'target' && isPlatformTarget(target)
-    && (state === 'pending' || state === 'running' || state === 'completed' || state === 'failed' || state === 'blocked')) {
-    emit({ protocol, event, operationId, stage, target, state, ...(typeof message === 'string' ? { message } : {}) });
-  } else if ((stage === 'preflight' || stage === 'writing')
-    && (state === 'running' || state === 'completed' || state === 'failed')) {
-    emit({ protocol, event, operationId, stage, state });
-  }
+  const { protocol, event, operationId, operationKind, stage, status, target, pluginId, current, total, detailKey } = value;
+  if (protocol !== 'aw.progress.v1' || event !== 'progress' || typeof operationId !== 'string' || !operationId
+    || !(operationKind === 'lifecycle' || operationKind === 'source' || operationKind === 'config'
+      || operationKind === 'profile' || operationKind === 'target' || operationKind === 'command-package')
+    || !(stage === 'preflight' || stage === 'source-sync' || stage === 'config-write'
+      || stage === 'deliver' || stage === 'cleanup' || stage === 'verify')
+    || !(status === 'pending' || status === 'running' || status === 'done' || status === 'failed' || status === 'blocked')
+    || target !== undefined && !isPlatformTarget(target)
+    || pluginId !== undefined && typeof pluginId !== 'string'
+    || detailKey !== undefined && typeof detailKey !== 'string'
+    || current !== undefined && !(typeof current === 'number' && Number.isSafeInteger(current) && current >= 0)
+    || total !== undefined && !(typeof total === 'number' && Number.isSafeInteger(total) && total >= 0)) return;
+  emit({ protocol, event, operationId, operationKind, stage, status, pluginId, target, current, total, detailKey });
 }
 
 const outputLimit = 32 * 1024 * 1024;

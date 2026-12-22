@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
+import { maskProxyText, proxyCredentials } from '../runtime/adapter-environment.mjs';
 import { RuntimeError } from '../runtime/contracts.mjs';
 import { INTROSPECTION_MAX_BYTES } from './protocol.mjs';
 
@@ -28,6 +29,20 @@ export async function runProbeProcess(invocation, {
   input, onLine, gracefulStop = false, maxOutputBytes = INTROSPECTION_MAX_BYTES, maxStderrBytes = 0, containment,
 } = {}) {
   if (signal.aborted) throw timeoutError();
+  const childEnv = invocation.env ?? env ?? process.env;
+  const credentials = proxyCredentials(childEnv);
+  const mask = (value) => {
+    if (!credentials.length) return value;
+    // JSON escapes disappear before matching. Only values can be rewritten,
+    // even if a credential happens to be a protocol key such as "result".
+    try {
+      return JSON.stringify(JSON.parse(value, (_, entry) =>
+        typeof entry === 'string' ? maskProxyText(entry, credentials) : entry));
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return maskProxyText(value, credentials);
+    }
+  };
   const windowsJob = Boolean(containment) && process.platform === 'win32';
   const ownedGroup = Boolean(containment) && !windowsJob;
   let { command, args } = invocation;
@@ -46,7 +61,7 @@ export async function runProbeProcess(invocation, {
     let child;
     try {
       child = spawn(command, args, {
-        cwd, env: invocation.env ?? env, shell: false, windowsHide: true, detached: ownedGroup,
+        cwd, env: childEnv, shell: false, windowsHide: true, detached: ownedGroup,
         stdio: [input === undefined && !onLine ? 'ignore' : 'pipe', 'pipe', maxStderrBytes > 0 ? 'pipe' : 'ignore'],
       });
     } catch { reject(launchError()); return; }
@@ -76,7 +91,7 @@ export async function runProbeProcess(invocation, {
     const abort = () => stop(timeoutError());
     const send = (frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
     const readLine = (line) => {
-      result = onLine(line.replace(/\r$/, ''), send);
+      result = onLine(mask(line.replace(/\r$/, '')), send);
       if (result !== undefined) {
         if (gracefulStop) child.stdin.end();
         else stop();
@@ -131,7 +146,7 @@ export async function runProbeProcess(invocation, {
           if (tail) readLine(tail);
         }
         if (stderrDecoder) stderr = utf8Tail(stderr + stderrDecoder.decode(), maxStderrBytes);
-        resolve({ stdout: onLine ? '' : decoder.decode(Buffer.concat(chunks, size)), ...(maxStderrBytes > 0 ? { stderr } : {}), code, signal: exitSignal, result });
+        resolve({ stdout: onLine ? '' : mask(decoder.decode(Buffer.concat(chunks, size))), ...(maxStderrBytes > 0 ? { stderr: mask(stderr) } : {}), code, signal: exitSignal, result });
       } catch (error) { reject(error instanceof RuntimeError ? error : outputError()); }
     });
     signal.addEventListener('abort', abort, { once: true });

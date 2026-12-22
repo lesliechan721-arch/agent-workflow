@@ -82,14 +82,22 @@ function makeConfigResponse(overrides?: {
   };
 }
 
-describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&Apply, sensitive 3-state, async suggestions, corrupt store)', () => {
+describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save&Apply, sensitive 3-state, async suggestions, corrupt store)', () => {
   afterEach(() => cleanup());
 
-  it('enforces single-layer dirty lock on layer switch and handles Save only vs Save & Apply confirmation + partial retry', async () => {
+  it('preserves drafts on layer switch and handles Save only vs Save & Apply confirmation + partial retry', async () => {
     const getPluginConfig = vi.fn(async () => makeConfigResponse());
-    let patchCallCount = 0;
+    const previewPluginConfigPatch = vi.fn(async () => ({
+      exitCode: 0,
+      result: {
+        status: 'success', diagnostics: [], data: {
+          confirmation: { required: true, provided: false, effects: [
+            { code: 'replaceSharedOutput', message: 'Updates shared runtime config.', impact: 'shared' },
+          ] },
+        },
+      },
+    }));
     const patchPluginConfig = vi.fn(async (_s: string, _p: string, body: Record<string, unknown>) => {
-      patchCallCount += 1;
       // 1st call: Save only
       if (body.apply === false) {
         return {
@@ -104,27 +112,7 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
           },
         };
       }
-      // 2nd call: Save & Apply without yes -> returns confirmationRequired
-      if (!body.yes) {
-        return {
-          exitCode: 3,
-          result: {
-            schemaVersion: 2,
-            command: 'plugin.config.patch',
-            status: 'blocked' as const,
-            data: {
-              confirmation: {
-                required: true,
-                provided: false,
-                effects: [{ code: 'replaceSharedOutput', message: 'Updates shared runtime config.', impact: 'shared' }],
-              },
-            },
-            diagnostics: [{ code: 'confirmationRequired', severity: 'warning', message: 'Confirmation needed.' }],
-            nextActions: [],
-          },
-        };
-      }
-      // 3rd call: Save & Apply with yes:true -> saved OK, codex ready, claude unconfirmed (partial)
+      expect(body.yes).toBe(true);
       return {
         exitCode: 4,
         result: {
@@ -170,6 +158,7 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
       getPluginConfig,
       postPluginConfigSuggestions: vi.fn(),
       patchPluginConfig,
+      previewPluginConfigPatch,
       applyPluginConfig,
       resetPluginConfig: vi.fn(),
     } as unknown as ApiClient;
@@ -194,33 +183,35 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
     const endpointInput = (await screen.findByLabelText('API Endpoint')) as HTMLInputElement;
     // Lightweight plugin omits tab bar
     expect(screen.queryByRole('tablist')).toBeNull();
-    // Bottom bar absent when clean
+    // Clean workspace has no unsaved changes region
     expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull();
 
     // Edit -> dirty bar appears
     fireEvent.change(endpointInput, { target: { value: 'https://staging.example.com' } });
     expect(screen.getByRole('region', { name: 'Unsaved changes' })).toBeTruthy();
 
-    // Single-layer dirty lock: switching layer while dirty opens confirmation dialog
-    const layerSelect = screen.getByLabelText('Applies to:') as HTMLSelectElement;
-    fireEvent.change(layerSelect, { target: { value: 'codex' } });
-    const lockDialog = screen.getByRole('dialog');
-    expect(within(lockDialog).getByText('Unsaved changes on this layer')).toBeTruthy();
-    // Stay on this layer preserves edits and keeps layer at 'all'
-    fireEvent.click(within(lockDialog).getByRole('button', { name: 'Stay on this layer' }));
-    expect(layerSelect.value).toBe('all');
-    expect(endpointInput.value).toBe('https://staging.example.com');
+    fireEvent.click(screen.getByRole('button', { name: /^Codex/ }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((await screen.findByLabelText('API Endpoint') as HTMLInputElement).value).toBe('https://staging.example.com');
+    fireEvent.click(screen.getByRole('button', { name: /^Shared settings/ }));
+    expect((await screen.findByLabelText('API Endpoint') as HTMLInputElement).value).toBe('https://staging.example.com');
 
     // Save only -> calls apply: false and explicitly reports "Saved, not yet applied"
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    expect(patchPluginConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     expect(await screen.findByText('Saved, not yet applied')).toBeTruthy();
+    fireEvent.click(screen.getByText('Close'));
+    const banner = within((await screen.findByText('Saved, not yet applied')).parentElement!);
+    expect(banner.getByRole('button', { name: 'Apply now' })).toBeTruthy();
+    expect(banner.getByRole('button', { name: 'Dismiss' })).toBeTruthy();
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
       'demo',
       expect.objectContaining({
-        set: { endpoint: 'https://staging.example.com' },
+        layers: { common: { set: { endpoint: 'https://staging.example.com' } } },
         apply: false,
-      }),
+      }), expect.any(AbortSignal), expect.any(Function),
     );
 
     // Edit again and click Save & apply -> confirmation modal -> confirm -> partial receipt + Retry apply
@@ -230,13 +221,17 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
     fireEvent.click(screen.getByRole('button', { name: 'Save & apply' }));
 
     const confirmDialog = await screen.findByRole('dialog');
-    expect(within(confirmDialog).getByText('Updates shared runtime config.')).toBeTruthy();
-    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Confirm & continue' }));
+    expect(await within(confirmDialog).findByText('Replace shared files')).toBeTruthy();
+    expect(within(confirmDialog).getByText(/Updates shared runtime config/).closest('details')?.open).toBe(false);
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Confirm save & apply' }));
 
-    expect(await screen.findByText(/Saved, but some Agents are unconfirmed or failed/)).toBeTruthy();
+    expect(await within(confirmDialog).findByText('Saved, not yet applied')).toBeTruthy();
+    const retryBanner = within(within(confirmDialog).getByText('Saved, not yet applied').parentElement!);
+    expect(retryBanner.getByRole('button', { name: 'Retry apply' })).toBeTruthy();
     expect(screen.getByText('Codex · Applied')).toBeTruthy();
     expect(screen.getByText('Claude Code · Unconfirmed')).toBeTruthy();
-    expect(patchCallCount).toBe(3);
+    expect(previewPluginConfigPatch).toHaveBeenCalledTimes(1);
+    expect(patchPluginConfig).toHaveBeenCalledTimes(2);
 
     // Retry apply targets ONLY the failed/unconfirmed Agent (claude)
     fireEvent.click(screen.getByRole('button', { name: 'Retry apply' }));
@@ -244,7 +239,7 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
       expect(applyPluginConfig).toHaveBeenCalledWith(
         'official',
         'demo',
-        expect.objectContaining({ targets: ['claude'] }),
+        expect.objectContaining({ targets: ['claude'] }), expect.any(AbortSignal), expect.any(Function),
       );
     });
     expect(await screen.findByText('Saved and applied to all Agents')).toBeTruthy();
@@ -300,17 +295,19 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
 
     // Submit -> sends plaintext in set payload and immediately wipes React memory
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => {
       expect(patchPluginConfig).toHaveBeenCalledWith(
         'official',
         'demo',
         expect.objectContaining({
-          set: { apiToken: 'super-secret-token-999' },
+          layers: { common: { set: { apiToken: 'super-secret-token-999' } } },
           apply: false,
-        }),
+        }), expect.any(AbortSignal), expect.any(Function),
       );
     });
 
+    fireEvent.click(await screen.findByText('Close'));
     // Re-opening "Set new value" must start completely empty (plaintext wiped!)
     fireEvent.click(screen.getByRole('button', { name: 'Set new value' }));
     expect((screen.getByLabelText('New value') as HTMLInputElement).value).toBe('');
@@ -318,14 +315,15 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
     // Clear override sends key in unset
     fireEvent.click(screen.getByRole('button', { name: 'Clear override' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => {
       expect(patchPluginConfig).toHaveBeenCalledWith(
         'official',
         'demo',
         expect.objectContaining({
-          unset: ['apiToken'],
+          layers: { common: { unset: ['apiToken'] } },
           apply: false,
-        }),
+        }), expect.any(AbortSignal), expect.any(Function),
       );
     });
   });
@@ -373,13 +371,14 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
       />,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Pick endpoint' }));
+    await screen.findByText('Pick endpoint');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(postPluginConfigSuggestions).toHaveBeenCalledTimes(1);
     const firstBody = postPluginConfigSuggestions.mock.calls[0]![2] as Record<string, unknown>;
     expect(firstBody.fieldPath).toBe('endpoint');
     expect('locale' in firstBody).toBe(false);
 
-    // Rerender with zh-CN locale while modal is open -> does NOT fire extra locale-mutated call
+    // Rerender with zh-CN locale while recommendations load -> does NOT fire extra locale-mutated call
     rerender(
       <ConfigWorkspace
         pluginId="official/demo"
@@ -399,7 +398,7 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
     expect(postPluginConfigSuggestions).toHaveBeenCalledTimes(1);
 
     // Trigger manual refresh -> creates request #2 (aborts #1)
-    fireEvent.click(screen.getByRole('button', { name: '刷新推荐' }));
+    fireEvent.click(await screen.findByRole('button', { name: '刷新推荐' }));
     expect(postPluginConfigSuggestions).toHaveBeenCalledTimes(2);
     const secondBody = postPluginConfigSuggestions.mock.calls[1]![2] as Record<string, unknown>;
     expect(secondBody).toEqual(firstBody);
@@ -510,7 +509,7 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
 
     // Corrupted store recovery panel appears instead of broken field editors
     expect(await screen.findByText('Saved configuration is corrupted')).toBeTruthy();
-    expect(screen.getByText('configStoreInvalid')).toBeTruthy();
+    expect(screen.getByText('configStoreInvalid').closest('details')?.open).toBe(false);
     expect(screen.queryByLabelText('API Endpoint')).toBeNull();
 
     // Reset layer -> confirm -> reloads clean fields
@@ -523,7 +522,7 @@ describe('ConfigWorkspace critical operational flows (dirty lock, Save vs Save&A
       expect(resetPluginConfig).toHaveBeenCalledWith(
         'official',
         'cmd-tool',
-        expect.objectContaining({ yes: true }),
+        expect.objectContaining({ yes: true }), expect.any(AbortSignal), expect.any(Function),
       );
     });
     expect(await screen.findByLabelText('API Endpoint')).toBeTruthy();

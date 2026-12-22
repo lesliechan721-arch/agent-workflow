@@ -15,7 +15,7 @@
   ],
   "skills": "./skills",
   "marketplace": {
-    "category": "workflow",
+    "category": "utilities",
     "strict": true,
     "policy": {
       "installation": "AVAILABLE",

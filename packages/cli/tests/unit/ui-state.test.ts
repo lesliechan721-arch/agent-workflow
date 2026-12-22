@@ -62,3 +62,26 @@ it('uses the shortest distinct parent suffix for matching repo names and retains
   ]);
   expect(projects[0]?.availability).toBe('missing');
 });
+
+it('migrates old active projects only while usable and persists a cleared selection', async () => {
+  const root = path.resolve('demo');
+  await fs.mkdir(path.join(root, '.git'), { recursive: true });
+  const open = () => openUiState(process.cwd(), process.env);
+  const file = path.join(process.env.AW_HOME!, 'ui-state.json');
+  const added = await (await open()).update('POST', '/api/projects/resolve', { path: root });
+  const legacy = { ...added.uiState, locale: 'en', activeProjectRoot: undefined };
+  const project = { kind: 'project', projectRoot: root };
+  for (const ref of ['user', project]) {
+    await fs.writeFile(file, JSON.stringify({ ...legacy, lastActiveContext: ref }));
+    const state = await open();
+    const activeProjectRoot = ref === 'user' ? null : root;
+    expect(await state.snapshot()).toMatchObject({ activeProjectRoot, uiState: { locale: 'en', activeProjectRoot } });
+    await state.update('PATCH', '/api/ui-state', { activeProjectRoot: null });
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).not.toHaveProperty('lastActiveContext');
+    expect(await (await open()).snapshot()).toMatchObject({ activeProjectRoot: null, projects: [{ projectRoot: root }] });
+  }
+  await fs.writeFile(file, JSON.stringify({ ...legacy, lastActiveContext: project }));
+  await fs.rmdir(path.join(root, '.git'));
+  expect(await (await open()).snapshot()).toMatchObject({ activeProjectRoot: null, uiState: { activeProjectRoot: null },
+    projects: [{ projectRoot: root, availability: 'notRepository' }] });
+});

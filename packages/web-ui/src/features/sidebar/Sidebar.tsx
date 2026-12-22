@@ -5,7 +5,7 @@ import { getMessages } from '../../i18n/messages.ts';
 import type { ActiveWorkContextRef, ProjectHistoryEntry, UiLocale } from '../../types.ts';
 import styles from './Sidebar.module.css';
 
-export type NavSection = 'explore' | 'installed' | 'agents' | 'profiles' | 'sources';
+export type NavSection = 'plugins' | 'agents' | 'profiles' | 'sources';
 
 interface SidebarProps {
   locale: UiLocale;
@@ -54,7 +54,10 @@ export function Sidebar({
   const hasOverflow = ordered.length > DEFAULT_VISIBLE_PROJECTS;
   const visibleProjects = expanded ? ordered : ordered.slice(0, DEFAULT_VISIBLE_PROJECTS);
 
-  const isUserActive = !selectedUnavailableProject && activeContext === 'user';
+  const destinations = [
+    ['plugins', m.navPlugins], ['profiles', m.navProfiles],
+    ['agents', m.navAgents], ['sources', m.navSources],
+  ] as const;
 
   return (
     <aside className={styles.sidebar} aria-label={m.navPrimaryAria}>
@@ -68,74 +71,19 @@ export function Sidebar({
       </div>
 
       <nav className={styles.navList} aria-label={m.navPrimaryAria}>
-        <button
-          type="button"
-          className={styles.navItem}
-          aria-current={activeNav === 'explore' ? 'page' : undefined}
-          onClick={() => onSelectNav('explore')}
-        >
-          <span className={styles.navItemLeft}>
-            <Icon name="explore" size="sm" />
-            <span>{m.navExplore}</span>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className={styles.navItem}
-          aria-current={activeNav === 'installed' ? 'page' : undefined}
-          onClick={() => onSelectNav('installed')}
-        >
-          <span className={styles.navItemLeft}>
-            <Icon name="installed" size="sm" />
-            <span>{m.navInstalled}</span>
-          </span>
-          {hasInstalledAttention ? (
-            <span className="status-dot status-dot-warn" aria-hidden="true" />
-          ) : hasInstalledUpdates ? (
-            <span className="status-dot status-dot-update" aria-hidden="true" />
-          ) : null}
-        </button>
-
-        <button
-          type="button"
-          className={styles.navItem}
-          aria-current={activeNav === 'agents' ? 'page' : undefined}
-          onClick={() => onSelectNav('agents')}
-        >
-          <span className={styles.navItemLeft}>
-            <Icon name="agents" size="sm" />
-            <span>{m.navAgents}</span>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className={styles.navItem}
-          aria-current={activeNav === 'profiles' ? 'page' : undefined}
-          onClick={() => onSelectNav('profiles')}
-        >
-          <span className={styles.navItemLeft}>
-            <Icon name="profiles" size="sm" />
-            <span>{m.navProfiles}</span>
-          </span>
-        </button>
+        {destinations.map(([id, title]) => (
+          <button key={id} type="button" className={styles.navItem}
+            aria-current={activeNav === id ? 'page' : undefined} onClick={() => onSelectNav(id)}>
+            <span className={styles.navItemLeft}><Icon name={id} size="md" />{title}</span>
+            {id === 'plugins' && (hasInstalledAttention || hasInstalledUpdates) && (
+              <span className={`status-dot ${hasInstalledAttention ? 'status-dot-warn' : 'status-dot-update'}`} aria-hidden="true" />
+            )}
+          </button>
+        ))}
       </nav>
 
       <div className={styles.sideLabel}>{m.sideProjects}</div>
       <div className={styles.projectList}>
-        <div className={`${styles.spaceRow} ${isUserActive ? styles.spaceRowActive : ''}`}>
-          <button
-            type="button"
-            className={styles.spaceBtn}
-            aria-current={isUserActive ? 'true' : undefined}
-            onClick={onSelectUserContext}
-          >
-            <Icon name="globe" size="sm" />
-            <span className={styles.spaceName}>{m.allProjects}</span>
-          </button>
-        </div>
-
         {visibleProjects.map((project) => {
           const unavailable = project.availability !== 'ready';
           const isActive = selectedUnavailableProject
@@ -149,25 +97,27 @@ export function Sidebar({
               <button
                 type="button"
                 className={styles.spaceBtn}
-                title={project.projectRoot}
-                aria-current={isActive ? 'true' : undefined}
-                onClick={() => onSelectProject(project)}
+                title={unavailable
+                  ? `${project.availability === 'missing' ? m.projectMissingTag : m.projectNotRepoTag} · ${project.projectRoot}`
+                  : project.projectRoot}
+                aria-pressed={isActive}
+                onClick={() => isActive ? onSelectUserContext() : onSelectProject(project)}
               >
                 <Icon name="folder" size="sm" />
                 <span className={styles.spaceName}>{project.label}</span>
+                {isActive && <Icon name="check" size="xs" />}
               </button>
               <span className={styles.spaceAux}>
-                {unavailable ? (
-                  <button
-                    type="button"
-                    className={`${styles.spaceIconBtn} ${styles.spaceIconBtnDanger}`}
-                    aria-label={`${m.removeProjectRecord}: ${project.label}`}
-                    title={m.removeProjectRecord}
-                    onClick={() => onRemoveProjectRecord(project)}
-                  >
-                    <Icon name="close" size="xs" />
-                  </button>
-                ) : (
+                <button
+                  type="button"
+                  className={`${styles.spaceIconBtn} ${styles.spaceIconBtnDanger}`}
+                  aria-label={`${m.removeProjectRecord}: ${project.label}`}
+                  title={m.removeProjectRecord}
+                  onClick={() => onRemoveProjectRecord(project)}
+                >
+                  <Icon name="close" size="xs" />
+                </button>
+                {!unavailable && (
                   <button
                     type="button"
                     className={`${styles.spaceIconBtn} ${project.pinned ? styles.spaceIconBtnPinned : ''}`}
@@ -184,6 +134,11 @@ export function Sidebar({
           );
         })}
 
+        {activeContext !== 'user' && (
+          <button type="button" className={styles.addSpace} onClick={onSelectUserContext}>
+            <Icon name="close" size="sm" />{m.clearProject}
+          </button>
+        )}
         {hasOverflow ? (
           <button
             type="button"
@@ -202,17 +157,6 @@ export function Sidebar({
       </div>
 
       <div className={styles.sideFooter}>
-        <button
-          type="button"
-          className={styles.navItem}
-          aria-current={activeNav === 'sources' ? 'page' : undefined}
-          onClick={() => onSelectNav('sources')}
-        >
-          <span className={styles.navItemLeft}>
-            <Icon name="sources" size="sm" />
-            <span>{m.navSources}</span>
-          </span>
-        </button>
         <div className={styles.sideUtil}>
           <button
             type="button"
@@ -220,7 +164,7 @@ export function Sidebar({
             onClick={onToggleLocale}
             aria-label={m.langToggleAria}
           >
-            {m.langToggleLabel}
+            <Icon name="globe" size="sm" />{m.langToggleLabel}
           </button>
           <button
             type="button"

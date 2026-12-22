@@ -1,3 +1,4 @@
+import fs from 'fs-extra';
 import { readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -36,6 +37,61 @@ function fixtureOptions() {
 // Windows uses the same script boundary with the packaged Job helper, which
 // requires the candidate package setup outside ordinary source tests.
 describe.skipIf(process.platform === 'win32')('config suggestions script boundary', () => {
+  it('applies the global proxy without publishing credentials in suggestions', async () => {
+    const options = fixtureOptions();
+    const { layout } = getCurrentSourceTestIsolation();
+    await fs.outputJson(path.join(layout.awHomeDir, 'network-proxy.json'), {
+      schemaVersion: 1, kind: 'aw-network-proxy', global: { mode: 'custom', proxy: { url: 'http://name:fixture-password@proxy:8080' } }, agents: {},
+    });
+    await writeFile(path.join(layout.rootDir, options.entry), `
+      const url = new URL(process.env.HTTPS_PROXY);
+      console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{ title: url.password, value: url.host }], message: process.env.HTTPS_PROXY }));
+    `);
+    const result = await runPluginConfigSuggestions(options);
+    expect(result).toMatchObject({ status: 'ok', items: [{ value: 'proxy:8080' }] });
+    expect(JSON.stringify(result)).not.toContain('fixture-password');
+  });
+
+  it('protects raw and decoded credentials from every agent endpoint without dropping model patches', async () => {
+    const options = fixtureOptions();
+    const { layout } = getCurrentSourceTestIsolation();
+    await fs.outputJson(path.join(layout.awHomeDir, 'network-proxy.json'), {
+      schemaVersion: 1, kind: 'aw-network-proxy', global: { mode: 'inherit' },
+      agents: {
+        codex: { mode: 'custom', proxy: { url: 'https://model:Pass123%22xyz@localhost' } },
+        pi: { mode: 'custom', proxy: { httpsProxy: 'https://data:Another%40value@localhost' } },
+      },
+    });
+    await writeFile(path.join(layout.rootDir, options.entry), `
+      console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{
+        title: 'Sample', set: { model: 'sample-v1' },
+        description: 'Pass123%22xyz Pass123"xyz Another%40value Another@value',
+      }] }));
+    `);
+    const result = await runPluginConfigSuggestions({ ...options, request: {
+      ...options.request, kind: 'object', targets: ['model'],
+    } });
+    expect(result).toMatchObject({ status: 'ok', items: [{ set: { model: 'sample-v1' } }] });
+    expect(JSON.stringify(result)).not.toMatch(/Pass123|Another/);
+  });
+
+  it('keeps sample-v1 with short proxy credentials but masks the URL and standalone password', async () => {
+    const options = fixtureOptions();
+    const { layout } = getCurrentSourceTestIsolation();
+    await fs.outputJson(path.join(layout.awHomeDir, 'network-proxy.json'), {
+      schemaVersion: 1, kind: 'aw-network-proxy', global: { mode: 'custom', proxy: { url: 'https://u:p@localhost:8091' } }, agents: {},
+    });
+    await writeFile(path.join(layout.rootDir, options.entry), `
+      console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [
+        { title: 'Sample', value: 'sample-v1', description: process.env.HTTPS_PROXY + ' p' },
+        { title: 'Unsafe', value: 'p' },
+      ] }));
+    `);
+    expect(await runPluginConfigSuggestions(options)).toMatchObject({
+      status: 'ok', items: [{ value: 'sample-v1', title: 'Sample', description: 'https://***@localhost:8091 [REDACTED]' }],
+    });
+  });
+
   it('passes a single JSON request, filters AW controls, and publishes only safe valid items', async () => {
     const options = fixtureOptions();
     await writeFile(path.join(options.request.providerPlugin.rootDir, options.entry), `
@@ -228,6 +284,14 @@ describe.skipIf(process.platform === 'win32')('config suggestions script boundar
       await result.catch(() => undefined);
     }
   });
+});
+
+it('preserves the masked URL when credentials coincide with the scheme, host, port or mask', () => {
+  const proxyCredentials = ['https', 'localhost', '8091', '***'];
+  const result = projectConfigSuggestionsResponse({
+    schemaVersion: 2, status: 'ok', items: [], message: 'https://https:localhost@localhost:8091 ' + proxyCredentials.join(' '),
+  }, [], { kind: 'scalar', mode: 'cache', proxyCredentials });
+  expect(result.message).toBe('https://***@localhost:8091 [REDACTED] [REDACTED] [REDACTED] [REDACTED]');
 });
 
 describe('suggestions v2 object projection', () => {

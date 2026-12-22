@@ -14,7 +14,7 @@ import type { CommandManagementResult } from '../commands/managed-commands.js';
 import type { PluginCapabilitiesResult } from '../commands/plugin-capabilities.js';
 import type { PortableMaterializeReceipt } from '../portable/commands.js';
 import type { RecoveryReceipt } from '../recovery/receipt.js';
-import { projectDeploymentNotices, projectLifecycleResults } from '../commands/public-lifecycle-result.js';
+import { emptyLifecycleChanges, projectDeploymentNotices, projectLifecycleResults } from '../commands/public-lifecycle-result.js';
 import { deriveConfigRecoveryFrontier, deriveRecoveryFrontier, projectPublicNextAction, safeRecoveryDetail } from '../lifecycle/recovery-advisor.js';
 import { isDeliveryNoticeCode } from './component-delivery.js';
 import { projectSkillInvocationDiagnostics } from './skill-invocation-notices.js';
@@ -323,7 +323,7 @@ function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'
       const data: RecordValue = pick(r, ['scope', 'policy', 'preferencesChanged', 'allSatisfied', 'inSync', 'outputsMayHaveChanged']);
       if (r.policy) data.policy = pick(record(r.policy), ['schemaVersion', 'targets', 'exclusions']);
       if (Array.isArray(r.availability)) data.availability = list(r.availability).map((entry) => ({
-        ...pick(entry, ['id', 'platform', 'displayName', 'selected', 'availability', 'recovery']),
+        ...pick(entry, ['id', 'platform', 'displayName', 'selected', 'minimumVersion', 'availability', 'recovery']),
         installations: list(entry.installations).map((product) => pick(product, ['id', 'product', 'version', 'availability', 'reasonCodes', 'entry'])),
         diagnostics: list(entry.diagnostics).map((item) => diagnostic(item, 'warning')),
       }));
@@ -363,7 +363,7 @@ function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'
       for (const entry of list(record(r.effective).issues)) diagnostics.push(diagnostic({ ...entry, code: entry.code ?? entry.type ?? 'configInvalid' }, 'error', {
         ...(typeof r.pluginId === 'string' ? { pluginId: r.pluginId } : {}), ...(typeof entry.key === 'string' ? { field: entry.key } : {}),
       }));
-      mapField(data, 'affectedFields', (entry) => pick(entry, ['key', 'title', 'kind', 'reserved', 'action', 'scope', 'valueState', 'stale']));
+      mapField(data, 'affectedFields', (entry) => pick(entry, ['key', 'layer', 'title', 'kind', 'reserved', 'action', 'scope', 'valueState', 'stale']));
       return data;
     }
     case 'dev.review.inspect': case 'dev.review.prepare': {
@@ -576,6 +576,10 @@ export function projectReceipt(command: string, input: unknown, options: {
   if (r.error || r.ok === false && r.message) diagnostics.push(diagnostic({ code: r.code, message: r.error ?? r.message }, 'error', subject, authorRoots));
   if (Array.isArray(r.warnings)) diagnostics.push(...r.warnings.map((entry) => diagnostic(entry, 'warning', subject, authorRoots)));
   const data = projectData(command, r, diagnostics);
+  if (r.dryRun === true && (command.startsWith('target.') || command === 'plugin.config.patch')) {
+    data.dryRun = true;
+    data.changes = emptyLifecycleChanges();
+  }
   if (command.startsWith('source.') && r.dryRun === true) {
     data.dryRun = true;
     data.impact ??= null;

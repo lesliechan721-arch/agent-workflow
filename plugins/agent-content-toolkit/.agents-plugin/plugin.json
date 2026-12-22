@@ -15,7 +15,7 @@
   ],
   "skills": "./skills",
   "marketplace": {
-    "category": "workflow",
+    "category": "authoring",
     "strict": true,
     "policy": {
       "installation": "AVAILABLE",

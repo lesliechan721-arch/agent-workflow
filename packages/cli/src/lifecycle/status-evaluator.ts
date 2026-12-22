@@ -1,4 +1,4 @@
-import type { RootSatisfactionState, RootSummaryState, RootTargetStatus as WireRootTargetStatus } from '../ui/ui-contract.js';
+import type { DependencyInstallation, RootSatisfactionState, RootSummaryState, RootTargetStatus as WireRootTargetStatus } from '../ui/ui-contract.js';
 import type { CommandPluginObservation } from './command-plugins.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import { projectComponentDelivery, isDeliveryNoticeCode } from '../output/component-delivery.js';
@@ -122,6 +122,7 @@ export interface WorldObservation {
 }
 
 export interface StatusReport {
+  readonly dependencyInstallations: DependencyInstallation[];
   /** Declared targets in the selection, used for lifecycle results and counts. */
   readonly rootResults: readonly RootTargetStatus[];
   /** Status rows including explicitly selected dependency providers. */
@@ -689,7 +690,32 @@ export function evaluateStatus(graph: BoundProviderGraph, world: WorldObservatio
       subject: { pluginId, scope: requirementScope },
     })),
   ];
-  return { rootResults, selectedTargets, rootSummaries, targetCounts: countStatusTargets(rootResults),
+  const direct = new Set(declarations.map(({ pluginId }) => pluginId));
+  const dependencies = new Map<string, DependencyInstallation>();
+  for (const { root, target } of globalTargets) {
+    if (root.state !== 'required' || !allowedTarget(root.target) || !allowedScope(root.requirementScope)) continue;
+    for (const entry of target.dependencies) {
+      if (entry.kind !== 'bound' || direct.has(entry.pluginId) || !matchesStatusPlugin(entry.pluginId, selection.plugins)) continue;
+      const { pluginId, assessment } = entry;
+      const { physicalScope, deployments, expectedVersion, alignment } = assessment;
+      const command = commandPlugins.get(pluginId)?.package;
+      const unit = deployments.find(item => item.ownership === 'aw' && (item.package === 'present'
+        || item.nativeCopy?.presence === 'present' || item.supplements?.some(part => part.presence === 'present')));
+      if (!unit && !command) continue;
+      let installation = dependencies.get(pluginId);
+      if (!installation) {
+        installation = { pluginId, requiredBy: [], targetResults: [] };
+        dependencies.set(pluginId, installation);
+      }
+      if (!installation.requiredBy.includes(root.rootPluginId)) installation.requiredBy.push(root.rootPluginId);
+      if (installation.targetResults.some(row => row.target === assessment.target && row.physicalScope === physicalScope)) continue;
+      installation.targetResults.push({ target: assessment.target, physicalScope, summary: assessmentSummary(assessment),
+        installedVersion: unit?.installedVersion ?? command?.pluginVersion ?? null, expectedVersion: expectedVersion ?? null,
+        blockerCodes: [...new Set(alignment.issues.filter(issue => issue.severity === 'error').map(issue => issue.code))],
+        deliveryPath: unit?.platformObservation.after.nativeIdentity?.sourceLocation ?? null });
+    }
+  }
+  return { dependencyInstallations: [...dependencies.values()], rootResults, selectedTargets, rootSummaries, targetCounts: countStatusTargets(rootResults),
     rootCounts: countSummaries('root', rootSummaries.map(({ summary }) => summary)),
     allSatisfied, inSync, requestComplete, diagnostics };
 }

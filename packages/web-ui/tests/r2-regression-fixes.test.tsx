@@ -4,11 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError, type ApiClient } from '../src/api/apiClient.ts';
 import { App } from '../src/App.tsx';
 import { ConfigWorkspace } from '../src/features/config/ConfigWorkspace.tsx';
-import { OperationModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationModal.tsx';
+import { OperationProgressModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationProgressModal.tsx';
 import { OnboardingFlow } from '../src/features/onboarding/OnboardingFlow.tsx';
-import { PluginDetailDrawer } from '../src/features/plugins/PluginDetailDrawer.tsx';
+import { PluginWorkspacePage } from '../src/features/plugins/PluginWorkspacePage.tsx';
 import { PluginsGridView } from '../src/features/plugins/PluginsGridView.tsx';
-import { hasSourceUpdate, SourcesView } from '../src/features/sources/SourcesView.tsx';
+import { hasSourceUpdate } from '../src/utils/sourcePolicy.ts';
+import { SourcesView } from '../src/features/sources/SourcesView.tsx';
 import type {
   BootstrapResponse,
   CliReceipt,
@@ -42,10 +43,10 @@ function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapRes
       locale: 'en',
       onboardingDismissed: true,
       recentProjects: [],
-      lastActiveContext: 'user',
+      activeProjectRoot: null,
     },
     projects: [],
-    activeContext: 'user',
+    activeProjectRoot: null,
     ...overrides,
   };
 }
@@ -92,9 +93,9 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     const patchUiState = vi.fn(async () => {
       callOrder.push('dismissed');
       return {
-        uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' as const },
+        uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
         projects: [],
-        activeContext: 'user' as const,
+        activeProjectRoot: null,
       };
     });
     const onCompleted = vi.fn(async () => {});
@@ -152,7 +153,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
   /* =========================================================================
      A2: Zero-target blocked status vs unreadable + real CommandPluginObservation.state
      ========================================================================= */
-  it('A2: preserves standalone command plugin actions under zero-target blocked status and maps real CLI command states accurately', () => {
+  it('A2: preserves standalone command plugin actions under zero-target blocked status and maps real CLI command states accurately', async () => {
     const items: PluginCatalogItem[] = [
       { pluginId: 'example/host-one', sourceId: 'example', name: 'host-one', kind: 'host', version: '1.0.0', displayName: 'Host One' },
       { pluginId: 'example/cmd-uninstalled', sourceId: 'example', name: 'cmd-uninstalled', kind: 'command', version: '1.0.0', displayName: 'Cmd Uninstalled' },
@@ -217,49 +218,37 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     expect(byId.get('example/cmd-damaged')?.visualState).toBe('attention');
     expect(byId.get('example/cmd-retired')?.visualState).toBe('attention');
 
-    // Render PluginsGridView & PluginDetailDrawer -> command plugin Install / Update / Remove remain accessible!
-    const onInstall = vi.fn();
-    render(
-      <PluginsGridView
-        mode="explore"
-        locale="en"
-        contextLabel="All projects"
-        summaries={summaries}
-        loading={false}
-        hasNoTargets
-        statusUnreadable={false}
-        statusDiagnostics={zeroTargetMeta.diagnostics}
-        onOpenDetail={vi.fn()}
-        onInstall={onInstall}
-        onUpdate={vi.fn()}
-        onRetry={vi.fn()}
-        onSyncAll={vi.fn()}
-        onGoExplore={vi.fn()}
-        onGoAgents={vi.fn()}
-      />,
-    );
-    expect(screen.getByRole('button', { name: 'Install' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Update' })).toBeTruthy();
+    const open = vi.fn();
+    const api = {
+      getPluginDetail: async (_source: string, name: string) => ({
+        show: { result: { status: 'success', data: items.find(i => i.name === name) } },
+        status: { result: { ...zeroTargetMeta, data: zeroTargetStatus } }, commands: [],
+      }),
+    } as unknown as ApiClient;
+    render(<PluginsGridView locale="en" activeContext="user" apiClient={api} summaries={summaries}
+      loading={false} hasNoTargets statusUnreadable={false} statusDiagnostics={zeroTargetMeta.diagnostics}
+      onOpenDetail={open} onCheckUpdates={vi.fn()} onSyncAll={vi.fn()} onGoAgents={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }));
+    expect(open).toHaveBeenCalledWith(byId.get('example/cmd-uninstalled'), 'install');
     cleanup();
 
-    const onInstallScope = vi.fn();
-    render(
-      <PluginDetailDrawer
-        summary={byId.get('example/cmd-uninstalled')!}
-        activeContext="user"
-        locale="en"
-        apiClient={{ getPluginDetail: vi.fn(async () => new Promise(() => {})) } as unknown as ApiClient}
-        onClose={vi.fn()}
-        onOpenConfig={vi.fn()}
-        onInstallScope={onInstallScope}
-        onRemoveScope={vi.fn()}
-        onUpdate={vi.fn()}
-        onRetryTargets={vi.fn()}
-        onCopyText={vi.fn()}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Install for All projects' }));
-    expect(onInstallScope).toHaveBeenCalledWith(byId.get('example/cmd-uninstalled'), 'user');
+    const operation = vi.fn();
+    function workspace(name: string) {
+      render(<PluginWorkspacePage route={{ pluginName: name, pluginId: 'example/' + name, pluginKind: 'command',
+        sourceId: 'example', destination: 'overview' }} summaries={summaries} activeContext="user"
+        locale="en" apiClient={api} targets={[]} onOpen={vi.fn()} onBack={vi.fn()} onOperation={operation}
+        onSaved={vi.fn()} onRefreshPlugins={vi.fn()} onCopyText={vi.fn()} />);
+    }
+    workspace('cmd-uninstalled');
+    fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    expect(operation).toHaveBeenCalledWith(expect.objectContaining({ request: { action: 'install',
+      plugins: ['example/cmd-uninstalled'], context: 'user', scope: 'user' } }));
+    cleanup();
+    workspace('cmd-outdated');
+    fireEvent.click(await screen.findByRole('button', { name: 'Update' }));
+    expect(operation).toHaveBeenLastCalledWith(expect.objectContaining({ request: {
+      action: 'sync', plugins: ['example/cmd-outdated'], context: 'user' } }));
+    expect(screen.getByRole('button', { name: 'Uninstall globally' })).toBeTruthy();
     cleanup();
 
     // True unreadable cases MUST still be classified as unreadable / unknown
@@ -358,6 +347,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     const input = (await screen.findByLabelText('Endpoint')) as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'https://b.example' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
 
     // Switch locale to zh-CN while save is still in-flight
@@ -378,6 +368,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
       />,
     );
     await screen.findByText('地址');
+    const beforeSaveCompleted = requestedLocales.length;
 
     // Resolve the save -> post-save loadConfig MUST query 'zh-CN', NEVER 'en'!
     patchDeferred.resolve({
@@ -392,9 +383,9 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
       },
     });
 
-    await waitFor(() => expect(requestedLocales.length).toBeGreaterThanOrEqual(3));
-    expect(requestedLocales[requestedLocales.length - 1]).toBe('zh-CN');
-    expect(screen.getByText('地址')).toBeTruthy();
+    await waitFor(() => expect(requestedLocales.length).toBeGreaterThan(beforeSaveCompleted));
+    expect(requestedLocales.slice(beforeSaveCompleted).every(loc => loc === 'zh-CN')).toBe(true);
+    expect(await screen.findByText('地址')).toBeTruthy();
     expect(screen.queryByText('Endpoint')).toBeNull();
     cleanup();
 
@@ -412,10 +403,10 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
           locale: patch.locale ?? 'zh-CN',
           onboardingDismissed: true,
           recentProjects: [],
-          lastActiveContext: 'user' as const,
+          activeProjectRoot: null,
         },
         projects: [],
-        activeContext: 'user' as const,
+        activeProjectRoot: null,
       };
     });
 
@@ -487,10 +478,11 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
 
     // Open plugin detail -> Configure
     fireEvent.click(await screen.findByText('Demo'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Configure' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Configure' }));
     const appInput = (await screen.findByLabelText('Endpoint')) as HTMLInputElement;
     fireEvent.change(appInput, { target: { value: 'https://c.example' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(appClient.patchPluginConfig).toHaveBeenCalledTimes(1));
 
     // Toggle locale during active write -> first PATCH /api/ui-state hits 409 writeInProgress
@@ -576,16 +568,16 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
       });
     });
 
-    const patchUiState = vi.fn(async (patch: { lastActiveContext?: BootstrapResponse['activeContext'] }) => ({
+    const patchUiState = vi.fn(async (patch: { activeProjectRoot?: BootstrapResponse['activeProjectRoot'] }) => ({
       uiState: {
         schemaVersion: 1 as const,
         locale: 'en' as const,
         onboardingDismissed: true,
         recentProjects: [],
-        lastActiveContext: patch.lastActiveContext ?? 'user',
+        activeProjectRoot: patch.activeProjectRoot ?? null,
       },
       projects: [projectA, projectB, projectC],
-      activeContext: patch.lastActiveContext ?? 'user',
+      activeProjectRoot: patch.activeProjectRoot ?? null,
     }));
 
     const apiClient = {
@@ -618,7 +610,8 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Project-B' }));
     await waitFor(() => {
       // Context header switched to Project-B
-      expect(screen.getAllByText('Project-B').length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByRole('button', { name: 'Project-B', pressed: true })).toBeTruthy();
+      expect(screen.getByText('Current project · Project-B')).toBeTruthy();
     });
     // MUST NOT display stale User context's Install button or Demo card under Project-B while loading!
     expect(screen.queryByRole('button', { name: 'Install' })).toBeNull();
@@ -651,14 +644,17 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
         },
       },
     });
-    await screen.findByRole('button', { name: 'Installed' });
+    const card = (await screen.findByText('Demo')).closest('article')!;
+    expect(within(card).getByText('Current project')).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'View' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Installed.*1/ })).toBeTruthy();
 
     // Switch to Project-C whose getPlugins fails -> MUST NOT keep Project-B's plugins; MUST show explicit error + Retry!
     fireEvent.click(screen.getByRole('button', { name: 'Project-C' }));
     const main = screen.getByRole('main');
     await within(main).findByRole('alert');
     expect(within(main).queryByRole('button', { name: 'Install' })).toBeNull();
-    expect(within(main).queryByRole('button', { name: 'Installed' })).toBeNull();
+    expect(within(main).queryByRole('button', { name: 'View' })).toBeNull();
     expect(within(main).queryByText('Demo')).toBeNull();
     expect(within(main).getByRole('button', { name: 'Refresh' })).toBeTruthy();
   });
@@ -706,7 +702,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     const { rerender } = render(
       <SourcesView
         locale="en"
-        activeContext="user"
+        commands={[]}
         apiClient={{ checkSource } as unknown as ApiClient}
         sources={[preSyncSource]}
         primarySourceId="demo"
@@ -724,7 +720,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     rerender(
       <SourcesView
         locale="en"
-        activeContext="user"
+        commands={[]}
         apiClient={{ checkSource } as unknown as ApiClient}
         sources={[syncedSource]}
         primarySourceId="demo"
@@ -843,7 +839,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
 
     // Open ConfigWorkspace
     fireEvent.click(await screen.findByText('Demo'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Configure' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Configure' }));
     await screen.findByLabelText('Endpoint');
 
     // Type sensitive value
@@ -871,13 +867,13 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     fireEvent.change(endpointInput, { target: { value: 'https://edited.example' } });
     expect(screen.getByRole('region', { name: 'Unsaved changes' })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Plugins' }));
     const guardDialog = await screen.findByRole('dialog');
-    expect(within(guardDialog).getByText(/Unsaved changes on this layer/i)).toBeTruthy();
+    expect(within(guardDialog).getByText(/Unsaved configuration changes/i)).toBeTruthy();
   });
 
   /* =========================================================================
-     B2: OperationModal blocks Cancel / Close / Escape / Backdrop while executing
+     B2: OperationProgressModal blocks Cancel / Close / Escape / Backdrop while executing
      ========================================================================= */
   it('B2: blocks cancel, close button, Escape, and backdrop dismissal while executing and delivers receipt + onCompleted', async () => {
     const execDeferred = deferred<CliReceipt<LifecycleData>>();
@@ -909,7 +905,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     };
 
     render(
-      <OperationModal
+      <OperationProgressModal
         operation={op}
         locale="en"
         apiClient={{ previewLifecycle, executeLifecycle } as unknown as ApiClient}
@@ -995,7 +991,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     render(
       <SourcesView
         locale="en"
-        activeContext="user"
+        commands={[]}
         apiClient={{ checkSource: vi.fn() } as unknown as ApiClient}
         sources={sources}
         primarySourceId="demo-git"
@@ -1133,15 +1129,16 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     // 3) Explicit deletion of row 'x' -> Save succeeds with { weights: { y: 4 } }
     fireEvent.click(screen.getByRole('button', { name: 'Remove x' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
       'math',
       expect.objectContaining({
         context: 'user',
-        set: { weights: { y: 4 } },
+        layers: { common: { set: { weights: { y: 4 } } } },
         apply: false,
-      }),
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 });

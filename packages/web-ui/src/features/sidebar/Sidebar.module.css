@@ -12,7 +12,7 @@
   overflow-y: auto;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 900px) {
   .sidebar {
     width: 204px;
     flex-basis: 204px;
@@ -27,7 +27,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 1rem;
+  font-size: var(--text-body);
   font-weight: 700;
   letter-spacing: -0.03em;
   color: var(--ink);
@@ -105,7 +105,7 @@
 }
 
 .spaceRow {
-  position: relative;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -115,6 +115,10 @@
   font-size: var(--text-meta);
   color: var(--muted);
   transition: background-color 100ms ease, color 100ms ease;
+}
+
+.spaceRowActive .spaceBtn svg {
+  color: var(--accent);
 }
 
 .spaceRowActive {
@@ -149,6 +153,7 @@
 
 .spaceRowUnavailable .spaceName {
   opacity: 0.65;
+  text-decoration: line-through;
 }
 
 .spaceAux {
@@ -240,4 +245,12 @@
     background: var(--surface-hover);
     color: var(--ink);
   }
+}
+
+@media (max-width: 690px) {
+  .sidebar { position: static; width: 100%; height: auto; }
+  .navList, .projectList { flex-flow: row wrap; gap: 10px; }
+  .navItem, .spaceRow, .addSpace { width: auto; }
+  .brandWrap, .sideLabel { margin: 0; padding: 6px; }
+  .sideFooter { margin-top: 10px; padding-top: 6px; }
 }

@@ -39,6 +39,18 @@ describe('installed native command preparation', () => {
   }
   function invocation(id: string) { return { id, args: [], cwd: isolated.layout.fixtureCwd, cliEntry: path.join(source, 'aw.js'), env: isolated.env, platform: 'win32' as const, arch: 'x64' }; }
 
+  it('injects global proxy settings without duplicating credentials in the host descriptor', async () => {
+    const installed = await install();
+    const url = 'http://name:fixture-password@proxy:8080';
+    await fs.outputJson(path.join(isolated.layout.awHomeDir, 'network-proxy.json'), {
+      schemaVersion: 1, kind: 'aw-network-proxy', global: { mode: 'custom', proxy: { url } }, agents: {},
+    });
+    const prepared = await prepareManagedCommandRun({ ...invocation(installed.selector), prepareNativeTool: async () => ready.executable });
+    expect(prepared.env.HTTPS_PROXY).toBe(url);
+    expect(prepared.env.AW_COMMAND_HOST).not.toContain('fixture-password');
+    expect(JSON.parse(prepared.env.AW_COMMAND_HOST!).awHome).toBe(await fs.realpath(isolated.layout.awHomeDir));
+  });
+
   it('uses the current host helper without changing the installed declaration', async () => {
     const installed = await install();
     const latest = nativeToolFixture({ policy: 'preferred' });

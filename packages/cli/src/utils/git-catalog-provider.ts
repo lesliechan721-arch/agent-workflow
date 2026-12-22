@@ -21,6 +21,7 @@ import type { DebugLogger } from '../output/model.js';
 import { readCatalogSnapshotLogicalIdentity } from './catalog-generation-store.js';
 import { resolveCatalogSourceRef } from './catalog-sources.js';
 import { checkAwCapabilitySupport } from './manifest.js';
+import { observeNetworkProxy, resolveProxyEnvironment } from './network-proxy.js';
 import { NativeCliError, runNativeCli, type NativeCliCleanupAuditPolicy } from './native-cli.js';
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import {
@@ -213,7 +214,8 @@ async function runGit(options: {
       ...(options.local ? ['-c', 'core.hooksPath=/dev/null'] : []),
       ...options.args,
     ],
-    env: options.local ? localGitEnvironment(options.env) : gitEnvironment(options.env),
+    env: options.local ? localGitEnvironment(options.env)
+      : gitEnvironment(resolveProxyEnvironment(options.env, await observeNetworkProxy(options.env))),
     cleanupAudit: options.cleanupAudit ?? (options.local ? 'on-failure' : 'always'),
     signal: options.deadline.signal,
     timeoutMs: options.deadline.remainingMs(),
@@ -225,7 +227,7 @@ function sanitizeGitText(value: string, transports: string[]): string {
   for (const transport of transports.filter(Boolean)) {
     output = output.split(transport).join('<catalog-git-source>');
   }
-  output = output.replace(/https:\/\/[^\s/@]+@/gi, 'https://<redacted>@');
+  output = output.replace(/https:\/\/(?!\*\*\*@)[^\s/@]+@/gi, 'https://<redacted>@');
   output = output.replace(/([?&](?:token|access_token|password|key)=)[^&#\s]+/gi, '$1<redacted>');
   return output.slice(0, 4_000);
 }

@@ -781,7 +781,9 @@ describe('platform configuration CLI', () => {
     });
     expect(saved.stdout + saved.stderr).not.toContain('密钥');
     expect(saved.stdout + saved.stderr).not.toContain('line-two');
-    expect(Buffer.from((await fs.readJson(f.file)).common.token, 'utf8')).toEqual(bytes);
+    // The stdin chunks share the backing buffer that the CLI clears after reading.
+    expect(bytes).toEqual(Buffer.alloc(bytes.length));
+    expect(Buffer.from((await fs.readJson(f.file)).common.token, 'utf8')).toEqual(Buffer.from(secret, 'utf8'));
     const read = await f.run(['plugin', 'config', 'get', 'team/demo', 'token']);
     expect(read.stdout + read.stderr).not.toContain('密钥');
     expect(read.stdout + read.stderr).not.toContain('line-two');

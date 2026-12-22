@@ -11,14 +11,18 @@ import {
   initSessionTokenFromLocation,
   saveSessionToken,
 } from './api/sessionToken.ts';
+import { Icon } from './components/Icons.tsx';
 import { ModalDialog } from './components/ModalDialog.tsx';
 import { AgentsView } from './features/agents/AgentsView.tsx';
 import { TokenGate } from './features/auth/TokenGate.tsx';
 import { getConfigMessages } from './features/config/configMessages.ts';
-import { ConfigWorkspace } from './features/config/ConfigWorkspace.tsx';
-import { OperationModal, type PendingOperationSpec } from './features/lifecycle/OperationModal.tsx';
+import { Diagnostics, TechnicalDetails } from './features/lifecycle/OperationFeedback.tsx';
+import { UpdateWizardModal, upgradable, updateSummary } from './features/lifecycle/UpdateWizardModal.tsx';
+import { useStartupUpdates } from './features/lifecycle/useStartupUpdates.ts';
+import { OperationProgressModal, type PendingOperationSpec } from './features/lifecycle/OperationProgressModal.tsx';
 import { OnboardingFlow } from './features/onboarding/OnboardingFlow.tsx';
-import { PluginDetailDrawer } from './features/plugins/PluginDetailDrawer.tsx';
+import { PluginWorkspacePage, type PluginRoute } from './features/plugins/PluginWorkspacePage.tsx';
+import { SyncAllModal } from './features/plugins/SyncAllModal.tsx';
 import { PluginsGridView } from './features/plugins/PluginsGridView.tsx';
 import { getProfileMessages } from './features/profiles/profileMessages.ts';
 import { ProfilesView } from './features/profiles/ProfilesView.tsx';
@@ -29,16 +33,17 @@ import { detectBrowserLocale, getMessages } from './i18n/messages.ts';
 import type {
   ActiveWorkContextRef,
   BootstrapResponse,
-  PlatformTarget,
   PluginCatalogItem,
+  PluginsOverviewResponse,
   ProjectHistoryEntry,
+  RecommendedCliCommand,
   SourceMutationRequest,
   SourceStatusEntry,
   TargetAvailabilityEntry,
   UiLocale,
   UiStateSnapshot,
 } from './types.ts';
-import { LatestAsyncTask } from './utils/latestAsyncTask.ts';
+import { entityKey, LatestAsyncTask } from './utils/latestAsyncTask.ts';
 import { LocalePersistController } from './utils/localePersistController.ts';
 import {
   buildPluginSummaries,
@@ -58,47 +63,32 @@ function createAppControllers(canPersist: () => boolean) {
   };
 }
 
-function formatReadReceiptDiagnostic(
-  meta: PluginStatusMeta | undefined,
-  label: string,
-  m: ReturnType<typeof getMessages>,
-): string | null {
-  if (!meta || (meta.status !== 'blocked' && meta.status !== 'failed')) {
-    return null;
-  }
-  const statusText = meta.status === 'blocked' ? m.outcomeBlocked : m.outcomeFailed;
-  const diagnostics = meta.diagnostics ?? [];
-  const errors = diagnostics.filter((d) => d.severity === 'error');
-  const picked = errors.length > 0 ? errors : diagnostics;
-  const details = picked
-    .map((diag) => {
-      const msg = diag.message?.trim();
-      const code = diag.code?.trim();
-      if (msg && code && !msg.includes(code)) return `${msg} (${code})`;
-      return msg || code || '';
-    })
-    .filter(Boolean)
-    .join('; ');
-  return details ? `${label} · ${statusText}: ${details}` : `${label} · ${statusText}`;
-}
-
-interface ConfigTargetState {
-  pluginId: string;
-  sourceId: string;
-  pluginName: string;
-  pluginDisplayName: string;
-  pluginKind: 'host' | 'command';
+function readNotice(meta: PluginStatusMeta | undefined, label: string, locale: UiLocale) {
+  if (meta?.status !== 'failed' && meta?.status !== 'blocked') return null;
+  const m = getMessages(locale);
+  const items = meta.diagnostics ?? [];
+  return <div className="notice-line-text">
+    {label} · {meta.status === 'blocked' ? m.outcomeBlocked : m.outcomeFailed}
+    <Diagnostics locale={locale} items={items} />
+    <TechnicalDetails locale={locale} value={items} />
+  </div>;
 }
 
 type PendingAppNav =
+  | { kind: 'plugin'; route: PluginRoute }
   | { kind: 'nav'; nav: NavSection }
   | { kind: 'user-context' }
   | { kind: 'project'; project: ProjectHistoryEntry }
+  | { kind: 'remove-project'; project: ProjectHistoryEntry }
   | { kind: 'add-project' };
 
 export interface AppProps {
   apiClient?: ApiClient;
   initialToken?: string | null;
+}
+
+function workContext(projectRoot: string | null): ActiveWorkContextRef {
+  return projectRoot === null ? 'user' : { kind: 'project', projectRoot };
 }
 
 export function App({ apiClient: injectedClient, initialToken }: AppProps = {}): ReactElement {
@@ -135,30 +125,34 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   const [locale, setLocale] = useState<UiLocale>(() => detectBrowserLocale());
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
-  const [bootLoading, setBootLoading] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
 
   const [targets, setTargets] = useState<TargetAvailabilityEntry[]>([]);
   const [targetsStatusMeta, setTargetsStatusMeta] = useState<PluginStatusMeta | undefined>(undefined);
-  const [targetsLoaded, setTargetsLoaded] = useState(false);
+  const [targetsKey, setTargetsKey] = useState<string>();
+  const [sourcesKey, setSourcesKey] = useState<string>();
   const [targetsLoading, setTargetsLoading] = useState(false);
 
   const [pluginItems, setPluginItems] = useState<PluginCatalogItem[]>([]);
   const [pluginStatus, setPluginStatus] = useState<PluginStatusPayload | undefined>(undefined);
   const [pluginStatusMeta, setPluginStatusMeta] = useState<PluginStatusMeta | undefined>(undefined);
   const [loadedPluginsContextKey, setLoadedPluginsContextKey] = useState<string | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const [pluginsLoadError, setPluginsLoadError] = useState<string | null>(null);
   const [pluginsLoading, setPluginsLoading] = useState(false);
 
+  const [commands, setCommands] = useState<RecommendedCliCommand[]>([]);
   const [sources, setSources] = useState<SourceStatusEntry[]>([]);
   const [sourcesStatusMeta, setSourcesStatusMeta] = useState<PluginStatusMeta | undefined>(undefined);
   const [primarySourceId, setPrimarySourceId] = useState<string | undefined>(undefined);
   const [sourcesLoading, setSourcesLoading] = useState(false);
 
-  const [activeNav, setActiveNav] = useState<NavSection>('explore');
+  const [wizard, setWizard] = useState<'auto' | 'open' | 'later'>('auto');
+  const [activeNav, setActiveNav] = useState<NavSection>('plugins');
   const [selectedUnavailable, setSelectedUnavailable] = useState<ProjectHistoryEntry | null>(null);
-  const [drawerPluginId, setDrawerPluginId] = useState<string | null>(null);
-  const [configTarget, setConfigTarget] = useState<ConfigTargetState | null>(null);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [route, setRoute] = useState<PluginRoute | null>(null);
   const [configDirty, setConfigDirty] = useState(false);
   const [configBusy, setConfigBusy] = useState(false);
   const [configResetKey, setConfigResetKey] = useState(0);
@@ -173,7 +167,6 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [toast, setToast] = useState<string | null>(null);
   const [warningCode, setWarningCode] = useState<string | null>(null);
 
-  const shellRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const bootstrapRef = useRef<BootstrapResponse | null>(bootstrap);
   bootstrapRef.current = bootstrap;
@@ -181,12 +174,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   latestLocaleRef.current = locale;
   const controllers = useRef<ReturnType<typeof createAppControllers> | null>(null);
 
-  const rawActiveContext: ActiveWorkContextRef = bootstrap?.activeContext ?? 'user';
-  const activeContextProjectRoot = rawActiveContext === 'user' ? null : rawActiveContext.projectRoot;
-  const activeContext: ActiveWorkContextRef = useMemo(
-    () => (activeContextProjectRoot === null ? 'user' : { kind: 'project', projectRoot: activeContextProjectRoot }),
-    [activeContextProjectRoot],
-  );
+  const activeContextProjectRoot = bootstrap?.activeProjectRoot ?? null;
+  const activeContext = useMemo(() => workContext(activeContextProjectRoot), [activeContextProjectRoot]);
   const latestActiveContextRef = useRef<ActiveWorkContextRef>(activeContext);
   latestActiveContextRef.current = activeContext;
 
@@ -222,12 +211,11 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const loadBootstrap = useCallback(async (signal?: AbortSignal) => {
     const current = controllers.current;
     if (!current) return;
-    setBootLoading(true);
     setBootError(null);
     try {
       const data = await apiClient.getBootstrap(signal);
       if (signal?.aborted || controllers.current !== current) return;
-      latestActiveContextRef.current = data.activeContext;
+      latestActiveContextRef.current = workContext(data.activeProjectRoot);
       setBootstrap(data);
       if (current.locale.getMutationSeq() === 0) {
         const nextLocale = data.uiState.locale ?? detectBrowserLocale();
@@ -243,8 +231,6 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         return;
       }
       setBootError(err instanceof ApiClientError ? err.code : 'requestFailed');
-    } finally {
-      if (!signal?.aborted && controllers.current === current) setBootLoading(false);
     }
   }, [apiClient]);
 
@@ -255,18 +241,21 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     return () => controller.abort();
   }, [token, sessionState, loadBootstrap]);
 
+  const agentsKey = entityKey('agents', activeContextProjectRoot, locale);
+  const catalogKey = entityKey('sources', activeContextProjectRoot, locale);
+  const targetsLoaded = targetsStatusMeta !== undefined;
+  const targetsCurrent = agentsKey === targetsKey;
+  const sourcesCurrent = catalogKey === sourcesKey;
+
   const loadTargets = useCallback(async (signal?: AbortSignal) => {
     await controllers.current?.targets.run((requestSignal) => {
       setTargetsLoading(true);
+      setTargetsKey(previous => previous === agentsKey ? previous : undefined);
       return apiClient.getTargets({ context: 'user' }, requestSignal);
     }, {
       signal,
       onSuccess: (receipt) => {
-        if (receipt.result.data.availability !== undefined) {
-          setTargets(receipt.result.data.availability);
-        } else if (receipt.result.status === 'success' || receipt.result.status === 'partial') {
-          setTargets([]);
-        }
+        setTargets(receipt.result.data.availability ?? []);
         setTargetsStatusMeta({
           status: receipt.result.status,
           diagnostics: receipt.result.diagnostics ?? [],
@@ -278,26 +267,27 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         const msg = code === 'writeInProgress'
           ? getMessages(latestLocaleRef.current).errWriteInProgress
           : getMessages(latestLocaleRef.current).errRequestFailed;
+        setTargets([]);
         setTargetsStatusMeta({
           status: 'failed',
           diagnostics: [{ code, severity: 'error', message: msg }],
         });
       },
       onSettled: () => {
-        setTargetsLoaded(true);
+        setTargetsKey(agentsKey);
         setTargetsLoading(false);
       },
     });
-  }, [apiClient]);
+  }, [apiClient, agentsKey]);
 
   const loadPlugins = useCallback(async (signal?: AbortSignal) => {
+    let result: PluginsOverviewResponse | undefined;
     const requestContext = latestActiveContextRef.current;
-    const requestContextKey = requestContext === 'user' ? 'user' : `project:${requestContext.projectRoot}`;
     const requestLocale = latestLocaleRef.current;
+    const requestContextKey = entityKey('plugins', requestContext === 'user' ? null : requestContext.projectRoot, requestLocale);
     const stillSelected = () => {
-      const current = latestActiveContextRef.current;
-      const key = current === 'user' ? 'user' : `project:${current.projectRoot}`;
-      return requestLocale === latestLocaleRef.current && requestContextKey === key;
+      const ctx = latestActiveContextRef.current;
+      return requestContextKey === entityKey('plugins', ctx === 'user' ? null : ctx.projectRoot, latestLocaleRef.current);
     };
     await controllers.current?.plugins.run((requestSignal) => {
       setPluginsLoading(true);
@@ -307,6 +297,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       signal,
       onSuccess: (res) => {
         if (!stillSelected()) return;
+        result = res;
         setPluginItems(res.list.result.data.items ?? []);
         setPluginStatus(res.status.result.data);
         setPluginStatusMeta({
@@ -317,31 +308,26 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         setPluginsLoadError(null);
       },
       onError: (err) => {
-        if (stillSelected()) setPluginsLoadError(err instanceof ApiClientError ? err.code : 'requestFailed');
+        if (!stillSelected()) return;
+        setFailedKey(requestContextKey);
+        setPluginsLoadError(err instanceof ApiClientError ? err.code : 'requestFailed');
       },
       onSettled: () => setPluginsLoading(false),
     });
+    return result;
   }, [apiClient]);
 
   const loadSources = useCallback(async (signal?: AbortSignal) => {
     await controllers.current?.sources.run((requestSignal) => {
       setSourcesLoading(true);
+      setSourcesKey(previous => previous === catalogKey ? previous : undefined);
       return apiClient.getSources(requestSignal);
     }, {
       signal,
       onSuccess: (res) => {
-        if (res.result.data.sources !== undefined) {
-          setSources(res.result.data.sources);
-        } else if (res.result.status === 'success' || res.result.status === 'partial') {
-          setSources([]);
-        }
-        if (
-          res.result.data.primarySourceId !== undefined
-          || res.result.status === 'success'
-          || res.result.status === 'partial'
-        ) {
-          setPrimarySourceId(res.result.data.primarySourceId);
-        }
+        setCommands(res.commands ?? []);
+        setSources(res.result.data.sources ?? []);
+        setPrimarySourceId(res.result.data.primarySourceId);
         setSourcesStatusMeta({
           status: res.result.status,
           diagnostics: res.result.diagnostics ?? [],
@@ -353,14 +339,20 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         const msg = code === 'writeInProgress'
           ? getMessages(latestLocaleRef.current).errWriteInProgress
           : getMessages(latestLocaleRef.current).errRequestFailed;
+        setCommands([]);
+        setSources([]);
+        setPrimarySourceId(undefined);
         setSourcesStatusMeta({
           status: 'failed',
           diagnostics: [{ code, severity: 'error', message: msg }],
         });
       },
-      onSettled: () => setSourcesLoading(false),
+      onSettled: () => {
+        setSourcesKey(catalogKey);
+        setSourcesLoading(false);
+      },
     });
-  }, [apiClient]);
+  }, [apiClient, catalogKey]);
 
   useEffect(() => {
     if (!bootstrap || sessionState === 'stopped') return;
@@ -378,7 +370,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, [bootstrap !== null, activeContextProjectRoot, locale, sessionState, loadPlugins]);
 
   const activeScope: 'user' | 'project' = activeContext === 'user' ? 'user' : 'project';
-  const activeContextKey = activeContext === 'user' ? 'user' : `project:${activeContext.projectRoot}`;
+  const activeContextKey = entityKey('plugins', activeContextProjectRoot, locale);
+  const currentLoadError = failedKey === activeContextKey ? pluginsLoadError : null;
   const pluginsContextStale = loadedPluginsContextKey !== activeContextKey;
   const effectivePluginItems = pluginsContextStale ? [] : pluginItems;
   const effectivePluginStatus = pluginsContextStale ? undefined : pluginStatus;
@@ -394,20 +387,33 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     [effectivePluginItems, effectivePluginStatus, activeScope, effectivePluginStatusMeta],
   );
 
-  const drawerSummary = useMemo(
-    () => (drawerPluginId ? pluginSummaries.find((s) => s.item.pluginId === drawerPluginId) ?? null : null),
-    [drawerPluginId, pluginSummaries],
-  );
-
-  // Set inert on shell while right drawer is open (WCAG 2.2 AA)
+  const { epoch, updates, invalidate, activated, checkAll, incomplete } = useStartupUpdates(apiClient, sources, Boolean(
+    token && bootstrap && sourcesCurrent && sourcesStatusMeta && sessionState === 'active',
+  ));
+  const available = upgradable(pluginSummaries);
+  const canPresent = Boolean(bootstrap && targetsLoaded && updates && (!pluginsContextStale || currentLoadError)
+    && (updates.length || available.length) && !pendingOp && !pendingAppNav && !addProjectOpen
+    && !route && !syncOpen && !checking && !quitOpen && !selectedUnavailable && activeNav === 'plugins');
   useEffect(() => {
-    const el = shellRef.current as (HTMLDivElement & { inert: boolean }) | null;
-    if (!el) return;
-    el.inert = Boolean(drawerSummary);
-  }, [drawerSummary]);
+    if (wizard === 'auto' && canPresent) setWizard('open');
+  }, [wizard, canPresent]);
+
+  useEffect(() => {
+    if (!checking || !updates || pluginsLoading || pluginsContextStale && !currentLoadError) return;
+    setChecking(false);
+    if (updates.length || available.length) setWizard('auto');
+    else showToast(incomplete || currentLoadError || pluginStatusUnreadable ? m.checkIncomplete : m.upToDate);
+  }, [checking, updates, pluginsLoading, pluginsContextStale, currentLoadError, available.length, incomplete, pluginStatusUnreadable, m, showToast]);
+
+  async function refreshUpdates() {
+    const [fresh] = await Promise.all([loadPlugins(), loadSources()]);
+    if (!fresh?.list.result.data.items || !fresh.status.result.data.inventory || fresh.list.result.status !== 'success' ||
+      isPluginStatusUnreadable(fresh.status.result.data, fresh.status.result)) return;
+    return buildPluginSummaries(fresh.list.result.data.items ?? [], fresh.status.result.data, activeScope, fresh.status.result);
+  }
 
   const applySnapshot = useCallback((snapshot: UiStateSnapshot): void => {
-    latestActiveContextRef.current = snapshot.activeContext;
+    latestActiveContextRef.current = workContext(snapshot.activeProjectRoot);
     setBootstrap((prev) => (prev ? { ...prev, ...snapshot } : prev));
     if (snapshot.warning === 'uiStateNotSaved') {
       setWarningCode('uiStateNotSaved');
@@ -446,11 +452,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   async function performSelectUserContext(): Promise<void> {
     setSelectedUnavailable(null);
-    setConfigTarget(null);
-    setConfigDirty(false);
-    setDrawerPluginId(null);
     try {
-      const snapshot = await apiClient.patchUiState({ lastActiveContext: 'user' });
+      const snapshot = await apiClient.patchUiState({ activeProjectRoot: null });
       applySnapshot(snapshot);
     } catch {
       showToast(m.errRequestFailed);
@@ -458,9 +461,6 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }
 
   async function performSelectProject(project: ProjectHistoryEntry): Promise<void> {
-    setConfigTarget(null);
-    setConfigDirty(false);
-    setDrawerPluginId(null);
     if (project.availability !== 'ready') {
       setSelectedUnavailable(project);
       return;
@@ -468,7 +468,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     setSelectedUnavailable(null);
     try {
       const snapshot = await apiClient.patchUiState({
-        lastActiveContext: { kind: 'project', projectRoot: project.projectRoot },
+        activeProjectRoot: project.projectRoot,
       });
       applySnapshot(snapshot);
     } catch {
@@ -477,7 +477,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }
 
   function guardConfigLeave(action: PendingAppNav): void {
-    if (configTarget) {
+    if (route) {
       if (configBusy) return;
       if (configDirty) {
         setPendingAppNav(action);
@@ -495,9 +495,12 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }
 
   function executeAppNav(action: PendingAppNav): void {
-    if (action.kind === 'nav') {
+    if (action.kind === 'plugin') {
+      setRoute(action.route);
+      setConfigDirty(false);
+    } else if (action.kind === 'nav') {
       setActiveNav(action.nav);
-      setConfigTarget(null);
+      setRoute(null);
       setConfigDirty(false);
       setProfilesDirty(false);
       setSelectedUnavailable(null);
@@ -505,6 +508,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       void performSelectUserContext();
     } else if (action.kind === 'project') {
       void performSelectProject(action.project);
+    } else if (action.kind === 'remove-project') {
+      void handleRemoveProjectRecord(action.project);
     } else if (action.kind === 'add-project') {
       setAddProjectOpen(true);
     }
@@ -539,87 +544,19 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     }
   }
 
-  function openLifecycleOp(op: PendingOperationSpec): void {
-    setPendingOp(op);
-  }
-
-  function handleInstallPlugin(summary: PluginSummaryView, explicitScope?: 'user' | 'project'): void {
-    const scope = summary.kind === 'command' ? 'user' : (explicitScope ?? activeScope);
-    const scopeText = scope === 'project' ? m.scopeProject : m.scopeUser;
-    openLifecycleOp({
-      kind: 'lifecycle',
-      title: m.confirmInstallTitle,
-      summary: `${summary.displayName} (${summary.item.pluginId}) · ${scopeText}`,
-      request: {
-        action: 'install',
-        plugins: [summary.item.pluginId],
-        scope,
-        ...contextRefToQuery(activeContext),
-      },
-    });
-  }
-
-  function handleUpdatePlugin(summary: PluginSummaryView): void {
-    openLifecycleOp({
-      kind: 'lifecycle',
-      title: m.confirmUpdateTitle,
-      summary: `${summary.displayName} (${summary.item.pluginId})`,
-      request: {
-        action: 'sync',
-        plugins: [summary.item.pluginId],
-        refresh: true,
-        ...contextRefToQuery(activeContext),
-      },
-    });
-  }
-
-  function handleRetryPlugin(summary: PluginSummaryView, retryTargets?: PlatformTarget[]): void {
-    const targetList = retryTargets ?? summary.retryableTargets;
-    openLifecycleOp({
-      kind: 'lifecycle',
-      title: m.confirmSyncTitle,
-      summary: `${summary.displayName} (${summary.item.pluginId})`,
-      request: {
-        action: 'sync',
-        plugins: [summary.item.pluginId],
-        ...(targetList.length > 0 ? { targets: targetList } : {}),
-        ...contextRefToQuery(activeContext),
-      },
-    });
-  }
-
-  function handleRemovePlugin(summary: PluginSummaryView, scope: 'user' | 'project'): void {
-    const scopeText = scope === 'project' ? m.removeFromProject : m.removeFromUser;
-    openLifecycleOp({
-      kind: 'lifecycle',
-      title: m.confirmRemoveTitle,
-      summary: `${summary.displayName} · ${scopeText}`,
-      request: {
-        action: 'remove',
-        plugins: [summary.item.pluginId],
-        scope,
-        ...contextRefToQuery(activeContext),
-      },
-    });
-  }
-
-  function handleSyncAll(): void {
-    openLifecycleOp({
-      kind: 'lifecycle',
-      title: m.confirmSyncTitle,
-      summary: activeScope === 'project' ? m.scopeProject : m.scopeUser,
-      request: {
-        action: 'sync',
-        ...contextRefToQuery(activeContext),
-      },
-    });
+  function openPlugin({ item, kind }: PluginSummaryView, destination: PluginRoute['destination'] = 'overview') {
+    guardConfigLeave({ kind: 'plugin', route: {
+      pluginId: item.pluginId, pluginName: item.name, sourceId: item.sourceId, pluginKind: kind, destination,
+    } });
   }
 
   function handleSourceMutation(req: SourceMutationRequest): void {
-    openLifecycleOp({
+    const change = ({ add: m.sourceAddAction, update: m.sourceUpdateAction, remove: m.sourceRemove, sync: m.sourceSync })[req.action];
+    const startup = req.autoCheck === undefined ? '' : ' · ' + (req.autoCheck ? m.sourceStartupOn : m.sourceStartupOff);
+    setPendingOp({
       kind: 'source',
       title: m.confirmSourceTitle,
-      summary: `${req.action} · ${req.id}`,
+      summary: change + ' · ' + req.id + startup,
       request: req,
     });
   }
@@ -629,7 +566,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       await navigator.clipboard.writeText(text);
       showToast(m.copied);
     } catch {
-      showToast(text);
+      showToast(m.copyFailed);
     }
   }
 
@@ -684,7 +621,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     );
   }
 
-  if (!bootstrap && bootLoading) {
+  if (!bootstrap && !bootError) {
     return (
       <main className={styles.centerScreen}>
         <div className={styles.centerCard}>
@@ -751,18 +688,11 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const activeProject = activeContext === 'user'
     ? null
     : bootstrap?.projects.find((p) => p.projectRoot === activeContext.projectRoot) ?? null;
-  const contextLabel = activeProject ? activeProject.label : m.allProjects;
-
   const installedSummaries = pluginSummaries.filter((s) => s.installedInActiveScope);
-  const hasInstalledUpdates = installedSummaries.some((s) => s.visualState === 'update-available');
+  const hasInstalledUpdates = installedSummaries.some(s => s.hasUpdate);
   const hasInstalledAttention = pluginStatusUnreadable
-    || Boolean(pluginsLoadError)
-    || installedSummaries.some((s) => s.visualState === 'attention');
-
-  const liveConfigDisplayName = configTarget
-    ? (pluginSummaries.find((s) => s.item.pluginId === configTarget.pluginId)?.displayName
-        ?? configTarget.pluginDisplayName)
-    : '';
+    || Boolean(currentLoadError)
+    || pluginSummaries.some(s => s.visualState === 'attention');
 
   const warningMessage =
     warningCode === 'allProjectsPinned'
@@ -771,12 +701,12 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         ? m.errUiStateNotSaved
         : null;
 
-  const targetsDiagnosticNotice = formatReadReceiptDiagnostic(targetsStatusMeta, m.agentsTitle, m);
-  const sourcesDiagnosticNotice = formatReadReceiptDiagnostic(sourcesStatusMeta, m.sourcesTitle, m);
+  const targetsDiagnosticNotice = targetsCurrent && readNotice(targetsStatusMeta, m.agentsTitle, locale);
+  const sourcesDiagnosticNotice = sourcesCurrent && readNotice(sourcesStatusMeta, m.sourcesTitle, locale);
 
   return (
     <>
-      <div ref={shellRef} className={styles.shell}>
+      <div className={styles.shell}>
         <Sidebar
           locale={locale}
           activeNav={activeNav}
@@ -789,7 +719,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
           onSelectUserContext={handleSelectUserContext}
           onSelectProject={handleSelectProject}
           onTogglePinProject={(project) => void handleTogglePinProject(project)}
-          onRemoveProjectRecord={(project) => void handleRemoveProjectRecord(project)}
+          onRemoveProjectRecord={(project) => guardConfigLeave({ kind: 'remove-project', project })}
           onOpenAddProject={() => guardConfigLeave({ kind: 'add-project' })}
           onToggleLocale={() => void handleToggleLocale()}
           onRequestQuit={() => setQuitOpen(true)}
@@ -825,10 +755,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                 className={`notice-line ${targetsStatusMeta?.status === 'failed' ? 'notice-line-danger' : 'notice-line-warn'}`}
                 role="alert"
               >
-                <span className="notice-line-main">
-                  <span className="status-dot status-dot-warn" aria-hidden="true" />
-                  <span className="notice-line-text">{targetsDiagnosticNotice}</span>
-                </span>
+                {targetsDiagnosticNotice}
                 <button
                   type="button"
                   className="notice-action"
@@ -846,10 +773,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                 className={`notice-line ${sourcesStatusMeta?.status === 'failed' ? 'notice-line-danger' : 'notice-line-warn'}`}
                 role="alert"
               >
-                <span className="notice-line-main">
-                  <span className="status-dot status-dot-warn" aria-hidden="true" />
-                  <span className="notice-line-text">{sourcesDiagnosticNotice}</span>
-                </span>
+                {sourcesDiagnosticNotice}
                 <button
                   type="button"
                   className="notice-action"
@@ -883,65 +807,66 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                   className="btn btn-soft"
                   onClick={() => void handleSelectUserContext()}
                 >
-                  {m.backToAllProjects}
+                  {m.backToGlobal}
                 </button>
               </div>
             </section>
-          ) : configTarget ? (
-            <ConfigWorkspace
-              pluginId={configTarget.pluginId}
-              sourceId={configTarget.sourceId}
-              pluginName={configTarget.pluginName}
-              pluginDisplayName={liveConfigDisplayName}
-              pluginKind={configTarget.pluginKind}
-              activeContext={activeContext}
-              locale={locale}
-              apiClient={apiClient}
-              targets={targets}
-              onBack={() => {
-                setConfigTarget(null);
-                setConfigDirty(false);
+          ) : route ? (
+            <PluginWorkspacePage
+              key={JSON.stringify([route.pluginId, activeContextProjectRoot])}
+              route={route} summaries={pluginSummaries} project={activeProject?.label}
+              loading={pluginsContextStale} loadError={currentLoadError}
+              activeContext={activeContext} locale={locale} apiClient={apiClient} targets={targets}
+              onBack={() => guardConfigLeave({ kind: 'nav', nav: 'plugins' })}
+              onOpen={openPlugin} onCopyText={handleCopyText}
+              onOperation={operation => {
+                if (route.destination === 'install') setRoute({ ...route, destination: 'overview' });
+                setPendingOp(operation);
               }}
               onSaved={() => showToast(getMessages(latestLocaleRef.current).outcomeSuccess)}
-              onRefreshPlugins={async () => {
-                await loadPlugins();
-              }}
-              onDirtyChange={setConfigDirty}
-              onBusyChange={handleConfigBusy}
-              resetSignal={configResetKey}
+              onRefreshPlugins={async () => { await loadPlugins(); }}
+              onDirtyChange={setConfigDirty} onBusyChange={handleConfigBusy} resetSignal={configResetKey}
             />
-          ) : activeNav === 'explore' || activeNav === 'installed' ? (
+          ) : activeNav === 'plugins' ? (
             <PluginsGridView
-              mode={activeNav}
-              locale={locale}
-              contextLabel={contextLabel}
+              key={activeContextKey} activeContext={activeContext} apiClient={apiClient}
+              locale={locale} project={activeProject?.label}
+              checking={checking}
+              onCheckUpdates={() => {
+                setChecking(true);
+                setWizard('later');
+                checkAll();
+                void loadPlugins();
+              }}
+              updates={wizard === 'later' && canPresent && (
+                <div className="notice-line">
+                  <span className="notice-line-main"><Icon name="refresh" size="sm" />{updateSummary(locale, updates?.length ?? 0, available.length)}</span>
+                  <button type="button" className="notice-action" onClick={() => setWizard('open')}>{m.viewUpdates}</button>
+                </div>
+              )}
               summaries={pluginSummaries}
-              loading={pluginsLoading || (pluginsContextStale && !pluginsLoadError)}
-              loadError={pluginsLoadError}
+              loading={pluginsLoading || (pluginsContextStale && !currentLoadError)}
+              loadError={currentLoadError}
               hasNoTargets={targetsLoaded && !targetsHasError && !hasSavedTargets}
               statusUnreadable={pluginStatusUnreadable}
               statusDiagnostics={effectivePluginStatusMeta?.diagnostics ?? []}
               onRefreshStatus={() => void loadPlugins()}
-              onOpenDetail={(summary) => setDrawerPluginId(summary.item.pluginId)}
-              onInstall={(summary) => handleInstallPlugin(summary)}
-              onUpdate={(summary) => handleUpdatePlugin(summary)}
-              onRetry={(summary) => handleRetryPlugin(summary)}
-              onSyncAll={handleSyncAll}
-              onGoExplore={() => setActiveNav('explore')}
+              onOpenDetail={openPlugin}
+              onSyncAll={() => setSyncOpen(true)}
               onGoAgents={() => setActiveNav('agents')}
             />
           ) : activeNav === 'agents' ? (
             <AgentsView
+              key={agentsKey}
               locale={locale}
-              targets={targets}
-              loading={targetsLoading}
+              targets={targetsCurrent ? targets : []}
+              loading={!targetsCurrent || targetsLoading}
               apiClient={apiClient}
               onBusyChange={handleAgentsBusy}
               onTargetsUpdated={async () => {
                 await loadTargets();
                 await loadPlugins();
               }}
-              onRequestSync={handleSyncAll}
             />
           ) : activeNav === 'profiles' ? (
             <ProfilesView
@@ -961,12 +886,14 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
             />
           ) : (
             <SourcesView
+              key={catalogKey + ':' + epoch}
               locale={locale}
-              activeContext={activeContext}
+              initialDir={bootstrap?.cwd}
+              commands={sourcesCurrent ? commands : []}
               apiClient={apiClient}
-              sources={sources}
-              primarySourceId={primarySourceId}
-              loading={sourcesLoading}
+              sources={sourcesCurrent ? sources : []}
+              primarySourceId={sourcesCurrent ? primarySourceId : undefined}
+              loading={!sourcesCurrent || sourcesLoading}
               onRequestSourceMutation={handleSourceMutation}
               onCopyText={(cmd) => void handleCopyText(cmd)}
             />
@@ -974,28 +901,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         </main>
       </div>
 
-      <PluginDetailDrawer
-        summary={drawerSummary}
-        activeContext={activeContext}
-        locale={locale}
-        apiClient={apiClient}
-        onClose={() => setDrawerPluginId(null)}
-        onOpenConfig={(summary) => {
-          setDrawerPluginId(null);
-          setConfigTarget({
-            pluginId: summary.item.pluginId,
-            sourceId: summary.item.sourceId,
-            pluginName: summary.item.name,
-            pluginDisplayName: summary.displayName,
-            pluginKind: summary.kind,
-          });
-        }}
-        onInstallScope={(summary, scope) => handleInstallPlugin(summary, scope)}
-        onRemoveScope={(summary, scope) => handleRemovePlugin(summary, scope)}
-        onUpdate={(summary) => handleUpdatePlugin(summary)}
-        onRetryTargets={(summary, retryTargets) => handleRetryPlugin(summary, retryTargets)}
-        onCopyText={(cmd) => void handleCopyText(cmd)}
-      />
+      {syncOpen && <SyncAllModal summaries={pluginSummaries} activeContext={activeContext} project={activeProject?.label}
+        apiClient={apiClient} locale={locale} onClose={() => setSyncOpen(false)} onExecutingChange={handleOperationBusy}
+        onCompleted={async () => { await loadPlugins(); }} />}
 
       <AddProjectModal
         open={addProjectOpen}
@@ -1005,17 +913,30 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         onClose={() => setAddProjectOpen(false)}
         onProjectAdded={(snapshot) => {
           setSelectedUnavailable(null);
-          setConfigTarget(null);
+          setRoute(null);
           applySnapshot(snapshot);
         }}
       />
 
-      <OperationModal
+      {wizard === 'open' && (
+        <UpdateWizardModal locale={locale} apiClient={apiClient} activeContext={activeContext}
+          updates={updates ?? []} plugins={available} onBusyChange={handleOperationBusy}
+          onActivated={activated} onRefresh={refreshUpdates} onClose={() => setWizard('later')} />
+      )}
+
+      <OperationProgressModal
         operation={pendingOp}
+        onStart={pendingOp?.kind === 'source' || (pendingOp?.kind === 'lifecycle' && pendingOp.request.refresh) ? invalidate : undefined}
         locale={locale}
         apiClient={apiClient}
         onClose={() => setPendingOp(null)}
-        onCompleted={async () => {
+        onCompleted={async receipt => {
+          // Config can be mounted under the overview. Invalidate its saved values
+          // after removal or purge, preserving any edits during Agent operations.
+          if (route && !configDirty && ['success', 'partial'].includes(receipt.result.status)
+            && (pendingOp?.kind === 'custom' || (pendingOp?.kind === 'lifecycle' && pendingOp.request.deleteConfig))) {
+            setConfigResetKey(k => k + 1);
+          }
           await Promise.all([loadPlugins(), loadSources(), loadTargets()]);
         }}
         onRetryTargets={(next) => setPendingOp(next)}
@@ -1024,7 +945,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
       <ModalDialog
         open={Boolean(pendingAppNav)}
-        title={!configTarget && activeNav === 'profiles' ? pm.editorLeaveTitle : cm.dirtySwitchTitle}
+        title={!route && activeNav === 'profiles' ? pm.editorLeaveTitle : cm.dirtySwitchTitle}
         closeLabel={cm.close}
         onClose={() => setPendingAppNav(null)}
         footer={
@@ -1034,7 +955,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               className="btn btn-quiet"
               onClick={() => setPendingAppNav(null)}
             >
-              {!configTarget && activeNav === 'profiles' ? pm.editorLeaveStay : cm.dirtySwitchStay}
+              {!route && activeNav === 'profiles' ? pm.editorLeaveStay : cm.dirtySwitchStay}
             </button>
             <button
               type="button"
@@ -1050,13 +971,13 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                 executeAppNav(nav);
               }}
             >
-              {!configTarget && activeNav === 'profiles' ? pm.editorLeaveDiscard : cm.dirtySwitchDiscard}
+              {!route && activeNav === 'profiles' ? pm.editorLeaveDiscard : cm.dirtySwitchDiscard}
             </button>
           </>
         }
       >
         <p className="modal-copy">
-          {!configTarget && activeNav === 'profiles' ? pm.editorLeaveDesc : cm.dirtySwitchDesc}
+          {!route && activeNav === 'profiles' ? pm.editorLeaveDesc : cm.dirtySwitchDesc}
         </p>
       </ModalDialog>
 

@@ -28,6 +28,10 @@ describe('plugin capabilities command', () => {
     expect(Object.keys(result.capabilities).sort()).toEqual(['manifest']);
     expect(result.capabilities.manifest).toEqual(expect.arrayContaining([
       expect.objectContaining({
+        field: 'marketplace.category', type: 'non-empty string', required: true,
+        acceptedValues: ['workflow', 'agents', 'design-content', 'authoring', 'evaluation', 'utilities'],
+      }),
+      expect.objectContaining({
         field: 'marketplace.policy.installation', type: 'enum', required: true,
         owner: 'core',
         provenance: expect.arrayContaining(['@lesliechan721/aw-plugin-core manifest structure registry']),

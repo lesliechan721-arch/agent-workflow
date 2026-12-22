@@ -8,6 +8,10 @@ export const CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY = 'aw.catalog-shared-plat
 export const AW_CAPABILITY_IDS = [
   'aw.cli-output.v2',
   'aw.cli-dry-run.v1',
+  'aw.cli-progress.v1',
+  'aw.network-proxy.v1',
+  'aw.plugin-category.v1',
+  'aw.plugin-config-multilayer-patch.v1',
   'aw.plugin-config-patch.v1',
   'aw.plugin-manifest.v4',
   'aw.dev-guide.v1',

@@ -10,7 +10,7 @@ import { setProcessLockTestHooksForTests } from '../../src/utils/process-lock.js
 import { withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
-import { resolvePluginConfigStorePath } from '../../src/utils/plugin-config.js';
+import { resolvePluginConfigStorePath, setAtomicConfigAfterRenameHookForTests } from '../../src/utils/plugin-config.js';
 import { createCapturedCliIo } from '../helpers/cli-entry.js';
 import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
@@ -43,7 +43,7 @@ async function activateCatalog(root: string) {
   const run = async (args: string[], input?: unknown) => {
     const io = createCapturedCliIo();
     const exitCode = await runCli(args.includes('--progress-jsonl') ? args : [...args, '--json'], { cwd, env, io: io.io, interactive: false,
-      ...(input === undefined ? {} : { stdin: Readable.from([JSON.stringify(input)]) }) });
+      ...(input === undefined ? {} : { stdin: Readable.from([Buffer.isBuffer(input) ? input : JSON.stringify(input)]) }) });
     return { exitCode, ...JSON.parse(io.readStdout()), stderr: io.readStderr() };
   };
   const profile = (args: string[], input?: unknown) => run(['config', 'profile', ...args], input);
@@ -409,7 +409,7 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     expect(failure).toMatchObject({ exitCode: 3, data: { operationId: expect.any(String), configWrite: 'notStarted',
       previewTargets: [], previewCommandPackages: [], confirmation: null, apply: { schemaVersion: 3, nodeResults: [], rootResults: [], commandResults: [] } } });
     expect(JSON.parse(failure.stderr.trim().split('\n').at(-1))).toMatchObject({
-      operationId: failure.data.operationId, protocol: 'aw.progress.v1', stage: 'preflight', state: 'failed' });
+      operationId: failure.data.operationId, protocol: 'aw.progress.v1', operationKind: 'profile', stage: 'verify', status: 'blocked' });
     expect(JSON.stringify(failure)).not.toContain(unknown);
     expect(await fs.pathExists(file)).toBe(false);
   });
@@ -458,4 +458,136 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     expect(await profile(['delete', 'fast', '--yes'])).toMatchObject({ exitCode: 0 });
     expect((await fs.readJson(file)).common).toEqual({ mode: 'speed' });
   }, 30_000);
+});
+
+describe('plugin configuration and streaming write commands', () => {
+  const patch = ['plugin', 'config', 'patch', pluginId, '--value-stdin'];
+  const secret = 'private-fixture-value';
+  const payload = { layers: { common: { set: { mode: 'fast', token: secret } }, platforms: { codex: { set: { mode: 'slow' } } } } };
+
+  it('clears input bytes on parse errors and rejects mixed shapes before saving any layer', async () => {
+    const { run, file } = await fixture();
+    expect(await run(['target', 'set', 'codex', '--force', '--yes'])).toMatchObject({ exitCode: 0 });
+    const malformed = Buffer.from(JSON.stringify(payload).slice(0, -1));
+    expect(await run(patch, malformed)).toMatchObject({ exitCode: 2 });
+    expect.soft(malformed.every(byte => byte === 0)).toBe(true);
+    expect(await run([...patch, '--platform', 'codex'], payload)).toMatchObject({ exitCode: 2 });
+    for (const invalid of [{ ...payload, unset: ['mode'] }, { layers: {} }, { layers: { ...payload.layers,
+      platforms: { codex: { set: { mode: 42 } } } } }]) {
+      expect(await run(patch, invalid)).toMatchObject({ exitCode: 2 });
+    }
+    expect(await fs.pathExists(file)).toBe(false);
+  });
+
+  it('reviews all layers before a single commit and shared package refresh, without disclosing credentials', async () => {
+    const { run, file } = await fixture();
+    expect(await run(['target', 'set', 'codex', '--force', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['command', 'package', 'sync', pluginId, '--yes'])).toMatchObject({ exitCode: 0 });
+    const args = [...patch, '--apply', '--progress-jsonl', '--json'];
+    const bytes = Buffer.from(JSON.stringify(payload));
+    const blocked = await run(args, bytes);
+    expect(JSON.stringify(blocked)).not.toContain(secret);
+    expect(blocked).toMatchObject({ exitCode: 3, status: 'blocked', data: { configWrite: 'notStarted',
+      confirmation: { required: true, effects: expect.arrayContaining([expect.objectContaining({ impact: 'shared' })]) } } });
+    expect(bytes.every(byte => byte === 0)).toBe(true);
+    expect(await fs.pathExists(file)).toBe(false);
+    let commits = 0;
+    setAtomicConfigAfterRenameHookForTests(async target => { if (target === file) commits++; });
+    try {
+      const saved = await run([...args, '--yes'], payload);
+      expect(JSON.stringify(saved)).not.toContain(secret);
+      expect(saved).toMatchObject({ exitCode: 0, data: { configWrite: 'succeeded', apply: { state: 'succeeded',
+        commandResults: [{ state: 'completed', action: 'updated' }] } } });
+      expect(commits).toBe(1);
+      expect(await fs.readJson(file)).toMatchObject({ common: payload.layers.common.set, platforms: { codex: { mode: 'slow' } } });
+    } finally { setAtomicConfigAfterRenameHookForTests(undefined); }
+    const status = await run(['plugin', 'status', pluginId]);
+    expect(JSON.stringify(status)).not.toContain(secret);
+    expect(status.data.residualConfigs).toMatchObject([{ pluginId, configState: 'valid', layers: ['common', 'codex'], hasSensitive: true }]);
+    expect(await run(patch, { set: { mode: 'legacy' } })).toMatchObject({ exitCode: 0 });
+    expect((await fs.readJson(file)).common.token).toBe(secret);
+  });
+
+  it('reports and purges a retired broken document independently of the Catalog, without touching neighbors', async () => {
+    const { run, home } = await fixture();
+    const id = 'gone/tool';
+    const file = path.join(home, 'plugin-config', id, 'config.json');
+    const other = path.join(home, 'plugin-config/gone/other/config.json');
+    for (const target of [file, other]) await fs.outputFile(target, secret);
+    const result = await run(['plugin', 'status', id]);
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(result.data.residualConfigs).toMatchObject([{ pluginId: id, sourceId: 'gone', pluginName: 'tool', configState: 'invalid' }]);
+    const purge = ['plugin', 'config', 'purge', id];
+    const io = createCapturedCliIo();
+    const { env, layout } = getCurrentSourceTestIsolation();
+    expect(await runCli([...purge, '--dry-run'], { env, cwd: layout.fixtureCwd, io: io.io })).toBe(0);
+    expect(io.readStdout()).toContain('Existed');
+    expect(await run(purge)).toMatchObject({ exitCode: 3, data: { confirmation: { required: true, effects: [{ code: 'configPurge' }] } } });
+    expect(await run([...purge, '--dry-run'])).toMatchObject({ exitCode: 0, data: { dryRun: true, existed: true } });
+    expect(await fs.readFile(file, 'utf8')).toBe(secret);
+    for (const deleted of [true, false]) expect(await run([...purge, '--yes'])).toMatchObject({ exitCode: 0, data: { deleted } });
+    expect(await fs.pathExists(file)).toBe(false);
+    expect(await fs.readFile(other, 'utf8')).toBe(secret);
+    expect(await run(['plugin', 'config', 'purge', '../other', '--yes'])).toMatchObject({ exitCode: 2 });
+  });
+
+  it('refuses a linked source directory while keeping the foreign configuration intact', async () => {
+    const { run, home, cwd } = await fixture();
+    const outside = path.join(cwd, 'other');
+    const file = path.join(outside, 'tool/config.json');
+    await fs.outputFile(file, secret);
+    await fs.ensureSymlink(outside, path.join(home, 'plugin-config/gone'), 'junction');
+    expect((await run(['plugin', 'config', 'purge', 'gone/tool', '--yes'])).exitCode).toBe(3);
+    expect(await fs.readFile(file, 'utf8')).toBe(secret);
+  });
+
+  it('projects the same minimum used for discovery together with product paths', async () => {
+    const { run } = await fixture();
+    const list = await run(['target', 'list']);
+    expect(list.data.availability).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'opencode', minimumVersion: '2.0.0' }),
+      expect.objectContaining({ id: 'codex', minimumVersion: expect.any(String) }),
+      expect.objectContaining({ id: 'grok', minimumVersion: null }),
+      expect.objectContaining({ id: 'generic', minimumVersion: null, installations: [
+        expect.objectContaining({ entry: { kind: 'generic', root: expect.any(String) } }),
+      ] }),
+    ]));
+  });
+
+  it('streams one correlated operation per write, including live plugin and target transitions', async () => {
+    const { run, cwd } = await hostPackageFixture();
+    const source = path.join(cwd, 'second');
+    await createCatalogSnapshotFixture(source, 'second');
+    const ids = new Set<string>();
+    async function stream(kind: string, args: string[], input?: unknown) {
+      const result = await run([...args, '--progress-jsonl', '--yes'], input);
+      expect(result.exitCode, args.join(' ') + JSON.stringify(result.diagnostics)).toBe(0);
+      const frames = result.stderr.trim().split('\n').map((line: string) => JSON.parse(line));
+      expect(frames[0]).toMatchObject({ stage: 'preflight', status: 'running' });
+      expect(frames.at(-1)).toMatchObject({ stage: 'verify', status: 'done' });
+      expect(ids.has(result.data.operationId)).toBe(false);
+      ids.add(result.data.operationId);
+      for (const frame of frames) expect(frame).toMatchObject({ operationKind: kind, protocol: 'aw.progress.v1',
+        event: 'progress', operationId: result.data.operationId, status: expect.any(String) });
+      return frames;
+    }
+    await stream('source', ['source', 'add', 'second', '--path', source]);
+    await stream('source', ['source', 'update', 'second', '--no-auto-check']);
+    await stream('source', ['source', 'sync', 'second']);
+    await stream('source', ['source', 'remove', 'second']);
+    await stream('target', ['target', 'set', 'generic', '--apply']);
+    const installed = await stream('lifecycle', ['plugin', 'install', pluginId, '--scope', 'user']);
+    const delivery = installed.filter((frame: { target?: string; pluginId?: string }) => frame.target === 'generic' && frame.pluginId === pluginId);
+    expect(delivery).toEqual(expect.arrayContaining([expect.objectContaining({ stage: 'deliver', status: 'running' })]));
+    expect(delivery.at(-1)).toMatchObject({ stage: 'deliver', status: 'done' });
+    await stream('lifecycle', ['plugin', 'sync', pluginId]);
+    const publication = await stream('command-package', ['command', 'package', 'sync', pluginId]);
+    expect(publication).toContainEqual(expect.objectContaining({ stage: 'deliver', pluginId, status: 'running' }));
+    await stream('config', patch, { set: { mode: 'custom' } });
+    await stream('config', ['plugin', 'config', 'apply', pluginId]);
+    await stream('config', ['plugin', 'config', 'reset', pluginId]);
+    await stream('config', ['plugin', 'config', 'purge', 'gone/tool']);
+    for (const verb of ['exclude', 'include']) await stream('target', ['target', verb, pluginId, '--target', 'generic', '--apply']);
+    await stream('lifecycle', ['plugin', 'remove', pluginId, '--scope', 'user']);
+  });
 });

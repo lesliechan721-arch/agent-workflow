@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
+  CANONICAL_PLUGIN_CATEGORIES,
   applyFileRules,
   assertPluginConfigReferenceSchemas,
   assertPluginConfigSuggestionProviders,
@@ -2206,6 +2207,9 @@ async function validatePluginDir(pluginDir, options) {
   try {
     normalizedManifest = await cliManifestTools.validateSourcePluginManifest(pluginDir, manifest);
     manifest = normalizedManifest;
+    if (!CANONICAL_PLUGIN_CATEGORIES.includes(manifest.marketplace.category)) {
+      warn(`marketplace.category: use one of ${CANONICAL_PLUGIN_CATEGORIES.join(', ')} for standard grouping.`);
+    }
     // The Workspace is the sole source of dependency definitions and defaults.
     // No installed plugin or user config can complete an author fixture.
     const needsFragments = hasDeclaredFragments(manifest);

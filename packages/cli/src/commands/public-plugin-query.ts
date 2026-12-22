@@ -1,7 +1,9 @@
 import type {
-  CommandPluginStatusEntry, PluginCatalogItem, PluginListData, PluginShowData, PluginStatusData, StatusInventoryEntry,
+  ResidualConfigEntry, CommandPluginStatusEntry, PluginCatalogItem, PluginListData, PluginShowData, PluginStatusData, StatusInventoryEntry,
 } from '../ui/ui-contract.js';
 import path from 'node:path';
+import { PLATFORM_TARGETS, selectPluginConfigLayer } from '@lesliechan721/aw-plugin-core/manifest';
+import { listNamespacedPluginConfigStoreIdentities, readNamespacedPluginConfigStoreIdentity } from '../utils/plugin-config.js';
 import type { Scope, CatalogManifestV7Entry } from '../types.js';
 import { withCliPhase } from '../output/model.js';
 import type { AgentId, PreferencesObservation } from '../intent/deployment-preferences.js';
@@ -182,6 +184,45 @@ async function readStatusDeclarations(location: { cwd: string; env: NodeJS.Proce
   }));
 }
 
+async function residualConfigs(location: { cwd: string; env: NodeJS.ProcessEnv }, plugins: string[],
+  protectedIds: Set<string>, scope: CatalogPreparationReadScope): Promise<ResidualConfigEntry[]> {
+  const options = { ...location, scope: 'user' as const };
+  const identities = (await listNamespacedPluginConfigStoreIdentities(options))
+    .filter(({ pluginId }) => !protectedIds.has(pluginId) && matchesStatusPlugin(pluginId, plugins));
+  if (!identities.length) return [];
+  const catalog = await scope.resolveManifestOnly({ sourceIds: [...new Set(identities.map(item => item.sourceId))] })
+    .catch(() => undefined);
+  const entries: ResidualConfigEntry[] = [];
+  for (const identity of identities) {
+    const { sourceId, pluginName } = identity;
+    try {
+      const saved = await readNamespacedPluginConfigStoreIdentity({ ...options, sourceId, pluginName });
+      if (!saved) continue;
+      const { store, binding } = saved;
+      const source = catalog?.sources.find(item => item.sourceId === sourceId)?.resolution;
+      const plugin = source?.sourceIdentity === binding.sourceIdentity
+        ? await CatalogPreparationReadScope.readConfigPluginManifest(scope, source, pluginName).catch(() => undefined)
+        : undefined;
+      const config = plugin?.manifest.config;
+      const layers: ResidualConfigEntry['layers'] = [];
+      let hasSensitive = false;
+      for (const layer of ['common', ...PLATFORM_TARGETS] as const) {
+        const platform = layer === 'common' ? undefined : layer;
+        const keys = Object.keys((platform ? store.platforms?.[platform] : store.common) ?? {});
+        if (!keys.length) continue;
+        layers.push(layer);
+        const fields = config && selectPluginConfigLayer(config, platform).fields;
+        // Retired schemas and unknown keys cannot establish that values are safe to display.
+        if (keys.some(key => !fields?.[key] || fields[key].sensitive)) hasSensitive = true;
+      }
+      entries.push({ ...identity, layers, hasSensitive, configState: 'valid' });
+    } catch {
+      entries.push({ ...identity, layers: [], hasSensitive: true, configState: 'invalid' });
+    }
+  }
+  return entries;
+}
+
 export async function runPublicPluginStatus(plugins: string[], options: PublicPluginQueryOptions, input: CommandExecutionContextInput = {}): Promise<CommandResult> {
   const command = 'plugin.status';
   if (options.context !== undefined && !['user', 'project'].includes(options.context)) return invalid(command, 'context', 'Expected user or project.');
@@ -200,13 +241,14 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
     const scopeCoverage = { scopes: work.scopes, currentProject: work.context === 'project', otherProjects: 'unobserved' as const };
     const selectionFor = (targets: readonly AgentId[]) => ({ plugins, targets: filters ?? targets,
       targetOrigin: filters ? 'argument' : targets.length ? 'preference' : 'none' });
+    const catalogReadScope = new CatalogPreparationReadScope({ env: context.env, signal: context.signal });
     let status: RecoveryStatus;
     try {
       status = await withCliPhase(context.reporter, phaseTargets.includes('opencode')
         ? 'observe-opencode' : 'inspect-plugins', () => readRecoveryStatus({
         ...location, context: work.context, cliVersion: options.cliVersion, nativeCliRunner: context.nativeCliRunner,
         observeNative: options.observeNative, plugins, targets: filters, debugLogger: context.debugLogger, signal: context.signal,
-        catalogReadScope: new CatalogPreparationReadScope({ env: context.env, signal: context.signal }),
+        catalogReadScope,
       }), { failed: (result) => !result.ok });
     } catch (error) {
       const [preferences, declarations] = await Promise.all([readPreferences(), readStatusDeclarations(location, work.scopes)]);
@@ -215,7 +257,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       const state = declarations.find(({ roots }) => roots === null)?.state ?? (declarations.some((item) => item.state === 'valid') ? 'valid' : 'absent');
       const diagnostics = [publicDiagnostic(failureCode(error, 'statusUnavailable'))];
       return commandResult(command, { schemaVersion: 3, context: work.context, requirements: { state, declarations }, targetPolicy, selection,
-        inventory: null, extraObserved: [], coverage: { ...scopeCoverage, native: false, portable: false, requestComplete: false },
+        inventory: null, extraObserved: [], residualConfigs: [], dependencyInstallations: [], coverage: { ...scopeCoverage, native: false, portable: false, requestComplete: false },
         targetCounts: countStatusTargets([]), rootCounts: countStatusRoots([]), allSatisfied: null, inSync: null } satisfies PluginStatusData & Record<string, unknown>,
       { status: 'blocked', diagnostics, nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: [], diagnostics })) });
     }
@@ -224,6 +266,11 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
     const targetPolicy = projectStatusPolicy(status.preferences ?? await readPreferences());
     const selection = selectionFor(status.selection.agents);
     const report = evaluateObservedStatus(status, { plugins, targets: filters });
+    const { dependencyInstallations } = report;
+    const protectedIds = new Set([...declarations.flatMap(item => item.roots ?? []),
+      ...dependencyInstallations.map(item => item.pluginId)]);
+    const residual = declarations.some(item => item.roots === null) ? []
+      : await residualConfigs(location, plugins, protectedIds, catalogReadScope).catch(() => null);
     const inventory = declarations.some(({ roots }) => roots === null) || status.inventory === null || !status.boundGraph
       ? null : statusInventory(status, report);
     const commandPlugins: CommandPluginStatusEntry[] = (status.commandPlugins ?? []).filter(({ pluginId }) => matchesStatusPlugin(pluginId, plugins))
@@ -249,6 +296,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       ...(surplusCopies ?? []).map((copy) => JSON.stringify([target, copy.physicalScope, copy.pluginId])),
     ]));
     const diagnostics = [
+      ...residual === null ? [publicDiagnostic('configInventoryUnavailable', undefined, 'warning')] : [],
       ...status.errors.map((error) => publicDiagnostic(error)),
       ...report.diagnostics.map((issue) => publicDiagnostic(issue, issue.subject, issue.severity)),
       ...projectDeploymentNotices((status.scopedObservations ?? []).filter(({ agent, scope, pluginId }) =>
@@ -271,7 +319,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
     const usable = inventory !== null && report.selectedTargets.some(({ summary }) => summary !== 'blocked' && summary !== 'unconfirmed')
       || extraObserved.some(({ observation, content }) => observation !== 'unknown' && content !== 'conflict');
     return commandResult(command, { schemaVersion: 3, context: work.context, requirements: { state: status.intent.state, declarations },
-      targetPolicy, selection, inventory, extraObserved, ...(commandPlugins.length ? { commandPlugins } : {}),
+      targetPolicy, selection, inventory, extraObserved, dependencyInstallations, residualConfigs: residual ?? [], ...(commandPlugins.length ? { commandPlugins } : {}),
       coverage: { ...scopeCoverage, native: status.coverage.native, portable: status.coverage.portable, requestComplete },
       targetCounts: inventory === null ? countStatusTargets([]) : report.targetCounts,
       rootCounts: inventory === null ? countStatusRoots([]) : report.rootCounts,
