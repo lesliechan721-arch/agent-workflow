@@ -1,6 +1,15 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { mapInstallReads, runInstallTasks, type InstallAdmission, type InstallResource, type InstallTask, type InstallTaskProgress } from '../recovery/install-concurrency.js';
+import {
+  isExternalCliNativeRoute,
+  mapInstallReads,
+  runInstallTasks,
+  type InstallAdmission,
+  type InstallAdmissionLane,
+  type InstallResource,
+  type InstallTask,
+  type InstallTaskProgress,
+} from '../recovery/install-concurrency.js';
 export type { InstallTaskProgress } from '../recovery/install-concurrency.js';
 import { withNativeObservationBatch, type NativeObservationBatch } from '../platforms/inspection-query.js';
 import { LockedPreparedExecution, type PreparedRebuildGroup } from '../lifecycle/locked-preparation.js';
@@ -2350,6 +2359,8 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
           }),
           executeRemovedCleanup,
           options.runtime?.signal,
+          undefined,
+          'local',
         )
       : await executeRemovedCleanup();
   withRetainedPackages(result, operationPlan);
@@ -2869,7 +2880,7 @@ async function runRebuildCommandInSession(
           ]
         : [];
       const forceResults = admission
-        ? await admission.run(forceWriteResources, executeForceCleanup, options.runtime?.signal)
+        ? await admission.run(forceWriteResources, executeForceCleanup, options.runtime?.signal, undefined, 'local')
         : await executeForceCleanup();
       const unresolvedResults = unresolvedTargets.map((target) => failedResult(
         'cleanup',
@@ -3071,6 +3082,8 @@ async function runRebuildCommandInSession(
           }),
           executeOfflineCleanup,
           options.runtime?.signal,
+          undefined,
+          'local',
         )
       : await executeOfflineCleanup();
     const liveKeys = new Set(cleanupLiveTargets.map((target) =>
@@ -5505,6 +5518,10 @@ async function runRebuildCommandInSession(
           }
           return resources;
         };
+        const selectionWriteLane = (id: string): InstallAdmissionLane => {
+          const plans = lockedPreparation.preparedTargets.get(id)?.target.platformDeployment?.plans ?? [];
+          return plans.some((plan) => isExternalCliNativeRoute(plan.binding.route)) ? 'native-host' : 'local';
+        };
         // Run full-tree inherited-provider inventory checks before acquiring the
         // leaf write slot so read admission never conflicts with or deadlocks on it,
         // and recheck if operation inputs advance while waiting for the write slot.
@@ -5515,6 +5532,7 @@ async function runRebuildCommandInSession(
           resources: InstallResource[],
           callSignal?: AbortSignal,
         ): Promise<void> => {
+          const lane = selectionWriteLane(key);
           while (true) {
             callSignal?.throwIfAborted();
             const verifiedEpoch = await recheckInheritedProviders(selection, key, callSignal);
@@ -5530,7 +5548,7 @@ async function runRebuildCommandInSession(
               await verifyLocalProviders(selection, key);
               await runSelection(selection, index);
             };
-            if (admission) await admission.run(resources, execute, callSignal);
+            if (admission) await admission.run(resources, execute, callSignal, undefined, lane);
             else await execute();
             if (!retryForInputEpoch) return;
           }
@@ -5621,7 +5639,7 @@ async function runRebuildCommandInSession(
           }
         }
         if (codexSelections.length) {
-          if (admission) await admission.run(nativeInstallResources(lockedOperationPlan.deploymentPlans ?? []), finishCodex, executionContext.signal);
+          if (admission) await admission.run(nativeInstallResources(lockedOperationPlan.deploymentPlans ?? []), finishCodex, executionContext.signal, undefined, 'native-host');
           else await finishCodex();
         }
         if (options.runtime?.batchInstallPlatform) executionContext.signal?.throwIfAborted();

@@ -187,7 +187,7 @@ console.log(JSON.stringify({ schemaVersion: 1, fragments: Object.fromEntries(req
     await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
     await setTargets({ scope: 'user', cwd, env }, [...targets]);
     const { nativeCliRunner } = await createCodexNativeTestRuntime(isolation);
-    const run = async (args: string[]) => {
+    const run = async (args: string[], expectedBuilds = 4) => {
       const collector = createStageCollector();
       await fs.writeFile(marker, '');
       const result = await runCliEntry(['plugin', ...args, '--context', 'user', '--yes', '--json'],
@@ -196,8 +196,9 @@ console.log(JSON.stringify({ schemaVersion: 1, fragments: Object.fromEntries(req
       expect.soft(collector.planCount(), args.join(' ')).toBe(1);
       expect.soft(collector.recheckCount(), args.join(' ')).toBe(0);
       const builds = collector.stages.filter((stage) => stage === 'target.build').length;
-      expect.soft(builds, args.join(' ')).toBe(4);
-      return (await fs.readFile(marker, 'utf8')).trim().split('\n').sort();
+      expect.soft(builds, args.join(' ')).toBe(expectedBuilds);
+      const raw = (await fs.readFile(marker, 'utf8')).trim();
+      return raw ? raw.split('\n').sort() : [];
     };
     await run(['install', 'team/demo', 'team/consumer', '--scope', 'user']);
     const skill = (name: string) => fs.readFile(path.join(env.HOME!, '.agents/skills', name, 'SKILL.md'), 'utf8');
@@ -207,10 +208,14 @@ console.log(JSON.stringify({ schemaVersion: 1, fragments: Object.fromEntries(req
     await run(['config', 'reset', 'team/demo', '--apply']);
     expect(await skill('demo')).toContain('mode=safe');
     expect(await skill('consumer')).toContain('profile=safe');
-    const renders = await run(['sync']);
-    expect(renders).toEqual(expect.arrayContaining(['opencode/skill', 'codex/skill']));
-    expect(new Set(renders).size).toBe(renders.length);
-    expect(renders.some((key) => key.startsWith('generic/'))).toBe(false);
+    // Unchanged healthy dynamic + fragment sync skips redundant native renders and target.build (P3b).
+    const noopRenders = await run(['sync'], 0);
+    expect(noopRenders).toEqual([]);
+    // Explicit --rebuild still forces full native rendering and target.build once per target.
+    const rebuildRenders = await run(['sync', '--rebuild'], 4);
+    expect(rebuildRenders).toEqual(expect.arrayContaining(['opencode/skill', 'codex/skill']));
+    expect(new Set(rebuildRenders).size).toBe(rebuildRenders.length);
+    expect(rebuildRenders.some((key) => key.startsWith('generic/'))).toBe(false);
   }, 60_000);
 
   it('reuses locked preparation in direct helper path for set, unset ({ exists: false }), and reset ({ exists: false }) with zero temp leaks', async () => {

@@ -4,9 +4,33 @@ import { retainNativeCliRunnerBackend, withInstallNativeMarkerScans, type Native
 import { canonicalizePathThroughExistingAncestorSync } from '../utils/state-paths.js';
 import { recoveryInterruptionCode } from './interruption.js';
 
-export function installConcurrencyLimits(): { reads: number; writes: number } {
+export const INSTALL_CONCURRENCY_CAPS = Object.freeze({
+  reads: 4,
+  writes: 2,
+  nativeHostWrites: 4,
+});
+
+const EXTERNAL_CLI_NATIVE_ROUTES = new Set([
+  'claude-marketplace',
+  'codex-marketplace',
+  'copilot-marketplace',
+  'pi-package',
+  'antigravity-cli',
+  'grok-cli',
+]);
+
+/** Routes that invoke an external host CLI use the decoupled native-host write lane; directory-only routes stay on the local file write lane. */
+export function isExternalCliNativeRoute(route: string): boolean {
+  return EXTERNAL_CLI_NATIVE_ROUTES.has(route);
+}
+
+export function installConcurrencyLimits(): { reads: number; writes: number; nativeHostWrites: number } {
   const cores = os.availableParallelism();
-  return { reads: Math.min(4, Math.max(1, cores)), writes: Math.min(2, Math.max(1, cores)) };
+  return {
+    reads: Math.min(INSTALL_CONCURRENCY_CAPS.reads, Math.max(1, cores)),
+    writes: Math.min(INSTALL_CONCURRENCY_CAPS.writes, Math.max(1, cores)),
+    nativeHostWrites: Math.min(INSTALL_CONCURRENCY_CAPS.nativeHostWrites, Math.max(1, cores)),
+  };
 }
 
 function concurrencyLimit(limit: number): number {
@@ -88,10 +112,18 @@ export interface InstallTaskProgress {
   waiting: number;
 }
 
+export type InstallAdmissionLane = 'local' | 'native-host';
+
 export interface InstallAdmission {
   /** An opaque writer may change the inputs of otherwise independent targets. */
   readonly exclusiveGeneration: number;
-  run<T>(resources: readonly InstallResource[], action: () => Promise<T>, signal?: AbortSignal, label?: string): Promise<T>;
+  run<T>(
+    resources: readonly InstallResource[],
+    action: () => Promise<T>,
+    signal?: AbortSignal,
+    label?: string,
+    lane?: InstallAdmissionLane,
+  ): Promise<T>;
 }
 
 function canonicalResource(resource: InstallResource): InstallResource {
@@ -123,33 +155,55 @@ function conflicts(left: readonly InstallResource[], right: readonly InstallReso
 export function createInstallAdmission(options: {
   signal?: AbortSignal;
   limit?: number;
+  nativeHostLimit?: number;
   onWait?: (info: { label?: string; resources: readonly InstallResource[]; waitMs: number }) => void;
 } = {}): InstallAdmission {
-  const limit = concurrencyLimit(options.limit ?? installConcurrencyLimits().writes);
-  interface Entry { resources: InstallResource[]; start(): void }
+  const defaults = installConcurrencyLimits();
+  const localLimit = concurrencyLimit(options.limit ?? defaults.writes);
+  const nativeHostLimit = concurrencyLimit(
+    options.nativeHostLimit ?? (options.limit !== undefined ? localLimit : defaults.nativeHostWrites),
+  );
+  if (nativeHostLimit < localLimit) {
+    throw new RangeError('Invalid install concurrency limit: nativeHostLimit cannot be less than limit');
+  }
+  const totalLimit = Math.max(localLimit, nativeHostLimit);
+  interface Entry { resources: InstallResource[]; lane: InstallAdmissionLane; start(): void }
   const stopped = new AbortController();
   const operationSignal = options.signal ? AbortSignal.any([stopped.signal, options.signal]) : stopped.signal;
   const waiting: Entry[] = [];
   const running = new Set<Entry>();
+  let runningLocal = 0;
   let generation = 0;
   function dispatch(): void {
-    while (running.size < limit) {
-      const index = waiting.findIndex((entry) => ![...running].some((other) => conflicts(entry.resources, other.resources)));
+    while (running.size < totalLimit) {
+      const index = waiting.findIndex((entry) =>
+        (entry.lane !== 'local' || runningLocal < localLimit)
+        && ![...running].some((other) => conflicts(entry.resources, other.resources)));
       if (index < 0) return;
       const [entry] = waiting.splice(index, 1);
       running.add(entry!);
+      if (entry!.lane === 'local') runningLocal++;
       entry!.start();
     }
   }
   return {
     get exclusiveGeneration() { return generation; },
-    async run<T>(resources: readonly InstallResource[], action: () => Promise<T>, signal?: AbortSignal, label?: string): Promise<T> {
+    async run<T>(
+      resources: readonly InstallResource[],
+      action: () => Promise<T>,
+      signal?: AbortSignal,
+      label?: string,
+      lane: InstallAdmissionLane = 'local',
+    ): Promise<T> {
+      if (lane !== 'local' && lane !== 'native-host') {
+        throw new RangeError(`Invalid install admission lane: ${String(lane)}`);
+      }
       const cancellation = signal && signal !== options.signal ? AbortSignal.any([operationSignal, signal]) : operationSignal;
       cancellation.throwIfAborted();
       return new Promise<T>((resolve, reject) => {
         let waited = false;
         const enqueuedAt = options.onWait ? performance.now() : 0;
-        const entry: Entry = { resources: resources.map(canonicalResource), start() {
+        const entry: Entry = { resources: resources.map(canonicalResource), lane, start() {
           cancellation.removeEventListener('abort', abort);
           if (waited && options.onWait) {
             const waitMs = Math.max(0, performance.now() - enqueuedAt);
@@ -164,6 +218,7 @@ export function createInstallAdmission(options: {
               reject(error);
             } finally {
               if (entry.resources.some((resource) => resource.kind === 'exclusive')) generation++;
+              if (entry.lane === 'local') runningLocal--;
               running.delete(entry);
               dispatch();
             }

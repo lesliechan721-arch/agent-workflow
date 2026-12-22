@@ -1,3 +1,6 @@
+import crypto from 'node:crypto';
+import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { genericLifecycleCommandRecord } from '../commands/lifecycle-command-package.js';
 import { describeNativeToolClosure } from '../utils/native-tool-review.js';
 import path from 'node:path';
@@ -77,12 +80,26 @@ import {
   uniqueRecoveryComponentGaps,
 } from '../recovery/receipt.js';
 import { getAgentPluginAdapter } from '../platforms/registry.js';
+import {
+  inspectHostPermissionDelivery,
+  permissionComponent,
+  permissionOwnerContentDigest,
+} from '../platforms/permission-ownership.js';
+import {
+  inspectPlatformSupplementState,
+  verifySupplementDirectoryClean,
+} from '../platforms/supplement-state.js';
+import { ownedSupplementFile } from '../platforms/supplement-layout.js';
+import { readClaudeSettings } from '../adapters/helpers.js';
+import type { ClaudePermissions } from '../generators/permissions.js';
+import type { DeploymentBinding } from '../platforms/contracts.js';
+import { INVOCATION_POLICY_NOT_APPLIED } from '../output/component-delivery.js';
 import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
 import { withNativeObservationBatch, type NativeObservationBatch } from '../platforms/inspection-query.js';
 import { getDeploymentLayout } from '../platforms/layout.js';
 import { identityDigest } from '../platforms/identity.js';
 import { deploymentPackageComponent, requiredDeploymentActivation } from '../platforms/inspection.js';
-import { readSkillOwnerMarker } from '../utils/ownership.js';
+import { parseOwnedTextHeader, readSkillOwnerMarker } from '../utils/ownership.js';
 import { readPlatformPackageContentDigest } from '../utils/platform-empty-state.js';
 import type { RecoveryDiagnostic, RecoveryReceipt, RecoveryTarget } from '../recovery/receipt.js';
 import { createEmptyNativeDemandView } from '../utils/native-demand.js';
@@ -104,6 +121,90 @@ import type {
   RecoverySourceRefresh,
   RecoveryPlan,
 } from './operation-types.js';
+
+export async function verifyClaudePermissionDelivery(
+  settingsPath: string,
+  ownerKey: string,
+  desired: ClaudePermissions,
+): Promise<boolean> {
+  try {
+    const settings = await readClaudeSettings(settingsPath);
+    const recorded = settings.awGenerated?.permissions?.[ownerKey];
+    if (!recorded || JSON.stringify(recorded) !== JSON.stringify(desired)) return false;
+    const allow = new Set(settings.permissions?.allow ?? []);
+    const ask = new Set(settings.permissions?.ask ?? []);
+    const deny = new Set(settings.permissions?.deny ?? []);
+    const excluded = new Set(settings.sandbox?.excludedCommands ?? []);
+    if (desired.allow.some((rule) => !allow.has(rule))) return false;
+    if (desired.ask.some((rule) => !ask.has(rule))) return false;
+    if (desired.deny.some((rule) => !deny.has(rule))) return false;
+    if ((desired.excludedCommands ?? []).some((rule) => !excluded.has(rule))) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyClaudePermissionAbsent(
+  settingsPath: string,
+  ownerKey: string,
+): Promise<boolean> {
+  try {
+    const settings = await readClaudeSettings(settingsPath);
+    return settings.awGenerated?.permissions?.[ownerKey] === undefined;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyCodexPermissionDelivery(
+  binding: DeploymentBinding,
+  rulesDir: string,
+  policyKey: string,
+  files: ReadonlyArray<{ readonly path: string; readonly contentDigest: string }>,
+): Promise<boolean> {
+  try {
+    const expectedPaths = new Set<string>();
+    for (const file of files) {
+      const resolved = path.resolve(file.path);
+      expectedPaths.add(resolved);
+      const stat = await fs.lstat(resolved);
+      if (!stat.isFile() || stat.isSymbolicLink()) return false;
+      const component = ownedSupplementFile(binding, policyKey, file.path);
+      const parsed = parseOwnedTextHeader(await fs.readFile(resolved, 'utf8'), component.identity);
+      if (!parsed) return false;
+      const actualDigest = `sha256:${crypto.createHash('sha256').update(parsed.content).digest('hex')}`;
+      if (actualDigest !== file.contentDigest) return false;
+    }
+    let entries;
+    try {
+      entries = await readDirectoryEntries(rulesDir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' && expectedPaths.size === 0) return true;
+      return false;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      const location = path.resolve(rulesDir, entry.name);
+      if (expectedPaths.has(location)) continue;
+      const parsed = parseOwnedTextHeader(await fs.readFile(location, 'utf8'));
+      const identity = parsed?.identity;
+      if (identity
+        && identity.sourceId === binding.plugin.sourceId
+        && identity.pluginId === binding.plugin.pluginId
+        && identity.sourceIdentity === binding.plugin.sourceIdentity
+        && identity.physicalKey === policyKey
+        && identity.platform === 'codex'
+        && identity.scope === binding.scope.kind) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function isPortableAgent(agent: AgentId): agent is PortableAgent {
   return agent === 'generic';
@@ -1395,10 +1496,77 @@ async function executeStaticHealthyNoopTargets(
       }
     }
 
-    for (const entry of entries) {
+    const boundGraph = plan.options.boundGraph;
+    const entryByKey = new Map(entries.map((entry) => [providerKey(entry.platform, entry.scope, entry.pluginId), entry] as const));
+    const orderedEntries: typeof entries[number][] = [];
+    const visited = new Set<string>();
+    const visitEntry = (entry: typeof entries[number]) => {
+      const key = providerKey(entry.platform, entry.scope, entry.pluginId);
+      if (visited.has(key)) return;
+      visited.add(key);
+      const node = boundGraph?.providers.get(key);
+      for (const edge of node?.edges ?? []) {
+        if (edge.kind !== 'bound') continue;
+        const dep = entryByKey.get(edge.provider);
+        if (dep) visitEntry(dep);
+      }
+      orderedEntries.push(entry);
+    };
+    for (const entry of entries) visitEntry(entry);
+
+    const failedProviderReasons = new Map<string, string>();
+    const hasFailedDependency = (entry: typeof entries[number]): string | undefined => {
+      const seen = new Set<string>();
+      const queue = [providerKey(entry.platform, entry.scope, entry.pluginId)];
+      while (queue.length > 0) {
+        const key = queue.pop()!;
+        const node = boundGraph?.providers.get(key);
+        for (const edge of node?.edges ?? []) {
+          if (edge.kind !== 'bound' || seen.has(edge.provider)) continue;
+          seen.add(edge.provider);
+          const failureReason = failedProviderReasons.get(edge.provider);
+          if (failureReason) return failureReason;
+          queue.push(edge.provider);
+        }
+      }
+      return undefined;
+    };
+
+    for (const entry of orderedEntries) {
       runtime.signal?.throwIfAborted();
       const target = pair(plan, entry.pluginId, entry.platform);
-      if (!target || target.blockers.length > 0) continue;
+      const entryProviderKey = providerKey(entry.platform, entry.scope, entry.pluginId);
+      if (!target) continue;
+      if (target.blockers.length > 0) {
+        failedProviderReasons.set(
+          entryProviderKey,
+          target.blockers.some((item) => item.code === 'commandPackageProviderNotSatisfied')
+            ? 'commandPackageProviderNotSatisfied'
+            : 'dependencyApplyFailed',
+        );
+        continue;
+      }
+      const targetIdentity = {
+        pluginId: entry.pluginId,
+        pluginName: parsePluginId(entry.pluginId).pluginName,
+        pluginVersion: target.expectedVersion ?? '0.0.0',
+        platform: entry.platform,
+        scope: entry.scope,
+        cwd: plan.context.executionCwd,
+      };
+      const upstreamFailure = hasFailedDependency(entry);
+      if (upstreamFailure) {
+        target.execution = 'not-run';
+        target.observation = 'unknown';
+        target.content = 'unknown';
+        block(target, upstreamFailure);
+        failedProviderReasons.set(entryProviderKey, upstreamFailure);
+        runtime.nativeTargetExecution?.blocked?.(targetIdentity, upstreamFailure);
+        try {
+          runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope }, 'completed');
+        } catch { /* Display callbacks don't control execution. */ }
+        continue;
+      }
       try {
         runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope }, 'running');
       } catch { /* Display callbacks don't control execution. */ }
@@ -1408,6 +1576,8 @@ async function executeStaticHealthyNoopTargets(
           target.observation = 'unknown';
           target.content = 'unknown';
           block(target, inventoryError.code, inventoryError);
+          failedProviderReasons.set(entryProviderKey, 'dependencyApplyFailed');
+          runtime.nativeTargetExecution?.blocked?.(targetIdentity, inventoryError.code);
           continue;
         }
         const adapter = getAgentPluginAdapter(entry.platform);
@@ -1476,11 +1646,102 @@ async function executeStaticHealthyNoopTargets(
           const nativePackageOk = live.nativePackage === undefined
             || (live.nativePackage === 'present' && live.nativePackageIntegrity === 'intact');
           const isAdvisoryDiagnostic = (code: string): boolean =>
-            binding.route === 'opencode-directory' && code === 'opencodeNativeObservationRequired';
+            (binding.route === 'opencode-directory' && code === 'opencodeNativeObservationRequired')
+            || code === INVOCATION_POLICY_NOT_APPLIED;
           const requiredActivation = requiredDeploymentActivation(binding, live);
           const activationOk = live.configuration?.activation !== 'disabled'
             && live.configuration?.activation !== 'unknown'
             && (requiredActivation === 'enabled' || requiredActivation === 'not-applicable');
+          let permissionsOk = true;
+          if (expected.permissions) {
+            if (expected.permissions.kind === 'host-permissions') {
+              const permResult = await inspectHostPermissionDelivery(
+                executionCtx,
+                binding,
+                [...expected.permissions.claims],
+                live.grokScopeAuthorization,
+              );
+              if (permResult?.content === 'satisfied') {
+                const { locator } = permissionComponent(
+                  binding,
+                  expected.permissions.settingsPath,
+                  expected.permissions.policyKey,
+                );
+                const livePermDigest = await permissionOwnerContentDigest(executionCtx, locator).catch(() => undefined);
+                permissionsOk = livePermDigest === expected.permissions.contentDigest;
+              } else {
+                permissionsOk = false;
+              }
+              if (permissionsOk) live.permissionsVerified = true;
+            } else if (expected.permissions.kind === 'claude-permissions') {
+              permissionsOk = await verifyClaudePermissionDelivery(
+                expected.permissions.settingsPath,
+                expected.permissions.ownerKey,
+                expected.permissions.desired,
+              );
+            } else if (expected.permissions.kind === 'claude-permissions-absent') {
+              permissionsOk = await verifyClaudePermissionAbsent(
+                expected.permissions.settingsPath,
+                expected.permissions.ownerKey,
+              );
+            } else if (expected.permissions.kind === 'codex-rules') {
+              permissionsOk = await verifyCodexPermissionDelivery(
+                binding,
+                expected.permissions.rulesDir,
+                expected.permissions.policyKey,
+                expected.permissions.files,
+              );
+            }
+          }
+          let supplementOk = true;
+          if (expected.supplement) {
+            const suppResult = await inspectPlatformSupplementState(
+              executionCtx,
+              binding,
+              expected.supplement.inputDigest,
+            );
+            supplementOk = Boolean(
+              suppResult
+              && suppResult.inputMatches
+              && suppResult.outputDigest === expected.supplement.outputDigest
+              && JSON.stringify([...suppResult.fileNames].sort()) === JSON.stringify([...expected.supplement.fileNames].sort())
+              && suppResult.components.every((component) => component.presence === 'present' && component.reasonCodes.length === 0),
+            );
+            if (supplementOk && expected.supplement.supplementRoot && expected.supplement.physicalKey) {
+              supplementOk = await verifySupplementDirectoryClean(
+                binding,
+                expected.supplement.supplementRoot,
+                expected.supplement.physicalKey,
+                expected.supplement.fileNames,
+              );
+            }
+            if (supplementOk && suppResult) {
+              for (const component of suppResult.components) {
+                if (!live.components.some((existing) => existing.id === component.id)) {
+                  live.components.push(component);
+                }
+              }
+              const supplementUnit = layout.renderUnits.find((unit) => unit.output === 'supplement');
+              if (supplementUnit) {
+                const hasComponents = suppResult.components.length > 0;
+                live.supplements = [{
+                  physicalKey: supplementUnit.physicalKey,
+                  kind: supplementUnit.kinds.includes('agent') ? 'agent' : 'instruction',
+                  scope: supplementUnit.renderScope.kind,
+                  presence: hasComponents ? 'present' : 'absent',
+                  ownership: hasComponents ? 'aw' : 'absent',
+                  integrity: hasComponents ? 'intact' : 'not-applicable',
+                }];
+              }
+            }
+          } else if (expected.cleanSupplementDir) {
+            supplementOk = await verifySupplementDirectoryClean(
+              binding,
+              expected.cleanSupplementDir.supplementRoot,
+              expected.cleanSupplementDir.physicalKey,
+              [],
+            );
+          }
           const matchesReviewed = Boolean(
             live.ownership === 'aw'
             && live.package === 'present'
@@ -1489,6 +1750,8 @@ async function executeStaticHealthyNoopTargets(
             && scopeRegistrationOk
             && nativePackageOk
             && activationOk
+            && permissionsOk
+            && supplementOk
             && live.antigravityLegacyProjectPackage === undefined
             && live.diagnostics.every((item) => isAdvisoryDiagnostic(item.code))
             && contentDigest === expected.packageContentDigest
@@ -1505,13 +1768,54 @@ async function executeStaticHealthyNoopTargets(
           target.observation = 'unknown';
           target.content = 'unknown';
           block(target, 'operationPlanStale');
-        } else {
+          failedProviderReasons.set(entryProviderKey, 'dependencyApplyFailed');
+          runtime.nativeTargetExecution?.blocked?.(targetIdentity, 'operationPlanStale');
+          continue;
+        }
+        if (runtime.nativeTargetExecution?.beforeApply
+          && (runtime.nativeTargetExecution.produces?.(targetIdentity) ?? true)) {
+          const cmdResults = await runtime.nativeTargetExecution.beforeApply(targetIdentity);
+          if (cmdResults.length > 0) {
+            plan.receipt.commandResults = [...new Map([
+              ...(plan.receipt.commandResults ?? []),
+              ...cmdResults,
+            ].map((item) => [item.packageId, item])).values()];
+          }
+          const cmdFailures = cmdResults.filter((item) => !commandPackageProviderSatisfied(item));
+          if (cmdFailures.length > 0) {
+            for (const failure of cmdFailures) {
+              for (const err of failure.errors) block(target, err.code);
+              if (failure.errors.length === 0) block(target, 'managedCommandRecoveryFailed');
+            }
+            target.execution = 'failed';
+            target.observation = 'unknown';
+            target.content = 'unknown';
+            failedProviderReasons.set(entryProviderKey, 'commandPackageProviderNotSatisfied');
+            continue;
+          }
+        }
+        {
           const parsed = parsePluginId(entry.pluginId);
           target.execution = 'no-op';
           target.observation = 'verified';
           target.content = 'satisfied';
           target.satisfaction = 'installed';
           target.deploymentObservations = verifiedObservations;
+          target.deploymentReceipts = verifiedObservations.map((obs) => ({
+            bindingId: obs.bindingId,
+            effects: [],
+            after: obs.after,
+            unmet: [],
+            reload: 'none' as const,
+            diagnostics: [...obs.after.diagnostics],
+            products: obs.products,
+          }));
+          const installedIds = [...new Set(verifiedObservations.flatMap((obs) =>
+            obs.after.components
+              .filter((component) => component.presence === 'present' && component.reasonCodes.length === 0)
+              .map((component) => component.id)))];
+          target.installedComponentIds = installedIds;
+          target.installedComponentCount = installedIds.length;
           target.backend = {
             ok: true,
             command: 'sync',
@@ -1551,7 +1855,10 @@ async function executeStaticHealthyNoopTargets(
         target.execution = 'failed';
         target.observation = 'unknown';
         target.content = 'unknown';
-        block(target, errorCode(error, 'operationPlanStale'));
+        const code = errorCode(error, 'operationPlanStale');
+        block(target, code);
+        failedProviderReasons.set(entryProviderKey, 'dependencyApplyFailed');
+        runtime.nativeTargetExecution?.blocked?.(targetIdentity, code);
       } finally {
         try {
           runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope }, 'completed');

@@ -162,7 +162,7 @@ it('bounds public multi-target lifecycle and unchanged Path and Git sync work', 
 
   // Two dynamic/fragment plugins on Codex and OpenCode, plus both Generic Skill trees.
   for (const [label, sample, maxCalls] of [
-    ['install', install, 16], ['config', config, 15], ['sync', sync, 8],
+    ['install', install, 16], ['config', config, 15],
   ] as const) {
     expectSinglePlan(label, sample);
     expect.soft(sample.clientCalls, label).toBeGreaterThan(0);
@@ -174,16 +174,22 @@ it('bounds public multi-target lifecycle and unchanged Path and Git sync work', 
       expect.soft(sample.stages[stage], `${label} ${stage}`).toBe(install.selectedNativeDeploymentCount);
     }
   }
+  // Unchanged healthy dynamic + fragment sync skips native rendering, seal, and target.build (P3b).
+  expectSinglePlan('sync', sync);
+  expect.soft(sync.clientCalls, 'sync').toBeGreaterThan(0);
+  expect.soft(sync.clientCalls, 'sync').toBeLessThanOrEqual(5);
+  expect.soft(sync.stages['recovery.native.render'] ?? 0, 'sync recovery.native.render').toBe(0);
+  expect.soft(sync.stages['recovery.native.seal'] ?? 0, 'sync recovery.native.seal').toBe(0);
+  expect.soft(sync.stages['target.build'] ?? 0, 'sync target.build').toBe(0);
+  expect.soft(sync.stages['recovery.locked.demand'], 'sync recovery.locked.demand').toBe(1);
+  expect.soft(sync.stages['recovery.status'], 'sync recovery.status').toBe(1);
+  expect.soft(sync.stages['recovery.child.execute'], 'sync recovery.child.execute').toBe(install.selectedNativeDeploymentCount);
   expect.soft(install.selectedNativeDeploymentCount).toBeGreaterThan(0);
   expect.soft(Object.keys(config.listCalls)).toEqual(['user/aw-local']);
   expect.soft(config.listCalls['user/aw-local']).toBeGreaterThan(0);
   expect.soft(config.listCalls['user/aw-local']).toBeLessThanOrEqual(7);
   expect.soft(sync.stages['catalog.closure.scan'] ?? 0, 'sync catalog.closure.scan').toBeGreaterThan(0);
-  expect.soft(sync.renders).toEqual(expect.arrayContaining([
-    'artifact/codex/skill', 'artifact/opencode/skill', 'fragment/codex/body', 'fragment/opencode/body',
-  ]));
-  expect.soft(sync.renders.some((key) => key.includes('/generic/'))).toBe(false);
-  expect.soft(new Set(sync.renders).size).toBe(sync.renders.length);
+  expect.soft(sync.renders).toEqual([]);
 
   expect.soft(pathSync.copies).toBe(0);
   expect.soft(pathSync.stages['catalog.transport.sourceScan']).toBe(1);

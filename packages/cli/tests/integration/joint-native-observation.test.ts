@@ -346,8 +346,10 @@ it.each(['steady', 'changed at seal'] as const)('checks its Claude baseline and 
 // version drift after its renderer script invalidates discovery, and reuses that
 // post-render verified discovery into locked execution without re-probing --version.
 it.each(['steady', 'changed at seal'] as const)('seals a direct locked single sync without a duplicate post-render wave (%s)', async (scenario) => {
-  const { claude, options } = await claudeCatalog(['first'], ['claude'], true);
+  const { claude, options, buildCatalog } = await claudeCatalog(['first'], ['claude'], true);
   expect(await runRecovery('install', ['team/first'], options, claude.runtime)).toMatchObject({ ok: true });
+  await buildCatalog('1.1.0');
+  await syncCatalogSourceGeneration({ ...options, sourceId: 'team', impactConfirmed: true });
   const marker = path.join(options.cwd, 'rendered-first');
   await fs.remove(marker);
   const installedBefore = await fs.readFile(claude.installedPath, 'utf8');
@@ -383,7 +385,7 @@ it.each(['steady', 'changed at seal'] as const)('seals a direct locked single sy
 // Independent same-scope host groups must not seal between a sibling's script
 // launch and cleanup. The final pre-write observation is still independent.
 it.each(['steady', 'changed activation', 'failed renderer'] as const)('takes the direct sync seal after the last renderer on a sibling host (%s)', async (scenario) => {
-  const { claude, options } = await claudeCatalog(['first'], ['claude', 'codex'], true, 'codex');
+  const { claude, options, buildCatalog } = await claudeCatalog(['first'], ['claude', 'codex'], true, 'codex');
   const codex = await createCodexNativeTestRuntime({ env: options.env, layout: { fixtureCwd: options.cwd } }, '0.167.0');
   isolateCodexAppDiscoveryQueries();
   const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(2);
@@ -394,6 +396,8 @@ it.each(['steady', 'changed activation', 'failed renderer'] as const)('takes the
   const runner: NativeCliRunner = (request) => claude.isClaudeInvocation(request)
     ? claude.nativeCliRunner(request) : codex.nativeCliRunner(request);
   expect(await runRecovery('install', ['team/first'], options, { nativeCliRunner: runner })).toMatchObject({ ok: true });
+  await buildCatalog('1.1.0');
+  await syncCatalogSourceGeneration({ ...options, sourceId: 'team', impactConfirmed: true });
   await fs.remove(first);
   await fs.remove(late);
   if (scenario !== 'steady') await fs.outputFile(path.join(options.cwd, 'late-renderer-action'), scenario);
@@ -688,29 +692,33 @@ it('reuses unchanged platform inventory in recovery.status while re-reading muta
   expect(finalCodexLists.length).toBeGreaterThan(0);
 }, 30_000);
 
-// Test Value Gate: P3a skips target.build for healthy static targets during locked sync,
-// still fails closed on live drift, and never skips targets with transitive dynamic/fragment deps.
-it('skips target.build for healthy static sync while keeping transitive dynamic/fragment targets on full build', async () => {
+// Test Value Gate: P3a/P3b skips target.build and redundant rendering for verified healthy
+// static and deterministic dynamic/fragment targets during locked sync, while failing closed
+// on --rebuild, fragment provider updates, and tampered installed outputs.
+it('skips target.build for verified healthy static and dynamic/fragment sync while failing closed on drift or rebuild', async () => {
   const isolation = getCurrentSourceTestIsolation();
   const claude = await createClaudeNativeTestRuntime(isolation);
   const cwd = isolation.layout.fixtureCwd;
   const env = { ...isolation.env, PATH: claude.binRoot };
   const source = path.join(cwd, 'p3a-source');
+  const fragmentCounter = path.join(cwd, 'fragment-renders.log');
   await fs.outputFile(path.join(source, 'plugins', 'pure-static', 'skills', 'pure-skill', 'SKILL.md'),
     '---\nname: pure-skill\ndescription: Pure static.\n---\nhello\n');
   await fs.outputFile(path.join(source, 'plugins', 'pure-static', 'skills', 'pure-skill', 'README.md'), 'Pure.\n');
-  await fs.outputFile(path.join(source, 'plugins', 'frag-provider', 'scripts', 'fragments.mjs'), `
+  const writeFragmentScript = (text: string) => fs.outputFile(path.join(source, 'plugins', 'frag-provider', 'scripts', 'fragments.mjs'), `
     import fs from 'node:fs';
     const req = JSON.parse(fs.readFileSync(0, 'utf8'));
-    console.log(JSON.stringify({ schemaVersion: 1, fragments: Object.fromEntries(req.requests.map(({ id }) => [id, { text: 'dynamic-fragment' }])) }));
+    fs.appendFileSync(${JSON.stringify(fragmentCounter)}, ${JSON.stringify(text)} + '\\n');
+    console.log(JSON.stringify({ schemaVersion: 1, fragments: Object.fromEntries(req.requests.map(({ id }) => [id, { text: ${JSON.stringify(text)} }])) }));
   `);
+  await writeFragmentScript('dynamic-fragment');
   await fs.outputFile(path.join(source, 'plugins', 'frag-provider', 'skills', 'prov-skill', 'SKILL.md'),
     '---\nname: prov-skill\ndescription: Provider.\n---\nprov\n');
   await fs.outputFile(path.join(source, 'plugins', 'frag-provider', 'skills', 'prov-skill', 'README.md'), 'Prov.\n');
   await fs.outputFile(path.join(source, 'plugins', 'frag-consumer', 'skills', 'cons-skill', 'SKILL.md'),
     '---\nname: cons-skill\ndescription: Consumer.\n---\n{{aw.fragment:body}}\n');
   await fs.outputFile(path.join(source, 'plugins', 'frag-consumer', 'skills', 'cons-skill', 'README.md'), 'Cons.\n');
-  await createNativeDependencyCatalog(source, [
+  const buildCatalog = () => createNativeDependencyCatalog(source, [
     { name: 'pure-static', configureManifest(manifest) { manifest.platforms = ['claude']; } },
     { name: 'frag-provider', configureManifest(manifest) {
       manifest.platforms = ['claude'];
@@ -722,6 +730,7 @@ it('skips target.build for healthy static sync while keeping transitive dynamic/
       manifest.fragments = { body: { plugin: 'frag-provider', provider: 'body' } };
     } },
   ]);
+  await buildCatalog();
   const config = await readCatalogSourcesConfigSnapshot(env);
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
     sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
@@ -753,7 +762,7 @@ it('skips target.build for healthy static sync while keeping transitive dynamic/
     },
   });
 
-  // 2) --rebuild MUST NOT skip target.build even for a healthy static plugin.
+  // 2) --rebuild MUST NOT skip target.build even for a healthy plugin.
   let rebuildTargetBuilds = 0;
   const rebuildRes = await runCliEntry(['plugin', 'sync', 'team/pure-static', '--rebuild', '--context', 'user', '--yes', '--json'], {
     cwd, env, nativeCliRunner: claude.nativeCliRunner,
@@ -764,7 +773,8 @@ it('skips target.build for healthy static sync while keeping transitive dynamic/
   expect(rebuildRes.exitCode, rebuildRes.stdout).toBe(0);
   expect(rebuildTargetBuilds).toBeGreaterThan(0);
 
-  // 3) Static consumer with transitive dynamic fragment dependency MUST NOT skip target.build.
+  // 3) Verified healthy dynamic/fragment consumer + provider skips target.build and fragment rendering (P3b).
+  await fs.writeFile(fragmentCounter, '');
   let fragTargetBuilds = 0;
   const fragSkips: string[] = [];
   const fragSync = await runCliEntry(['plugin', 'sync', 'team/frag-consumer', '--context', 'user', '--yes', '--json'], {
@@ -775,8 +785,30 @@ it('skips target.build for healthy static sync while keeping transitive dynamic/
     } },
   });
   expect(fragSync.exitCode, fragSync.stdout).toBe(0);
-  expect(fragTargetBuilds).toBeGreaterThan(0);
-  expect(fragSkips).toEqual([]);
+  expect(fragTargetBuilds).toBe(0);
+  expect(fragSkips.sort()).toEqual(['team/frag-consumer', 'team/frag-provider']);
+  expect(await fs.readFile(fragmentCounter, 'utf8')).toBe('');
+
+  // 3b) Updating the fragment provider script changes consumer inputDigest -> MUST fail closed and re-render.
+  await writeFragmentScript('dynamic-fragment-v2');
+  await buildCatalog();
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env, impactConfirmed: true });
+  let fragUpdateBuilds = 0;
+  const fragUpdateSkips: string[] = [];
+  const fragUpdateSync = await runCliEntry(['plugin', 'sync', 'team/frag-consumer', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'target.build') fragUpdateBuilds += 1;
+      if (event.type === 'recovery.sync.skipStaticHealthyBuild') fragUpdateSkips.push(String(event.data?.pluginId));
+    } },
+  });
+  expect(fragUpdateSync.exitCode, fragUpdateSync.stdout).toBe(0);
+  expect(fragUpdateBuilds).toBeGreaterThan(0);
+  expect(fragUpdateSkips).toEqual([]);
+  expect(await fs.readFile(fragmentCounter, 'utf8')).toContain('dynamic-fragment-v2');
+  const updatedInstalled = (await fs.readJson(claude.installedPath)).plugins as Record<string, Array<{ installPath: string }>>;
+  const consInstallPath = Object.entries(updatedInstalled).find(([id]) => id.startsWith('frag-consumer@'))?.[1]?.[0]?.installPath;
+  expect(await fs.readFile(path.join(consInstallPath!, 'skills', 'cons-skill', 'SKILL.md'), 'utf8')).toContain('dynamic-fragment-v2');
 
   // 4) Tampered installed static package MUST fail closed (not skip target.build) and repair output.
   const installedPlugins = (await fs.readJson(claude.installedPath)).plugins as Record<string, Array<{ installPath: string }>>;
@@ -1136,4 +1168,764 @@ it('falls back from P3a static shortcut when discovery reports degraded diagnost
       nodeResults: [expect.objectContaining({ pluginId: 'team/first', target: 'claude', execution: 'no-op' })],
     },
   });
+}, 30_000);
+
+// Test Value Gate (Wave 2 P3b): native-only sync of a dynamic plugin with a static
+// managed command package and Claude host permissions skips target.build while
+// preserving commandResults, repairing pre-sync permission drift, and failing closed
+// with operationPlanStale when permissions drift between Review and Execute.
+it('skips build for healthy dynamic plugin with static command and Claude permissions while failing closed on permission drift', async () => {
+  const isolation = getCurrentSourceTestIsolation();
+  const claude = await createClaudeNativeTestRuntime(isolation);
+  const cwd = isolation.layout.fixtureCwd;
+  const env = { ...isolation.env, PATH: claude.binRoot };
+  const source = path.join(cwd, 'p3b-perm-cmd-source');
+  const renderCounter = path.join(cwd, 'p3b-renders.log');
+  await fs.outputFile(path.join(source, 'plugins', 'dyn-cmd', 'commands', 'run.mjs'), 'console.log("ok");\n');
+  await fs.outputFile(path.join(source, 'plugins', 'dyn-cmd', 'scripts', 'render.mjs'), `
+    import fs from 'node:fs/promises';
+    const ctx = JSON.parse(await fs.readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+    await fs.appendFile(${JSON.stringify(renderCounter)}, ctx.platform + '\\n');
+    console.log(JSON.stringify({
+      version: 3,
+      components: ctx.allowedOutputKinds.includes('skill') ? [{
+        id: 'dyn-skill',
+        kind: 'skill',
+        name: 'dyn-skill',
+        content: { files: {
+          'README.md': { text: 'Dyn.' },
+          'SKILL.md': { text: '---\\nname: dyn-skill\\ndescription: Dyn.\\n---\\nok\\n' },
+        } },
+      }] : [],
+      omitted: [],
+      unmet: [],
+    }));
+  `);
+  await createNativeDependencyCatalog(source, [
+    { name: 'dyn-cmd', configureManifest(manifest) {
+      manifest.platforms = ['claude'];
+      manifest.artifacts = { configKeys: [] };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
+      manifest.command = normalizePluginCommand({
+        sourceDir: './commands',
+        mode: 'static',
+        routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
+      }, manifest);
+      manifest.extensions = {
+        permissions: [{ name: 'allow-run', allow: [{ argsPrefix: ['run'] }] }],
+      };
+    } },
+  ]);
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  await setTargets({ cwd, env, scope: 'user' }, ['claude']);
+
+  const installRes = await runCliEntry(['plugin', 'install', 'team/dyn-cmd', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: claude.nativeCliRunner });
+  expect(installRes.exitCode, installRes.stdout).toBe(0);
+  const settingsPath = path.join(claude.claudeHome, 'settings.json');
+  const installedSettings = await fs.readJson(settingsPath) as { permissions?: { allow?: string[] } };
+  expect(installedSettings.permissions?.allow?.length ?? 0).toBeGreaterThan(0);
+
+  // 1) Healthy native-only sync skips render & target.build and preserves commandResults unchanged.
+  await fs.writeFile(renderCounter, '');
+  let noopBuilds = 0;
+  const noopSkips: Array<{ pluginId: string; dynamic: boolean }> = [];
+  const noopRes = await runCliEntry(['plugin', 'sync', 'team/dyn-cmd', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'target.build') noopBuilds += 1;
+      if (event.type === 'recovery.sync.skipStaticHealthyBuild') {
+        noopSkips.push({ pluginId: String(event.data?.pluginId), dynamic: Boolean(event.data?.dynamic) });
+      }
+    } },
+  });
+  expect(noopRes.exitCode, noopRes.stdout).toBe(0);
+  expect(noopBuilds).toBe(0);
+  expect(noopSkips).toEqual([{ pluginId: 'team/dyn-cmd', dynamic: true }]);
+  expect(await fs.readFile(renderCounter, 'utf8')).toBe('');
+  expect(noopRes.parseJsonStdout()).toMatchObject({
+    status: 'success',
+    data: {
+      changes: { outputs: 'none' },
+      nodeResults: [expect.objectContaining({ pluginId: 'team/dyn-cmd', target: 'claude', execution: 'no-op' })],
+      commandResults: [expect.objectContaining({ selector: 'team/dyn-cmd', action: 'unchanged', state: 'completed' })],
+    },
+  });
+
+  // 2) Permission rule deleted between Review and Execute MUST fail closed with operationReviewStale.
+  const reviewPlan = await prepareRecovery('sync', ['team/dyn-cmd'],
+    { cwd, env, context: 'user', scope: 'user', cliVersion: '1.0.0', yes: true },
+    { nativeCliRunner: claude.nativeCliRunner });
+  try {
+    expect(reviewPlan.joint?.children.some((child) => (child.staticHealthyNoopTargets?.length ?? 0) > 0)).toBe(true);
+    const tampered = await fs.readJson(settingsPath) as {
+      permissions?: { allow?: string[] };
+      awGenerated?: { permissions?: Record<string, unknown> };
+    };
+    tampered.permissions = { ...tampered.permissions, allow: [] };
+    delete tampered.awGenerated?.permissions;
+    await fs.writeJson(settingsPath, tampered);
+    const staleReceipt = await executeRecovery(reviewPlan, { yes: true, runtime: { nativeCliRunner: claude.nativeCliRunner } });
+    expect(staleReceipt.ok).toBe(false);
+    expect(staleReceipt.blockers.some((item) => item.code === 'operationReviewStale')).toBe(true);
+  } finally {
+    await reviewPlan.context.dispose();
+  }
+
+  // 3) Re-running sync sees pre-sync permission drift -> fails closed to full build and restores the rule.
+  let repairBuilds = 0;
+  const repairSkips: string[] = [];
+  const repairRes = await runCliEntry(['plugin', 'sync', 'team/dyn-cmd', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'target.build') repairBuilds += 1;
+      if (event.type === 'recovery.sync.skipStaticHealthyBuild') repairSkips.push(String(event.data?.pluginId));
+    } },
+  });
+  expect(repairRes.exitCode, repairRes.stdout).toBe(0);
+  expect(repairBuilds).toBeGreaterThan(0);
+  expect(repairSkips).toEqual([]);
+  const repairedSettings = await fs.readJson(settingsPath) as { permissions?: { allow?: string[] } };
+  expect(repairedSettings.permissions?.allow).toEqual(installedSettings.permissions?.allow);
+}, 30_000);
+
+// Test Value Gate (Wave 2 R1 B1 + Seat B F1 + B2): static command verification and
+// commandResults remain intact for P3b-skipped Claude targets when generic is blocked
+// by portableOutputConflict (shrunkPluginIds), when a sibling native platform is outside
+// command.platforms, and across multiple native-only static command plugins (deterministic order).
+it('preserves P3b static command verification across blocked siblings, non-command platforms, and multi-plugin Review->Execute', async () => {
+  const registry = await import('../../src/platforms/registry.js');
+  const { resolvePlatformConfigRoot } = await import('../../src/platforms/discovery.js');
+  const isolation = getCurrentSourceTestIsolation();
+  const claude = await createClaudeNativeTestRuntime(isolation);
+  const cwd = isolation.layout.fixtureCwd;
+  const env = { ...isolation.env, PATH: claude.binRoot };
+  const source = path.join(cwd, 'p3b-cmd-mixed-source');
+  for (const name of ['cmd-a', 'cmd-b']) {
+    await fs.outputFile(path.join(source, 'plugins', name, 'commands', 'run.mjs'), `console.log(${JSON.stringify(name)});\n`);
+    await fs.outputFile(path.join(source, 'plugins', name, 'skills', name, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: ${name}.\n---\nUse ${name}.\n`);
+    await fs.outputFile(path.join(source, 'plugins', name, 'skills', name, 'README.md'), `${name}.\n`);
+  }
+  await createDependencyCatalogSnapshotFixture(source, [
+    { name: 'cmd-a', configureManifest(manifest) {
+      manifest.platforms = ['claude', 'generic', 'opencode'];
+      manifest.skills = './skills';
+      delete manifest.extensions;
+      manifest.command = normalizePluginCommand({
+        sourceDir: './commands',
+        mode: 'static',
+        platforms: ['claude', 'generic'],
+        routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
+      }, manifest);
+    } },
+    { name: 'cmd-b', configureManifest(manifest) {
+      manifest.platforms = ['claude', 'generic'];
+      manifest.skills = './skills';
+      delete manifest.extensions;
+      manifest.command = normalizePluginCommand({
+        sourceDir: './commands',
+        mode: 'static',
+        platforms: ['claude'],
+        routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
+      }, manifest);
+    } },
+  ]);
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  await setTargets({ cwd, env, scope: 'user' }, ['claude', 'generic']);
+
+  const installRes = await runCliEntry(['plugin', 'install', 'team/cmd-a', 'team/cmd-b', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: claude.nativeCliRunner });
+  expect(installRes.exitCode, installRes.stdout).toBe(0);
+
+  // 1) Block generic with an unmanaged directory -> shrunkPluginIds must still schedule & verify Claude's command package.
+  const genericSkillDir = path.join(isolation.layout.homeDir, '.agents', 'skills', 'cmd-a');
+  await fs.remove(genericSkillDir);
+  await fs.outputFile(path.join(genericSkillDir, 'SKILL.md'), 'unmanaged foreign skill\n');
+  const shrunkRes = await runCliEntry(['plugin', 'sync', 'team/cmd-a', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: claude.nativeCliRunner });
+  expect(shrunkRes.parseJsonStdout()).toMatchObject({
+    status: 'partial',
+    data: {
+      nodeResults: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'team/cmd-a', target: 'claude', execution: 'no-op' }),
+        expect.objectContaining({ pluginId: 'team/cmd-a', target: 'generic', execution: 'not-run', blockerCodes: expect.arrayContaining(['portableOutputConflict']) }),
+      ]),
+      commandResults: [expect.objectContaining({ selector: 'team/cmd-a', action: 'unchanged', state: 'completed' })],
+    },
+  });
+
+  // 2) Mixed native platforms where OpenCode builds (outside command.platforms) and Claude skips via P3b.
+  const getAdapter = registry.getAgentPluginAdapter;
+  const openCodeRoot = resolvePlatformConfigRoot('opencode', { cwd, env });
+  const openCodeSpy = vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((platform) => {
+    const adapter = getAdapter(platform);
+    if (platform !== 'opencode') return adapter;
+    return {
+      ...adapter,
+      async discover() {
+        return {
+          platform: 'opencode', diagnostics: [], availability: 'available',
+          installations: [{
+            id: 'controlled:opencode', product: 'cli', version: '1.0.0', availability: 'available', reasonCodes: [],
+            entry: { kind: 'directory', configRoot: openCodeRoot },
+          }],
+        };
+      },
+    };
+  });
+  onTestFinished(() => openCodeSpy.mockRestore());
+  await setTargets({ cwd, env, scope: 'user' }, ['claude', 'opencode']);
+  const mixedRes = await runCliEntry(['plugin', 'sync', 'team/cmd-a', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: claude.nativeCliRunner });
+  expect(mixedRes.exitCode, mixedRes.stdout).toBe(0);
+  expect(mixedRes.parseJsonStdout()).toMatchObject({
+    status: 'success',
+    data: {
+      nodeResults: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'team/cmd-a', target: 'claude', execution: 'no-op' }),
+        expect.objectContaining({ pluginId: 'team/cmd-a', target: 'opencode', execution: 'applied' }),
+      ]),
+      commandResults: [expect.objectContaining({ selector: 'team/cmd-a', action: 'unchanged', state: 'completed' })],
+    },
+  });
+
+  // 3) Multiple healthy native-only static command plugins produce deterministic Review->Execute plan fingerprints.
+  await setTargets({ cwd, env, scope: 'user' }, ['claude']);
+  const reviewPlan = await prepareRecovery('sync', ['team/cmd-a', 'team/cmd-b'],
+    { cwd, env, context: 'user', scope: 'user', cliVersion: '1.0.0', yes: true },
+    { nativeCliRunner: claude.nativeCliRunner });
+  try {
+    expect(reviewPlan.runtime.scheduledCommandPackages?.targets.map((entry) => entry.pluginId)).toEqual(['team/cmd-a', 'team/cmd-b']);
+    const receipt = await executeRecovery(reviewPlan, { yes: true, runtime: { nativeCliRunner: claude.nativeCliRunner } });
+    expect(receipt.ok, JSON.stringify(receipt.blockers)).toBe(true);
+    expect(receipt.commandResults?.map((entry) => entry.selector)).toEqual(['team/cmd-a', 'team/cmd-b']);
+  } finally {
+    await reviewPlan.context.dispose();
+  }
+}, 40_000);
+
+// Test Value Gate (Wave 2 R1 Seat B F2): when a P3b target's static command verification
+// fails during executeStaticHealthyNoopTargets, both the provider and its dependent
+// consumer in the same P3b group must fail/block and appear in remainingTargets.
+it('propagates P3b static command verification failure to provider and dependent consumer', async () => {
+  const isolation = getCurrentSourceTestIsolation();
+  const claude = await createClaudeNativeTestRuntime(isolation);
+  const cwd = isolation.layout.fixtureCwd;
+  const env = { ...isolation.env, PATH: claude.binRoot };
+  const source = path.join(cwd, 'p3b-cmd-fail-source');
+  await fs.outputFile(path.join(source, 'plugins', 'cmd-prov', 'commands', 'run.mjs'), 'console.log("ok");\n');
+  await createNativeDependencyCatalog(source, [
+    { name: 'cmd-prov', configureManifest(manifest) {
+      manifest.platforms = ['claude'];
+      manifest.command = normalizePluginCommand({
+        sourceDir: './commands',
+        mode: 'static',
+        routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
+      }, manifest);
+    } },
+    { name: 'cmd-cons', dependencies: ['cmd-prov'], configureManifest(manifest) {
+      manifest.platforms = ['claude'];
+    } },
+  ]);
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  await setTargets({ cwd, env, scope: 'user' }, ['claude']);
+
+  expect((await runCliEntry(['plugin', 'install', 'team/cmd-cons', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: claude.nativeCliRunner })).exitCode).toBe(0);
+
+  // Locate the installed command package run.mjs and tamper it right as child execution starts.
+  const commandsRoot = path.join(isolation.layout.awHomeDir, 'commands', 'packages');
+  const pkgEntries = await fs.readdir(commandsRoot);
+  expect(pkgEntries.length).toBeGreaterThan(0);
+  const pkgDir = path.join(commandsRoot, pkgEntries[0]!);
+  const revRoot = path.join(pkgDir, 'revisions');
+  const revEntries = await fs.readdir(revRoot);
+  const installedRun = path.join(revRoot, revEntries[0]!, 'run.mjs');
+  expect(await fs.pathExists(installedRun)).toBe(true);
+
+  let tampered = false;
+  const syncRes = await runCliEntry(['plugin', 'sync', 'team/cmd-cons', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: {
+      async log(event) {
+        if (!tampered && event.type === 'performance:stage' && event.data?.name === 'recovery.child.execute' && event.data?.phase === 'start') {
+          tampered = true;
+          await fs.writeFile(installedRun, 'console.log("tampered");\n');
+        }
+      },
+    },
+  });
+  expect(tampered).toBe(true);
+  expect(syncRes.exitCode).not.toBe(0);
+  expect(syncRes.parseJsonStdout()).toMatchObject({
+    status: 'partial',
+    data: {
+      nodeResults: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'team/cmd-prov', target: 'claude', execution: 'failed' }),
+        expect.objectContaining({ pluginId: 'team/cmd-cons', target: 'claude', execution: 'not-run', blockerCodes: expect.arrayContaining(['commandPackageProviderNotSatisfied']) }),
+      ]),
+      remainingTargets: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'team/cmd-prov', target: 'claude' }),
+        expect.objectContaining({ pluginId: 'team/cmd-cons', target: 'claude' }),
+      ]),
+    },
+  });
+}, 30_000);
+
+// Test Value Gate (Wave 2 R1 Seat B F3 & F4): P3b must fail closed and trigger cleanup
+// when stale AW-owned Claude permissions, Codex rules, or extra Codex supplement files
+// exist on disk even if the plugin currently declares no permissions or only one role.
+it('fails closed from P3b and cleans up stale Claude permissions, Codex rules, and extra Codex supplement files', async () => {
+  const { createSharedOwnerToken, renderOwnedTextFile } = await import('../../src/utils/ownership.js');
+  const { getDeploymentLayout, getDeploymentResourceKey, getInvocationPolicyPhysicalKey, getNativePackageName } = await import('../../src/platforms/layout.js');
+  const isolation = getCurrentSourceTestIsolation();
+  const claude = await createClaudeNativeTestRuntime(isolation);
+  const codex = await createCodexNativeTestRuntime(isolation, '0.167.0');
+  const cwd = isolation.layout.fixtureCwd;
+  await fs.outputFile(path.join(claude.binRoot, process.platform === 'win32' ? 'codex.EXE' : 'codex'), 'controlled entry', { mode: 0o755 });
+  isolateCodexAppDiscoveryQueries();
+  const env = { ...isolation.env, PATH: claude.binRoot };
+  const source = path.join(cwd, 'p3b-stale-owned-source');
+  await createNativeDependencyCatalog(source, [
+    { name: 'plain-dual', configureManifest(manifest) {
+      manifest.platforms = ['claude', 'codex'];
+      manifest.extensions = {
+        agents: [{ name: 'helper', description: 'Helper role.', prompt: 'Help.' }],
+      };
+    } },
+  ]);
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  await setTargets({ cwd, env, scope: 'user' }, ['claude', 'codex']);
+  const combinedRunner: NativeCliRunner = async (request) =>
+    claude.isClaudeInvocation(request) ? claude.nativeCliRunner(request) : codex.nativeCliRunner(request);
+
+  const installRes = await runCliEntry(['plugin', 'install', 'team/plain-dual', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: combinedRunner });
+  expect(installRes.exitCode, installRes.stdout).toBe(0);
+
+  // Extract exact bindings from a clean review plan to synthesize authentic historical AW ownership.
+  const cleanPlan = await prepareRecovery('sync', ['team/plain-dual'],
+    { cwd, env, context: 'user', scope: 'user', cliVersion: '1.0.0', yes: true },
+    { nativeCliRunner: combinedRunner });
+  const noops = cleanPlan.joint!.children.flatMap((child) => child.staticHealthyNoopTargets ?? []);
+  const claudeBinding = noops.find((item) => item.platform === 'claude')!.bindings[0]!;
+  const codexBinding = noops.find((item) => item.platform === 'codex')!.bindings[0]!;
+  await cleanPlan.context.dispose();
+
+  const ctx = { cwd, env };
+  const claudeLayout = await getDeploymentLayout(ctx, claudeBinding);
+  const claudePolicyKey = await getInvocationPolicyPhysicalKey(ctx, claudeBinding, claudeLayout);
+  const claudeOwnerKey = createSharedOwnerToken({
+    owner: 'agent-workflows',
+    sourceId: claudeBinding.plugin.sourceId,
+    pluginId: claudeBinding.plugin.pluginId,
+    plugin: 'plain-dual',
+    sourceIdentity: claudeBinding.plugin.sourceIdentity,
+    physicalKey: claudePolicyKey,
+    platform: 'claude',
+    scope: 'user',
+    artifactKey: `claude-permissions-${getDeploymentResourceKey(claudeBinding.plugin)}`,
+  });
+  const claudeSettingsPath = path.join(claude.claudeHome, 'settings.json');
+  const existingClaude = await fs.readJson(claudeSettingsPath).catch(() => ({})) as Record<string, unknown>;
+  await fs.outputJson(claudeSettingsPath, {
+    ...existingClaude,
+    permissions: { allow: ['Bash(echo stale *)'], ask: [], deny: [] },
+    awGenerated: { permissions: { [claudeOwnerKey]: { allow: ['Bash(echo stale *)'], ask: [], deny: [] } } },
+  });
+
+  const codexLayout = await getDeploymentLayout(ctx, codexBinding);
+  const codexPolicyKey = await getInvocationPolicyPhysicalKey(ctx, codexBinding, codexLayout);
+  const staleRulePath = path.join(codexLayout.activationPath, 'rules', 'aw-team-plain-dual-stale.rules');
+  await fs.outputFile(staleRulePath, renderOwnedTextFile('# stale\n', {
+    owner: 'agent-workflows',
+    sourceId: codexBinding.plugin.sourceId,
+    sourceIdentity: codexBinding.plugin.sourceIdentity,
+    pluginId: codexBinding.plugin.pluginId,
+    plugin: getNativePackageName(codexBinding.plugin),
+    platform: 'codex',
+    scope: 'user',
+    physicalKey: codexPolicyKey,
+    artifactKey: path.basename(staleRulePath),
+  }));
+
+  const supplementUnit = codexLayout.renderUnits.find((unit) => unit.output === 'supplement')!;
+  const staleAgentPath = path.join(codexLayout.supplementRoot!, 'aw-team-plain-dual-obsolete.toml');
+  await fs.outputFile(staleAgentPath, renderOwnedTextFile('name = "obsolete"\n', {
+    owner: 'agent-workflows',
+    sourceId: codexBinding.plugin.sourceId,
+    sourceIdentity: codexBinding.plugin.sourceIdentity,
+    pluginId: codexBinding.plugin.pluginId,
+    plugin: getNativePackageName(codexBinding.plugin),
+    platform: 'codex',
+    scope: 'user',
+    physicalKey: supplementUnit.physicalKey,
+    artifactKey: path.basename(staleAgentPath),
+  }));
+
+  const skipPlatforms: string[] = [];
+  const repairRes = await runCliEntry(['plugin', 'sync', 'team/plain-dual', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: combinedRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'recovery.sync.skipStaticHealthyBuild') skipPlatforms.push(String(event.data?.target));
+    } },
+  });
+  expect(repairRes.exitCode, repairRes.stdout).toBe(0);
+  expect(skipPlatforms).toEqual([]);
+  const cleanedClaude = await fs.readJson(claudeSettingsPath) as {
+    permissions?: { allow?: string[] };
+    awGenerated?: { permissions?: Record<string, unknown> };
+  };
+  expect(cleanedClaude.permissions?.allow ?? []).not.toContain('Bash(echo stale *)');
+  expect(cleanedClaude.awGenerated?.permissions?.[claudeOwnerKey]).toBeUndefined();
+  expect(await fs.pathExists(staleRulePath)).toBe(false);
+  expect(await fs.pathExists(staleAgentPath)).toBe(false);
+}, 30_000);
+
+// Test Value Gate (Wave 2 R1 Seat B F5): manual host permission file edits (e.g. adding
+// a conflicting deny rule in Antigravity settings.json) must fail closed from P3b via
+// permissionOwnerContentDigest so full reconciliation removes the superseded allow rule.
+it('fails closed from P3b when Antigravity host permission file gains a manual conflicting deny rule', async () => {
+  const registry = await import('../../src/platforms/registry.js');
+  const { resolvePlatformConfigRoot } = await import('../../src/platforms/discovery.js');
+  const isolation = getCurrentSourceTestIsolation();
+  const cwd = isolation.layout.fixtureCwd;
+  const env = isolation.env;
+  const host = resolvePlatformConfigRoot('antigravity', { cwd, env });
+  const agySettingsPath = path.join(path.dirname(host), 'antigravity-cli', 'settings.json');
+  const agyPluginsDir = path.join(host, 'plugins');
+  const getAdapter = registry.getAgentPluginAdapter;
+  const discovered = vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((platform) => {
+    const adapter = getAdapter(platform);
+    if (platform !== 'antigravity') return adapter;
+    return {
+      ...adapter,
+      async discover() {
+        return {
+          platform: 'antigravity', diagnostics: [], availability: 'available',
+          installations: [{
+            id: 'controlled:antigravity', product: 'cli', version: '1.5.14', availability: 'available', reasonCodes: [],
+            entry: { kind: 'cli', executable: process.execPath, configRoot: host },
+          }],
+        };
+      },
+    };
+  });
+  onTestFinished(() => discovered.mockRestore());
+
+  const copies = new Map<string, { name: string; version: string; path: string; enabled: boolean; source: string; skills: string[] }>();
+  const agyRunner: NativeCliRunner = async ({ args }) => {
+    const [command, action, resource] = args;
+    expect(command).toBe('plugin');
+    if (action === 'list') return { exitCode: 0, stdout: JSON.stringify([...copies.values()]), stderr: '' };
+    if (action === 'install') {
+      const { name, version } = await fs.readJson(path.join(resource!, '.antigravity-plugin/plugin.json')) as { name: string; version: string };
+      const destination = path.join(agyPluginsDir, name);
+      await fs.remove(destination);
+      await fs.copy(resource!, destination);
+      copies.set(name, {
+        name, version, path: destination, enabled: true, source: 'antigravity',
+        skills: await fs.readdir(path.join(destination, 'skills')).catch(() => []),
+      });
+      return { exitCode: 0, stdout: 'installed\n', stderr: '' };
+    }
+    throw new Error(`Unexpected agy args: ${JSON.stringify(args)}`);
+  };
+
+  const source = path.join(cwd, 'p3b-agy-perm-source');
+  await fs.outputFile(path.join(source, 'plugins', 'agy-perm', 'skills', 'agy-perm', 'SKILL.md'),
+    '---\nname: agy-perm\ndescription: Antigravity permission fixture.\n---\nUse agy-perm.\n');
+  await fs.outputFile(path.join(source, 'plugins', 'agy-perm', 'skills', 'agy-perm', 'README.md'), 'Antigravity permission fixture.\n');
+  await createDependencyCatalogSnapshotFixture(source, [
+    { name: 'agy-perm', configureManifest(manifest) {
+      manifest.platforms = ['antigravity'];
+      manifest.skills = './skills';
+      manifest.extensions = { permissions: [{ name: 'allow-echo', allow: ['echo hi'] }] };
+    } },
+  ]);
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  await setTargets({ cwd, env, scope: 'user' }, ['antigravity']);
+
+  const installRes = await runCliEntry(['plugin', 'install', 'team/agy-perm', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: agyRunner });
+  expect(installRes.exitCode, installRes.stdout).toBe(0);
+  const installed = await fs.readJson(agySettingsPath) as { permissions?: { allow?: string[]; deny?: string[] } };
+  expect(installed.permissions?.allow).toContain('command(echo hi)');
+
+  // Manually add a stricter deny rule on the same command.
+  await fs.writeJson(agySettingsPath, {
+    ...installed,
+    permissions: { ...installed.permissions, deny: ['command(echo hi)'] },
+  });
+
+  const skipEvents: string[] = [];
+  const syncRes = await runCliEntry(['plugin', 'sync', 'team/agy-perm', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: agyRunner,
+    debugLogger: { log(event) {
+      if (event.type === 'recovery.sync.skipStaticHealthyBuild') skipEvents.push(String(event.data?.pluginId));
+    } },
+  });
+  expect(syncRes.exitCode, syncRes.stdout).toBe(0);
+  expect(skipEvents).toEqual([]);
+  const reconciled = await fs.readJson(agySettingsPath) as { permissions?: { allow?: string[]; deny?: string[] } };
+  expect(reconciled.permissions?.deny).toContain('command(echo hi)');
+  expect(reconciled.permissions?.allow ?? []).not.toContain('command(echo hi)');
+}, 30_000);
+
+// Test Value Gate (Wave 2 R2 A1): when a static command package is shared between a
+// P3b-skipped native platform (Claude) and a full-build native platform (OpenCode),
+// lock-time command verification failure must fail/block both platforms' provider and
+// consumer nodes and list all 4 targets in remainingTargets.
+it('propagates static command failure to P3b-skipped Claude nodes alongside a full-build OpenCode sibling', async () => {
+  const registry = await import('../../src/platforms/registry.js');
+  const { resolvePlatformConfigRoot } = await import('../../src/platforms/discovery.js');
+  const isolation = getCurrentSourceTestIsolation();
+  const claude = await createClaudeNativeTestRuntime(isolation);
+  const cwd = isolation.layout.fixtureCwd;
+  const env = { ...isolation.env, PATH: claude.binRoot };
+  const source = path.join(cwd, 'p3b-r2-a1-source');
+  for (const name of ['cmd-prov', 'cmd-cons']) {
+    await fs.outputFile(path.join(source, 'plugins', name, 'skills', name, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: ${name}.\n---\nUse ${name}.\n`);
+    await fs.outputFile(path.join(source, 'plugins', name, 'skills', name, 'README.md'), `${name}.\n`);
+  }
+  await fs.outputFile(path.join(source, 'plugins', 'cmd-prov', 'commands', 'run.mjs'), 'console.log("ok");\n');
+  await createDependencyCatalogSnapshotFixture(source, [
+    { name: 'cmd-prov', configureManifest(manifest) {
+      manifest.platforms = ['claude', 'opencode'];
+      manifest.skills = './skills';
+      delete manifest.extensions;
+      manifest.command = normalizePluginCommand({
+        sourceDir: './commands',
+        mode: 'static',
+        platforms: ['claude', 'opencode'],
+        routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
+      }, manifest);
+    } },
+    { name: 'cmd-cons', dependencies: ['cmd-prov'], configureManifest(manifest) {
+      manifest.platforms = ['claude', 'opencode'];
+      manifest.skills = './skills';
+      delete manifest.extensions;
+    } },
+  ]);
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  await setTargets({ cwd, env, scope: 'user' }, ['claude']);
+
+  const installRes = await runCliEntry(['plugin', 'install', 'team/cmd-cons', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: claude.nativeCliRunner });
+  expect(installRes.exitCode, installRes.stdout).toBe(0);
+
+  const getAdapter = registry.getAgentPluginAdapter;
+  const openCodeRoot = resolvePlatformConfigRoot('opencode', { cwd, env });
+  const openCodeSpy = vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((platform) => {
+    const adapter = getAdapter(platform);
+    if (platform !== 'opencode') return adapter;
+    return {
+      ...adapter,
+      async discover() {
+        return {
+          platform: 'opencode', diagnostics: [], availability: 'available',
+          installations: [{
+            id: 'controlled:opencode', product: 'cli', version: '1.0.0', availability: 'available', reasonCodes: [],
+            entry: { kind: 'directory', configRoot: openCodeRoot },
+          }],
+        };
+      },
+    };
+  });
+  onTestFinished(() => openCodeSpy.mockRestore());
+  await setTargets({ cwd, env, scope: 'user' }, ['claude', 'opencode']);
+
+  const commandsRoot = path.join(isolation.layout.awHomeDir, 'commands', 'packages');
+  const pkgEntries = await fs.readdir(commandsRoot);
+  expect(pkgEntries.length).toBeGreaterThan(0);
+  const revRoot = path.join(commandsRoot, pkgEntries[0]!, 'revisions');
+  const revEntries = await fs.readdir(revRoot);
+  const installedRun = path.join(revRoot, revEntries[0]!, 'run.mjs');
+  expect(await fs.pathExists(installedRun)).toBe(true);
+
+  let tampered = false;
+  const skippedClaude: string[] = [];
+  const syncRes = await runCliEntry(['plugin', 'sync', 'team/cmd-cons', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: {
+      async log(event) {
+        if (event.type === 'recovery.sync.skipStaticHealthyBuild' && event.data?.target === 'claude') {
+          skippedClaude.push(String(event.data.pluginId));
+        }
+        if (!tampered && event.type === 'performance:stage' && event.data?.name === 'recovery.locked.demand' && event.data?.phase === 'success') {
+          tampered = true;
+          await fs.writeFile(installedRun, 'console.log("tampered");\n');
+        }
+      },
+    },
+  });
+  expect(tampered).toBe(true);
+  expect(skippedClaude.sort()).toEqual(['team/cmd-cons', 'team/cmd-prov']);
+  expect(syncRes.exitCode, syncRes.stdout).not.toBe(0);
+  const payload = syncRes.parseJsonStdout<{
+    status: string;
+    data: {
+      nodeResults: Array<{ pluginId: string; target: string; execution: string; blockerCodes: string[] }>;
+      remainingTargets: Array<{ pluginId: string; target: string }>;
+      commandResults?: Array<{ selector: string; state: string }>;
+    };
+  }>();
+  expect(payload.status).toBe('partial');
+  expect(payload.data.commandResults).toEqual([
+    expect.objectContaining({ selector: 'team/cmd-prov', state: 'failed' }),
+  ]);
+  const nodeOf = (pluginId: string, target: string) =>
+    payload.data.nodeResults.find((item) => item.pluginId === pluginId && item.target === target);
+  expect(nodeOf('team/cmd-prov', 'claude')).toMatchObject({
+    execution: 'failed',
+    blockerCodes: expect.arrayContaining(['operationReviewStale']),
+  });
+  expect(nodeOf('team/cmd-cons', 'claude')).toMatchObject({
+    execution: 'not-run',
+    blockerCodes: expect.arrayContaining(['commandPackageProviderNotSatisfied']),
+  });
+  expect(nodeOf('team/cmd-prov', 'opencode')).toMatchObject({
+    execution: 'failed',
+    blockerCodes: expect.arrayContaining(['operationReviewStale']),
+  });
+  expect(nodeOf('team/cmd-cons', 'opencode')).toMatchObject({
+    execution: 'not-run',
+    blockerCodes: expect.arrayContaining(['dependencyInstallFailed']),
+  });
+  expect(payload.data.remainingTargets).toHaveLength(4);
+  expect(payload.data.remainingTargets).toEqual(expect.arrayContaining([
+    expect.objectContaining({ pluginId: 'team/cmd-prov', target: 'claude' }),
+    expect.objectContaining({ pluginId: 'team/cmd-cons', target: 'claude' }),
+    expect.objectContaining({ pluginId: 'team/cmd-prov', target: 'opencode' }),
+    expect.objectContaining({ pluginId: 'team/cmd-cons', target: 'opencode' }),
+  ]));
+}, 30_000);
+
+// Test Value Gate (Wave 2 R2 B1): when a shared static command package fails under
+// generic and pre-blocks Claude's P3b provider, executeStaticHealthyNoopTargets must
+// propagate that failure to Claude's P3b consumer so it never reports no-op.
+it('blocks P3b Claude consumer when shared generic+Claude static command package fails', async () => {
+  const isolation = getCurrentSourceTestIsolation();
+  const claude = await createClaudeNativeTestRuntime(isolation);
+  const cwd = isolation.layout.fixtureCwd;
+  const env = { ...isolation.env, PATH: claude.binRoot };
+  const source = path.join(cwd, 'p3b-r2-b1-source');
+  for (const name of ['cmd-prov', 'cmd-cons']) {
+    await fs.outputFile(path.join(source, 'plugins', name, 'skills', name, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: ${name}.\n---\nUse ${name}.\n`);
+    await fs.outputFile(path.join(source, 'plugins', name, 'skills', name, 'README.md'), `${name}.\n`);
+  }
+  await fs.outputFile(path.join(source, 'plugins', 'cmd-prov', 'commands', 'run.mjs'), 'console.log("ok");\n');
+  await createDependencyCatalogSnapshotFixture(source, [
+    { name: 'cmd-prov', configureManifest(manifest) {
+      manifest.platforms = ['claude', 'generic'];
+      manifest.skills = './skills';
+      delete manifest.extensions;
+      manifest.command = normalizePluginCommand({
+        sourceDir: './commands',
+        mode: 'static',
+        platforms: ['claude', 'generic'],
+        routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
+      }, manifest);
+    } },
+    { name: 'cmd-cons', dependencies: ['cmd-prov'], configureManifest(manifest) {
+      manifest.platforms = ['claude', 'generic'];
+      manifest.skills = './skills';
+      delete manifest.extensions;
+    } },
+  ]);
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+  await setTargets({ cwd, env, scope: 'user' }, ['claude', 'generic']);
+
+  const installRes = await runCliEntry(['plugin', 'install', 'team/cmd-cons', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+    { cwd, env, nativeCliRunner: claude.nativeCliRunner });
+  expect(installRes.exitCode, installRes.stdout).toBe(0);
+
+  const commandsRoot = path.join(isolation.layout.awHomeDir, 'commands', 'packages');
+  const pkgEntries = await fs.readdir(commandsRoot);
+  expect(pkgEntries.length).toBeGreaterThan(0);
+  const revRoot = path.join(commandsRoot, pkgEntries[0]!, 'revisions');
+  const revEntries = await fs.readdir(revRoot);
+  const installedRun = path.join(revRoot, revEntries[0]!, 'run.mjs');
+  expect(await fs.pathExists(installedRun)).toBe(true);
+
+  let tampered = false;
+  const skippedClaude: string[] = [];
+  const syncRes = await runCliEntry(['plugin', 'sync', 'team/cmd-cons', '--context', 'user', '--yes', '--json'], {
+    cwd, env, nativeCliRunner: claude.nativeCliRunner,
+    debugLogger: {
+      async log(event) {
+        if (event.type === 'recovery.sync.skipStaticHealthyBuild' && event.data?.target === 'claude') {
+          skippedClaude.push(String(event.data.pluginId));
+        }
+        if (!tampered && event.type === 'performance:stage' && event.data?.name === 'recovery.locked.demand' && event.data?.phase === 'success') {
+          tampered = true;
+          await fs.writeFile(installedRun, 'console.log("tampered");\n');
+        }
+      },
+    },
+  });
+  expect(tampered).toBe(true);
+  expect(skippedClaude.sort()).toEqual(['team/cmd-cons', 'team/cmd-prov']);
+  expect(syncRes.exitCode, syncRes.stdout).not.toBe(0);
+  const payload = syncRes.parseJsonStdout<{
+    status: string;
+    data: {
+      nodeResults: Array<{ pluginId: string; target: string; execution: string; blockerCodes: string[] }>;
+      remainingTargets: Array<{ pluginId: string; target: string }>;
+      commandResults?: Array<{ selector: string; state: string }>;
+    };
+  }>();
+  expect(payload.status).toBe('blocked');
+  expect(payload.data.commandResults).toEqual([
+    expect.objectContaining({ selector: 'team/cmd-prov', state: 'failed' }),
+  ]);
+  const nodeOf = (pluginId: string, target: string) =>
+    payload.data.nodeResults.find((item) => item.pluginId === pluginId && item.target === target);
+  expect(nodeOf('team/cmd-prov', 'generic')).toMatchObject({
+    execution: 'not-run',
+    blockerCodes: expect.arrayContaining(['commandPackageProviderNotSatisfied']),
+  });
+  expect(nodeOf('team/cmd-cons', 'generic')).toMatchObject({
+    execution: 'not-run',
+    blockerCodes: expect.arrayContaining(['dependencyApplyFailed']),
+  });
+  expect(nodeOf('team/cmd-prov', 'claude')).toMatchObject({
+    execution: 'not-run',
+    blockerCodes: expect.arrayContaining(['commandPackageProviderNotSatisfied']),
+  });
+  expect(nodeOf('team/cmd-cons', 'claude')).toMatchObject({
+    execution: 'not-run',
+    blockerCodes: expect.arrayContaining(['commandPackageProviderNotSatisfied']),
+  });
+  expect(payload.data.remainingTargets).toHaveLength(4);
+  expect(payload.data.remainingTargets).toEqual(expect.arrayContaining([
+    expect.objectContaining({ pluginId: 'team/cmd-prov', target: 'generic' }),
+    expect.objectContaining({ pluginId: 'team/cmd-cons', target: 'generic' }),
+    expect.objectContaining({ pluginId: 'team/cmd-prov', target: 'claude' }),
+    expect.objectContaining({ pluginId: 'team/cmd-cons', target: 'claude' }),
+  ]));
 }, 30_000);

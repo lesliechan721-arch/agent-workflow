@@ -109,6 +109,31 @@ export interface NativeGroup {
   command: RecoveryCommand;
   preview: RebuildCommandResult;
 }
+export type StaticHealthyNoopPermissionEvidence =
+  | {
+      readonly kind: 'host-permissions';
+      readonly claims: readonly import('../platforms/permission-sidecar.js').PermissionClaim[];
+      readonly settingsPath: string;
+      readonly policyKey: string;
+      readonly contentDigest: string;
+    }
+  | {
+      readonly kind: 'claude-permissions';
+      readonly settingsPath: string;
+      readonly ownerKey: string;
+      readonly desired: import('../generators/permissions.js').ClaudePermissions;
+    }
+  | {
+      readonly kind: 'claude-permissions-absent';
+      readonly settingsPath: string;
+      readonly ownerKey: string;
+    }
+  | {
+      readonly kind: 'codex-rules';
+      readonly rulesDir: string;
+      readonly policyKey: string;
+      readonly files: ReadonlyArray<{ readonly path: string; readonly contentDigest: string }>;
+    };
 export interface StaticHealthyNoopTarget {
   readonly pluginId: string;
   readonly platform: PlatformName;
@@ -130,6 +155,18 @@ export interface StaticHealthyNoopTarget {
     readonly packageContentDigest?: string;
     readonly packageInputDigest?: string;
     readonly nativePackageContentDigest?: string;
+    readonly permissions?: StaticHealthyNoopPermissionEvidence;
+    readonly supplement?: {
+      readonly inputDigest: string;
+      readonly outputDigest: string;
+      readonly fileNames: readonly string[];
+      readonly supplementRoot?: string;
+      readonly physicalKey?: string;
+    };
+    readonly cleanSupplementDir?: {
+      readonly supplementRoot: string;
+      readonly physicalKey: string;
+    };
   }>>;
 }
 export interface Footprint {
