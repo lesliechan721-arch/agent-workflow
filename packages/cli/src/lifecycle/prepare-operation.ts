@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { disposeCommandCandidates, kindConflict, listCommandPluginPackages, prepareCommandPlugins } from './command-plugins.js';
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 import { indexProviderSteps, projectRecoveryActionGraph } from './action-planner.js';
@@ -5,9 +6,9 @@ import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills
 import { hasProjectSupplementRenderer, platformPlacementPolicy } from './platform-policy.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
-import { getCommandPackageId, hasConfigDrivenRendering, resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
+import { getCommandPackageId, hasConfigDrivenRendering, hasDeclaredFragments, resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
 import { selectPlatformInvocationPolicy } from '../generators/permissions.js';
-import type { Scope } from '../types.js';
+import type { PlatformName, PluginMeta, Scope } from '../types.js';
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
 import { finalizePreparedPlatformRebuildSession, getCommandPackagePreparationCache } from '../commands/rebuild-integration.js';
@@ -36,7 +37,8 @@ import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { readDemand } from '../recovery/demand.js';
 import type { DemandSnapshot } from '../recovery/demand.js';
-import { hasSharedUserPackage } from '../platforms/layout.js';
+import { getDeploymentLayout, hasSharedUserPackage } from '../platforms/layout.js';
+import { requiredDeploymentActivation } from '../platforms/inspection.js';
 import {
   isInstalledSkillProvider,
   isSupplementOnlyProvider,
@@ -64,6 +66,7 @@ import type {
   RecoveryOptions,
   RecoveryPlan,
   JointRecoveryState,
+  StaticHealthyNoopTarget,
 } from './operation-types.js';
 import { errorCode, refreshRecoveryNativePreviews, checkFootprints, prepareScopedRecovery } from './scoped-delivery.js';
 import { describeRecoveryPlan } from './operation.js';
@@ -170,6 +173,130 @@ export function createLockedRecoveryBatch(token: AwHomeMutationToken, codexExact
     runner: limitInstallNativeRunner(nativeCliRunner ?? getDefaultNativeCliRunner()),
     onInvalidate: (impact) => advanceAwHomeMutationEpoch(token, impact === 'all' ? 'inputs' : 'outputs'),
   });
+}
+
+export interface StaticHealthyNoopContext {
+  readonly command: RecoveryCommand;
+  readonly options: RecoveryOptions;
+  readonly observedStatus: RecoveryStatus;
+  readonly demand: JointDemandPlan;
+  readonly dependencyGraph: ReturnType<typeof indexJointDependencies>;
+  readonly activationOnlyTargets: ReadonlyArray<{ pluginId: string; platform: PlatformName; scope: Scope }>;
+  readonly providerChecks: ReadonlyArray<{ pluginId: string; target: AgentId }>;
+  readonly rebuildTargets?: ReadonlyArray<{ pluginId: string; agent: AgentId; scope: Scope }>;
+  readonly allPluginsById: ReadonlyMap<string, PluginMeta>;
+}
+
+function hasDynamicOrFragmentBehavior(manifest: PluginMeta['manifest']): boolean {
+  return Boolean(
+    manifest.artifacts
+    || manifest.scripts?.artifacts?.render
+    || hasDeclaredFragments(manifest)
+    || manifest.fragmentProviders
+    || manifest.scripts?.fragments?.render
+    || hasConfigDrivenRendering(manifest),
+  );
+}
+
+/**
+ * Single fail-closed predicate determining whether an ordinary locked `sync`
+ * native target is already verified healthy and purely static across its entire
+ * transitive dependency closure, allowing `prepareRawUnit` and `target.build` to
+ * be skipped while preserving collision checks and execution-time verification.
+ */
+export function isStaticHealthyNoopTarget(
+  node: JointPlacement,
+  context: StaticHealthyNoopContext,
+): boolean {
+  if (context.command !== 'sync') return false;
+  if (
+    context.options.existingOnly
+    || context.options.comparePublishedConfigOutputs
+    || context.options.retireUnselectedTargets
+    || context.options.force
+    || context.options.dryRun
+  ) return false;
+  if (node.target === 'generic') return false;
+  if (context.rebuildTargets?.some((entry) =>
+    entry.pluginId === node.pluginId && entry.agent === node.target && entry.scope === node.scope)) return false;
+  if (context.activationOnlyTargets.some((entry) =>
+    entry.pluginId === node.pluginId && entry.platform === node.target && entry.scope === node.scope)) return false;
+  if (context.providerChecks.some((entry) => entry.target === node.target)) return false;
+
+  // Check the target itself and every transitive dependency (both placement providers
+  // and raw manifest dependency closure) for dynamic renderers, fragments, commands,
+  // or host permissions. Any unknown or dynamic/fragment edge fails closed.
+  const closureIds = new Set<string>([node.pluginId]);
+  for (const provider of context.dependencyGraph.providers(node)) {
+    closureIds.add(provider.pluginId);
+  }
+  const queue = [...closureIds];
+  while (queue.length > 0) {
+    const currentId = queue.pop()!;
+    const plugin = context.allPluginsById.get(currentId);
+    if (!plugin) return false;
+    if (hasDynamicOrFragmentBehavior(plugin.manifest)) return false;
+    if (plugin.manifest.command) return false;
+    if ((plugin.manifest.extensions?.permissions?.length ?? 0) > 0) return false;
+    const sourceId = plugin.sourceId ?? parsePluginId(currentId).sourceId;
+    for (const depName of plugin.manifest.dependencies ?? []) {
+      const depId = depName.includes('/') ? depName : sourceId ? `${sourceId}/${depName}` : depName;
+      if (!closureIds.has(depId)) {
+        closureIds.add(depId);
+        queue.push(depId);
+      }
+    }
+  }
+
+  const graphNode = context.demand.graph.providers.get(providerKey(node.target, node.scope, node.pluginId));
+  if (!graphNode || graphNode.kind !== 'host') return false;
+  if (graphNode.edges.some((edge) =>
+    edge.kind !== 'bound' || context.demand.graph.providers.get(edge.provider)?.kind === 'command')) {
+    return false;
+  }
+
+  const { observedStatus } = context;
+  if (!observedStatus.ok || observedStatus.errors.length > 0) return false;
+  if (observedStatus.extraObserved.some((entry) => entry.agent === node.target)) return false;
+  if (observedStatus.projectSkillProviders?.some((entry) =>
+    entry.target === node.target && entry.projectCopy !== 'absent')) return false;
+
+  const actual = observedStatus.scopedObservations?.find((entry) =>
+    entry.pluginId === node.pluginId && entry.agent === node.target && entry.scope === node.scope);
+  if (!actual) return false;
+  if (actual.observation !== 'verified' || actual.content !== 'satisfied') return false;
+  const isAdvisoryReason = (code: string): boolean =>
+    node.target === 'opencode' && code === 'opencodeNativeObservationRequired';
+  if (actual.blockers.length > 0 || (actual.reasons ?? []).some((entry) => !isAdvisoryReason(entry.code))) return false;
+  if (actual.intentionalEmpty || actual.capabilityOnlyEmpty) return false;
+  if ((actual.componentGaps?.length ?? 0) > 0) return false;
+  if ((actual.deploymentExclusions?.length ?? 0) > 0) return false;
+  if (actual.discoveryDegraded) return false;
+  if (!actual.expectedVersion || actual.installedVersion !== actual.expectedVersion) return false;
+  if (!actual.bindings?.length || !actual.deploymentObservations?.length) return false;
+  if (actual.deploymentObservations.length !== actual.bindings.length) return false;
+
+  const bindingById = new Map(actual.bindings.map((binding) => [binding.id, binding] as const));
+  for (const obs of actual.deploymentObservations) {
+    const binding = bindingById.get(obs.bindingId);
+    if (!binding) return false;
+    const { after } = obs;
+    if (after.ownership !== 'aw' || after.package !== 'present' || after.packageIntegrity !== 'intact') return false;
+    if (!after.packageContentDigest || !after.packageInputDigest) return false;
+    if (after.nativePackageContentDigest !== undefined && after.nativePackageContentDigest !== after.packageContentDigest) return false;
+    if (after.registration !== 'present' && after.registration !== 'not-applicable') return false;
+    if (after.scopeRegistration !== undefined && after.scopeRegistration !== 'present' && after.scopeRegistration !== 'not-applicable') return false;
+    if (after.nativePackage !== undefined && (after.nativePackage !== 'present' || after.nativePackageIntegrity !== 'intact')) return false;
+    if (after.antigravityLegacyProjectPackage !== undefined) return false;
+    if (after.diagnostics.some((entry) => !isAdvisoryReason(entry.code))) return false;
+    if ((after.supplements?.length ?? 0) > 0) return false;
+    if (after.configuration?.activation === 'disabled' || after.configuration?.activation === 'unknown') return false;
+    const requiredActivation = requiredDeploymentActivation(binding, after);
+    if (requiredActivation !== 'enabled' && requiredActivation !== 'not-applicable') return false;
+    if (node.target === 'grok' && node.scope === 'user' && !obs.grokUserSource) return false;
+  }
+
+  return true;
 }
 
 /** Complete requirements determine placement before execution selectors are applied. */
@@ -849,6 +976,68 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       return options.allowDependencySelectors || selectedContributions.get(item)?.some((entry) =>
         entry.root === item.pluginId && entry.scope === item.scope);
     }).map((item) => ({ pluginId: item.pluginId, agent: item.target, scope: item.scope })) : undefined;
+
+    const allPluginsById = new Map<string, PluginMeta>(
+      [...snapshot.user.plugins, ...(snapshot.project?.plugins ?? []), ...demand.placements.map((item) => item.plugin)]
+        .filter((plugin): plugin is PluginMeta & { pluginId: string } => Boolean(plugin.pluginId))
+        .map((plugin) => [plugin.pluginId, plugin] as const),
+    );
+    const staticNoopContext: StaticHealthyNoopContext = {
+      command,
+      options,
+      observedStatus: currentStatus,
+      demand,
+      dependencyGraph,
+      activationOnlyTargets,
+      providerChecks,
+      rebuildTargets,
+      allPluginsById,
+    };
+    const staticNoopCandidates = new Set<JointPlacement>(
+      preparedPlacements.filter((item) => isStaticHealthyNoopTarget(item, staticNoopContext)),
+    );
+    // Keep any platform (or scope+platform when scopes are physically isolated) unified
+    // whenever a sibling placement requires full rebuild preparation, preserving shared
+    // marketplace sealing, provider-consumer batching, and post-upgrade sibling readback.
+    for (const item of [...staticNoopCandidates]) {
+      const sameGroup = preparedPlacements.filter((other) =>
+        other.target === item.target && (hasSharedUserPackage(item.target) || other.scope === item.scope));
+      if (sameGroup.some((other) => !staticNoopCandidates.has(other))) {
+        staticNoopCandidates.delete(item);
+      }
+    }
+    if (staticNoopCandidates.size > 1) {
+      const physicalOwners = new Map<string, JointPlacement[]>();
+      for (const item of staticNoopCandidates) {
+        const obs = currentStatus.scopedObservations?.find((entry) =>
+          entry.pluginId === item.pluginId && entry.agent === item.target && entry.scope === item.scope);
+        for (const binding of obs?.bindings ?? []) {
+          const ownerKey = `${item.scope}\0${item.target}\0${binding.physicalKey}`;
+          const list = physicalOwners.get(ownerKey) ?? [];
+          list.push(item);
+          physicalOwners.set(ownerKey, list);
+        }
+      }
+      for (const owners of physicalOwners.values()) {
+        if (owners.length > 1) {
+          for (const owner of owners) staticNoopCandidates.delete(owner);
+        }
+      }
+    }
+    for (const item of staticNoopCandidates) {
+      if (runtime.debugLogger) {
+        void Promise.resolve().then(() => runtime.debugLogger!.log({
+          type: 'recovery.sync.skipStaticHealthyBuild',
+          level: 'debug',
+          target: 'debugLog',
+          data: { pluginId: item.pluginId, target: item.target, scope: item.scope },
+        })).catch(() => undefined);
+      }
+    }
+    const buildPlacements = staticNoopCandidates.size
+      ? preparedPlacements.filter((item) => !staticNoopCandidates.has(item))
+      : preparedPlacements;
+
     // Every scoped child rechecks on-disk Intent. Proposed and synthetic roots only drive planning.
     const prepareChild: typeof prepareScopedRecovery = async (command, selectors, options, runtime, reads) => {
       const plan = await prepareScopedRecovery(command, selectors, options, runtime, reads);
@@ -857,7 +1046,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     };
     const prepareGroup = async (currentScope: Scope, groupTargets: typeof targets,
       phases?: NativePreparationPhases) => {
-      const placements = preparedPlacements.filter((item) => item.scope === currentScope && groupTargets.includes(item.target));
+      const placements = buildPlacements.filter((item) => item.scope === currentScope && groupTargets.includes(item.target));
       if (!placements.length) return;
       const sourceDemand = currentScope === 'project' ? snapshot.project! : snapshot.user;
       const childPlacements = [
@@ -911,12 +1100,12 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     };
 
     const jobs = snapshot.context.scopes.flatMap((currentScope) =>
-      targetGroups.filter((groupTargets) => preparedPlacements.some((item) =>
+      targetGroups.filter((groupTargets) => buildPlacements.some((item) =>
         item.scope === currentScope && groupTargets.includes(item.target)))
         .map((groupTargets) => ({ currentScope, groupTargets })));
     const nativeJobs = jobs.filter(({ groupTargets }) => !groupTargets.includes('generic'));
     const sharesPlatform = new Set(nativeJobs.map(({ groupTargets }) => groupTargets[0])).size < nativeJobs.length;
-    const opaquePreparation = preparedPlacements.some(({ plugin }) =>
+    const opaquePreparation = buildPlacements.some(({ plugin }) =>
       hasConfigDrivenRendering(plugin.manifest) || plugin.manifest.command?.mode === 'dynamic');
     // Combining post-render checks is only safe without shared platform sessions.
     if (sharesPlatform) runtime.singleLockedSync = undefined;
@@ -961,12 +1150,168 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         } else for (const job of scoped) await prepareGroup(job.currentScope, job.groupTargets);
       }
     }
-    if (batch) for (const currentScope of snapshot.context.scopes) {
+    if (staticNoopCandidates.size > 0) {
+      const groupedNoops = new Map<string, { currentScope: Scope; platform: PlatformName; items: JointPlacement[] }>();
+      for (const item of staticNoopCandidates) {
+        if (item.target === 'generic') continue;
+        const key = `${item.scope}\0${item.target}`;
+        let group = groupedNoops.get(key);
+        if (!group) {
+          group = { currentScope: item.scope, platform: item.target, items: [] };
+          groupedNoops.set(key, group);
+        }
+        group.items.push(item);
+      }
+      for (const { currentScope, platform, items } of groupedNoops.values()) {
+        const sourceDemand = currentScope === 'project' ? snapshot.project! : snapshot.user;
+        const noopContext = await createScopeContext({
+          scope: currentScope,
+          cwd: snapshot.context.projectRoot ?? options.cwd,
+          env: options.env,
+        });
+        try {
+          const targetResults: RecoveryTarget[] = [];
+          const staticHealthyNoopTargets: StaticHealthyNoopTarget[] = [];
+          for (const item of items) {
+            const actual = currentStatus.scopedObservations!.find((entry) =>
+              entry.pluginId === item.pluginId && entry.agent === platform && entry.scope === currentScope)!;
+            const contributions = selectedContributions.get(item) ?? item.contributions;
+            const requiredBy = [...new Set(contributions.map(({ root }) => root))];
+            const relation = contributions.some(({ path: edgePath, scope: contribScope }) =>
+              edgePath.length === 1 && contribScope === currentScope) ? 'root' as const : 'dependency' as const;
+            const clientProducts = [...new Map(
+              actual.bindings!.flatMap((binding) => binding.consumers)
+                .map((product) => [product.id, {
+                  id: product.id,
+                  product: product.product,
+                  version: product.version,
+                  availability: product.availability,
+                  entry: product.entry,
+                }] as const),
+            ).values()].sort((left, right) => left.id.localeCompare(right.id));
+            const footprintPaths: Array<{ path: string; shared?: boolean }> = [];
+            for (const binding of actual.bindings!) {
+              const layout = await getDeploymentLayout({ cwd: noopContext.executionCwd, env: noopContext.env }, binding);
+              footprintPaths.push({ path: path.resolve(layout.packageRoot), shared: false });
+              if (binding.route === 'pi-package') {
+                footprintPaths.push({ path: path.resolve(layout.activationPath), shared: true });
+              } else if (binding.route === 'codex-marketplace') {
+                footprintPaths.push({ path: path.resolve(path.join(layout.activationPath, 'config.toml')), shared: true });
+              } else if (binding.route === 'claude-marketplace') {
+                footprintPaths.push({
+                  path: path.resolve(path.join(
+                    layout.activationPath,
+                    binding.scope.kind === 'project' ? 'settings.local.json' : 'settings.json',
+                  )),
+                  shared: true,
+                });
+              }
+            }
+            targetResults.push({
+              pluginId: item.pluginId,
+              agent: platform,
+              scope: currentScope,
+              delivery: { kind: 'native', platform },
+              execution: 'not-run',
+              observation: 'verified',
+              content: 'satisfied',
+              satisfaction: 'installed',
+              blockers: [],
+              requiredBy,
+              relation,
+              contributions,
+              ...(actual.expectedVersion ? { expectedVersion: actual.expectedVersion } : {}),
+              ...(actual.installedVersion ? { installedVersion: actual.installedVersion } : {}),
+              ...(actual.installedComponentIds ? { installedComponentIds: [...actual.installedComponentIds] } : {}),
+              ...(actual.installedComponentCount !== undefined ? { installedComponentCount: actual.installedComponentCount } : {}),
+              ...(actual.deploymentExclusions ? { deploymentExclusions: actual.deploymentExclusions } : {}),
+              ...(actual.deploymentObservations ? { deploymentObservations: actual.deploymentObservations } : {}),
+            });
+            staticHealthyNoopTargets.push({
+              pluginId: item.pluginId,
+              platform,
+              scope: currentScope,
+              bindings: actual.bindings!,
+              clientProducts,
+              footprintPaths,
+              expectedDeployments: Object.fromEntries(actual.deploymentObservations!.map((obs) => [
+                obs.bindingId,
+                {
+                  ...(obs.after.packageVersion !== undefined ? { packageVersion: obs.after.packageVersion } : {}),
+                  ...(obs.after.packageContentDigest !== undefined ? { packageContentDigest: obs.after.packageContentDigest } : {}),
+                  ...(obs.after.packageInputDigest !== undefined ? { packageInputDigest: obs.after.packageInputDigest } : {}),
+                  ...(obs.after.nativePackageContentDigest !== undefined ? { nativePackageContentDigest: obs.after.nativePackageContentDigest } : {}),
+                },
+              ])),
+            });
+          }
+          const noopReceipt: RecoveryReceipt = {
+            schemaVersion: 1,
+            kind: 'aw-recovery',
+            scope: currentScope,
+            command: 'sync',
+            ok: true,
+            intent: intentReceipt(savedIntent(currentScope)),
+            requestedRoots: [...new Set(items.map((item) => item.pluginId))],
+            requestedTargets: targetResults.map(({ pluginId, agent, scope: targetScope, delivery }) => ({
+              pluginId, agent, scope: targetScope, delivery,
+            })),
+            selection: { agents: [platform], origin: 'argument', preferences: sourceDemand.preferences.state },
+            blockers: [],
+            errors: [],
+            targetResults,
+            remainingTargets: [],
+            recoveryActions: [],
+            declarationChanged: false,
+            preferencesChanged: false,
+            configChanged: false,
+            outputsMayHaveChanged: false,
+          };
+          children.push({
+            command: 'sync',
+            options: {
+              ...executionOptions,
+              scope: currentScope,
+              targets: [platform],
+              all: false,
+              sharedReferenceView,
+              cwd: snapshot.context.projectRoot ?? options.cwd,
+              exactTargets: items.map((item) => ({ pluginId: item.pluginId, agent: platform })),
+              boundGraph: graph,
+            },
+            receipt: noopReceipt,
+            plannedImpact: { declaration: false, preferences: false, config: false, outputs: false },
+            changes: [],
+            warnings: [],
+            demand: sourceDemand,
+            context: noopContext,
+            originalIntent: observationEvidence(savedIntent(currentScope)),
+            preferencesEvidence: observationEvidence(snapshot.user.preferences),
+            nativeGroups: [],
+            staticHealthyNoopTargets,
+            portableGroups: [],
+            portableProtectionGroups: [],
+            portableResidues: [],
+            sourceRefreshes: [],
+            sourceRefreshFailures: [],
+            runtime: { ...runtime, batchInstallPlatform: platform },
+            blockExecution: false,
+          });
+        } catch (error) {
+          await noopContext.dispose();
+          throw error;
+        }
+      }
+    }
+    for (const currentScope of snapshot.context.scopes) {
       const scoped = children.filter((child) => child.options.scope === currentScope);
-      if (scoped.length < 2) continue;
+      const hasStaticNoops = scoped.some((child) => (child.staticHealthyNoopTargets?.length ?? 0) > 0);
+      if (!hasStaticNoops && (!batch || scoped.length < 2)) continue;
+      if (scoped.length === 0) continue;
       const first = scoped[0]!;
       await checkFootprints({ ...first, changes: [],
         nativeGroups: scoped.flatMap((child) => child.nativeGroups),
+        staticHealthyNoopTargets: scoped.flatMap((child) => child.staticHealthyNoopTargets ?? []),
         portableGroups: scoped.flatMap((child) => child.portableGroups),
         receipt: { ...first.receipt, targetResults: scoped.flatMap((child) => child.receipt.targetResults) },
       });

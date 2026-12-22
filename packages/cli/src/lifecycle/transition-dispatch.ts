@@ -48,6 +48,9 @@ export function dispatchTransition(input: {
     return Promise.resolve(blockScopedRecoveryBeforeExecution(receipt, diagnostic('operationReviewStale')));
   }
   const projection: RecoveryPlan = { ...plan, receipt, nativeGroups,
+    ...(plan.staticHealthyNoopTargets
+      ? { staticHealthyNoopTargets: plan.staticHealthyNoopTargets.filter((entry) => selected(entry.pluginId)) }
+      : {}),
     context: { ...plan.context, dispose: async () => {} },
     portableGroups: plan.portableGroups.filter((group) => selected(group.options.selector)),
     portableResidues: plan.portableResidues.filter((residue) => selected(residue.pluginId)) };

@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { computeTreeDigest } from '../build/build-cache.mjs';
-import { acquireClient, fixedClientVersion, processManagementInfo, repoRoot } from './native-platform-runtime.mjs';
+import { acquireClient, assertCommand, execute, fixedClientVersion, prepareEnvironment, processManagementInfo, repoRoot } from './native-platform-runtime.mjs';
+import { versionFrom } from './native-platforms.mjs';
 import { cloudCatalog as frozenCatalog } from './plugin-install-latency-catalog.mjs';
 import { deploymentEvidence, verifySample } from './plugin-install-latency-matrix.mjs';
 
@@ -16,16 +17,27 @@ const packages = ['agent-skill-eval', 'cli', 'plugin-core'];
 const buildArtifactRoots = packages.flatMap((name) => [`packages/${name}/dist`, `packages/${name}/package.json`]);
 const runtimeResources = ['packages/plugin-core/schemas', 'packages/cli/authoring/assets'];
 const nativeClients = ['codex', 'pi', 'claude'];
-const batch = {
-  targets: ['claude', 'pi', 'codex', 'generic'],
-  plugins: ['human-content', 'frontend-design', 'decision-kit'],
-  declarations: 'empty', entry: 'cli',
-};
-const scenarios = {
-  install: batch,
-  'config-apply': { ...batch, plugins: ['agent-subagent'], targets: ['claude', 'codex'], scenario: 'config-apply' },
-  'sync-noop': { ...batch, scenario: 'sync-noop' },
-};
+const defaultScenarios = ['install', 'config-apply', 'sync-noop'];
+const ACQUIRED_CLIENT_VERSION_TIMEOUT_MS = 60_000;
+function buildScenarios(includeOpenCode) {
+  const batchTargets = includeOpenCode
+    ? ['claude', 'pi', 'codex', 'opencode', 'generic']
+    : ['claude', 'pi', 'codex', 'generic'];
+  const batch = {
+    targets: batchTargets,
+    plugins: ['human-content', 'frontend-design', 'browser-use'],
+    declarations: 'empty', entry: 'cli',
+  };
+  return {
+    batch,
+    scenarios: {
+      install: batch,
+      'config-apply': { ...batch, plugins: ['agent-subagent'], targets: ['claude', 'codex'], scenario: 'config-apply' },
+      'sync-noop': { ...batch, scenario: 'sync-noop' },
+      'dynamic-sync-noop': { ...batch, plugins: ['agent-subagent', 'agent-advisor'], scenario: 'dynamic-sync-noop' },
+    },
+  };
+}
 const hash = (value) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 const writeJson = (file, value) => fs.writeFile(file, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
@@ -64,10 +76,11 @@ function diagnostics(rows) {
   return (rows ?? []).map(({ code }) => code).filter((code) => typeof code === 'string' && /^[\w-]{1,64}$/u.test(code));
 }
 
-function receiptEvidence(receipt) {
+export function receiptEvidence(receipt) {
   if (!receipt) return null;
   return {
     ok: receipt.ok, errors: diagnostics(receipt.errors), blockers: diagnostics(receipt.blockers),
+    diagnostics: diagnostics(receipt.diagnostics),
     targets: receipt.targets.map(({ pluginId, agent, scope, execution, observation, content, blockers, backendDiagnostics }) => ({
       pluginId, agent, scope, execution, observation, content, blockers: diagnostics(blockers), backendDiagnostics: diagnostics(backendDiagnostics),
     })),
@@ -121,6 +134,60 @@ async function publishCampaign(raw, output, details) {
   console.log(`Paired matrix ${decision.outcome}; ${samples.length} scheduled samples recorded.`);
 }
 
+export async function prepareAcquiredClients(
+  activeNativeClients,
+  clientVersions,
+  scratch,
+  { acquire = acquireClient, onPhase = () => {}, verifyTimeoutMs = ACQUIRED_CLIENT_VERSION_TIMEOUT_MS } = {},
+) {
+  const acquisitions = {};
+  const directories = [];
+  for (const client of activeNativeClients) {
+    onPhase(`acquire-${client}`);
+    console.log(`Acquiring fixed public ${client} CLI.`);
+    const { launcher, binDirectory, acquisition } = await acquire(client, path.join(scratch, client));
+    if (clientVersions[client] !== acquisition.version) throw new Error('unexpected-client-version');
+    // Verify and warm the freshly unpacked binary outside AW's 5s probe budget
+    // (on hosted Windows runners, Defender's first-launch scan of native binaries
+    // like claude.exe can block >20s before subsequent launches return cleanly).
+    onPhase(`verify-${client}`);
+    console.log(`Verifying acquired ${client} CLI version.`);
+    const verifyRoot = path.join(scratch, `verify-${client}`);
+    await fs.mkdir(verifyRoot, { recursive: true, mode: 0o700 });
+    const verifyEnv = await prepareEnvironment(verifyRoot);
+    verifyEnv.OPENCODE_DISABLE_AUTOUPDATE = '1';
+    verifyEnv.OPENCODE_DISABLE_MODELS_FETCH = '1';
+    const startedAt = performance.now();
+    const probe = await execute(launcher, ['--version'], {
+      cwd: verifyRoot,
+      env: verifyEnv,
+      timeoutMs: verifyTimeoutMs,
+      nativeClient: client,
+      nativeClientVersion: clientVersions[client],
+    });
+    assertCommand(probe);
+    const observedVersion = versionFrom(`${probe.stdout}\n${probe.stderr}`);
+    if (observedVersion !== clientVersions[client]) throw new Error('acquired-client-version-mismatch');
+    acquisition.versionCheck = {
+      version: observedVersion,
+      elapsedMs: Math.round(performance.now() - startedAt),
+      mode: probe.containmentMode,
+    };
+    acquisitions[client] = acquisition;
+    if (client === 'pi' && process.platform === 'win32') {
+      // AW resolves a verified .cmd next to the prefix's node_modules, so
+      // the npm install's nested node_modules/.bin launcher is unsuitable.
+      onPhase('expose-windows-pi-entry');
+      const { preparePublicClientEntry } = await import('./native-platform-public-aw.mjs');
+      const { directory } = await preparePublicClientEntry({ platform: client, clientBin: binDirectory, launcher });
+      directories.push(directory);
+    } else {
+      directories.push(client === 'pi' ? path.join(binDirectory, 'node_modules', '.bin') : path.dirname(launcher.executable));
+    }
+  }
+  return { acquisitions, directories };
+}
+
 async function main(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     help: { type: 'boolean', short: 'h' },
@@ -128,14 +195,17 @@ async function main(args) {
     'build-root': { type: 'string', default: repoRoot },
     'plan-only': { type: 'boolean' },
     scenario: { type: 'string', multiple: true },
+    'include-opencode': { type: 'boolean' },
     'marker-diagnostics': { type: 'boolean' },
   } });
   if (values.help) {
     console.log(`Usage: node scripts/qualification/plugin-install-latency-cloud.mjs [<frozen Catalog>] <new public evidence directory>
   --baseline-build-root <built checkout> [--build-root <candidate checkout, default current repository>]
-  [--scenario install|config-apply|sync-noop]... [--plan-only] [--marker-diagnostics]
-Five alternating pairs per scenario (default all). Real runs require Linux or Windows and the frozen Catalog.
+  [--scenario install|config-apply|sync-noop|dynamic-sync-noop]... [--include-opencode] [--plan-only] [--marker-diagnostics]
+Five alternating pairs per scenario (default install, config-apply, sync-noop; dynamic-sync-noop is opt-in).
+Real runs require Linux or Windows and the frozen Catalog.
 Offline --plan-only may omit the Catalog and never downloads clients. Both builds must have distinct digests.
+--include-opencode appends pinned OpenCode to batch, sync-noop and dynamic-sync-noop matrices.
 --marker-diagnostics checks POSIX marker scan availability without modifying either build.`);
     return;
   }
@@ -143,10 +213,18 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
   if (!values['baseline-build-root'] || !values['build-root'] || !(positionals.length === 2 || planOnly && positionals.length === 1)) {
     throw new Error('Supply --baseline-build-root and the required paths. See --help.');
   }
-  const selected = values.scenario ?? Object.keys(scenarios);
+  const includeOpenCode = Boolean(values['include-opencode']);
+  const { batch, scenarios } = buildScenarios(includeOpenCode);
+  const selected = values.scenario ?? defaultScenarios;
   if (selected.some(name => !Object.hasOwn(scenarios, name)) || new Set(selected).size !== selected.length) {
     throw new Error('Unsupported scenario or duplicate. See --help.');
   }
+  const requiredClients = [...new Set(selected.flatMap((name) =>
+    scenarios[name].targets.filter((target) => target !== 'generic')))];
+  const activeNativeClients = [...new Set([
+    ...nativeClients,
+    ...(includeOpenCode ? ['opencode'] : []),
+  ])].filter((client) => requiredClients.includes(client) || batch.targets.includes(client));
   if (!planOnly && !['linux', 'win32'].includes(process.platform)) throw new Error('cloud-qualification-requires-linux-or-windows');
   const catalog = positionals.length === 2 ? await fs.realpath(positionals[0]) : undefined;
   const output = path.resolve(positionals.at(-1));
@@ -163,7 +241,7 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
     if (baseline.artifactDigest === candidate.artifactDigest) throw new Error('identical-build-digests');
     if (process.env.EXPECTED_SOURCE_SHA && process.env.EXPECTED_SOURCE_SHA !== candidate.revision) throw new Error('unexpected-source-commit');
     if (process.env.EXPECTED_BASELINE_SHA && process.env.EXPECTED_BASELINE_SHA !== baseline.revision) throw new Error('unexpected-baseline-commit');
-    const clientVersions = Object.fromEntries(nativeClients.map(name => [name, fixedClientVersion(name)]));
+    const clientVersions = Object.fromEntries(activeNativeClients.map(name => [name, fixedClientVersion(name)]));
     const plan = { mode: 'paired', platform: process.platform, markerScans: Boolean(values['marker-diagnostics']), catalog,
       activeDigest: frozenCatalog.activeDigest, clientVersions, scopes: ['user'], arms: { baseline, candidate },
       scenarios: Object.fromEntries(selected.map(name => [name === 'install' ? 'batch' : name, scenarios[name]])) };
@@ -177,25 +255,9 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
       return;
     }
     const processManagement = await processManagementInfo();
-    const acquisitions = {};
-    const directories = [];
-    for (const client of nativeClients) {
-      phase = `acquire-${client}`;
-      console.log(`Acquiring fixed public ${client} CLI.`);
-      const { launcher, binDirectory, acquisition } = await acquireClient(client, path.join(scratch, client));
-      if (clientVersions[client] !== acquisition.version) throw new Error('unexpected-client-version');
-      acquisitions[client] = acquisition;
-      if (client === 'pi' && process.platform === 'win32') {
-        // AW resolves a verified .cmd next to the prefix's node_modules, so
-        // the npm install's nested node_modules/.bin launcher is unsuitable.
-        phase = 'expose-windows-pi-entry';
-        const { preparePublicClientEntry } = await import('./native-platform-public-aw.mjs');
-        const { directory } = await preparePublicClientEntry({ platform: client, clientBin: binDirectory, launcher });
-        directories.push(directory);
-      } else {
-        directories.push(client === 'pi' ? path.join(binDirectory, 'node_modules', '.bin') : path.dirname(launcher.executable));
-      }
-    }
+    const { acquisitions, directories } = await prepareAcquiredClients(activeNativeClients, clientVersions, scratch, {
+      onPhase: (next) => { phase = next; },
+    });
     // Windows ignores PATH key case and Node accepts only one variant.
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH'));
     env.PATH = [...directories, path.dirname(process.execPath), process.env.PATH ?? process.env.Path].filter(Boolean).join(path.delimiter);
@@ -213,6 +275,11 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
     const { issues, metrics } = verifySample(report, { plan, scenario: batch, arm: baseline, host, caseName: 'batch' });
     await writeJson(path.join(output, 'preflight.json'), {
       exit: preflightExit, issues: publicIssues(issues), psStarts: metrics?.psStarts,
+      windowsPowerShellStarts: metrics?.windowsPowerShellStarts,
+      writeConcurrencyWaitMs: metrics?.writeConcurrencyWaitMs,
+      operationBreakdown: metrics?.operationBreakdown,
+      operationBreakdownByTarget: metrics?.operationBreakdownByTarget,
+      stageBreakdown: metrics?.stageBreakdown,
       markerScans: metrics?.posixMarkerScans, windowsJobHelperStarts: metrics?.windowsJobHelperStarts,
       catalog: frozenCatalog, processManagement, acquisitions, evidence: sampleEvidence(report),
     });
@@ -221,7 +288,9 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
     phase = 'paired-matrix';
     const result = await runPrivate('plugin-install-latency-matrix.mjs', [input, raw], path.join(scratch, 'matrix.log'), env);
     await publishCampaign(raw, output, { catalog: frozenCatalog, processManagement, acquisitions,
-      scope: 'Hosted Linux/Windows 3×4 with Codex, Claude, Pi and Generic; Antigravity omitted without a qualified matching hosted CLI.' });
+      scope: includeOpenCode
+        ? 'Hosted Linux/Windows 3×5 with Codex, Claude, Pi, OpenCode and Generic; Antigravity omitted without a qualified matching hosted CLI.'
+        : 'Hosted Linux/Windows 3×4 with Codex, Claude, Pi and Generic; Antigravity omitted without a qualified matching hosted CLI.' });
     if (result.code !== 0) process.exitCode = 1;
   } catch (error) {
     const code = [error.code, error.message].find((value) => typeof value === 'string' && /^[\w-]{1,64}$/u.test(value)) ?? 'qualification-error';
@@ -232,7 +301,9 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
   }
 }
 
-main(process.argv.slice(2)).catch((error) => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

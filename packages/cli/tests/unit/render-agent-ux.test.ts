@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { commandResult, renderPublicResult, type Diagnostic } from '../../src/output/public-result.js';
+import { commandResult, type Diagnostic } from '../../src/output/public-result.js';
+import { renderPublicResult } from '../../src/output/render/views/index.js';
 import type { PublicDeploymentExclusion } from '../../src/commands/public-lifecycle-result.js';
 import type { RootTargetStatus, StatusCounts } from '../../src/lifecycle/status-evaluator.js';
 

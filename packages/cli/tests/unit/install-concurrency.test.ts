@@ -182,4 +182,23 @@ describe('operation-local install concurrency', () => {
       expect(overlapped).toBe(false);
     }
   });
+
+  it('reports queue wait duration via onWait only when an admission entry actually queues', async () => {
+    const waits: Array<{ label?: string; waitMs: number }> = [];
+    const admission = createInstallAdmission({
+      limit: 1,
+      onWait: ({ label, waitMs }) => { waits.push({ label, waitMs }); },
+    });
+    const hold = gate();
+    const first = admission.run([{ kind: 'key', value: 'a' }], async () => {
+      await hold.wait;
+    }, undefined, 'claude');
+    const second = admission.run([{ kind: 'key', value: 'b' }], async () => undefined, undefined, 'codex');
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    hold.open();
+    await Promise.all([first, second]);
+    expect(waits).toHaveLength(1);
+    expect(waits[0]?.label).toBe('codex');
+    expect(waits[0]!.waitMs).toBeGreaterThanOrEqual(15);
+  });
 });

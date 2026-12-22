@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   checkTestWiring,
+  findMissingCiNode24UnitCoverage,
   findMissingCiQualificationHarness,
   findMissingCiStaticCheck,
   findMissingRootTestPackages,
@@ -98,9 +99,10 @@ test('current repository check:static explicitly invokes every check:* script in
   assert.deepEqual(violations, []);
 });
 
-test('current repository ci.yml linux-tests runs check:static on all unit lanes and test:qualification:harness on Node 24 unit', () => {
+test('current repository ci.yml runs check:static on all unit lanes, test:qualification:harness and all package unit tests on Linux Node 24', () => {
   assert.deepEqual(findMissingCiStaticCheck(repoRoot), []);
   assert.deepEqual(findMissingCiQualificationHarness(repoRoot), []);
+  assert.deepEqual(findMissingCiNode24UnitCoverage(repoRoot), []);
 });
 
 test('current repository plugin, native-tools, and scripts test files are all wired', () => {
@@ -389,6 +391,315 @@ test('missing-ci-qualification-harness enforces active Node 24 unit step without
 `,
   });
   assert.equal(findMissingCiQualificationHarness(root).length, 1);
+
+  // Offloading test:qualification:harness to a required Linux Node 24 platform shard passes.
+  writeFixtureFiles(root, {
+    '.github/actions/platform-integration/action.yml': `name: Platform integration
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+`,
+    '.github/workflows/ci.yml': `jobs:
+  platform:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            os: linux
+            qualification_harness: false
+          - runner: ubuntu-24.04
+            os: linux
+            qualification_harness: true
+    runs-on: \${{ matrix.runner }}
+    steps:
+      - uses: ./.github/actions/platform-integration
+      - if: matrix.qualification_harness
+        run: pnpm test:qualification:harness
+`,
+  });
+  assert.deepEqual(findMissingCiQualificationHarness(root), []);
+
+  // Changing the composite action node-version away from 24 fails closed.
+  writeFixtureFiles(root, {
+    '.github/actions/platform-integration/action.yml': `name: Platform integration
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '22'
+`,
+  });
+  assert.equal(findMissingCiQualificationHarness(root).length, 1);
+
+  // Omitting both matrix.node and actions/setup-node fails closed.
+  writeFixtureFiles(root, {
+    '.github/workflows/ci.yml': `jobs:
+  platform:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            os: linux
+            qualification_harness: true
+    runs-on: \${{ matrix.runner }}
+    steps:
+      - if: matrix.qualification_harness
+        run: pnpm test:qualification:harness
+`,
+  });
+  assert.equal(findMissingCiQualificationHarness(root).length, 1);
+
+  // Node 24 composite action placed AFTER the test step fails closed.
+  writeFixtureFiles(root, {
+    '.github/actions/platform-integration/action.yml': `name: Platform integration
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+`,
+    '.github/workflows/ci.yml': `jobs:
+  platform:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            os: linux
+            qualification_harness: true
+    runs-on: \${{ matrix.runner }}
+    steps:
+      - if: matrix.qualification_harness
+        run: pnpm test:qualification:harness
+      - uses: ./.github/actions/platform-integration
+`,
+  });
+  assert.equal(findMissingCiQualificationHarness(root).length, 1);
+
+  // matrix.node == '24' with setup-node excluded by if: false fails closed.
+  writeFixtureFiles(root, {
+    '.github/workflows/ci.yml': `jobs:
+  linux-tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        node: ['24']
+        suite: [unit]
+    steps:
+      - if: false
+        uses: actions/setup-node@v6
+        with:
+          node-version: \${{ matrix.node }}
+      - if: matrix.suite == 'unit'
+        run: pnpm test:qualification:harness
+`,
+  });
+  assert.equal(findMissingCiQualificationHarness(root).length, 1);
+
+  // Node 24 followed by an unresolvable PR-conditional Node 22 override before the test fails closed.
+  writeFixtureFiles(root, {
+    '.github/workflows/ci.yml': `jobs:
+  linux-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - if: github.event_name == 'pull_request'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: pnpm test:qualification:harness
+`,
+  });
+  assert.equal(findMissingCiQualificationHarness(root).length, 1);
+
+  // Placing qualification harness only on win32 or setting continue-on-error fails.
+  writeFixtureFiles(root, {
+    '.github/workflows/ci.yml': `jobs:
+  platform:
+    strategy:
+      matrix:
+        include:
+          - runner: windows-2025
+            os: win32
+            qualification_harness: true
+    runs-on: \${{ matrix.runner }}
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - if: matrix.qualification_harness
+        run: pnpm test:qualification:harness
+`,
+  });
+  assert.equal(findMissingCiQualificationHarness(root).length, 1);
+});
+
+test('missing-ci-package-unit-test verifies offloaded packages stay covered on required Linux Node 24 jobs', (t) => {
+  const root = makeFixture(t, {
+    'package.json': JSON.stringify({
+      name: 'fixture',
+      scripts: {
+        test: 'pnpm --filter @scope/core test && pnpm --filter @scope/eval test && pnpm test:workers',
+        'test:unit': 'pnpm --filter @scope/core test:unit && pnpm --filter @scope/eval test:unit && pnpm test:workers',
+        'test:unit:without-eval': 'pnpm --filter @scope/core test:unit && pnpm test:workers',
+        'test:workers': 'node --test scripts/ok.test.mjs',
+      },
+    }),
+    'packages/core/package.json': JSON.stringify({
+      name: '@scope/core',
+      scripts: { test: 'echo ok', 'test:unit': 'echo ok' },
+    }),
+    'packages/eval/package.json': JSON.stringify({
+      name: '@scope/eval',
+      scripts: { test: 'echo ok', 'test:unit': 'echo ok' },
+    }),
+    '.github/actions/plugin-tests/action.yml': `name: Plugin tests
+inputs:
+  node-version:
+    default: '24'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: \${{ inputs.node-version }}
+`,
+    '.github/workflows/ci.yml': `jobs:
+  linux-tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        node: ['22', '24']
+        suite: [unit]
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: \${{ matrix.node }}
+      - if: matrix.suite == 'unit' && matrix.node != '24'
+        run: pnpm test:unit
+      - if: matrix.suite == 'unit' && matrix.node == '24'
+        run: pnpm test:unit:without-eval
+  plugin-tests:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            os: linux
+            eval_unit: true
+          - runner: ubuntu-24.04
+            os: linux
+            node: '22.0.0'
+            eval_unit: false
+    runs-on: \${{ matrix.runner }}
+    steps:
+      - uses: ./.github/actions/plugin-tests
+        with:
+          node-version: \${{ matrix.node || '24' }}
+      - if: matrix.eval_unit
+        run: pnpm --filter @scope/eval test:unit
+`,
+  });
+  assert.deepEqual(findMissingCiNode24UnitCoverage(root), []);
+
+  // Switching the plugin-tests composite action input to Node 22 fails closed.
+  writeFixtureFiles(root, {
+    '.github/actions/plugin-tests/action.yml': `name: Plugin tests
+inputs:
+  node-version:
+    default: '22'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '22'
+`,
+  });
+  assert.equal(findMissingCiNode24UnitCoverage(root).length, 1);
+
+  // Restore valid composite action before testing eval_unit removal.
+  writeFixtureFiles(root, {
+    '.github/actions/plugin-tests/action.yml': `name: Plugin tests
+inputs:
+  node-version:
+    default: '24'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: \${{ inputs.node-version }}
+`,
+  });
+
+  // Dropping eval_unit on Linux Node 24 fails.
+  writeFixtureFiles(root, {
+    '.github/workflows/ci.yml': `jobs:
+  linux-tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        node: ['22', '24']
+        suite: [unit]
+    steps:
+      - if: matrix.suite == 'unit' && matrix.node != '24'
+        run: pnpm test:unit
+      - if: matrix.suite == 'unit' && matrix.node == '24'
+        run: pnpm test:unit:without-eval
+  plugin-tests:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            os: linux
+            eval_unit: false
+          - runner: windows-2025
+            os: win32
+            eval_unit: true
+    runs-on: \${{ matrix.runner }}
+    steps:
+      - if: matrix.eval_unit
+        run: pnpm --filter @scope/eval test:unit
+`,
+  });
+  const missingEval = findMissingCiNode24UnitCoverage(root);
+  assert.equal(missingEval.length, 1);
+  assert.equal(missingEval[0].rule, 'missing-ci-package-unit-test');
+  assert.match(missingEval[0].message, /@scope\/eval/u);
+
+  // Marking the offloaded step continue-on-error fails.
+  writeFixtureFiles(root, {
+    '.github/workflows/ci.yml': `jobs:
+  linux-tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        node: ['22', '24']
+        suite: [unit]
+    steps:
+      - if: matrix.suite == 'unit' && matrix.node == '24'
+        run: pnpm test:unit:without-eval
+  plugin-tests:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            os: linux
+            eval_unit: true
+    runs-on: \${{ matrix.runner }}
+    steps:
+      - if: matrix.eval_unit
+        continue-on-error: true
+        run: pnpm --filter @scope/eval test:unit
+`,
+  });
+  assert.equal(findMissingCiNode24UnitCoverage(root).length, 1);
 });
 
 // ---------------------------------------------------------------------------

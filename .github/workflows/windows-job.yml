@@ -10,6 +10,9 @@ on:
       release-tag:
         type: string
         default: ''
+      qualification-max-parallel:
+        type: number
+        default: 2
 
 permissions:
   contents: read
@@ -93,6 +96,7 @@ jobs:
     needs: candidate
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.qualification-max-parallel || 2 }}
       matrix:
         include:
           - runner: windows-2025

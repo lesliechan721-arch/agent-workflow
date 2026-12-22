@@ -80,6 +80,7 @@ export interface NativeObservation {
   intentionalEmpty?: boolean;
   capabilityOnlyEmpty?: boolean;
   expectationConfirmed?: boolean;
+  discoveryDegraded?: boolean;
 }
 export interface ScopedObservation extends RecoveryTarget {
   installedSourceContentDigest?: string;
@@ -90,6 +91,7 @@ export interface ScopedObservation extends RecoveryTarget {
   renderUnits?: readonly RenderUnit[];
   intentionalEmpty?: boolean;
   capabilityOnlyEmpty?: boolean;
+  discoveryDegraded?: boolean;
 }
 type ExistingTarget = Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'> & {
   nativePackage?: { sourceIdentity: string; skillsReady: boolean };
@@ -151,6 +153,10 @@ export interface ReadRecoveryStatusOptions {
   nativeObservationBatch?: NativeObservationBatch;
   /** Only a live operation that has not mutated native inputs can hand off its execution window. */
   nativeObservationWindow?: NativeObservationWindowKind;
+  /** Platforms with no writes or invalidations during execution; unlisted platforms re-read live native inventory. */
+  readonly reusableNativeInventoryPlatforms?: ReadonlySet<PlatformName>;
+  /** Recorded pre-execution write epochs used to fail-fast if a platform epoch advanced. */
+  readonly expectedPlatformWriteEpochs?: ReadonlyMap<PlatformName, number>;
   evidencePhase?: BoundProviderGraph['phase'];
   /** One exact Project cwd for both scopes of a joint status batch. */
   nativeObservationExactCwd?: string;
@@ -206,6 +212,12 @@ async function inspectInstalledPackage(ctx: ReadContext, binding: DeploymentBind
     && identityDigest(projection.physicalIdentity) === identityDigest(layout.physicalIdentity)
     ? projection.contentDigest === contentDigest ? 'intact' : 'corrupted'
     : 'unverifiable';
+  if (live.packageIntegrity === 'intact' && contentDigest && !live.packageContentDigest) {
+    live.packageContentDigest = contentDigest;
+  }
+  if (live.packageIntegrity === 'intact' && projection?.inputDigest && !live.packageInputDigest) {
+    live.packageInputDigest = projection.inputDigest;
+  }
   return { layout, projection, contentDigest };
 }
 
@@ -426,7 +438,17 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
     const owned: NonNullable<RecoveryStatus['ownedTargets']> = [];
     const base: ReadContext = { cwd: options.nativeObservationExactCwd ?? context.executionCwd, env: context.env, signal: options.signal, runner: options.nativeCliRunner,
       observeNative: options.observeNative };
-    const ctx = { ...options.nativeObservationBatch!.readContextFor(platform, options.nativeObservationWindow ?? 'ordinary', base), cwd: context.executionCwd };
+    const ctx = {
+      ...(options.reusableNativeInventoryPlatforms !== undefined
+        ? options.nativeObservationBatch!.readContextForStatus(
+          platform,
+          options.reusableNativeInventoryPlatforms.has(platform),
+          base,
+          options.expectedPlatformWriteEpochs?.get(platform),
+        )
+        : options.nativeObservationBatch!.readContextFor(platform, options.nativeObservationWindow ?? 'ordinary', base)),
+      cwd: context.executionCwd,
+    };
     // Both scopes may resolve bindings and inspect files concurrently. Preserve
     // the User-first native inventory dispatch contract without serializing reads.
     const dispatch = options.statusUserDispatch?.get(platform);
@@ -487,8 +509,10 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
         && resolvePlatformConfigRoot(platform, ctx) !== resolvePlatformConfigRoot(platform, { ...ctx, cwd: neutralCwd })
         ? ctx.cwd : neutralCwd;
       const discovery = await measureRecoveryPerformanceStage(options, 'status.discovery', () => adapter.discover({ ...ctx, cwd: discoveryCwd }));
+      const discoveryDegraded = discovery.diagnostics.some((entry) => entry.code !== 'appDiscoveryUnverified');
       await mapInstallReads(configuredRoots, async ({ root, observation, configForScope, scopedConfig, detailed, existing, owned }) => {
         options.signal?.throwIfAborted();
+        if (discoveryDegraded) observation.discoveryDegraded = true;
         let nativePackage: NonNullable<(typeof existing)[number]['nativePackage']> | undefined;
         try {
           const plugin = root.plugin!;
@@ -983,6 +1007,7 @@ function applyNativeObservation(target: ScopedObservation, native: NativeObserva
   target.renderUnits = native.renderUnits;
   target.intentionalEmpty = native.intentionalEmpty;
   target.capabilityOnlyEmpty = native.capabilityOnlyEmpty;
+  if (native.discoveryDegraded) target.discoveryDegraded = true;
 }
 
 export async function statusFromObservations(options: Omit<ReadRecoveryStatusOptions, 'context'> & {

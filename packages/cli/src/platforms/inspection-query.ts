@@ -33,9 +33,17 @@ export interface NativeObservationBatch {
   readonly runner: NativeCliRunner;
   readonly signal?: AbortSignal;
   readonly writeEpoch: number;
+  readonly allWriteEpoch: number;
   belongsToLease(token: AwHomeMutationToken, exactCwd: string): boolean;
   platformWriteEpoch(platform: Platform): number;
   readContextFor(platform: Platform, kind: NativeObservationWindowKind, base: ReadContext & { codexManager?: CodexManager }): ReadContext;
+  /** Same-lock status read: reuses execution inventory only for unchanged platforms; mutated platforms get a fresh inventory session while sharing verified discovery when no global invalidation occurred. */
+  readContextForStatus(
+    platform: Platform,
+    reuseExecutionInventory: boolean,
+    base: ReadContext & { codexManager?: CodexManager },
+    expectedPlatformWriteEpoch?: number,
+  ): ReadContext;
   /** A provider postcheck must always be independent of the write receipt. */
   refreshExecutionInspection(platform: Platform): void;
   refreshExecutionInspectionIfDirty(platform: Platform): void;
@@ -54,12 +62,76 @@ interface ObservationWindow {
 export function createNativeObservationBatch(options: BatchOptions): NativeObservationBatch {
   const runner = bindNativeCliRunnerSignal(options.runner ?? getDefaultNativeCliRunner(), options.signal);
   const windows = new Map<Platform, Map<NativeObservationWindowKind, ObservationWindow>>();
+  const statusWindows = new Map<Platform, ObservationWindow>();
+  const sharedDiscoveryCaches = new Map<Platform, NonNullable<ReadContext['discoveryCache']>>();
+  const allDiscoveryCaches = new Set<NonNullable<ReadContext['discoveryCache']>>();
   const owned = new Set<ObservationWindow>();
+  const sharesDiscoveryAcrossWindows = options.phase === 'locked-execution';
   let writeEpoch = 0;
   let allWriteEpoch = 0;
   const platformWriteEpochs = new Map<Platform, number>();
   const executionClean = new Map<Platform, boolean>();
   let disposal: Promise<void> | undefined;
+  const logDebug = (type: string, data: Record<string, unknown>): void => {
+    const logger = options.debugLogger;
+    if (!logger) return;
+    void Promise.resolve().then(() => logger.log({
+      type, level: 'debug', target: 'debugLog', data,
+    })).catch(() => undefined);
+  };
+  const getSharedDiscoveryCache = (platform: Platform): NonNullable<ReadContext['discoveryCache']> => {
+    let cache = sharedDiscoveryCaches.get(platform);
+    if (!cache) {
+      cache = new Map();
+      sharedDiscoveryCaches.set(platform, cache);
+      allDiscoveryCaches.add(cache);
+    }
+    return cache;
+  };
+  const discoveryCacheEventHandler = (windowName: NativeObservationWindowKind | 'status'): ReadContext['onDiscoveryCacheEvent'] =>
+    options.debugLogger && sharesDiscoveryAcrossWindows
+      ? (event) => {
+          if (event.kind === 'reuseShared') {
+            logDebug('native.discovery.reuseShared', { platform: event.platform, window: windowName });
+          } else {
+            logDebug('native.discovery.evictNonAvailable', {
+              platform: event.platform,
+              availability: event.availability ?? 'error',
+            });
+          }
+        }
+      : undefined;
+  const buildReadContext = (
+    platform: Platform,
+    window: ObservationWindow,
+    windowName: NativeObservationWindowKind | 'status',
+    base: ReadContext & { codexManager?: CodexManager },
+  ): ReadContext => {
+    let codexObservationSession: CodexNativeObservationSession | undefined;
+    if (platform === 'codex') {
+      const env = base.env ?? process.env;
+      const exactCwd = options.codexExactCwd ?? base.cwd;
+      const key = JSON.stringify([exactCwd, base.platform, Object.entries(env).sort(([a], [b]) => a.localeCompare(b))]);
+      codexObservationSession = window.codex.get(key);
+      if (!codexObservationSession) {
+        const queries = window.queries;
+        codexObservationSession = createCodexObservationWindow({ exactCwd, env, runner,
+          probe: { platform: base.platform, signal: options.signal } }, () => queries.userCwd(env));
+        window.codex.set(key, codexObservationSession);
+      }
+      if (base.codexManager) codexObservationSession.setManager(base.codexManager);
+    }
+    const onDiscoveryCacheEvent = discoveryCacheEventHandler(windowName);
+    return {
+      ...base,
+      runner,
+      signal: options.signal,
+      discoveryCache: window.discoveryCache,
+      ...(onDiscoveryCacheEvent ? { onDiscoveryCacheEvent } : {}),
+      nativeQuerySession: window.queries,
+      codexObservationSession,
+    };
+  };
   const refreshInspection = (byKind: Map<NativeObservationWindowKind, ObservationWindow>, kind: NativeObservationWindowKind) => {
     const window = byKind.get(kind);
     if (!window) return;
@@ -68,6 +140,8 @@ export function createNativeObservationBatch(options: BatchOptions): NativeObser
     owned.add(fresh);
   };
   const reset = (platform: Platform, scope: 'inspect' | 'all') => {
+    statusWindows.delete(platform);
+    if (scope === 'all') sharedDiscoveryCaches.delete(platform);
     const byKind = windows.get(platform);
     if (!byKind) return;
     if (scope === 'all') windows.delete(platform);
@@ -78,6 +152,7 @@ export function createNativeObservationBatch(options: BatchOptions): NativeObser
     belongsToLease: (token, exactCwd) => !disposal && options.phase === 'locked-execution'
       && options.mutationToken === token && options.codexExactCwd === exactCwd,
     get writeEpoch() { return writeEpoch; },
+    get allWriteEpoch() { return allWriteEpoch; },
     platformWriteEpoch(platform) { return Math.max(allWriteEpoch, platformWriteEpochs.get(platform) ?? 0); },
     readContextFor(platform, kind, base) {
       if (disposal) throw new Error('nativeObservationBatchDisposed');
@@ -85,26 +160,37 @@ export function createNativeObservationBatch(options: BatchOptions): NativeObser
       if (!byKind) windows.set(platform, byKind = new Map());
       let window = byKind.get(kind);
       if (!window) {
-        window = { discoveryCache: new Map(), queries: createNativeQuerySession(), codex: new Map() };
+        const discoveryCache = sharesDiscoveryAcrossWindows ? getSharedDiscoveryCache(platform) : new Map();
+        allDiscoveryCaches.add(discoveryCache);
+        window = { discoveryCache, queries: createNativeQuerySession(), codex: new Map() };
         byKind.set(kind, window);
         owned.add(window);
       }
-      let codexObservationSession: CodexNativeObservationSession | undefined;
-      if (platform === 'codex') {
-        const env = base.env ?? process.env;
-        const exactCwd = options.codexExactCwd ?? base.cwd;
-        const key = JSON.stringify([exactCwd, base.platform, Object.entries(env).sort(([a], [b]) => a.localeCompare(b))]);
-        codexObservationSession = window.codex.get(key);
-        if (!codexObservationSession) {
-          const queries = window.queries;
-          codexObservationSession = createCodexObservationWindow({ exactCwd, env, runner,
-            probe: { platform: base.platform, signal: options.signal } }, () => queries.userCwd(env));
-          window.codex.set(key, codexObservationSession);
-        }
-        if (base.codexManager) codexObservationSession.setManager(base.codexManager);
+      return buildReadContext(platform, window, kind, base);
+    },
+    readContextForStatus(platform, reuseExecutionInventory, base, expectedPlatformWriteEpoch) {
+      if (disposal) throw new Error('nativeObservationBatchDisposed');
+      if (options.phase !== 'locked-execution') {
+        throw new Error('nativeObservationStatusReuseRequiresLockedExecution');
       }
-      return { ...base, runner, signal: options.signal, discoveryCache: window.discoveryCache,
-        nativeQuerySession: window.queries, codexObservationSession };
+      if (reuseExecutionInventory) {
+        if (expectedPlatformWriteEpoch !== undefined && this.platformWriteEpoch(platform) !== expectedPlatformWriteEpoch) {
+          throw new Error('nativeObservationStatusPlatformWriteEpochAdvanced');
+        }
+        logDebug('native.status.reuseUnchangedPlatform', { platform });
+        return this.readContextFor(platform, 'execution', base);
+      }
+      let statusWindow = statusWindows.get(platform);
+      if (!statusWindow) {
+        statusWindow = {
+          discoveryCache: getSharedDiscoveryCache(platform),
+          queries: createNativeQuerySession(),
+          codex: new Map(),
+        };
+        statusWindows.set(platform, statusWindow);
+        owned.add(statusWindow);
+      }
+      return buildReadContext(platform, statusWindow, 'status', base);
     },
     refreshExecutionInspection(platform) {
       const byKind = windows.get(platform);
@@ -113,11 +199,7 @@ export function createNativeObservationBatch(options: BatchOptions): NativeObser
     },
     refreshExecutionInspectionIfDirty(platform) {
       if (!executionClean.get(platform)) return this.refreshExecutionInspection(platform);
-      const logger = options.debugLogger;
-      if (logger) void Promise.resolve().then(() => logger.log({
-        type: 'native.execution.skipCleanRefresh', level: 'debug', target: 'debugLog',
-        data: { platform, reason: 'cleanInventory' },
-      })).catch(() => undefined);
+      logDebug('native.execution.skipCleanRefresh', { platform, reason: 'cleanInventory' });
     },
     markExecutionInspectionDirty(platform) {
       executionClean.delete(platform);
@@ -131,21 +213,29 @@ export function createNativeObservationBatch(options: BatchOptions): NativeObser
     },
     invalidateAll() {
       executionClean.clear();
-      for (const platform of windows.keys()) reset(platform, 'all');
+      statusWindows.clear();
+      sharedDiscoveryCaches.clear();
+      if (sharedDiscoveryCaches.size !== 0) {
+        throw new Error('nativeObservationInvariantViolation: sharedDiscoveryCaches not cleared on invalidateAll');
+      }
+      for (const platform of [...windows.keys()]) reset(platform, 'all');
       writeEpoch++;
       allWriteEpoch = writeEpoch;
       options.onInvalidate?.('all');
     },
     dispose() {
       disposal ??= (async () => {
+        const discoveryPromises = [...allDiscoveryCaches].flatMap((cache) =>
+          [...cache.values()].flatMap((entries) => entries.map((entry) => entry.result)));
+        await Promise.allSettled(discoveryPromises);
         const releases = await Promise.allSettled([...owned].map(async (window) => {
-          await Promise.allSettled([...window.discoveryCache.values()].flatMap((entries) => entries.map((entry) => entry.result)));
           const outcomes = await Promise.allSettled([...window.codex.values()].map((session) => session.dispose()));
           await window.queries.dispose();
           const failed = outcomes.find((outcome) => outcome.status === 'rejected');
           if (failed) throw failed.reason;
         }));
-        windows.clear(); owned.clear(); executionClean.clear();
+        windows.clear(); statusWindows.clear(); sharedDiscoveryCaches.clear(); allDiscoveryCaches.clear();
+        owned.clear(); executionClean.clear();
         const failed = releases.find((outcome) => outcome.status === 'rejected');
         if (failed) throw failed.reason;
       })();

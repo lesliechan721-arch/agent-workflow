@@ -497,4 +497,21 @@ describe('Plugin Config v2 contract', () => {
       expect(() => normalizePluginConfigDefinition({ fields: { value: objectField } })).toThrow()
     }
   })
+
+  it('keeps pattern validation synchronous after lazily loading re2-wasm on first pattern check', () => {
+    const compiled = normalizePluginConfigDefinition({
+      fields: {
+        slug: { type: 'string', validation: { pattern: '^[a-z][a-z0-9-]*$', maxLength: 64 } },
+      },
+    })
+    expect(validatePluginConfigValue(compiled.fields.slug!, 'alpha-1')).toEqual([])
+    expect(validatePluginConfigValue(compiled.fields.slug!, 'Alpha_1')).toMatchObject([
+      { code: 'pattern' },
+    ])
+    expect(() => normalizePluginConfigDefinition({
+      fields: {
+        broken: { type: 'string', validation: { pattern: '(?<dup>a)(?<dup>b)', maxLength: 64 } },
+      },
+    })).toThrow(/pattern|regular expression/iu)
+  })
 })

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
-import { commandResult, publicExitCode, renderPublicResult } from '../../src/output/public-result.js';
+import { commandResult, publicExitCode } from '../../src/output/public-result.js';
+import { renderPublicResult } from '../../src/output/render/views/index.js';
 import { publicDiagnostic } from '../../src/commands/public-lifecycle-result.js';
 import { configRecoveryActions, deriveReceiptRecoveryFrontier, inventoryRecoveryActions, projectPublicNextAction } from '../../src/lifecycle/recovery-advisor.js';
 import { countStatusRoots, countStatusTargets, projectRootTarget } from '../../src/lifecycle/status-evaluator.js';

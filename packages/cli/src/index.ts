@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 
 import { createPublicCommandInterruption } from './commands/public-interruption.js';
-import { CLI_OUTPUT_SCHEMA_VERSION, commandResult, isCommandResult, publicExitCode, renderPublicResult, safePublicMessage, type CommandResult, type Confirmation } from './output/public-result.js';
+import { CLI_OUTPUT_SCHEMA_VERSION, commandResult, isCommandResult, publicExitCode, safePublicMessage, type CommandResult, type Confirmation } from './output/public-result.js';
 import type { SourceStatusData } from './ui/ui-contract.js';
 import type { ConfigLayerError } from './utils/config-platforms.js';
 import { EVAL_FORWARD_COMMANDS, isPublicResultCommandId, type PublicResultCommandId } from './output/public-command-ids.js';
-import { createCliProgressController, resolveCliProgressMode } from './output/cli-progress.js';
-import { resolveTerminalCapabilities } from './output/render/style.js';
-import { reportCliPhase, withCliPhase, type CliPhase } from './output/model.js';
+import { resolveCliProgressMode } from './output/cli-progress-mode.js';
+import type { CliProgressController } from './output/cli-progress.js';
+import { resolveTerminalCapabilities } from './output/render/terminal.js';
+import { reportCliPhase, withCliPhase, type CliPhase, type CommandReporter } from './output/model.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PublicCommandInterruption } from './commands/public-interruption.js';
@@ -16,18 +17,15 @@ import { registerBeforeSignalExit, withNativeCliInterruption } from './utils/nat
 
 import { Argument, Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import {
-  compilePluginConfigDefinition, selectPluginConfigLayer, isPluginLocaleTag, PLATFORM_TARGETS,
-  CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS, CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS, PLUGIN_AUTHORING_CAPABILITY_SURFACES,
-} from '@lesliechan721/aw-plugin-core/manifest';
+  isPluginLocaleTag, PLATFORM_TARGETS, PLUGIN_AUTHORING_CAPABILITY_SURFACES,
+} from '@lesliechan721/aw-plugin-core/cli-metadata';
 
 import type { CatalogSourceMutationReceipt } from './commands/catalog-source.js';
-import {
-  createCliExecutionContext,
-  emitCommandEvent,
-  type CliExecutionContext,
-  type CliExecutionContextInput,
-  type CliIo,
-  type CommandDiagnosticsInput,
+import type {
+  CliExecutionContext,
+  CliExecutionContextInput,
+  CliIo,
+  CommandDiagnosticsInput,
 } from './commands/runtime.js';
 import {
   parseContextValue,
@@ -37,7 +35,7 @@ import {
 } from './commands/options.js';
 import { createNoopReporter } from './output/reporter.js';
 import { redactString } from './output/redact.js';
-import { resolveCliPackageRoot } from './utils/paths.js';
+import { resolveCliPackageRoot } from './utils/cli-package-root.js';
 import type { ConfigApplyInterruptedError } from './utils/plugin-config-write.js';
 import { assertStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import type { ResolvedConfigPlugin } from './utils/multi-source-catalog.js';
@@ -45,10 +43,6 @@ import type { CatalogOperationContext, CatalogPreparationReadScope } from './uti
 import type { AwHomeMutationToken } from './utils/aw-home-mutation-lock.js';
 import type { ConfigMutationCommand, PlatformTarget, Scope } from './types.js';
 import type { ReviewInspectionPlatform, ReviewInspectionView } from './commands/review-inspection.js';
-import {
-  getPluginCapabilitiesResult,
-  parsePluginCapabilitySurface,
-} from './commands/plugin-capabilities.js';
 import type { RecoveryReceipt } from './recovery/receipt.js';
 import { registerManagedCommandCli } from './commands/managed-command-registration.js';
 import { AW_EXIT_CODES, AW_SIGNAL_EXIT_CODES, COMMAND_HELP, GLOBAL_OPTION_SPECS } from './commands/help-metadata.js';
@@ -65,7 +59,12 @@ export type {
   CatalogStoreStatusResult,
 } from './commands/catalog-store.js';
 export type CliRuntimeOptions = CliExecutionContextInput;
-type ProgramOptions = CliRuntimeOptions & { profileProgress?: (text: string) => void; explicitJson?: boolean; uiContext?: CliExecutionContext };
+type ProgramOptions = CliRuntimeOptions & {
+  profileProgress?: (text: string) => void;
+  explicitJson?: boolean;
+  uiContext?: CliExecutionContext;
+  getUiContext?: () => Promise<CliExecutionContext>;
+};
 const receiptSinks = new WeakMap<(text: string) => void, (value: unknown) => void>();
 const PLUGIN_SCRIPT_TIMEOUT_HELP = 'Override the plugin script timeout in milliseconds for renderers and fragment providers';
 
@@ -474,14 +473,17 @@ async function resolveMultiSourceConfigRead(options: {
       });
       if (options.key !== undefined) {
         const field = findConfigFieldEntry(result.fields, options.key);
-        if (!field && compilePluginConfigDefinition(plugin.manifest.config,
-          options.rawOptions.platform as PlatformTarget | undefined).fields[options.key] === undefined) {
-          throw new Error(`Unknown config key "${options.key}".`);
+        if (!field) {
+          const { compilePluginConfigDefinition } = await import('@lesliechan721/aw-plugin-core/manifest');
+          if (compilePluginConfigDefinition(plugin.manifest.config,
+            options.rawOptions.platform as PlatformTarget | undefined).fields[options.key] === undefined) {
+            throw new Error(`Unknown config key "${options.key}".`);
+          }
         }
         if (field) result.fields = [field];
       }
       const layer = options.schemaOnly && plugin.manifest.config
-        ? selectPluginConfigLayer(plugin.manifest.config, result.platform) : undefined;
+        ? (await import('@lesliechan721/aw-plugin-core/manifest')).selectPluginConfigLayer(plugin.manifest.config, result.platform) : undefined;
       const localized = options.schemaOnly && options.rawOptions.locale
         ? await (await import('./utils/plugin-locale.js')).readPluginLocale(plugin, options.rawOptions.locale, { layer, platform: result.platform })
         : undefined;
@@ -560,6 +562,7 @@ async function runActionWithContext<T>(
   context: CliExecutionContext,
   action: () => Promise<T>,
 ): Promise<T> {
+  const { emitCommandEvent } = await import('./commands/runtime.js');
   await emitCommandEvent(context, {
     type: 'command:start',
     data: {
@@ -621,11 +624,12 @@ export function buildProgram(
   // captures these receipt diagnostics separately from ordinary verbose logs.
   const writeLegacyDiagnostic = legacyDiagnosticSink ?? io.stderr;
 
-  const createActionContext = (
+  const createActionContext = async (
     commandName: string,
     rawOptions: RawDiagnosticsOptions,
-  ): CliExecutionContext =>
-    createCliExecutionContext({
+  ): Promise<CliExecutionContext> => {
+    const { createCliExecutionContext } = await import('./commands/runtime.js');
+    return createCliExecutionContext({
       ...options,
       cwd,
       env,
@@ -634,6 +638,7 @@ export function buildProgram(
       reporter: options.reporter ?? createNoopReporter(),
       diagnostics: toCliDiagnosticsOptions(commandName, rawOptions, options.diagnostics),
     });
+  };
 
   if (io.result) receiptSinks.set(io.stdout, io.result);
   // All command metadata is registered before presentation flags are
@@ -663,7 +668,10 @@ export function buildProgram(
     .action(async (raw) => {
       if (options.explicitJson) throw new WriteCommandRequestError('aw ui does not support --json.');
       const { runUi } = await import('./commands/ui.js');
-      commandExitState.exitCode = await runUi(raw, options.uiContext ?? createCliExecutionContext(options), cliVersion);
+      const uiContext = options.uiContext
+        ?? (options.getUiContext ? await options.getUiContext()
+          : (await import('./commands/runtime.js')).createCliExecutionContext(options));
+      commandExitState.exitCode = await runUi(raw, uiContext, cliVersion);
     });
 
   registerManagedCommandCli(
@@ -705,8 +713,9 @@ export function buildProgram(
   devPlugin
     .command('capabilities')
     .addOption(authoringSurfaceOption)
-    .action((rawOptions: { surface?: string; json?: boolean }) => {
+    .action(async (rawOptions: { surface?: string; json?: boolean }) => {
       try {
+        const { getPluginCapabilitiesResult, parsePluginCapabilitySurface } = await import('./commands/plugin-capabilities.js');
         const surface = rawOptions.surface === undefined
           ? undefined
           : parsePluginCapabilitySurface(rawOptions.surface);
@@ -923,7 +932,7 @@ export function buildProgram(
     }) => {
       const { materializePortableSkillsToDirectory, PortableCommandError } = await import('./portable/commands.js');
       const { AwCapabilityUnsupportedError } = await import('./commands/aw-capabilities.js');
-      const context = createActionContext('skill:materialize', {});
+      const context = await createActionContext('skill:materialize', {});
       try {
         const receipt = await runActionWithContext(context, () =>
           materializePortableSkillsToDirectory({
@@ -1319,7 +1328,7 @@ export function buildProgram(
       const { CatalogPublicationApplyFailure, runCatalogPublishApplyCommand } = await import('./commands/catalog-publish.js');
       const { catalogPublicationFailure } = await import('./commands/catalog-publication-inspection.js');
       try {
-        const context = createActionContext('catalog:publish:apply', {});
+        const context = await createActionContext('catalog:publish:apply', {});
         const result = await runCatalogPublishApplyCommand({
           cwd,
           workspaceRoot: rawOptions.workspaceRoot,
@@ -1663,7 +1672,7 @@ export function buildProgram(
       const { syncCatalogSourceCommand, previewCatalogSourceSync } = await import('./commands/catalog-generation.js');
       const sync = rawOptions.dryRun ? previewCatalogSourceSync : syncCatalogSourceCommand;
       try {
-        const context = createActionContext('source.sync', rawOptions);
+        const context = await createActionContext('source.sync', rawOptions);
         const result = await runActionWithContext(context, () => withCliPhase(context.reporter, rawOptions.dryRun ? 'check-remote-source' : 'sync-source', () => sync({
           signal: context.signal,
           sourceId: id,
@@ -1768,7 +1777,7 @@ export function buildProgram(
             })
           : undefined;
         if (rawOptions.dryRun && preview) return writeJsonReceipt(io.stdout, sourceMutationPreview(preview));
-        const context = createActionContext('source.add', rawOptions);
+        const context = await createActionContext('source.add', rawOptions);
         const receipt = await addCatalogSourceCommand({
           runtime: { onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
           source,
@@ -1866,7 +1875,7 @@ export function buildProgram(
           request: { action: 'update', sourceId: id, update, ...(rawOptions.primary ? { primary: true as const } : {}) }, cwd, env,
         });
         if (rawOptions.dryRun) return writeJsonReceipt(io.stdout, sourceMutationPreview(preview));
-        const context = createActionContext('source.update', rawOptions);
+        const context = await createActionContext('source.update', rawOptions);
         const receipt = await updateCatalogSourceCommand({
           runtime: { onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
           sourceId: id,
@@ -1904,7 +1913,7 @@ export function buildProgram(
       try {
         const preview = await preflightCatalogSourceMutation({ request: { action: 'remove', sourceId: id }, cwd, env });
         if (rawOptions.dryRun) return writeJsonReceipt(io.stdout, sourceMutationPreview(preview));
-        const context = createActionContext('source.remove', rawOptions);
+        const context = await createActionContext('source.remove', rawOptions);
         const receipt = await removeCatalogSourceCommand({
           runtime: { onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
           sourceId: id,
@@ -1926,7 +1935,7 @@ export function buildProgram(
     .action(async (rawOptions: RawDiagnosticsOptions & { json?: boolean }) => {
       const { catalogStoreErrorCode, catalogStoreStatus } = await import('./commands/catalog-store.js');
       try {
-        const context = createActionContext('cache.status', rawOptions);
+        const context = await createActionContext('cache.status', rawOptions);
         const result = await runActionWithContext(context, () => catalogStoreStatus({ env, onProgress: (event) => reportCliPhase(context.reporter, event.phase, event.status, event) }));
         writeJsonReceipt(io.stdout, result);
         commandExitState.exitCode = result.ok ? 0 : 1;
@@ -1959,7 +1968,7 @@ export function buildProgram(
             code: 'invalidArguments',
           });
         }
-        const context = createActionContext('cache.prune', rawOptions);
+        const context = await createActionContext('cache.prune', rawOptions);
         const result = await runActionWithContext(context, () => catalogStorePrune({ dryRun, env, onProgress: (event) => reportCliPhase(context.reporter, event.phase, event.status, event) }));
         writeJsonReceipt(io.stdout, result);
         commandExitState.exitCode = result.ok ? 0 : 1;
@@ -1997,7 +2006,7 @@ export function buildProgram(
     rawOptions: RawRecoveryOptions,
     action: (context: CliExecutionContext) => Promise<RecoveryReceipt>,
   ): Promise<void> => {
-    const context = createActionContext(command, rawOptions);
+    const context = await createActionContext(command, rawOptions);
     const result = await runActionWithContext(context, () => action(context));
     writeJsonReceipt(io.stdout, result);
     commandExitState.exitCode = result.ok ? 0
@@ -2092,7 +2101,7 @@ export function buildProgram(
     entry.action(async () => {
       const { runConfigProfile } = await import('./commands/config-profile.js');
       const raw = entry.opts<RawDiagnosticsOptions & import('./commands/config-profile.js').ProfileOptions>();
-      const context = createActionContext(`config.profile.${verb}`, raw);
+      const context = await createActionContext(`config.profile.${verb}`, raw);
       const input = raw.specStdin || verb === 'edit' ? await readJsonStdin(context.stdin, 'profile') : undefined;
       const result = await runActionWithContext(context, () => runConfigProfile(verb, entry.args[0], raw, context, input,
         options.profileProgress ? (event) => options.profileProgress!(JSON.stringify(event) + '\n') : undefined));
@@ -2136,7 +2145,7 @@ export function buildProgram(
         preparePluginConfigSuggestions,
       } = await import('./utils/plugin-config-suggestions.js');
       const command = 'plugin.config.suggestions';
-      const context = createActionContext(command, rawOptions);
+      const context = await createActionContext(command, rawOptions);
       const platform = configPlatform(rawOptions);
       let parseValidSelector = false;
       let fieldPath: ReturnType<typeof parseConfigSuggestionFieldPath> | undefined;
@@ -2149,9 +2158,15 @@ export function buildProgram(
         const dependencyOverrides = parseConfigSuggestionDependencyOverrides(rawOptions.dep ?? []);
         const timeout = rawOptions.timeoutMs;
         const timeoutMs = timeout === undefined ? undefined : (/^[0-9]+$/u.test(timeout) ? Number(timeout) : NaN);
-        if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS
-          || timeoutMs > CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS)) {
-          throw new ConfigSuggestionArgumentError(`Use a decimal integer between ${CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS} and ${CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS} milliseconds.`);
+        if (timeoutMs !== undefined) {
+          const {
+            CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS,
+            CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS,
+          } = await import('@lesliechan721/aw-plugin-core/manifest');
+          if (!Number.isInteger(timeoutMs) || timeoutMs < CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS
+            || timeoutMs > CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS) {
+            throw new ConfigSuggestionArgumentError(`Use a decimal integer between ${CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS} and ${CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS} milliseconds.`);
+          }
         }
         const work = await configContext(context, rawOptions, false);
         const profileView = await profileReadOptions(rawOptions, context.stdin);
@@ -2221,7 +2236,7 @@ export function buildProgram(
       const selector = args[0] as string;
       const key = command === 'get' ? args[1] as string | undefined : undefined;
       const rawOptions = args[command === 'get' ? 2 : 1] as RawConfigOptions;
-      const context = createActionContext(`config:${command}`, rawOptions);
+      const context = await createActionContext(`config:${command}`, rawOptions);
       const work = await configContext(context, rawOptions);
       const resolved = await runActionWithContext(context, () => resolveMultiSourceConfigRead({
         selector, key, schemaOnly: command === 'schema', rawOptions: { ...rawOptions, context: work.context }, context,
@@ -2278,7 +2293,7 @@ export function buildProgram(
         configApplyLayerFailure,
         disposePluginConfigApply,
       } = await import('./utils/plugin-config-write.js');
-      const context = createActionContext(`config:${command}`, rawOptions);
+      const context = await createActionContext(`config:${command}`, rawOptions);
       let resolvedPluginId: string | undefined;
       try {
         let cleanupApplyError: ConfigLayerError | undefined;
@@ -2304,7 +2319,9 @@ export function buildProgram(
             if (!plugin.manifest.config && !cleanupOnly) throw Object.assign(new Error(
               `configSchemaUnavailable: Plugin "${plugin.manifest.name}" does not declare an AW config schema.`),
             { code: 'configSchemaUnavailable' });
-            const fields = plugin.manifest.config ? selectPluginConfigLayer(plugin.manifest.config, platform).fields : {};
+            const fields = plugin.manifest.config
+              ? (await import('@lesliechan721/aw-plugin-core/manifest')).selectPluginConfigLayer(plugin.manifest.config, platform).fields
+              : {};
             const store = await readPluginConfigStore({ sourceId: source.sourceId,
               sourceIdentity: source.sourceIdentity, logicalIdentity: source.logicalIdentity,
               pluginName: plugin.manifest.name, scope: 'user', platform, cwd: context.cwd, env: context.env,
@@ -2431,7 +2448,7 @@ export function buildProgram(
       const { CatalogLeaseEscapeError, withResolvedCatalogPlugin, withResolvedConfigPlugin } = await import('./utils/multi-source-catalog.js');
       const { CatalogPreparationReadScope } = await import('./utils/catalog-operation-context.js');
       const { withAwHomeMutationLock } = await import('./utils/aw-home-mutation-lock.js');
-      const context = createActionContext('config:reset', rawOptions);
+      const context = await createActionContext('config:reset', rawOptions);
       let resolvedPluginId: string | undefined;
       try {
         let cleanupApplyError: ConfigLayerError | undefined;
@@ -2551,7 +2568,7 @@ export function buildProgram(
       } = await import('./utils/plugin-config-write.js');
       const { CatalogLeaseEscapeError, parsePluginId } = await import('./utils/multi-source-catalog.js');
       const { recoveryInterruptionCode } = await import('./recovery/interruption.js');
-      const context = createActionContext('config:apply', rawOptions);
+      const context = await createActionContext('config:apply', rawOptions);
       const work = await configContext(context, rawOptions, true);
       const platform = configPlatform(rawOptions);
       const targets = rawOptions.target?.map((target) => normalizeWriteRequest(() => parsePlatformTargetValue(target)));
@@ -2714,7 +2731,10 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
   const source = find(program, 'source');
   const sourceUpdate = find(source, 'update');
   sourceUpdate.option('--primary', 'Make this source primary');
-  const context = (name: string, raw: RawDiagnosticsOptions = {}) => createCliExecutionContext({ ...options, io, interactive: false, reporter: options.reporter ?? createNoopReporter(), diagnostics: toCliDiagnosticsOptions(name, raw, options.diagnostics) });
+  const context = async (name: string, raw: RawDiagnosticsOptions = {}): Promise<CliExecutionContext> => {
+    const { createCliExecutionContext } = await import('./commands/runtime.js');
+    return createCliExecutionContext({ ...options, io, interactive: false, reporter: options.reporter ?? createNoopReporter(), diagnostics: toCliDiagnosticsOptions(name, raw, options.diagnostics) });
+  };
   const sourceStatus = find(source, 'status');
   sourceStatus.option('--remote', 'Check remote candidates without changing stored state');
   sourceStatus.action(async (id: string | undefined, raw: RawDiagnosticsOptions & { remote?: boolean }) => {
@@ -2722,7 +2742,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
     const { listCatalogSources } = await import('./commands/catalog-source.js');
     const { catalogSourceStatusCommand, catalogSourceRemoteStatusCommand } = await import('./commands/catalog-generation.js');
     const env = options.env ?? process.env;
-    const action = context('source.status', raw);
+    const action = await context('source.status', raw);
     await runActionWithContext(action, async () => {
       const [observed, configured] = await Promise.all([
         raw.remote ? catalogSourceRemoteStatusCommand({
@@ -2758,7 +2778,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
     if (name === 'sync') cmd.option('--rebuild', 'Rebuild selected owned output').option('--refresh', 'Refresh required Catalog sources');
     cmd.action(async (plugins: string[], raw: Record<string, unknown>) => {
       const { runPublicLifecycle } = await import('./commands/public-lifecycle.js');
-      const action = context(`plugin.${name}`, raw);
+      const action = await context(`plugin.${name}`, raw);
       io.result?.(await runActionWithContext(action, () => runPublicLifecycle(name, plugins, { ...raw,
         explicitJson: options.explicitJson, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
@@ -2769,7 +2789,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
     .addOption(strictValueOption('--scope <scope>', 'Requirement scope', ['user', 'project']))
     .action(async (raw: Record<string, unknown>) => {
       const { runPublicPluginList } = await import('./commands/public-plugin-query.js');
-      const action = context('plugin.list', raw);
+      const action = await context('plugin.list', raw);
       io.result?.(await runActionWithContext(action, () => runPublicPluginList({ ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
   dev.command('guide').argument('[topic]')
@@ -2792,7 +2812,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
     .addOption(localeOption())
     .action(async (selector: string, raw: RawDiagnosticsOptions & { locale?: string }) => {
       const { runPublicPluginShow } = await import('./commands/public-plugin-query.js');
-      const action = context('plugin.show', raw);
+      const action = await context('plugin.show', raw);
       io.result?.(await runActionWithContext(action, () => runPublicPluginShow(selector, { locale: raw.locale, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
   plugin.command('status').argument('[plugins...]')
@@ -2800,7 +2820,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
     .option('--observe-native', 'Start OpenCode when selected to observe plugin loading')
     .action(async (plugins: string[], raw: Record<string, unknown>) => {
       const { runPublicPluginStatus } = await import('./commands/public-plugin-query.js');
-      const action = context('plugin.status', raw);
+      const action = await context('plugin.status', raw);
       io.result?.(await runActionWithContext(action, () => runPublicPluginStatus(plugins, { ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
 
@@ -3039,12 +3059,36 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const io = { ...createDefaultIo(), ...options.io };
   const delimiter = argv.indexOf('--');
   const awArgs = delimiter < 0 ? argv : argv.slice(0, delimiter);
-  const context = createCliExecutionContext({ ...options, io });
+  let cachedUiContext: CliExecutionContext | undefined;
+  const getUiContext = async (): Promise<CliExecutionContext> => {
+    if (!cachedUiContext) {
+      const { createCliExecutionContext } = await import('./commands/runtime.js');
+      cachedUiContext = createCliExecutionContext({ ...options, io });
+    }
+    return cachedUiContext;
+  };
   let receipt: unknown;
   const stderr: Array<{ kind: 'log' | 'legacy-diagnostic'; text: string }> = [];
   const bufferLog = (text: string): void => { stderr.push({ kind: 'log', text }); };
-  const progress = createCliProgressController(io.stderr, options.reporter);
-  const commandOptions: ProgramOptions = { ...options, interactive: false, reporter: progress.reporter, io: {
+  let progressController: CliProgressController | undefined;
+  const forwardReporter = (send: () => void | Promise<void>): void | Promise<void> => {
+    try {
+      const out = send();
+      if (out) return Promise.resolve(out).catch(() => undefined);
+    } catch { /* downstream diagnostics are observational too */ }
+  };
+  const progressReporter: CommandReporter = {
+    event(event) {
+      if (progressController) return progressController.reporter.event(event);
+      if (options.reporter) return forwardReporter(() => options.reporter!.event(event));
+    },
+    notice(notice) {
+      if (progressController) return progressController.reporter.notice(notice);
+      if (options.reporter) return forwardReporter(() => options.reporter!.notice(notice));
+    },
+  };
+  const finishProgress = (): void => { progressController?.finish(); };
+  const commandOptions: ProgramOptions = { ...options, interactive: false, reporter: progressReporter, io: {
     stdout: bufferLog, stderr: bufferLog, result: (value) => { receipt = value; },
   } };
   const program = buildProgram(commandOptions, (text) => { stderr.push({ kind: 'legacy-diagnostic', text }); });
@@ -3052,7 +3096,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const json = presentation.json || presentation.progressJsonl;
   if (presentation.progressJsonl && !presentation.noProgress) commandOptions.profileProgress = io.stderr;
   commandOptions.explicitJson = json;
-  commandOptions.uiContext = context;
+  commandOptions.getUiContext = getUiContext;
   const verbose = presentation.verbose || options.diagnostics?.verbose === true;
   const capabilities = resolveTerminalCapabilities({ options, env: options.env ?? process.env, noColor: presentation.noColor, json });
   const resolvedCommand = resolveRegisteredCommand(program, awArgs);
@@ -3077,13 +3121,16 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   }
   if (id === 'command.run' && !presentation.help) {
     const prefix = argv.slice(0, resolvedCommand.index).filter((arg) => arg !== 'command');
-    const { runManagedCommandCli } = await import('./commands/managed-commands.js');
+    const [{ runManagedCommandCli }, context] = await Promise.all([
+      import('./commands/managed-commands.js'),
+      getUiContext(),
+    ]);
     return runManagedCommandCli(['run', ...prefix, ...argv.slice(resolvedCommand.index + 1)],
       { ...context, interactive: false }, { cliEntry: fileURLToPath(import.meta.url), cliVersion: program.version()! });
   }
   let confirmation: Confirmation | null = null;
-  const emit = (result: CommandResult<object>, invalid = false): number => {
-    progress.finish();
+  const emit = async (result: CommandResult<object>, invalid = false): Promise<number> => {
+    finishProgress();
     if (result.diagnostics.some((diagnostic) => diagnostic.code === 'catalogWorkspaceMissing')) {
       const workspaceRoot = selected?.getOptionValue('workspaceRoot');
       result.nextActions = result.nextActions.filter((action) => action.kind !== 'command'
@@ -3103,9 +3150,12 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     }
     const wireResult = result.command === 'dev.eval.materialize' && result.status !== 'success'
       ? { ...result, data: null } : result;
-    io.stdout(json ? `${JSON.stringify(wireResult)}\n` : renderPublicResult(result, {
-      verbose, color: capabilities.colorStdout, tty: capabilities.stdoutIsTty, width: capabilities.stdoutColumns,
-    }));
+    const output = json
+      ? `${JSON.stringify(wireResult)}\n`
+      : (await import('./output/render/views/index.js')).renderPublicResult(result, {
+        verbose, color: capabilities.colorStdout, tty: capabilities.stdoutIsTty, width: capabilities.stdoutColumns,
+      });
+    io.stdout(output);
     if (json && !presentation.progressJsonl) for (const diagnostic of result.diagnostics) io.stderr(`${diagnostic.code}: ${diagnostic.message}\n`);
     if (!presentation.progressJsonl && (json ? options.diagnostics?.verbose || awArgs.includes('--verbose') : verbose)) {
       for (const { kind, text } of stderr) {
@@ -3126,7 +3176,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     return emit(failure, true);
   }
   if (selected && presentation.version) return emit(commandResult('version', { version: program.version()!, resultSchemaVersion: CLI_OUTPUT_SCHEMA_VERSION }));
-  const emitHelp = (target: Command): number => {
+  const emitHelp = async (target: Command): Promise<number> => {
     const data = buildHelpData(program, target);
     if (json) return emit(commandResult('help', data));
     io.stdout(renderHelpText(data, { color: capabilities.colorStdout }));
@@ -3146,8 +3196,12 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     bypass: presentation.help || presentation.version || !isPublicResultCommandId(id),
   });
   const unregisterProgressCleanup = progressMode.kind === 'tty'
-    ? registerBeforeSignalExit(() => progress.finish()) : () => undefined;
-  progress.activate(progressMode);
+    ? registerBeforeSignalExit(() => finishProgress()) : () => undefined;
+  if (progressMode.kind !== 'silent') {
+    const { createCliProgressController } = await import('./output/cli-progress.js');
+    progressController = createCliProgressController(io.stderr, options.reporter);
+    progressController.activate(progressMode);
+  }
   let authorPhase: { phase: CliPhase; subject?: string; started: number } | undefined;
   let authoringNeedsConfirmation = false;
   const authorPhases: Partial<Record<PublicResultCommandId, CliPhase>> = {
@@ -3158,17 +3212,20 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   };
   const completeAuthorPhase = (failed: boolean): void => {
     if (!authorPhase) return;
-    reportCliPhase(progress.reporter, authorPhase.phase, failed ? 'fail' : 'done', {
+    reportCliPhase(progressReporter, authorPhase.phase, failed ? 'fail' : 'done', {
       subject: authorPhase.subject, durationMs: performance.now() - authorPhase.started,
     });
     authorPhase = undefined;
   };
   try {
-    program.hook('preAction', (_root, command) => {
+    program.hook('preAction', async (_root, command) => {
       interruption.signal.throwIfAborted();
       const raw = command.opts();
       const current = commandId(command);
-      if (current === 'dev.plugin.capabilities' && raw.surface !== undefined) normalizeWriteRequest(() => parsePluginCapabilitySurface(raw.surface));
+      if (current === 'dev.plugin.capabilities' && raw.surface !== undefined) {
+        const { parsePluginCapabilitySurface } = await import('./commands/plugin-capabilities.js');
+        normalizeWriteRequest(() => parsePluginCapabilitySurface(raw.surface));
+      }
       if (current === 'dev.catalog.version') {
         const version = command.args[0];
         if (version && raw.bump) throw new WriteCommandRequestError('Choose an exact version or --bump, not both.');
@@ -3197,7 +3254,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
         const subject = (phase === 'build-plugin' || phase === 'test-plugin') && typeof name === 'string'
           && /^[a-z0-9][a-z0-9-]*$/u.test(name) ? name : undefined;
         authorPhase = { phase, subject, started: performance.now() };
-        reportCliPhase(progress.reporter, phase, 'start', { subject });
+        reportCliPhase(progressReporter, phase, 'start', { subject });
       }
     });
     await program.parseAsync(['node', 'aw', ...argv]);
@@ -3209,7 +3266,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     }
     const actionReceipt = receipt && typeof receipt === 'object' ? receipt as { ok?: boolean; valid?: boolean } : {};
     completeAuthorPhase(exitCode !== 0 || actionReceipt.ok === false || actionReceipt.valid === false);
-    progress.finish();
+    finishProgress();
     if (id === 'dev.plugin.test' && receipt && typeof receipt === 'object') {
       const logs = receipt as { stdout?: unknown; stderr?: unknown };
       if (typeof logs.stdout === 'string') io.stderr(redactString(logs.stdout));
@@ -3291,7 +3348,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     if (!isPublicResultCommandId(id)) failure.command = id;
     return emit(failure, argumentError);
   } finally {
-    progress.finish();
+    finishProgress();
     unregisterProgressCleanup();
     stopListening();
   }

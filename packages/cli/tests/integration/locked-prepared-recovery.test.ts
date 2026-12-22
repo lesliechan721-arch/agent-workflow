@@ -138,7 +138,8 @@ it.skipIf(process.platform === 'win32')('checks the current safety of an unrelat
   let injected = false;
   const result = await runCliEntry(['plugin', 'sync', 'team/a', '--context', 'user', '--yes', '--json'], {
     ...options, debugLogger: { log(event) {
-      if (event.data?.name === 'target.build' && event.data.phase === 'success') staged = true;
+      if ((event.data?.name === 'target.build' && event.data.phase === 'success')
+        || event.type === 'recovery.sync.skipStaticHealthyBuild') staged = true;
       if (!injected && event.data?.name === 'recovery.locked.demand' && event.data.phase === 'start') {
         expect(staged).toBe(true);
         fs.symlinkSync(outside, link);

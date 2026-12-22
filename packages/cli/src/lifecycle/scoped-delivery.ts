@@ -4,7 +4,11 @@ import path from 'node:path';
 import { providerKey } from './bound-graph.js';
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
-import { CatalogSourceInventoryIncompleteError } from '../utils/catalog-source-references.js';
+import {
+  assertCatalogSourceInventoryComplete,
+  CatalogSourceInventoryIncompleteError,
+  inventoryCatalogSourceReferences,
+} from '../utils/catalog-source-references.js';
 import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 import type { CommandProducerResult, PlatformName, PlatformSelection, ReceiptTargetIdentity, Scope } from '../types.js';
 import { commandPackageProviderSatisfied } from '../commands/lifecycle-command-package.js';
@@ -72,6 +76,14 @@ import {
   scopeNativeComponentGaps,
   uniqueRecoveryComponentGaps,
 } from '../recovery/receipt.js';
+import { getAgentPluginAdapter } from '../platforms/registry.js';
+import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
+import { withNativeObservationBatch, type NativeObservationBatch } from '../platforms/inspection-query.js';
+import { getDeploymentLayout } from '../platforms/layout.js';
+import { identityDigest } from '../platforms/identity.js';
+import { deploymentPackageComponent, requiredDeploymentActivation } from '../platforms/inspection.js';
+import { readSkillOwnerMarker } from '../utils/ownership.js';
+import { readPlatformPackageContentDigest } from '../utils/platform-empty-state.js';
 import type { RecoveryDiagnostic, RecoveryReceipt, RecoveryTarget } from '../recovery/receipt.js';
 import { createEmptyNativeDemandView } from '../utils/native-demand.js';
 import {
@@ -628,6 +640,17 @@ export async function checkFootprints(plan: RecoveryPlan): Promise<void> {
         ...('sharedMarketplace' in action && action.sharedMarketplace
           ? { sharedMarketplaceSource: parsePluginId(action.pluginId).sourceId } : {}),
         nativeGroup });
+    }
+  }
+  for (const entry of plan.staticHealthyNoopTargets ?? []) {
+    for (const footprint of entry.footprintPaths) {
+      footprints.push({
+        path: footprint.path,
+        pluginIds: [entry.pluginId],
+        agent: agentForPlatform(entry.platform),
+        identity: `native:${entry.platform}:${entry.pluginId}`,
+        sharedNative: Boolean(footprint.shared),
+      });
     }
   }
   for (const prepared of plan.portableGroups) {
@@ -1331,6 +1354,237 @@ export async function executeCheckedScopedCleanup(child: RecoveryPlan, execution
   }
 }
 
+async function executeStaticHealthyNoopTargets(
+  plan: RecoveryPlan,
+  runtime: RebuildCommandRuntime,
+): Promise<void> {
+  const entries = plan.staticHealthyNoopTargets;
+  if (!entries?.length) return;
+  const runWithBatch = async (batch: NativeObservationBatch): Promise<void> => {
+    const platforms = [...new Set(entries.map((entry) => entry.platform))];
+    const touched = new Set(entries.map((entry) => entry.pluginId));
+    let inventoryError: RecoveryDiagnostic | undefined;
+    try {
+      const inventory = await inventoryCatalogSourceReferences({
+        cwd: plan.context.executionCwd,
+        env: plan.context.env,
+        scope: plan.options.scope,
+        platforms,
+        includeProjectAgentSkills: false,
+        nativePathEvidencePlugins: touched,
+      });
+      if (plan.options.scope === 'user') {
+        assertCatalogSourceInventoryComplete({
+          ...inventory,
+          errors: inventory.errors.filter((error) =>
+            error.relevance.global
+            || error.relevance.scope !== 'project'
+            || !error.kind.startsWith('config')),
+        });
+      } else {
+        assertCatalogSourceInventoryComplete(inventory);
+      }
+    } catch (error) {
+      const interruption = recoveryInterruptionCode(error, runtime.signal);
+      if (interruption) throw error;
+      if (error instanceof CatalogSourceInventoryIncompleteError) {
+        const primary = error.inventory.errors[0];
+        inventoryError = primary ? inventoryRecoveryDiagnostic(primary) : diagnostic('stateInventoryFailed');
+      } else {
+        inventoryError = diagnostic(errorCode(error, 'stateInventoryFailed'));
+      }
+    }
+
+    for (const entry of entries) {
+      runtime.signal?.throwIfAborted();
+      const target = pair(plan, entry.pluginId, entry.platform);
+      if (!target || target.blockers.length > 0) continue;
+      try {
+        runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope }, 'running');
+      } catch { /* Display callbacks don't control execution. */ }
+      try {
+        if (inventoryError) {
+          target.execution = 'failed';
+          target.observation = 'unknown';
+          target.content = 'unknown';
+          block(target, inventoryError.code, inventoryError);
+          continue;
+        }
+        const adapter = getAgentPluginAdapter(entry.platform);
+        const executionCtx = {
+          ...batch.readContextFor(entry.platform, 'execution', {
+            cwd: plan.context.executionCwd,
+            env: plan.context.env,
+            signal: runtime.signal,
+            runner: runtime.nativeCliRunner,
+          }),
+          cwd: plan.context.executionCwd,
+        };
+        const neutralCwd = await executionCtx.nativeQuerySession!.userCwd(plan.context.env, entry.platform === 'grok');
+        const discoveryCwd = entry.platform === 'pi' && entry.scope === 'project'
+          && resolvePlatformConfigRoot(entry.platform, executionCtx) !== resolvePlatformConfigRoot(entry.platform, { ...executionCtx, cwd: neutralCwd })
+          ? executionCtx.cwd : neutralCwd;
+        const liveDiscovery = await adapter.discover({ ...executionCtx, cwd: discoveryCwd });
+        const liveProducts = liveDiscovery.installations
+          .map((product) => ({
+            id: product.id,
+            product: product.product,
+            version: product.version,
+            availability: product.availability,
+            entry: product.entry,
+          }))
+          .sort((left, right) => left.id.localeCompare(right.id));
+        const discoveryMatches = liveDiscovery.availability === 'available'
+          && liveDiscovery.diagnostics.every((item) => item.code === 'appDiscoveryUnverified')
+          && JSON.stringify(liveProducts) === JSON.stringify(entry.clientProducts);
+        const verifiedObservations: NonNullable<RecoveryTarget['deploymentObservations']> = [];
+        let stale = !discoveryMatches;
+        for (const binding of entry.bindings) {
+          if (stale) break;
+          runtime.signal?.throwIfAborted();
+          const expected = entry.expectedDeployments[binding.id];
+          if (!expected) { stale = true; break; }
+          const live = await adapter.inspect(executionCtx, binding);
+          const layout = await getDeploymentLayout(executionCtx, binding);
+          const component = deploymentPackageComponent(binding, layout);
+          const marker = await readSkillOwnerMarker({
+            skillRoot: layout.packageRoot,
+            allowedRoot: component.allowedRoot,
+            expectedIdentity: component.identity,
+          });
+          const projection = marker?.nativeProjection;
+          const contentDigest = projection
+            ? live.packageContentDigest ?? await readPlatformPackageContentDigest(layout.packageRoot)
+            : undefined;
+          const intact = Boolean(
+            projection?.preparation === 'complete'
+            && contentDigest
+            && identityDigest(projection.physicalIdentity) === identityDigest(layout.physicalIdentity)
+            && projection.contentDigest === contentDigest,
+          );
+          live.packageIntegrity = intact ? 'intact' : 'unverifiable';
+          if (intact && contentDigest && !live.packageContentDigest) {
+            live.packageContentDigest = contentDigest;
+          }
+          if (intact && projection?.inputDigest) {
+            live.packageInputDigest = projection.inputDigest;
+          }
+          const registrationOk = live.registration === 'present' || live.registration === 'not-applicable';
+          const scopeRegistrationOk = live.scopeRegistration === undefined
+            || live.scopeRegistration === 'present'
+            || live.scopeRegistration === 'not-applicable';
+          const nativePackageOk = live.nativePackage === undefined
+            || (live.nativePackage === 'present' && live.nativePackageIntegrity === 'intact');
+          const isAdvisoryDiagnostic = (code: string): boolean =>
+            binding.route === 'opencode-directory' && code === 'opencodeNativeObservationRequired';
+          const requiredActivation = requiredDeploymentActivation(binding, live);
+          const activationOk = live.configuration?.activation !== 'disabled'
+            && live.configuration?.activation !== 'unknown'
+            && (requiredActivation === 'enabled' || requiredActivation === 'not-applicable');
+          const matchesReviewed = Boolean(
+            live.ownership === 'aw'
+            && live.package === 'present'
+            && intact
+            && registrationOk
+            && scopeRegistrationOk
+            && nativePackageOk
+            && activationOk
+            && live.antigravityLegacyProjectPackage === undefined
+            && live.diagnostics.every((item) => isAdvisoryDiagnostic(item.code))
+            && contentDigest === expected.packageContentDigest
+            && projection?.inputDigest === expected.packageInputDigest
+            && live.packageVersion === expected.packageVersion
+            && live.nativePackageContentDigest === expected.nativePackageContentDigest
+            && (live.nativePackageContentDigest === undefined || live.nativePackageContentDigest === contentDigest),
+          );
+          if (!matchesReviewed) { stale = true; break; }
+          verifiedObservations.push({ bindingId: binding.id, products: binding.consumers, after: live });
+        }
+        if (stale) {
+          target.execution = 'failed';
+          target.observation = 'unknown';
+          target.content = 'unknown';
+          block(target, 'operationPlanStale');
+        } else {
+          const parsed = parsePluginId(entry.pluginId);
+          target.execution = 'no-op';
+          target.observation = 'verified';
+          target.content = 'satisfied';
+          target.satisfaction = 'installed';
+          target.deploymentObservations = verifiedObservations;
+          target.backend = {
+            ok: true,
+            command: 'sync',
+            receiptSchemaVersion: 6,
+            overallState: 'succeeded',
+            changes: [],
+            targetResults: [{
+              target: {
+                pluginName: parsed.pluginName,
+                pluginId: entry.pluginId,
+                ...(parsed.sourceId ? { sourceId: parsed.sourceId } : {}),
+                platform: entry.platform,
+                scope: entry.scope,
+              },
+              action: 'sync',
+              state: 'completed',
+              relation: target.relation === 'dependency' ? 'dependency' : 'requested',
+              requiredBy: [...target.requiredBy],
+              changes: [],
+              recoveryActions: [],
+              cleanupAttempted: false,
+              actions: [{ name: 'preflight.inspect', status: 'succeeded' }],
+              removed: [],
+              absent: [],
+              residual: [],
+              quarantined: [],
+              failures: [],
+            }],
+            warnings: [],
+            recoveryActions: [],
+            errors: [],
+          };
+        }
+      } catch (error) {
+        const interruption = recoveryInterruptionCode(error, runtime.signal);
+        if (interruption) throw error;
+        target.execution = 'failed';
+        target.observation = 'unknown';
+        target.content = 'unknown';
+        block(target, errorCode(error, 'operationPlanStale'));
+      } finally {
+        try {
+          runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope }, 'completed');
+        } catch { /* Display callbacks don't control execution. */ }
+      }
+    }
+  };
+
+  const existingBatch = runtime.nativeObservationBatch;
+  if (existingBatch) {
+    if (existingBatch.phase !== 'locked-execution') {
+      for (const entry of entries) {
+        const target = pair(plan, entry.pluginId, entry.platform);
+        if (!target || target.blockers.length > 0) continue;
+        target.execution = 'failed';
+        target.observation = 'unknown';
+        target.content = 'unknown';
+        block(target, 'operationPlanStale');
+      }
+      return;
+    }
+    await runWithBatch(existingBatch);
+    return;
+  }
+  await withNativeObservationBatch({
+    phase: 'locked-execution',
+    mutationToken: runtime.awHomeMutationToken,
+    runner: runtime.nativeCliRunner,
+    signal: runtime.signal,
+    debugLogger: runtime.debugLogger,
+  }, runWithBatch);
+}
+
 /** The joint coordinator holds the write lock and has checked this complete child against Review. */
 export async function executeCheckedScopedInstall(child: RecoveryPlan, execution: {
   runtime: RebuildCommandRuntime; yes?: boolean; pluginIds?: readonly string[]; portableProgress: CheckedPortableProgress;
@@ -1351,6 +1605,7 @@ export async function executeCheckedScopedInstall(child: RecoveryPlan, execution
   if (plan.blockExecution) return completeReceipt(receipt);
   const runtime = plan.runtime;
   try {
+    await executeStaticHealthyNoopTargets(plan, runtime);
     for (const group of plan.nativeGroups) {
       const targets = nativeGroupTargets(group);
       const blocked = new Map<string, string>();
@@ -1530,6 +1785,7 @@ export async function executeScopedRecovery(plan: RecoveryPlan,
           return completeReceipt(receipt);
         }
       }
+      await executeStaticHealthyNoopTargets(plan, nativeRuntime);
       for (const group of executableNativeGroups) await executeNativeGroup(plan, group, nativeRuntime);
       await executePortableGroups(plan, plan.portableGroups, nativeRuntime, portableProgress);
       for (const { kind, pluginId, observation } of plan.portableResidues) {

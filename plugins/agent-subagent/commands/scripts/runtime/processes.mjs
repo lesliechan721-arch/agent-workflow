@@ -76,6 +76,7 @@ export async function ownsProcess(identity, token) {
   if (!/^[a-f0-9]{48}$/.test(token ?? '')) return false;
   if (!identity || !Number.isSafeInteger(identity.pid) || identity.pid <= 0 || typeof identity.started !== 'string') return false;
   if (process.platform === 'win32') {
+    if (identity.pid > 0xffffffff) return false;
     const owner = await currentUserIdentity();
     if (identity.ownership !== token || identity.owner?.kind !== 'windows' || identity.owner.sid !== owner.sid) return false;
     const row = await processIdentity(identity.pid);
@@ -216,7 +217,33 @@ export async function observeTree(rootPid, known, token) {
 }
 
 async function stopWindowsProcess(identity) {
-  await windowsNativeOperation('processStop', { pid: identity.pid, started: identity.started, sid: identity.owner.sid });
+  return windowsNativeOperation('processStop', { pid: identity.pid, started: identity.started, sid: identity.owner.sid });
+}
+
+export function observedWindowsDescendants(table, worker, token) {
+  if (process.platform !== 'win32' || !Array.isArray(table)) return [];
+  if (!worker || !Number.isSafeInteger(worker.pid) || worker.pid <= 0 || worker.pid > 0xffffffff || typeof worker.started !== 'string' || !/^\d{1,20}$/.test(worker.started)) return [];
+  const owner = worker.ownership === token && worker.owner?.kind === 'windows' && worker.owner.sid ? worker.owner : null;
+  const candidates = new Map([[worker.pid, { pid: worker.pid, started: worker.started, owner }]]);
+  let changed;
+  do {
+    changed = false;
+    for (const row of table) if (candidates.has(row.ppid) && !candidates.has(row.pid)) {
+      if (typeof row.started !== 'string' || !/^\d{1,20}$/.test(row.started)) continue;
+      const parent = candidates.get(row.ppid);
+      if (BigInt(row.started) < BigInt(parent.started)) continue;
+      candidates.set(row.pid, owner ? { ...row, ownership: token, owner } : { ...row });
+      changed = true;
+    }
+  } while (changed);
+  candidates.delete(worker.pid);
+  return [...candidates.values()];
+}
+
+export async function stopOwnedWindowsProcess(identity, token) {
+  if (process.platform !== 'win32') fail('platformUnsupported', 'Windows single-process stopping is only supported on Windows.');
+  if (!await ownsProcess(identity, token)) return false;
+  return stopWindowsProcess(identity);
 }
 
 export async function stopOwnedTree(rootPid, known, token) {
@@ -228,15 +255,25 @@ export async function stopOwnedTree(rootPid, known, token) {
     // Terminate + wait-for-empty also covers children whose parents have exited.
     await windowsJobMembers(scope, true);
     const root = tracked.find((row) => row.pid === rootPid && row.scope?.name === scope.name);
-    if (root && liveByKey.has(processKey(root)) && await ownsProcess(root, token)) await stopWindowsProcess(root);
+    let rootStopError = null;
+    if (root && liveByKey.has(processKey(root))) {
+      try {
+        if (await ownsProcess(root, token)) await stopWindowsProcess(root);
+      } catch (error) {
+        if (error?.code !== 'platformOperationFailed') throw error;
+        rootStopError = error;
+      }
+    }
     table = await processTable(tracked.map((row) => row.pid));
     const finalLive = new Set(table.map(processKey));
+    if (rootStopError && root && finalLive.has(processKey(root))) throw rootStopError;
     return {
       stopped: !tracked.some((identity) => finalLive.has(processKey(identity))),
       tracked: tracked.filter((identity) => identity.pid === rootPid || finalLive.has(processKey(identity))),
     };
   }
   const validToken = /^[a-f0-9]{48}$/.test(token ?? '');
+  const windowsStopErrors = new Map();
   for (const signal of ['SIGTERM', 'SIGKILL']) {
     const live = tracked.filter((identity) => liveByKey.has(processKey(identity)));
     if (live.length === 0) break;
@@ -246,20 +283,24 @@ export async function stopOwnedTree(rootPid, known, token) {
       ownedLiveKeys = validToken ? new Set((await taggedProcesses(token)).map(processKey)) : new Set();
     }
     for (const identity of [...live].reverse()) {
-      const owned = process.platform === 'win32'
-        ? await ownsProcess(identity, token)
-        : ownedLiveKeys.has(processKey(identity));
-      if (!owned) continue;
       if (process.platform === 'win32') {
-        await stopWindowsProcess(identity);
+        try {
+          await stopOwnedWindowsProcess(identity, token);
+        } catch (error) {
+          if (error?.code !== 'platformOperationFailed') throw error;
+          windowsStopErrors.set(processKey(identity), error);
+        }
         continue;
       }
+      if (!ownedLiveKeys.has(processKey(identity))) continue;
       try { process.kill(identity.pid, signal); } catch (error) { if (error.code !== 'ESRCH') fail('processStopFailed', 'An owned process could not be stopped.'); }
     }
     await new Promise((resolve) => setTimeout(resolve, signal === 'SIGTERM' ? 250 : 100));
     observed = await observeTreeWithTable(rootPid, tracked, token);
     ({ tracked, table, liveByKey } = observed);
   }
+  // Concurrent exit or PID reuse can invalidate a single native operation.
+  for (const [key, error] of windowsStopErrors) if (liveByKey.has(key)) throw error;
   let stopped = Boolean(scope) && !tracked.some((identity) => liveByKey.has(processKey(identity)));
   if (scope?.kind === 'posix-group') {
     const isAncestor = (row) => scope.excluded.some((ancestor) => ancestor.pid === row.pid && ancestor.started === row.started);

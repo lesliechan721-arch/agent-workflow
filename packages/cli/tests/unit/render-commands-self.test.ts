@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
+import { commandResult } from '../../src/output/public-result.js';
+import { renderPublicResult } from '../../src/output/render/views/index.js';
 
 describe('command and self human results', () => {
   it.each(['arguments', 'options', 'commands', 'rules', 'effects', 'examples'])(

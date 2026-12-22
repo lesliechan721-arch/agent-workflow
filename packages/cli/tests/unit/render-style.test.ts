@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import stringWidth from 'string-width';
-import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
+import { commandResult } from '../../src/output/public-result.js';
+import { renderPublicResult } from '../../src/output/render/views/index.js';
 import { PUBLIC_RESULT_COMMAND_IDS } from '../../src/output/public-command-ids.js';
 
 describe('human result document', () => {

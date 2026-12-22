@@ -8,28 +8,19 @@ import {
   CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS,
   CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS,
 } from './plugin-script-contract.js'
+import {
+  PLUGIN_AUTHORING_CAPABILITY_SURFACES,
+  type PluginAuthoringCapabilitySurfaceName,
+} from './cli-metadata.js'
 import { PLATFORM_TARGETS, NATIVE_PLATFORM_TARGETS } from './platform-support.js'
 import { PUBLIC_HOOK_EVENTS } from './hooks-contract.js'
 import { getPlatformHookHandlerRegistry, type PlatformHookHandlerContract } from './hook-handlers.js'
 import { COMPONENT_KINDS, PLATFORM_FEATURE_REGISTRY, CAPABILITY_REASON_CODES } from './plugin-components.js'
 
-export const PLUGIN_AUTHORING_CAPABILITY_SURFACES = [
-  'manifest',
-  'build-config',
-  'extensions',
-  'mcp',
-  'config',
-  'scripts',
-  'managed-commands',
-  'native-tools',
-  'artifacts',
-  'platform-components',
-  'hook-handlers',
-  'platform-capabilities',
-] as const
-
-export type PluginAuthoringCapabilitySurfaceName =
-  (typeof PLUGIN_AUTHORING_CAPABILITY_SURFACES)[number]
+export {
+  PLUGIN_AUTHORING_CAPABILITY_SURFACES,
+  type PluginAuthoringCapabilitySurfaceName,
+}
 
 export type PluginAuthoringAcceptedValue = string | number | boolean
 

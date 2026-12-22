@@ -26,6 +26,8 @@ export interface HistoricalPortableMaterialization {
   /** Logical content digest (excluding OS metadata files) matching what
    * `publishPortableSkill` installs from this historical generation. */
   logicalSkillDigest(name: string): string;
+  /** Stable key combining logical file digest and directory shape for closure deduplication. */
+  skillClosureKey(name: string): string;
 }
 
 export function portableJsonDigest(value: unknown): string {
@@ -244,5 +246,9 @@ export async function readHistoricalPortableMaterialization(options: {
     const entry = capturedSkills.get(name);
     if (!entry) throw new Error('portableOutputConflict');
     return entry.logicalDigest;
+  }, skillClosureKey(name) {
+    const entry = capturedSkills.get(name);
+    if (!entry) throw new Error('portableOutputConflict');
+    return `${entry.logicalDigest}\0${[...entry.captured.directories].sort().join('\0')}`;
   } };
 }

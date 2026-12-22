@@ -383,7 +383,12 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           managedCommandProducerCache: checked.runtime.managedCommandProducerCache ?? performanceRuntime.managedCommandProducerCache,
           retainCommandPackages: checked.runtime.retainCommandPackages };
         runtime.managedCommandProducerCache ??= new Map();
-        const executionEpoch = runtime.nativeObservationBatch?.writeEpoch;
+        const executionBatch = runtime.nativeObservationBatch;
+        const executionEpoch = executionBatch?.writeEpoch;
+        const executionAllWriteEpoch = executionBatch?.allWriteEpoch;
+        const beforeExecutionPlatformEpochs = new Map(
+          NATIVE_PLATFORM_TARGETS.map((platform) => [platform, executionBatch?.platformWriteEpoch(platform) ?? 0] as const),
+        );
         const beforeExecutionAwEpoch = awHomeMutationEpoch(token);
         const beforeExecutionCatalogInvalidationEpoch = preparation.catalogReadScope.invalidationEpoch;
         let interrupted: unknown;
@@ -507,13 +512,29 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           const catalogReadScope = canReuseCatalogReadScope
             ? preparation.catalogReadScope
             : new CatalogPreparationReadScope({ env, signal: runtime.signal });
-          // A successful execution with no native mutation can reuse the same
-          // live native window, even if an independent AW command package changed.
-          // All strong inputs and package/status projections are still read now;
-          // any host mutation or opaque script invalidates the execution evidence.
-          const reusableNativeBatch = receipt.ok && executionEpoch !== undefined
-            && runtime.nativeObservationBatch?.writeEpoch === executionEpoch
-            ? runtime.nativeObservationBatch : undefined;
+          // A successful execution with no global/opaque-script invalidation can
+          // hand off the locked batch for per-platform status observation: unchanged
+          // platforms reuse their execution inventory, while mutated platforms get a
+          // fresh native inventory session and still share verified discovery.
+          const canShareStatusBatch = receipt.ok
+            && executionBatch !== undefined
+            && executionBatch.phase === 'locked-execution'
+            && executionAllWriteEpoch !== undefined
+            && executionBatch.allWriteEpoch === executionAllWriteEpoch;
+          // Grok observes `.agents/skills` and Claude compatibility surfaces in
+          // `recovery.status`; invalidate its reused inventory whenever either mutated.
+          const grokCrossPlatformMutated = canShareStatusBatch && (
+            executionBatch.platformWriteEpoch('claude') !== beforeExecutionPlatformEpochs.get('claude')
+            || receipt.targetResults.some((target) =>
+              target.agent === 'generic' && target.execution !== 'no-op' && target.execution !== 'not-run')
+            || results.some((entry) => entry.targetResults.some((target) =>
+              target.agent === 'generic' && target.execution !== 'no-op' && target.execution !== 'not-run'))
+          );
+          const reusableNativeInventoryPlatforms = canShareStatusBatch
+            ? new Set(NATIVE_PLATFORM_TARGETS.filter((platform) =>
+              executionBatch.platformWriteEpoch(platform) === beforeExecutionPlatformEpochs.get(platform)
+              && (platform !== 'grok' || !grokCrossPlatformMutated)))
+            : undefined;
           const configStatusTargets = runtime.configApply
             ? [...new Set([...(joint.originalOptions.targets ?? []), ...receipt.targetResults.map((target) => target.agent)])]
             : undefined;
@@ -525,7 +546,11 @@ export async function executeJointRecovery(plan: RecoveryPlan,
               catalogReadScope, signal: runtime.signal, nativeCliRunner: runtime.nativeCliRunner,
               ...(configStatusTargets?.length ? { targets: configStatusTargets } : {}),
               ...(configStatusPlugins?.length ? { plugins: configStatusPlugins } : {}),
-              ...(reusableNativeBatch ? { nativeObservationBatch: reusableNativeBatch, nativeObservationWindow: 'execution' as const } : {}) }));
+              ...(canShareStatusBatch ? {
+                nativeObservationBatch: executionBatch,
+                reusableNativeInventoryPlatforms,
+                expectedPlatformWriteEpochs: beforeExecutionPlatformEpochs,
+              } : {}) }));
           receipt.finalGraph = status.boundGraph;
           const assessed = evaluateObservedStatus(status, {
             plugins: receipt.requestedRoots, targets: receipt.selection.agents,

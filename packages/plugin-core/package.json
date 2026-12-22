@@ -24,6 +24,10 @@
       "types": "./dist/strict-semver.d.ts",
       "import": "./dist/strict-semver.js"
     },
+    "./cli-metadata": {
+      "types": "./dist/cli-metadata.d.ts",
+      "import": "./dist/cli-metadata.js"
+    },
     "./manifest": {
       "types": "./dist/manifest.d.ts",
       "import": "./dist/manifest.js"

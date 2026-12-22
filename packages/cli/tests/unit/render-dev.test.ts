@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
-import { renderPublicResult } from '../../src/output/public-result.js';
+import { renderPublicResult } from '../../src/output/render/views/index.js';
 
 // Production behavior: the author sees domain facts without opening the JSON receipt.
 describe('developer command views', () => {
