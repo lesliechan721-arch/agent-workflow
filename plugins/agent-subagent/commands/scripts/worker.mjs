@@ -429,6 +429,10 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
         script: bridge.script,
       };
     }
+    // Persist launch intent before spawning so stopRun never treats an empty
+    // processes list after a pre-registration crash or null identityReady as proof of stop.
+    run.meta.processLaunchStarted = true;
+    await atomicJson(path.join(directory, 'owner.json'), run.meta);
     child = await safeSpawn(prepared.executable.command, prepared.executable.args ?? (prepared.executable.entrypoint ? [prepared.executable.entrypoint] : []), {
       cwd: request.workspace, env: { ...(prepared.executable.env ?? prepared.environment), AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
       resourceDirectory: request.runtime.directory,

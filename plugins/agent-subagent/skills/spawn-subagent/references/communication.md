@@ -19,7 +19,7 @@
 {{aw.command}} run --resume "<run>" --prompt "<short-text>"
 ```
 
-- **前提与边界**：原执行必须已达终态、确认本地进程树已停止（`local_stopped=true`，否则先 `stop` 确认）、`resume=true` 且已有绑定 session；沿用原冻结执行配置，不可再传 `--executor`/`--model`/`--reasoning-effort`/`--workspace`/`--name`/`--instructions-file`。**续跑默认按执行器配置开启通信（单次关闭传 `--no-interactive`）；`--output-file` 不继承上轮设置；`--deadline-ms` 省略时沿用原值。**支持 `--prompt -`、`--prompt-file`、`--wait`/`--wait-ms`、`--no-interactive`、`--output-file`、`--inline-bytes`、`--deadline-ms`。
+- **前提与边界**：原执行必须已达终态、确认本地进程树已停止（`local_stopped=true`，否则先 `stop` 确认）、`resume=true` 且已有绑定 session；沿用原冻结执行配置，不可再传 `--executor`/`--model`/`--reasoning-effort`/`--workspace`/`--name`/`--instructions-file`。**续跑默认按执行器配置开启通信（单次关闭传 `--no-interactive`）；`--output-file` 不继承上轮设置；`--deadline-ms` 省略时沿用原值。**支持 `--prompt -`、`--prompt-file`、`--wait-ms`、`--no-interactive`、`--output-file`、`--inline-bytes`、`--deadline-ms`。
 - **历史保留**：续跑切换当前指针到新执行目录，**不删除旧执行目录**；异步回执直接附带 `prev_execution=<旧execId>`，方便后续回看。历次执行各自从本轮结束起独立计算保留期（默认 **72 小时**，以已应用配置为准）。`list` 仅显示最新一轮；过期前可用 `read --run "<run>" --execution "<execId>"` 只读回看旧轮结果。
 
 ## 失联零费用只读回拉（`read --recover`）
