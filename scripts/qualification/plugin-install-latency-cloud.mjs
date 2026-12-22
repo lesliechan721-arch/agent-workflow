@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { computeTreeDigest } from '../build/build-cache.mjs';
 import { acquireClient, assertCommand, execute, fixedClientVersion, prepareEnvironment, processManagementInfo, repoRoot } from './native-platform-runtime.mjs';
@@ -42,6 +42,25 @@ const hash = (value) => `sha256:${createHash('sha256').update(value).digest('hex
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 const writeJson = (file, value) => fs.writeFile(file, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
 
+async function readArmConcurrencyCaps(buildRoot) {
+  const concurrencyModule = path.join(buildRoot, 'packages/cli/dist/src/recovery/install-concurrency.js');
+  try {
+    await fs.access(concurrencyModule);
+  } catch {
+    return { readCap: 4, writeCap: 2 };
+  }
+  const loaded = await import(`${pathToFileURL(concurrencyModule).href}?arm=${encodeURIComponent(buildRoot)}`);
+  const caps = loaded.INSTALL_CONCURRENCY_CAPS;
+  if (caps && typeof caps === 'object') {
+    return {
+      readCap: caps.reads,
+      writeCap: caps.writes,
+      ...(caps.nativeHostWrites !== undefined ? { nativeHostWriteCap: caps.nativeHostWrites } : {}),
+    };
+  }
+  return { readCap: 4, writeCap: 2 };
+}
+
 async function readArm(directory) {
   const buildRoot = await fs.realpath(directory);
   const gitEntry = await fs.lstat(path.join(buildRoot, '.git')).catch(() => null);
@@ -52,7 +71,8 @@ async function readArm(directory) {
   for (const relative of [...buildArtifactRoots, ...runtimeResources, 'packages/cli/dist/src/index.js']) {
     await fs.access(path.join(buildRoot, relative));
   }
-  return { buildRoot, revision, sourceTree, readCap: 4,
+  const caps = await readArmConcurrencyCaps(buildRoot);
+  return { buildRoot, revision, sourceTree, ...caps,
     runtimeResourcesDigest: `sha256:${await computeTreeDigest(buildRoot, runtimeResources)}`,
     artifactDigest: `sha256:${await computeTreeDigest(buildRoot, buildArtifactRoots)}` };
 }

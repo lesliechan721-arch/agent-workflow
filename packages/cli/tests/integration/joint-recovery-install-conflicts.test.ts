@@ -378,6 +378,48 @@ describe('independent native package publication', () => {
     }
   });
 
+  // Test Value Gate (Wave 2 P4 A1): directory-only native routes (opencode-directory)
+  // must stay on the local file write lane (cap 2) even on >=4-core machines where
+  // external-CLI native hosts allow up to 4 concurrent writes.
+  it('caps concurrent directory-only OpenCode package writes at the local write limit on 8-core hosts', async () => {
+    installNativeTestDiscovery();
+    const value = await fixture(false, ['opencode'], { a: [], b: [], c: [], d: [] });
+    const options = { ...value.options, scope: 'user' as const };
+    await setTargets(options, ['opencode']);
+    const plan = await prepareRecovery('install', ['team/a', 'team/b', 'team/c', 'team/d'], { ...options, targets: ['opencode'] });
+    const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(8);
+    const packageRoot = path.dirname(path.dirname(value.nativeSkill('opencode', 'user', 'a')));
+    const root = path.dirname(packageRoot);
+    const copy = fs.copy.bind(fs);
+    let active = 0;
+    let peak = 0;
+    let started = 0;
+    const spy = vi.spyOn(fs, 'copy').mockImplementation(async (source: string, dest: string, opts?: fs.CopyOptions) => {
+      if (path.dirname(path.dirname(dest)) === root && path.basename(path.dirname(dest)).startsWith('.aw-package-')) {
+        active += 1;
+        started += 1;
+        peak = Math.max(peak, active);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          return await copy(source, dest, opts);
+        } finally {
+          active -= 1;
+        }
+      }
+      return copy(source, dest, opts);
+    });
+    try {
+      const result = await executeRecovery(plan, { yes: true });
+      expect(result.ok, JSON.stringify(result.targetResults)).toBe(true);
+      expect(started).toBe(4);
+      expect(peak).toBe(2);
+    } finally {
+      spy.mockRestore();
+      parallelism.mockRestore();
+      await plan.context.dispose();
+    }
+  });
+
   // Test Value Gate: recheckInheritedProviders runs before acquiring the leaf write slot,
   // so if another task advances the inputs epoch while a consumer waits for that slot and the
   // inherited User provider disappears, the consumer must recheck under read admission and fail closed.

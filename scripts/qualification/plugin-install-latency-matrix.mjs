@@ -134,8 +134,14 @@ export function verifySample(report, context) {
   check(report.activeDigest === plan.activeDigest, 'Wrong Active Catalog digest');
   check(['platform', 'arch', 'release', 'nodeVersion', 'availableParallelism']
     .every((key) => report.host[key] === host[key]), 'Host identity or effective core count changed');
-  check(report.effectiveInstallConcurrency?.reads === Math.min(arm.readCap, host.availableParallelism)
-    && report.effectiveInstallConcurrency?.writes === Math.min(2, host.availableParallelism), 'Effective scheduling limits differed');
+  const expectedReads = Math.min(arm.readCap, host.availableParallelism);
+  const expectedWrites = Math.min(arm.writeCap ?? 2, host.availableParallelism);
+  const expectedNativeHostWrites = arm.nativeHostWriteCap === undefined
+    ? undefined
+    : Math.min(arm.nativeHostWriteCap, host.availableParallelism);
+  check(report.effectiveInstallConcurrency?.reads === expectedReads
+    && report.effectiveInstallConcurrency?.writes === expectedWrites
+    && report.effectiveInstallConcurrency?.nativeHostWrites === expectedNativeHostWrites, 'Effective scheduling limits differed');
   if (report.error) return { issues };
   const roots = scenario.plugins.map((name) => `official/${name}`);
   const populated = scenario.declarations === 'populated';
@@ -264,8 +270,13 @@ function buildSchedule(plan) {
   }
   for (const name of names) {
     const arm = plan.arms?.[name];
+    const validWriteCap = arm?.writeCap === undefined
+      || (Number.isSafeInteger(arm.writeCap) && arm.writeCap >= 1 && arm.writeCap <= arm.readCap);
+    const validNativeHostWriteCap = arm?.nativeHostWriteCap === undefined
+      || (Number.isSafeInteger(arm.nativeHostWriteCap) && arm.nativeHostWriteCap >= (arm.writeCap ?? 2) && arm.nativeHostWriteCap <= arm.readCap);
     requireCondition(arm && hash.test(arm.artifactDigest) && gitObject.test(arm.revision) && gitObject.test(arm.sourceTree)
-      && arm.readCap === (plan.mode === 'paired' || plan.mode === 'dedup' || name === 'baseline' || plan.mode === 'entry-proof' ? 4 : 8),
+      && arm.readCap === (plan.mode === 'paired' || plan.mode === 'dedup' || name === 'baseline' || plan.mode === 'entry-proof' ? 4 : 8)
+      && validWriteCap && validNativeHostWriteCap,
     `Invalid qualified build metadata for ${name}`);
   }
   const caseDetails = Object.fromEntries(required.map((name) => {

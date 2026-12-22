@@ -17,7 +17,15 @@ import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { executeCheckedScopedInstall, executeScopedRecovery, refreshRecoveryNativePreviews } from './scoped-delivery.js';
 import type { CheckedPortableProgress, JointRecoveryState, RecoveryPlan } from './operation-types.js';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/cli-metadata';
-import { createInstallAdmission, runInstallTasks, type InstallAdmission, type InstallResource, type InstallTask } from '../recovery/install-concurrency.js';
+import {
+  createInstallAdmission,
+  isExternalCliNativeRoute,
+  runInstallTasks,
+  type InstallAdmission,
+  type InstallAdmissionLane,
+  type InstallResource,
+  type InstallTask,
+} from '../recovery/install-concurrency.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
 import { createOperationPlan, type OperationPlan } from '../commands/operation-plan.js';
 import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
@@ -32,6 +40,14 @@ type PackageTarget = NonNullable<RebuildCommandRuntime['scheduledCommandPackages
 function consumesPackage(target: Position, entry: PackageTarget): boolean {
   return target.pluginId === entry.pluginId && entry.platforms.includes(target.agent)
     && (target.scope === entry.scope || entry.scope === 'user');
+}
+
+function nativePlanLane(plan: RecoveryPlan): InstallAdmissionLane {
+  return plan.nativeGroups.some((group) =>
+    group.preview.operationPlan?.deploymentPlans?.some((deployment) =>
+      isExternalCliNativeRoute(deployment.binding.route)) === true)
+    ? 'native-host'
+    : 'local';
 }
 
 type ProviderCheck = JointRecoveryState['providerChecks'][number];
@@ -375,8 +391,8 @@ export async function executeJointInstall(options: {
   const transitionAdmission = createInstallAdmission({ signal, onWait: onAdmissionWait });
   const labeledAdmission = (label: string): InstallAdmission => ({
     get exclusiveGeneration() { return admission.exclusiveGeneration; },
-    run: (resources, action, callSignal, explicitLabel) =>
-      admission.run(resources, action, callSignal, explicitLabel ?? label),
+    run: (resources, action, callSignal, explicitLabel, lane) =>
+      admission.run(resources, action, callSignal, explicitLabel ?? label, lane),
   });
   const portableProgress: CheckedPortableProgress = { completed: [], failed: [] };
   const failed = new Set<string>();
@@ -632,8 +648,13 @@ export async function executeJointInstall(options: {
         state(old, 'running');
         // The reviewed writer rechecks ownership immediately before retirement.
         // Keep lock order transitionAdmission -> admission so surplus cleanup shares leaf exclusion with siblings.
-        const receipt = await transitionAdmission.run([{ kind: 'key', value: `cleanup:${check.target}` }], () =>
-          executeScopedRecovery(cleanup, { yes: options.yes, runtime }), undefined, check.target);
+        const receipt = await transitionAdmission.run(
+          [{ kind: 'key', value: `cleanup:${check.target}` }],
+          () => executeScopedRecovery(cleanup, { yes: options.yes, runtime }),
+          undefined,
+          check.target,
+          check.target === 'generic' ? 'local' : nativePlanLane(cleanup),
+        );
         receipts.set(group, receipt);
         state(old, 'completed');
         if (!receipt.ok) { block('providerSwitchCleanupFailed'); return; }
@@ -730,7 +751,7 @@ export async function executeJointInstall(options: {
         };
         const receipt = await measureRecoveryPerformanceStage(runtime, 'recovery.child.execute', () =>
           options.transitionDispatch && !generic
-            ? transitionAdmission.run(nativeTransitionResources(child), execute, undefined, platform)
+            ? transitionAdmission.run(nativeTransitionResources(child), execute, undefined, platform, nativePlanLane(child))
             : execute());
         receipts.set(group, receipt);
         for (const target of receipt.targetResults) {

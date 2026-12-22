@@ -149,7 +149,7 @@ test('current staging Catalog supports all paired bundles and a real budgetProfi
     '--target', 'claude', '--plugin', 'agent-subagent', '--scenario', 'config-apply', '--declarations', 'empty'], { env });
   const report = JSON.parse(await fs.readFile(output, 'utf8'));
   const context = { scenario, caseName: 'config-apply', host: report.host,
-    arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4 },
+    arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4, writeCap: 2, nativeHostWriteCap: 4 },
     plan: { mode: 'paired', activeDigest, clientVersions: { claude: clients.claude.version } } };
   const { issues, metrics } = verifySample(report, context);
   assert.deepEqual(issues, [], JSON.stringify({ issues, clients: report.measuredClients }));
@@ -227,7 +227,7 @@ test('default batch plugins stay a closed pure-static set across install and syn
     const report = JSON.parse(await fs.readFile(output, 'utf8'));
     const scenario = { scenario: scenarioName, targets: ['claude', 'generic'], plugins: batchPlugins, declarations: 'empty', entry: 'cli' };
     const context = { scenario, caseName, host: report.host,
-      arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4 },
+      arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4, writeCap: 2, nativeHostWriteCap: 4 },
       plan: { mode: 'paired', activeDigest, clientVersions: { claude: clients.claude.version } } };
     const { issues, metrics } = verifySample(report, context);
     assert.deepEqual(issues, [], `${caseName}: ${JSON.stringify(issues)}`);
@@ -265,11 +265,13 @@ test('dynamic-sync-noop verifies dynamic + fragment plugins and desensitized tel
     '--scenario', 'dynamic-sync-noop', '--declarations', 'empty'], { env });
   const report = JSON.parse(await fs.readFile(output, 'utf8'));
   const context = { scenario, caseName: 'dynamic-sync-noop', host: report.host,
-    arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4 },
+    arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4, writeCap: 2, nativeHostWriteCap: 4 },
     plan: { mode: 'paired', activeDigest, clientVersions: { claude: clients.claude.version } } };
   const { issues, metrics } = verifySample(report, context);
   assert.deepEqual(issues, [], JSON.stringify({ issues, clients: report.measuredClients }));
   assert.equal(report.completeReceipt.data.changes.outputs, 'none');
+  assert.equal(metrics.stageBreakdown['target.build']?.count ?? 0, 0);
+  assert.equal(metrics.stageBreakdown['recovery.native.render']?.count ?? 0, 0);
   const advisorFixture = report.skillOutputs.fixtures.find((item) => item.skill === 'consult-advisor');
   const advisorOutput = report.skillOutputs.outputs.find((item) => item.skill === 'consult-advisor' && item.path.startsWith('aw/platforms/claude/'));
   assert.ok(advisorFixture && advisorOutput);
@@ -288,6 +290,23 @@ test('dynamic-sync-noop verifies dynamic + fragment plugins and desensitized tel
   report.beforeSkillDigests[advisorOutput.path]['SKILL.md'] = '0'.repeat(64);
   assert.ok(verifySample(report, context).issues.some((msg) => msg.includes('rendered output changed during dynamic-sync-noop')));
   report.beforeSkillDigests[advisorOutput.path]['SKILL.md'] = original;
+
+  // Per-arm scheduling caps: baseline without nativeHostWriteCap rejects candidate's nativeHostWrites,
+  // and candidate arm rejects missing or mismatched nativeHostWrites.
+  const baselineArmContext = {
+    ...context,
+    arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4, writeCap: 2 },
+  };
+  assert.ok(verifySample(report, baselineArmContext).issues.includes('Effective scheduling limits differed'));
+  const legacyBaselineReport = {
+    ...report,
+    effectiveInstallConcurrency: {
+      reads: report.effectiveInstallConcurrency.reads,
+      writes: report.effectiveInstallConcurrency.writes,
+    },
+  };
+  assert.deepEqual(verifySample(legacyBaselineReport, baselineArmContext).issues, []);
+  assert.ok(verifySample(legacyBaselineReport, context).issues.includes('Effective scheduling limits differed'));
 });
 
 test('prepareAcquiredClients verifies and warms each acquired client with --version before preflight', async (t) => {

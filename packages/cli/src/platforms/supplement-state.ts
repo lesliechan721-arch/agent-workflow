@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import { artifactValueDigest } from '../utils/artifact-plan.js';
-import { inspectOwnedComponents, parseOwnedTextHeader } from '../utils/ownership.js';
+import { inspectOwnedComponents, parseOwnedTextHeader, readSkillOwnerMarker } from '../utils/ownership.js';
 import { assertSafeFileMutationPath, atomicReplaceSafeFile } from '../utils/safe-fs.js';
 import { resolveAbsoluteAwHome } from '../utils/state-paths.js';
 import type { DeploymentBinding, DeploymentObservation, ReadContext } from './contracts.js';
@@ -58,7 +59,7 @@ export async function writePlatformSupplementState(ctx: ReadContext, binding: De
 
 export async function inspectPlatformSupplementState(ctx: ReadContext, binding: DeploymentBinding,
   inputDigest?: string, verifiedOutputIds?: readonly string[]): Promise<{
-    inputMatches: boolean; components: DeploymentObservation['components']; fileNames: string[];
+    inputMatches: boolean; inputDigest: string; outputDigest: string; components: DeploymentObservation['components']; fileNames: string[];
   } | null> {
   try {
     const { root, filePath } = statePath(binding, ctx.env);
@@ -67,8 +68,9 @@ export async function inspectPlatformSupplementState(ctx: ReadContext, binding: 
     if (!stat.isFile() || stat.size > 1024 * 1024) return null;
     const { outputDigest, ...record } = await fs.readJson(filePath);
     if (record.bindingId !== binding.id || typeof record.inputDigest !== 'string' || !SHA256.test(record.inputDigest)) return null;
+    const computedDigest = artifactValueDigest(record);
     if (record.schemaVersion === 2) {
-      if (outputDigest !== artifactValueDigest(record)) return null;
+      if (outputDigest !== computedDigest) return null;
     } else if (record.schemaVersion !== 1 || outputDigest !== undefined) return null;
     const outputs = readOutputs(record.outputs, `${getDeploymentResourceKey(binding.plugin)}-`, binding.platform === 'grok' ? '.md' : '.toml');
     if (!outputs) return null;
@@ -93,9 +95,58 @@ export async function inspectPlatformSupplementState(ctx: ReadContext, binding: 
       const digest = `sha256:${createHash('sha256').update(parsed.content).digest('hex')}`;
       return { id, presence: 'present', reasonCodes: digest === output.contentDigest ? [] : ['componentContentDrift'] };
     }));
-    return { inputMatches: record.inputDigest === inputDigest, components: observed, fileNames: outputs.map(({ fileName }) => fileName) };
+    return {
+      inputMatches: record.inputDigest === inputDigest,
+      inputDigest: record.inputDigest,
+      outputDigest: computedDigest,
+      components: observed,
+      fileNames: outputs.map(({ fileName }) => fileName),
+    };
   } catch {
     ctx.signal?.throwIfAborted();
     return null;
+  }
+}
+
+/** Fail-closed scan ensuring no stale AW-owned supplement files remain outside expectedFileNames. */
+export async function verifySupplementDirectoryClean(
+  binding: DeploymentBinding,
+  supplementRoot: string,
+  physicalKey: string,
+  expectedFileNames: readonly string[],
+): Promise<boolean> {
+  try {
+    const allowed = new Set(expectedFileNames);
+    let entries;
+    try {
+      entries = await readDirectoryEntries(supplementRoot);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' && allowed.size === 0) return true;
+      return false;
+    }
+    for (const entry of entries) {
+      if (allowed.has(entry.name)) continue;
+      if (entry.isSymbolicLink()) continue;
+      const location = path.join(supplementRoot, entry.name);
+      let identity;
+      if (entry.isDirectory()) {
+        identity = (await readSkillOwnerMarker({ skillRoot: location, allowedRoot: supplementRoot })) ?? undefined;
+      } else if (entry.isFile()) {
+        identity = parseOwnedTextHeader(await fs.readFile(location, 'utf8'))?.identity;
+      }
+      if (identity
+        && identity.sourceId === binding.plugin.sourceId
+        && identity.pluginId === binding.plugin.pluginId
+        && identity.sourceIdentity === binding.plugin.sourceIdentity
+        && identity.physicalKey === physicalKey
+        && identity.platform === binding.platform
+        && identity.scope === binding.scope.kind) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
   }
 }

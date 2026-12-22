@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createInstallAdmission, limitInstallNativeRunner, mapInstallReads, runInstallTasks,
+import { createInstallAdmission, INSTALL_CONCURRENCY_CAPS, installConcurrencyLimits, limitInstallNativeRunner, mapInstallReads, runInstallTasks,
   type InstallResource } from '../../src/recovery/install-concurrency.js';
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
 import { nativeOperationWriteResources, runWithInventoryReadAdmission } from '../../src/commands/rebuild-command.js';
@@ -200,5 +200,69 @@ describe('operation-local install concurrency', () => {
     expect(waits).toHaveLength(1);
     expect(waits[0]?.label).toBe('codex');
     expect(waits[0]!.waitMs).toBeGreaterThanOrEqual(15);
+  });
+
+  it('decouples independent native-host writes up to nativeHostLimit while capping local writes and keeping unified resource exclusion', async () => {
+    const limits = installConcurrencyLimits();
+    expect(INSTALL_CONCURRENCY_CAPS).toEqual({ reads: 4, writes: 2, nativeHostWrites: 4 });
+    expect(limits.writes).toBeLessThanOrEqual(limits.nativeHostWrites);
+    expect(limits.nativeHostWrites).toBeLessThanOrEqual(limits.reads);
+    expect(() => createInstallAdmission({ limit: 3, nativeHostLimit: 2 })).toThrow(RangeError);
+
+    const admission = createInstallAdmission({ limit: 2, nativeHostLimit: 4 });
+    const releaseHosts = gate();
+    const releaseLocal = gate();
+    const started: string[] = [];
+
+    // Two local tasks fill localLimit=2; a third local task must queue, while two independent
+    // native-host tasks still dispatch concurrently up to totalLimit=4.
+    const local1 = admission.run([{ kind: 'key', value: 'local-1' }], async () => {
+      started.push('local-1'); await releaseLocal.wait;
+    }, undefined, 'generic', 'local');
+    const local2 = admission.run([{ kind: 'key', value: 'local-2' }], async () => {
+      started.push('local-2'); await releaseLocal.wait;
+    }, undefined, 'commands', 'local');
+    const local3 = admission.run([{ kind: 'key', value: 'local-3' }], async () => {
+      started.push('local-3');
+    }, undefined, 'generic', 'local');
+    const hostA = admission.run([{ kind: 'key', value: 'claude-root' }], async () => {
+      started.push('claude-1'); await releaseHosts.wait;
+    }, undefined, 'claude', 'native-host');
+    // Same platform resource must still serialize even when nativeHostLimit has free slots.
+    const hostASameResource = admission.run([{ kind: 'key', value: 'claude-root' }], async () => {
+      started.push('claude-2');
+    }, undefined, 'claude', 'native-host');
+    const hostB = admission.run([{ kind: 'key', value: 'pi-root' }], async () => {
+      started.push('pi-1'); await releaseHosts.wait;
+    }, undefined, 'pi', 'native-host');
+    // Slot 5 (codex) must wait because totalLimit=4 is currently occupied (2 local + 2 native-host).
+    const hostC = admission.run([{ kind: 'key', value: 'codex-root' }], async () => {
+      started.push('codex-1');
+    }, undefined, 'codex', 'native-host');
+
+    expect(started).toEqual(['local-1', 'local-2', 'claude-1', 'pi-1']);
+    releaseLocal.open();
+    await Promise.all([local1, local2, local3]);
+    expect(started).toContain('local-3');
+    expect(started).toContain('codex-1');
+    expect(started).not.toContain('claude-2');
+
+    releaseHosts.open();
+    await Promise.all([hostA, hostASameResource, hostB, hostC]);
+    expect(started).toContain('claude-2');
+
+    // Cross-lane conflict: a native-host write touching commands must still wait for local commands write.
+    const holdCmd = gate();
+    const crossOrder: string[] = [];
+    const localCmd = admission.run([{ kind: 'key', value: 'shared-commands' }], async () => {
+      crossOrder.push('local-cmd'); await holdCmd.wait;
+    }, undefined, 'commands', 'local');
+    const hostCmd = admission.run([{ kind: 'key', value: 'shared-commands' }], async () => {
+      crossOrder.push('host-cmd');
+    }, undefined, 'claude', 'native-host');
+    expect(crossOrder).toEqual(['local-cmd']);
+    holdCmd.open();
+    await Promise.all([localCmd, hostCmd]);
+    expect(crossOrder).toEqual(['local-cmd', 'host-cmd']);
   });
 });

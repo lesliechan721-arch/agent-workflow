@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { disposeCommandCandidates, kindConflict, listCommandPluginPackages, prepareCommandPlugins } from './command-plugins.js';
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
@@ -6,8 +7,23 @@ import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills
 import { hasProjectSupplementRenderer, platformPlacementPolicy } from './platform-policy.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
+import { supportsAntigravityGlobalPermissions } from '../platforms/antigravity-permissions.js';
+import { COMMAND_ROUTE_UNREACHABLE, INVOCATION_POLICY_NOT_APPLIED } from '../output/component-delivery.js';
+import {
+  inspectPlatformSupplementState,
+  verifySupplementDirectoryClean,
+} from '../platforms/supplement-state.js';
+import { permissionComponent, permissionOwnerContentDigest } from '../platforms/permission-ownership.js';
+import type { PermissionClaim } from '../platforms/permission-sidecar.js';
 import { getCommandPackageId, hasConfigDrivenRendering, hasDeclaredFragments, resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
-import { selectPlatformInvocationPolicy } from '../generators/permissions.js';
+import {
+  generateCodexPermissionArtifacts,
+  hostPermissionClaims,
+  mergeClaudePermissions,
+  selectPlatformInvocationPolicy,
+  type ClaudePermissions,
+} from '../generators/permissions.js';
+import { createSharedOwnerToken } from '../utils/ownership.js';
 import type { PlatformName, PluginMeta, Scope } from '../types.js';
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
@@ -37,7 +53,15 @@ import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { readDemand } from '../recovery/demand.js';
 import type { DemandSnapshot } from '../recovery/demand.js';
-import { getDeploymentLayout, hasSharedUserPackage } from '../platforms/layout.js';
+import {
+  getDeploymentLayout,
+  getDeploymentResourceKey,
+  getInvocationPolicyPath,
+  getInvocationPolicyPhysicalKey,
+  getNativePackageName,
+  hasSharedUserPackage,
+  scopedPermissionPath,
+} from '../platforms/layout.js';
 import { requiredDeploymentActivation } from '../platforms/inspection.js';
 import {
   isInstalledSkillProvider,
@@ -66,9 +90,18 @@ import type {
   RecoveryOptions,
   RecoveryPlan,
   JointRecoveryState,
+  StaticHealthyNoopPermissionEvidence,
   StaticHealthyNoopTarget,
 } from './operation-types.js';
-import { errorCode, refreshRecoveryNativePreviews, checkFootprints, prepareScopedRecovery } from './scoped-delivery.js';
+import {
+  errorCode,
+  refreshRecoveryNativePreviews,
+  checkFootprints,
+  prepareScopedRecovery,
+  verifyClaudePermissionAbsent,
+  verifyClaudePermissionDelivery,
+  verifyCodexPermissionDelivery,
+} from './scoped-delivery.js';
 import { describeRecoveryPlan } from './operation.js';
 import {
   diagnostic,
@@ -175,7 +208,7 @@ export function createLockedRecoveryBatch(token: AwHomeMutationToken, codexExact
   });
 }
 
-export interface StaticHealthyNoopContext {
+export interface VerifiedHealthyNoopContext {
   readonly command: RecoveryCommand;
   readonly options: RecoveryOptions;
   readonly observedStatus: RecoveryStatus;
@@ -185,6 +218,7 @@ export interface StaticHealthyNoopContext {
   readonly providerChecks: ReadonlyArray<{ pluginId: string; target: AgentId }>;
   readonly rebuildTargets?: ReadonlyArray<{ pluginId: string; agent: AgentId; scope: Scope }>;
   readonly allPluginsById: ReadonlyMap<string, PluginMeta>;
+  readonly unchangedStaticCommands?: ReadonlyMap<string, GenericCommandPublication>;
 }
 
 function hasDynamicOrFragmentBehavior(manifest: PluginMeta['manifest']): boolean {
@@ -198,15 +232,65 @@ function hasDynamicOrFragmentBehavior(manifest: PluginMeta['manifest']): boolean
   );
 }
 
+type HealthyNoopInvocationPolicy =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'unsupported' }
+  | { readonly kind: 'host-permissions'; readonly claims: PermissionClaim[] }
+  | { readonly kind: 'claude-permissions'; readonly desired: ClaudePermissions }
+  | {
+      readonly kind: 'codex-rules';
+      readonly permissions: NonNullable<PluginMeta['manifest']['extensions']>['permissions'] & {};
+      readonly invocationSelector?: string;
+    };
+
+function resolveHealthyNoopInvocationPolicy(
+  node: JointPlacement,
+  unchangedStaticCommands?: ReadonlyMap<string, GenericCommandPublication>,
+): HealthyNoopInvocationPolicy {
+  if (!(node.plugin.manifest.extensions?.permissions?.length)) return { kind: 'none' };
+  const commandRoutes = unchangedStaticCommands?.get(node.pluginId)?.action.record.routes ?? null;
+  const selection = selectPlatformInvocationPolicy(
+    resolveInvocationPolicy(node.plugin.manifest, node.target, node.pluginId),
+    { pluginId: node.pluginId, target: node.target, scope: node.scope },
+    commandRoutes,
+  );
+  if (selection.inactivePermissions.length > 0
+    || selection.diagnostics.some((entry) => entry.detail?.reasonCode === COMMAND_ROUTE_UNREACHABLE)) {
+    return { kind: 'unsupported' };
+  }
+  const { policy } = selection;
+  if (policy.permissions.length === 0) return { kind: 'none' };
+  // OpenCode permissions participate in cross-scope User<->Project restriction
+  // reconciliation (related projects and User restriction inheritance), which
+  // single-scope permission inspection does not prove settled. Fail closed.
+  if (node.target === 'opencode') return { kind: 'unsupported' };
+  if (isPermissionHost(node.target)) {
+    return { kind: 'host-permissions', claims: hostPermissionClaims(policy.permissions, policy.invocationSelector) };
+  }
+  if (node.target === 'claude') {
+    return { kind: 'claude-permissions', desired: mergeClaudePermissions(policy.permissions, policy.invocationSelector) };
+  }
+  if (node.target === 'codex') {
+    if (policy.permissions.some((permission) => permission.sandbox?.excludedCommands.length)) {
+      return { kind: 'unsupported' };
+    }
+    return { kind: 'codex-rules', permissions: policy.permissions, invocationSelector: policy.invocationSelector };
+  }
+  return { kind: 'unsupported' };
+}
+
 /**
  * Single fail-closed predicate determining whether an ordinary locked `sync`
- * native target is already verified healthy and purely static across its entire
- * transitive dependency closure, allowing `prepareRawUnit` and `target.build` to
- * be skipped while preserving collision checks and execution-time verification.
+ * native target is already verified healthy (including deterministic dynamic
+ * renderers, cross-plugin fragments, verified static managed command packages,
+ * host permissions, and recorded supplements whose complete input and content
+ * digests are proven intact by `world-observer.ts`), allowing `prepareRawUnit`,
+ * dynamic rendering, and `target.build` to be skipped while preserving collision
+ * checks and execution-time live verification.
  */
-export function isStaticHealthyNoopTarget(
+export function isVerifiedHealthyNoopTarget(
   node: JointPlacement,
-  context: StaticHealthyNoopContext,
+  context: VerifiedHealthyNoopContext,
 ): boolean {
   if (context.command !== 'sync') return false;
   if (
@@ -223,9 +307,9 @@ export function isStaticHealthyNoopTarget(
     entry.pluginId === node.pluginId && entry.platform === node.target && entry.scope === node.scope)) return false;
   if (context.providerChecks.some((entry) => entry.target === node.target)) return false;
 
-  // Check the target itself and every transitive dependency (both placement providers
-  // and raw manifest dependency closure) for dynamic renderers, fragments, commands,
-  // or host permissions. Any unknown or dynamic/fragment edge fails closed.
+  // Walk the target and every transitive dependency (placement providers, manifest
+  // dependencies, and declared fragment providers). Dynamic command packages and
+  // unverified/changed static command packages fail closed.
   const closureIds = new Set<string>([node.pluginId]);
   for (const provider of context.dependencyGraph.providers(node)) {
     closureIds.add(provider.pluginId);
@@ -235,15 +319,28 @@ export function isStaticHealthyNoopTarget(
     const currentId = queue.pop()!;
     const plugin = context.allPluginsById.get(currentId);
     if (!plugin) return false;
-    if (hasDynamicOrFragmentBehavior(plugin.manifest)) return false;
-    if (plugin.manifest.command) return false;
-    if ((plugin.manifest.extensions?.permissions?.length ?? 0) > 0) return false;
+    if (plugin.manifest.command) {
+      if (plugin.manifest.command.mode === 'dynamic') return false;
+      if (plugin.manifest.command.platforms.includes(node.target)
+        && !context.unchangedStaticCommands?.has(currentId)) {
+        return false;
+      }
+    }
     const sourceId = plugin.sourceId ?? parsePluginId(currentId).sourceId;
     for (const depName of plugin.manifest.dependencies ?? []) {
       const depId = depName.includes('/') ? depName : sourceId ? `${sourceId}/${depName}` : depName;
       if (!closureIds.has(depId)) {
         closureIds.add(depId);
         queue.push(depId);
+      }
+    }
+    if (hasDeclaredFragments(plugin.manifest)) {
+      for (const fragment of Object.values(plugin.manifest.fragments!)) {
+        const providerId = fragment.plugin.includes('/') ? fragment.plugin : sourceId ? `${sourceId}/${fragment.plugin}` : fragment.plugin;
+        if (!closureIds.has(providerId)) {
+          closureIds.add(providerId);
+          queue.push(providerId);
+        }
       }
     }
   }
@@ -266,7 +363,8 @@ export function isStaticHealthyNoopTarget(
   if (!actual) return false;
   if (actual.observation !== 'verified' || actual.content !== 'satisfied') return false;
   const isAdvisoryReason = (code: string): boolean =>
-    node.target === 'opencode' && code === 'opencodeNativeObservationRequired';
+    (node.target === 'opencode' && code === 'opencodeNativeObservationRequired')
+    || code === INVOCATION_POLICY_NOT_APPLIED;
   if (actual.blockers.length > 0 || (actual.reasons ?? []).some((entry) => !isAdvisoryReason(entry.code))) return false;
   if (actual.intentionalEmpty || actual.capabilityOnlyEmpty) return false;
   if ((actual.componentGaps?.length ?? 0) > 0) return false;
@@ -275,6 +373,13 @@ export function isStaticHealthyNoopTarget(
   if (!actual.expectedVersion || actual.installedVersion !== actual.expectedVersion) return false;
   if (!actual.bindings?.length || !actual.deploymentObservations?.length) return false;
   if (actual.deploymentObservations.length !== actual.bindings.length) return false;
+
+  const invocationPolicy = resolveHealthyNoopInvocationPolicy(node, context.unchangedStaticCommands);
+  if (invocationPolicy.kind === 'unsupported') return false;
+
+  const isHealthySupplement = (supplement: NonNullable<NonNullable<typeof actual.deploymentObservations>[number]['after']['supplements']>[number]): boolean =>
+    (supplement.presence === 'present' && supplement.ownership === 'aw' && supplement.integrity === 'intact')
+    || (supplement.presence === 'absent' && supplement.ownership === 'absent' && supplement.integrity === 'not-applicable');
 
   const bindingById = new Map(actual.bindings.map((binding) => [binding.id, binding] as const));
   for (const obs of actual.deploymentObservations) {
@@ -289,7 +394,16 @@ export function isStaticHealthyNoopTarget(
     if (after.nativePackage !== undefined && (after.nativePackage !== 'present' || after.nativePackageIntegrity !== 'intact')) return false;
     if (after.antigravityLegacyProjectPackage !== undefined) return false;
     if (after.diagnostics.some((entry) => !isAdvisoryReason(entry.code))) return false;
-    if ((after.supplements?.length ?? 0) > 0) return false;
+    if (invocationPolicy.kind === 'host-permissions') {
+      if (node.target === 'antigravity' && !supportsAntigravityGlobalPermissions(binding)) return false;
+      if (after.permissionsVerified !== true) return false;
+    }
+    if ((after.supplements?.length ?? 0) > 0) {
+      if (!['codex-marketplace', 'grok-cli', 'grok-directory'].includes(binding.route)) return false;
+      if (after.supplements!.some((supplement) => !isHealthySupplement(supplement))) {
+        return false;
+      }
+    }
     if (after.configuration?.activation === 'disabled' || after.configuration?.activation === 'unknown') return false;
     const requiredActivation = requiredDeploymentActivation(binding, after);
     if (requiredActivation !== 'enabled' && requiredActivation !== 'not-applicable') return false;
@@ -982,7 +1096,70 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         .filter((plugin): plugin is PluginMeta & { pluginId: string } => Boolean(plugin.pluginId))
         .map((plugin) => [plugin.pluginId, plugin] as const),
     );
-    const staticNoopContext: StaticHealthyNoopContext = {
+    const unchangedStaticCommands = new Map<string, GenericCommandPublication>();
+    const isUnchangedStaticCommand = (entry: GenericCommandPublication): boolean =>
+      entry.action.kind === 'syncManagedCommandPackage'
+      && entry.action.keepRevision === true
+      && entry.action.runtimeConfigChanges.length === 0
+      && (entry.action.nativeToolChanges?.length ?? 0) === 0
+      && entry.action.routeReview.routeChanges.length === 0
+      && entry.action.routeReview.permissionReadFailures.length === 0
+      && !genericPreparationErrors.has(entry.action.pluginId);
+    if (command === 'sync' && !options.existingOnly && !options.comparePublishedConfigOutputs
+      && !options.retireUnselectedTargets && !options.force && !options.dryRun) {
+      for (const entry of genericPublications) {
+        if (entry.plugin.manifest.command?.mode === 'static' && isUnchangedStaticCommand(entry)) {
+          unchangedStaticCommands.set(entry.action.pluginId, entry);
+        }
+      }
+      const nativeOnlyStaticCommandPlugins = currentStatus.ok && currentStatus.errors.length === 0 ? [...new Map(
+        preparedPlacements
+          .filter(({ pluginId, plugin, target, scope: placementScope }) => {
+            if (plugin.manifest.command?.mode !== 'static'
+              || !commandPackagePlatforms.get(pluginId)?.length
+              || genericPublications.some((entry) => entry.action.pluginId === pluginId)
+              || genericPreparationErrors.has(pluginId)) return false;
+            const obs = currentStatus.scopedObservations?.find((entry) =>
+              entry.pluginId === pluginId && entry.agent === target && entry.scope === placementScope);
+            return Boolean(obs && obs.observation === 'verified' && obs.content === 'satisfied'
+              && obs.expectedVersion && obs.installedVersion === obs.expectedVersion);
+          })
+          .map(({ pluginId, plugin }) => [pluginId, plugin] as const),
+      ).values()] : [];
+      if (nativeOnlyStaticCommandPlugins.length) {
+        runtime.packagePreparationCache ??= getCommandPackagePreparationCache(runtime.preparedArtifactRenderResults!);
+        runtime.managedCommandProducerCache ??= new Map();
+        const cwd = snapshot.context.projectRoot ?? context.executionCwd;
+        const referencePlugins = [...snapshot.user.plugins, ...snapshot.project?.plugins ?? []];
+        const packageContext = {
+          ...runtime, env: context.env, referencePlugins, catalogReadScope, nativeObservationBatch, signal: options.signal,
+        };
+        const preparedNative = await mapInstallReads(nativeOnlyStaticCommandPlugins, async (plugin) => {
+          const id = plugin.pluginId!;
+          const platforms = commandPackagePlatforms.get(id)!;
+          try {
+            const { actions } = await prepareLifecycleCommandPackage({
+              plugin, platform: platforms[0], platforms, cwd, context: packageContext, removing: false,
+            });
+            const action = actions.find((entry) => entry.kind === 'syncManagedCommandPackage');
+            if (action) {
+              const entry: GenericCommandPublication = {
+                action, plugin, dependencies: dependencies(id) ?? [], platforms: [...platforms],
+              };
+              if (isUnchangedStaticCommand(entry)) return [id, entry] as const;
+            }
+          } catch (error) {
+            if (recoveryInterruptionCode(error, options.signal)) throw error;
+          }
+          return undefined;
+        }, { signal: options.signal });
+        for (const item of preparedNative) {
+          if (item) unchangedStaticCommands.set(item[0], item[1]);
+        }
+      }
+    }
+
+    const noopContext: VerifiedHealthyNoopContext = {
       command,
       options,
       observedStatus: currentStatus,
@@ -992,10 +1169,155 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       providerChecks,
       rebuildTargets,
       allPluginsById,
+      unchangedStaticCommands,
     };
     const staticNoopCandidates = new Set<JointPlacement>(
-      preparedPlacements.filter((item) => isStaticHealthyNoopTarget(item, staticNoopContext)),
+      preparedPlacements.filter((item) => isVerifiedHealthyNoopTarget(item, noopContext)),
     );
+    // Async fail-closed enrichment for candidates carrying host permissions or
+    // recorded supplements: capture exact permission paths / supplement digests
+    // before finalizing candidate sets so any missing evidence falls back cleanly
+    // to normal rebuild preparation.
+    const verifiedNoopPermissions = new Map<string, {
+      evidence: StaticHealthyNoopPermissionEvidence;
+      footprintPaths: Array<{ path: string; shared?: boolean }>;
+    }>();
+    const verifiedNoopSupplements = new Map<string, {
+      inputDigest: string;
+      outputDigest: string;
+      fileNames: string[];
+      supplementRoot?: string;
+      physicalKey?: string;
+    }>();
+    const verifiedCleanSupplementDirs = new Map<string, { supplementRoot: string; physicalKey: string }>();
+    if (staticNoopCandidates.size > 0) {
+      const enrichCtx = { cwd: snapshot.context.projectRoot ?? options.cwd, env: context.env, signal: options.signal };
+      for (const item of [...staticNoopCandidates]) {
+        const obs = currentStatus.scopedObservations?.find((entry) =>
+          entry.pluginId === item.pluginId && entry.agent === item.target && entry.scope === item.scope);
+        const bindings = obs?.bindings ?? [];
+        const deploymentById = new Map((obs?.deploymentObservations ?? []).map((entry) => [entry.bindingId, entry] as const));
+        const invocationPolicy = resolveHealthyNoopInvocationPolicy(item, unchangedStaticCommands);
+        let valid = invocationPolicy.kind !== 'unsupported';
+        for (const binding of bindings) {
+          if (!valid) break;
+          const deployment = deploymentById.get(binding.id);
+          if (!deployment) { valid = false; break; }
+          const layout = await getDeploymentLayout(enrichCtx, binding);
+          if (invocationPolicy.kind === 'host-permissions') {
+            if (!isPermissionHost(binding.platform)) { valid = false; break; }
+            const entry = binding.consumers[0]?.entry;
+            const hostRoot = entry && entry.kind !== 'generic' ? entry.configRoot : undefined;
+            const settingsPath = await scopedPermissionPath(enrichCtx, binding.platform, binding.scope, hostRoot).catch(() => undefined);
+            const policyKey = await getInvocationPolicyPhysicalKey(enrichCtx, binding, layout).catch(() => undefined);
+            if (!settingsPath || !policyKey) { valid = false; break; }
+            const { locator } = permissionComponent(binding, settingsPath, policyKey);
+            const contentDigest = await permissionOwnerContentDigest(enrichCtx, locator).catch(() => undefined);
+            if (!contentDigest) { valid = false; break; }
+            verifiedNoopPermissions.set(binding.id, {
+              evidence: {
+                kind: 'host-permissions',
+                claims: invocationPolicy.claims,
+                settingsPath,
+                policyKey,
+                contentDigest,
+              },
+              footprintPaths: [{ path: settingsPath, shared: true }],
+            });
+          } else if (invocationPolicy.kind === 'claude-permissions' || binding.platform === 'claude') {
+            const settingsPath = await getInvocationPolicyPath(enrichCtx, binding).catch(() => undefined);
+            const policyKey = await getInvocationPolicyPhysicalKey(enrichCtx, binding, layout).catch(() => undefined);
+            if (!settingsPath || !policyKey) { valid = false; break; }
+            const ownerKey = createSharedOwnerToken({
+              owner: 'agent-workflows',
+              sourceId: binding.plugin.sourceId,
+              pluginId: binding.plugin.pluginId,
+              plugin: binding.plugin.pluginId.split('/').at(-1)!,
+              sourceIdentity: binding.plugin.sourceIdentity,
+              physicalKey: policyKey,
+              platform: 'claude',
+              scope: binding.scope.kind,
+              artifactKey: `claude-permissions-${getDeploymentResourceKey(binding.plugin)}`,
+            });
+            if (invocationPolicy.kind === 'claude-permissions') {
+              const intact = await verifyClaudePermissionDelivery(settingsPath, ownerKey, invocationPolicy.desired);
+              if (!intact) { valid = false; break; }
+              verifiedNoopPermissions.set(binding.id, {
+                evidence: { kind: 'claude-permissions', settingsPath, ownerKey, desired: invocationPolicy.desired },
+                footprintPaths: [{ path: settingsPath, shared: true }],
+              });
+            } else {
+              const absent = await verifyClaudePermissionAbsent(settingsPath, ownerKey);
+              if (!absent) { valid = false; break; }
+              verifiedNoopPermissions.set(binding.id, {
+                evidence: { kind: 'claude-permissions-absent', settingsPath, ownerKey },
+                footprintPaths: [{ path: settingsPath, shared: true }],
+              });
+            }
+          } else if (invocationPolicy.kind === 'codex-rules' || binding.platform === 'codex') {
+            const policyKey = await getInvocationPolicyPhysicalKey(enrichCtx, binding, layout).catch(() => undefined);
+            if (!policyKey) { valid = false; break; }
+            const rulesDir = path.join(layout.activationPath, 'rules');
+            const files = invocationPolicy.kind === 'codex-rules'
+              ? generateCodexPermissionArtifacts(
+                  `${binding.plugin.sourceId}-${getNativePackageName(binding.plugin)}`,
+                  invocationPolicy.permissions,
+                  invocationPolicy.invocationSelector,
+                ).map((artifact) => ({
+                  path: path.join(layout.activationPath, artifact.relativePath),
+                  contentDigest: `sha256:${crypto.createHash('sha256').update(artifact.content).digest('hex')}`,
+                }))
+              : [];
+            const intact = await verifyCodexPermissionDelivery(binding, rulesDir, policyKey, files);
+            if (!intact) { valid = false; break; }
+            verifiedNoopPermissions.set(binding.id, {
+              evidence: { kind: 'codex-rules', rulesDir, policyKey, files },
+              footprintPaths: files.map((file) => ({ path: file.path, shared: false })),
+            });
+          }
+          const supplementUnit = layout.renderUnits.find((unit) => unit.output === 'supplement');
+          if ((deployment.after.supplements?.length ?? 0) > 0) {
+            const recorded = await inspectPlatformSupplementState(enrichCtx, binding);
+            const expectsFiles = deployment.after.supplements!.some((supplement) => supplement.presence === 'present');
+            if (!recorded
+              || (expectsFiles && (!layout.supplementRoot || recorded.fileNames.length === 0))
+              || (!expectsFiles && recorded.fileNames.length > 0)
+              || recorded.components.some((component) => component.presence !== 'present' || component.reasonCodes.length > 0)) {
+              valid = false; break;
+            }
+            if (layout.supplementRoot && supplementUnit) {
+              const clean = await verifySupplementDirectoryClean(
+                binding,
+                layout.supplementRoot,
+                supplementUnit.physicalKey,
+                recorded.fileNames,
+              );
+              if (!clean) { valid = false; break; }
+            }
+            verifiedNoopSupplements.set(binding.id, {
+              inputDigest: recorded.inputDigest,
+              outputDigest: recorded.outputDigest,
+              fileNames: recorded.fileNames,
+              ...(layout.supplementRoot ? { supplementRoot: layout.supplementRoot } : {}),
+              ...(supplementUnit ? { physicalKey: supplementUnit.physicalKey } : {}),
+            });
+          } else if (layout.supplementRoot && supplementUnit) {
+            const clean = await verifySupplementDirectoryClean(
+              binding,
+              layout.supplementRoot,
+              supplementUnit.physicalKey,
+              [],
+            );
+            if (!clean) { valid = false; break; }
+            verifiedCleanSupplementDirs.set(binding.id, {
+              supplementRoot: layout.supplementRoot,
+              physicalKey: supplementUnit.physicalKey,
+            });
+          }
+        }
+        if (!valid) staticNoopCandidates.delete(item);
+      }
+    }
     // Keep any platform (or scope+platform when scopes are physically isolated) unified
     // whenever a sibling placement requires full rebuild preparation, preserving shared
     // marketplace sealing, provider-consumer batching, and post-upgrade sibling readback.
@@ -1026,17 +1348,58 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     }
     for (const item of staticNoopCandidates) {
       if (runtime.debugLogger) {
+        const dynamic = hasDynamicOrFragmentBehavior(item.plugin.manifest);
         void Promise.resolve().then(() => runtime.debugLogger!.log({
           type: 'recovery.sync.skipStaticHealthyBuild',
           level: 'debug',
           target: 'debugLog',
-          data: { pluginId: item.pluginId, target: item.target, scope: item.scope },
+          data: { pluginId: item.pluginId, target: item.target, scope: item.scope, dynamic },
         })).catch(() => undefined);
       }
     }
     const buildPlacements = staticNoopCandidates.size
       ? preparedPlacements.filter((item) => !staticNoopCandidates.has(item))
       : preparedPlacements;
+    // Whenever any command-consuming native target for a static-command plugin
+    // skipped build, ensure scheduledCommandPackages covers those skipped native
+    // platforms (including alongside generic or built native siblings) so
+    // lock-time execution re-verifies the command package, binds actionGraph
+    // edges, and reports commandResults.
+    if (staticNoopCandidates.size > 0 && unchangedStaticCommands.size > 0) {
+      let rescheduleCommands = false;
+      for (const [pluginId, entry] of unchangedStaticCommands) {
+        const skippedCommandPlatforms = [...new Set(
+          [...staticNoopCandidates]
+            .filter((item) => item.pluginId === pluginId
+              && item.target !== 'generic'
+              && item.plugin.manifest.command?.platforms.includes(item.target))
+            .map((item) => item.target),
+        )];
+        if (skippedCommandPlatforms.length === 0) continue;
+        const existing = genericPublications.find((item) => item.action.pluginId === pluginId);
+        if (existing) {
+          existing.platforms = [...new Set([...(existing.platforms ?? ['generic']), ...skippedCommandPlatforms])];
+          rescheduleCommands = true;
+        } else {
+          genericPublications.push({ ...entry, platforms: skippedCommandPlatforms });
+          rescheduleCommands = true;
+        }
+      }
+      if (rescheduleCommands) {
+        const cwd = snapshot.context.projectRoot ?? context.executionCwd;
+        const referencePlugins = [...snapshot.user.plugins, ...snapshot.project?.plugins ?? []];
+        const packageContext = {
+          ...runtime,
+          packagePreparationCache: runtime.packagePreparationCache ?? getCommandPackagePreparationCache(runtime.preparedArtifactRenderResults!),
+          managedCommandProducerCache: runtime.managedCommandProducerCache ?? new Map(),
+          env: context.env, referencePlugins, catalogReadScope, nativeObservationBatch, signal: options.signal,
+        };
+        const reviewedSources = [snapshot.user, snapshot.project].flatMap((scope) =>
+          scope?.catalogOperationContext?.generationSet.sources ?? []);
+        runtime.scheduledCommandPackages = scheduleGenericCommandPackages(genericPublications, cwd, context.env,
+          packageContext, reviewedSources);
+      }
+    }
 
     // Every scoped child rechecks on-disk Intent. Proposed and synthetic roots only drive planning.
     const prepareChild: typeof prepareScopedRecovery = async (command, selectors, options, runtime, reads) => {
@@ -1109,7 +1472,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       hasConfigDrivenRendering(plugin.manifest) || plugin.manifest.command?.mode === 'dynamic');
     // Combining post-render checks is only safe without shared platform sessions.
     if (sharesPlatform) runtime.singleLockedSync = undefined;
-    if (batch && opaquePreparation) {
+    if (batch && opaquePreparation && nativeJobs.length > 0) {
       // Isolate ordinary reads even when the read limit is one. Each preview
       // yields its slot before rendering, then yields again before host checks.
       const queues = jobs.map((): NativePreparationPhases => ({ render: [], seal: [], cancel: [] }));
@@ -1206,6 +1569,18 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
                   shared: true,
                 });
               }
+              const verifiedPerm = verifiedNoopPermissions.get(binding.id);
+              if (verifiedPerm) {
+                for (const fp of verifiedPerm.footprintPaths) {
+                  footprintPaths.push({ path: path.resolve(fp.path), shared: fp.shared });
+                }
+              }
+              const verifiedSupp = verifiedNoopSupplements.get(binding.id);
+              if (verifiedSupp?.supplementRoot) {
+                for (const fileName of verifiedSupp.fileNames) {
+                  footprintPaths.push({ path: path.resolve(verifiedSupp.supplementRoot, fileName), shared: false });
+                }
+              }
             }
             targetResults.push({
               pluginId: item.pluginId,
@@ -1220,6 +1595,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
               requiredBy,
               relation,
               contributions,
+              ...(actual.reasons?.length ? { reasons: [...actual.reasons] } : {}),
               ...(actual.expectedVersion ? { expectedVersion: actual.expectedVersion } : {}),
               ...(actual.installedVersion ? { installedVersion: actual.installedVersion } : {}),
               ...(actual.installedComponentIds ? { installedComponentIds: [...actual.installedComponentIds] } : {}),
@@ -1234,15 +1610,31 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
               bindings: actual.bindings!,
               clientProducts,
               footprintPaths,
-              expectedDeployments: Object.fromEntries(actual.deploymentObservations!.map((obs) => [
-                obs.bindingId,
-                {
-                  ...(obs.after.packageVersion !== undefined ? { packageVersion: obs.after.packageVersion } : {}),
-                  ...(obs.after.packageContentDigest !== undefined ? { packageContentDigest: obs.after.packageContentDigest } : {}),
-                  ...(obs.after.packageInputDigest !== undefined ? { packageInputDigest: obs.after.packageInputDigest } : {}),
-                  ...(obs.after.nativePackageContentDigest !== undefined ? { nativePackageContentDigest: obs.after.nativePackageContentDigest } : {}),
-                },
-              ])),
+              expectedDeployments: Object.fromEntries(actual.deploymentObservations!.map((obs) => {
+                const verifiedPerm = verifiedNoopPermissions.get(obs.bindingId);
+                const verifiedSupp = verifiedNoopSupplements.get(obs.bindingId);
+                const cleanSuppDir = verifiedCleanSupplementDirs.get(obs.bindingId);
+                return [
+                  obs.bindingId,
+                  {
+                    ...(obs.after.packageVersion !== undefined ? { packageVersion: obs.after.packageVersion } : {}),
+                    ...(obs.after.packageContentDigest !== undefined ? { packageContentDigest: obs.after.packageContentDigest } : {}),
+                    ...(obs.after.packageInputDigest !== undefined ? { packageInputDigest: obs.after.packageInputDigest } : {}),
+                    ...(obs.after.nativePackageContentDigest !== undefined ? { nativePackageContentDigest: obs.after.nativePackageContentDigest } : {}),
+                    ...(verifiedPerm ? { permissions: verifiedPerm.evidence } : {}),
+                    ...(verifiedSupp ? {
+                      supplement: {
+                        inputDigest: verifiedSupp.inputDigest,
+                        outputDigest: verifiedSupp.outputDigest,
+                        fileNames: verifiedSupp.fileNames,
+                        ...(verifiedSupp.supplementRoot ? { supplementRoot: verifiedSupp.supplementRoot } : {}),
+                        ...(verifiedSupp.physicalKey ? { physicalKey: verifiedSupp.physicalKey } : {}),
+                      },
+                    } : {}),
+                    ...(cleanSuppDir ? { cleanSupplementDir: cleanSuppDir } : {}),
+                  },
+                ];
+              })),
             });
           }
           const noopReceipt: RecoveryReceipt = {
@@ -1776,7 +2168,10 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         return true;
       };
       const shrunkPluginIds = new Set<string>();
-      const genericRepreparePlugins: typeof preparedPlacements[number]['plugin'][] = [];
+      const scheduledRepreparePlugins: Array<{
+        plugin: typeof preparedPlacements[number]['plugin'];
+        scheduledPlatforms: AgentId[];
+      }> = [];
       const updatedGenericPublications = new Map(genericPublications.map((entry) => [entry.action.pluginId, entry]));
       const packageCache = runtime.packagePreparationCache ?? getCommandPackagePreparationCache(runtime.preparedArtifactRenderResults!);
       if (command !== 'uninstall' && !options.existingOnly) {
@@ -1790,8 +2185,19 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           commandPackagePlatforms.set(pluginId, healthyPlatforms);
           const packageId = getCommandPackageId(managedCommandProducerIdentity({ plugin }));
           await invalidatePreparedLifecycleCommandPackage(packageCache, packageId);
-          if (healthyPlatforms.includes('generic')) genericRepreparePlugins.push(plugin);
-          else updatedGenericPublications.delete(pluginId);
+          const healthyGeneric = healthyPlatforms.includes('generic');
+          const healthySkippedNative = healthyPlatforms.filter((platform) =>
+            platform !== 'generic'
+            && [...staticNoopCandidates].some((item) => item.pluginId === pluginId && item.target === platform));
+          const scheduledPlatforms: AgentId[] = [
+            ...(healthyGeneric ? ['generic' as const] : []),
+            ...healthySkippedNative,
+          ];
+          if (scheduledPlatforms.length > 0) {
+            scheduledRepreparePlugins.push({ plugin, scheduledPlatforms });
+          } else {
+            updatedGenericPublications.delete(pluginId);
+          }
         }
       }
       if (shrunkPluginIds.size > 0) {
@@ -1803,25 +2209,34 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           managedCommandProducerCache: runtime.managedCommandProducerCache ?? new Map(),
           env: context.env, referencePlugins, catalogReadScope, nativeObservationBatch, signal: options.signal,
         };
-        if (genericRepreparePlugins.length > 0) {
-          const reprepared = await mapInstallReads(genericRepreparePlugins, async (plugin) => {
+        if (scheduledRepreparePlugins.length > 0) {
+          const reprepared = await mapInstallReads(scheduledRepreparePlugins, async ({ plugin, scheduledPlatforms }) => {
             const id = plugin.pluginId!;
             const platforms = commandPackagePlatforms.get(id)!;
+            const representativePlatform = scheduledPlatforms.includes('generic') ? 'generic' : scheduledPlatforms[0]!;
             try {
               const { actions } = await prepareLifecycleCommandPackage({
-                plugin, platform: 'generic', platforms, cwd, context: packageContext, removing: false,
+                plugin, platform: representativePlatform, platforms, cwd, context: packageContext, removing: false,
               });
               const action = actions.find((entry) => entry.kind === 'syncManagedCommandPackage');
-              if (action) return { action, plugin, dependencies: dependencies(id) ?? [] };
+              if (action) {
+                return {
+                  action,
+                  plugin,
+                  dependencies: dependencies(id) ?? [],
+                  platforms: scheduledPlatforms,
+                };
+              }
             } catch (error) {
               if (recoveryInterruptionCode(error, options.signal)) throw error;
               const code = errorCode(error, 'commandPackagePreparationFailed');
-              for (const target of genericTargets.filter((item) => item.pluginId === id)) {
+              for (const target of nonCleanupTargets.filter((item) =>
+                item.pluginId === id && scheduledPlatforms.includes(item.agent))) {
                 if (!target.blockers.some((entry) => entry.code === code)) target.blockers.push(diagnostic(code));
               }
             }
           }, { signal: options.signal });
-          for (const plugin of genericRepreparePlugins) updatedGenericPublications.delete(plugin.pluginId!);
+          for (const { plugin } of scheduledRepreparePlugins) updatedGenericPublications.delete(plugin.pluginId!);
           for (const entry of reprepared) {
             if (entry) updatedGenericPublications.set(entry.action.pluginId, entry);
           }
@@ -1837,9 +2252,12 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
             group.preview.operationPlan ? operationPlanNativeToolChanges(group.preview.operationPlan) : []);
           child.receipt.nativeToolChanges = refreshedToolChanges.length ? refreshedToolChanges : undefined;
         }
-        const activeGeneric = [...updatedGenericPublications.values()].filter(({ action }) =>
-          commandPackagePlatforms.get(action.pluginId)?.includes('generic')
-          && genericTargets.some((target) => target.pluginId === action.pluginId && isTransitivelyUnblocked(target)));
+        const activeGeneric = [...updatedGenericPublications.values()].filter(({ action, platforms }) => {
+          const allowed = commandPackagePlatforms.get(action.pluginId) ?? [];
+          const targetPlatforms: readonly AgentId[] = platforms?.length ? platforms : ['generic'];
+          return targetPlatforms.some((platform) => allowed.includes(platform)
+            && nonCleanupTargets.some((target) => target.pluginId === action.pluginId && target.agent === platform && isTransitivelyUnblocked(target)));
+        });
         if (activeGeneric.length > 0) {
           const reviewedSources = [snapshot.user, snapshot.project].flatMap((scope) =>
             scope?.catalogOperationContext?.generationSet.sources ?? []);
@@ -1851,11 +2269,15 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           plan.genericCommandPublications = [];
         }
       } else {
-        const ready = new Set(genericTargets.filter((target) => isTransitivelyUnblocked(target)).map((target) => target.pluginId));
         const scheduled = runtime.scheduledCommandPackages;
         if (scheduled) {
-          scheduled.targets = scheduled.targets.filter(({ pluginId }) => ready.has(pluginId));
-          plan.genericCommandPublications = genericPublications.filter(({ action }) => ready.has(action.pluginId)).map(({ action }) => action);
+          const isScheduledReady = (pluginId: string, platforms: readonly AgentId[]): boolean =>
+            nonCleanupTargets.some((target) =>
+              target.pluginId === pluginId && platforms.includes(target.agent) && isTransitivelyUnblocked(target));
+          scheduled.targets = scheduled.targets.filter(({ pluginId, platforms }) => isScheduledReady(pluginId, platforms));
+          plan.genericCommandPublications = genericPublications
+            .filter(({ action, platforms }) => isScheduledReady(action.pluginId, platforms?.length ? platforms : ['generic']))
+            .map(({ action }) => action);
         }
       }
     }

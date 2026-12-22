@@ -211,6 +211,7 @@ export interface GenericCommandPublication {
   action: Extract<PublicationAction, { kind: 'syncManagedCommandPackage' }>;
   plugin: PluginMeta;
   dependencies: string[];
+  platforms?: readonly PlatformTarget[];
 }
 
 export function scheduleGenericCommandPackages(entries: readonly GenericCommandPublication[], cwd: string, env: NodeJS.ProcessEnv,
@@ -224,8 +225,9 @@ export function scheduleGenericCommandPackages(entries: readonly GenericCommandP
     recoveryActions: [`aw plugin sync ${entry.action.pluginId} --yes`],
   });
   return {
-    targets: [...packages].map(([packageId, { action, dependencies }]) => ({
-      pluginId: action.pluginId, scope: 'user', packageId, keepRevision: action.keepRevision, platforms: ['generic'], dependencies,
+    targets: [...packages].map(([packageId, { action, dependencies, platforms }]) => ({
+      pluginId: action.pluginId, scope: 'user', packageId, keepRevision: action.keepRevision,
+      platforms: platforms?.length ? [...platforms] : ['generic'], dependencies,
     })),
     evidence: entries.map(({ action }) => action),
     blocked: (_id, _scope, code, packageId) => {
