@@ -1,4 +1,4 @@
-import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
+import { isolateCodexAppDiscoveryQueries } from '../helpers/native-execution-fixture.js';
 import { describe, beforeEach, expect, it } from 'vitest';
 import { runRecovery } from '../../src/lifecycle/operation.js';
 import { execFileNativeCliRunner } from '../../src/utils/native-cli.js';
@@ -18,7 +18,6 @@ import {
   readFixtureRequirements,
   replaceCatalogSourcesConfig,
   snapshotRegularTree,
-  createCodexNativeTestRuntime,
   writeIntentRoundTripCodexPackage,
   runIntentRoundTripCliChild,
   writeDynamicRoleRenderer,
@@ -86,10 +85,8 @@ async function createIntentRoundTripFixture(nativeProviders = false) {
 }
 
 describe('five namespaced write commands', () => {
-  let defaultNativeRuntime: Awaited<ReturnType<typeof createCodexNativeTestRuntime>>;
   beforeEach(async () => {
-    installNativeTestDiscovery();
-    defaultNativeRuntime = await createCodexNativeTestRuntime(getCurrentSourceTestIsolation());
+    isolateCodexAppDiscoveryQueries();
     await fs.ensureDir(path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, '.git'));
   });
 
