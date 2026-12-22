@@ -276,6 +276,7 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer',
         'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "frame-ancestors 'none'",
       });
       response.end(html);
       return;

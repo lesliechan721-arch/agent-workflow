@@ -3,7 +3,7 @@
   "kind": "host",
   "name": "web-feedback",
   "version": "0.1.0",
-  "description": "为网页与多候选原型收集批注和图片反馈，保存为本地只读批次。",
+  "description": "为网页与多候选原型收集点选批注、细项偏好、可撤销样式/改字预览、零改写移动意图与图片反馈，保存为本地只读批次。",
   "platforms": [
     "codex",
     "claude",
@@ -25,7 +25,7 @@
   },
   "interface": {
     "displayName": "Web Feedback",
-    "shortDescription": "收集网页批注和多候选原型反馈",
+    "shortDescription": "收集网页批注、细项偏好与轻样式微调反馈",
     "capabilities": ["Skills"]
   },
   "i18n": {
@@ -67,9 +67,23 @@
       }
     ]
   },
+  "buildConfig": {
+    "cacheable": true
+  },
   "scripts": {
     "tests": {
-      "node": ["./scripts/contract.test.mjs", "./scripts/receiver.test.mjs"]
+      "node": [
+        "./scripts/contract.test.mjs",
+        "./scripts/overlay-core.test.mjs",
+        "./scripts/receiver.test.mjs"
+      ]
+    },
+    "node": {
+      "packageRoot": "./overlay",
+      "build": {
+        "runner": "node",
+        "path": "./scripts/build-overlay.mjs"
+      }
     }
   }
 }
