@@ -1,4 +1,5 @@
 [
   "scripts/contract.test.mjs",
+  "scripts/overlay-core.test.mjs",
   "scripts/receiver.test.mjs"
 ]

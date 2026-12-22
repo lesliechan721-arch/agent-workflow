@@ -660,6 +660,7 @@ test('--serve serves packed HTML in-memory without mutating disk, enforces launc
   assert.equal(okPage.headers['cache-control'], 'no-store');
   assert.equal(okPage.headers['referrer-policy'], 'no-referrer');
   assert.equal(okPage.headers['x-content-type-options'], 'nosniff');
+  assert.equal(okPage.headers['content-security-policy'], "frame-ancestors 'none'");
   assert.ok(okPage.body.includes('REV_ONE'));
   const autoPairMatch = /<script data-wf-auto-pair="1">window\.__WF_AUTO_PAIR__ = (\{[^\n]+\});<\/script>/.exec(okPage.body);
   assert.ok(autoPairMatch, 'expected tagged auto-pair script');
@@ -3813,4 +3814,67 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
   } finally {
     await rm(work, { recursive: true, force: true });
   }
+});
+
+test('receiver preserves v1 idempotency dedup, persists v2 choices with wait choiceAnswerCount, rejects input v3, and isolates disk v3 as batchCorrupted', async (t) => {
+  const { session } = await listen(t, { idleMs: 15000 });
+  const send = (payload) => http(session, '/batches', { method: 'POST', payload, headers: { Origin: 'null' } });
+
+  // 1. Historical v1 submission + retry deduplication + cross-version conflict on same key
+  const v1 = rawBatch();
+  const v1First = await send(v1);
+  assert.equal(v1First.status, 201);
+  const v1Retry = await send(v1);
+  assert.equal(v1Retry.status, 200);
+  assert.equal(v1Retry.body.deduplicated, true);
+  assert.equal(v1Retry.body.batchId, v1First.body.batchId);
+
+  const v2SameKey = { ...v1, schemaVersion: 2, choices: null, choiceAnswers: null };
+  const v2Conflict = await send(v2SameKey);
+  assert.equal(v2Conflict.status, 409);
+  assert.equal(v2Conflict.body.code, 'idempotencyConflict');
+
+  // 2. Input schemaVersion 3 rejected with 400 unsupportedSchemaVersion
+  const v3Res = await send({ ...rawBatch(), schemaVersion: 3 });
+  assert.equal(v3Res.status, 400);
+  assert.equal(v3Res.body.code, 'unsupportedSchemaVersion');
+
+  // 3. Valid v2 batch with choices + wait summary exposes choiceAnswerCount
+  const v2 = {
+    schemaVersion: 2,
+    idempotencyKey: randomUUID(),
+    source: 'offline-html',
+    title: '单页细项',
+    revision: 'r1',
+    candidates: null,
+    preference: null,
+    choices: [
+      { id: 'c1', label: '风格', mode: 'single', whenCandidate: null, options: [{ id: 'a', label: '简洁', candidateId: null }, { id: 'b', label: '紧凑', candidateId: null }] },
+      { id: 'c2', label: '配色', mode: 'single', whenCandidate: null, options: [{ id: 'x', label: '浅色', candidateId: null }, { id: 'y', label: '深色', candidateId: null }] },
+    ],
+    choiceAnswers: [
+      { dimensionId: 'c1', status: 'preferred', mode: 'single', optionIds: ['a'] },
+      { dimensionId: 'c2', status: 'unanswered' },
+    ],
+    annotations: [],
+    summaryNote: null,
+    verdictSemantics: 'feedback-only',
+  };
+  const v2Saved = await send(v2);
+  assert.equal(v2Saved.status, 201, JSON.stringify(v2Saved.body));
+  const waited = await waitForBatch(session.outDir, { cursor: 'v1:1', timeoutMs: 2000 });
+  assert.equal(waited.status, 'batch');
+  assert.equal(waited.batches.length, 1);
+  assert.equal(waited.batches[0].batchId, 'batch-002');
+  assert.equal(waited.batches[0].choiceAnswerCount, 1);
+
+  // 4. Unknown higher schemaVersion on disk -> batchCorrupted isolation & cursor advancement
+  await writeFile(
+    join(session.outDir, 'batches', 'batch-003.json'),
+    JSON.stringify({ schemaVersion: 3, batchId: 'batch-003', annotations: [] }),
+  );
+  await assert.rejects(
+    () => waitForBatch(session.outDir, { cursor: waited.cursor, timeoutMs: 2000 }),
+    (err) => err.code === 'batchCorrupted' && err.details?.cursor === 'v1:1-3' && err.details?.corruptedBatches?.[0]?.batchId === 'batch-003',
+  );
 });

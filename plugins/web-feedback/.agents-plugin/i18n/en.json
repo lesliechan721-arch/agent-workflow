@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "plugin": {
     "displayName": "Web Feedback",
-    "shortDescription": "Collect web page annotations and multi-candidate prototype feedback",
-    "description": "Collect annotations and image feedback for web pages and multi-candidate prototypes, saved as local read-only batches."
+    "shortDescription": "Collect web annotations, choice preferences, and visual tweak feedback",
+    "description": "Collect element annotations, fine-grained choice preferences, reversible style/text previews, non-destructive move intent, and image feedback for web pages and multi-candidate prototypes as local read-only batches."
   }
 }

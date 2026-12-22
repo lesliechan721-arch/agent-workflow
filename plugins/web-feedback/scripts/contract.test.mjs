@@ -9,10 +9,12 @@ import { runInNewContext } from 'node:vm';
 import { exportExtension } from '../commands/lib/extension-export.mjs';
 import { packHtml } from '../commands/lib/pack.mjs';
 import { removeFile, writeBatch } from '../commands/lib/store.mjs';
+import { bundleOverlay } from '../overlay/build.mjs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
+const sourceRoot = process.env.AW_PLUGIN_SOURCE_ROOT ? resolve(process.env.AW_PLUGIN_SOURCE_ROOT) : pluginRoot;
 const cli = join(pluginRoot, 'commands', 'cli.mjs');
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
 
@@ -486,13 +488,27 @@ test('manifest exposes five static host routes and grants only read-only command
     { argsPrefix: ['receiver', 'status'] },
     { argsPrefix: ['receiver', 'wait'] },
   ]);
-  const expectedTests = ['scripts/contract.test.mjs', 'scripts/receiver.test.mjs'];
+  const expectedTests = ['scripts/contract.test.mjs', 'scripts/overlay-core.test.mjs', 'scripts/receiver.test.mjs'];
   const agnosticUrl = new URL('test-platform-agnostic.json', metadata);
   if (manifest.scripts?.tests !== undefined || await pathExists(fileURLToPath(agnosticUrl))) {
     assert.deepEqual(manifest.scripts.tests.node, expectedTests.map((file) => './' + file));
     const platformAgnostic = JSON.parse(await readFile(agnosticUrl, 'utf8'));
     assert.deepEqual(platformAgnostic, expectedTests);
   }
+  const sourceManifest = JSON.parse(await readFile(join(sourceRoot, '.agents-plugin', 'plugin.json'), 'utf8'));
+  assert.deepEqual(sourceManifest.scripts?.node, {
+    packageRoot: './overlay',
+    build: { runner: 'node', path: './scripts/build-overlay.mjs' },
+  });
+});
+
+test('checked-in and staged overlay.js are byte-for-byte identical to deterministic overlay bundle output', async () => {
+  const overlayRoot = join(sourceRoot, 'overlay');
+  const rebuilt = await bundleOverlay({ overlayRoot });
+  const checkedIn = await readFile(join(sourceRoot, 'commands', 'assets', 'overlay.js'), 'utf8');
+  assert.equal(checkedIn, rebuilt, 'AW_PLUGIN_SOURCE_ROOT/commands/assets/overlay.js is stale; run node plugins/web-feedback/overlay/build.mjs --write');
+  const staged = await readFile(join(pluginRoot, 'commands', 'assets', 'overlay.js'), 'utf8');
+  assert.equal(staged, rebuilt, 'staged commands/assets/overlay.js diverged from deterministic bundleOverlay() output');
 });
 
 test('independent ingest processes share immutable batch numbers and a persistent key index', async (t) => {
@@ -723,6 +739,25 @@ async function waitForProcessExit(pid) {
   assert.fail(`receiver pid ${pid} did not exit cleanly`);
 }
 
+async function resolvePnpmStoreDir() {
+  const configured = process.env.npm_config_store_dir?.trim();
+  if (configured) return configured;
+  const inheritedPnpm = process.env.npm_config_user_agent?.startsWith('pnpm/') && process.env.npm_execpath?.trim()
+    ? resolve(process.env.npm_execpath.trim())
+    : null;
+  const result = await new Promise((resolveRun) => {
+    const child = inheritedPnpm
+      ? spawn(process.execPath, [inheritedPnpm, 'store', 'path'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
+      : spawn('pnpm', ['store', 'path'], { stdio: ['ignore', 'pipe', 'ignore'], shell: process.platform === 'win32', timeout: 10_000 });
+    let stdout = '';
+    child.stdout?.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.on('error', () => resolveRun(null));
+    child.on('close', (code) => resolveRun(code === 0 ? stdout.trim() : null));
+  });
+  if (result && await pathExists(result)) return result;
+  return null;
+}
+
 test('built aw CLI installs web-feedback on generic + native targets and runs all 5 command groups in isolated AW_HOME', { timeout: 60_000 }, async (t) => {
   const cliEntry = await resolveBuiltCliArtifacts();
   if (!cliEntry) {
@@ -757,6 +792,7 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     await chmod(opencodeShim, 0o755);
   }
 
+  const pnpmStoreDir = await resolvePnpmStoreDir();
   const sep = process.platform === 'win32' ? ';' : ':';
   const env = {
     ...process.env,
@@ -770,6 +806,7 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     CODEX_HOME: join(root, 'codex-home'),
     CLAUDE_CONFIG_DIR: join(root, 'claude-home'),
     PATH: `${binDir}${sep}${process.env.PATH ?? ''}`,
+    ...(pnpmStoreDir ? { npm_config_store_dir: pnpmStoreDir, npm_config_offline: 'true' } : {}),
   };
 
   const aw = (args, stdin) => runAwCli(cliEntry, args, { env, cwd: workDir, stdin });
@@ -781,10 +818,21 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
 
   // Copy authoring inputs only. The staged bundle already has a Skill receipt that catalog build regenerates.
   const pluginDir = join(workspace, 'plugins', 'web-feedback');
-  for (const input of ['.agents-plugin/plugin.json', '.agents-plugin/i18n', 'commands', 'skills', 'README.md']) {
-    await cp(join(pluginRoot, input), join(pluginDir, input), {
+  for (const input of [
+    '.agents-plugin/plugin.json',
+    '.agents-plugin/i18n',
+    'commands',
+    'skills',
+    'README.md',
+    'overlay',
+    'scripts/build-overlay.mjs',
+  ]) {
+    await cp(join(sourceRoot, input), join(pluginDir, input), {
       recursive: true,
-      filter: (source) => basename(source) !== 'aw-plugin-requirements.json',
+      filter: (source) => {
+        const name = basename(source);
+        return name !== 'aw-plugin-requirements.json' && name !== 'node_modules';
+      },
     });
   }
   const localCatalog = join(workspace, 'local-catalog');
@@ -1164,4 +1212,310 @@ test('writeBatch recovers when concurrent cleanupIndexTemps deletes active write
   assert.equal(indexesAfterConflict.some((n) => n.startsWith(sharedConflictKey + '.json.') && n.endsWith('.tmp')), false);
   assert.equal(await readFile(nonUuidSameKey, 'utf8'), 'keep-non-uuid');
   assert.equal(await readFile(otherKeyUuid, 'utf8'), 'keep-other-key');
+});
+
+test('pack --choices validates standalone and compare declarations fail-closed and injects bootstrap cleanly', async (t) => {
+  const work = await temp(t);
+  const a = join(work, 'a.html');
+  const b = join(work, 'b.html');
+  const out = join(work, 'packed.html');
+  const choicesFile = join(work, 'choices.json');
+  await writeFile(a, '<!doctype html><html><body><h1>A</h1></body></html>');
+  await writeFile(b, '<!doctype html><html><body><h1>B</h1></body></html>');
+
+  // 1. Standalone with valid flat choices
+  const standaloneChoices = [
+    { id: 'tone', label: '视觉基调', options: [{ id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }] },
+    { id: 'density', label: '信息密度', mode: 'multi', options: [{ id: 'tags', label: '标签' }, { id: 'meta', label: '元数据' }] },
+  ];
+  await writeFile(choicesFile, JSON.stringify(standaloneChoices));
+  const singleRes = await runCli(['pack', '--input', a, '--choices', choicesFile, '--out', out]);
+  assert.equal(singleRes.exit, 0, JSON.stringify(singleRes.receipt));
+  assert.equal(singleRes.receipt.choiceCount, 2);
+  const singleHtml = await readFile(out, 'utf8');
+  const singleBoot = JSON.parse(/window\.__WF_BOOTSTRAP__ = ([^\n]+);/.exec(singleHtml)[1]);
+  assert.equal(singleBoot.choices.length, 2);
+  assert.equal(singleBoot.choices[0].mode, 'single');
+
+  // 2. Compare with whenCandidate + candidateId
+  const compareChoices = [
+    {
+      id: 'filter',
+      label: '筛选区',
+      options: [
+        { id: 'a-pop', label: '方案 A 弹窗', candidateId: 'A' },
+        { id: 'b-drawer', label: '方案 B 抽屉', candidateId: 'B' },
+      ],
+    },
+    {
+      id: 'a-density',
+      label: '方案 A 密度',
+      whenCandidate: 'A',
+      options: [{ id: 'c3', label: '三行' }, { id: 'c4', label: '四行' }],
+    },
+  ];
+  await writeFile(choicesFile, JSON.stringify(compareChoices));
+  const compareRes = await runCli([
+    'pack',
+    '--candidate', `A:方案 A=${a}`,
+    '--candidate', `B:方案 B=${b}`,
+    '--choices', choicesFile,
+    '--out', out,
+  ]);
+  assert.equal(compareRes.exit, 0, JSON.stringify(compareRes.receipt));
+  assert.equal(compareRes.receipt.choiceCount, 2);
+  const sentinel = await readFile(out, 'utf8');
+
+  // 3. Missing choices file -> exit 1 inputNotFound; empty --choices "" -> fail-closed exit 2 without overwriting output
+  const missing = await runCli(['pack', '--input', a, '--choices', join(work, 'missing.json'), '--out', out]);
+  assert.equal(missing.exit, 1);
+  assert.equal(missing.receipt.code, 'inputNotFound');
+  assert.equal(await readFile(out, 'utf8'), sentinel);
+
+  const emptyChoices = await runCli(['pack', '--input', a, '--choices', '', '--out', out]);
+  assert.notEqual(emptyChoices.exit, 0, 'pack --choices "" must fail-closed');
+  assert.equal(emptyChoices.receipt.ok, false);
+  assert.equal(await readFile(out, 'utf8'), sentinel);
+
+  // 4. Invalid choices cases -> exit 2 invalidChoices with actionable diagnostics without overwriting output
+  const invalidCases = [
+    { mode: 'standalone', content: '{not json' },
+    { mode: 'standalone', content: JSON.stringify([]), expectMsg: /1\.\.20/ },
+    { mode: 'standalone', content: JSON.stringify({ dims: [] }), expectMsg: /非空数组/ },
+    { mode: 'standalone', content: JSON.stringify([{ id: 'd1', label: '非法模式', mode: 'checkbox', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }]), expectMsg: /single.*multi/ },
+    { mode: 'standalone', content: JSON.stringify([{ id: 'd1', label: '仅一项', options: [{ id: 'o1', label: '1' }] }]), expectMsg: /2\.\.20/ },
+    { mode: 'standalone', content: JSON.stringify([{ id: 'd1', label: '重复项', options: [{ id: 'o1', label: '1' }, { id: 'o1', label: '2' }] }]), expectMsg: /重复/ },
+    { mode: 'standalone', content: JSON.stringify([
+      { id: 'dup', label: '一', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] },
+      { id: 'dup', label: '二', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] },
+    ]), expectMsg: /重复/ },
+    { mode: 'standalone', content: JSON.stringify(Array.from({ length: 21 }, (_, i) => ({
+      id: `d${i}`, label: `维度${i}`, options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    }))), expectMsg: /1\.\.20/ },
+    { mode: 'standalone', content: JSON.stringify([{
+      id: 'too-many-opts', label: '过多选项', options: Array.from({ length: 21 }, (_, i) => ({ id: `o${i}`, label: `项${i}` })),
+    }]), expectMsg: /2\.\.20/ },
+    { mode: 'standalone', content: JSON.stringify([{ id: 'd1', label: '单页误用条件', whenCandidate: 'A', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }]), expectMsg: /单页模式不支持 whenCandidate/ },
+    { mode: 'standalone', content: JSON.stringify([{ id: 'd1', label: '单页误用候选', options: [{ id: 'a', label: 'A', candidateId: 'A' }, { id: 'b', label: 'B' }] }]), expectMsg: /单页模式不支持 candidateId/ },
+    { mode: 'compare', content: JSON.stringify([{ id: 'd1', label: '不存在候选条件', whenCandidate: 'Z', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }]), expectMsg: /未声明的候选 ID.*A, B/ },
+    { mode: 'compare', content: JSON.stringify([{ id: 'd1', label: '不存在候选引用', options: [{ id: 'a', label: 'A', candidateId: 'Z' }, { id: 'b', label: 'B' }] }]), expectMsg: /未声明的候选 ID.*A, B/ },
+  ];
+  for (const tc of invalidCases) {
+    await writeFile(choicesFile, tc.content);
+    const args = tc.mode === 'standalone'
+      ? ['pack', '--input', a, '--choices', choicesFile, '--out', out]
+      : ['pack', '--candidate', `A:方案 A=${a}`, '--candidate', `B:方案 B=${b}`, '--choices', choicesFile, '--out', out];
+    const res = await runCli(args);
+    assert.equal(res.exit, 2, `${tc.mode} ${tc.content}: ${JSON.stringify(res.receipt)}`);
+    assert.equal(res.receipt.code, 'invalidChoices', `${tc.mode} ${tc.content}: ${JSON.stringify(res.receipt)}`);
+    if (tc.expectMsg) {
+      assert.match(res.receipt.message, tc.expectMsg, `${tc.mode} ${tc.content}: ${res.receipt.message}`);
+    }
+    assert.equal(await readFile(out, 'utf8'), sentinel);
+  }
+});
+
+test('schemaVersion 1 preserves exact v1 payloadHash, schemaVersion 2 validates choices/tweaks/move, and unknown versions return unsupportedSchemaVersion', async (t) => {
+  const { normalizeBatch, sha256 } = await import('../commands/lib/schema.mjs');
+  const out = await temp(t);
+
+  // 1. Pre-v2 canonical hash projection stability for schemaVersion: 1
+  const v1 = payload();
+  const normalizedV1 = normalizeBatch(v1);
+  assert.equal('choices' in normalizedV1.batch, false, 'v1 projection must not gain choices key');
+  assert.equal('choiceAnswers' in normalizedV1.batch, false, 'v1 projection must not gain choiceAnswers key');
+  const expectedV1Hash = sha256(JSON.stringify({
+    schemaVersion: 1,
+    idempotencyKey: v1.idempotencyKey.toLowerCase(),
+    source: v1.source,
+    title: v1.title,
+    revision: v1.revision,
+    candidates: null,
+    preference: null,
+    annotations: normalizedV1.batch.annotations.map((item) => ({
+      id: item.id,
+      createdAt: item.createdAt,
+      pagePath: item.pagePath,
+      candidateId: item.candidateId,
+      viewport: item.viewport,
+      target: item.target,
+      comment: item.comment,
+      attachments: item.attachments.map(({ data, ...meta }) => meta),
+    })),
+    summaryNote: null,
+    verdictSemantics: 'feedback-only',
+  }));
+  assert.equal(normalizedV1.payloadHash, expectedV1Hash, 'v1 payloadHash must stay byte-identical for historical idempotency indexes');
+
+  // 1b. F11: fixed baseline golden v1 payloadHash computed from pre-v2 HEAD schema.mjs (element + area + PNG attachment + compare-shell)
+  const goldenV1 = {
+    schemaVersion: 1,
+    idempotencyKey: '11111111-2222-4333-8444-555555555555',
+    source: 'compare-shell',
+    title: 'Golden V1',
+    revision: 'r1',
+    candidates: [{ id: 'A', label: 'Plan A' }, { id: 'B', label: 'Plan B' }],
+    preference: { status: 'preferred', mode: 'single', candidateIds: ['A'] },
+    annotations: [
+      {
+        id: 'ann-el',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        pagePath: '/orders',
+        candidateId: 'A',
+        viewport: { w: 1440, h: 900 },
+        target: {
+          kind: 'element', precision: 'element', tag: 'button', role: 'button', text: 'Submit',
+          containerLabel: 'Toolbar', sourceRef: 'App.tsx:12', stableId: 'btn-submit', selectorHint: '#btn-submit',
+          rect: { x: 10, y: 20, w: 80, h: 32 }, point: { x: 50, y: 36 }, depthAdjusted: 0,
+        },
+        comment: 'Element note',
+        attachments: [{ clientId: 'att-1', filename: 'shot.png', mime: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }],
+      },
+      {
+        id: 'ann-area',
+        createdAt: '2026-01-01T00:01:00.000Z',
+        pagePath: '/orders',
+        candidateId: 'B',
+        viewport: { w: 1440, h: 900 },
+        target: {
+          kind: 'area', precision: 'area',
+          rect: { x: 100, y: 200, w: 300, h: 150 },
+          scroll: { x: 0, y: 50 },
+        },
+        comment: 'Area note',
+        attachments: [],
+      },
+    ],
+    summaryNote: 'Golden summary',
+    verdictSemantics: 'feedback-only',
+  };
+  assert.equal(
+    normalizeBatch(goldenV1).payloadHash,
+    '51cefce66dea9dd4f730de17e2ba77e893ee6756615da05284c0613a3bf68549',
+    'fixed baseline v1 golden payloadHash must stay byte-identical',
+  );
+
+  // 2. Unknown schemaVersion 3 rejected with unsupportedSchemaVersion
+  const v3Res = await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify({ ...v1, schemaVersion: 3 }));
+  assert.equal(v3Res.exit, 2);
+  assert.equal(v3Res.receipt.code, 'unsupportedSchemaVersion');
+
+  // 3. Valid schemaVersion 2 with choices, choiceAnswers, styleTweaks, textOverride & move
+  const elTarget = {
+    kind: 'element', precision: 'element', tag: 'button', role: 'button', text: '保存',
+    containerLabel: '工具栏', sourceRef: null, stableId: 'save-btn', selectorHint: '#save-btn',
+    rect: { x: 10, y: 20, w: 80, h: 32 }, point: { x: 50, y: 36 }, depthAdjusted: 0,
+  };
+  const destTarget = {
+    kind: 'element', precision: 'element', tag: 'button', role: 'button', text: '筛选',
+    containerLabel: '工具栏', sourceRef: null, stableId: 'filter-btn', selectorHint: '#filter-btn',
+    rect: { x: 120, y: 20, w: 80, h: 32 }, point: { x: 160, y: 36 }, depthAdjusted: 0,
+  };
+  const v2 = {
+    schemaVersion: 2,
+    idempotencyKey: randomUUID(),
+    source: 'compare-shell',
+    title: 'V2 完整契约',
+    revision: 'r2',
+    candidates: [{ id: 'A', label: '方案 A' }, { id: 'B', label: '方案 B' }],
+    preference: { status: 'preferred', mode: 'single', candidateIds: ['A'] },
+    choices: [
+      { id: 'dim1', label: '筛选方式', mode: 'single', whenCandidate: null, options: [{ id: 'o1', label: '弹窗', candidateId: 'A' }, { id: 'o2', label: '抽屉', candidateId: 'B' }] },
+      { id: 'dim2', label: '方案 A 密度', mode: 'single', whenCandidate: 'A', options: [{ id: 'd1', label: '紧凑', candidateId: null }, { id: 'd2', label: '宽松', candidateId: null }] },
+    ],
+    choiceAnswers: [
+      { dimensionId: 'dim1', status: 'preferred', mode: 'single', optionIds: ['o1'] },
+      { dimensionId: 'dim2', status: 'preferred', mode: 'single', optionIds: ['d1'] },
+    ],
+    annotations: [
+      {
+        id: 'ann-style',
+        createdAt: '2026-12-21T00:00:00.000Z',
+        pagePath: '/',
+        candidateId: 'A',
+        viewport: { w: 1440, h: 900 },
+        target: elTarget,
+        comment: '',
+        attachments: [],
+        styleTweaks: [{ property: 'padding', original: '8px 12px', value: '12px 16px' }],
+        textOverride: { original: '保存', value: '确认保存' },
+      },
+      {
+        id: 'ann-move',
+        createdAt: '2026-12-21T00:00:01.000Z',
+        pagePath: '/',
+        candidateId: 'A',
+        viewport: { w: 1440, h: 900 },
+        target: {
+          kind: 'move',
+          precision: 'element-to-element',
+          source: elTarget,
+          destination: destTarget,
+          relation: 'before',
+          delta: { dx: 110, dy: 0 },
+        },
+        comment: '',
+        attachments: [],
+      },
+    ],
+    summaryNote: '整体可行',
+    verdictSemantics: 'feedback-only',
+  };
+  const v2Res = await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(v2));
+  assert.equal(v2Res.exit, 0, JSON.stringify(v2Res.receipt));
+  const storedV2 = JSON.parse(await readFile(v2Res.receipt.jsonPath, 'utf8'));
+  assert.equal(storedV2.schemaVersion, 2);
+  assert.equal(storedV2.choiceAnswers.length, 2);
+  const mdV2 = await readFile(v2Res.receipt.markdownPath, 'utf8');
+  assert.match(mdV2, /## 细项偏好/);
+  assert.match(mdV2, /筛选方式：弹窗/);
+  assert.match(mdV2, /方案 A 密度：紧凑/);
+  assert.match(mdV2, /样式微调/);
+  assert.match(mdV2, /文案改字/);
+  assert.match(mdV2, /移动关系 放到前面/);
+
+  // 4. Reject hidden whenCandidate answer, non-null choiceAnswers with choices=null, styleTweaks+move mutual exclusion, invalid CSS & no-op tweak
+  const badHidden = { ...v2, idempotencyKey: randomUUID(), preference: { status: 'preferred', mode: 'single', candidateIds: ['B'] } };
+  assert.equal((await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(badHidden))).exit, 2);
+
+  const badNoChoices = { ...v2, idempotencyKey: randomUUID(), choices: null };
+  assert.equal((await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(badNoChoices))).exit, 2);
+
+  const badMutex = {
+    ...v2,
+    idempotencyKey: randomUUID(),
+    annotations: [{ ...v2.annotations[1], styleTweaks: [{ property: 'fontSize', original: '14px', value: '16px' }] }],
+  };
+  assert.equal((await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(badMutex))).exit, 2);
+
+  const badCss = {
+    ...v2,
+    idempotencyKey: randomUUID(),
+    annotations: [{ ...v2.annotations[0], styleTweaks: [{ property: 'color', original: '#000', value: 'url(javascript:alert(1))' }] }],
+  };
+  assert.equal((await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(badCss))).exit, 2);
+
+  // F6: invalid CSS syntax/bounds rejected on ingest
+  for (const [prop, val] of [
+    ['fontSize', '24.px'],
+    ['padding', '12.rem 0'],
+    ['color', 'rgb(999, 0, 0)'],
+    ['color', 'rgba(0, 0, 0, 5)'],
+    ['color', 'rgb(255, 0 0 / 0.5)'],
+    ['backgroundColor', 'hsl(120, 50% 50% / 0.5)'],
+  ]) {
+    const bad = {
+      ...v2,
+      idempotencyKey: randomUUID(),
+      annotations: [{ ...v2.annotations[0], styleTweaks: [{ property: prop, original: '14px', value: val }] }],
+    };
+    assert.equal((await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(bad))).exit, 2, `ingest must reject ${prop}: ${val}`);
+  }
+
+  const badNoop = {
+    ...v2,
+    idempotencyKey: randomUUID(),
+    annotations: [{ ...v2.annotations[0], styleTweaks: [{ property: 'padding', original: '12px 12px', value: '12px' }] }],
+  };
+  assert.equal((await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(badNoop))).exit, 2);
 });

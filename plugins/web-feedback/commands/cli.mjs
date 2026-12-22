@@ -13,6 +13,7 @@ const routes = new Map([
     input: { type: 'string' },
     candidate: { type: 'string', multiple: true },
     'selection-mode': { type: 'string' },
+    choices: { type: 'string' },
     revision: { type: 'string' },
     title: { type: 'string' },
   }],
@@ -56,19 +57,20 @@ const HELP = {
   pack: {
     topic: 'pack',
     summary: '打包单页反馈 HTML 或 ≥2 独立候选全屏 srcdoc 对比壳。',
-    usage: 'pack (--input <html-file> | --candidate "<ID>:<Label>=<html-file>" ...) --out <out.html> [--selection-mode single|multi] [--revision <id>] [--title <text>] [--json]',
+    usage: 'pack (--input <html-file> | --candidate "<ID>:<Label>=<html-file>" ...) --out <out.html> [--selection-mode single|multi] [--choices <choices.json>] [--revision <id>] [--title <text>] [--json]',
     options: [
       '--input <file>：单页 HTML 源（与 --candidate 互斥）',
       '--candidate "<ID>:<Label>=<file>"：独立候选（至少 2 次；ID 唯一且不含 : 或 =）',
       '--out <file>：输出 HTML 路径（必填）',
       '--selection-mode single|multi：多候选偏好选择模式（默认 single）',
+      '--choices <file>：可选扁平细项偏好 JSON 文件（非空数组，项为 { id, label, mode?, whenCandidate?, options: [{ id, label, candidateId? }] }；支持单页与多候选）',
       '--revision <id>：可选修订标识（如 r1）',
       '--title <text>：可选页面标题',
       '--json：输出 JSON 回执',
     ],
     examples: [
       'pack --input ./page.html --out ./feedback.html --json',
-      'pack --candidate "A:工作台=./a.html" --candidate "B:时间轴=./b.html" --selection-mode multi --out ./compare.html --json',
+      'pack --candidate "A:工作台=./a.html" --candidate "B:时间轴=./b.html" --choices ./choices.json --selection-mode multi --out ./compare.html --json',
     ],
     exitCodes: EXIT_CODES,
   },
@@ -286,6 +288,7 @@ async function run(route, values) {
         input: values.input,
         candidates: values.candidate,
         selectionMode: values['selection-mode'],
+        choices: values.choices ?? null,
         revision: values.revision,
         title: values.title,
       });

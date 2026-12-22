@@ -750,7 +750,7 @@ async function main() {
       `dblclick reset failed: before=${JSON.stringify(cmpDock0)}, reset=${JSON.stringify(cmpDockReset)}`,
     );
 
-    // Scroll & fill input inside Frame A, test ArrowRight blocked when input focused or IME composing
+    // Scroll & fill input inside Frame A, test bare ArrowRight ignored on page content & only active when switcher focused
     const frameARes = await abEval(sCompare, `(() => {
       const frameA = document.querySelector('iframe[data-candidate-id="A"]');
       const winA = frameA.contentWindow;
@@ -766,13 +766,22 @@ async function main() {
       // IME composing ArrowRight on host must NOT switch candidate
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true, isComposing: true }));
       const afterImeArrow = window.__wf.getState().activeCandidateId;
-      // Blur and switch to B via ArrowRight
+      // Bare ArrowRight on blurred body/frame MUST NOT switch candidate (only active inside switcher)
       inpA.blur();
       winA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      const afterBodyArrow = window.__wf.getState().activeCandidateId;
+      // Focus dock switcher button and press ArrowRight -> switches to B and keeps focus on active switcher button
+      const hostShadow = document.getElementById('wf-overlay-host').shadowRoot;
+      const activeCandBtn = hostShadow.querySelector('[data-wf-cand-switch="1"] .wf-cand-btn[aria-pressed="true"]');
+      activeCandBtn.focus();
+      activeCandBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true, cancelable: true }));
+      const focusedAfter = hostShadow.activeElement?.getAttribute('data-wf-cand-id') || null;
       return {
         scrollA: Math.round(winA.scrollY),
         afterInputArrow,
         afterImeArrow,
+        afterBodyArrow,
+        focusedAfter,
       };
     })()`);
     await delay(150);
@@ -780,7 +789,9 @@ async function main() {
     assert.ok(frameARes.scrollA >= 300, `expected Frame A scrollY >= 300, got ${frameARes.scrollA}`);
     assert.equal(frameARes.afterInputArrow, 'A', 'ArrowRight while candidate input focused must not switch');
     assert.equal(frameARes.afterImeArrow, 'A', 'IME ArrowRight must not switch candidate');
-    assert.equal(activeAfterSwitchB, 'B', 'ArrowRight outside input should switch A -> B');
+    assert.equal(frameARes.afterBodyArrow, 'A', 'bare ArrowRight on page content must NOT switch candidate');
+    assert.equal(activeAfterSwitchB, 'B', 'ArrowRight inside focused candidate switcher should switch A -> B');
+    assert.equal(frameARes.focusedAfter, 'B', 'focus must stay on newly active candidate switcher button');
 
     // Scroll, fill input, and create an element annotation inside Frame B
     const btnBCenter = await abEval(sCompare, `(() => {
@@ -810,9 +821,12 @@ async function main() {
     })()`);
     await delay(150);
 
-    // Switch back to A via ArrowLeft and verify Frame A preserved scrollY and input value, then annotate A
+    // Switch back to A via switcher-focused ArrowLeft and verify Frame A preserved scrollY and input value, then annotate A
     const backARes = await abEval(sCompare, `(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+      const hostShadow = document.getElementById('wf-overlay-host').shadowRoot;
+      const activeCandBtn = hostShadow.querySelector('[data-wf-cand-switch="1"] .wf-cand-btn[aria-pressed="true"]');
+      activeCandBtn.focus();
+      activeCandBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, composed: true, cancelable: true }));
       const frameA = document.querySelector('iframe[data-candidate-id="A"]');
       const frameB = document.querySelector('iframe[data-candidate-id="B"]');
       return {
@@ -874,24 +888,29 @@ async function main() {
       const connected = window.__wf.getState().receiverConnected;
       const submitBtn = shadow.querySelector('[data-wf-submit-btn="1"]');
       submitBtn.click();
-      let banner = '';
+      let toast = '';
       for (let i = 0; i < 40; i++) {
-        banner = shadow.querySelector('.wf-modal .wf-banner.is-ok')?.textContent || '';
-        if (banner.includes('batch-001')) break;
+        const toastNode = shadow.querySelector('.wf-toast');
+        if (!window.__wf.getState().summaryOpen && toastNode && !toastNode.hidden && toastNode.textContent.includes('batch-001')) {
+          toast = toastNode.textContent;
+          break;
+        }
         await new Promise((r) => setTimeout(r, 50));
       }
       return {
         hasApprovalWord: /批准|已通过/.test(modalText),
         toastHiddenOnSummaryOpen,
         connected,
-        banner,
+        toast,
+        summaryOpenAfter: window.__wf.getState().summaryOpen,
         remainingCount: window.__wf.getState().annotationCount,
       };
     })()`);
     assert.equal(pairAndSubmit.hasApprovalWord, false);
     assert.equal(pairAndSubmit.toastHiddenOnSummaryOpen, true, 'stale toast must clear when opening summary modal');
     assert.equal(pairAndSubmit.connected, true, 'file:// compare.html failed to pair with receiver over CORS+PNA');
-    assert.ok(pairAndSubmit.banner.includes('batch-001'), `unexpected submit banner: ${pairAndSubmit.banner}`);
+    assert.equal(pairAndSubmit.summaryOpenAfter, false, 'summary modal must auto-close on send success');
+    assert.ok(pairAndSubmit.toast.includes('batch-001'), `unexpected submit toast: ${pairAndSubmit.toast}`);
     assert.equal(pairAndSubmit.remainingCount, 0, 'submitted annotations should clear after delivery');
 
     const persistedCompare = JSON.parse(await readFile(join(receiverOut, 'batches', 'batch-001.json'), 'utf8'));
@@ -913,6 +932,7 @@ async function main() {
     await delay(150);
     const narrowCompare = await abEval(sCompare, `(() => {
       const shadow = document.getElementById('wf-overlay-host').shadowRoot;
+      if (!shadow.querySelector('.wf-modal')) shadow.querySelector('[data-wf-summary-btn="1"]').click();
       const dock = shadow.querySelector('[data-wf-dock="1"]');
       const dockRect = dock.getBoundingClientRect();
       const modal = shadow.querySelector('.wf-modal');
@@ -1047,18 +1067,24 @@ async function main() {
       root.querySelector('[data-wf-summary-btn="1"]').click();
       root.querySelector('[data-wf-lock-pull-btn="1"]').click();
       await new Promise((r) => setTimeout(r, 120));
-      const lockBanner = root.querySelector('.wf-banner')?.textContent || '';
+      const lockClosed = !window.__wf.getState().summaryOpen;
+      const lockToast = root.querySelector('.wf-toast')?.textContent || '';
+      // Reopen summary modal -> locked state preserved & download JSON still works
+      root.querySelector('[data-wf-summary-btn="1"]').click();
       root.querySelector('[data-wf-download-json-btn="1"]').click();
       await new Promise((r) => setTimeout(r, 80));
       const dlBanner = root.querySelector('.wf-banner')?.textContent || '';
-      return { overErr, thumbsAfterOver, exactErr, thumbsAfterExact, lockBanner, dlBanner };
+      const dlModalStayedOpen = window.__wf.getState().summaryOpen;
+      return { overErr, thumbsAfterOver, exactErr, thumbsAfterExact, lockClosed, lockToast, dlBanner, dlModalStayedOpen };
     })()`);
     assert.ok(exact10Check.overErr && exact10Check.overErr.includes('10 MiB'), `10,485,761 B must be rejected: ${JSON.stringify(exact10Check)}`);
     assert.equal(exact10Check.thumbsAfterOver, 0);
     assert.equal(exact10Check.exactErr, null);
     assert.equal(exact10Check.thumbsAfterExact, 1);
-    assert.ok(exact10Check.lockBanner.includes('已锁定'), `exact 10 MiB lock failed: ${exact10Check.lockBanner}`);
+    assert.equal(exact10Check.lockClosed, true, 'lockForPull must auto-close summary modal');
+    assert.ok(exact10Check.lockToast.includes('已锁定'), `exact 10 MiB lock toast failed: ${exact10Check.lockToast}`);
     assert.ok(exact10Check.dlBanner.includes('已下载'), `exact 10 MiB download failed: ${exact10Check.dlBanner}`);
+    assert.equal(exact10Check.dlModalStayedOpen, true, 'offline download JSON must keep summary modal open');
     const exact10Raw = await ab(sImgEdge, ['eval', 'window.__wf.exportRaw()']);
     const exact10Ingest = await runCliJson(['ingest', '--out', join(workDir, 'fb-10mib'), '--stdin'], exact10Raw);
     assert.equal(exact10Ingest.code, 0, exact10Ingest.stdout + exact10Ingest.stderr);
@@ -1106,13 +1132,20 @@ async function main() {
       root.querySelector('[data-wf-save-note="1"]').click();
       root.querySelector('[data-wf-summary-btn="1"]').click();
       root.querySelector('[data-wf-lock-pull-btn="1"]').click();
+      const closedAfterLock = !window.__wf.getState().summaryOpen;
       const k1 = window.__wf.exportRaw().idempotencyKey;
-      // Unlock and immediately re-lock without editing -> must keep same key for dedup
+      // Reopen summary modal -> sees locked state + unlock button; unlock and immediately re-lock without editing -> same key
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      const unlockLabel = root.querySelector('[data-wf-lock-pull-btn="1"]')?.textContent || '';
       root.querySelector('[data-wf-lock-pull-btn="1"]').click();
       root.querySelector('[data-wf-lock-pull-btn="1"]').click();
       const k1Same = window.__wf.exportRaw().idempotencyKey;
-      return { k1, k1Same };
+      // Reopen summary modal for Round 2 edit check
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      return { closedAfterLock, unlockLabel, k1, k1Same };
     })()`);
+    assert.equal(round1Info.closedAfterLock, true, 'lock must auto-close summary modal');
+    assert.ok(round1Info.unlockLabel.includes('解锁编辑'), `reopened locked modal must show 解锁编辑: ${round1Info.unlockLabel}`);
     assert.equal(round1Info.k1, round1Info.k1Same, 'unchanged re-lock must reuse idempotencyKey');
     const roundsOut = join(workDir, 'fb-rounds');
     const r1Raw = await ab(sRounds, ['eval', 'window.__wf.exportRaw()']);
@@ -1795,10 +1828,13 @@ async function main() {
       // Select 方案 A · 悬浮紧凑条 (0 annotations) and click 发送反馈
       modal.querySelectorAll('.wf-pref-chip')[0].click();
       modal.querySelector('[data-wf-submit-btn="1"]').click();
-      let banner = '';
+      let toast = '';
       for (let i = 0; i < 40; i++) {
-        banner = root.querySelector('.wf-modal .wf-banner.is-ok')?.textContent || '';
-        if (banner.includes('batch-001')) break;
+        const t = root.querySelector('.wf-toast');
+        if (!window.__wf.getState().summaryOpen && t && !t.hidden && t.textContent.includes('batch-001')) {
+          toast = t.textContent;
+          break;
+        }
         await new Promise((r) => setTimeout(r, 50));
       }
       return {
@@ -1811,7 +1847,8 @@ async function main() {
         submitBtnText,
         hasPairInput,
         connected,
-        banner,
+        toast,
+        summaryOpenAfter: window.__wf.getState().summaryOpen,
         hasApprovalWord: /批准|已通过/.test(modalText),
         hasBase64Jargon: modalText.includes('base64'),
       };
@@ -1829,7 +1866,8 @@ async function main() {
     assert.equal(serveUiCheck.connected, true);
     assert.equal(serveUiCheck.hasApprovalWord, false);
     assert.equal(serveUiCheck.hasBase64Jargon, false);
-    assert.ok(serveUiCheck.banner.includes('batch-001'), `expected batch-001 banner: ${serveUiCheck.banner}`);
+    assert.equal(serveUiCheck.summaryOpenAfter, false, 'auto-paired submit must auto-close summary modal');
+    assert.ok(serveUiCheck.toast.includes('batch-001'), `expected batch-001 toast: ${serveUiCheck.toast}`);
 
     // Narrow viewport (390x844): visible switcher text must STILL show 方案 A / 方案 B with zero overflow
     await ab(sServe, ['set', 'viewport', '390', '844']);
@@ -1877,7 +1915,8 @@ async function main() {
       root.querySelector('[data-wf-summary-btn="1"]').click();
       root.querySelector('[data-wf-submit-btn="1"]').click();
       for (let i = 0; i < 40; i++) {
-        if ((root.querySelector('.wf-modal .wf-banner.is-ok')?.textContent || '').includes('batch-002')) break;
+        const t = root.querySelector('.wf-toast');
+        if (!window.__wf.getState().summaryOpen && t && !t.hidden && t.textContent.includes('batch-002')) break;
         await new Promise((r) => setTimeout(r, 50));
       }
       return true;
@@ -1944,6 +1983,1454 @@ async function main() {
     const fiveLabels = await abEval(sFive, `Array.from(document.getElementById('wf-overlay-host').shadowRoot.querySelectorAll('.wf-cand-btn')).map((b) => b.innerText.trim())`);
     assert.deepEqual(fiveLabels, ['方案 A', '方案 B', '方案 C', '方案 D', '方案 E']);
     logStep('Scenario 7: --serve auto-pair + 方案 A/B UI + receiver wait + r2 revision isolation', 'auto-paired without pairCode, 方案 A/B visible on desktop+390px+5-cand, receiver wait cursor woke on batch-001/002, disk md unified, r1 draft isolated from r2');
+
+    // -------------------------------------------------------------------------
+    // Scenario 8 (Wave 2): In-page anchor nav-guard, tab arrow isolation,
+    //   cross-candidate unsaved draft preservation + dirty guard,
+    //   real blur + document pointerdown + native popover="auto" Alt+X / Alt+Click / dock pick / Esc,
+    //   and draggable composer
+    // -------------------------------------------------------------------------
+    const s8A = join(workDir, 's8-a.html');
+    const s8B = join(workDir, 's8-b.html');
+    const s8Compare = join(workDir, 's8-compare.html');
+    const s8Out = join(workDir, 's8-fb');
+    const s8BodyHtml = (label) => `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+      body{margin:0;padding:24px;min-height:2400px;font-family:sans-serif}
+      nav{display:flex;gap:12px;margin-bottom:24px}
+      .spacer{height:900px}
+      #click-pop{position:fixed;top:120px;left:120px;width:220px;padding:12px;background:#fff;border:1px solid #aaa;z-index:20}
+      #native-pop{padding:12px;border:1px solid #333;background:#fff}
+    </style></head><body>
+      <h1>${label}</h1>
+      <nav>
+        <a id="anchor-bottom" href="#sec-bottom">跳到底部章节</a>
+        <a id="empty-link" href="">空链接</a>
+        <a id="query-link" href="?tab=2">查询链接</a>
+        <a id="parent-escape" href="https://example.invalid" target="_parent">外逃链接</a>
+        <a id="custom-prevent" href="#custom">自定义阻止</a>
+      </nav>
+      <div role="tablist">
+        <button id="proto-tab-1" role="tab" aria-selected="true">标签 1</button>
+        <button id="proto-tab-2" role="tab" aria-selected="false">标签 2</button>
+      </div>
+      <button id="open-click-pop" type="button">打开点击外部关闭弹层</button>
+      <div id="click-pop" role="dialog" hidden>
+        <button id="pop-inner-item" type="button">弹层内筛选项</button>
+      </div>
+      <button id="open-native-pop" popovertarget="native-pop" type="button">打开原生 Popover</button>
+      <div id="native-pop" popover="auto">
+        <button id="native-pop-item" type="button">原生 Popover 菜单项</button>
+      </div>
+      <button id="alt-biz-btn" type="button" onclick="window.__altBizClicks++">Alt+点击业务按钮</button>
+      <input id="alt-input" type="text" placeholder="输入框防误触">
+      <div class="spacer"></div>
+      <section id="sec-bottom"><h2>底部目标章节 (${label})</h2></section>
+      <script>
+        window.__blurCount = 0;
+        window.__docPointerDowns = 0;
+        window.__popClosedCount = 0;
+        window.__nativePopToggles = [];
+        window.__altBizClicks = 0;
+        window.__customPrevented = 0;
+        window.addEventListener('blur', () => { window.__blurCount += 1; });
+        document.getElementById('custom-prevent').addEventListener('click', (e) => {
+          e.preventDefault();
+          window.__customPrevented += 1;
+        });
+        const clickPop = document.getElementById('click-pop');
+        document.getElementById('open-click-pop').addEventListener('click', (e) => {
+          e.stopPropagation();
+          clickPop.hidden = false;
+        });
+        document.addEventListener('pointerdown', (e) => {
+          window.__docPointerDowns += 1;
+          if (!clickPop.hidden && !clickPop.contains(e.target) && e.target.id !== 'open-click-pop') {
+            clickPop.hidden = true;
+            window.__popClosedCount += 1;
+          }
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && !clickPop.hidden) {
+            clickPop.hidden = true;
+            window.__popClosedCount += 1;
+          }
+        });
+        const nativePop = document.getElementById('native-pop');
+        nativePop.addEventListener('toggle', (e) => {
+          window.__nativePopToggles.push(e.newState);
+        });
+      </script>
+    </body></html>`;
+    await writeFile(s8A, s8BodyHtml('方案 A'));
+    await writeFile(s8B, s8BodyHtml('方案 B'));
+    await runCliJson([
+      'pack',
+      '--candidate', `A:方案 A=${s8A}`,
+      '--candidate', `B:方案 B=${s8B}`,
+      '--out', s8Compare,
+    ]);
+    const rxS8 = await runCliJson(['receiver', 'start', '--out', s8Out, '--serve', s8Compare, '--ttl-minutes', '2']);
+    assert.equal(rxS8.code, 0, JSON.stringify(rxS8));
+    const rxS8Session = JSON.parse(await readFile(join(s8Out, 'session.json'), 'utf8'));
+    receivers.push({ outDir: s8Out, pid: rxS8Session.pid });
+
+    const sWave2 = newSession('wave2-ux');
+    await ab(sWave2, ['open', rxS8.receipt.previewUrl]);
+    await ab(sWave2, ['set', 'viewport', '1440', '900']);
+    await delay(250);
+
+    // 8A: Switch to Plan B, click #sec-bottom (twice!), click empty/query/escape/custom-prevent links, press ←/→ on role="tab"
+    const navCheck = await abEval(sWave2, `(async () => {
+      const hostRoot = document.getElementById('wf-overlay-host').shadowRoot;
+      hostRoot.querySelectorAll('.wf-cand-btn')[1].click();
+      await new Promise((r) => setTimeout(r, 80));
+
+      const frameB = document.querySelector('iframe[data-candidate-id="B"]');
+      const winB = frameB.contentWindow;
+      const docB = frameB.contentDocument;
+
+      docB.getElementById('anchor-bottom').click();
+      await new Promise((r) => setTimeout(r, 250));
+      const scrollAfterFirst = Math.round(winB.scrollY);
+      const nestedFramesAfterFirst = docB.querySelectorAll('iframe.wf-candidate-frame').length;
+
+      // Scroll back to top and click same #sec-bottom again
+      winB.scrollTo(0, 0);
+      await new Promise((r) => setTimeout(r, 60));
+      docB.getElementById('anchor-bottom').click();
+      await new Promise((r) => setTimeout(r, 250));
+      const scrollAfterRepeat = Math.round(winB.scrollY);
+
+      // Click empty href, query href, target="_parent", and custom preventDefault link
+      docB.getElementById('empty-link').click();
+      docB.getElementById('query-link').click();
+      docB.getElementById('parent-escape').click();
+      docB.getElementById('custom-prevent').click();
+      await new Promise((r) => setTimeout(r, 120));
+
+      // Focus role="tab" inside Frame B and press ArrowLeft -> must NOT switch to A
+      const tab1 = docB.getElementById('proto-tab-1');
+      tab1.focus();
+      tab1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+      const activeAfterTabArrow = window.__wf.getState().activeCandidateId;
+
+      return {
+        activeAfterNav: window.__wf.getState().activeCandidateId,
+        scrollAfterFirst,
+        scrollAfterRepeat,
+        nestedFramesAfterFirst,
+        stillSameDoc: Boolean(frameB.contentDocument.getElementById('sec-bottom')),
+        customPrevented: winB.__customPrevented,
+        activeAfterTabArrow,
+      };
+    })()`);
+    assert.equal(navCheck.activeAfterNav, 'B', 'clicking #anchor in Plan B must stay in Plan B');
+    assert.ok(navCheck.scrollAfterFirst >= 300, `expected smooth scroll to #sec-bottom, got ${navCheck.scrollAfterFirst}`);
+    assert.ok(navCheck.scrollAfterRepeat >= 300, `repeated #sec-bottom click must scroll again, got ${navCheck.scrollAfterRepeat}`);
+    assert.equal(navCheck.nestedFramesAfterFirst, 0, 'must never load nested compare.html inside srcdoc');
+    assert.equal(navCheck.stillSameDoc, true, 'empty/query/escape links must not navigate away from candidate doc');
+    assert.equal(navCheck.customPrevented, 1, 'prototype preventDefault link handler must run untouched');
+    assert.equal(navCheck.activeAfterTabArrow, 'B', 'ArrowLeft on prototype role="tab" must NOT switch candidate');
+
+    // 8B: Popup compatibility (click-outside dialog + native popover="auto" + real blur/pointerdown)
+    //   Test dock pick button (real mouse click!), Escape exit (capture phase), Alt+X zero-click, Alt+Click gesture block, and composer drag!
+    const popPts = await abEval(sWave2, `(async () => {
+      const hostRoot = document.getElementById('wf-overlay-host').shadowRoot;
+      const frameB = document.querySelector('iframe[data-candidate-id="B"]');
+      const winB = frameB.contentWindow;
+      const docB = frameB.contentDocument;
+      winB.scrollTo(0, 0);
+      await new Promise((r) => setTimeout(r, 60));
+
+      // Open click-outside dialog & focus button inside it
+      docB.getElementById('open-click-pop').click();
+      docB.getElementById('pop-inner-item').focus();
+      winB.__blurCount = 0;
+      winB.__docPointerDowns = 0;
+      winB.__popClosedCount = 0;
+
+      const dockPickRect = hostRoot.querySelector('[data-wf-tool="element"]').getBoundingClientRect();
+      const popItemRect = docB.getElementById('pop-inner-item').getBoundingClientRect();
+      const altBtnRect = docB.getElementById('alt-biz-btn').getBoundingClientRect();
+      return {
+        dockPick: { x: Math.round(dockPickRect.left + dockPickRect.width / 2), y: Math.round(dockPickRect.top + dockPickRect.height / 2) },
+        popItem: { x: Math.round(popItemRect.left + popItemRect.width / 2), y: Math.round(popItemRect.top + popItemRect.height / 2) },
+        altBtn: { x: Math.round(altBtnRect.left + altBtnRect.width / 2), y: Math.round(altBtnRect.top + altBtnRect.height / 2) },
+      };
+    })()`);
+
+    // Real mouse click on parent dock "点选" button -> MUST NOT blur child iframe or close click-outside popup!
+    await ab(sWave2, ['mouse', 'move', String(popPts.dockPick.x), String(popPts.dockPick.y)]);
+    await ab(sWave2, ['mouse', 'down', 'left']);
+    await ab(sWave2, ['mouse', 'up', 'left']);
+    await delay(100);
+
+    const afterDockPick = await abEval(sWave2, `(async () => {
+      const frameB = document.querySelector('iframe[data-candidate-id="B"]');
+      const winB = frameB.contentWindow;
+      const docB = frameB.contentDocument;
+      const toolAfterPick = window.__wf.getState().tool;
+      const popStillOpen = !docB.getElementById('click-pop').hidden;
+      const blursAfterDockPick = winB.__blurCount;
+      const pointerDownsAfterDockPick = winB.__docPointerDowns;
+
+      // Press Escape inside frame B to exit pick tool -> capture phase must NOT close click-pop!
+      winB.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 60));
+      const toolAfterEsc = window.__wf.getState().tool;
+      const popStillOpenAfterEsc = !docB.getElementById('click-pop').hidden;
+      return { toolAfterPick, popStillOpen, blursAfterDockPick, pointerDownsAfterDockPick, toolAfterEsc, popStillOpenAfterEsc };
+    })()`);
+    assert.equal(afterDockPick.toolAfterPick, 'element');
+    assert.equal(afterDockPick.popStillOpen, true, 'clicking dock pick button must NOT close iframe click-outside popup');
+    assert.equal(afterDockPick.blursAfterDockPick, 0, 'clicking dock pick button must NOT trigger iframe window.blur');
+    assert.equal(afterDockPick.pointerDownsAfterDockPick, 0, 'clicking dock pick button must NOT leak pointerdown');
+    assert.equal(afterDockPick.toolAfterEsc, 'browse');
+    assert.equal(afterDockPick.popStillOpenAfterEsc, true, 'Escape exiting pick tool must NOT close page popup');
+
+    // F2: Focus parent dock button (NOT iframe B), hover inside native popover in iframe B, press real Alt+KeyX -> must forward to active frame without stealing focus!
+    const nativeItemPt = await abEval(sWave2, `(() => {
+      const hostRoot = document.getElementById('wf-overlay-host').shadowRoot;
+      const frameB = document.querySelector('iframe[data-candidate-id="B"]');
+      const winB = frameB.contentWindow;
+      const docB = frameB.contentDocument;
+      docB.getElementById('click-pop').hidden = true;
+      docB.getElementById('native-pop').showPopover();
+      hostRoot.querySelector('[data-wf-cand-id="B"]').focus();
+      winB.__blurCount = 0;
+      winB.__docPointerDowns = 0;
+      const fr = frameB.getBoundingClientRect();
+      const r = docB.getElementById('native-pop-item').getBoundingClientRect();
+      return { x: Math.round(fr.left + r.left + r.width / 2), y: Math.round(fr.top + r.top + r.height / 2) };
+    })()`);
+    await ab(sWave2, ['mouse', 'move', String(nativeItemPt.x), String(nativeItemPt.y)]);
+    await delay(80);
+    await ab(sWave2, ['press', 'Alt+KeyX']);
+    await delay(100);
+
+    const parentAltXRes = await abEval(sWave2, `(() => {
+      const frameB = document.querySelector('iframe[data-candidate-id="B"]');
+      const winB = frameB.contentWindow;
+      const docB = frameB.contentDocument;
+      const shadowB = docB.getElementById('wf-overlay-host').shadowRoot;
+      const opened = Boolean(shadowB.querySelector('.wf-composer-popover'));
+      const nativePopStillOpen = docB.getElementById('native-pop').matches(':popover-open');
+      const blurs = winB.__blurCount;
+      const pointerDowns = winB.__docPointerDowns;
+      if (opened) shadowB.querySelector('button[aria-label="关闭批注编辑器"]').click();
+      return { opened, nativePopStillOpen, blurs, pointerDowns };
+    })()`);
+    assert.equal(parentAltXRes.opened, true, 'F2: parent-focused Alt+X in compare mode must forward to active candidate frame');
+    assert.equal(parentAltXRes.nativePopStillOpen, true, 'F2: forwarded Alt+X must NOT close native popover="auto"');
+    assert.equal(parentAltXRes.blurs, 0, 'F2: forwarded Alt+X must NOT trigger blur');
+    assert.equal(parentAltXRes.pointerDowns, 0, 'F2: forwarded Alt+X must trigger zero pointerdown');
+
+    // Now test iframe-focused native popover="auto" + Alt+X (zero click!) -> must NOT close native popover or steal focus!
+    await abEval(sWave2, `(() => {
+      const frameB = document.querySelector('iframe[data-candidate-id="B"]');
+      const winB = frameB.contentWindow;
+      const docB = frameB.contentDocument;
+      docB.getElementById('native-pop-item').focus();
+      winB.__blurCount = 0;
+      winB.__docPointerDowns = 0;
+      return true;
+    })()`);
+    await ab(sWave2, ['mouse', 'move', String(nativeItemPt.x), String(nativeItemPt.y)]);
+    await delay(60);
+
+    const altXAndClickRes = await abEval(sWave2, `(async () => {
+      const frameB = document.querySelector('iframe[data-candidate-id="B"]');
+      const winB = frameB.contentWindow;
+      const docB = frameB.contentDocument;
+      const shadowB = docB.getElementById('wf-overlay-host').shadowRoot;
+
+      // Press Alt+X while hovering native-pop-item (zero mouse click!)
+      winB.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', altKey: true, bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 80));
+      const composerOpenedByAltX = Boolean(shadowB.querySelector('.wf-composer-popover'));
+      const nativePopStillOpen = docB.getElementById('native-pop').matches(':popover-open');
+      const blursAfterAltX = winB.__blurCount;
+      const pointerDownsAfterAltX = winB.__docPointerDowns;
+      const focusedStillInPopover = docB.activeElement === docB.getElementById('native-pop-item');
+
+      // Drag composer header and verify position moves
+      const compEl = shadowB.querySelector('.wf-composer-popover');
+      const headEl = shadowB.querySelector('[data-wf-composer-drag="1"]');
+      const compBefore = compEl.getBoundingClientRect();
+      const hr = headEl.getBoundingClientRect();
+      headEl.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 7, clientX: hr.left + 10, clientY: hr.top + 8, bubbles: true, composed: true }));
+      winB.dispatchEvent(new PointerEvent('pointermove', { pointerId: 7, clientX: hr.left + 90, clientY: hr.top + 68, bubbles: true }));
+      winB.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7, clientX: hr.left + 90, clientY: hr.top + 68, bubbles: true }));
+      const compAfter = compEl.getBoundingClientRect();
+      const draggedDelta = { dx: Math.round(compAfter.left - compBefore.left), dy: Math.round(compAfter.top - compBefore.top) };
+
+      // Close composer, test Alt+X blocked when input focused
+      shadowB.querySelector('button[aria-label="关闭批注编辑器"]').click();
+      const altInp = docB.getElementById('alt-input');
+      altInp.focus();
+      altInp.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', altKey: true, bubbles: true, cancelable: true }));
+      const openedInInput = Boolean(shadowB.querySelector('.wf-composer-popover'));
+      altInp.blur();
+
+      // Test Alt+Click on alt-biz-btn -> intercepts pointerdown+click without running onclick or stealing focus
+      const btn = docB.getElementById('alt-biz-btn');
+      const br = btn.getBoundingClientRect();
+      const bx = Math.round(br.left + br.width / 2);
+      const by = Math.round(br.top + br.height / 2);
+      btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, altKey: true, pointerId: 9, clientX: bx, clientY: by, bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new MouseEvent('mousedown', { button: 0, altKey: true, clientX: bx, clientY: by, bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new PointerEvent('pointerup', { button: 0, altKey: true, pointerId: 9, clientX: bx, clientY: by, bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new MouseEvent('mouseup', { button: 0, altKey: true, clientX: bx, clientY: by, bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new MouseEvent('click', { button: 0, altKey: true, clientX: bx, clientY: by, bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 80));
+      const composerOpenedByAltClick = Boolean(shadowB.querySelector('.wf-composer-popover'));
+      const altBizClicks = winB.__altBizClicks;
+      const activeIsOverlayAfterAltClick = docB.activeElement === docB.getElementById('wf-overlay-host');
+
+      return {
+        composerOpenedByAltX,
+        nativePopStillOpen,
+        blursAfterAltX,
+        pointerDownsAfterAltX,
+        focusedStillInPopover,
+        draggedDelta,
+        openedInInput,
+        composerOpenedByAltClick,
+        altBizClicks,
+        activeIsOverlayAfterAltClick,
+      };
+    })()`);
+    assert.equal(altXAndClickRes.composerOpenedByAltX, true, 'Alt+X must open composer');
+    assert.equal(altXAndClickRes.nativePopStillOpen, true, 'Alt+X must NOT close native popover="auto"');
+    assert.equal(altXAndClickRes.blursAfterAltX, 0, 'Alt+X must NOT trigger blur');
+    assert.equal(altXAndClickRes.pointerDownsAfterAltX, 0, 'Alt+X must trigger zero pointerdown');
+    assert.equal(altXAndClickRes.focusedStillInPopover, true, 'Alt+X must NOT steal focus from popover');
+    assert.ok(altXAndClickRes.draggedDelta.dx >= 60 && altXAndClickRes.draggedDelta.dy >= 40, `composer drag failed: ${JSON.stringify(altXAndClickRes.draggedDelta)}`);
+    assert.equal(altXAndClickRes.openedInInput, false, 'Alt+X must be disabled when input is focused');
+    assert.equal(altXAndClickRes.composerOpenedByAltClick, true, 'Alt+Click must open composer');
+    assert.equal(altXAndClickRes.altBizClicks, 0, 'Alt+Click must block business button click');
+    assert.equal(altXAndClickRes.activeIsOverlayAfterAltClick, false, 'Alt+Click must NOT steal focus on initial open');
+
+    // 8C: Cross-candidate unsaved draft preservation + aggregate dirty check on opening summary modal
+    const draftGuardRes = await abEval(sWave2, `(async () => {
+      const hostRoot = document.getElementById('wf-overlay-host').shadowRoot;
+      const frameB = document.querySelector('iframe[data-candidate-id="B"]');
+      const shadowB = frameB.contentDocument.getElementById('wf-overlay-host').shadowRoot;
+
+      // Type unsaved draft text into Frame B's open composer
+      const taB = shadowB.querySelector('.wf-composer-popover textarea');
+      taB.value = '方案 B 未保存草稿文本';
+      taB.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 60));
+
+      // Switch to Plan A -> Plan B's composer must stay alive, and Plan A has no open composer
+      hostRoot.querySelectorAll('.wf-cand-btn')[0].click();
+      await new Promise((r) => setTimeout(r, 80));
+      const bTextStillAliveWhileOnA = shadowB.querySelector('.wf-composer-popover textarea')?.value || null;
+
+      // While on Plan A, click 完成/发送 -> dirty guard dialog must appear (blocking summary modal)
+      hostRoot.querySelector('[data-wf-summary-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const dirtyGuardShown = Boolean(hostRoot.querySelector('[data-wf-dirty-guard="1"]'));
+      const summaryBlocked = !window.__wf.getState().summaryOpen;
+
+      // Click 返回保存 -> must jump back to Plan B with draft text intact
+      hostRoot.querySelector('[data-wf-dirty-return="1"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      const activeAfterReturn = window.__wf.getState().activeCandidateId;
+      const bTextAfterReturn = shadowB.querySelector('.wf-composer-popover textarea')?.value || null;
+
+      // Click 完成/发送 again and choose 放弃全部未保存编辑并打开汇总
+      hostRoot.querySelector('[data-wf-summary-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      hostRoot.querySelector('[data-wf-dirty-discard="1"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      const summaryOpenAfterDiscard = window.__wf.getState().summaryOpen;
+      const bComposerClosedAfterDiscard = !shadowB.querySelector('.wf-composer-popover');
+
+      return {
+        bTextStillAliveWhileOnA,
+        dirtyGuardShown,
+        summaryBlocked,
+        activeAfterReturn,
+        bTextAfterReturn,
+        summaryOpenAfterDiscard,
+        bComposerClosedAfterDiscard,
+      };
+    })()`);
+    assert.equal(draftGuardRes.bTextStillAliveWhileOnA, '方案 B 未保存草稿文本', 'switching B -> A must preserve unsaved composer in B');
+    assert.equal(draftGuardRes.dirtyGuardShown, true, 'opening summary with dirty frame draft must show dirty guard');
+    assert.equal(draftGuardRes.summaryBlocked, true, 'dirty guard must pause before opening summary');
+    assert.equal(draftGuardRes.activeAfterReturn, 'B', '返回保存 must switch to dirty candidate B');
+    assert.equal(draftGuardRes.bTextAfterReturn, '方案 B 未保存草稿文本', 'unsaved draft text must remain intact after returning');
+    assert.equal(draftGuardRes.summaryOpenAfterDiscard, true, 'discarding dirty drafts must open summary modal');
+    assert.equal(draftGuardRes.bComposerClosedAfterDiscard, true, 'discarding dirty drafts must close frame composer');
+
+    assert.equal((await abErrors(sWave2)).length, 0, 'Wave 2 scenario had page errors');
+    assert.equal((await abConsoleErrors(sWave2)).length, 0, 'Wave 2 scenario had console errors');
+    logStep('Scenario 8: Wave 2 nav-guard, tab arrow isolation, popup Alt+X/Alt+Click/dock pick, composer drag & draft guard', 'all checks green with 0 blurs/reloads/errors');
+
+    // -------------------------------------------------------------------------
+    // Scenario 9 (Wave 3): pack --choices (compare + standalone), dual-column desktop modal,
+    //   whenCandidate hide/exclude/restore, 查看方案 jump, <=860px single-column collapse, schemaVersion 2 submit
+    // -------------------------------------------------------------------------
+    const s9A = join(workDir, 's9-a.html');
+    const s9B = join(workDir, 's9-b.html');
+    const s9ChoicesFile = join(workDir, 's9-choices.json');
+    const s9Compare = join(workDir, 's9-compare.html');
+    const s9Out = join(workDir, 's9-fb');
+    await writeFile(s9A, '<!doctype html><html lang="zh-CN"><body><h1>方案 A 布局</h1></body></html>');
+    await writeFile(s9B, '<!doctype html><html lang="zh-CN"><body><h1>方案 B 布局</h1></body></html>');
+    await writeFile(s9ChoicesFile, JSON.stringify([
+      {
+        id: 'filter',
+        label: '筛选区交互',
+        mode: 'single',
+        options: [
+          { id: 'pop', label: '方案 A · 弹窗筛选', candidateId: 'A' },
+          { id: 'drawer', label: '方案 B · 抽屉筛选', candidateId: 'B' },
+        ],
+      },
+      {
+        id: 'a-density',
+        label: '方案 A 密度',
+        mode: 'single',
+        whenCandidate: 'A',
+        options: [
+          { id: 'compact', label: '紧凑三行' },
+          { id: 'standard', label: '标准四行' },
+        ],
+      },
+      {
+        id: 'extras',
+        label: '保留特性',
+        mode: 'multi',
+        options: [
+          { id: 'tags', label: '状态徽章' },
+          { id: 'shortcuts', label: '快捷键提示' },
+        ],
+      },
+    ]));
+    const s9Pack = await runCliJson([
+      'pack',
+      '--candidate', `A:宽幅双列=${s9A}`,
+      '--candidate', `B:窄幅抽屉=${s9B}`,
+      '--choices', s9ChoicesFile,
+      '--revision', 'r1',
+      '--out', s9Compare,
+    ]);
+    assert.equal(s9Pack.code, 0, JSON.stringify(s9Pack));
+    assert.equal(s9Pack.receipt.choiceCount, 3);
+
+    const rxS9 = await runCliJson(['receiver', 'start', '--out', s9Out, '--serve', s9Compare, '--ttl-minutes', '2']);
+    assert.equal(rxS9.code, 0, JSON.stringify(rxS9));
+    const rxS9Session = JSON.parse(await readFile(join(s9Out, 'session.json'), 'utf8'));
+    receivers.push({ outDir: s9Out, pid: rxS9Session.pid });
+
+    const sWave3 = newSession('wave3-choices');
+    await ab(sWave3, ['open', rxS9.receipt.previewUrl]);
+    await ab(sWave3, ['set', 'viewport', '1440', '900']);
+    await delay(250);
+
+    const choicesDesktop = await abEval(sWave3, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+
+      const modal = root.querySelector('.wf-modal');
+      const isDualCol = modal.classList.contains('is-dual-col');
+      const cols = Array.from(root.querySelectorAll('.wf-modal-col'));
+      const leftRect = cols[0].getBoundingClientRect();
+      const rightRect = cols[1].getBoundingClientRect();
+      const sideBySideDesktop = rightRect.left >= leftRect.right - 2;
+      const countInitial = root.querySelector('[data-wf-choices-count="1"]').textContent.trim();
+      const hasCondInitially = Boolean(root.querySelector('[data-wf-choice-dim="a-density"]'));
+
+      // Select Plan A -> conditional dimension appears
+      root.querySelector('[data-wf-pref-cand="A"]').click();
+      const hasCondOnA = Boolean(root.querySelector('[data-wf-choice-dim="a-density"]'));
+      root.querySelector('[data-wf-choice-opt="filter:pop"]').click();
+      root.querySelector('[data-wf-choice-opt="a-density:compact"]').click();
+      root.querySelector('[data-wf-choice-opt="extras:tags"]').click();
+      root.querySelector('[data-wf-choice-opt="extras:shortcuts"]').click();
+      const countAfterPickA = root.querySelector('[data-wf-choices-count="1"]').textContent.trim();
+
+      // Switch preference to Plan B -> a-density hides & MUST be absent from exportRaw + offline Markdown!
+      root.querySelector('[data-wf-pref-cand="B"]').click();
+      const hasCondOnB = Boolean(root.querySelector('[data-wf-choice-dim="a-density"]'));
+      const countOnB = root.querySelector('[data-wf-choices-count="1"]').textContent.trim();
+      const rawOnB = window.__wf.exportRaw();
+      Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('预览 Markdown')).click();
+      const mdOnB = root.querySelector('.wf-md-preview').textContent;
+
+      // Switch preference back to Plan A -> hidden draft MUST restore automatically!
+      root.querySelector('[data-wf-pref-cand="A"]').click();
+      const condRestoredPressed = root.querySelector('[data-wf-choice-opt="a-density:compact"]')?.getAttribute('aria-pressed');
+
+      // F3: Click 查看方案 ↗ for ALREADY ACTIVE candidate A -> must close AND remove summary modal DOM!
+      root.querySelector('[data-wf-view-cand="A"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const afterViewSameCand = {
+        active: window.__wf.getState().activeCandidateId,
+        summaryOpen: window.__wf.getState().summaryOpen,
+        modalDomPresent: Boolean(root.querySelector('.wf-modal')),
+      };
+
+      // Reopen summary and click 查看方案 ↗ for B -> closes modal and switches candidate to B
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      root.querySelector('[data-wf-view-cand="B"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const afterViewCand = {
+        active: window.__wf.getState().activeCandidateId,
+        summaryOpen: window.__wf.getState().summaryOpen,
+        modalDomPresent: Boolean(root.querySelector('.wf-modal')),
+      };
+
+      // Reopen summary modal & submit v2 payload to receiver
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      root.querySelector('[data-wf-submit-btn="1"]').click();
+      let toast = '';
+      for (let i = 0; i < 40; i++) {
+        const t = root.querySelector('.wf-toast');
+        if (!window.__wf.getState().summaryOpen && t && !t.hidden && t.textContent.includes('batch-001')) {
+          toast = t.textContent;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return {
+        isDualCol,
+        sideBySideDesktop,
+        countInitial,
+        hasCondInitially,
+        hasCondOnA,
+        countAfterPickA,
+        hasCondOnB,
+        countOnB,
+        rawOnBAnswerDims: rawOnB.choiceAnswers.map((a) => a.dimensionId),
+        mdOnBHasHiddenDim: mdOnB.includes('方案 A 密度'),
+        condRestoredPressed,
+        afterViewSameCand,
+        afterViewCand,
+        toast,
+      };
+    })()`);
+    assert.equal(choicesDesktop.isDualCol, true);
+    assert.equal(choicesDesktop.sideBySideDesktop, true, 'desktop dual-column modal must place columns side by side');
+    assert.equal(choicesDesktop.countInitial, '已选 0 / 2');
+    assert.equal(choicesDesktop.hasCondInitially, false);
+    assert.equal(choicesDesktop.hasCondOnA, true);
+    assert.equal(choicesDesktop.countAfterPickA, '已选 3 / 3');
+    assert.equal(choicesDesktop.hasCondOnB, false);
+    assert.equal(choicesDesktop.countOnB, '已选 2 / 2');
+    assert.deepEqual(choicesDesktop.rawOnBAnswerDims, ['filter', 'extras'], 'hidden whenCandidate dim must be excluded from payload');
+    assert.equal(choicesDesktop.mdOnBHasHiddenDim, false, 'hidden whenCandidate dim must be excluded from offline Markdown');
+    assert.equal(choicesDesktop.condRestoredPressed, 'true', 'switching back to Plan A must restore hidden draft');
+    assert.deepEqual(choicesDesktop.afterViewSameCand, { active: 'A', summaryOpen: false, modalDomPresent: false }, 'F3: 查看方案 ↗ for active candidate must remove summary modal DOM');
+    assert.deepEqual(choicesDesktop.afterViewCand, { active: 'B', summaryOpen: false, modalDomPresent: false });
+    assert.ok(choicesDesktop.toast.includes('batch-001'));
+
+    const persistedS9 = JSON.parse(await readFile(join(s9Out, 'batches', 'batch-001.json'), 'utf8'));
+    assert.equal(persistedS9.schemaVersion, 2);
+    assert.equal(persistedS9.choiceAnswers.length, 3);
+    assert.deepEqual(persistedS9.choiceAnswers[1], { dimensionId: 'a-density', status: 'preferred', mode: 'single', optionIds: ['compact'] });
+    assert.deepEqual(persistedS9.choiceAnswers[2], { dimensionId: 'extras', status: 'preferred', mode: 'multi', optionIds: ['tags', 'shortcuts'] });
+
+    // Responsive check at 768x900 (<=860px): dual-column folds into single column with 0 overflow
+    await ab(sWave3, ['set', 'viewport', '768', '900']);
+    await delay(100);
+    const narrowChoices = await abEval(sWave3, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      const cols = Array.from(root.querySelectorAll('.wf-modal-col'));
+      const r0 = cols[0].getBoundingClientRect();
+      const r1 = cols[1].getBoundingClientRect();
+      return {
+        stackedSingleCol: r1.top >= r0.bottom - 2,
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    })()`);
+    assert.equal(narrowChoices.stackedSingleCol, true, '<=860px dual-column modal must fold into single column');
+    assert.equal(narrowChoices.overflow, false);
+
+    // Standalone single-page + --choices
+    const s9SingleChoices = join(workDir, 's9-single-choices.json');
+    const s9SingleHtml = join(workDir, 's9-single.html');
+    await writeFile(s9SingleChoices, JSON.stringify([
+      { id: 'theme', label: '主题风格', options: [{ id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }] },
+    ]));
+    assert.equal((await runCliJson(['pack', '--input', s9A, '--choices', s9SingleChoices, '--out', s9SingleHtml])).code, 0);
+    const sWave3Single = newSession('wave3-single');
+    await ab(sWave3Single, ['open', pathToFileURL(s9SingleHtml).href]);
+    await ab(sWave3Single, ['set', 'viewport', '1280', '800']);
+    const singleChoicesRes = await abEval(sWave3Single, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      const hasPrefSection = Boolean(root.querySelector('[data-wf-pref-section="1"]'));
+      root.querySelector('[data-wf-choice-opt="theme:dark"]').click();
+      const raw = window.__wf.exportRaw();
+      return { hasPrefSection, schemaVersion: raw.schemaVersion, choiceAnswers: raw.choiceAnswers };
+    })()`);
+    assert.equal(singleChoicesRes.hasPrefSection, false, 'standalone mode with --choices must hide candidate preference');
+    assert.equal(singleChoicesRes.schemaVersion, 2);
+    assert.deepEqual(singleChoicesRes.choiceAnswers, [{ dimensionId: 'theme', status: 'preferred', mode: 'single', optionIds: ['dark'] }]);
+
+    assert.equal((await abErrors(sWave3)).length, 0);
+    assert.equal((await abConsoleErrors(sWave3)).length, 0);
+    logStep('Scenario 9: Wave 3 --choices, dual-column summary, whenCandidate hide/restore & schemaVersion 2', 'desktop 2-col + 768px 1-col + standalone + compare v2 persisted');
+
+    // -------------------------------------------------------------------------
+    // Scenario 10: Wave 4 style/text tweaks (strict CSP + open Shadow DOM + single Text node safe restore
+    //   + hidden rescue placeholder + unified compareOriginal + draft replay pagePath guard)
+    //   AND zero-DOM-mutation move intent (dual entry + mutual exclusion + cycle guard + candidate switch cancel)
+    // -------------------------------------------------------------------------
+    let r2DupVariant = false;
+    const s10StrictSrv = await listenServer((req, res) => {
+      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'unsafe-inline'; style-src 'none'; require-trusted-types-for 'script'");
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      if (req.url === '/other-page') {
+        res.end(`<!doctype html><html><body>
+          <button id="tweak-btn" data-testid="tweak-btn">另一页同名按钮</button>
+          <div id="other-hide" style="width:120px;height:40px">他页可隐藏元素</div>
+        </body></html>`);
+        return;
+      }
+      if (req.url === '/r2-repro') {
+        res.end(`<!doctype html><html><body>
+          <main>
+            ${r2DupVariant ? '<button data-testid="action">Delete Account</button>' : ''}
+            <button data-testid="action">Save Draft</button>
+            <button id="r2-hide" data-testid="r2-hide">Hide Other</button>
+            <p id="r2-lbl">${r2DupVariant ? '<span>Before</span>' : 'Before'}</p>
+          </main>
+        </body></html>`);
+        return;
+      }
+      res.end(`<!doctype html><html><body>
+        <main>
+          <button id="tweak-btn" data-testid="tweak-btn">提交订单</button>
+          <div id="multi-child"><span>子元素</span>附文</div>
+          <div id="shadow-host"></div>
+          <canvas id="s10-canvas" width="120" height="40"></canvas>
+          <button id="hide-me" data-testid="hide-me">临时隐藏目标</button>
+          <div id="pricing-card"><div class="badge">限时优惠</div></div>
+          <div id="flex-box"><span>甲</span><span>乙</span></div>
+          <h2 id="host-mutated" data-testid="host-mutated">旧标题</h2>
+        </main>
+        <script>
+          const flexSheet = new CSSStyleSheet();
+          flexSheet.replaceSync('#flex-box { display: flex; gap: 12px; width: 200px; height: 40px; }');
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, flexSheet];
+          const sh = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
+          const sb = document.createElement('button');
+          sb.id = 'shadow-btn';
+          sb.textContent = 'Shadow 按钮';
+          sh.appendChild(sb);
+          window.__wfOriginalTextNode = document.getElementById('tweak-btn').firstChild;
+          window.__wfMutateHostHeading = () => {
+            document.getElementById('host-mutated').firstChild.nodeValue = '宿主框架更新后的标题';
+          };
+        </script>
+      </body></html>`);
+    });
+    servers.push(s10StrictSrv);
+
+    const sWave4A = newSession('wave4-style-csp');
+    await ab(sWave4A, ['--init-script', OVERLAY_PATH, 'open', `${s10StrictSrv.origin}/orders`]);
+    await ab(sWave4A, ['set', 'viewport', '1280', '860']);
+    await delay(150);
+
+    const s10StyleRes = await abEval(sWave4A, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const pickAt = (el) => {
+        const r = el.getBoundingClientRect();
+        const x = Math.round(r.left + r.width / 2);
+        const y = Math.round(r.top + r.height / 2);
+        root.querySelector('[data-wf-tool="element"]').click();
+        const mask = root.querySelector('.wf-capture-mask');
+        mask.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1 }));
+        mask.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1 }));
+      };
+
+      // 1. Canvas region-fallback disables style/text tweaks with short hint
+      pickAt(document.getElementById('s10-canvas'));
+      const canvasToggleDisabled = root.querySelector('[data-wf-tweak-toggle="1"]').disabled;
+      const canvasHint = root.querySelector('[data-wf-tweak-disabled-hint="1"]')?.textContent || '';
+      root.querySelector('button[aria-label="关闭批注编辑器"]').click();
+
+      // 2. Multi-child disables text override while allowing style tweaks
+      pickAt(document.getElementById('multi-child'));
+      const toggleBtn0 = root.querySelector('[data-wf-tweak-toggle="1"]');
+      const defaultCollapsed = toggleBtn0.getAttribute('aria-expanded');
+      toggleBtn0.click();
+      const multiChildTextDisabled = root.querySelector('[data-wf-tweak-input="text"]').disabled;
+      root.querySelector('button[aria-label="关闭批注编辑器"]').click();
+
+      // 3. Normal button under strict style-src 'none' + Trusted Types: live preview, cancel revert, then zero-comment save
+      const btn = document.getElementById('tweak-btn');
+      const origFontSize = getComputedStyle(btn).fontSize;
+      pickAt(btn);
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const fsInp = root.querySelector('[data-wf-tweak-input="fontSize"]');
+      fsInp.value = '24px';
+      fsInp.dispatchEvent(new Event('input', { bubbles: true }));
+      const txtInp = root.querySelector('[data-wf-tweak-input="text"]');
+      txtInp.value = '立即下单';
+      txtInp.dispatchEvent(new Event('input', { bubbles: true }));
+      const previewFontSize = getComputedStyle(btn).fontSize;
+      const previewText = btn.textContent;
+      const preservedTextNodeIdentity = btn.firstChild === window.__wfOriginalTextNode;
+      // Cancel MUST revert BOTH style & text preview
+      root.querySelector('button[aria-label="关闭批注编辑器"]').click();
+      const revertedFontSize = getComputedStyle(btn).fontSize;
+      const revertedText = btn.textContent;
+
+      // Re-open, apply tweaks, save with ZERO comment
+      pickAt(btn);
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const fsInp2 = root.querySelector('[data-wf-tweak-input="fontSize"]');
+      fsInp2.value = '26px';
+      fsInp2.dispatchEvent(new Event('input', { bubbles: true }));
+      const txtInp2 = root.querySelector('[data-wf-tweak-input="text"]');
+      txtInp2.value = '马上提交';
+      txtInp2.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      const afterZeroCommentCount = window.__wf.getState().annotationCount;
+      const savedFontSize = getComputedStyle(btn).fontSize;
+      const savedText = btn.textContent;
+
+      // 4. Open Shadow DOM button style preview via ShadowRoot adoptedStyleSheets
+      const shadowHost = document.getElementById('shadow-host');
+      const shadowBtn = shadowHost.shadowRoot.getElementById('shadow-btn');
+      pickAt(shadowBtn);
+      // F9-2: opening composer immediately after saving clears transient toast
+      const toastHiddenOnReopen = root.querySelector('.wf-toast')?.hidden === true;
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const radInp = root.querySelector('[data-wf-tweak-input="borderRadius"]');
+      radInp.value = '16px';
+      radInp.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      const shadowRadius = getComputedStyle(shadowBtn).borderRadius;
+      const shadowAdoptedCount = shadowHost.shadowRoot.adoptedStyleSheets.length;
+
+      // F2-2: re-picking an element with existing tweaks via Alt+X must NOT steal focus
+      btn.focus();
+      const btnR = btn.getBoundingClientRect();
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: Math.round(btnR.left + btnR.width / 2), clientY: Math.round(btnR.top + btnR.height / 2), bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', altKey: true, bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 60));
+      const reeditAltXNoFocusSteal = document.activeElement === btn;
+      // F5-2: dirty composer must not be overwritten by clicking 整页
+      const reeditTa = root.querySelector('.wf-composer-popover textarea');
+      reeditTa.value = '未保存草稿保护测试';
+      reeditTa.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-tool="page"]').click();
+      const dirtyPreservedAfterPageClick = root.querySelector('.wf-composer-popover textarea')?.value === '未保存草稿保护测试';
+      root.querySelector('button[aria-label="关闭批注编辑器"]').click();
+
+      // 5. Hidden element (display: none) + in-place rescue placeholder + F9-1 pin anchored to top-right + unified compareOriginal from summary modal
+      const hideBtn = document.getElementById('hide-me');
+      pickAt(hideBtn);
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const dispSw = root.querySelector('[data-wf-tweak-input="display"]');
+      dispSw.checked = true;
+      dispSw.dispatchEvent(new Event('change', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+      const hiddenDisplay = getComputedStyle(hideBtn).display;
+      const rescueCountPreview = root.querySelectorAll('[data-wf-restore-hidden]').length;
+      const rescueBoxRect = root.querySelector('.wf-rescue-box')?.getBoundingClientRect();
+      const hidePinWraps = Array.from(root.querySelectorAll('.wf-pin-wrap'));
+      const hidePinRect = hidePinWraps[hidePinWraps.length - 1]?.getBoundingClientRect();
+      const hiddenPinNearTopRight = Boolean(
+        rescueBoxRect && hidePinRect
+        && Math.abs(hidePinRect.left - rescueBoxRect.right) <= 20
+        && Math.abs(hidePinRect.top - rescueBoxRect.top) <= 20,
+      );
+
+      // Open summary modal -> click 对比原貌 -> collapses to bottom contrast bar & toggles ALL 3 (style, text, hidden rescue)
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      root.querySelector('[data-wf-compare-orig="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+      const hasContrastBar = Boolean(root.querySelector('[data-wf-contrast-bar="1"]'));
+      const origCompareFs = getComputedStyle(btn).fontSize;
+      const origCompareText = btn.textContent;
+      const origCompareShadowRadius = getComputedStyle(shadowBtn).borderRadius;
+      const origCompareHideDisp = getComputedStyle(hideBtn).display;
+      const rescueCountOriginal = root.querySelectorAll('[data-wf-restore-hidden]').length;
+
+      // F9-3: Return to summary while in original mode -> clicking 恢复预览 toggles compareOriginalMode back to false without re-collapsing!
+      root.querySelector('[data-wf-back-to-summary="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+      root.querySelector('.wf-modal [data-wf-compare-orig="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+      const summaryRestorePreviewWorked = Boolean(
+        !window.__wf.getState().compareOriginalMode
+        && window.__wf.getState().summaryOpen
+        && Boolean(root.querySelector('.wf-modal')),
+      );
+      const backToPreviewFs = getComputedStyle(btn).fontSize;
+      const backToPreviewHideDisp = getComputedStyle(hideBtn).display;
+      const modalRestored = Boolean(root.querySelector('.wf-modal'));
+      root.querySelector('button[aria-label="关闭汇总卡"]').click();
+
+      // Click in-place rescue button to restore #hide-me display
+      root.querySelector('[data-wf-restore-hidden]').click();
+      await new Promise((r) => setTimeout(r, 40));
+      const restoredHideDisp = getComputedStyle(hideBtn).display;
+
+      // F5-5: Hide flex container, re-edit from quick-list -> gap input must remain enabled (recomputed from restored baseline display:flex)
+      const flexBox = document.getElementById('flex-box');
+      pickAt(flexBox);
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const flexDisp = root.querySelector('[data-wf-tweak-input="display"]');
+      flexDisp.checked = true;
+      flexDisp.dispatchEvent(new Event('change', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+      root.querySelector('[data-wf-list-toggle="1"]').click();
+      const editBtns = Array.from(root.querySelectorAll('.wf-list-popover button[aria-label="编辑批注"]'));
+      editBtns[editBtns.length - 1].click();
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const hiddenFlexGapDisabled = root.querySelector('[data-wf-tweak-input="gap"]').disabled;
+      root.querySelector('button[aria-label="关闭批注编辑器"]').click();
+      // Restore flexBox so annotation count stays clean
+      root.querySelector('[data-wf-restore-hidden]').click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // F1 (ancestor child): Hide #pricing-card .badge -> reload must hide ONLY .badge, NOT #pricing-card!
+      const badgeEl = document.querySelector('#pricing-card .badge');
+      pickAt(badgeEl);
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const badgeDisp = root.querySelector('[data-wf-tweak-input="display"]');
+      badgeDisp.checked = true;
+      badgeDisp.dispatchEvent(new Event('change', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // 6. Host-mutated Text node protection: edit #host-mutated, host mutates text, delete annotation -> host update preserved!
+      const h2 = document.getElementById('host-mutated');
+      pickAt(h2);
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const h2Txt = root.querySelector('[data-wf-tweak-input="text"]');
+      h2Txt.value = '草稿标题';
+      h2Txt.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      const rawBeforeDelete = window.__wf.exportRaw();
+      const h2AnnId = rawBeforeDelete.annotations.find((a) => a.target.stableId === 'host-mutated').id;
+      window.__wfMutateHostHeading();
+      root.querySelector('[data-wf-list-toggle="1"]').click();
+      const delBtns = Array.from(root.querySelectorAll('.wf-list-popover button[aria-label="删除批注"]'));
+      delBtns[delBtns.length - 1].click();
+      const h2AfterDelete = h2.textContent;
+      root.querySelector('button[aria-label="关闭轻清单"]').click();
+
+      return {
+        canvasToggleDisabled,
+        canvasHint,
+        defaultCollapsed,
+        multiChildTextDisabled,
+        origFontSize,
+        previewFontSize,
+        previewText,
+        preservedTextNodeIdentity,
+        revertedFontSize,
+        revertedText,
+        afterZeroCommentCount,
+        savedFontSize,
+        savedText,
+        toastHiddenOnReopen,
+        reeditAltXNoFocusSteal,
+        dirtyPreservedAfterPageClick,
+        shadowRadius,
+        shadowAdoptedCount,
+        hiddenDisplay,
+        rescueCountPreview,
+        hiddenPinNearTopRight,
+        hasContrastBar,
+        origCompareFs,
+        origCompareText,
+        origCompareShadowRadius,
+        origCompareHideDisp,
+        rescueCountOriginal,
+        summaryRestorePreviewWorked,
+        backToPreviewFs,
+        backToPreviewHideDisp,
+        modalRestored,
+        restoredHideDisp,
+        hiddenFlexGapDisabled,
+        h2AnnId,
+        h2AfterDelete,
+      };
+    })()`);
+
+    assert.equal(s10StyleRes.canvasToggleDisabled, true);
+    assert.ok(s10StyleRes.canvasHint.length > 0);
+    assert.equal(s10StyleRes.defaultCollapsed, 'false');
+    assert.equal(s10StyleRes.multiChildTextDisabled, true);
+    assert.equal(s10StyleRes.previewFontSize, '24px');
+    assert.equal(s10StyleRes.previewText, '立即下单');
+    assert.equal(s10StyleRes.preservedTextNodeIdentity, true);
+    assert.equal(s10StyleRes.revertedFontSize, s10StyleRes.origFontSize);
+    assert.equal(s10StyleRes.revertedText, '提交订单');
+    assert.equal(s10StyleRes.afterZeroCommentCount, 1);
+    assert.equal(s10StyleRes.savedFontSize, '26px');
+    assert.equal(s10StyleRes.savedText, '马上提交');
+    assert.equal(s10StyleRes.toastHiddenOnReopen, true, 'F9-2: opening composer must clear transient toast');
+    assert.equal(s10StyleRes.reeditAltXNoFocusSteal, true, 'F2-2: re-opening tweaked element via Alt+X must not steal focus');
+    assert.equal(s10StyleRes.dirtyPreservedAfterPageClick, true, 'F5-2: clicking 整页 must not overwrite dirty composer');
+    assert.equal(s10StyleRes.shadowRadius, '16px');
+    assert.ok(s10StyleRes.shadowAdoptedCount >= 1);
+    assert.equal(s10StyleRes.hiddenDisplay, 'none');
+    assert.equal(s10StyleRes.rescueCountPreview, 1);
+    assert.equal(s10StyleRes.hiddenPinNearTopRight, true, 'F9-1: hidden element pin must anchor to rescue box top-right');
+    assert.equal(s10StyleRes.hasContrastBar, true);
+    assert.equal(s10StyleRes.origCompareFs, s10StyleRes.origFontSize);
+    assert.equal(s10StyleRes.origCompareText, '提交订单');
+    assert.notEqual(s10StyleRes.origCompareShadowRadius, '16px');
+    assert.notEqual(s10StyleRes.origCompareHideDisp, 'none');
+    assert.equal(s10StyleRes.rescueCountOriginal, 0);
+    assert.equal(s10StyleRes.summaryRestorePreviewWorked, true, 'F9-3: summary 恢复预览 button must toggle compareOriginalMode back to false');
+    assert.equal(s10StyleRes.backToPreviewFs, '26px');
+    assert.equal(s10StyleRes.backToPreviewHideDisp, 'none');
+    assert.equal(s10StyleRes.modalRestored, true);
+    assert.notEqual(s10StyleRes.restoredHideDisp, 'none');
+    assert.equal(s10StyleRes.hiddenFlexGapDisabled, false, 'F5-5: re-editing hidden flex element must keep gap enabled');
+    assert.equal(s10StyleRes.h2AfterDelete, '宿主框架更新后的标题');
+
+    // Draft replay guard + F1 cross-page syncSavedAnnotations guard + F5-4 off-page comment edit preserves styleTweaks
+    await ab(sWave4A, ['open', `${s10StrictSrv.origin}/other-page`]);
+    await delay(150);
+    const otherPageReplay = await abEval(sWave4A, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const btn = document.getElementById('tweak-btn');
+      const initial = {
+        annCount: window.__wf.getState().annotationCount,
+        fontSize: getComputedStyle(btn).fontSize,
+        text: btn.textContent,
+      };
+      // Trigger restoreHiddenAnnotation on /other-page -> MUST NOT leak /orders styleTweaks onto /other-page #tweak-btn!
+      const otherEl = document.getElementById('other-hide');
+      const r = otherEl.getBoundingClientRect();
+      root.querySelector('[data-wf-tool="element"]').click();
+      const mask = root.querySelector('.wf-capture-mask');
+      mask.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: Math.round(r.left + 8), clientY: Math.round(r.top + 8), button: 0, pointerId: 2 }));
+      mask.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: Math.round(r.left + 8), clientY: Math.round(r.top + 8), button: 0, pointerId: 2 }));
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const cb = root.querySelector('[data-wf-tweak-input="display"]');
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((res) => setTimeout(res, 40));
+      root.querySelector('[data-wf-restore-hidden]').click();
+      await new Promise((res) => setTimeout(res, 40));
+      const afterRestoreOther = {
+        fontSize: getComputedStyle(btn).fontSize,
+        hasTweakAttr: btn.hasAttribute('data-wf-tweak-id'),
+        text: btn.textContent,
+      };
+      // F5-4: Edit the off-page /orders #tweak-btn annotation comment from quick-list -> must preserve its styleTweaks & textOverride!
+      root.querySelector('[data-wf-list-toggle="1"]').click();
+      root.querySelector('.wf-list-popover button[aria-label="编辑批注"]').click();
+      const ta = root.querySelector('.wf-composer-popover textarea');
+      ta.value = '他页补充备注';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      const updatedFirst = window.__wf.exportRaw().annotations[0];
+      return {
+        ...initial,
+        afterRestoreOther,
+        preservedTweaksAfterOffPageEdit: Boolean(updatedFirst.styleTweaks?.length && updatedFirst.textOverride?.value === '马上提交'),
+      };
+    })()`);
+    assert.equal(otherPageReplay.annCount, 3, 'restored draft annotations should stay in list');
+    assert.notEqual(otherPageReplay.fontSize, '26px', 'different pagePath must NOT replay style preview');
+    assert.equal(otherPageReplay.text, '另一页同名按钮', 'different pagePath must NOT replay text override');
+    assert.notEqual(otherPageReplay.afterRestoreOther.fontSize, '26px', 'F1: restoreHiddenAnnotation on /other-page must NOT leak /orders styleTweaks');
+    assert.equal(otherPageReplay.afterRestoreOther.hasTweakAttr, false, 'F1: /other-page element must not get data-wf-tweak-id from /orders');
+    assert.equal(otherPageReplay.preservedTweaksAfterOffPageEdit, true, 'F5-4: editing off-page annotation comment must preserve existing styleTweaks & textOverride');
+    // Same-page reload MUST replay verified unique stableId preview AND hide ONLY .badge (NOT parent #pricing-card)!
+    await ab(sWave4A, ['open', `${s10StrictSrv.origin}/orders`]);
+    await delay(150);
+    const samePageReplay = await abEval(sWave4A, `(() => {
+      const btn = document.getElementById('tweak-btn');
+      const card = document.getElementById('pricing-card');
+      const badge = card.querySelector('.badge');
+      return {
+        fontSize: getComputedStyle(btn).fontSize,
+        text: btn.textContent,
+        cardDisplay: getComputedStyle(card).display,
+        badgeDisplay: getComputedStyle(badge).display,
+      };
+    })()`);
+    assert.equal(samePageReplay.fontSize, '26px', 'matching pagePath + unique stableId must replay style preview');
+    assert.equal(samePageReplay.text, '马上提交', 'matching pagePath + unique stableId must replay text preview');
+    assert.notEqual(samePageReplay.cardDisplay, 'none', 'F1: reloading hidden child .badge must NOT hide parent #pricing-card');
+    assert.equal(samePageReplay.badgeDisplay, 'none', 'F1: reloading hidden child .badge must replay display:none on .badge');
+
+    // R2-A1 + R2-B1 (standalone) + R2-B2 real Chromium regressions on /r2-repro
+    r2DupVariant = false;
+    await ab(sWave4A, ['open', `${s10StrictSrv.origin}/r2-repro`]);
+    await delay(150);
+    const r2Setup = await abEval(sWave4A, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const pickAt = (el) => {
+        const r = el.getBoundingClientRect();
+        const x = Math.round(r.left + r.width / 2);
+        const y = Math.round(r.top + r.height / 2);
+        root.querySelector('[data-wf-tool="element"]').click();
+        const mask = root.querySelector('.wf-capture-mask');
+        mask.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 11 }));
+        mask.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 11 }));
+      };
+      // Clear previous /orders annotations first
+      root.querySelector('[data-wf-list-toggle="1"]').click();
+      Array.from(root.querySelectorAll('.wf-list-popover button')).find((b) => b.textContent.includes('清空')).click();
+
+      // 1. Save 28px fontSize on unique [data-testid="action"] Save Draft (for R2-A1)
+      pickAt(document.querySelector('[data-testid="action"]'));
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const fs = root.querySelector('[data-wf-tweak-input="fontSize"]');
+      fs.value = '28px';
+      fs.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+
+      // 2. Save textOverride Before -> After on #r2-lbl (for R2-B2)
+      pickAt(document.getElementById('r2-lbl'));
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const tx = root.querySelector('[data-wf-tweak-input="text"]');
+      tx.value = 'After';
+      tx.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+
+      // 3. Save hidden-only annotation on #r2-hide (for R2-A1 restore trigger + R2-B1 dirty guard)
+      pickAt(document.getElementById('r2-hide'));
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const cb = root.querySelector('[data-wf-tweak-input="display"]');
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // R2-B1 (standalone): re-edit hidden-only #r2-hide, type unsaved comment, click in-place restore -> MUST preserve dirty composer!
+      root.querySelector('[data-wf-list-toggle="1"]').click();
+      const edits = Array.from(root.querySelectorAll('.wf-list-popover button[aria-label="编辑批注"]'));
+      edits[edits.length - 1].click();
+      const ta = root.querySelector('.wf-composer-popover textarea');
+      ta.value = '单页未保存隐藏备注';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-restore-hidden]').click();
+      await new Promise((r) => setTimeout(r, 40));
+      const standaloneDirtyStillOpen = Boolean(root.querySelector('.wf-composer-popover'));
+      const standaloneDirtyComment = root.querySelector('.wf-composer-popover textarea')?.value || '';
+      const standaloneDirtyState = window.__wf.getState().hasDirtyDraft;
+      const standaloneHideDisp = getComputedStyle(document.getElementById('r2-hide')).display;
+      // Clicking 整页 must preserve the detached dirty draft
+      root.querySelector('[data-wf-tool="page"]').click();
+      const standalonePreservedAfterPage = root.querySelector('.wf-composer-popover textarea')?.value === '单页未保存隐藏备注';
+      // Saving detached dirty draft creates a new annotation without display:none
+      root.querySelector('[data-wf-save-note="1"]').click();
+      const detachedSavedList = window.__wf.exportRaw().annotations;
+      const detachedSavedAnn = detachedSavedList[detachedSavedList.length - 1];
+      const standaloneDetachedSavedOk = Boolean(
+        detachedSavedAnn
+        && detachedSavedAnn.comment === '单页未保存隐藏备注'
+        && (!detachedSavedAnn.styleTweaks || detachedSavedAnn.styleTweaks.length === 0),
+      );
+      // Delete detached saved note and re-hide #r2-hide cleanly so reload tests R2-A1
+      root.querySelector('[data-wf-list-toggle="1"]').click();
+      const delBtns = Array.from(root.querySelectorAll('.wf-list-popover button[aria-label="删除批注"]'));
+      delBtns[delBtns.length - 1].click();
+      root.querySelector('button[aria-label="关闭轻清单"]').click();
+      pickAt(document.getElementById('r2-hide'));
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const cb2 = root.querySelector('[data-wf-tweak-input="display"]');
+      cb2.checked = true;
+      cb2.dispatchEvent(new Event('change', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      return {
+        standaloneDirtyStillOpen,
+        standaloneDirtyComment,
+        standaloneDirtyState,
+        standaloneHideDisp,
+        standalonePreservedAfterPage,
+        standaloneDetachedSavedOk,
+      };
+    })()`);
+    assert.equal(r2Setup.standaloneDirtyStillOpen, true, 'R2-B1 (standalone): dirty composer must stay open when restoring empty hidden record');
+    assert.equal(r2Setup.standaloneDirtyComment, '单页未保存隐藏备注', 'R2-B1 (standalone): unsaved comment must be preserved');
+    assert.equal(r2Setup.standaloneDirtyState, true, 'R2-B1 (standalone): detached dirty composer must keep reporting hasDirtyDraft=true');
+    assert.notEqual(r2Setup.standaloneHideDisp, 'none', 'R2-B1 (standalone): element display must restore visible');
+    assert.equal(r2Setup.standalonePreservedAfterPage, true, 'R2-B1 (standalone): clicking 整页 must not overwrite detached dirty composer');
+    assert.equal(r2Setup.standaloneDetachedSavedOk, true, 'R2-B1 (standalone): saving detached dirty draft must create new note without display:none');
+
+    // Flip /r2-repro to variant 2 (prepends duplicate [data-testid="action"] Delete Account, wraps #r2-lbl in <span>) and reload same path
+    r2DupVariant = true;
+    await ab(sWave4A, ['open', `${s10StrictSrv.origin}/r2-repro`]);
+    await delay(150);
+    const r2ReloadRes = await abEval(sWave4A, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const btns = Array.from(document.querySelectorAll('[data-testid="action"]'));
+      const deleteBtn = btns[0];
+      const saveBtn = btns[1];
+      const fsInitialDelete = getComputedStyle(deleteBtn).fontSize;
+      const fsInitialSave = getComputedStyle(saveBtn).fontSize;
+
+      // Trigger restoreHiddenAnnotation on #r2-hide -> R2-A1 MUST NOT leak 28px onto Delete Account!
+      root.querySelector('[data-wf-restore-hidden]').click();
+      await new Promise((r) => setTimeout(r, 40));
+      const fsAfterRestoreDelete = getComputedStyle(deleteBtn).fontSize;
+      const deleteHasTweakAttr = deleteBtn.hasAttribute('data-wf-tweak-id');
+
+      // R2-B2: Re-edit #r2-lbl (now <p id="r2-lbl"><span>Before</span></p>) -> text disabled, NOT dirty on open, comment edit preserves textOverride!
+      root.querySelector('[data-wf-list-toggle="1"]').click();
+      const editBtns = Array.from(root.querySelectorAll('.wf-list-popover button[aria-label="编辑批注"]'));
+      editBtns[1].click();
+      const dirtyOnOpen = window.__wf.getState().hasDirtyDraft;
+      root.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const textInputDisabled = root.querySelector('[data-wf-tweak-input="text"]').disabled;
+      const ta = root.querySelector('.wf-composer-popover textarea');
+      ta.value = '仅改备注保留改字';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      const lblAnn = window.__wf.exportRaw().annotations[1];
+
+      return {
+        fsInitialDelete,
+        fsInitialSave,
+        fsAfterRestoreDelete,
+        deleteHasTweakAttr,
+        dirtyOnOpen,
+        textInputDisabled,
+        lblComment: lblAnn.comment,
+        lblTextOverride: lblAnn.textOverride || null,
+      };
+    })()`);
+    assert.notEqual(r2ReloadRes.fsInitialDelete, '28px', 'R2-A1: initial reload must pause replay on duplicate data-testid');
+    assert.notEqual(r2ReloadRes.fsAfterRestoreDelete, '28px', 'R2-A1: restoring another hidden annotation must NOT apply 28px to wrong Delete Account button');
+    assert.equal(r2ReloadRes.deleteHasTweakAttr, false, 'R2-A1: wrong button must not receive data-wf-tweak-id');
+    assert.equal(r2ReloadRes.dirtyOnOpen, false, 'R2-B2: opening non-text-editable annotation with existing textOverride must not falsely report dirty');
+    assert.equal(r2ReloadRes.textInputDisabled, true, 'R2-B2: non-single-text-node input must be disabled');
+    assert.equal(r2ReloadRes.lblComment, '仅改备注保留改字');
+    assert.deepEqual(r2ReloadRes.lblTextOverride, { original: 'Before', value: 'After' }, 'R2-B2: editing comment only must preserve existing textOverride');
+    assert.equal((await abErrors(sWave4A)).length, 0);
+    assert.equal((await abConsoleErrors(sWave4A)).length, 0);
+
+    // 10B: Zero-DOM-mutation move intent (dual entry + mutual exclusion + cycle guard + candidate switch reset + v2 persistence)
+    const s10A = join(workDir, 's10-a.html');
+    const s10B = join(workDir, 's10-b.html');
+    const s10Compare = join(workDir, 's10-compare.html');
+    const s10FeedbackOut = join(workDir, 's10-feedback');
+    await writeFile(s10A, `<!doctype html><html><body style="margin:0;padding:24px;min-height:900px">
+      <div id="toolbar" style="display:flex;gap:24px;padding:12px">
+        <button id="btn-filter" style="padding:8px 16px">筛选</button>
+        <button id="btn-export" style="padding:8px 16px">导出</button>
+      </div>
+      <div id="outer-box" style="margin-top:40px;padding:24px;border:1px solid #ccc;width:240px">
+        <button id="inner-child">内部子按钮</button>
+      </div>
+      <div id="empty-drop" style="margin-top:160px;height:200px"></div>
+      <div id="cmp-hide-box" style="margin-top:20px;width:140px;height:40px">对比隐藏测试</div>
+    </body></html>`);
+    await writeFile(s10B, '<!doctype html><html><body style="padding:24px"><h1>方案 B</h1></body></html>');
+    assert.equal((await runCliJson([
+      'pack',
+      '--candidate', `A:方案甲=${s10A}`,
+      '--candidate', `B:方案乙=${s10B}`,
+      '--out', s10Compare,
+      '--revision', 'r1',
+    ])).code, 0);
+
+    const rxS10 = await runCliJson(['receiver', 'start', '--out', s10FeedbackOut, '--serve', s10Compare, '--ttl-minutes', '2']);
+    assert.equal(rxS10.code, 0, JSON.stringify(rxS10));
+    const rxS10Sess = JSON.parse(await readFile(join(s10FeedbackOut, 'session.json'), 'utf8'));
+    receivers.push({ outDir: s10FeedbackOut, pid: rxS10Sess.pid });
+
+    const sWave4B = newSession('wave4-move');
+    await ab(sWave4B, ['open', rxS10.receipt.previewUrl]);
+    await ab(sWave4B, ['set', 'viewport', '1440', '900']);
+    await delay(250);
+
+    const moveRes = await abEval(sWave4B, `(async () => {
+      const hostRoot = document.getElementById('wf-overlay-host').shadowRoot;
+      const frameA = document.querySelector('iframe.wf-candidate-frame[data-candidate-id="A"]');
+      const docA = frameA.contentDocument;
+      const rootA = docA.getElementById('wf-overlay-host').shadowRoot;
+      const btnExport = docA.getElementById('btn-export');
+      const btnFilter = docA.getElementById('btn-filter');
+      const outerBox = docA.getElementById('outer-box');
+      const innerChild = docA.getElementById('inner-child');
+      const toolbar = docA.getElementById('toolbar');
+
+      const snapshotDomOrder = () => ({
+        toolbarIds: Array.from(toolbar.children).map((el) => el.id),
+        outerIds: Array.from(outerBox.children).map((el) => el.id),
+      });
+      const beforeOrder = snapshotDomOrder();
+      const origExportFs = frameA.contentWindow.getComputedStyle(btnExport).fontSize;
+
+      const center = (el) => {
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      };
+
+      // Entry 1: Composer "移到别处" with unsaved style tweak -> reverts unsaved style preview & enters move-pick-dest
+      hostRoot.querySelector('[data-wf-tool="element"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const maskA = rootA.querySelector('.wf-capture-mask');
+      const pExp = center(btnExport);
+      maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: pExp.x, clientY: pExp.y, button: 0, pointerId: 1 }));
+      maskA.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: pExp.x, clientY: pExp.y, button: 0, pointerId: 1 }));
+      await new Promise((r) => setTimeout(r, 60));
+
+      rootA.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const fsInp = rootA.querySelector('[data-wf-tweak-input="fontSize"]');
+      fsInp.value = '22px';
+      fsInp.dispatchEvent(new Event('input', { bubbles: true }));
+      const fsDuringDraft = frameA.contentWindow.getComputedStyle(btnExport).fontSize;
+      rootA.querySelector('[data-wf-start-move="1"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      const fsAfterStartMove = frameA.contentWindow.getComputedStyle(btnExport).fontSize;
+      const toolAfterStartMove = window.__wf.getState().tool;
+
+      // Switch to candidate B while in move-pick-dest -> MUST cancel to browse!
+      hostRoot.querySelector('[data-wf-cand-id="B"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      const toolAfterSwitchB = window.__wf.getState().tool;
+      hostRoot.querySelector('[data-wf-cand-id="A"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Cycle guard: dock Move -> two-click outerBox -> self rejected -> innerChild rejected!
+      hostRoot.querySelector('[data-wf-tool="move"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const pOuter = { x: Math.round(outerBox.getBoundingClientRect().left + 10), y: Math.round(outerBox.getBoundingClientRect().top + 10) };
+      const pInner = center(innerChild);
+      maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: pOuter.x, clientY: pOuter.y, button: 0, pointerId: 2 }));
+      maskA.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: pOuter.x, clientY: pOuter.y, button: 0, pointerId: 2 }));
+      await new Promise((r) => setTimeout(r, 60));
+      const toolAfterSourceClick = window.__wf.getState().tool;
+
+      // Self click -> rejected
+      maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: pOuter.x, clientY: pOuter.y, button: 0, pointerId: 3 }));
+      await new Promise((r) => setTimeout(r, 50));
+      const selfRejectedToast = rootA.querySelector('.wf-toast')?.textContent || '';
+      const selfCardOpened = Boolean(rootA.querySelector('[data-wf-move-card="1"]'));
+
+      // Descendant click -> rejected
+      maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: pInner.x, clientY: pInner.y, button: 0, pointerId: 4 }));
+      await new Promise((r) => setTimeout(r, 50));
+      const childRejectedToast = rootA.querySelector('.wf-toast')?.textContent || '';
+      const childCardOpened = Boolean(rootA.querySelector('[data-wf-move-card="1"]'));
+      const toolStillDest = window.__wf.getState().tool;
+
+      // Exit via dock toggle, then drag-line from btnExport -> btnFilter!
+      hostRoot.querySelector('[data-wf-tool="move"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      hostRoot.querySelector('[data-wf-tool="move"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const pFil = center(btnFilter);
+      maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: pExp.x, clientY: pExp.y, button: 0, pointerId: 5 }));
+      maskA.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: pFil.x, clientY: pFil.y, button: 0, pointerId: 5 }));
+      maskA.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: pFil.x, clientY: pFil.y, button: 0, pointerId: 5 }));
+      await new Promise((r) => setTimeout(r, 80));
+
+      const moveCardOpen = Boolean(rootA.querySelector('[data-wf-move-card="1"]'));
+      const moveSvgPaths = rootA.querySelectorAll('[data-wf-move-path="1"]').length;
+      rootA.querySelector('[data-wf-move-rel="after"]').click();
+      // Zero-comment save!
+      rootA.querySelector('[data-wf-save-move="1"]').click();
+      await new Promise((r) => setTimeout(r, 100));
+
+      // Empty area downgrade (element-to-area -> 移到此区域) via composer 移到别处 WITH attachment (F5-1)
+      hostRoot.querySelector('[data-wf-tool="element"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: pFil.x, clientY: pFil.y, button: 0, pointerId: 6 }));
+      maskA.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: pFil.x, clientY: pFil.y, button: 0, pointerId: 6 }));
+      await new Promise((r) => setTimeout(r, 60));
+      const pngBytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([pngBytes], 'move-shot.png', { type: 'image/png' }));
+      const fi = rootA.querySelector('.wf-composer-popover input[type="file"]');
+      fi.files = dt.files;
+      fi.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 100));
+      rootA.querySelector('[data-wf-start-move="1"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 600, clientY: 600, button: 0, pointerId: 7 }));
+      await new Promise((r) => setTimeout(r, 80));
+      const areaRelBtn = rootA.querySelector('[data-wf-move-rel="to-area"]')?.textContent?.trim() || '';
+      const moveComment = rootA.querySelector('[data-wf-move-comment="1"]');
+      moveComment.value = '挪到空白区';
+      moveComment.dispatchEvent(new Event('input', { bubbles: true }));
+      rootA.querySelector('[data-wf-save-move="1"]').click();
+      await new Promise((r) => setTimeout(r, 100));
+
+      const afterOrder = snapshotDomOrder();
+
+      // F5-3 + R2-B1 (compare-frame) + R2-F9 (cross-frame clear host toast):
+      // 1) Clean editing of hidden-only annotation + rescue -> closes editor & leaves ZERO orphan display:none
+      // 2) Dirty editing of hidden-only annotation + rescue -> keeps dirty composer open & preserves unsaved comment!
+      const cmpHide = docA.getElementById('cmp-hide-box');
+      const pHide = center(cmpHide);
+      hostRoot.querySelector('[data-wf-tool="element"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: pHide.x, clientY: pHide.y, button: 0, pointerId: 8 }));
+      maskA.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: pHide.x, clientY: pHide.y, button: 0, pointerId: 8 }));
+      await new Promise((r) => setTimeout(r, 60));
+      rootA.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const hideCb = rootA.querySelector('[data-wf-tweak-input="display"]');
+      hideCb.checked = true;
+      hideCb.dispatchEvent(new Event('change', { bubbles: true }));
+      rootA.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      // R2-F9: Immediately open pin in Frame A while host save toast is still visible -> host toast must clear!
+      const hostToastVisibleBeforeReopen = hostRoot.querySelector('.wf-toast')?.hidden === false;
+      const cmpPins = Array.from(rootA.querySelectorAll('.wf-pin'));
+      cmpPins[cmpPins.length - 1].click();
+      await new Promise((r) => setTimeout(r, 80));
+      const hostToastClearedOnFrameOpen = hostRoot.querySelector('.wf-toast')?.hidden === true;
+      // Clean rescue closes editor
+      rootA.querySelector('[data-wf-restore-hidden]').click();
+      await new Promise((r) => setTimeout(r, 100));
+      const cmpHideEditorClosed = !rootA.querySelector('.wf-composer-popover');
+      const cmpHideDisplayAfterRescue = frameA.contentWindow.getComputedStyle(cmpHide).display;
+
+      // R2-B1 (compare-frame): Hide #cmp-hide-box again, re-edit & type unsaved comment, click rescue -> MUST keep dirty composer!
+      hostRoot.querySelector('[data-wf-tool="element"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: pHide.x, clientY: pHide.y, button: 0, pointerId: 9 }));
+      maskA.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: pHide.x, clientY: pHide.y, button: 0, pointerId: 9 }));
+      await new Promise((r) => setTimeout(r, 60));
+      rootA.querySelector('[data-wf-tweak-toggle="1"]').click();
+      const hideCb2 = rootA.querySelector('[data-wf-tweak-input="display"]');
+      hideCb2.checked = true;
+      hideCb2.dispatchEvent(new Event('change', { bubbles: true }));
+      rootA.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      hostRoot.querySelector('[data-wf-list-toggle="1"]').click();
+      const cmpEditBtns2 = Array.from(hostRoot.querySelectorAll('.wf-list-popover button[aria-label="编辑批注"]'));
+      cmpEditBtns2[cmpEditBtns2.length - 1].click();
+      await new Promise((r) => setTimeout(r, 80));
+      const cmpTa = rootA.querySelector('.wf-composer-popover textarea');
+      cmpTa.value = '对比页未保存隐藏备注';
+      cmpTa.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 40));
+      rootA.querySelector('[data-wf-restore-hidden]').click();
+      await new Promise((r) => setTimeout(r, 100));
+      const cmpDirtyStillOpen = Boolean(rootA.querySelector('.wf-composer-popover'));
+      const cmpDirtyComment = rootA.querySelector('.wf-composer-popover textarea')?.value || '';
+      const cmpDirtyState = window.__wf.getState().hasDirtyDraft;
+      const cmpDirtyHideDisp = frameA.contentWindow.getComputedStyle(cmpHide).display;
+      hostRoot.querySelector('[data-wf-tool="page"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const cmpDirtyPreservedAfterPage = rootA.querySelector('.wf-composer-popover textarea')?.value === '对比页未保存隐藏备注';
+      // Save detached dirty draft -> creates new annotation without display:none, then delete it so summary submission stays at 2 move annotations
+      rootA.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      const cmpDetachedList = window.__wf.exportRaw().annotations;
+      const cmpDetachedAnn = cmpDetachedList[cmpDetachedList.length - 1];
+      const cmpDetachedSavedOk = Boolean(
+        cmpDetachedAnn
+        && cmpDetachedAnn.comment === '对比页未保存隐藏备注'
+        && (!cmpDetachedAnn.styleTweaks || cmpDetachedAnn.styleTweaks.length === 0),
+      );
+      hostRoot.querySelector('[data-wf-list-toggle="1"]').click();
+      const cmpDelBtns = Array.from(hostRoot.querySelectorAll('.wf-list-popover button[aria-label="删除批注"]'));
+      cmpDelBtns[cmpDelBtns.length - 1].click();
+      await new Promise((r) => setTimeout(r, 60));
+
+      // Submit via receiver & verify auto-close
+      hostRoot.querySelector('[data-wf-summary-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      hostRoot.querySelector('[data-wf-submit-btn="1"]').click();
+      let toast = '';
+      for (let i = 0; i < 40; i++) {
+        const t = hostRoot.querySelector('.wf-toast');
+        if (!window.__wf.getState().summaryOpen && t && !t.hidden && t.textContent.includes('batch-001')) {
+          toast = t.textContent;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      return {
+        beforeOrder,
+        afterOrder,
+        origExportFs,
+        fsDuringDraft,
+        fsAfterStartMove,
+        toolAfterStartMove,
+        toolAfterSwitchB,
+        toolAfterSourceClick,
+        selfRejectedToast,
+        selfCardOpened,
+        childRejectedToast,
+        childCardOpened,
+        toolStillDest,
+        moveCardOpen,
+        moveSvgPaths,
+        areaRelBtn,
+        hostToastVisibleBeforeReopen,
+        hostToastClearedOnFrameOpen,
+        cmpHideEditorClosed,
+        cmpHideDisplayAfterRescue,
+        cmpDirtyStillOpen,
+        cmpDirtyComment,
+        cmpDirtyState,
+        cmpDirtyHideDisp,
+        cmpDirtyPreservedAfterPage,
+        cmpDetachedSavedOk,
+        toast,
+      };
+    })()`);
+
+    assert.deepEqual(moveRes.afterOrder, moveRes.beforeOrder, 'move intent MUST perform zero DOM tree mutation');
+    assert.equal(moveRes.fsDuringDraft, '22px');
+    assert.equal(moveRes.fsAfterStartMove, moveRes.origExportFs, '移到别处 must revert unsaved style preview');
+    assert.equal(moveRes.toolAfterStartMove, 'move-pick-dest');
+    assert.equal(moveRes.toolAfterSwitchB, 'browse', 'switching candidate in move-pick-dest must cancel to browse');
+    assert.equal(moveRes.toolAfterSourceClick, 'move-pick-dest');
+    assert.match(moveRes.selfRejectedToast, /自身/);
+    assert.equal(moveRes.selfCardOpened, false);
+    assert.match(moveRes.childRejectedToast, /子节点/);
+    assert.equal(moveRes.childCardOpened, false);
+    assert.equal(moveRes.toolStillDest, 'move-pick-dest');
+    assert.equal(moveRes.moveCardOpen, true);
+    assert.ok(moveRes.moveSvgPaths >= 1, 'SVG curved dashed guide arrow must render in Shadow DOM');
+    assert.equal(moveRes.areaRelBtn, '移到此区域');
+    assert.equal(moveRes.hostToastVisibleBeforeReopen, true, 'R2-F9 setup: host toast should be visible right after save');
+    assert.equal(moveRes.hostToastClearedOnFrameOpen, true, 'R2-F9: opening composer in compare-frame must clear host toast');
+    assert.equal(moveRes.cmpHideEditorClosed, true, 'F5-3: restoring empty hidden annotation while cleanly editing in compare-frame must close editor');
+    assert.notEqual(moveRes.cmpHideDisplayAfterRescue, 'none', 'F5-3: compare-frame must not keep orphan display:none after rescue');
+    assert.equal(moveRes.cmpDirtyStillOpen, true, 'R2-B1 (compare-frame): dirty composer must stay open when restoring empty hidden record');
+    assert.equal(moveRes.cmpDirtyComment, '对比页未保存隐藏备注', 'R2-B1 (compare-frame): unsaved comment must be preserved');
+    assert.equal(moveRes.cmpDirtyState, true, 'R2-B1 (compare-frame): detached dirty composer must keep reporting hasDirtyDraft=true');
+    assert.notEqual(moveRes.cmpDirtyHideDisp, 'none', 'R2-B1 (compare-frame): element display must restore visible');
+    assert.equal(moveRes.cmpDirtyPreservedAfterPage, true, 'R2-B1 (compare-frame): clicking 整页 must not overwrite detached dirty composer');
+    assert.equal(moveRes.cmpDetachedSavedOk, true, 'R2-B1 (compare-frame): saving detached dirty draft must create new note without display:none');
+    assert.ok(moveRes.toast.includes('batch-001'));
+
+    const s10BatchJson = JSON.parse(await readFile(join(s10FeedbackOut, 'batches', 'batch-001.json'), 'utf8'));
+    const s10BatchMd = await readFile(join(s10FeedbackOut, 'batches', 'batch-001.md'), 'utf8');
+    assert.equal(s10BatchJson.schemaVersion, 2);
+    assert.equal(s10BatchJson.annotations.length, 2);
+    assert.equal(s10BatchJson.annotations[0].target.kind, 'move');
+    assert.equal(s10BatchJson.annotations[0].target.precision, 'element-to-element');
+    assert.equal(s10BatchJson.annotations[0].target.relation, 'after');
+    assert.equal(s10BatchJson.annotations[0].comment, '');
+    assert.equal(s10BatchJson.annotations[1].target.precision, 'element-to-area');
+    assert.equal(s10BatchJson.annotations[1].target.relation, 'to-area');
+    assert.equal(s10BatchJson.annotations[1].attachments.length, 1, 'F5-1: attachments must be preserved across 移到别处 move conversion');
+    assert.match(s10BatchMd, /移动关系 放到后面/);
+    assert.match(s10BatchMd, /移动关系 移到此区域/);
+    assert.equal((await abErrors(sWave4B)).length, 0);
+    assert.equal((await abConsoleErrors(sWave4B)).length, 0);
+
+    logStep('Scenario 10: Wave 4 style/text tweaks (strict CSP + open Shadow + safe text + hidden rescue + compareOriginal + replay guard) & zero-DOM move intent', 'all checks green with 0 DOM mutations and 0 errors');
   } finally {
     // Clean up all receivers first
     for (const rx of receivers) {

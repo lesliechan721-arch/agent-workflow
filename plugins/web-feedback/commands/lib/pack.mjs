@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FeedbackError } from './schema.mjs';
+import { FeedbackError, normalizeChoices } from './schema.mjs';
 import { writeAtomic } from './store.mjs';
 
 export const OVERLAY_PATH = fileURLToPath(new URL('../assets/overlay.js', import.meta.url));
@@ -158,9 +158,23 @@ export async function overlayInfo(path = OVERLAY_PATH) {
   return { path: resolve(path), version: PLUGIN_VERSION };
 }
 
+async function readChoicesFile(filePath, candidateIds) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw new FeedbackError('invalidArguments', '请为 --choices 提供有效的文件路径。', { exitCode: 2 });
+  }
+  const rawText = await readInput(filePath);
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new FeedbackError('invalidChoices', '细项偏好文件不是有效的 JSON：' + filePath, { exitCode: 2 });
+  }
+  return normalizeChoices(parsed, { candidateIds, errorCode: 'invalidChoices' });
+}
+
 /** Compile one trusted offline document or a full-viewport set of independent documents. */
 export async function packHtml({
-  input, candidates = [], selectionMode = 'single', revision = null, title = null, out, overlayPath = OVERLAY_PATH,
+  input, candidates = [], selectionMode = 'single', revision = null, title = null, choices = null, out, overlayPath = OVERLAY_PATH,
 }) {
   if (!out || (input ? candidates.length !== 0 : candidates.length < 2) || !['single', 'multi'].includes(selectionMode)) {
     throw new FeedbackError('invalidArguments', '请使用一个 --input 或至少两个 --candidate，并提供 --out。');
@@ -170,12 +184,23 @@ export async function packHtml({
   if (new Set(ids).size !== ids.length) {
     throw new FeedbackError('invalidArguments', '候选 ID 必须互不相同。');
   }
+  const candidateIdSet = input ? null : new Set(ids);
+  const normalizedChoices = choices !== null && choices !== undefined
+    ? await readChoicesFile(choices, candidateIdSet)
+    : null;
   const inputs = await Promise.all((input ? [input] : entries.map(({ path }) => path)).map(readInput));
   const { path } = await overlayInfo(overlayPath);
   const overlay = await readFile(path, 'utf8');
   let html;
   if (input) {
-    html = decorateHtml(inputs[0], { mode: 'standalone', source: 'offline-html', title, revision }, overlay);
+    const bootstrap = {
+      mode: 'standalone',
+      source: 'offline-html',
+      title,
+      revision,
+      ...(normalizedChoices ? { choices: normalizedChoices } : {}),
+    };
+    html = decorateHtml(inputs[0], bootstrap, overlay);
   } else {
     const nonce = randomBytes(16).toString('hex');
     const frames = entries.map(({ id, label }, index) => {
@@ -191,6 +216,7 @@ export async function packHtml({
     const bootstrap = {
       mode: 'compare-host', source: 'compare-shell', title, revision, selectionMode,
       candidates: entries.map(({ id, label }) => ({ id, label })), nonce,
+      ...(normalizedChoices ? { choices: normalizedChoices } : {}),
     };
     html = '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">'
       + OFFLINE_META + '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -202,5 +228,11 @@ export async function packHtml({
   const output = resolve(out);
   await mkdir(dirname(output), { recursive: true });
   await writeAtomic(output, html, 0o644);
-  return { mode: input ? 'standalone' : 'compare', out: output, candidates: ids, bytes: Buffer.byteLength(html) };
+  return {
+    mode: input ? 'standalone' : 'compare',
+    out: output,
+    candidates: ids,
+    ...(normalizedChoices ? { choiceCount: normalizedChoices.length } : {}),
+    bytes: Buffer.byteLength(html),
+  };
 }
