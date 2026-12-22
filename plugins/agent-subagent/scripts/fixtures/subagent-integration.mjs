@@ -38,17 +38,31 @@ const root = process.env.FIXTURE_RUN_DIRECTORY;
 const hardStop = setTimeout(() => process.exit(3), scenario.adapterLifetimeMs ?? (process.platform === 'win32' ? 905000 : 95000));
 process.stdout.on('error', () => process.exit(0));
 let backend, backendExit, ready = false, finishing = false;
-const watchers = new Set();
+const closers = new Set();
 const phase = (name) => fs.appendFile(root + '/phases.jsonl', JSON.stringify({ phase: name, time: Date.now() }) + '\n');
 const signal = (name) => new Promise((resolve, reject) => {
+  let settled = false;
   const watcher = watch(root, () => { void check(); });
-  watchers.add(watcher);
-  const close = () => { watcher.close(); watchers.delete(watcher); };
+  const poll = setInterval(() => { void check(); }, 25);
+  poll.unref?.();
+  const close = () => {
+    clearInterval(poll);
+    watcher.close();
+    closers.delete(close);
+  };
+  closers.add(close);
+  const settle = (fn, value) => {
+    if (settled) return;
+    settled = true;
+    close();
+    fn(value);
+  };
   async function check() {
-    try { await fs.stat(root + '/' + name); close(); resolve(); }
-    catch (error) { if (error.code !== 'ENOENT') { close(); reject(error); } }
+    if (settled) return;
+    try { await fs.stat(root + '/' + name); settle(resolve); }
+    catch (error) { if (error.code !== 'ENOENT') settle(reject, error); }
   }
-  watcher.once('error', (error) => { close(); reject(error); });
+  watcher.once('error', (error) => { settle(reject, error); });
   void check();
 });
 const emit = (event) => new Promise((resolve, reject) => {
@@ -65,8 +79,7 @@ const flushDeferredDeliveries = async (defaultStatus = 'submitted', defaultCode 
 async function finish(stopped = false) {
   if (finishing) return;
   finishing = true;
-  for (const watcher of watchers) watcher.close();
-  watchers.clear();
+  for (const close of [...closers]) close();
   await phase('finishing');
   let backendExitCode = null;
   if (backend) {
@@ -258,11 +271,13 @@ export async function copyRuntimeScripts(destination) {
 
 async function fixture(t, { diagnostics = false } = {}) {
   const began = performance.now();
+  const envDiagnostics = process.env.AW_SUBAGENT_COMMUNICATION_DIAGNOSTICS === '1';
+  const emitDiagnostics = diagnostics || envDiagnostics;
   const phases = []; const scenarios = [];
   function phase(name, values = {}) {
     const value = { phase: name, elapsedMs: Math.round(performance.now() - began), ...values };
     phases.push(value);
-    if (diagnostics || process.env.AW_SUBAGENT_COMMUNICATION_DIAGNOSTICS === '1') t.diagnostic(`AW_SUBAGENT_PARENT_PHASE ${JSON.stringify(value)}`);
+    if (emitDiagnostics) t.diagnostic(`AW_SUBAGENT_PARENT_PHASE ${JSON.stringify(value)}`);
   }
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-parent-runtime-test-'));
   const temporaryRoot = path.join(directory, 'temporary');
@@ -485,13 +500,22 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
     assert.equal(Number(field(response.stdout, 'bytes')), bytes.length);
     return { ...response, report: bytes.toString('utf8'), target: destination };
   }
-  t.after(async () => {
+  t.after(async (afterContext) => {
     const cleanupSignal = AbortSignal.timeout(cleanupTimeoutMs);
+    const failed = afterContext?.passed === false;
     phase('cleanupBegin', { timeoutMs: cleanupTimeoutMs });
     try {
-      if (diagnostics) for (const scenario of scenarios) {
+      if (failed && !emitDiagnostics) {
+        for (const value of phases) t.diagnostic(`AW_SUBAGENT_PARENT_PHASE ${JSON.stringify(value)}`);
+      }
+      if (emitDiagnostics || failed) for (const scenario of scenarios) {
         const records = await fs.readFile(path.join(scenario.directory, 'phases.jsonl'), 'utf8').catch(() => '');
-        for (const line of records.trim().split('\n').filter(Boolean)) t.diagnostic(`AW_SUBAGENT_ADAPTER_PHASE ${JSON.stringify({ scenario: scenario.index, ...JSON.parse(line) })}`);
+        for (const line of records.trim().split('\n').filter(Boolean)) {
+          let record;
+          try { record = JSON.parse(line); }
+          catch { record = { raw: line }; }
+          t.diagnostic(`AW_SUBAGENT_ADAPTER_PHASE ${JSON.stringify({ scenario: scenario.index, ...record })}`);
+        }
       }
     }
     finally {
