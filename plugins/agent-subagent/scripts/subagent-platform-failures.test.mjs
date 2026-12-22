@@ -1868,4 +1868,62 @@ test('Windows expired stopRun separates detached worker termination from windows
     assert.equal(adapterLive, false);
     await checkUnconfirmed();
   });
+
+  // 10. Dead Windows worker with processes=[] and processLaunchStarted=true (e.g. crash between
+  // safeSpawn and owner.json registration, or child.identityReady resolved null):
+  // (a) when worker PID was not reused, stopRun discovers, persists, and kills unrecorded descendants
+  //     while staying fail-closed (no windows-job scope);
+  // (b) when worker PID was reused so descendant scan is skipped, processLaunchStarted=true still
+  //     prevents false local_stopped=true and preserves scratch.
+  await t.test('dead Windows worker with empty processes stops visible unrecorded child and stays fail-closed on PID reuse', async () => {
+    // 10a. Unrecorded descendant visible after dead worker (!pidReused).
+    {
+      resetHostState();
+      workerLive = false;
+      adapterLive = true;
+      const run = await store.createRun(context, 'win-dead-unrecorded-child', homeRoot, sourceIdentity, { executor: 'fixture' });
+      await store.publishRun(context, run);
+      run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+      run.meta.processes = [];
+      run.meta.processLaunchStarted = true;
+      run.meta.localTreeStopped = false;
+      await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+      const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+      assert.equal(stopped.exitCode, 1, stopped.text);
+      const body = JSON.parse(stopped.text);
+      assert.equal(body.local_stopped, false, stopped.text);
+      assert.equal(body.code, 'localStopUnconfirmed', stopped.text);
+      assert.equal(adapterLive, false, 'expected visible unrecorded descendant to be stopped');
+      assert.ok((await fs.lstat(path.join(run.directory, 'adapter'))).isDirectory(), 'scratch must stay intact');
+      const saved = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+      assert.equal(saved.localTreeStopped, false);
+      assert.deepEqual(saved.processes.map(({ pid, started }) => [pid, started]), [[adapterPid, adapterStarted]]);
+    }
+
+    // 10b. Worker PID reused so descendant scan is skipped: processLaunchStarted=true still fails closed.
+    {
+      resetHostState();
+      workerLive = false;
+      workerReusedStarted = '133700000000999999';
+      adapterLive = true;
+      const run = await store.createRun(context, 'win-dead-reused-launch-started', homeRoot, sourceIdentity, { executor: 'fixture' });
+      await store.publishRun(context, run);
+      run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+      run.meta.processes = [];
+      run.meta.processLaunchStarted = true;
+      run.meta.localTreeStopped = false;
+      await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+      const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+      assert.equal(stopped.exitCode, 1, stopped.text);
+      const body = JSON.parse(stopped.text);
+      assert.equal(body.local_stopped, false, stopped.text);
+      assert.equal(body.code, 'localStopUnconfirmed', stopped.text);
+      assert.ok((await fs.lstat(path.join(run.directory, 'adapter'))).isDirectory(), 'scratch must stay intact');
+      const saved = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+      assert.equal(saved.localTreeStopped, false);
+      assert.deepEqual(saved.processes, []);
+    }
+  });
 });

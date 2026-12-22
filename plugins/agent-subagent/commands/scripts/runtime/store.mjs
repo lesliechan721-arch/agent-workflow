@@ -208,7 +208,8 @@ async function readVerifiedExecution(context, paths, entry) {
       !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(meta.name ?? '') ||
       !/^[a-f0-9]{48}$/.test(meta.token ?? '') || JSON.stringify(meta.owner) !== JSON.stringify(context.owner) ||
       !absolutePath(meta.workspace) || !identifier(meta.executor) || !epochMs(meta.createdAt) || typeof meta.communication !== 'boolean' ||
-      !Array.isArray(meta.processes) || !(meta.terminalAt === null || Number.isSafeInteger(meta.terminalAt) && meta.terminalAt >= 0)) {
+      !Array.isArray(meta.processes) || !(meta.terminalAt === null || Number.isSafeInteger(meta.terminalAt) && meta.terminalAt >= 0) ||
+      !(meta.processLaunchStarted === undefined || typeof meta.processLaunchStarted === 'boolean')) {
       fail('runUnavailable', 'The run ownership information is invalid.');
     }
     if (entry && (entry.key !== meta.key || entry.name !== meta.name || entry.workspace !== meta.workspace || entry.executor !== meta.executor ||

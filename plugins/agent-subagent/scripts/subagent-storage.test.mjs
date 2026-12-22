@@ -1501,6 +1501,132 @@ nativeTest('POSIX expired stopRun preserves owner.json for live workers and reta
   }
 });
 
+// Test Value Gate: non-expired stopRun on POSIX must use worker.scope when
+// processes is still empty (e.g. worker crashed between safeSpawn and owner.json
+// write) and must stay fail-closed when a scopeless worker had already started
+// launching a child (processLaunchStarted=true).
+nativeTest('POSIX non-expired stopRun stops unrecorded child via worker.scope and fails closed on scopeless processLaunchStarted', { skip: process.platform === 'win32', timeout: 15000 }, async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 24, true);
+
+  // 1. Dead worker with valid posix-group scope and processes=[] while child is still alive in worker pgid.
+  {
+    const run = await store.createRun(context, 'posix-nonexpired-unrecorded-child', homeRoot, identity, { executor: 'fake' });
+    await store.publishRun(context, run);
+    const pidFile = path.join(homeRoot, 'unrecorded-child.pid');
+    const workerScript = [
+      'const fs = require("node:fs");',
+      'const { spawn } = require("node:child_process");',
+      'const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: false, stdio: "ignore", env: process.env });',
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));`,
+      'setTimeout(() => {}, 60000);',
+    ].join('\n');
+    const workerProc = await safeSpawn(process.execPath, ['-e', workerScript], {
+      cwd: homeRoot, detached: true, stdio: 'ignore',
+      env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
+    });
+    let childPid = null;
+    t.after(() => {
+      try { process.kill(workerProc.pid, 'SIGKILL'); } catch {}
+      if (childPid) try { process.kill(childPid, 'SIGKILL'); } catch {}
+    });
+    const workerIdentity = await workerProc.identityReady;
+    assert.equal(workerIdentity?.scope?.kind, 'posix-group');
+    run.meta.worker = workerIdentity;
+    run.meta.processLaunchStarted = true;
+    await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    for (let i = 0; i < 50; i++) {
+      try { childPid = Number(await fs.readFile(pidFile, 'utf8')); break; } catch { await new Promise((r) => setTimeout(r, 20)); }
+    }
+    assert.ok(Number.isSafeInteger(childPid) && childPid > 0, 'expected child pid');
+    assert.ok(await processes.processIdentity(childPid), 'expected child alive before worker crash');
+
+    process.kill(workerProc.pid, 'SIGKILL');
+    for (let i = 0; i < 50; i++) {
+      if (!(await processes.processIdentity(workerProc.pid))) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(await processes.processIdentity(workerProc.pid), null);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(await processes.processIdentity(childPid), null, 'stopRun must kill unrecorded child in worker posix-group before confirming');
+    assert.equal(stopped.exitCode, 0, stopped.text);
+    assert.equal(JSON.parse(stopped.text).local_stopped, true, stopped.text);
+    const saved = await readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(saved.localTreeStopped, true);
+  }
+
+  // 2. Dead scopeless worker with processes=[] and processLaunchStarted=true: must stay fail-closed.
+  {
+    const run = await store.createRun(context, 'posix-scopeless-launch-started', homeRoot, identity, { executor: 'fake' });
+    await store.publishRun(context, run);
+    run.meta.worker = { pid: 999971, ppid: process.pid, pgid: 999971, started: 'Mon Jan  1 00:00:00 2026', ownership: run.meta.token, owner: context.owner };
+    run.meta.processes = [];
+    run.meta.processLaunchStarted = true;
+    run.meta.localTreeStopped = false;
+    await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 1, stopped.text);
+    const body = JSON.parse(stopped.text);
+    assert.equal(body.local_stopped, false, stopped.text);
+    assert.equal(body.code, 'localStopUnconfirmed', stopped.text);
+    assert.equal(await absent(path.join(run.directory, 'adapter')), false, 'scratch must stay intact when stop is unconfirmed');
+    const saved = await readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(saved.localTreeStopped, false);
+  }
+
+  // 3. Invalid non-boolean processLaunchStarted in owner.json is rejected fail-closed.
+  {
+    const run = await store.createRun(context, 'invalid-launch-started-field', homeRoot, identity, { executor: 'fake' });
+    await store.publishRun(context, run);
+    await atomicJson(path.join(run.directory, 'owner.json'), { ...run.meta, processLaunchStarted: 'yes' });
+    await assert.rejects(store.openRun(context, run.handle), { code: 'runUnavailable' });
+  }
+
+  // 4. Real runWorker persists processLaunchStarted=true into owner.json BEFORE spawning the adapter.
+  {
+    const setup = await installWorkerFixture(t);
+    const probePath = path.join(setup.workspace, 'pre-spawn-owner.json');
+    await fs.writeFile(setup.adapter, [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      // Read owner.json immediately upon adapter boot, before any ready frame or identityReady.
+      'const execDir = path.dirname(path.dirname(process.env.AW_SUBAGENT_PROBE_OWNER));',
+      'const owner = JSON.parse(fs.readFileSync(process.env.AW_SUBAGENT_PROBE_OWNER, "utf8"));',
+      `fs.writeFileSync(${JSON.stringify(probePath)}, JSON.stringify({ processLaunchStarted: owner.processLaunchStarted, execDir: Boolean(execDir) }));`,
+      'process.exit(0);',
+    ].join('\n'));
+    const selected = selectExecution(setup.runtimeSnapshot, { executor: 'fixture' });
+    const prepared = await prepareRun(selected, { prompt: 'probe', workspace: setup.workspace, noInteractive: true }, {
+      environment: { ...process.env },
+    });
+    const run = await store.createRun(setup.context, 'worker-pre-spawn-marker', setup.workspace, identity,
+      { ...selected.execution, communication: prepared.request.communication });
+    prepared.environment = { ...prepared.environment, AW_SUBAGENT_PROBE_OWNER: path.join(run.directory, 'owner.json') };
+    await atomicJson(path.join(run.directory, 'execution.json'), executionConfiguration(prepared));
+    await atomicJson(path.join(run.directory, 'launch.json'), {
+      request: prepared.request, executable: prepared.executable, environment: prepared.environment, secretValues: prepared.secretValues,
+      resourceRoot: selected.resourceRoot, adapter: selected.executor.adapter, outputFile: prepared.outputFile,
+    });
+    await store.publishRun(setup.context, run);
+    const child = await safeSpawn(process.execPath, [setup.worker, '--directory', run.directory], {
+      cwd: setup.workspace, detached: true, stdio: 'ignore', env: { ...prepared.environment, AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
+    });
+    const exited = once(child, 'exit');
+    exited.catch(() => {});
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited.catch(() => {});
+    });
+    run.meta.worker = await child.identityReady;
+    await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+    await exited;
+    const observed = JSON.parse(await fs.readFile(probePath, 'utf8'));
+    assert.equal(observed.processLaunchStarted, true, 'worker.mjs must commit processLaunchStarted=true before safeSpawn executes adapter');
+  }
+});
+
 // Test Value Gate: already-expired stopRun must read existing final.json read-only
 // so remote_stop_confirmed is surfaced accurately without synthesizing workerLost.
 test('already-expired stopRun surfaces existing final.json remote_stop_confirmed without synthesizing workerLost', async (t) => {

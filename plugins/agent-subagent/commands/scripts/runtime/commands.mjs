@@ -457,6 +457,11 @@ export async function stopRun(context, request) {
         if (!seen.has(`${row.pid}:${row.started}`)) unrecordedWindowsDescendants.push(row);
       }
     }
+  } else if (!alive && process.platform === 'win32'
+      && !context.table.some((row) => row.pid === run.meta.worker.pid && row.started !== run.meta.worker.started)) {
+    // A worker that crashed between safeSpawn and owner.json registration (or
+    // whose child.identityReady resolved null) may still leave live descendants.
+    unrecordedWindowsDescendants = observedWindowsDescendants(context.table, run.meta.worker, run.meta.token);
   }
   if (!alive) {
     // Use the worker's last owner record before checking its recorded tree.
@@ -472,8 +477,11 @@ export async function stopRun(context, request) {
   const isExpired = expired(run.meta, Date.now(), context);
   let stopped = !alive && await confirmedTreeStopped(context, run.meta);
   if (!stopped && (!alive || (isExpired && process.platform !== 'win32'))) {
-    const usePosixWorkerRoot = isExpired && process.platform !== 'win32'
-      && (alive || Boolean(run.meta.worker?.scope) || !run.meta.processes[0]?.scope);
+    const usePosixWorkerRoot = process.platform !== 'win32' && (
+      isExpired
+        ? (alive || Boolean(run.meta.worker?.scope) || !run.meta.processes[0]?.scope)
+        : (!alive && Boolean(run.meta.worker?.scope) && !run.meta.processes[0]?.scope)
+    );
     const root = usePosixWorkerRoot ? run.meta.worker : run.meta.processes[0];
     let persistOwner = !alive;
     if (root) {
@@ -499,7 +507,7 @@ export async function stopRun(context, request) {
         }
         persistOwner = true;
       }
-    } else stopped = !alive && run.meta.processes.length === 0;
+    } else stopped = !alive && run.meta.processes.length === 0 && !run.meta.processLaunchStarted;
     if (persistOwner) {
       run.meta.localTreeStopped = stopped;
       await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
