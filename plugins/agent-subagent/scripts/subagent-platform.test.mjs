@@ -355,8 +355,15 @@ test('POSIX stopped backend is confirmed while its private-group caller stays al
     import { once } from 'node:events';
     import { safeSpawn } from ${JSON.stringify(platformUrl)};
     import { observeTree, stopOwnedTree } from ${JSON.stringify(processesUrl)};
+    let child;
+    setTimeout(() => {
+      try { child?.kill('SIGKILL'); } catch {}
+      process.exit(99);
+    }, 30000).unref();
     const token = process.env.AW_SUBAGENT_PROCESS_TOKEN;
-    const child = await safeSpawn(process.execPath, ['-e', 'process.stdin.resume();process.stdin.once("end",()=>process.exit(0))'], { env: process.env, stdio: ['pipe','ignore','ignore'] });
+    child = await safeSpawn(process.execPath, ['-e',
+      'setTimeout(() => process.exit(0), 30000).unref(); process.stdin.resume(); process.stdin.once("end", () => process.exit(0));',
+    ], { env: process.env, stdio: ['pipe','ignore','ignore'] });
     const closed = once(child, 'close');
     const identity = await child.identityReady;
     const known = await observeTree(child.pid, [identity], token);
@@ -387,13 +394,18 @@ test('observeTree prunes exited descendants and stopOwnedTree ignores stale dead
   const env = { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token };
   const rootCode = `
     const { spawn } = require('node:child_process');
-    const child = spawn(process.execPath, ['-e', 'process.stdin.resume();process.stdin.once("end",()=>process.exit(0))'], { stdio: ['pipe', 'ignore', 'ignore'], env: process.env });
+    const child = spawn(process.execPath, ['-e',
+      'setTimeout(() => process.exit(0), 20000).unref(); process.stdin.resume(); process.stdin.once("end", () => process.exit(0));',
+    ], { stdio: ['pipe', 'ignore', 'ignore'], env: process.env });
     process.stdout.write(JSON.stringify({ childPid: child.pid }) + '\\n');
     process.stdin.once('data', () => {
       child.once('exit', () => process.stdout.write(JSON.stringify({ childExited: true }) + '\\n'));
       child.stdin.end();
     });
-    setTimeout(() => {}, 20000);
+    setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      process.exit(0);
+    }, 20000);
   `;
   const root = await safeSpawn(process.execPath, ['-e', rootCode], {
     cwd: directory, resourceDirectory: directory, env, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'ignore'],

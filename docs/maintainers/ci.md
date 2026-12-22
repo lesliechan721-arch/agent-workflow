@@ -19,6 +19,16 @@
    - 触发条件：发布工作流启动时准备的候选分支或 tag。
    - 职责：在全量矩阵上执行完整验证，包括两架构真实 Windows 资格测试与六平台候选 smoke，成功后方准许进入发布步骤。
 
+### 排查 CI 失败与读取完整日志
+
+`pnpm ci:inspect --run <id> [--failed-logs] [--job <id>] [--out-dir <dir>] [--json]`
+
+- 默认汇总当前仓库最新一次尝试的作业状态、排队与执行秒数、失败步骤。用 `--attempt <n>` 指定尝试，用 `--repo <owner/name>` 指定仓库。
+- `--failed-logs` 显示各失败作业末尾 80 行（`--tail <n>` 可调）。运行中或排队的作业须等完成后再取日志。
+- `pnpm ci:inspect --job <id>` 直接输出单个作业全文。加 `--out-dir <dir>` 可将所选作业的完整日志分别保存为 `job-<id>.log`。
+- 脚本通过非 TTY 管道调用 `gh`，避开 PTY spinner 和 `rtk` 截断，自动携带 `--allow-escape-sequences`，清理控制序列并脱敏。程序读取单个 JSON 对象时用 `pnpm -s ci:inspect --run <id> --json`。
+- 手工读取完整日志也须带该选项，例如 `gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<id>/logs`。
+
 ---
 
 ## 2. 操作系统与环境矩阵
@@ -88,7 +98,7 @@ CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；�
 - **分片分配算法**：
   默认 `--test-shard` 沿用 Node 的文件相对路径排序、轮流分配规则，由测试入口先分片，再划分目标平台无关和平台相关批次，不拆分单个文件。Windows CI 显式使用 `--test-shard-profile windows-ci`，按历史耗时对少量插件的三个 Node 片做置换；同一插件的所有目标平台与 native/portable backend 使用同一映射。该 profile 只接受 `--all` 和 `<index>/3`，无效组合在准备插件前失败。
   映射及来源 run 位于 `packages/cli/scripts/test-plugin-scripts.ts` 的 `WINDOWS_CI_NODE_TEST_SHARDS`；未列入的插件保持原片号。新增或重命名文件仍由 runner 自动纳入三片覆盖，不依赖文件 allowlist。`AW_PLUGIN_TEST` 的 `shard` 表示 CI 片号，`nodeShard` 表示 profile 生效后的 Node 片号；默认模式不增加后者。
-  更新映射时按完整真实 runner 的每插件、每目标耗时测算（长 Windows 日志应经 `gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<id>/logs` 读取完整内容而非截断日志），依据入口文件的 dequeue 间隔计算目标平台无关去重的预期收益，并同时计入分片 2 的 `pack_smoke` 与分片 3 的 `eval_suite` 耗时；不能把共享 fixture 中的叶子测试位置当成入口文件。映射注释中的预估不是端到端壁钟。目标平台无关声明、运行时隔离及保留原生后端的规则见[测试指南](testing.md#插件测试与-native-mode)。真实 runner 回归检查各片并集、互斥、平台与 backend 完整性和失败传播；所有三个 CI 分片均属于发布前的必要检查项。
+  更新映射时按完整真实 runner 的每插件、每目标耗时测算（见[排查 CI 失败与读取完整日志](#排查-ci-失败与读取完整日志)），依据入口文件的 dequeue 间隔计算目标平台无关去重的预期收益，并同时计入分片 2 的 `pack_smoke` 与分片 3 的 `eval_suite` 耗时；不能把共享 fixture 中的叶子测试位置当成入口文件。映射注释中的预估不是端到端壁钟。目标平台无关声明、运行时隔离及保留原生后端的规则见[测试指南](testing.md#插件测试与-native-mode)。真实 runner 回归检查各片并集、互斥、平台与 backend 完整性和失败传播；所有三个 CI 分片均属于发布前的必要检查项。
 - **分片 1 附加任务**：分片 1 额外承接真实文件占用与跨卷移动资格测试。
 - **分片 2 打包任务**：插件测试完成后运行 Windows x64 的 `pnpm test:smoke:pack:cli`，保留当前 source-candidate helper 和 native context。
 - **分片 3 Eval 套件**：插件测试完成后复用当前 source-candidate helper、native context 与 `pnpm build` 产物，在步骤级 `AW_TEST_WORKERS=2` 下运行 `pnpm --filter @lesliechan721/agent-skill-eval test:unit && pnpm --filter @lesliechan721/agent-skill-eval test:dist`。

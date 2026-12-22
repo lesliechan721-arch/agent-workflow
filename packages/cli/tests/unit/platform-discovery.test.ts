@@ -4,7 +4,9 @@ import { pathToFileURL } from 'node:url';
 import fs from 'fs-extra';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
+import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 import { discoverPlatforms, discoverPlatform, installationInvocation, resolvePlatformConfigRoot, selectNativeProduct, type ReadContext } from '../../src/platforms/discovery.js';
+import { getAgentPluginAdapter } from '../../src/platforms/registry.js';
 import { DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS } from '../../src/constants.js';
 import { targetsList, targetsSet } from '../../src/commands/targets-command.js';
 import { createEmptyPreferences, observePreferences, writePreferences } from '../../src/intent/deployment-preferences.js';
@@ -13,6 +15,7 @@ import { publicExitCode } from '../../src/output/public-result.js';
 import { renderPublicResult } from '../../src/output/render/views/index.js';
 import { renderNpmCmdShim } from '../../src/utils/windows-npm-shim.js';
 import { NativeCliError, type NativeCliInvocation } from '../../src/utils/native-cli.js';
+import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 async function fixture(): Promise<ReadContext> {
@@ -85,6 +88,39 @@ async function piLaunchersFixture(windows: boolean) {
     ...(windows ? { USERPROFILE: 'C:\\Users\\qualification', PI_CODING_AGENT_DIR: 'C:\\qualification\\pi' } : {}) };
   return { ctx, entries };
 }
+
+describe('controlled native discovery on Windows', () => {
+  function windowsContext(): ReadContext {
+    const { fixtureCwd, codexHomeDir, claudeHomeDir } = getCurrentSourceTestIsolation().layout;
+    // Keep Windows homes inside the test fence. On POSIX three clients check roots with the host path API.
+    const roots = process.platform === 'win32'
+      ? { CODEX_HOME: codexHomeDir, CLAUDE_CONFIG_DIR: claudeHomeDir }
+      : { XDG_CONFIG_HOME: path.join(fixtureCwd, 'config'), COPILOT_HOME: path.join(fixtureCwd, 'copilot'),
+        GROK_HOME: path.join(fixtureCwd, 'grok') };
+    return { cwd: 'C:\\work', platform: 'win32', env: { HOME: 'C:\\Users\\test', USERPROFILE: 'C:\\Users\\test', PATH: '', ...roots } };
+  }
+
+  // Test Value Gate: controlled invocations must work without finding real clients on the host PATH.
+  it.each(NATIVE_PLATFORM_TARGETS)('invokes %s with an empty PATH', async (platform) => {
+    installNativeTestDiscovery();
+    const winCtx = windowsContext();
+    const { installations } = await getAgentPluginAdapter(platform).discover(winCtx);
+    const invocation = await installationInvocation(installations[0]!, winCtx, ['--version']);
+    expect(invocation.agentKind).toBe(platform);
+    expect(path.win32.isAbsolute(invocation.command)).toBe(true);
+    expect(path.win32.basename(invocation.command)).toBe(`${platform === 'antigravity' ? 'agy' : platform}.exe`);
+  });
+
+  // Test Value Gate: routing must retain the product identity when the executable name cannot identify Pi.
+  it('identifies Pi when the controlled executable is Node', async () => {
+    installNativeTestDiscovery({ platforms: ['pi'], executable: process.execPath });
+    const winCtx = windowsContext();
+    const { installations } = await getAgentPluginAdapter('pi').discover(winCtx);
+    const invocation = await installationInvocation(installations[0]!, winCtx, ['--version']);
+    expect(invocation.command).toBe(process.execPath);
+    expect(invocation.agentKind).toBe('pi');
+  });
+});
 
 describe('read-only target discovery and production selection', () => {
   // Test Value Gate: scope reads reuse one identity probe per safe entry while

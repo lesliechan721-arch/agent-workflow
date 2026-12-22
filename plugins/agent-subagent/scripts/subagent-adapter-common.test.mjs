@@ -473,7 +473,7 @@ rl.on("line", (l) => {
     // ppid tree and POSIX process group before the test sends stop.
     spawnSync(process.execPath, ["-e", \`
       const { spawn } = require("node:child_process");
-      const o = spawn(process.execPath, ["-e", "require('node:fs').writeFileSync(" + JSON.stringify(${JSON.stringify(orphanFile)}) + ", String(process.pid)); setInterval(()=>{},10000)"], { detached: true, stdio: "ignore", env: process.env });
+      const o = spawn(process.execPath, ["-e", "require('node:fs').writeFileSync(" + JSON.stringify(${JSON.stringify(orphanFile)}) + ", String(process.pid)); setTimeout(()=>{},20000)"], { detached: true, stdio: "ignore", env: process.env });
       o.unref();
     \`], { stdio: "ignore", env: process.env });
   }

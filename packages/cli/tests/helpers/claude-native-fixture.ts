@@ -28,7 +28,8 @@ export async function createClaudeNativeTestRuntime(
       renderNpmCmdShim('node_modules\\@anthropic-ai\\claude-code\\cli.js'));
   } else await fs.outputFile(path.join(binRoot, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const executablePath = await fs.realpath(path.join(binRoot, process.platform === 'win32' ? 'claude.cmd' : 'claude'));
-  const isClaudeInvocation = (invocation: NativeCliInvocation): boolean => invocation.command === 'claude'
+  const isClaudeInvocation = (invocation: NativeCliInvocation): boolean => invocation.agentKind === 'claude'
+    || invocation.command === 'claude'
     || invocation.command === executablePath
     || launcherPath !== undefined && invocation.command === process.execPath && invocation.args[0] === launcherPath;
   const inheritedPath = Object.entries(isolation.env).find(([key]) => key.toLowerCase() === 'path')?.[1];

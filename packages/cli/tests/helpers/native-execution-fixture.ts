@@ -16,11 +16,16 @@ import { getDeploymentLayout, resolveDeployments } from '../../src/platforms/lay
 
 function testInstallation(platform: PlatformName, ctx: ReadContext, config: { app?: boolean; executable?: string } = {}) {
   const configRoot = resolvePlatformConfigRoot(platform, ctx);
+  const bin = platform === 'antigravity' ? 'agy' : platform;
+  const windows = (ctx.platform ?? process.platform) === 'win32';
+  const pathApi = windows ? path.win32 : path.posix;
+  const executable = config.executable ?? pathApi.join(configRoot, '.aw-controlled-bin', windows ? `${bin}.exe` : bin);
   return {
-    id: `controlled:${platform}`, availability: 'available' as const, reasonCodes: [],
+    id: JSON.stringify([platform, config.app ? 'app' : 'cli', config.app ? '' : executable, configRoot]),
+    availability: 'available' as const, reasonCodes: [],
     ...(config.app
       ? { product: 'app' as const, entry: { kind: 'directory' as const, configRoot } }
-      : { product: 'cli' as const, entry: { kind: 'cli' as const, executable: config.executable ?? platform, configRoot } }),
+      : { product: 'cli' as const, entry: { kind: 'cli' as const, executable, configRoot } }),
   };
 }
 

@@ -36,8 +36,9 @@ function numericOption(value, name) {
 }
 
 function parseOptions(args) {
+  const normalizedArgs = args[0] === '--' ? args.slice(1) : args;
   const { values } = parseArgs({
-    args,
+    args: normalizedArgs,
     options: {
       base: { type: 'string' },
       candidate: { type: 'string' },

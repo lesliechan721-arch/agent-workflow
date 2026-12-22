@@ -180,6 +180,27 @@ test('drops warmups, alternates arm order, and preserves noisy samples in the re
   await assertRemoved(run.sandboxes, run.armRoots);
 });
 
+test('accepts a single pnpm separator before --help', async () => {
+  const run = fixture(measurements);
+  assert.equal(await runComparison(['--', '--help'], run.dependencies), 0);
+  assert.match(run.logs[0], /Usage: pnpm perf:compare/u);
+});
+
+test('runs a comparison after a single pnpm separator', async () => {
+  const run = fixture((input) => measurements(input));
+  assert.equal(await runComparison(['--', ...cliArgs('--rounds', '1')], run.dependencies), 0);
+  assert.match(run.logs[0], /status-project/u);
+});
+
+test('keeps a second separator as the end of options', async () => {
+  await assert.rejects(runComparison(['--', '--', ...cliArgs('--rounds', '1')], fixture(measurements).dependencies),
+    { code: 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL' });
+});
+
+test('requires both worktrees after a bare pnpm separator', async () => {
+  await assert.rejects(runComparison(['--']), /--base.*--candidate/u);
+});
+
 test('rejects an invalid option before examining build metadata', async () => {
   const invalid = [
     ['--rounds', '0'],
