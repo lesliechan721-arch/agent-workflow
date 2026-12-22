@@ -366,9 +366,9 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
     } else if (frame.type === 'closing') {
       closingStarted = true;
       adapterIdle = false;
+      stoppingAt ??= Date.now();
       void closeBridge(frame.reason);
       await state('closing', { awaitingParent: false });
-      stoppingAt ??= Date.now();
     } else if (frame.type === 'result') {
       const { protocolVersion, type, sessionId, text, ...metadata } = frame;
       if (sessionId !== undefined && binding.sessionId === undefined) await saveBinding({ sessionId });
@@ -378,12 +378,12 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
       }
       closingStarted = true;
       adapterIdle = false;
+      stoppingAt ??= Date.now();
       void closeBridge(frame.state === 'unknown' ? 'error' : frame.state);
       candidate = { ...metadata };
       if (candidate.message) candidate.message = sanitize(candidate.message);
       if (candidate.model) candidate.model = sanitize(candidate.model);
       if (candidate.initialization?.capabilities.resume) await state(undefined, { resume: candidate.initialization.capabilities.resume.status });
-      stoppingAt ??= Date.now();
     }
   };
   let stopSent = false;

@@ -254,6 +254,8 @@ jobs:
       - name: Run agent-skill-eval unit and dist tests
         if: matrix.eval_suite
         shell: bash
+        env:
+          AW_TEST_WORKERS: '2'
         run: pnpm --filter @lesliechan721/agent-skill-eval test:unit && pnpm --filter @lesliechan721/agent-skill-eval test:dist
       - name: Run agent-skill-eval unit tests
         if: matrix.eval_unit
@@ -379,7 +381,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
-      AW_TEST_WORKERS: ${{ matrix.os == 'win32' && '1' || vars.AW_TEST_WORKERS }}
+      AW_TEST_WORKERS: ${{ matrix.os == 'win32' && '2' || vars.AW_TEST_WORKERS }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -389,8 +391,8 @@ jobs:
           os: ${{ matrix.os }}
           arch: ${{ matrix.arch }}
           shard: ${{ matrix.integration_shard }}
-          # Windows stays at 1 until the independent comparison passes D4.
-          workers: ${{ matrix.os == 'win32' && '1' || vars.AW_TEST_WORKERS || (matrix.os == 'linux' && '4' || '2') }}
+          # Verified ordinary CI concurrency: win32 2w, darwin 3w, linux 4w.
+          workers: ${{ matrix.os == 'win32' && '2' || vars.AW_TEST_WORKERS || (matrix.os == 'linux' && '4' || '3') }}
           process-lifecycle: ${{ matrix.process_lifecycle }}
       - name: Verify agent-subagent role-boundary public contract
         if: matrix.role_boundary
