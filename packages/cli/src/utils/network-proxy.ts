@@ -37,11 +37,19 @@ function record(value: unknown, keys?: readonly string[]): Record<string, unknow
   return Object.fromEntries(Object.entries(value));
 }
 
+function parseUrl(value: string): URL | null {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
 function checkUrl(value: string): void {
   // URL alone normalizes missing slashes, whitespace and backslashes.
   if (!/^(?:https?|socks4a?|socks5h?):\/\/[^\s/?#\\]+\/?$/iu.test(value)
     || /%(?:0[0-9a-f]|1[0-9a-f]|7f)|%(?![a-f\d]{2})/iu.test(value)) invalid();
-  const url = URL.parse(value);
+  const url = parseUrl(value);
   if (!url?.hostname || url.port === '0' || /:\/?$/u.test(value) || value.includes('://***@')) invalid();
 }
 
@@ -175,7 +183,7 @@ export function proxySecrets(environment: NodeJS.ProcessEnv, config?: NetworkPro
   }
   for (const value of new Set(endpoints)) {
     if (!value?.includes('@')) continue;
-    const url = URL.parse(value);
+    const url = parseUrl(value);
     if (!url) continue;
     for (const part of [url.username, url.password]) {
       if (!part) continue;

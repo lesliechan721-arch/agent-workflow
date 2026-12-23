@@ -29,7 +29,7 @@
     "test:dist": "node scripts/test/run-dist.mjs",
     "test:dist:dev": "node scripts/test/run-dist.mjs --dev",
     "test:integration": "pnpm --filter @lesliechan721/aw test:integration",
-    "test:integration:node22-compat": "node scripts/test/run-vitest.mjs --cwd packages/cli run --project integration tests/integration/cli-entry-json-harness.test.ts tests/integration/catalog-source-cli.test.ts tests/integration/catalog-generation-cli.test.ts tests/integration/portable-scope.test.ts tests/integration/write-commands-catalog.test.ts tests/integration/write-commands-config-apply-execution.test.ts tests/integration/config-locked-reuse-and-boundaries.test.ts tests/integration/managed-command-cli.test.ts tests/integration/write-commands-cli-runtime.test.ts",
+    "test:integration:node22-compat": "node scripts/test/run-vitest.mjs --cwd packages/cli run --project integration tests/integration/cli-entry-json-harness.test.ts tests/integration/catalog-source-cli.test.ts tests/integration/catalog-generation-cli.test.ts tests/integration/portable-scope.test.ts tests/integration/proxy-cli.test.ts tests/integration/write-commands-catalog.test.ts tests/integration/write-commands-config-apply-execution.test.ts tests/integration/config-locked-reuse-and-boundaries.test.ts tests/integration/managed-command-cli.test.ts tests/integration/write-commands-cli-runtime.test.ts",
     "test:coverage": "pnpm --filter @lesliechan721/aw test:coverage",
     "test:perf": "pnpm --filter @lesliechan721/aw test:perf",
     "test:perf:gate": "node scripts/perf/run-perf-gate.mjs",

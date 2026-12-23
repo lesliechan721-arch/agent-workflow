@@ -20,6 +20,14 @@ export function validateEnvironmentConfig(executor) {
 const proxyVariable = /^(?:https?|all|no)_proxy$/i;
 const endpoints = ['url', 'httpProxy', 'httpsProxy', 'allProxy'];
 
+function parseUrl(value) {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
 function validPolicy(policy, global) {
   if (fields(policy, ['mode'])) return global ? policy.mode === 'inherit' : ['inherit-global', 'direct'].includes(policy.mode);
   if (!fields(policy, ['mode', 'proxy']) || policy.mode !== 'custom' || !fields(policy.proxy, [...endpoints, 'noProxy'])) return false;
@@ -27,7 +35,7 @@ function validPolicy(policy, global) {
     if (!text(value) || !value.trim() || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) return false;
     if (key === 'noProxy') return !/@|:\/\//u.test(value);
     if (value.includes('://***@')) return false;
-    const url = URL.parse(value);
+    const url = parseUrl(value);
     return Boolean(url?.hostname) && url.port !== '0' && /^(?:https?|socks4a?|socks5h?):\/\/[^\s/?#\\]+\/?$/iu.test(value)
       && !/%(?:0[0-9a-f]|1[0-9a-f]|7f)|%(?![a-f\d]{2})|:\/?$/iu.test(value);
   });
@@ -64,7 +72,7 @@ export function proxyCredentials(environment) {
   const values = new Set();
   for (const [name, value] of Object.entries(environment)) {
     if (!proxyVariable.test(name) || !value?.includes('@')) continue;
-    const url = URL.parse(value);
+    const url = parseUrl(value);
     if (!url) continue;
     for (const part of [url.username, url.password]) {
       if (!part) continue;
