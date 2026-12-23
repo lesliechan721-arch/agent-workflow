@@ -1,6 +1,6 @@
 {
   "name": "aw-skill-eval-runner",
-  "version": "0.1.0-beta.23",
+  "version": "0.1.0-beta.24",
   "description": "校验 aw.eval-suite.v1 套件、查看/管理用户预设与排查驱动，经 --dry-run 预演与授权执行跨 Agent Skill 评测、分档消融对照、离线重评、匿名盲评对比与报告，并对冻结异常归因。",
   "interface": {
     "displayName": "AW Skill Eval Runner",

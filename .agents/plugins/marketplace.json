@@ -20,7 +20,7 @@
           "Instructions"
         ]
       },
-      "category": "workflow",
+      "category": "agents",
       "tags": [
         "advisor",
         "second-opinion",
@@ -51,7 +51,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "authoring",
       "strict": true,
       "policy": {
         "installation": "AVAILABLE",
@@ -74,7 +74,7 @@
           "Instructions"
         ]
       },
-      "category": "workflow",
+      "category": "agents",
       "tags": [
         "explore",
         "research",
@@ -104,7 +104,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "agents",
       "tags": [
         "orchestrate",
         "swarm",
@@ -135,7 +135,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "authoring",
       "strict": true,
       "policy": {
         "installation": "AVAILABLE",
@@ -157,7 +157,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "agents",
       "tags": [
         "subagent",
         "delegation",
@@ -186,7 +186,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "authoring",
       "strict": true,
       "policy": {
         "installation": "AVAILABLE",
@@ -208,7 +208,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "utilities",
       "tags": [
         "aw",
         "help",
@@ -237,7 +237,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "evaluation",
       "strict": true,
       "policy": {
         "installation": "AVAILABLE",
@@ -259,7 +259,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "utilities",
       "strict": true,
       "policy": {
         "installation": "AVAILABLE",
@@ -342,7 +342,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "design-content",
       "strict": true,
       "policy": {
         "installation": "AVAILABLE",
@@ -396,7 +396,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "design-content",
       "tags": [
         "explanation",
         "readability",
@@ -424,7 +424,7 @@
           "Skills"
         ]
       },
-      "category": "workflow",
+      "category": "utilities",
       "tags": [
         "web",
         "feedback",
