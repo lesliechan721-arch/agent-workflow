@@ -9,13 +9,21 @@
 | 模块 | 职责与所有权 |
 | --- | --- |
 | `packages/cli/src/commands/ui.ts` | 解析 `aw ui` 参数（`--port`、`--cwd`、`--no-open`）、拦截非 TTY/CI（退出码 `3`）与 `--json`（退出码 `2`），并处理浏览器打开失败降级打印 |
-| `packages/cli/src/ui/server.ts` | 基于 `node:http` 监听 `127.0.0.1`、执行 Host/Origin/Bearer 鉴权、托管 `packages/cli/dist/web/` 静态资源与严格 CSP、维护单飞写护栏与 3 步优雅停服；对 `POST /api/profiles/:id/apply` 按 `Accept: application/x-ndjson` 流式转发进度帧与终态 `result`/`error` 帧（前端断连仅停止响应发送，不强杀在途写子进程并保持写锁直到子进程自然退出） |
+| `packages/cli/src/ui/server.ts` | 基于 `node:http` 监听 `127.0.0.1`、执行 Host/Origin/Bearer 鉴权、托管 `packages/cli/dist/web/` 静态资源与严格 CSP、维护单飞写护栏与 3 步优雅停服；对下列十类写操作按 `Accept: application/x-ndjson` 流式转发进度帧与终态 `result`/`error` 帧（前端断连仅停止响应发送，不强杀在途写子进程并保持写锁直到子进程自然退出） |
 | `packages/cli/src/ui/cli-runner.ts` | 使用 `spawn(..., { detached: true, shell: false, windowsHide: true })` 流式收集子进程输出（合计上限 32 MiB）、提供 `runJsonStream` 边读取 `stderr` 边解析带 `protocol: 'aw.progress.v1'` 的 JSONL 进度帧（忽略非协议杂音，保持 `stdout` 仅收唯一 JSON 回执）、透传 `cwd`/stdin/`AbortSignal`，并在全平台隔离终端进程组信号（Windows 结合既有 Job helper 回收进程树） |
 | `packages/cli/src/ui/cli-routes.ts` | 将精确 `(method, path)` 读写白名单映射为单次 CLI 命令，涵盖插件生命周期、配置、目标、来源、配置方案（只读 `GET /api/profiles{,/:id}`、`POST /api/profiles/:id/{validate,config-view,suggestions,apply/preview}` 与写入 `POST /api/profiles`、`PUT /api/profiles/:id`、`POST /api/profiles/:id/apply`、`DELETE /api/profiles/:id`）及独立共享命令包同步（`POST /api/commands/:source/:name/sync{,/preview}`） |
 | `packages/cli/src/ui/ui-state-store.ts` | `$AW_HOME/ui-state.json` 唯一写者；通过 `safe-fs` 原子替换写入，拒绝 symlink，损坏/非法时 fail-open 回退默认空态 |
 | `packages/cli/src/ui/fs-browse.ts` | 内置只读文件夹浏览器与仓库根校验：仅列出子目录名与 `.git`/`pnpm-workspace.yaml` 标记，绝不列出普通文件或读取文件内容 |
+| `packages/cli/src/ui/os-folder-picker.ts` | `POST /api/fs/pick-directory` 接受可选的 `prompt`、`initialDirectory`，返回 `PickDirectoryResult`。以 `shell: false` 调用 macOS 的 osascript、Windows 的 PowerShell 或 Linux 的 zenity/kdialog。进程内只允许一个选窗，120 秒超时、断连或停服时回收选窗进程 |
 | `packages/cli/src/ui/browser-open.ts` | 按 OS 无 shell 唤起系统默认浏览器 |
 | `packages/web-ui/`（私有包 `@lesliechan721/aw-web-ui`） | React 19 + TypeScript + Vite + CSS Modules 前端；先构建至自身 `dist/`，再由 CLI `build` 复制到 `packages/cli/dist/web/` 随 `@lesliechan721/aw` 分发（不新增公开 npm 包） |
+
+写请求通过 `Accept: application/x-ndjson` 选择 `OperationStreamFrame<T>`。服务端为以下操作追加 `--progress-jsonl`，其余写入（如代理、方案文件编辑和界面偏好）返回普通 JSON。
+
+- 插件生命周期与插件源变更使用 `POST /api/lifecycle/execute` 和 `POST /api/sources/execute`。
+- 目标设置与单插件排除或恢复使用 `POST /api/targets` 和 `POST /api/targets/exclusion`，各自追加 `/preview` 即可只读预检。
+- 插件配置使用 `POST /api/plugins/:source/:name/config`（支持多层 `layers`）、同路径下的 `/purge`、`/apply` 和 `/reset`。补丁和清理均可追加 `/preview`，清理会删除该插件全部本机配置及凭据。
+- 配置方案切换和独立共享命令包同步使用上表中的方案应用与同步路由。
 
 ## 2. 安全边界、会话凭据与并发控制
 
@@ -37,16 +45,41 @@
 
 ## 4. 弱状态与项目历史复核
 
-- **状态所有权**：本机目标偏好、User/Project Intent、插件源配置、Config Store v6 与 `<AW_HOME>/config-profiles/*.json` 均属强配置，只允许通过 CLI 子进程写入；`$AW_HOME/ui-state.json`（`schemaVersion: 1`，记录 `locale`、`onboardingDismissed`、`recentProjects`、`lastActiveContext`）属弱状态，损坏或字段非法时自动回退默认空态，绝不阻断控制台或任何 CLI 命令。
+- **状态所有权**：本机目标偏好、User/Project Intent、插件源配置、插件配置与 `<AW_HOME>/config-profiles/*.json` 均属强配置，只允许通过 CLI 子进程写入；`$AW_HOME/ui-state.json`（`schemaVersion: 1`，记录 `locale`、`onboardingDismissed`、`recentProjects`、`activeProjectRoot: string | null`）属弱状态，损坏或字段非法时自动回退默认空态，绝不阻断控制台或任何 CLI 命令。
+- **项目选择迁移**。读盘时将旧 `lastActiveContext` 的 `user` 转为 `null`，项目对象取其 `projectRoot`。项目根须在历史列表内，复核不可用时清空选择。新旧字段同时出现视为非法，后续保存只写 `activeProjectRoot`。
 - **仓库根校验与失效保留**：启动 `cwd`/`--cwd` 与用户添加的项目路径均先经 `fs.stat` 确认存在且为目录，再调用 `resolveRequiredCanonicalRepoRoot` 规范化到含 `.git` 或 `pnpm-workspace.yaml` 的仓库根（非仓库目录、普通文件或不存在路径直接拒绝入列）。复核历史条目时同时检查目录仍存在且自身仍等于规范仓库根（防止子仓库删掉 `.git` 后静默归并到父仓库）；失效条目不静默删除，按 `missing` 或 `notRepository` 在侧栏灰显，仅提供「移除记录」（不删磁盘文件）。
 - **容量与消歧**：历史项目上限 30 条，超出时淘汰最早的未置顶项（全部 30 条均已置顶时返回 `409 allProjectsPinned`，不静默覆盖）；同名项目自动附最短唯一父路径消歧。
 
 ## 5. 界面与配置工作区不变量
 
-- **主画布配置工作区**：保留左侧窄项目侧栏，右侧开放主画布切为插件专属配置工作区，消费 `aw plugin config schema <plugin> --locale <locale> --json`（含 `presentation` 投影）与 `aw plugin config get <plugin> --json`。嵌套 2 层对象数组采用原生 `<dialog>` 弹窗聚焦编辑，不手风琴套手风琴；未保存修改（`dirty`）严格锁定在当前所选作用域层，有未保存修改时切换「适用于」层须先确认，确保每次保存严格对应单次原子 `aw plugin config patch --value-stdin`。
-- **一级「配置方案」页与离线多插件编辑**：左侧主导航提供一级入口「配置方案 / Config profiles」。列表收起态每行仅保留「切换（当前匹配）」「编辑配置」「删除」3 项操作；行内展开展示逐字段实时差异（`unset` 严格按真实回退投影展示落点，绝不笼统称「恢复默认」）及标题栏右侧「用当前配置更新 / Update from current」按钮。切换弹窗聚焦展示 `previewTargets` / `previewCommandPackages` 与实时 NDJSON 逐 Agent 进度流，清晰区分「已保存，部分未生效 · 重试生效」「配置半写中断 · 重新应用」与「连接中断，未收到最终结果 · 刷新核对」，并在版本/原生工具/独立共享命令包落后阻断态支持先显式升级同步再自动重算返回确认态。离线编辑页复用 `features/config/` 字段渲染器与建议弹窗，以独立三态草稿（`set`/`unset`/`excluded`）保留跨插件/切层未保存修改、经 `POST /api/profiles/:id/{config-view,suggestions}` 透传未保存草稿查询动态建议、支持实时跨插件联合校验并维护独立 `dirty` 离开守卫。
+- **导航与项目**。侧栏依次为「插件」「配置方案」「Agent」「插件源」。点击项目切换到当前项目，再次点击或清除时将 `activeProjectRoot` 置为 `null`，仅显示全局内容。项目记录可置顶或移除，移除记录保留磁盘文件。读取按实体、项目根、语言和配置层区分，切换时只展示与当前键匹配的内容。`LatestAsyncTask` 用取消信号和递增序号丢弃过期回包。
+- **选择文件夹**。`FolderPickerField` 优先请求 `POST /api/fs/pick-directory`。取消保留原值，`409 pickerInProgress` 提示稍候，系统不可用时自动展开只读浏览器与手动输入。添加项目提交时仍由服务端核验仓库根。本地插件源可用 `allowAnyDirectory` 选择普通文件夹。
+- **客户端与命令**。`apiClient.ts` 统一处理会话、取消和错误。`GET /api/plugins/:source/:name` 与 `GET /api/sources` 在顶层返回 `commands: RecommendedCliCommand[]`。`RecommendedCommands` 按 `titleKey`、`descriptionKey` 展示用途和适用场景，支持复制完整命令。
+- **合并确认与进度**。`OperationProgressModal` 在同窗完成预检、操作和结果核对。L0 仅在低风险且预检明确免确认时直执行。L1 合入专属内容，未披露的额外高危影响在本窗高亮。L2 危险操作仅确认一次。`humanizeEffects.ts` 提供双语影响和诊断说明，原始诊断与回执收在「查看技术详情」。支持流式响应的生命周期、源变更、目标设置与排除、配置写入与生效、方案切换、共享命令包同步使用 `streamNdjson`。它按操作标识读取阶段、插件和 Agent 进度，以终态回执或错误帧结算。断流时提示刷新核对，禁止自动重放写请求。
+- **启动更新**。初始化后 `useStartupUpdates` 对未关闭自动检查的源请求只读 `POST /api/sources/:id/check`，并发上限为 2。源变更时中止在途检查并推进序号，结果还须匹配当前源身份。`UpdateWizardModal` 汇总源更新和已装插件升级，可稍后从插件页提示条继续。用户确认后依次启用源，再重新读取已安装状态。同一弹窗内有升级项时进入第二步供用户选择并确认，否则直接完成。重试跳过已成功启用的源。
+
+### 插件与 Agent 管理
+
+- **插件网格**。按状态、搜索词、品类、生效范围和插件源筛选，按 [标准品类](../../reference/manifest-and-config.md) 分组展示双列卡片，隐藏空组。卡片分开展示主操作、描述、状态与范围、来源和版本。`dependencyInstallations` 中仅由依赖引入的插件计入已安装，可按「随依赖」筛选。`extraObserved`、遗留命令包、下架项和 `residualConfigs` 汇入「需关注与清理」。清理受管输出与删除本机配置须区分，保留的配置可在重装时复用。
+- **一键同步**。预览全局与当前项目需升级、修复或刷新配置的插件和 Agent，确认后同窗同步。全部健康时可主动核对。
+- **插件页**。卡片进入主画布，共用页头集中显示范围与插件级操作。可配置插件提供「概览与状态」和「配置」双标签，切换保留草稿。安装和单独安装共用范围选择窗，未选项目时禁用项目安装。移除当前项目需求与全局卸载分开，提示依赖阻断和删除个人配置的后果。概览用 SVG 连线和可跳转的 HTML 节点展示上游、当前插件和下游，省略空侧列。
+- **单 Agent 操作**。每项直接显示两行，首行列出名称、状态、版本与操作，次行说明范围、路径或异常原因。待更新和异常项分别用定向同步更新或恢复，就绪项用重建重新同步，已排除项恢复启用。更多菜单按状态提供重新同步、仅清理此 Agent 输出（保留声明）和排除。
+- **Agent 页**。双列卡片按 `installations[]` 展示安装形态、实测版本、最低要求 `minimumVersion` 与入口，说明缺失、不支持或无法确认时的恢复步骤。通用输出无需检测，也没有独立代理进程。
+- **网络代理**。全局可跟随终端或自定义，Agent 可沿用全局、直连或自定义。直连忽略全局与终端代理。`GET /api/proxy` 返回脱敏视图，`PUT /api/proxy` 每次只改一个范围，拒绝回写 `://***@` 占位地址。自定义端点经 `--url-stdin` 交给 CLI，由 CLI 持锁原子更新强配置 `<AW_HOME>/network-proxy.json`。覆盖顺序与生效进程见 [CLI 合同](../../reference/cli.md)。
+
+### 配置与配置方案
+
+- **跨层草稿**。`ConfigWorkspace` 根据配置 schema 的 `presentation` 和配置读取结果渲染表单。196px 配置层边栏（Layer Rail）列出通用设置和可配置 Agent，标明沿用、已覆盖或待保存。切层保留修改，底栏汇总修改层数。嵌套对象数组通过对话框聚焦编辑。
+- **内联推荐**。`ConfigSuggestionsController` 在进入或切层时后台预加载声明了推荐的字段，并发上限为 2。按插件、层、字段路径与依赖值缓存，依赖变化后防抖 350ms 再局部刷新。字段内可选择单值、预览并应用组合建议或手动刷新，失败可就地重试，表单仍可编辑。
+- **双向 JSON**。表单和 JSON 共用草稿，可编辑或复制当前层或整插件各层。语法或字段校验失败时阻止保存。已配置敏感值显示和复制为 `[redacted]`，保留占位符不修改，输入其他非空字符串表示替换，删除键或设为 `null` 表示清除凭据。
+- **保存差异**。「仅保存」和「保存并生效」均按层逐字段确认差异，说明清除覆盖后的实际回退值，对替换与清除凭据醒目标注，技术补丁默认折叠。确认后在同窗显示进度，以一次 `plugin config patch --value-stdin` 原子写入同一插件的全部变更层，按需执行一次 `--apply`。保存成功但刷新失败时保留配置，可重试生效。
+- **配置方案**。列表展开显示逐字段差异与真实回退落点，可用当前配置更新快照。`ProfileEditorView` 复用字段渲染器、内联推荐与当前层双向 JSON 编辑器，以 `set`、`unset`、`excluded` 保留跨插件和跨层草稿。通过方案的 `config-view` 和 `suggestions` 路由传入草稿，联合校验修改，离开前保护未保存内容。
+- **方案切换**。确认窗显示 `previewTargets`、`previewCommandPackages` 和逐 Agent 进度。版本、原生工具或独立共享命令包落后时，可显式升级同步后重新预检。已保存但部分未生效时重试生效，半写中断时重新应用，断流无终态时刷新核对。
+
+### 语言与可访问性
+
 - **语言与动态推荐隔离**：首次打开按浏览器语言自动匹配（`zh*` → `zh-CN`，其余 → `en`），手动切换实时刷新界面文案与插件/配置展示文本；切换语言绝不改变传给配置建议脚本的逻辑 `hint` 与推荐结果。未译或部分缺失译文的插件按 `defaultLocale` 呈现轻量原文回退提示。
-- **交互与可访问性底线**：正常已装项静默，仅待更新或异常轻提醒；支持键盘导航与 `:focus-visible`，弹窗/抽屉打开时对主壳设置 `inert` 且 `Esc` 归还焦点；遵守 `prefers-reduced-motion`；中英文在 `1440×900` 与 `960×760` 视口均零横向溢出；使用精简 `1.5px` 线性 SVG，零 Emoji。
+- **交互与可访问性底线**：正常已装项静默，仅待更新或异常轻提醒；支持键盘导航与 `:focus-visible`，弹窗打开时对主壳设置 `inert` 且 `Esc` 归还焦点；遵守 `prefers-reduced-motion`；中英文在 `1440×900` 与 `960×760` 视口均零横向溢出；使用精简 `1.5px` 线性 SVG，零 Emoji。
 
 ---
 
@@ -58,13 +91,13 @@
 
 | 内部/技术概念 | 简体中文（`zh-CN`） | English (`en`) | 禁止误用 / 说明 |
 | --- | --- | --- | --- |
-| `catalog` / `source` | 插件源 | Plugin source | 禁用「插件目录」「目录源」（避免与本地文件夹混淆） |
+| `catalog` / `source` | 插件源 | Plugin source | 与本地文件夹和宿主市场区分 |
 | 宿主 `marketplace` | 插件市场 | Marketplace | 仅指宿主原生市场登记面（如 Codex/Claude/Copilot marketplace） |
 | 本地 `directory` | 文件夹 | Folder | 指本机磁盘目录与内置只读文件夹浏览器 |
 | 宿主平台（`target` / `platform`） | Agent | Agent | 面向终端用户称宿主客户端为「Agent」；仅技术命令说明可保留 `--target`/`--platform` 参数名 |
 | `subagent` / 执行器 | 子代理 / 执行器 | Subagent / Executor | 与宿主 Agent 区分：外部或委托运行体称「子代理」或「执行器」 |
-| `project` 范围 | 项目 | Project | 指当前选中的代码仓库（`--scope project`） |
-| `user` 范围 | 所有项目 | All projects | 指个人跨项目全局范围（`--scope user`），详情中可表述为「所有项目通用」/ `Available in all projects` |
+| `project` 范围 | 当前项目 | Current project | 仅指选中的代码仓库 |
+| `user` 范围 | 全局 | Global | 指个人跨项目使用的配置或安装位置 |
 | `generic` 目标 | 通用输出（Skills 与共享命令） | Generic output (Skills & shared commands) | 准确反映当前能力（通用 Skills 与本机共享托管命令及平台配置快照），不称「仅 Skills」 |
 | 配置方案（`config profile`） | 配置方案 | Config profile | 外置跨插件配置快照，按值比对当前生效配置；`profile` 正式归属配置方案 |
 | 配置层（`config layer`） | 通用设置 / Agent 配置层 | Shared settings / Agent layer | 取代旧「配置 profile」称谓；主界面展示「通用设置」或具体 Agent 名称 |
@@ -86,12 +119,8 @@
 
 ### 禁止在用户界面直出的内部源码词
 
-控制台主界面、引导文案与插件用户译文中，**禁止直接露出**以下内部实现术语（仅技术命令模板折叠区或维护者文档可使用）：
+控制台主界面、引导文案与插件用户译文均采用本表术语。禁词清单由 [双语术语测试](../../../packages/web-ui/tests/i18n-and-terminology.test.ts) 维护。原始命令参数和折叠技术详情保留排障所需的精确拼写。
 
-- `Config v5`、`Config Store v6`
-- `common`（应译为「全部 Agent」/ `All Agents` 或「通用设置」/ `Shared settings`）
-- `platformOnly`（应按上下文表达为「仅当前 Agent 适用」/ `Agent-specific`）
-- `subagentCommands`（按配置标题表达，如「外部执行器」/ `External executors`）
-- `scope`（按上下文译为「范围」或「所有项目 / 当前项目」）
-- `Active`（指已启用的插件源版本，应译为「当前已启用版本」/ `Current active version`）
-- `插件目录`（历史误译，统一改为「插件源」或「插件市场」）
+- 避免暴露内部存储版本和字段名。通用层根据含义写作「全部 Agent / All Agents」或「通用设置 / Shared settings」，平台专属字段写作「仅当前 Agent 适用 / Agent-specific」。
+- 执行器按配置标题展示，例如「外部执行器 / External executors」。
+- 位置写作「全局」或「当前项目」，已启用的插件源版本写作「当前已启用版本 / Current active version」。

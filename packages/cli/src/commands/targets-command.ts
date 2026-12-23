@@ -29,6 +29,7 @@ interface TargetsCommandOptions {
   env?: NodeJS.ProcessEnv;
   context?: Scope;
   apply?: boolean;
+  dryRun?: boolean;
   yes?: boolean;
   cliVersion?: string;
   runtime?: RebuildCommandRuntime;
@@ -98,7 +99,7 @@ async function applyCandidatePolicy(
   const recoveryOptions = {
     cwd: options.cwd, env: options.env, context: options.context,
     cliVersion: options.cliVersion!, all: true, yes: options.yes,
-    retireUnselectedTargets: true, preferences: candidate, resetInvalidPreferences,
+    dryRun: options.dryRun, retireUnselectedTargets: true, preferences: candidate, resetInvalidPreferences,
   };
   const plan = await prepareRecovery('sync', [], recoveryOptions, options.runtime);
   let executing = false;
@@ -109,6 +110,12 @@ async function applyCandidatePolicy(
         errors: [...plan.receipt.errors, issue] };
     }
     const confirmation = deriveConfirmation({ kind: 'lifecycle', plans: [plan], provided: options.yes });
+    if (options.dryRun) {
+      const blocked = plan.blockExecution || plan.receipt.blockers.length || plan.receipt.errors.length
+        || plan.receipt.targetResults.some(target => target.blockers.length);
+      return { ...plan.receipt, command, ok: !blocked, confirmation, preferencesChanged: false, outputsMayHaveChanged: false,
+        ...(observed.state === 'valid' ? { policy: observed.value } : {}) };
+    }
     if (confirmation.required && !confirmation.provided) {
       const issue = { code: 'confirmationRequired', message: 'Repeat the command with --yes to confirm the listed effects.' };
       return { ...plan.receipt, command, ok: false, preferencesChanged: false, outputsMayHaveChanged: false,
@@ -159,7 +166,7 @@ export async function targetsSet(options: TargetsCommandOptions & {
     await resolveWorkContext(options);
     const discovery = await discoverTargets(options);
     const forceRetry = ['aw', 'target', 'set', ...(targets.length ? targets : ['--none']), '--force',
-      ...(options.context ? ['--context', options.context] : []), ...(options.apply ? ['--apply'] : [])];
+      ...(options.context ? ['--context', options.context] : []), ...(options.apply ? ['--apply'] : []), ...(options.dryRun ? ['--dry-run'] : [])];
     const availabilityIssues = (blocked: typeof discovery) => blocked.map((item) => ({ code: 'targetUnavailable',
       message: `${item.platform}: ${item.availability}. ${item.installations.flatMap((product) => product.reasonCodes).join(', ') || 'clientNotFound'}. Repeat with --force to save this selection.` }));
     const decorate = (selected: TargetsCommandReceipt, blocked = false): TargetsCommandReceipt => {
@@ -168,7 +175,7 @@ export async function targetsSet(options: TargetsCommandOptions & {
         .map((item) => ({ code: 'selectedTargetUnavailable', message: `${item.displayName}: ${item.availability}. The saved selection does not bypass installation requirements.` }));
       return { ...selected, availability, warnings, ...(blocked ? { forceRetry } : {}) };
     };
-    if (options.apply && (targets.length === 0 || options.runtime?.directCli)) {
+    if (options.dryRun || options.apply && (targets.length === 0 || options.runtime?.directCli)) {
       let blocked: typeof discovery = [];
       try {
         const applied = await applyCandidatePolicy(options, 'targets:set', (current) => {
@@ -218,7 +225,7 @@ export async function targetsChangeExclusion(options: TargetsCommandOptions & {
     if (!parsed.sourceId || `${parsed.sourceId}/${parsed.pluginName}` !== options.selector) throw new Error('invalidArguments');
     const target = normalizeAgents([options.target])[0]!;
     await resolveWorkContext(options);
-    if (options.apply && options.runtime?.directCli) {
+    if (options.dryRun || options.apply && options.runtime?.directCli) {
       return await applyCandidatePolicy(options, command, (current) => {
         const exclusions = current.exclusions.filter((entry) => entry.plugin !== options.selector || entry.target !== target);
         if (options.excluded) exclusions.push({ plugin: options.selector, target });

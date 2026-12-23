@@ -2,7 +2,7 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   overflow: hidden;
-  margin-bottom: 16px;
+  margin-block: 12px;
 }
 
 .crumb {
@@ -100,14 +100,15 @@
   background: var(--canvas);
 }
 
-.manualRow {
+.actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  min-width: 0;
+  margin-bottom: 12px;
 }
 
-.manualRow > input {
-  flex: 1;
-  min-width: 0;
+@media (max-width: 560px) {
+  .crumb, .browserFoot { flex-wrap: wrap; }
+  .crumbPath { flex-basis: 100%; }
 }

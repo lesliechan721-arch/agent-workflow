@@ -297,7 +297,7 @@ describe('ConfigWorkspace with real 1,638-line agent-subagent schema & cross-plu
     expect(screen.getByText(/请先修正标红的字段错误再保存/)).toBeTruthy();
 
     // Discard edits to test platformOnly gating and Antigravity layer switch cleanly
-    fireEvent.click(screen.getByRole('button', { name: '放弃' }));
+    fireEvent.click(screen.getByRole('button', { name: '放弃更改' }));
     expect(screen.queryByRole('region', { name: '未保存修改' })).toBeNull();
 
     // Switch to native tab on All Agents layer -> platformOnly gate appears

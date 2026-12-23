@@ -14,6 +14,7 @@
 
 ## 目录规范与创建
 
+- 在 `.agents-plugin/plugin.json` 中填写 `marketplace.category`，推荐使用 `workflow`、`agents`、`design-content`、`authoring`、`evaluation` 或 `utilities`。`aw dev plugin validate` 会提示规范写法，无法匹配的旧值归入「其他」。
 - Canonical 插件源目录固定为 `<workspace-root>/plugins/<plugin-name>`，`<plugin-name>` 为小写 kebab-case。
 - 新建插件用脚手架命令生成（不要预建空目录）：
 

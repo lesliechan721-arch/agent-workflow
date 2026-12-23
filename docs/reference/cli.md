@@ -4,15 +4,23 @@
 
 ## 1. 入口、请求与确认
 
-日常管理按对象分组：`plugin`、`config`、`source`、`target`、`cache`、`command`、`self` 与本地控制台入口 `ui`。作者操作统一在 `dev plugin/catalog/skill/source/review/eval` 下。裸 `aw` 无论是否处于交互终端均输出命令帮助并退出 0；`aw --json` 输出 Schema v2 JSON 帮助载荷并退出 0；`--help` 与 `--version` 优先返回明确请求的结果。
+日常管理按对象分组：`plugin`、`config`、`source`、`target`、`proxy`、`cache`、`command`、`self` 与本地控制台入口 `ui`。作者操作统一在 `dev plugin/catalog/skill/source/review/eval` 下。裸 `aw` 无论是否处于交互终端均输出命令帮助并退出 0；`aw --json` 输出 Schema v2 JSON 帮助载荷并退出 0；`--help` 与 `--version` 优先返回明确请求的结果。
 
 `aw ui [--port <1024..65535>] [--cwd <dir>] [--no-open]` 启动仅监听 `127.0.0.1` 的本机 Web 控制台（与 `command run` 同属非单次 `CommandResult v2` 透传/长会话入口）。在交互式 TTY 且非 CI 环境下自动通过按 OS 无 shell 启动器打开系统浏览器（打开成功时不回显临时 token，失败时自动降级打印带 `#token=` 的本机访问地址）；`--no-open` 直接打印带 `#token=` 的临时地址供无头或 SSH 场景手动打开。非 TTY 或 CI 环境下未传 `--no-open` 返回退出码 `3`；传入 `--json`、非法 `--port` 或无效 `--cwd` 返回退出码 `2`；端口被占用返回退出码 `1`。控制台安全边界、会话凭据与 3 步优雅停服见[本地 Web 控制台架构](../maintainers/architecture/web-ui.md)。
 
-普通 CLI 不选择、输入、询问密码或弹出确认。参数不完整时返回错误；stdin 仅用于显式 `--value-stdin`、`--spec-stdin`、`--profile-draft-stdin` 或子程序透传。敏感配置只通过 `--value-stdin` 输入（单键 `config set` 读取 UTF-8 到 EOF 不 trim；批量 `config patch` 读取 UTF-8 JSON 补丁对象）。原始配置、路径和插件内容不翻译。
+普通 CLI 不选择、输入、询问密码或弹出确认。参数不完整时返回错误；stdin 仅用于显式 `--url-stdin`、`--value-stdin`、`--spec-stdin`、`--profile-draft-stdin` 或子程序透传。插件敏感配置只通过 `--value-stdin` 输入（单键 `config set` 读取 UTF-8 到 EOF 不 trim；批量 `config patch` 读取 UTF-8 JSON 补丁对象）。原始配置、路径和插件内容不翻译。
 
-**只读预检（`--dry-run`，能力 `aw.cli-dry-run.v1`）**：`plugin install`、`plugin remove`、`plugin sync`、`source add`、`source update`、`source remove`、`source sync`、`command package sync` 及 `config profile edit`/`apply` 支持 `--dry-run`（与 `--yes` 互斥，同时传入返回退出码 `2`；生命周期与来源命令支持透传 `--script-timeout`）。`--dry-run` 零持久业务写入、零 `AW_HOME` 写锁获取、零 Active 来源激活（允许在 `$AW_HOME/tmp` 准备临时候选并在结束前清理），返回 `dryRun: true`、全为 `none` 的 `changes`（或方案预检 `previewTargets`/`previewCommandPackages`）、完整 `confirmation` 与规划后的 `nodeResults`/`commandResults`/`nativeToolChanges`（或来源 `impact`）。预检可继续时退出 `0`，存在阻断条件时返回 `status: "blocked"`（退出码 `3`）。
+**只读预检（`--dry-run`，能力 `aw.cli-dry-run.v1`）**：`plugin install`、`plugin remove`、`plugin sync`、`source add`、`source update`、`source remove`、`source sync`、`command package sync`、`target set|exclude|include --apply`、`plugin config patch --value-stdin [--apply]`、`plugin config purge` 及 `config profile edit`/`apply` 支持 `--dry-run`（与 `--yes` 互斥，同时传入返回退出码 `2`；生命周期与来源命令支持透传 `--script-timeout`）。`--dry-run` 零持久业务写入、零 `AW_HOME` 写锁获取、零 Active 来源激活（允许在 `$AW_HOME/tmp` 准备临时候选并在结束前清理），按命令返回确认影响和规划结果。方案应用预检包含 `previewTargets`/`previewCommandPackages`。生命周期预检包含 `dryRun: true`、全为 `none` 的 `changes` 和 `nodeResults`/`commandResults`/`nativeToolChanges`，来源预检包含 `impact`。预检可继续时退出 `0`，存在阻断条件时返回 `status: "blocked"`（退出码 `3`）。
 
-**原子批量配置改写（`aw plugin config patch <plugin> --value-stdin`，能力 `aw.plugin-config-patch.v1`）**：从 stdin 读取单个 UTF-8 JSON 对象 `{ set?: Record<string, unknown>, unset?: string[] }`（至少含 1 个键，`set` 与 `unset` 键集合严格互斥，拒绝未知顶层键返回退出码 `2`），可选 `--platform <target>`、`--context user|project`、`--apply`、`--yes`、`--script-timeout <ms>`、`--json`。在单次 `AW_HOME` 写锁内原子提交全部键变更并执行至多一次 `--apply`；`sensitive: true` 字段可经该 stdin 补丁写入且永不回显至日志或诊断。若 `--apply` 触发待确认影响且未传 `--yes`，在保存前返回 `blocked`（退出码 `3`），重试命令保留 `--value-stdin` 并提示重新通过 stdin 提供输入。
+**原子批量配置改写（`aw plugin config patch <plugin> --value-stdin`）** 从 stdin 读取单个 UTF-8 JSON 对象。加 `--dry-run` 校验单层或多层候选，返回 `configWrite: "notStarted"`，与 `--apply` 合用时还会预览刷新影响。单层补丁（`aw.plugin-config-patch.v1`）使用 `{ set?: Record<string, unknown>, unset?: string[] }`，默认写通用层，可用 `--platform <target>` 选定平台。多层补丁（`aw.plugin-config-multilayer-patch.v1`）以 `layers` 为唯一顶层键，可包含 `common` 和按目标名索引的 `platforms`，每层均使用单层补丁格式。例如一次保存通用值和 Codex 覆盖值可传入以下内容。
+
+```json
+{"layers":{"common":{"set":{"mode":"standard"}},"platforms":{"codex":{"set":{"mode":"fast"}}}}}
+```
+
+至少修改一层，每层至少一个键，同层的键只能出现一次。混用 `layers` 与 `--platform` 或顶层 `set/unset`、使用未知层或补丁键均返回退出码 `2`。两种格式均支持 `--context user|project`、`--apply`、`--yes`、`--script-timeout <ms>`、`--json` 和 `--progress-jsonl`。单次 `AW_HOME` 写锁内联合校验所有层、字段与跨插件 `valueRef`，一次原子提交，至多合并刷新一次。多层结果的 `affectedFields[].layer` 标明通用层或平台名。敏感值仅从 stdin 输入，读取后清零字节缓冲区，回执与诊断不回显原值。若 `--apply` 需要额外确认且未传 `--yes`，在保存前返回 `blocked`（退出码 `3`）及 `confirmation.effects`，重试时须重新通过 stdin 提供补丁。
+
+**清理全部本机配置** 使用 `aw plugin config purge <source/plugin> [--dry-run | --yes] [--json] [--progress-jsonl]`。不依赖 Active Catalog，可清理已下架插件和损坏文档。`--dry-run` 只读预览，未预览且未确认时返回 `blocked` 和 `configPurge` 影响。传 `--yes` 后在写锁内仅删除 `<AW_HOME>/plugin-config/<source>/<plugin>/config.json`，包括所有层与本机凭据。拒绝符号链接及非普通文件，保留同目录其他内容、安装声明与已交付输出。结果 `existed/deleted` 分别表示文件原先是否存在、是否已删除。不存在时重复执行成功。
 
 **跨插件配置方案（`aw config profile`）与离线方案视图**：面向用户与 CLI/UI 的配置层统一称 `layer`（`common` 或平台目标），`profile` 归属跨插件外置配置方案（存储于 `<AW_HOME>/config-profiles/<id>.json`，与底层唯一生效 Config Store v6 分离，按值实时比对，无激活方案指针）：
 - `aw config profile list [--json]`：按当前 Active Catalog 与真实生效配置比对每个方案，返回 `matched`、`drifted`（含精确 `diffCount`）或 `invalid`（来源缺失/身份失配/插件下架/Schema 冲突诊断）。
@@ -63,13 +71,27 @@ aw plugin remove official/agent-subagent --scope user --only requirements
 
 ### 1.1 本机 target 选择
 
-`aw target list` 列出 codex、claude、antigravity、opencode、pi、copilot、grok、generic。每项保留显示名、已选状态、发现的产品面、安装入口、版本、可用性、原因码和恢复指引。可用性为 `available | missing | unsupported | unknown | notApplicable`；generic 为“通用输出，无需客户端”，可直接手动选择。
+`aw target list` 列出 codex、claude、antigravity、opencode、pi、copilot、grok、generic。每项保留显示名、已选状态、发现的产品面、安装入口、版本、可用性、原因码和恢复指引。`availability[].minimumVersion` 与 CLI 的版本门槛同源，grok 和 generic 为 `null`。`installations[].entry` 按 `kind` 提供 CLI 的 `executable/configRoot`、目录型产品的 `configRoot` 或通用输出的 `root`，不可确认时为 `null`。可用性为 `available | missing | unsupported | unknown | notApplicable`；generic 为“通用输出，无需客户端”，可直接手动选择。
+
+目标变更命令 `target set|exclude|include` 的 `--dry-run` 必须与 `--apply` 合用，按候选策略预览交付与确认影响，保留当前偏好和输出。
 
 `aw target set ...` 在保存前检查新增选择。新增 missing、unsupported 或 unknown 且没有 `--force` 时，整体不保存，返回 blocked/3，并列出需强制选择的项及重试命令。非法 ID 始终为参数错误/2。保留已有选择、取消选择及 `--none` 不因可用性受阻；先取消再选择属于新增。本机部署偏好文件损坏（`invalid`，如包含未知目标 ID 或非法 JSON）时，非空选择保持 fail-closed 拒绝写入，显式运行 `aw target set --none`（可配合 `--apply`）在写锁内原子重建空偏好（`targets: []`, `exclusions: []`）；文件不可读或路径不安全（如符号链接）仍严格拒绝；有效偏好执行 `--none` 继续保留既有 `exclusions`。
 
 `--force` 只确认仍将不可用平台保存为 target，不安装客户端、不伪造可用性、不绕过写入接口、trust、ownership 或删除检查，也不代替 `--yes`。`--apply` 先准备候选偏好的维护影响，完成确认和输入重查后再保存；缺少确认或输入已变化时不保存候选。维护结果与偏好保存分开；保存成功后应用失败保留已保存值及其他平台结果。
 
 探测只读、有时限、限制输出，不检查登录或调用模型。一项失败不丢其他结果；unknown 不能当 missing。Claude/Copilot 仅识别 CLI，其余纳入 App 的平台按真实身份和入口判断。版本、OS 与具体路径条件见[平台边界](../maintainers/architecture/platforms.md)。
+
+### 1.2 网络代理
+
+`aw proxy show|set|unset` 均支持 `--json`。成功时 `data` 返回完整策略，含 `schemaVersion: 1`、`kind: "aw-network-proxy"`、`global` 和按平台 ID 索引的 `agents`。每项有 `mode`，仅 `custom` 带 `proxy`。其中 `hasCredentials` 表示该端点组是否含凭据，账号密码统一显示为 `scheme://***@host:port`。显示值不能用于还原密码。
+
+- `aw proxy show` 只读当前配置。未配置时全局沿用终端环境（`inherit`），分 Agent 覆盖为空。
+- `aw proxy set [--mode inherit|custom]` 替换全局策略。指定 `--agent <target>` 则只替换该 Agent 的策略，模式可选 `inherit-global`、`direct` 或 `custom`。目标支持 `codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`。
+- 省略模式默认 `custom`，至少提供一个代理地址。`--url` 同时用于 HTTP、HTTPS 和 ALL，`--http-proxy`、`--https-proxy`、`--all-proxy` 分别覆盖对应值，`--no-proxy` 指定逗号分隔的绕过列表。自定义策略完整替换代理环境，未指定且无默认值的变量会清除。地址支持 `http`、`https`、`socks4`、`socks4a`、`socks5`、`socks5h`，须包含主机，不接受路径、查询、片段或控制字符。
+- 含凭据时使用 `aw proxy set --url-stdin`，避免凭据进入进程参数和 shell 历史。stdin 接受单行 URL 或单个 UTF-8 JSON 对象（可选键 `url`、`httpProxy`、`httpsProxy`、`allProxy`、`noProxy`），与命令行端点字段互斥。所有输入方式都拒绝回写含 `://***@` 的脱敏地址。输入无效时退出码为 2，原设置不变。
+- `aw proxy unset` 仅将全局恢复为 `inherit`。`--agent <target>` 仅删除该覆盖，`--all` 重置全部策略，两者互斥。
+
+配置保存在 `<AW_HOME>/network-proxy.json`，含本机使用的明文凭据，POSIX 写入权限为 `0600`。格式损坏、版本不支持或路径不安全时拒绝覆盖，请检查文件或使用兼容版本。后续 Git 插件源访问、托管命令和配置推荐脚本使用全局策略。原生 Agent 和子代理按目标优先应用独立策略，`direct` 清除所有大小写形式的 HTTP、HTTPS、ALL 和 NO 代理变量，`inherit-global` 或省略覆盖则沿用全局。仅向可信程序提供带凭据的代理，子程序可以读取其代理环境变量。
 
 ## 2. 统一结果结构
 
@@ -176,7 +198,7 @@ macOS 和 Linux 上，默认处理 `SIGINT` 或 `SIGTERM` 时，CLI 先清理当
 | plugin install/remove/sync | 请求根、需求提交事实、实际变化、执行节点及根状态、未完成目标与 coverage |
 | plugin status | 需求、目标策略、inventory、额外残留、coverage、两套互斥计数及满足情况 |
 | plugin list/show | 来源限定身份、可用版本、插件公开元数据（传 `--locale` 时附 `i18n` 解析元数据）；requested 模式明确只列直接需求 |
-| plugin config | 读取层（`layer`，本机部署偏好可读时 `plugin.config.get` 和 `plugin.config.schema` 附带可选字段 `configurableLayers`）、字段定义与 `presentation`（`groups`/`summaries`/`fieldViews`，传 `--locale` 时附 `i18n` 元数据）、有效值来源、脱敏后的值状态（`get`/`suggestions` 支持 `--profile`/`--profile-draft-stdin` 离线视图）；写入结果（`set`/`patch`/`unset`/`reset`）与输出 apply 结果分开 |
+| plugin config | 读取层（`layer`，本机部署偏好可读时 `plugin.config.get` 和 `plugin.config.schema` 附带可选字段 `configurableLayers`）、字段定义与 `presentation`（`groups`/`summaries`/`fieldViews`，传 `--locale` 时附 `i18n` 元数据）、有效值来源、脱敏后的值状态（`get`/`suggestions` 支持 `--profile`/`--profile-draft-stdin` 离线视图）；写入结果（`set`/`patch`/`unset`/`reset`）与输出 apply 结果分开，`purge` 返回文件存在及删除结果 |
 | config profile | 方案摘要列表与按值匹配态（`matched`/`drifted`/`invalid`、`diffCount`）、逐字段实时差异（含 `unset` 真实回退投影）、捕获跳过敏感字段清单、离线编辑校验回执，以及批量切换的 `operationId`、`configWrite`/`configWriteDetails`、`previewTargets`/`previewCommandPackages`、恢复 v3 `apply`、`upgradeBlockers` 与 `confirmation` |
 | source/cache | 配置与 Active 的区别、版本/健康/影响、检查是否完整、逐项保留/删除结果；缓存大小未知不写成 0 |
 | dev | source/final/profile 身份、验证结果、必要产物与 source-binding 路径；`dev eval materialize`（`aw.skill-eval.v4`）返回 `EvalMaterializeDataV1`（见 [Eval 物化与转发合同](review-and-eval.md#5-aw-eval-物化与同版转发合同aw-dev-eval)），`dev eval <cases\|config\|drivers\|doctor\|run\|regrade\|report\|version>` / `dev eval --version`（`aw.skill-eval.v5`）与 `dev eval compare`（`aw.skill-eval.v6`）共 9 条子程序透传入口，不包入 AW `data`；发布计划和发布事实分开 |
@@ -228,7 +250,7 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 
 | 命令 | 字段与事实 |
 | --- | --- |
-| `plugin status` | `context`、`requirements`（`state/declarations`）、`targetPolicy`（`state/targets/exclusions`）、`selection`（`plugins/targets/targetOrigin`）、`inventory`（各插件的 `pluginId/sourceId/sourceState/blockerCodes/targetResults`）、`extraObserved`、`coverage`、`targetCounts`、`rootCounts`、`allSatisfied`、`inSync` |
+| `plugin status` | `context`、`requirements`（`state/declarations`）、`targetPolicy`（`state/targets/exclusions`）、`selection`（`plugins/targets/targetOrigin`）、`inventory`（各插件的 `pluginId/sourceId/sourceState/blockerCodes/targetResults`）、`extraObserved`、`dependencyInstallations`、`residualConfigs`、`coverage`、`targetCounts`、`rootCounts`、`allSatisfied`、`inSync` |
 | `plugin install/sync/remove` | `request`（`plugins/scope/context/targets/targetOrigin/mode`）、`requirements`、`confirmation`、`changes`、`nodeResults`、`rootResults`、`remainingTargets`、`coverage`。按适用事实提供 `allSatisfied`、`inSync`、`commandResults` 和 `nativeToolChanges`。 |
 | `plugin config set/patch/unset/reset --apply`、`plugin config apply`、`config profile apply` | `configWrite`、`confirmation`，以及应用已准备时的 `apply`（批量方案切换另附 `operationId`、`configWriteDetails`、`previewTargets`、`previewCommandPackages` 与 `upgradeBlockers?`）。刷新结果含 `state`、`nodeResults`、`rootResults`，以及适用的 `reason`、`skipReason`、`error`、`errors` 和 `commandResults`。跳过刷新时节点与根数组为空；仅刷新命令包快照时，平台节点为空，命令包结果反映实际刷新。 |
 
@@ -303,6 +325,10 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 
 生命周期、配置应用和 `plugin.status` 在有相应证据时保留实际安装项数、组件身份及 `componentGaps`。`componentGaps` 带有提供插件 `providerPluginId`、平台 `agent`、`renderScope`、组件 kind、ID、原因及具体 feature/value。`renderScope` 对应组件实际准备的范围。例如 Codex 的 Project 目标中，共享包里的 Hook 缺口标为 `user`，独立角色的缺口标为 `project`。部分交付的组件仍可通过 `componentId` 关联已交付身份。Pi 已交付的角色可另有 `piAgentConsumerUnavailable` 提示，说明已证实的执行扩展缺口或实际配置读取失败（`detail.reasonCode: piConfigurationUnconfirmed`，执行可用性仍为未知）。仍可能生效的旧输出可见于 `previousDeploymentRetained` 诊断。状态与恢复依据见[生命周期](../maintainers/architecture/lifecycle.md#平台执行入口与结果)。
 
+全量和单插件查询均提供 `dependencyInstallations[]` 和 `residualConfigs[]`，按位置参数过滤。`dependencyInstallations` 列出无直接声明、有实际依赖交付证据的插件，每项含 `pluginId`、去重的上游根 `requiredBy` 及 `targetResults[]`。逐目标摘要保留 `target/physicalScope/summary/installedVersion/expectedVersion/blockerCodes/deliveryPath`，无平台命令包的 `target` 及无法确定的版本或路径为 `null`。依赖投影不新增声明，也不改变根计数。
+
+`residualConfigs` 列出当前上下文既无直接声明也无已观察依赖安装的本机配置，提供 `pluginId/sourceId/pluginName/layers/hasSensitive/configState`，只返回元数据。层名为 `common` 或平台名，`valid | invalid` 表示存储文档结构和路径身份是否有效。下架、字段无法识别或文档损坏时，对无法判断敏感性的已存内容按敏感处理。
+
 `targetCounts` 按可见的根×平台计数，`rootCounts` 将每个可见的声明根及其声明范围作为一个计数单位，汇总其各平台结果。两套计数用 `unit` 标明 `target` 或 `root`，各自互斥，均使用 `ready/updateAvailable/notInstalled/actionRequired/damaged/blocked/unconfirmed/notApplicable`。更新根或依赖均计入 `updateAvailable`，排除或不支持计入 `notApplicable`。目标归桶先判排除或不支持，再按阻断、取证不足、损坏、未安装、需处理、待更新、就绪的顺序判定。根跨平台归桶时，阻断优先，损坏先于取证不足，不适用最后；确认没有启用目标的声明根计入 `blocked`（`localTargetsRequired`）。部署偏好损坏或不可读时，声明根报告偏好诊断，`coverage.requestComplete` 为 `false`。已证实的空集合和仅能力缺口的零交付计入 `ready`。直接选择依赖时可查看其提供位置、额外副本和冲突；两套计数仍只统计声明根。被排除的依赖若有可核验的磁盘残留，可在 `extraObserved` 查看。
 
 `selection` 保留插件、目标及目标来源。直接选择依赖时，`inventory[].targetResults[]` 保留其真实提供位置和 `contributions[]`（`root`、`scope`、`path`）。同一 `pluginId/requirementScope/target` 下可能有不同的提供者，按 `own.key` 区分。同一需求范围下指向同一提供者的所有贡献路径都列在同一行。此查询保留原 Intent。`allSatisfied` 与 `inSync` 描述授权读取上下文。只要已观察到明确不满足的条件，即使同一根另有未知依赖，也返回 `false`。只有证据不足以判断时才返回 `null`，完整观察且满足时返回 `true`。核心声明或清单不可取得时 `inventory` 为 `null`，两个布尔值也为 `null`。状态的 `coverage` 包含 `scopes`、布尔值 `currentProject/native/portable/requestComplete`，以及固定为 `unobserved` 的 `otherProjects`。操作回执的 `coverage` 包含 `scopes/currentProject/otherProjects`。选择及必要依赖、共享与碰撞检查存在缺口时，状态按实际覆盖返回 `blocked` 或 `partial`。所选目标或依赖已核实需要更新时，查询仍可完整。未选的声明来源不可用或适用目标缺少观察时，本次精确查询仍可完成。不支持的目标已确定为不适用，全局需求判定无需观察其物理交付。精确查询只报告所选插件与必要依赖的诊断和恢复建议，并保留影响整个上下文的读取错误。
@@ -336,9 +362,10 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 - 默认输出面向人的文本；`--json` / `-j` 固定 JSON 协议，不随终端、管道或 CI 改变 schema、业务字段与退出码。自动化应读取 JSON，而不是解析人工文本或以 stderr 是否为空判断成功。
 - 非 JSON stdout 是一份完整的英文结果文档：状态徽章 → Context / Summary → 结构化逐项结果 → Confirmation 与 Errors / Warnings / Notes → Next。所有公开诊断（包括 info）在 Next 前分组展示：默认（非 verbose）按 `(code, severity, message)` 跨不同主体折叠合并（同主体重复诊断先合并元数据而不虚增计数，多主体展示去重后的主体计数与样本），保留去重后的安全定位、`Config key`、`Config fields` 与 `Reason`（error、warning 与 info 默认均展示 `detail.reasonCode`）；`--verbose` 按主体逐条展开。`Next` 区块中每条命令独占一行（需确认时标注 `(requires --yes)`），下行缩进展示 `reason`。stderr 不重复打印结果诊断。
 - 默认文本收拢详细部署证据，健康目标单行；组件缺口及跳过的产品面仍显示（跳过产品面按产品面与原因码汇总受影响部署数，`--verbose` 展开具体部署）。`--verbose` / `-v` 展开组件 ID、逐产品部署观测、回执、安装路径和原因码等；不使用内部对象 dump 代替友好文本。stdout 非 TTY 时不做两行 `…` 截断，也不按 100 列强制劈断中文、URL 或标识符；交互 TTY 仅对明确可摘要的描述列在非 verbose 下截断。`cache status` 与 `cache prune` 的非 JSON 文本（含 TTY 与非 TTY）默认显示两段缩写 `storeKey`（`…/…`），`--verbose` 与 `--json` 保留完整 `storeKey`。
+- `--progress-jsonl`（`aw.cli-progress.v1`）适用于 `plugin install/sync/remove`、`source add/update/remove/sync`、`plugin config patch/apply/reset/purge`、`config profile apply`、`target set/exclude/include` 和 `command package sync`。该选项隐含 JSON 输出。stderr 实时逐行发送 `protocol: "aw.progress.v1"`、`event: "progress"`、`operationId`、`operationKind`、`stage`、`status`，按需附带 `pluginId/target/current/total/detailKey`。操作类别为 `lifecycle | source | config | profile | target | command-package`，阶段为 `preflight | source-sync | config-write | deliver | cleanup | verify`，状态为 `pending | running | done | failed | blocked`。进入执行后以 `preflight/running` 开始，以 `verify` 收尾，部分成功以 `failed` 和 `detailKey: "partial"` 提示核对结果。stdout 仅返回一份 Schema v2 回执，`data.operationId` 与进度对应。诊断保留在回执中，最终状态和退出码以回执为准。解析参数失败时可能没有进度帧。
 - JSON 模式 stdout 在受控结束时只有一个完整 schemaVersion 2 JSON 文档和结尾换行。保留既有 stderr 的诊断（code: message）和 `dev plugin test` 脱敏测试日志回放。默认 JSON 无中间进度；`--json --verbose` 允许 stderr 英文里程碑。`--verbose` 不改变 JSON 业务字段，`--debug` / `--log-file` 沿用脱敏调试用途。
 - 非 JSON 在交互 stderr TTY（非 CI、非 TERM=dumb）中显示延迟 200ms、节流的实时进度，最多两行，结束或受控中断前清行且不隐藏光标；非 TTY、CI 或 `TERM=dumb` 默认静默不输出中间进度，显式传入 `--verbose`（且未传 `--no-progress`）时使用无 ANSI、无回车的英文里程碑。只读查询在 200ms 内完成不输出进度，空扫描不刷屏。进度只使用安全公开标识与计数，不输出内部路径、凭据或异常原文。stderr 管道读端关闭（EPIPE）后停止写入 stderr，不改变命令退出码或 stdout 结果。非 JSON stderr 还保留 `dev plugin test` 的脱敏测试日志回放及 verbose 缓冲运行日志。
-- 全局 `--no-color` 禁用结果和进度的 ANSI SGR 配色（不禁用 TTY 进度清行）；JSON 始终无配色。未显式关闭时，`FORCE_COLOR=0` 禁用颜色，非零且非空的 `FORCE_COLOR` 优先于非空 `NO_COLOR`，否则仅非 dumb TTY 启用配色。`--no-progress` 禁用所有中间进度（包括 JSON+verbose 与 `config profile apply --progress-jsonl` 的 JSONL 进度帧），不抑制诊断或测试/verbose 日志。两项均为全局选项，适用于 `--help` 与所有统一结果命令（不适用于 `command run` 的 `--` 之前）。
+- 全局 `--no-color` 禁用结果和进度的 ANSI SGR 配色（不禁用 TTY 进度清行）；JSON 始终无配色。未显式关闭时，`FORCE_COLOR=0` 禁用颜色，非零且非空的 `FORCE_COLOR` 优先于非空 `NO_COLOR`，否则仅非 dumb TTY 启用配色。`--no-progress` 禁用所有中间进度（包括 JSON+verbose 与 `--progress-jsonl` 的 JSONL 进度帧），不抑制诊断或测试/verbose 日志。两项均为全局选项，适用于 `--help` 与所有统一结果命令（不适用于 `command run` 的 `--` 之前）。
 - AW 生成的帮助、摘要、错误、进度、状态标签与枚举说明均为英文。配置原值、插件原始内容、路径和子程序字节保持原样；不为界面语言改写用户数据。
 - 对公开字段使用领域既有路径和敏感信息边界。作者明确请求的产物路径可以返回；内部 AW_HOME、marketplace、临时执行上下文、credential、原始异常栈不得顺带暴露。
 

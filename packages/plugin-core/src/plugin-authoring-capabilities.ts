@@ -13,6 +13,7 @@ import {
   type PluginAuthoringCapabilitySurfaceName,
 } from './cli-metadata.js'
 import { PLATFORM_TARGETS, NATIVE_PLATFORM_TARGETS } from './platform-support.js'
+import { CANONICAL_PLUGIN_CATEGORIES } from './plugin-category.js'
 import { PUBLIC_HOOK_EVENTS } from './hooks-contract.js'
 import { getPlatformHookHandlerRegistry, type PlatformHookHandlerContract } from './hook-handlers.js'
 import { COMPONENT_KINDS, PLATFORM_FEATURE_REGISTRY, CAPABILITY_REASON_CODES } from './plugin-components.js'
@@ -60,7 +61,7 @@ const registry = {
         { field: 'platforms', type: 'host only; unique canonical target[]; omitted or [] means all canonical targets', required: false, acceptedValues: PLATFORM_TARGETS },
         { field: 'skills', type: 'literal ./skills', required: false },
         { field: 'mcpServers', type: './ plugin-relative path', required: false },
-        { field: 'marketplace.category', type: 'non-empty string', required: true },
+        { field: 'marketplace.category', type: 'non-empty string', required: true, acceptedValues: CANONICAL_PLUGIN_CATEGORIES },
         { field: 'marketplace.tags', type: 'string[]', required: false },
         { field: 'marketplace.strict', type: 'boolean', required: true },
         { field: 'marketplace.policy.installation', type: 'enum', required: true, acceptedValues: ['AVAILABLE', 'NOT_AVAILABLE', 'INSTALLED_BY_DEFAULT'] },

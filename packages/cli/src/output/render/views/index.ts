@@ -4,6 +4,7 @@ import { renderResultDocument, type ViewProjector } from '../document.js';
 import { normalizeRenderOptions, type RenderOptions } from '../style.js';
 import { fallbackView } from './fallback.js';
 import { lifecycleView, pluginStatusView, pluginListView, pluginShowView } from './lifecycle.js';
+import { proxyResultView } from './proxy.js';
 import { targetsView } from './targets.js';
 import { configView } from './config.js';
 import { sourcesView, cacheView } from './sources-cache.js';
@@ -19,6 +20,9 @@ const views: Record<PublicResultCommandId, ViewProjector> = {
   'plugin.show': pluginShowView,
   'plugin.guide': pluginGuideView,
   'dev.guide': devGuideView,
+  'proxy.show': proxyResultView,
+  'proxy.set': proxyResultView,
+  'proxy.unset': proxyResultView,
   'target.list': targetsView,
   'target.set': targetsView,
   'target.exclude': targetsView,
@@ -35,6 +39,7 @@ const views: Record<PublicResultCommandId, ViewProjector> = {
   'plugin.config.patch': configView,
   'plugin.config.unset': configView,
   'plugin.config.reset': configView,
+  'plugin.config.purge': configView,
   'plugin.config.apply': configView,
   'plugin.config.suggestions': configView,
   'source.status': sourcesView,

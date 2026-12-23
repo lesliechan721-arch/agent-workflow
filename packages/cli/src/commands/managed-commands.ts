@@ -57,7 +57,7 @@ const HELP = `Usage:
   aw command list [--contract <id>] [--json]
   aw command show <source/plugin> [--json]
   aw command run <source/plugin[/platform]> [--no-fallback] [--contract <id>] [--revision <uuid>] -- [args...]
-  aw command package sync <source/plugin> [--dry-run] [--yes] [--json]
+  aw command package sync <source/plugin> [--dry-run] [--yes] [--progress-jsonl] [--json]
   aw command package remove <source/plugin | pkg-id> [--force] [--yes] [--json]
 `;
 
@@ -202,6 +202,10 @@ async function syncPackage(options: {
             if (canonicalizeIdentityValue(await inspectManagedCommandRouteChanges(reviewInput)) !== canonicalizeIdentityValue(routeReview)) {
               throw new ManagedCommandError('operationReviewStale', 'The visible permission impact changed. Review the package again.');
             }
+            try {
+              void Promise.resolve(context.reporter.event({ type: 'package:publish', data: { pluginId: currentPlugin.pluginId } }))
+                .catch(() => undefined);
+            } catch { /* Progress is observational. */ }
             const synced = await publishPreparedManagedCommandPackage({ ...prepare, plugin: currentPlugin, candidate });
             const { id } = synced;
             receipt.errors.push(...synced.errors);

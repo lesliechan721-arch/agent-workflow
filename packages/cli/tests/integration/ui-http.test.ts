@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { request } from 'node:http';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { startUiServer } from '../../src/ui/server.js';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -88,7 +90,10 @@ it('rechecks exact roots without merging a retired nested project into its paren
   const { api, stop } = await launch(['--no-open', '--cwd', path.join(root, 'src')]);
   const bootstrap = async () => JSON.parse((await api('/api/bootstrap')).text);
   try {
-    expect((await bootstrap()).activeContext).toEqual({ kind: 'project', projectRoot: root });
+    expect((await bootstrap()).activeProjectRoot).toBe(root);
+    expect(JSON.parse((await api('/api/ui-state', 'PATCH', { activeProjectRoot: null })).text))
+      .toMatchObject({ activeProjectRoot: null, uiState: { activeProjectRoot: null } });
+    expect(JSON.parse((await api('/api/ui-state', 'PATCH', { activeProjectRoot: root })).text).activeProjectRoot).toBe(root);
     const listing = await api('/api/fs/list?path=' + encodeURIComponent(root));
     expect(JSON.parse(listing.text)).toMatchObject({ parentPath: parent, isRepository: true, directories: ['.git', 'src'] });
     expect(listing.text).not.toContain('private.txt');
@@ -108,7 +113,7 @@ it('rechecks exact roots without merging a retired nested project into its paren
     expect(await bootstrap()).toMatchObject({
       uiState: { locale: 'en', onboardingDismissed: true },
       projects: [{ projectRoot: root, pinned: true, availability: 'notRepository' }],
-      activeContext: 'user',
+      activeProjectRoot: null,
     });
     expect((await api(project, 'DELETE')).status).toBe(200);
     expect((await bootstrap()).projects).toEqual([]);
@@ -272,7 +277,13 @@ it.skipIf(process.platform === 'win32')('previews and activates a local source, 
     expect(plugins.status.result.command).toBe('plugin.status');
     const detail = await call('plugins/team/demo?locale=en');
     expect(detail.show.result.data.pluginId).toBe('team/demo');
-    expect(detail.commands).toContain('aw source sync team');
+    expect(detail.commands).toContainEqual(expect.objectContaining({ command: 'aw source sync team', category: 'source' }));
+    expect(detail.commands).toContainEqual(expect.objectContaining({ command: 'aw plugin status team/demo --context user --json' }));
+    for (const command of detail.commands) {
+      expect(command).toMatchObject({ id: expect.any(String), titleKey: expect.any(String), descriptionKey: expect.any(String) });
+      expect(command.command).not.toContain('--force');
+    }
+    expect((await call('sources')).commands).toContainEqual(expect.objectContaining({ category: 'source', command: 'aw source sync team' }));
     const config = 'plugins/team/demo/config';
     expect((await call(config, { set: { token: secret, mode: 'local' } })).exitCode).toBe(0);
     const read = await call(config + '?locale=en');
@@ -333,6 +344,14 @@ it.skipIf(process.platform === 'win32')('captures, edits, previews and applies a
       dryRun: true, changes: [], confirmation: { required: true, provided: false },
     });
     await call(packageSync, 'POST', { yes: true });
+    const common = { set: { mode: 'proposed' } };
+    for (const patch of [common, { layers: { common } }]) {
+      const review = await call('/api/plugins/team/demo/config/preview', 'POST', { ...patch, apply: true });
+      expect(review).toMatchObject({ dryRun: true, configWrite: 'notStarted', confirmation: {
+        required: true, provided: false, effects: expect.arrayContaining([expect.objectContaining({ impact: 'shared' })]),
+      } });
+    }
+    expect(existsSync(path.join(getCurrentSourceTestIsolation().layout.awHomeDir, 'plugin-config/team/demo/config.json'))).toBe(false);
     const spec = { id: 'base', name: 'Base', selections: [{ pluginId, layers: [{ layer: 'common', includeFields: ['mode'] }] }] };
     await call(profiles, 'POST', { spec });
     const { document } = await call(profiles + '/base?locale=en&context=user');
@@ -354,7 +373,7 @@ it.skipIf(process.platform === 'win32')('captures, edits, previews and applies a
       data: { configWrite: 'succeeded', apply: { commandResults: [{ state: 'completed' }] } } } } });
     expect(frames.length).toBeGreaterThan(1);
     for (const frame of frames.slice(0, -1)) expect(frame).toMatchObject({
-      event: 'progress', protocol: 'aw.progress.v1', operationId: frames.at(-1).receipt.result.data.operationId,
+      event: 'progress', protocol: 'aw.progress.v1', operationKind: 'profile', status: expect.any(String), operationId: frames.at(-1).receipt.result.data.operationId,
     });
     expect(await call(profile + '/apply', 'POST', { yes: true, noApply: true })).toMatchObject({ mode: 'save-only' });
     expect(await call(profiles, 'POST', { id: 'base', reuseExistingScope: true, overwrite: true, name: 'Updated' }))
@@ -379,6 +398,11 @@ it('rejects ambiguous profile writes, unsafe arguments, unavailable project root
   const { api, stop } = await launch(['--no-open']);
   try {
     const invalid: [string, string, object?][] = [
+      ['PUT', '/api/proxy', { agent: 'generic', mode: 'direct' }], ['PUT', '/api/proxy', { mode: 'direct' }],
+      ['PUT', '/api/proxy', { mode: 'custom', proxy: { url: 'http://localhost\n' } }],
+      ['POST', '/api/targets/exclusion/preview', { action: 'exclude', pluginId: 'team/demo', target: 'codex', yes: true }],
+      ['POST', '/api/plugins/team/demo/config/preview', { set: { mode: 'fast' }, yes: true }],
+      ['POST', '/api/plugins/team/demo/config/purge/preview', { yes: true }], ['POST', '/api/plugins/team/demo/config/purge', {}],
       ['GET', profiles + '/--yes'], ['DELETE', profiles + '/con.txt'], ['GET', profiles + '/a%2Fb'],
       ['POST', profiles, { id: 'fast', overwrite: true }], ['POST', profiles, { spec: {}, id: 'fast' }],
       ['POST', profiles, { id: 'fast', overwrite: true, reuseExistingScope: true, name: '--plugin\0' }],
@@ -406,16 +430,16 @@ async function launchProgressChild() {
     const argv = process.argv.slice(2);
     const streaming = argv.includes('--progress-jsonl');
     if (streaming) {
-      const frame = { protocol: 'aw.progress.v1', event: 'progress', operationId: 'op', stage: 'target', target: 'codex', state: 'running' };
+      const frame = { protocol: 'aw.progress.v1', event: 'progress', operationId: 'op', operationKind: 'profile', stage: 'deliver', target: 'codex', status: 'running', current: 1, total: 2 };
       process.stderr.write('noise\\nnull\\n{"protocol":"aw.progress.v1","event":"result"}\\n{"protocol":"other","event":"progress"}\\n');
-      const bytes = Buffer.from(JSON.stringify({ ...frame, message: '进行中' }) + '\\r\\n');
+      const bytes = Buffer.from(JSON.stringify({ ...frame, detailKey: '进行中', message: 'discard' }) + '\\r\\n');
       const split = bytes.indexOf('进') + 1;
       process.stderr.write(bytes.subarray(0, split));
       await sleep(15);
       process.stderr.write(bytes.subarray(split));
       setTimeout(() => process.exit(99), 15000).unref();
       while (!existsSync('release')) await sleep(15);
-      process.stderr.write('broken {\\n' + JSON.stringify({ ...frame, state: 'completed' }) + '\\n');
+      process.stderr.write('broken {\\n' + JSON.stringify({ ...frame, status: 'done' }) + '\\n');
       writeFileSync('completed', '');
     }
     const result = { schemaVersion: 2, command: 'config.profile.apply', status: 'partial', data: { argv, cwd: process.cwd() }, diagnostics: [], nextActions: [] };
@@ -441,14 +465,15 @@ it.skipIf(process.platform === 'win32').each(['result', 'disconnect'])(
         'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
       const lines = createInterface({ input: res })[Symbol.asyncIterator]();
       const first = JSON.parse((await lines.next()).value);
-      expect(first).toMatchObject({ event: 'progress', protocol: 'aw.progress.v1', state: 'running', message: '进行中' });
+      expect(first).toMatchObject({ event: 'progress', protocol: 'aw.progress.v1', status: 'running', detailKey: '进行中', current: 1, total: 2 });
+      expect(first).not.toHaveProperty('message');
       expect(existsSync('completed')).toBe(false);
       if (mode === 'disconnect') {
         res.destroy();
         await once(res, 'close');
       }
       for (const [method, route] of [['POST', profiles], ['PUT', profile], ['DELETE', profile],
-        ['POST', profile + '/apply'], ['POST', packageSync], ['POST', '/api/targets']]) {
+        ['POST', profile + '/apply'], ['POST', packageSync], ['POST', '/api/targets'], ['PUT', '/api/proxy'], ['POST', '/api/targets/exclusion']]) {
         expect(await api(route, method, {}, ndjson), route).toMatchObject({ status: 409, text: '{"code":"writeInProgress"}' });
       }
       if (mode === 'disconnect') {
@@ -486,14 +511,14 @@ it.skipIf(process.platform === 'win32').each(['result', 'disconnect'])(
       await fs.writeFile('release', '');
       if (stopping) expect((await done).exitCode).toBe(0);
       else {
-        expect(JSON.parse((await lines.next()).value)).toMatchObject({ event: 'progress', state: 'completed' });
+        expect(JSON.parse((await lines.next()).value)).toMatchObject({ event: 'progress', status: 'done' });
         expect(JSON.parse((await lines.next()).value)).toMatchObject({ event: 'result', receipt: { exitCode: 4, result: {
-          status: 'partial', data: { argv: ['config', 'profile', 'apply', 'fast', '--context', 'user', '--sync', '--apply-only', '--progress-jsonl', '--yes', '--json'] },
+          status: 'partial', data: { argv: ['config', 'profile', 'apply', 'fast', '--context', 'user', '--sync', '--apply-only', '--yes', '--progress-jsonl', '--json'] },
         } } });
         expect((await lines.next()).done).toBe(true);
         const failure = await api(profiles + '/broken/apply', 'POST', { yes: true }, ndjson);
         expect(failure.text.trim().split('\n').map(line => JSON.parse(line))).toMatchObject([
-          { state: 'running' }, { state: 'completed' }, { event: 'error', code: 'invalidCliOutput', status: 502 },
+          { status: 'running' }, { status: 'done' }, { event: 'error', code: 'invalidCliOutput', status: 502 },
         ]);
       }
       expect(existsSync('completed')).toBe(true);
@@ -503,3 +528,150 @@ it.skipIf(process.platform === 'win32').each(['result', 'disconnect'])(
       await done;
     }
   }, 20000);
+
+it('opens the native picker for missing or non-directory hints but rejects malformed paths', async () => {
+  const cwd = process.cwd();
+  const file = path.join(cwd, 'file.txt');
+  await fs.writeFile(file, '');
+  const spawnPicker = vi.fn(() => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill: vi.fn() });
+    queueMicrotask(() => child.emit('close', 0));
+    return child;
+  });
+  const session = await startUiServer({ cwd, port: 0, env: { ...process.env, DISPLAY: ':0' }, version: '1', spawnPicker });
+  const api = client(new URL(session.url));
+  const pick = (initialDirectory: unknown) => api('/api/fs/pick-directory', 'POST', { initialDirectory });
+  try {
+    for (const bad of [false, 'bad\0path']) expect((await pick(bad)).status).toBe(400);
+    expect(spawnPicker).not.toHaveBeenCalled();
+    for (const hint of [file, path.join(cwd, 'missing', 'source')]) {
+      expect(await pick(hint)).toMatchObject({ status: 200, text: '{"status":"cancelled"}' });
+      expect(JSON.stringify(spawnPicker.mock.lastCall)).toContain(JSON.stringify(cwd).slice(1, -1));
+    }
+    expect(spawnPicker).toHaveBeenCalledTimes(2);
+  } finally {
+    await api('/api/session/shutdown', 'POST');
+    await session.closed;
+  }
+});
+
+it('reaps a single native picker on disconnect and shutdown without blocking state writes', async () => {
+  const spawnPicker = vi.fn(() => {
+    const events = new EventEmitter();
+    return Object.assign(events, { stdout: new PassThrough(), kill: vi.fn(() => events.emit('close', null)) });
+  });
+  const session = await startUiServer({ cwd: process.cwd(), port: 0, env: { ...process.env, DISPLAY: ':0' }, version: '1', spawnPicker });
+  const url = new URL(session.url);
+  const api = client(url);
+  const route = '/api/fs/pick-directory';
+  try {
+    const req = request(new URL(route, url), { method: 'POST', headers: { Authorization: 'Bearer ' + url.hash.slice(7) } });
+    req.on('error', () => {});
+    req.end();
+    await vi.waitFor(() => expect(spawnPicker).toHaveBeenCalledOnce());
+    expect(await api(route, 'POST')).toMatchObject({ status: 409, text: '{"code":"pickerInProgress"}' });
+    expect((await api('/api/ui-state', 'PATCH', { locale: 'en' })).status).toBe(200);
+    req.destroy();
+    await vi.waitFor(() => expect(spawnPicker.mock.results[0]!.value.kill).toHaveBeenCalledWith('SIGKILL'));
+    const pending = api(route, 'POST');
+    await vi.waitFor(() => expect(spawnPicker).toHaveBeenCalledTimes(2));
+    await api('/api/session/shutdown', 'POST');
+    expect(JSON.parse((await pending).text)).toEqual({ status: 'cancelled' });
+    expect(spawnPicker.mock.results[1]!.value.kill).toHaveBeenCalledWith('SIGKILL');
+  } finally {
+    await api('/api/session/shutdown', 'POST').catch(() => {});
+    await session.closed;
+  }
+});
+
+it('edits redacted proxy settings through stdin without replaying masked credentials', async () => {
+  const preload = path.resolve('argv.mjs');
+  await fs.writeFile(preload, "import { appendFileSync } from 'node:fs'; appendFileSync('argv', JSON.stringify(process.argv));");
+  const { api, stop } = await launch(['--no-open'], { env: { NODE_OPTIONS: '--import=' + pathToFileURL(preload).href } });
+  const secret = 'private-proxy-password';
+  const url = 'http://user:' + secret + '@localhost:7890';
+  const proxy = async (input?: object) => {
+    const res = await api('/api/proxy', input ? 'PUT' : 'GET', input);
+    expect(res.text.includes(secret)).toBe(false);
+    expect(res.status).toBe(200);
+    return JSON.parse(res.text).result.data;
+  };
+  try {
+    expect(await proxy()).toMatchObject({ global: { mode: 'inherit' } });
+    const settings = await proxy({ mode: 'custom', proxy: { url, noProxy: 'localhost' } });
+    const masked = 'http://***@localhost:7890';
+    expect(settings.global.proxy).toEqual({ url: masked, noProxy: 'localhost', hasCredentials: true });
+    const file = path.join(getCurrentSourceTestIsolation().layout.awHomeDir, 'network-proxy.json');
+    const before = await fs.readFile(file);
+    expect((await api('/api/proxy', 'PUT', { mode: 'custom', proxy: { url: masked } })).status).toBe(400);
+    expect(await fs.readFile(file)).toEqual(before);
+    expect((await proxy({ agent: 'codex', mode: 'custom', proxy: { httpsProxy: url } })).agents.codex.proxy.httpsProxy).toBe(masked);
+    expect((await proxy({ agent: 'codex', mode: 'direct' })).agents.codex.mode).toBe('direct');
+    expect((await proxy({ agent: 'codex', mode: 'inherit-global' })).agents.codex.mode).toBe('inherit-global');
+    expect((await proxy({ agent: 'codex', mode: 'unset' })).agents).toEqual({});
+    expect((await proxy()).global).toEqual(settings.global);
+    expect((await proxy({ mode: 'inherit' })).global.mode).toBe('inherit');
+    const argv = await fs.readFile('argv', 'utf8');
+    expect(argv.includes(secret)).toBe(false);
+    expect(argv).toContain('--url-stdin');
+  } finally { await stop(); }
+}, 30000);
+
+it('previews exclusions and atomic layer changes, streams every operation and purges residual configuration', async () => {
+  const catalog = path.resolve('catalog');
+  const pluginId = 'team/demo';
+  await createCatalogSnapshotFixture(catalog, 'demo', [], 'demo', manifest => {
+    manifest.platforms = ['codex'];
+    manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string' }, token: { type: 'string', sensitive: true } } };
+  });
+  const { api, stop } = await launch(['--no-open'], { env: { PATH: process.cwd() } });
+  const secret = 'sensitive-layer-input';
+  const config = '/api/plugins/team/demo/config';
+  const file = path.join(getCurrentSourceTestIsolation().layout.awHomeDir, 'plugin-config', 'team', 'demo', 'config.json');
+  async function stream(route: string, body: object, operationKind: string) {
+    const response = await api(route, 'POST', { ...body, yes: true }, ndjson);
+    expect(response.text.includes(secret)).toBe(false);
+    expect(response.headers['content-type'], route).toContain('application/x-ndjson');
+    const frames = response.text.trim().split('\n').map(line => JSON.parse(line));
+    const terminal = frames.pop();
+    expect(terminal, route).toMatchObject({ event: 'result', receipt: { result: { data: { operationId: expect.any(String) } } } });
+    expect(frames[0]).toMatchObject({ stage: 'preflight', status: 'running' });
+    expect(frames.at(-1)).toMatchObject({ stage: 'verify' });
+    for (const frame of frames) expect(frame).toMatchObject({ protocol: 'aw.progress.v1', event: 'progress',
+      operationKind, operationId: terminal.receipt.result.data.operationId });
+    return terminal.receipt;
+  }
+  async function preview(route: string, body: object) {
+    const response = await api(route + '/preview', 'POST', body, ndjson);
+    expect(response.text.includes(secret)).toBe(false);
+    expect(JSON.parse(response.text), route).toMatchObject({ exitCode: 0, result: { data: { dryRun: true, confirmation: { provided: false } } } });
+  }
+  try {
+    expect((await stream('/api/sources/execute', { action: 'add', id: 'team', path: catalog, primary: true }, 'source')).exitCode).toBe(0);
+    expect((await stream('/api/sources/execute', { action: 'sync', id: 'team' }, 'source')).exitCode).toBe(0);
+    await preview('/api/targets', { targets: ['codex'], force: true, apply: true });
+    expect((await stream('/api/targets', { targets: ['codex'], force: true }, 'target')).exitCode).toBe(0);
+    for (const action of ['exclude', 'include']) {
+      const input = { action, pluginId, target: 'codex' };
+      await preview('/api/targets/exclusion', input);
+      const write = await stream('/api/targets/exclusion', input, 'target');
+      expect(write.result.data.policy.exclusions).toEqual(action === 'exclude' ? [{ plugin: pluginId, target: 'codex' }] : []);
+    }
+    const layers = { common: { set: { mode: 'base', token: secret } }, platforms: { codex: { set: { mode: 'override' } } } };
+    await preview(config, { layers, apply: true });
+    await preview(config, { set: { token: secret } });
+    expect(existsSync(file)).toBe(false);
+    expect((await api(config, 'POST', { platform: 'codex', layers })).status).toBe(400);
+    expect((await api(config, 'POST', { set: {}, layers })).status).toBe(400);
+    expect((await stream(config, { layers }, 'config')).exitCode).toBe(0);
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({ common: layers.common.set, platforms: { codex: layers.platforms.codex.set } });
+    expect((await stream(config + '/apply', {}, 'config')).result.command).toBe('plugin.config.apply');
+    expect((await stream(config + '/reset', {}, 'config')).exitCode).toBe(0);
+    await preview(config + '/purge', {});
+    expect(existsSync(file)).toBe(true);
+    expect((await stream(config + '/purge', {}, 'config')).result.data.deleted).toBe(true);
+    expect(existsSync(file)).toBe(false);
+    expect((await stream('/api/lifecycle/execute', { action: 'install', scope: 'user', plugins: [pluginId], only: 'requirements' }, 'lifecycle')).exitCode).toBe(0);
+    expect((await stream(packageSync, {}, 'command-package')).result.command).toBe('command.package.sync');
+  } finally { await stop(); }
+}, 45000);

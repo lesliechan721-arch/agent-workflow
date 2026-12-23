@@ -28,9 +28,9 @@ describe('project folder browser, disambiguation, and unavailable record cleanup
         if (inputPath === '/not-a-repo') throw new ApiClientError(400, 'projectRootUnavailable');
         if (inputPath === '/file.txt') throw new ApiClientError(400, 'notADirectory');
         return {
-          uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], lastActiveContext: { kind: 'project' as const, projectRoot: inputPath } },
+          uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: inputPath },
           projects: [{ projectRoot: inputPath, label: 'app', pinned: false, lastOpenedAt: new Date().toISOString(), addedVia: 'browse' as const, availability: 'ready' as const }],
-          activeContext: { kind: 'project' as const, projectRoot: inputPath },
+          activeProjectRoot: inputPath,
         };
       }),
     } as unknown as ApiClient;
@@ -49,12 +49,13 @@ describe('project folder browser, disambiguation, and unavailable record cleanup
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Enter path manually' }));
     // Subfolder appears; drill into it
     const appFolderBtn = await screen.findByRole('button', { name: 'app' });
     fireEvent.click(appFolderBtn);
 
     await waitFor(() => {
-      expect(apiClient.listFs).toHaveBeenCalledWith('/workspace/app', undefined);
+      expect(apiClient.listFs).toHaveBeenCalledWith('/workspace/app', expect.any(AbortSignal));
       expect(screen.getByText('Repository')).toBeTruthy();
     });
 
@@ -79,20 +80,20 @@ describe('project folder browser, disambiguation, and unavailable record cleanup
 
   it('displays disambiguated duplicate project names and removes missing project record only', async () => {
     const removeProjectRecord = vi.fn(async () => ({
-      uiState: { schemaVersion: 1 as const, locale: 'zh-CN' as const, onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' as const },
+      uiState: { schemaVersion: 1 as const, locale: 'zh-CN' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
       projects: [{ projectRoot: '/work/demo', label: 'demo', pinned: false, lastOpenedAt: '2026-01-01T00:00:00Z', addedVia: 'manual' as const, availability: 'ready' as const }],
-      activeContext: 'user' as const,
+      activeProjectRoot: null,
     }));
 
     const apiClient = {
       getBootstrap: vi.fn(async () => ({
         cwd: '/work/demo',
-        uiState: { schemaVersion: 1 as const, locale: 'zh-CN' as const, onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' as const },
+        uiState: { schemaVersion: 1 as const, locale: 'zh-CN' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
         projects: [
           { projectRoot: '/work/demo', label: 'work/demo', pinned: false, lastOpenedAt: '2026-01-02T00:00:00Z', addedVia: 'manual' as const, availability: 'ready' as const },
           { projectRoot: '/archive/demo', label: 'archive/demo', pinned: false, lastOpenedAt: '2026-01-01T00:00:00Z', addedVia: 'manual' as const, availability: 'missing' as const },
         ],
-        activeContext: 'user' as const,
+        activeProjectRoot: null,
         cli: { version: '0.1.0', capabilities: [] },
       })),
       getTargets: vi.fn(async () => ({

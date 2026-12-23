@@ -110,23 +110,21 @@ export function ModalDialog({
         if (dismissible && event.target === dialogRef.current) onClose();
       }}
     >
-      <div className="modal-body">
-        <div className="modal-head">
-          <h2 id={titleId} className="modal-title">{title}</h2>
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={!dismissible}
-            onClick={() => {
-              if (dismissible) onClose();
-            }}
-            aria-label={closeLabel}
-          >
-            <Icon name="close" size="sm" />
-          </button>
-        </div>
-        {children}
+      <div className="modal-head">
+        <h2 id={titleId} className="modal-title">{title}</h2>
+        <button
+          type="button"
+          className="icon-btn"
+          disabled={!dismissible}
+          onClick={() => {
+            if (dismissible) onClose();
+          }}
+          aria-label={closeLabel}
+        >
+          <Icon name="close" size="sm" />
+        </button>
       </div>
+      <div className="modal-body">{children}</div>
       {footer ? <div className="modal-foot">{footer}</div> : null}
     </dialog>
   );

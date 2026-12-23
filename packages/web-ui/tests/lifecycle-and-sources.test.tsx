@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { ApiClient } from '../src/api/apiClient.ts';
-import { OperationModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationModal.tsx';
+import { ApiClientError, createApiClient, type ApiClient } from '../src/api/apiClient.ts';
+import { OperationProgressModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationProgressModal.tsx';
 import { SourcesView } from '../src/features/sources/SourcesView.tsx';
 import type { SourceStatusEntry } from '../src/types.ts';
 
@@ -60,7 +60,7 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     };
 
     render(
-      <OperationModal
+      <OperationProgressModal
         operation={op}
         locale="en"
         apiClient={apiClient}
@@ -70,15 +70,16 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
       />,
     );
 
-    expect(await screen.findByText('Updates shared output.')).toBeTruthy();
+    expect(await screen.findByText('Replace shared files')).toBeTruthy();
+    expect(screen.getByText(/Updates shared output/).closest('details')?.open).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & run' }));
 
     await waitFor(() => {
-      expect(executeLifecycle).toHaveBeenCalledWith(expect.objectContaining({ yes: true }), expect.any(AbortSignal));
+      expect(executeLifecycle).toHaveBeenCalledWith(expect.objectContaining({ yes: true }), expect.any(AbortSignal), expect.any(Function));
     });
     expect(await screen.findByText(/Partially completed/i)).toBeTruthy();
-    expect(screen.getByText(/Claude timed out/i)).toBeTruthy();
+    expect(screen.getByText(/Claude timed out/i).closest('details')?.open).toBe(false);
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry failed targets' }));
     expect(onRetryTargets).toHaveBeenCalledWith(
@@ -128,23 +129,31 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
       configuration: { id, type: 'git', url: `https://example.com/${id}.git`, primary: i === 0 },
     }));
 
+    const onCopyText = vi.fn();
     render(
       <SourcesView
         locale="en"
-        activeContext="user"
+        commands={[{
+          id: 'sourceSync.s1', command: 'aw source sync s1', category: 'source', params: { sourceId: 's1' },
+          titleKey: 'commands.sourceSync.title', descriptionKey: 'commands.sourceSync.description',
+        }]}
         apiClient={apiClient}
         sources={sources}
         primarySourceId="s1"
         loading={false}
         onRequestSourceMutation={() => {}}
-        onCopyText={() => {}}
+        onCopyText={onCopyText}
       />,
     );
 
     // Explicit "source update != plugin upgrade" reminder is visible
     expect(screen.getByText(/does not automatically upgrade installed plugins/i)).toBeTruthy();
     // Copyable CLI commands exist in disclosure
-    expect(screen.getByText('aw cache prune')).toBeTruthy();
+    expect(screen.queryByText(/--force|aw cache prune/)).toBeNull();
+    expect(screen.getByText('Sync plugin source · s1')).toBeTruthy();
+    expect(screen.getByText(/Fetch and activate the latest listing/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Copy'));
+    expect(onCopyText).toHaveBeenCalledWith('aw source sync s1');
     expect(screen.getByText('aw source sync s1')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Check all for updates' }));
@@ -167,5 +176,63 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
       expect(screen.getByRole('button', { name: 'Check all for updates' })).toBeTruthy();
     });
     expect(checkSource).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['pathNotFound', 'notADirectory'])('browses cwd after %s while keeping the stale source path editable', async code => {
+    const listFs = vi.fn<ApiClient['listFs']>()
+      .mockRejectedValueOnce(new ApiClientError(400, code))
+      .mockResolvedValue({ directories: ['child'], parentPath: '/', isRepository: false });
+    const getBootstrap = vi.fn<ApiClient['getBootstrap']>().mockResolvedValue({
+      cwd: '/workspace', cli: { version: '1', capabilities: [] }, activeProjectRoot: null, projects: [],
+      uiState: { schemaVersion: 1, locale: 'zh-CN', onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
+    });
+    render(<SourcesView locale="zh-CN" loading={false}
+      apiClient={{ ...createApiClient({ getToken: () => null }), listFs, getBootstrap }}
+      sources={[{ sourceId: 'local', configuration: { id: 'local', path: '/old', type: 'path' } }]}
+      commands={[]} onCopyText={vi.fn()} onRequestSourceMutation={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '手动输入路径' }));
+    const child = await screen.findByRole('button', { name: 'child' });
+    expect(screen.getByDisplayValue('/old')).toBeTruthy();
+    expect(listFs).toHaveBeenCalledWith(undefined, expect.any(AbortSignal));
+    fireEvent.click(child);
+    await waitFor(() => expect(listFs).toHaveBeenCalledWith('/workspace/child', expect.any(AbortSignal)));
+  });
+
+  it('picks a non-repository on add and falls back to a browsable folder on edit with command guidance', async () => {
+    const pickDirectory = vi.fn()
+      .mockResolvedValueOnce({ status: 'selected', path: '/local', isRepository: false })
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'noDesktopDialogTool' });
+    const listFs = vi.fn(async () => ({ directories: ['child'], parentPath: '/', isRepository: false }));
+    const onRequestSourceMutation = vi.fn();
+    const onCopyText = vi.fn();
+    render(<SourcesView locale="zh-CN" loading={false}
+      apiClient={{ ...createApiClient({ getToken: () => null }), pickDirectory, listFs }}
+      sources={[{ sourceId: 'local', configuration: { id: 'local', path: '/old', type: 'path' } }]}
+      commands={[{ id: 'local.status', command: 'aw source status local --json', category: 'inspect',
+        params: { sourceId: 'local' }, titleKey: 'commands.sourceStatus.title', descriptionKey: 'commands.sourceStatus.description' }]}
+      onCopyText={onCopyText} onRequestSourceMutation={onRequestSourceMutation} />);
+    fireEvent.click(screen.getByText(/高级运维/));
+    expect(screen.getByText('查看插件源状态 · local')).toBeTruthy();
+    expect(screen.getByText(/核对本机使用的版本/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    expect(onCopyText).toHaveBeenCalledWith('aw source status local --json');
+    fireEvent.click(screen.getByRole('button', { name: '添加插件源' }));
+    fireEvent.change(screen.getByLabelText('来源标识'), { target: { value: 'new' } });
+    fireEvent.click(screen.getByRole('button', { name: '本地文件夹' }));
+    fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
+    await screen.findByDisplayValue('/local');
+    fireEvent.click(screen.getByRole('button', { name: '预检并添加' }));
+    expect(onRequestSourceMutation).toHaveBeenCalledWith({ action: 'add', id: 'new', path: '/local' });
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'child' }));
+    expect(listFs).toHaveBeenCalledWith('/old', expect.any(AbortSignal));
+    await waitFor(() => expect(listFs).toHaveBeenCalledWith('/old/child', expect.any(AbortSignal)));
+    fireEvent.click(screen.getByRole('button', { name: '选择当前文件夹' }));
+    const path = screen.getByDisplayValue('/old/child');
+    fireEvent.change(path, { target: { value: '/manual' } });
+    fireEvent.click(screen.getByRole('button', { name: '预检并保存' }));
+    expect(onRequestSourceMutation).toHaveBeenCalledWith({ action: 'update', id: 'local', path: '/manual', autoCheck: true });
   });
 });

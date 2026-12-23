@@ -11,7 +11,11 @@ import type {
   RootTargetStatus,
 } from '../types.ts';
 
-export type PluginScene = 'all' | 'daily' | 'multi' | 'content' | 'tools';
+import {
+  CANONICAL_PLUGIN_CATEGORIES, resolvePluginCategory, type ResolvedPluginCategory,
+} from '../../../plugin-core/src/plugin-category.ts';
+
+export const categories = [...CANONICAL_PLUGIN_CATEGORIES, 'other'] as const;
 
 export type PluginVisualState =
   | 'not-installed'
@@ -99,7 +103,13 @@ export interface PluginSummaryView {
   displayName: string;
   shortDescription: string;
   kind: 'host' | 'command';
-  scene: Exclude<PluginScene, 'all'>;
+  category: ResolvedPluginCategory;
+  inCatalog: boolean;
+  requiredBy: string[];
+  cleanup: 'retired-from-source' | 'orphaned-output' | null;
+  residual?: NonNullable<PluginStatusData['residualConfigs']>[number];
+  extra: NonNullable<PluginStatusData['extraObserved']>;
+  hasUpdate: boolean;
   installedInUser: boolean;
   installedInProject: boolean;
   installedInActiveScope: boolean;
@@ -107,8 +117,8 @@ export interface PluginSummaryView {
   visualState: PluginVisualState;
   worstSummary: RootSummaryState | null;
   blockerCodes: string[];
-  targetResults: RootTargetStatus[];
-  retryableTargets: PlatformTarget[];
+  targetResults: Delivery[];
+
   commandEntry: CommandPluginStatusEntry | null;
 }
 
@@ -120,37 +130,11 @@ export function getPluginShortDescription(item: PluginCatalogItem): string {
   return item.shortDescription || item.interface?.shortDescription || item.description || '';
 }
 
-export function classifyPluginScene(item: PluginCatalogItem): Exclude<PluginScene, 'all'> {
-  if (item.kind === 'command') return 'tools';
-  const hay = `${item.name} ${item.category ?? ''} ${(item.tags ?? []).join(' ')}`.toLowerCase();
-  if (
-    hay.includes('subagent')
-    || hay.includes('orchestrat')
-    || hay.includes('advisor')
-    || hay.includes('explore')
-    || hay.includes('multi')
-  ) {
-    return 'multi';
-  }
-  if (
-    hay.includes('design')
-    || hay.includes('content')
-    || hay.includes('human')
-    || hay.includes('feedback')
-    || hay.includes('browser')
-    || hay.includes('ui')
-  ) {
-    return 'content';
-  }
-  if (
-    hay.includes('eval')
-    || hay.includes('help')
-    || hay.includes('author')
-    || hay.includes('toolkit') && !hay.includes('git')
-  ) {
-    return 'tools';
-  }
-  return 'daily';
+export interface Delivery extends RootTargetStatus {
+  installedVersion?: string;
+  expectedVersion?: string;
+  deliveryPath?: string;
+  physicalScope: RootTargetStatus['requirementScope'];
 }
 
 const ATTENTION_SUMMARIES = new Set<RootSummaryState>([
@@ -191,127 +175,106 @@ export function buildPluginSummaries(
   const projectRoots = new Set<string>(
     status?.requirements?.declarations?.find((d) => d.scope === 'project')?.roots ?? [],
   );
-  const inventoryById = new Map(
-    (status?.inventory ?? []).map((entry) => [entry.pluginId, entry]),
-  );
-  const commandById = new Map(
-    (status?.commandPlugins ?? []).map((entry) => [entry.pluginId, entry]),
-  );
+  const inventory = new Map((status?.inventory ?? []).map(row => [row.pluginId, row]));
+  const commands = new Map(status?.commandPlugins?.map(row => [row.pluginId, row]));
+  const dependencies = new Map(status?.dependencyInstallations?.map(row => [row.pluginId, row]));
+  const residuals = new Map(status?.residualConfigs?.map(row => [row.pluginId, row]));
+  const extras = new Map<string, PluginSummaryView['extra']>();
+  for (const row of status?.extraObserved ?? []) {
+    if (row.observation === 'missing' || row.content === 'absent') continue;
+    const rows = extras.get(row.pluginId) ?? [];
+    rows.push(row);
+    extras.set(row.pluginId, rows);
+  }
+  const catalog = new Map(items.map(item => [item.pluginId, item]));
+  const ids = new Set([...catalog.keys(), ...inventory.keys(), ...userRoots, ...projectRoots,
+    ...dependencies.keys(), ...extras.keys(), ...residuals.keys()]);
+  for (const row of commands.values()) {
+    if (row.retained || row.required || row.state === 'retired') ids.add(row.pluginId);
+  }
 
-  return items.map((item) => {
-    const kind = item.kind ?? 'host';
-    const commandEntry = commandById.get(item.pluginId) ?? null;
-    const inv = inventoryById.get(item.pluginId) ?? null;
-
-    if (statusUnreadable) {
-      return {
-        item,
-        displayName: getPluginDisplayName(item),
-        shortDescription: getPluginShortDescription(item),
-        kind,
-        scene: classifyPluginScene(item),
-        installedInUser: false,
-        installedInProject: false,
-        installedInActiveScope: false,
-        installedAny: false,
-        visualState: 'unknown' as const,
-        worstSummary: null,
-        blockerCodes: inv?.blockerCodes ? [...inv.blockerCodes] : [],
-        targetResults: inv?.targetResults ?? [],
-        retryableTargets: [],
-        commandEntry,
-      };
+  return Array.from(ids, pluginId => {
+    const commandEntry = commands.get(pluginId) ?? null;
+    const inv = inventory.get(pluginId);
+    const dep = dependencies.get(pluginId);
+    const extra = extras.get(pluginId) ?? [];
+    const residual = residuals.get(pluginId);
+    const requiredBy = dep?.requiredBy ?? [];
+    // Filtered status repeats a shared dependency for every root scope. The installation
+    // record describes its actual delivery once, at the physical location.
+    const targetResults: Delivery[] = (inv?.targetResults ?? []).filter(row =>
+      !dep?.targetResults.some(t => t.target === row.target && t.physicalScope === (row.own?.physicalScope ?? row.requirementScope))
+    ).map(row => {
+      const unit = row.own?.deployments?.find(d => d.installedVersion) ?? row.own?.deployments?.[0];
+      return { ...row, physicalScope: row.own?.physicalScope ?? row.requirementScope,
+        installedVersion: unit?.installedVersion, expectedVersion: row.own?.expectedVersion,
+        deliveryPath: unit?.platformObservation?.after.nativeIdentity?.sourceLocation };
+    });
+    for (const row of dep?.targetResults ?? []) {
+      targetResults.push({ ...row, pluginId, requirementScope: row.physicalScope,
+        installedVersion: row.installedVersion ?? undefined, expectedVersion: row.expectedVersion ?? undefined,
+        deliveryPath: row.deliveryPath ?? undefined });
     }
-
-    const installedInUser = userRoots.has(item.pluginId)
-      || Boolean(commandEntry && commandEntry.required);
-    const installedInProject = kind === 'command' ? false : projectRoots.has(item.pluginId);
-    const installedAny = installedInUser || installedInProject;
-    const installedInActiveScope = kind === 'command'
-      ? installedInUser
-      : activeScope === 'project'
-        ? installedInProject || installedInUser
-        : installedInUser;
-
-    const targetResults = inv?.targetResults ?? [];
-    const rootBlockerSet = new Set<string>(inv?.blockerCodes ?? []);
-    if (kind === 'host' && installedAny) {
-      for (const diag of statusMeta?.diagnostics ?? []) {
-        if (
-          diag.subject?.pluginId === item.pluginId
-          && ZERO_TARGET_BLOCKER_CODES.has(diag.code)
-        ) {
-          rootBlockerSet.add(diag.code);
+    const [sourceId, name] = pluginId.split('/');
+    const item: PluginCatalogItem = catalog.get(pluginId) ?? {
+      pluginId, sourceId, name, kind: commandEntry ? 'command' : 'host',
+      version: commandEntry?.installedVersion ?? targetResults.find(row => row.installedVersion)?.installedVersion
+        ?? extra[0]?.assessment?.deployments?.[0]?.installedVersion ?? '',
+    };
+    const kind = item.kind ?? 'host';
+    const retired = commandEntry?.state === 'retired' || inv?.sourceState === 'missing'
+      || inv?.blockerCodes.includes('pluginUnavailable')
+      || (!catalog.has(pluginId) && inv?.sourceState === 'ready' && !dep);
+    const cleanup = retired ? 'retired-from-source' : extra.length || (commandEntry?.retained && !dep)
+      ? 'orphaned-output' : null;
+    // Blocked delivery or a missing source can block the entire status command
+    // even when the per-plugin inventory and its ownership evidence are conclusive.
+    const blockedDelivery = inv?.sourceState === 'ready' && targetResults.some(t => t.target && t.summary === 'blocked');
+    const unknown = statusUnreadable && !(statusMeta?.status === 'blocked' && status?.inventory
+      && hasReadableRequirements(status) && (cleanup || residual || blockedDelivery)
+      && !statusMeta.diagnostics?.some(d => UNREADABLE_DIAGNOSTIC_CODES.has(d.code)));
+    const installedInUser = !unknown && (userRoots.has(pluginId) || Boolean(commandEntry?.required));
+    const installedInProject = !unknown && kind === 'host' && projectRoots.has(pluginId);
+    const installedInActiveScope = installedInUser || (activeScope === 'project' && installedInProject)
+      || (!unknown && !!dep?.targetResults.some(r => r.physicalScope === 'user' || activeScope === 'project'));
+    const installedAny = installedInUser || installedInProject || (!unknown && !!dep);
+    if (installedAny && kind === 'host') {
+      for (const excluded of status?.targetPolicy?.exclusions ?? []) {
+        if (excluded.pluginId !== pluginId) continue;
+        for (const scope of ['user', 'project'] as const) {
+          const direct = scope === 'user' ? installedInUser : installedInProject;
+          if (!direct && !dep?.targetResults.some(t => t.physicalScope === scope)) continue;
+          if (targetResults.some(t => t.target === excluded.target && t.requirementScope === scope)) continue;
+          targetResults.push({ pluginId, target: excluded.target, summary: 'excluded', blockerCodes: [],
+            requirementScope: scope, physicalScope: scope, expectedVersion: item.version });
         }
       }
-      if (targetResults.length === 0 && isZeroTargetBlockedOnly(status, statusMeta) && rootBlockerSet.size === 0) {
-        rootBlockerSet.add('localTargetsRequired');
+    }
+    const blockers = new Set(inv?.blockerCodes);
+    if (kind === 'host' && installedAny) {
+      for (const diag of statusMeta?.diagnostics ?? []) {
+        if (diag.subject?.pluginId === pluginId && ZERO_TARGET_BLOCKER_CODES.has(diag.code)) blockers.add(diag.code);
+      }
+      if (!targetResults.length && !blockers.size && isZeroTargetBlockedOnly(status, statusMeta)) {
+        blockers.add('localTargetsRequired');
       }
     }
-    const blockerCodes = [...rootBlockerSet];
+    const worstSummary = SUMMARY_PRIORITY.find(state => targetResults.some(t => t.summary === state))
+      ?? (blockers.size ? 'blocked' : null);
+    const hasUpdate = !unknown && !retired && (commandEntry?.state === 'outdated'
+      || targetResults.some(t => UPDATE_SUMMARIES.has(t.summary)));
+    const needsAttention = cleanup || residual || blockers.size || (worstSummary && ATTENTION_SUMMARIES.has(worstSummary))
+      || (installedAny && worstSummary === 'not-installed')
+      || (commandEntry && !['installed', 'outdated', 'uninstalled'].includes(commandEntry.state))
+      || (installedAny && commandEntry?.state === 'uninstalled');
+    const visualState: PluginVisualState = unknown ? 'unknown' : needsAttention ? 'attention'
+      : hasUpdate ? 'update-available' : installedAny ? 'healthy' : 'not-installed';
 
-    let worstSummary: RootSummaryState | null = null;
-    for (const candidate of SUMMARY_PRIORITY) {
-      if (targetResults.some((t) => t.summary === candidate)) {
-        worstSummary = candidate;
-        break;
-      }
-    }
-    if (kind === 'host' && installedAny && blockerCodes.length > 0) {
-      worstSummary = worstSummary ?? 'blocked';
-    }
-
-    const retryableTargets: PlatformTarget[] = [];
-    for (const tr of targetResults) {
-      if (
-        tr.target
-        && (tr.summary === 'damaged' || tr.summary === 'not-installed' || tr.summary === 'action-required')
-      ) {
-        if (!retryableTargets.includes(tr.target)) retryableTargets.push(tr.target);
-      }
-    }
-
-    let visualState: PluginVisualState = 'not-installed';
-    if (kind === 'command' && commandEntry) {
-      if (commandEntry.state === 'installed') {
-        visualState = 'healthy';
-      } else if (commandEntry.state === 'outdated') {
-        visualState = 'update-available';
-      } else if (commandEntry.state === 'uninstalled') {
-        visualState = 'not-installed';
-      } else {
-        // 'configDrifted' | 'damaged' | 'retired' or any unknown runtime state
-        visualState = 'attention';
-      }
-    } else if (installedAny) {
-      if (blockerCodes.length > 0 || (worstSummary && ATTENTION_SUMMARIES.has(worstSummary))) {
-        visualState = 'attention';
-      } else if (worstSummary === 'not-installed' && targetResults.length > 0) {
-        visualState = 'attention';
-      } else if (worstSummary && UPDATE_SUMMARIES.has(worstSummary)) {
-        visualState = 'update-available';
-      } else {
-        visualState = 'healthy';
-      }
-    }
-
-    return {
-      item,
-      displayName: getPluginDisplayName(item),
-      shortDescription: getPluginShortDescription(item),
-      kind,
-      scene: classifyPluginScene(item),
-      installedInUser,
-      installedInProject,
-      installedInActiveScope,
-      installedAny,
-      visualState,
-      worstSummary,
-      blockerCodes,
-      targetResults,
-      retryableTargets,
-      commandEntry,
-    };
+    return { item, kind, category: resolvePluginCategory(item.category), inCatalog: catalog.has(pluginId),
+      displayName: getPluginDisplayName(item), shortDescription: getPluginShortDescription(item),
+      installedInUser, installedInProject, installedAny, installedInActiveScope, visualState,
+      hasUpdate, cleanup, residual, extra, requiredBy, commandEntry,
+      worstSummary, blockerCodes: [...blockers], targetResults };
   });
 }
 

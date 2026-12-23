@@ -38,6 +38,8 @@ import type {
   ConfigCatalogSource,
 } from './catalog-operation-context.js';
 import {
+  atomicRemoveConfigFile,
+  inspectConfigReadTarget,
   assertPluginConfigMutationCandidate,
   assertSafePluginConfigSegment,
   coercePluginConfigUpdates,
@@ -90,6 +92,32 @@ import {
 } from './aw-home-mutation-lock.js';
 import fs from 'fs-extra';
 import path from 'node:path';
+
+export async function purgePluginConfig(options: {
+  sourceId: string; pluginName: string; cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; dryRun: boolean;
+}): Promise<{ existed: boolean; deleted: boolean }> {
+  const filePath = resolvePluginConfigStorePath({ ...options, scope: 'user' });
+  const allowedRoot = resolveAwHome(options.env);
+  const inspect = () => inspectConfigReadTarget(allowedRoot, filePath);
+  if (options.dryRun) return { existed: Boolean(await inspect()), deleted: false };
+  return withAwHomeMutationLock({ env: options.env, signal: options.signal, action: async () => {
+    // Avoid creating empty namespaces on repeated cleanup. Recheck the path immediately before unlink.
+    const existed = Boolean(await inspect());
+    return { existed, deleted: existed && await atomicRemoveConfigFile({ allowedRoot, filePath }) };
+  } });
+}
+
+export interface ConfigLayerPatch {
+  set?: Record<string, unknown>;
+  unset?: string[];
+}
+
+export interface MultiLayerConfigPatchPayload {
+  layers: {
+    common?: ConfigLayerPatch;
+    platforms?: Partial<Record<PlatformTarget, ConfigLayerPatch>>;
+  };
+}
 
 export interface PluginConfigWriteRequest {
   updates?: Record<string, unknown>;
@@ -590,7 +618,7 @@ function runtimeCatalogRefOptions(runtime?: RebuildCommandRuntime, sourceId?: st
 
 /** Prepare the same existing-output plan used by apply, without saving config or output. */
 export async function preparePluginConfigApply(
-  options: ApplyPluginConfigOptions, { comparePublishedOutputs = false }: { comparePublishedOutputs?: boolean } = {},
+  options: ApplyPluginConfigOptions, { comparePublishedOutputs = false, dryRun }: { comparePublishedOutputs?: boolean; dryRun?: boolean } = {},
 ): Promise<PreparedPluginConfigApply> {
   const { prepareRecovery, describeRecoveryPlan } = await import('../lifecycle/operation.js');
   const context = options.context ?? options.scope;
@@ -688,6 +716,7 @@ export async function preparePluginConfigApply(
   let plan: RecoveryPlan | undefined;
   try {
     const prepare = () => prepareRecovery('sync', selectors, {
+      dryRun,
       scope: context,
       context,
       cwd: options.cwd,
@@ -975,7 +1004,7 @@ type ApplyPluginConfigWriteOptions = {
   reviewPreflight?: () => Promise<void> | void;
 };
 
-async function applyPluginConfigWriteUnlocked(options: ApplyPluginConfigWriteOptions, checkedImpact?: PluginConfigMutationImpact): Promise<PluginConfigWriteReceipt> {
+export async function preparePluginConfigWrite(options: ApplyPluginConfigWriteOptions, checkedImpact?: PluginConfigMutationImpact) {
   const pluginName = assertSafePluginConfigSegment(options.pluginName ?? options.plugin?.manifest.name ?? '');
   const identity = options.plugin?.sourceId ? { sourceId: options.plugin.sourceId,
     sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity } : {};
@@ -1001,6 +1030,12 @@ async function applyPluginConfigWriteUnlocked(options: ApplyPluginConfigWriteOpt
     scope: options.scope, platform: options.platform, cwd: options.cwd, env: options.env, updates, removeKeys,
     referencePlugins: options.rebuildRuntime?.referencePlugins, ...catalogRefs });
   if (impact.referenceBlockers?.length) throw new PluginConfigReferenceBlockedError(impact.referenceBlockers);
+  return { pluginName, identity, plugin, schemaAccess, updates, removeKeys, catalogRefs, impact };
+}
+
+async function applyPluginConfigWriteUnlocked(options: ApplyPluginConfigWriteOptions, checkedImpact?: PluginConfigMutationImpact): Promise<PluginConfigWriteReceipt> {
+  const { pluginName, identity, plugin, schemaAccess, updates, removeKeys, catalogRefs, impact } =
+    await preparePluginConfigWrite(options, checkedImpact);
   if (impact.storeChanged) {
     try {
       await patchPluginConfigStore({ ...identity, pluginName, scope: 'user', platform: options.platform,

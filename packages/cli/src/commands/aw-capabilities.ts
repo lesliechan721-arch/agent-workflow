@@ -26,6 +26,10 @@ import type { CatalogWorkspaceResolvedFrom } from './catalog-workspace-resolutio
 export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.cli-output.v2',
   'aw.cli-dry-run.v1',
+  'aw.cli-progress.v1',
+  'aw.network-proxy.v1',
+  'aw.plugin-category.v1',
+  'aw.plugin-config-multilayer-patch.v1',
   'aw.plugin-config-patch.v1',
   'aw.plugin-manifest.v4',
   'aw.dev-guide.v1',

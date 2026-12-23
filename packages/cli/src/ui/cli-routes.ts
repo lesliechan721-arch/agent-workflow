@@ -3,6 +3,7 @@ import { normalizeConfigProfileCaptureSpec, validateConfigProfileId } from '@les
 
 import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
+import { isProxyAgent, parseProxyEndpoint } from '../utils/network-proxy.js';
 import type { AwCliRunner, CliInput } from './cli-runner.js';
 import { availability } from './fs-browse.js';
 import { ApiError, check, only, record, type Fields } from './request.js';
@@ -12,12 +13,17 @@ import type {
   ConfigProfileShowData, ConfigProfileSuggestionsRequest, ConfigProfileViewRequest,
   ContextQuery, LifecycleData, LifecycleRequest, PlatformTarget, PluginDetailResponse, PluginListData,
   PluginShowData, PluginsOverviewResponse, PluginStatusData, SourceMutationData, SourceMutationRequest,
-  SourceStatusData, TargetListData,
+  NetworkProxyView, OperationProgressFrame, PluginConfigPatchRequest, RecommendedCliCommand, SourcesResponse,
+  SourceStatusData, TargetExclusionRequest, TargetListData,
 } from './ui-contract.js';
 
 type AssertExact<A, B> = [A, B] extends [B, A] ? true : false;
 type Assert<T extends true> = T;
 export type PlatformTargetCheck = Assert<AssertExact<PlatformTarget, CorePlatformTarget>>;
+
+export type ProgressFrameCheck = Assert<AssertExact<OperationProgressFrame, import('../output/progress-jsonl.js').OperationProgressFrame>>;
+export type ProxyEndpointCheck = Assert<AssertExact<import('./ui-contract.js').RedactedProxyEndpointView,
+  import('../utils/network-proxy.js').RedactedProxyEndpointView>>;
 
 const contextKeys = ['context', 'projectRoot'] satisfies (keyof ContextQuery)[];
 
@@ -25,11 +31,17 @@ const contextKeys = ['context', 'projectRoot'] satisfies (keyof ContextQuery)[];
 const routes = [
   [/^GET \/api\/bootstrap$/u, 'bootstrap', 'read'],
   [/^GET \/api\/fs\/list$/u, 'fs', 'read'],
+  [/^POST \/api\/fs\/pick-directory$/u, 'pickDirectory', 'read'],
+  [/^GET \/api\/proxy$/u, 'proxy', 'read'],
+  [/^PUT \/api\/proxy$/u, 'proxy', 'write'],
   [/^PATCH \/api\/ui-state$/u, 'state', 'write'],
   [/^POST \/api\/projects\/resolve$/u, 'state', 'write'],
   [/^(?:PATCH|DELETE) \/api\/projects\/[^/]+$/u, 'state', 'write'],
-  [/^GET \/api\/targets$/u, 'targets', 'read'],
+  [/^GET \/api\/targets$/u, 'targetList', 'read'],
   [/^POST \/api\/targets$/u, 'targets', 'write'],
+  [/^POST \/api\/targets\/preview$/u, 'targets', 'read'],
+  [/^POST \/api\/targets\/exclusion$/u, 'exclusion', 'write'],
+  [/^POST \/api\/targets\/exclusion\/preview$/u, 'exclusion', 'read'],
   [/^GET \/api\/sources$/u, 'sources', 'read'],
   [/^POST \/api\/sources\/([^/]+)\/check$/u, 'sourceCheck', 'read'],
   [/^POST \/api\/sources\/preview$/u, 'source', 'read'],
@@ -41,6 +53,9 @@ const routes = [
   [/^GET \/api\/plugins\/([^/]+)\/([^/]+)\/config$/u, 'config', 'read'],
   [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config\/suggestions$/u, 'suggestions', 'read'],
   [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config$/u, 'patch', 'write'],
+  [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config\/preview$/u, 'patch', 'read'],
+  [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config\/purge$/u, 'purge', 'write'],
+  [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config\/purge\/preview$/u, 'purge', 'read'],
   [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config\/apply$/u, 'apply', 'write'],
   [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config\/reset$/u, 'reset', 'write'],
   [/^GET \/api\/profiles$/u, 'profileList', 'read'],
@@ -194,6 +209,34 @@ function documentInput(body: Fields, key: 'document' | 'draft', id: string): str
   return JSON.stringify(document);
 }
 
+function recommendation(key: string, category: RecommendedCliCommand['category'], command: string,
+  params: Record<string, string>): RecommendedCliCommand {
+  return { id: key + '.' + Object.values(params).join('.'), category, command, params,
+    titleKey: 'commands.' + key + '.title', descriptionKey: 'commands.' + key + '.description' };
+}
+
+function syncSource(sourceId: string) {
+  return recommendation('sourceSync', 'source', 'aw source sync ' + sourceId, { sourceId });
+}
+
+function proxyInput(body: Fields): Pick<CliInput, 'argv' | 'stdinText'> {
+  const { mode, agent, proxy } = body;
+  delete body.proxy;
+  check(agent === undefined || isProxyAgent(agent));
+  const target = agent ? ['--agent', agent] : [];
+  only(body, ['agent', 'mode']);
+  if (mode === 'custom') {
+    try {
+      const endpoint = parseProxyEndpoint(proxy);
+      return { argv: ['proxy', 'set', ...target, '--url-stdin'], stdinText: JSON.stringify(endpoint) };
+    } catch { throw new ApiError('invalidRequest'); }
+  }
+  check(proxy === undefined);
+  if (mode === 'unset') return { argv: ['proxy', 'unset', ...target] };
+  check(mode === 'inherit' || agent && (mode === 'direct' || mode === 'inherit-global'));
+  return { argv: ['proxy', 'set', ...target, '--mode', agent && mode === 'inherit' ? 'inherit-global' : mode] };
+}
+
 export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof matchRoute>, body: Fields,
   cwd: string, signal: AbortSignal, stream?: (input: CliInput) => Promise<void>) {
   const { action, match, mutating } = route;
@@ -210,6 +253,19 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     if (signal.aborted) throw new ApiError('sessionShuttingDown', 503);
     return runner.runJson<T>({ argv, cwd, mutating, signal, stdinText });
   };
+  const operation = <T extends object = Record<string, unknown>>(argv: readonly string[], stdinText?: string) => {
+    if (!mutating || !stream) return run<T>(argv, stdinText);
+    if (signal.aborted) throw new ApiError('sessionShuttingDown', 503);
+    return stream({ argv: [...argv, '--progress-jsonl'], cwd, mutating, signal, stdinText });
+  };
+  if (action === 'proxy') {
+    if (!mutating) {
+      only(body, []);
+      return run<NetworkProxyView>(['proxy', 'show']);
+    }
+    const { argv, stdinText } = proxyInput(body);
+    return run<NetworkProxyView>(argv, stdinText);
+  }
   if (action === 'profileList' || action === 'profileShow') {
     only(body, [...contextKeys, 'locale']);
     if (body.locale !== undefined) argument(body.locale);
@@ -254,7 +310,7 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     if (action === 'packageSync') {
       only(body, keys);
       const selector = pluginId(match[1] + '/' + match[2]);
-      return run<CommandPackageSyncData>(['command', 'package', 'sync', selector, mutating ? '--yes' : '--dry-run']);
+      return operation<CommandPackageSyncData>(['command', 'package', 'sync', selector, mutating ? '--yes' : '--dry-run']);
     }
     const allowed: (keyof ConfigProfileApplyRequest)[] = [...keys, 'sync', 'applyOnly'];
     if (mutating) allowed.push('noApply');
@@ -262,20 +318,36 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     const argv = ['config', 'profile', 'apply', profileId(match[1])];
     if (!mutating) argv.push('--dry-run');
     argv.push(...ctx, ...flags(body, 'noApply', 'sync', 'applyOnly'));
-    if (mutating && stream) return stream({ argv: [...argv, '--progress-jsonl', '--yes'], cwd, mutating, signal });
     if (mutating) argv.push('--yes');
-    return run<ConfigProfileApplyData>(argv);
+    return operation<ConfigProfileApplyData>(argv);
   }
+  if (action === 'exclusion') {
+    only(body, [...contextKeys, 'pluginId', 'target', 'action', 'yes'] satisfies (keyof TargetExclusionRequest)[]);
+    check((body.action === 'exclude' || body.action === 'include') && isPlatformTarget(body.target));
+    return operation<TargetListData & LifecycleData>(['target', body.action, pluginId(body.pluginId), '--target', body.target,
+      ...ctx, '--apply', ...confirmation(body, !mutating)]);
+  }
+  if (action === 'targetList') return run<TargetListData>(['target', 'list', ...ctx]);
   if (action === 'targets') {
-    if (!mutating) return run<TargetListData>(['target', 'list', ...ctx]);
     only(body, [...contextKeys, 'targets', 'force', 'apply', 'yes']);
     const selected = targets(body.targets);
-    return run<TargetListData & LifecycleData>(['target', 'set', ...(selected.length ? selected : ['--none']), ...ctx, ...flags(body, 'force', 'apply', 'yes')]);
+    if (!mutating) check(body.apply === true);
+    return operation<TargetListData & LifecycleData>(['target', 'set', ...(selected.length ? selected : ['--none']),
+      ...ctx, ...flags(body, 'force', 'apply'), ...confirmation(body, !mutating)]);
   }
-  if (action === 'sources') return run<SourceStatusData>(['source', 'status']);
+  if (action === 'sources') {
+    const receipt = await run<SourceStatusData>(['source', 'status']);
+    const commands = (receipt.result.data.sources ?? []).flatMap(({ sourceId, configuration }) => [
+      recommendation('sourceStatus', 'inspect', 'aw source status ' + sourceId + ' --json', { sourceId }),
+      ...(configuration?.type === 'git'
+        ? [recommendation('sourceCheck', 'source', 'aw source status ' + sourceId + ' --remote', { sourceId })] : []),
+      syncSource(sourceId),
+    ]);
+    return { ...receipt, commands } satisfies SourcesResponse;
+  }
   if (action === 'sourceCheck') return run<SourceStatusData>(['source', 'status', sourceId(match[1]), '--remote']);
-  if (action === 'source') return run<SourceMutationData>(sourceArgs(body, !mutating));
-  if (action === 'lifecycle') return run<LifecycleData>(lifecycleArgs(body, ctx, !mutating));
+  if (action === 'source') return operation<SourceMutationData>(sourceArgs(body, !mutating));
+  if (action === 'lifecycle') return operation<LifecycleData>(lifecycleArgs(body, ctx, !mutating));
 
   const locale = body.locale === undefined ? [] : ['--locale', argument(body.locale)];
   if (action === 'plugins') {
@@ -285,12 +357,13 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
   const id = pluginId(match[1] + '/' + match[2]);
   if (action === 'plugin') {
     const [show, status] = await Promise.all([run<PluginShowData>(['plugin', 'show', id, ...locale]), run<PluginStatusData>(['plugin', 'status', id, ...ctx])]);
-    const { targets: supported, kind } = show.result.data;
-    const remove = 'aw plugin remove ' + id + ' --scope ' + (kind === 'command' ? 'user' : context) + ' --only outputs';
-    const commands = ['aw cache prune', 'aw source sync ' + match[1], 'aw plugin status --context ' + context + ' --json'];
-    if (kind === 'command') commands.push(remove + ' --force');
-    else if (Array.isArray(supported)) {
-      for (const target of supported.filter(isPlatformTarget)) commands.push(remove + ' --target ' + target + ' --force');
+    const commands = [
+      recommendation('pluginStatus', 'inspect', 'aw plugin status ' + id + ' --context ' + context + ' --json', { pluginId: id, context }),
+    ];
+    if (show.result.data.pluginId === id) commands.push(syncSource(match[1]));
+    if (status.result.data.inventory?.some(entry => entry.pluginId === id)
+      || status.result.data.dependencyInstallations?.some(entry => entry.pluginId === id)) {
+      commands.push(recommendation('pluginSync', 'sync', 'aw plugin sync ' + id + ' --context ' + context, { pluginId: id, context }));
     }
     return { show, status, commands } satisfies PluginDetailResponse;
   }
@@ -298,33 +371,41 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
   check(platform === undefined || isPlatformTarget(platform));
   const layer = platform ? [...ctx, '--platform', platform] : ctx;
   const config = (action: string) => ['plugin', 'config', action, id];
+  if (action === 'purge') {
+    only(body, [...contextKeys, 'yes']);
+    if (mutating) check(body.yes === true);
+    return operation([...config(action), ...confirmation(body, !mutating)]);
+  }
   if (action === 'config') {
     const [schema, get] = await Promise.all([run([...config('schema'), ...layer, ...locale]), run([...config('get'), ...layer])]);
     return { schema, get };
   }
-  const keys = [...contextKeys, 'platform'];
+  const keys = [...contextKeys, 'platform'] as const;
   if (action === 'suggestions') {
     only(body, [...keys, 'fieldPath', 'deps', 'timeoutMs']);
     return run([...config(action), argument(body.fieldPath), ...layer, ...dependencies(body.deps), ...timeout(body.timeoutMs, '--timeout-ms')]);
   }
-  const writeKeys = [...keys, 'scriptTimeoutMs', 'yes'];
-  const options = [...layer, ...timeout(body.scriptTimeoutMs), ...flags(body, 'yes')];
+  const writeKeys = [...keys, 'scriptTimeoutMs', 'yes'] as const;
+  const options = [...layer, ...confirmation(body, !mutating)];
   if (action === 'apply') {
     only(body, [...writeKeys, 'targets']);
     const selected = body.targets === undefined ? [] : targets(body.targets);
-    return run([...config(action), ...options, ...selected.flatMap(target => ['--target', target])]);
+    return operation([...config(action), ...options, ...selected.flatMap(target => ['--target', target])]);
   }
   if (action === 'reset') {
     only(body, [...writeKeys, 'apply']);
     check(body.yes === true);
-    return run([...config(action), ...options, ...flags(body, 'apply')]);
+    return operation([...config(action), ...options, ...flags(body, 'apply')]);
   }
   if (action !== 'patch') throw new ApiError('notFound', 404);
-  only(body, [...writeKeys, 'set', 'unset', 'apply']);
+  only(body, [...writeKeys, 'set', 'unset', 'layers', 'apply'] satisfies (keyof PluginConfigPatchRequest)[]);
+  if (body.layers !== undefined) check(record(body.layers) && platform === undefined && body.set === undefined && body.unset === undefined);
   const argv = [...config('patch'), '--value-stdin', ...options, ...flags(body, 'apply')];
   try {
-    return run(argv, JSON.stringify({ set: body.set, unset: body.unset }));
+    const patch = body.layers === undefined ? { set: body.set, unset: body.unset } : { layers: body.layers };
+    return operation(argv, JSON.stringify(patch));
   } finally {
+    delete body.layers;
     delete body.set;
     delete body.unset;
   }

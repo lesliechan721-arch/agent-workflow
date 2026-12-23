@@ -1,9 +1,13 @@
 import type { ReactElement } from 'react';
 
 export type IconName =
+  | 'more'
+  | 'branch'
+  | 'review'
+  | 'chat'
   | 'brand'
-  | 'explore'
-  | 'installed'
+  | 'plugins'
+  | 'screen'
   | 'agents'
   | 'profiles'
   | 'sources'
@@ -71,43 +75,24 @@ export function Icon({ name, size = 'md', className }: IconProps): ReactElement 
 
 function renderPaths(name: IconName): ReactElement {
   switch (name) {
+    case 'more':
+      return <path d="M4 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0 M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0 M18 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0" />;
+    case 'branch':
+      return <path d="M12 21v-6L5 8V3 M2 6l3-3 3 3 M12 15l7-7V3 M16 6l3-3 3 3" />;
+    case 'review':
+      return <path d="M6 4H4v17h16V4h-3 M8 2h8v5H8z M8 13l3 3 5-5" />;
+    case 'chat':
+      return <path d="M3 4h18v13H9l-6 4z M7 9h10 M7 13h6" />;
     case 'brand':
-      return <path d="M5 17 10 7l4 8 2-4 3 6" />;
-    case 'explore':
-      return (
-        <>
-          <circle cx="12" cy="12" r="9" />
-          <polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5" />
-        </>
-      );
-    case 'installed':
-      return (
-        <>
-          <path d="m12 3 8 4.5-8 4.5L4 7.5 12 3Z" />
-          <path d="m4 12 8 4.5 8-4.5" />
-          <path d="m4 16.5 8 4.5 8-4.5" />
-        </>
-      );
+      return <path d="M4 6l6 6-6 6 M12 18h8" />;
+    case 'plugins':
+      return <path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z" />;
+    case 'screen':
+      return <path d="M5 4h14a2 2 0 0 1 2 2v10H3V6a2 2 0 0 1 2-2Z M12 16v4 M8 20h8" />;
     case 'agents':
-      return (
-        <>
-          <rect x="4" y="6" width="16" height="12" rx="3" />
-          <path d="M9 12h.01" />
-          <path d="M15 12h.01" />
-          <path d="M12 3v3" />
-        </>
-      );
+      return <path d="M12 3v4 M10 3h4 M6 7h12q2 0 2 2v9q0 2-2 2H6q-2 0-2-2V9q0-2 2-2z M9 12v3 M15 12v3 M2 12v3 M22 12v3" />;
     case 'profiles':
-      return (
-        <>
-          <path d="M4 7h16" />
-          <circle cx="9" cy="7" r="2" />
-          <path d="M4 12h16" />
-          <circle cx="15" cy="12" r="2" />
-          <path d="M4 17h16" />
-          <circle cx="11" cy="17" r="2" />
-        </>
-      );
+      return <path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5" />;
     case 'shield':
       return (
         <>
@@ -310,10 +295,11 @@ function renderPaths(name: IconName): ReactElement {
 }
 
 export function iconForPlugin(name: string, kind?: 'host' | 'command'): IconName {
-  if (kind === 'command') return 'pluginCommand';
-  if (name.includes('workflow') || name.includes('orchestrate')) return 'pluginWorkflow';
-  if (name.includes('subagent') || name.includes('advisor') || name.includes('explore')) return 'pluginSubagent';
-  if (name.includes('git')) return 'pluginGit';
-  if (name.includes('design') || name.includes('content') || name.includes('feedback')) return 'pluginDesign';
-  return 'pluginDefault';
+  const icons: Record<string, IconName> = {
+    'dev-workflow': 'pluginWorkflow', 'git-toolkit': 'pluginGit', 'decision-kit': 'branch',
+    'agent-subagent': 'pluginSubagent', 'agent-orchestrate': 'agents', 'agent-advisor': 'chat', 'agent-explore': 'search',
+    'frontend-design': 'pluginDesign', 'human-content': 'edit', 'agent-skill-toolkit': 'edit',
+    'agent-content-toolkit': 'edit', 'aw-skill-eval-runner': 'review', 'web-feedback': 'chat', 'browser-use': 'globe',
+  };
+  return Object.hasOwn(icons, name) ? icons[name] : kind === 'command' ? 'pluginCommand' : 'pluginDefault';
 }

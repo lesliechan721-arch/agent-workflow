@@ -1,6 +1,10 @@
 const SENSITIVE_KEY_PATTERN =
   /(token|password|passwd|secret|authorization|cookie|api[_-]?key|access[_-]?key|private[_-]?key|credential|session)/i;
 
+export function redactProxyUrls(text: string): string {
+  return text.replace(/\b((?:https?|socks4a?|socks5h?):\/\/)[^\s/?#"]*@/giu, '$1***@');
+}
+
 const STRING_REDACTIONS: Array<[RegExp, string]> = [
   [/(authorization\s*[:=]\s*)(bearer\s+)?[^\s,;]+/gi, '$1$2[REDACTED]'],
   [/(cookie\s*[:=]\s*)[^\r\n]+/gi, '$1[REDACTED]'],
@@ -15,7 +19,7 @@ function isSensitiveKey(key: string | undefined): boolean {
 export function redactString(value: string): string {
   return STRING_REDACTIONS.reduce(
     (next, [pattern, replacement]) => next.replace(pattern, replacement),
-    value,
+    redactProxyUrls(value),
   );
 }
 

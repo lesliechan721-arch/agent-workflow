@@ -30,7 +30,7 @@ interface ConfigData {
 interface MutationData extends ConfigData {
   configWrite?: ConfigMutationReceiptBase['configWrite'];
   apply?: Apply;
-  affectedFields?: ConfigReceiptFieldEntry[];
+  affectedFields?: Array<ConfigReceiptFieldEntry & { layer?: string }>;
   updatedKeys?: string[];
   removedKeys?: string[];
   removedKey?: string;
@@ -197,7 +197,7 @@ function mutationView(result: Parameters<ViewProjector>[0], data: MutationData, 
   if (data.quarantineBasename) summary.push({ label: 'Quarantine', value: data.quarantineBasename });
   const sections: DocumentSection[] = [];
   const changes = new Map<string, string>();
-  for (const field of data.affectedFields ?? []) changes.set(field.key, `${field.action}${field.stale ? ' (stale)' : ''}`);
+  for (const field of data.affectedFields ?? []) changes.set(field.layer ? field.layer + '/' + field.key : field.key, `${field.action}${field.stale ? ' (stale)' : ''}`);
   for (const key of data.updatedKeys ?? []) if (!changes.has(key)) changes.set(key, 'set');
   for (const key of data.removedKeys ?? (data.removedKey ? [data.removedKey] : [])) if (!changes.has(key)) changes.set(key,
     `${result.command === 'plugin.config.reset' ? 'reset' : 'unset'}${data.staleRemovedKeys?.includes(key) ? ' (stale)' : ''}`);
@@ -269,7 +269,7 @@ export const configView: ViewProjector = (result, options) => {
     case 'plugin.config.schema': return schemaView(result.data, options);
     case 'plugin.config.get': return getView(result.data, options);
     case 'plugin.config.suggestions': return suggestionsView(result, result.data, options);
-    case 'plugin.config.set': case 'plugin.config.patch': case 'plugin.config.unset': case 'plugin.config.reset': case 'plugin.config.apply':
+    case 'plugin.config.set': case 'plugin.config.patch': case 'plugin.config.unset': case 'plugin.config.reset': case 'plugin.config.purge': case 'plugin.config.apply':
       return mutationView(result, result.data, options);
     default: return { sections: [] };
   }

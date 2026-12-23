@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { availabilityLabel, needsConfirmation } from '../agents/agentAvailability.ts';
+import { EffectReview, Diagnostics, TechnicalDetails } from '../lifecycle/OperationFeedback.tsx';
+import { useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 
 import { ApiClientError, type ApiClient } from '../../api/apiClient.ts';
 import { Icon } from '../../components/Icons.tsx';
@@ -26,8 +28,6 @@ interface OnboardingFlowProps {
   onCompleted: () => Promise<void>;
 }
 
-const FORCE_REQUIRED_STATES = new Set(['missing', 'unsupported', 'unknown']);
-
 export function OnboardingFlow({
   locale,
   targets,
@@ -51,7 +51,7 @@ export function OnboardingFlow({
     diagnostics: Diagnostic[];
   } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
 
   useEffect(() => {
     onBusyChange?.(saving);
@@ -75,7 +75,7 @@ export function OnboardingFlow({
     [targets],
   );
   const undetectedTargets = useMemo(
-    () => targets.filter((t) => FORCE_REQUIRED_STATES.has(t.availability)),
+    () => targets.filter((t) => needsConfirmation(t.availability)),
     [targets],
   );
 
@@ -90,7 +90,7 @@ export function OnboardingFlow({
       setSelectedTargets((prev) => prev.filter((id) => id !== entry.id));
       return;
     }
-    if (FORCE_REQUIRED_STATES.has(entry.availability)) {
+    if (needsConfirmation(entry.availability)) {
       setPendingForceTarget(entry);
       return;
     }
@@ -106,9 +106,13 @@ export function OnboardingFlow({
     setPendingForceTarget(null);
   }
 
-  function formatReceiptError(diagnostics: readonly Diagnostic[] | undefined, fallback: string): string {
-    const msgs = (diagnostics ?? []).map((d) => d.message).filter(Boolean);
-    return msgs.length > 0 ? msgs.join(' ') : fallback;
+  function formatReceiptError(diagnostics: readonly Diagnostic[] | undefined, fallback: string): ReactNode {
+    if (!diagnostics?.length) return fallback;
+    return <>
+      {fallback}
+      <Diagnostics items={diagnostics} locale={locale} />
+      <TechnicalDetails value={diagnostics} locale={locale} />
+    </>;
   }
 
   async function handleStep1Next(): Promise<void> {
@@ -117,7 +121,7 @@ export function OnboardingFlow({
     try {
       const needsForce = selectedTargets.some((id) => {
         const entry = targets.find((t) => t.id === id);
-        return entry ? FORCE_REQUIRED_STATES.has(entry.availability) : false;
+        return entry ? needsConfirmation(entry.availability) : false;
       });
       const receipt = await apiClient.setTargets({
         context: 'user',
@@ -202,26 +206,10 @@ export function OnboardingFlow({
     }
   }
 
-  function renderAvailabilityLabel(entry: TargetAvailabilityEntry): string {
-    switch (entry.availability) {
-      case 'available':
-        return m.agentDetected;
-      case 'missing':
-        return m.agentNotDetected;
-      case 'unsupported':
-        return m.agentUnsupported;
-      case 'unknown':
-        return m.agentUnknown;
-      case 'notApplicable':
-      default:
-        return '';
-    }
-  }
-
   function renderTargetRow(entry: TargetAvailabilityEntry): ReactElement {
     const checked = selectedTargets.includes(entry.id);
     const label = TARGET_DISPLAY_NAMES[entry.id]?.[locale] ?? entry.displayName ?? entry.id;
-    const statusText = renderAvailabilityLabel(entry);
+    const statusText = availabilityLabel(entry.availability, locale);
 
     return (
       <li key={entry.id} className={styles.row}>
@@ -433,7 +421,7 @@ export function OnboardingFlow({
           <div className="inline-warn">
             {TARGET_DISPLAY_NAMES[pendingForceTarget.id]?.[locale] ?? pendingForceTarget.id}
             {' · '}
-            {renderAvailabilityLabel(pendingForceTarget)}
+            {availabilityLabel(pendingForceTarget.availability, locale)}
           </div>
         ) : null}
       </ModalDialog>
@@ -485,25 +473,14 @@ export function OnboardingFlow({
           </ul>
         ) : null}
         {pendingInstallConfirm?.effects.length ? (
-          <ul className={styles.list}>
-            {pendingInstallConfirm.effects.map((eff, idx) => (
-              <li key={`${eff.code}-${idx}`} className="inline-warn">
-                {eff.message}
-              </li>
-            ))}
-          </ul>
+          <EffectReview effects={pendingInstallConfirm.effects} locale={locale} disclosed={[]} />
         ) : (
           <p className="field-hint">{m.confirmNoDestructiveEffects}</p>
         )}
-        {pendingInstallConfirm?.diagnostics.length ? (
-          <ul className={styles.list}>
-            {pendingInstallConfirm.diagnostics.map((diag, idx) => (
-              <li key={`${diag.code}-${idx}`} className="field-hint">
-                {diag.message}
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        {pendingInstallConfirm && <>
+          <Diagnostics items={pendingInstallConfirm.diagnostics} locale={locale} />
+          <TechnicalDetails value={pendingInstallConfirm} locale={locale} />
+        </>}
       </ModalDialog>
     </main>
   );

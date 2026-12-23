@@ -13,7 +13,7 @@ function valid(value: unknown): value is UiStateV1 {
   if (!record(value) || value.schemaVersion !== 1 || typeof value.onboardingDismissed !== 'boolean'
     || !(value.locale === null || value.locale === 'zh-CN' || value.locale === 'en')
     || !Array.isArray(value.recentProjects) || value.recentProjects.length > limit) return false;
-  only(value, ['schemaVersion', 'locale', 'onboardingDismissed', 'recentProjects', 'lastActiveContext']);
+  only(value, ['schemaVersion', 'locale', 'onboardingDismissed', 'recentProjects', 'activeProjectRoot']);
   const roots = new Set<string>();
   for (const entry of value.recentProjects) {
     if (!record(entry)) return false;
@@ -25,11 +25,22 @@ function valid(value: unknown): value is UiStateV1 {
       || !(addedVia === 'cli-cwd' || addedVia === 'browse' || addedVia === 'manual')) return false;
     roots.add(projectRoot);
   }
-  const ref = value.lastActiveContext;
-  if (ref === 'user') return true;
-  if (!record(ref)) return false;
-  only(ref, ['kind', 'projectRoot']);
-  return ref.kind === 'project' && typeof ref.projectRoot === 'string' && roots.has(ref.projectRoot);
+  return value.activeProjectRoot === null || typeof value.activeProjectRoot === 'string' && roots.has(value.activeProjectRoot);
+}
+
+function readState(value: unknown): UiStateV1 | undefined {
+  if (record(value) && Object.hasOwn(value, 'lastActiveContext')) {
+    if (Object.hasOwn(value, 'activeProjectRoot')) return;
+    const ref = value.lastActiveContext;
+    if (ref === 'user') value.activeProjectRoot = null;
+    else {
+      if (!record(ref) || ref.kind !== 'project' || typeof ref.projectRoot !== 'string') return;
+      only(ref, ['kind', 'projectRoot']);
+      value.activeProjectRoot = ref.projectRoot;
+    }
+    delete value.lastActiveContext;
+  }
+  return valid(value) ? value : undefined;
 }
 
 function projectLabel(root: string, projects: StoredProjectHistoryEntry[]): string {
@@ -55,18 +66,19 @@ function activate(state: UiStateV1, root: string, addedVia: StoredProjectHistory
     projectRoot: root, label: path.basename(root) || root, pinned: false, addedVia,
     ...existing, lastOpenedAt: new Date().toISOString(),
   });
-  state.lastActiveContext = { kind: 'project', projectRoot: root };
+  state.activeProjectRoot = root;
 }
 
 export async function openUiState(cwd: string, env: NodeJS.ProcessEnv) {
   const allowedRoot = resolveAwHome(env);
   const file = { allowedRoot, filePath: path.join(allowedRoot, 'ui-state.json'), label: 'UI state' };
-  let current: UiStateV1 = { schemaVersion: 1, locale: null, onboardingDismissed: false, recentProjects: [], lastActiveContext: 'user' };
+  let current: UiStateV1 = { schemaVersion: 1, locale: null, onboardingDismissed: false, recentProjects: [], activeProjectRoot: null };
   let warning: string | undefined;
   try {
     await assertSafeFileMutationPath(file);
     const loaded: unknown = JSON.parse(await readFile(file.filePath, 'utf8'));
-    if (valid(loaded)) current = loaded;
+    current = readState(loaded) ?? current;
+    if (current.activeProjectRoot && await availability(current.activeProjectRoot) !== 'ready') current.activeProjectRoot = null;
   } catch { /* Weak preferences must never prevent startup. */ }
 
   async function save(state: UiStateV1): Promise<void> {
@@ -77,10 +89,12 @@ export async function openUiState(cwd: string, env: NodeJS.ProcessEnv) {
     current = state;
   }
 
-  current.lastActiveContext = 'user';
   try {
-    activate(current, await resolveProject(cwd, cwd), 'cli-cwd');
-    await save(current);
+    const root = await resolveProject(cwd, cwd);
+    if (current.activeProjectRoot !== null || !current.recentProjects.some(project => project.projectRoot === root)) {
+      activate(current, root, 'cli-cwd');
+      await save(current);
+    }
   } catch (error) {
     if (error instanceof ApiError && error.code === 'allProjectsPinned') warning = error.code;
   }
@@ -90,22 +104,19 @@ export async function openUiState(cwd: string, env: NodeJS.ProcessEnv) {
     const projects = await Promise.all(uiState.recentProjects.map(async entry => ({
       ...entry, label: projectLabel(entry.projectRoot, uiState.recentProjects), availability: await availability(entry.projectRoot),
     })));
-    const active = uiState.lastActiveContext;
-    const activeContext = active !== 'user' && projects.some(p => p.projectRoot === active.projectRoot && p.availability === 'ready')
-      ? active : 'user' as const;
-    return { uiState, projects, activeContext, warning };
+    const activeProjectRoot = projects.find(p => p.projectRoot === uiState.activeProjectRoot && p.availability === 'ready')?.projectRoot ?? null;
+    return { uiState: { ...uiState, activeProjectRoot }, projects, activeProjectRoot, warning };
   }
 
   async function update(method: string, pathname: string, body: Fields) {
     const state = structuredClone(current);
     if (method === 'PATCH' && pathname === '/api/ui-state') {
-      only(body, ['locale', 'onboardingDismissed', 'lastActiveContext']);
+      only(body, ['locale', 'onboardingDismissed', 'activeProjectRoot']);
       Object.assign(state, body);
       check(valid(state));
-      const ref = state.lastActiveContext;
-      if (body.lastActiveContext && ref !== 'user') {
-        if (await availability(ref.projectRoot) !== 'ready') throw new ApiError('projectRootUnavailable');
-        activate(state, ref.projectRoot, 'manual');
+      if (body.activeProjectRoot !== undefined && state.activeProjectRoot !== null) {
+        if (await availability(state.activeProjectRoot) !== 'ready') throw new ApiError('projectRootUnavailable');
+        activate(state, state.activeProjectRoot, 'manual');
       }
     } else if (method === 'POST' && pathname === '/api/projects/resolve') {
       only(body, ['path', 'addedVia']);
@@ -120,7 +131,7 @@ export async function openUiState(cwd: string, env: NodeJS.ProcessEnv) {
       if (!entry) throw new ApiError('projectNotFound', 404);
       if (method === 'DELETE') {
         state.recentProjects = state.recentProjects.filter(p => p !== entry);
-        if (state.lastActiveContext !== 'user' && state.lastActiveContext.projectRoot === root) state.lastActiveContext = 'user';
+        if (state.activeProjectRoot === root) state.activeProjectRoot = null;
       } else {
         only(body, ['pinned']);
         check(typeof body.pinned === 'boolean');

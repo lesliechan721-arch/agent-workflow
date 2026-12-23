@@ -56,6 +56,7 @@ describe('AW capability contracts', () => {
     expect(registry).not.toContain('aw.review-inspection.v1')
     expect(registry).not.toContain('aw.catalog-context.v1')
     expect(registry).toEqual(expect.arrayContaining([
+      'aw.plugin-category.v1', 'aw.plugin-config-multilayer-patch.v1', 'aw.network-proxy.v1', 'aw.cli-progress.v1',
       'aw.plugin-config-suggestions.v2', 'aw.plugin-config-platform-only.v1',
       'aw.plugin-config-clears-on-change.v1', 'aw.plugin-config-ref-override.v1',
       'aw.plugin-config-cross-plugin-ref.v1', 'aw.artifact-fragments.v1',

@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream';
+import { setProcessLockTestHooksForTests } from '../../src/utils/process-lock.js';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
@@ -21,7 +23,9 @@ async function activateCatalog() {
   const root = path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, 'catalog');
   await fs.outputFile(path.join(root, 'plugins', 'executor', 'commands', 'run.mjs'), 'console.log("ok");\n');
   await createDependencyCatalogSnapshotFixture(root, [
-    { name: 'demo' },
+    { name: 'demo', configureManifest(manifest) {
+      manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string' } } };
+    } },
     { name: 'executor', configureManifest(manifest) {
       manifest.kind = 'command';
       delete manifest.extensions;
@@ -89,4 +93,36 @@ describe('CLI JSON consumed by the Web UI', () => {
     expect(sourceRefPatch(pinnedEdit.ref, '')).toEqual({ defaultRef: true });
     expect(sourceRefPatch(defaultEdit.ref, 'release')).toEqual({ ref: 'release' });
   });
+});
+
+it('preflights target and config changes without acquiring the AW_HOME mutation lock or persisting candidates', async () => {
+  await activateCatalog();
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const locked: string[] = [];
+  const single = { set: { mode: 'fresh' } };
+  const patch = ['plugin', 'config', 'patch', 'team/demo', '--value-stdin'];
+  const calls: [string[], object?][] = [
+    [['target', 'set', 'generic', '--apply']],
+    ...['exclude', 'include'].map(verb => [['target', verb, 'team/demo', '--target', 'generic', '--apply']] as [string[]]),
+    [patch, single], [[...patch, '--apply'], single],
+    [patch, { layers: { common: single } }], [[...patch, '--apply'], { layers: { common: single } }],
+  ];
+  setProcessLockTestHooksForTests({ afterStagePrepared(dir) { locked.push(dir); } });
+  try {
+    for (const [args, input] of calls) {
+      const preview = (extra: string[]) => runCliEntry([...args, '--dry-run', '--json', ...extra], {
+        runCli, env, cwd: layout.fixtureCwd, stdin: Readable.from([JSON.stringify(input ?? {})]),
+      });
+      const result = await preview([]);
+      expect.soft(result.parseJsonStdout(), args.join(' ')).toMatchObject({
+        status: 'success', data: { dryRun: true, confirmation: { provided: false },
+          ...(input ? { configWrite: 'notStarted' } : { preferencesChanged: false }) },
+      });
+      expect((await preview(['--yes'])).exitCode).toBe(2);
+    }
+  } finally { setProcessLockTestHooksForTests(undefined); }
+  expect(locked.filter(dir => dir.includes('aw-home-mutation.lock'))).toEqual([]);
+  for (const name of ['plugin-config/team/demo/config.json', 'deployment-preferences.json']) {
+    expect(await fs.pathExists(path.join(layout.awHomeDir, name))).toBe(false);
+  }
 });

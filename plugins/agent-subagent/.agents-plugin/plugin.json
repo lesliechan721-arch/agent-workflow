@@ -15,7 +15,7 @@
     "generic"
   ],
   "marketplace": {
-    "category": "workflow",
+    "category": "agents",
     "tags": [
       "subagent",
       "delegation",

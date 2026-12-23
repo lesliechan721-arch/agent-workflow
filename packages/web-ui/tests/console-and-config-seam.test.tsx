@@ -4,14 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiClient } from '../src/api/apiClient.ts';
 import { App } from '../src/App.tsx';
 
-describe('console main views, bilingual fallback, drawer inert isolation, and ConfigWorkspace seam', () => {
+describe('console main views, bilingual fallback, main canvas navigation, and ConfigWorkspace seam', () => {
   afterEach(() => cleanup());
 
   it('keeps healthy installed items silent, renders fallback language note, switches locale live, and enters ConfigWorkspace seam', async () => {
     const patchUiState = vi.fn(async (patch: { locale?: 'zh-CN' | 'en' }) => ({
-      uiState: { schemaVersion: 1 as const, locale: patch.locale ?? 'en', onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' as const },
+      uiState: { schemaVersion: 1 as const, locale: patch.locale ?? 'en', onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
       projects: [],
-      activeContext: 'user' as const,
+      activeProjectRoot: null,
     }));
 
     const getPlugins = vi.fn(async (_ctx: unknown, locale: 'zh-CN' | 'en') => ({
@@ -110,15 +110,18 @@ describe('console main views, bilingual fallback, drawer inert isolation, and Co
           nextActions: [],
         },
       },
-      commands: ['aw cache prune', 'aw plugin status --context user --json'],
+      commands: [
+        { id: 'cache', titleKey: 'cache.title', descriptionKey: 'cache.description', category: 'cleanup', command: 'aw cache prune' },
+        { id: 'status', titleKey: 'status.title', descriptionKey: 'status.description', category: 'inspect', command: 'aw plugin status --context user --json' },
+      ],
     }));
 
     const apiClient = {
       getBootstrap: vi.fn(async () => ({
         cwd: '/tmp/workspace',
-        uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' as const },
+        uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
         projects: [],
-        activeContext: 'user' as const,
+        activeProjectRoot: null,
         cli: { version: '0.1.0', capabilities: [] },
       })),
       getTargets: vi.fn(async () => ({
@@ -139,32 +142,22 @@ describe('console main views, bilingual fallback, drawer inert isolation, and Co
     // Fallback note appears for untranslated Chinese plugin in English view
     expect(await screen.findByText('· Chinese original')).toBeTruthy();
 
-    // Silence when healthy: no "Ready" badge in main Explore grid
+    // Silence when healthy: no "Ready" badge in main plugins grid
     expect(screen.queryByText('Ready')).toBeNull();
 
-    // Open detail drawer for Subagent Runner and verify shell becomes inert
-    const shellEl = screen.getByRole('main').parentElement as HTMLDivElement & { inert?: boolean };
-    fireEvent.click(screen.getByRole('button', { name: /Subagent Runner/i }));
-    expect(await screen.findByRole('button', { name: 'Configure' })).toBeTruthy();
-    expect(screen.getByRole('dialog')).toBeTruthy();
-    expect(shellEl.inert).toBe(true);
-
-    // Escape closes drawer and restores interactivity
-    fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).toBeNull();
-      expect(shellEl.inert).toBe(false);
-    });
-
-    // Re-open drawer and enter dedicated ConfigWorkspace seam in main canvas
-    fireEvent.click(screen.getByRole('button', { name: /Subagent Runner/i }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Configure' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Subagent Runner' }));
+    expect(await screen.findByRole('tab', { name: 'Overview & status', selected: true })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('main').closest('[inert]')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Configure' }));
     expect(await screen.findByRole('heading', { name: 'Subagent Runner' })).toBeTruthy();
+    expect(screen.getByRole('tabpanel', { name: 'Configure' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview & status' }));
     expect(screen.getByText('official/agent-subagent')).toBeTruthy();
 
     // Return back to list
     fireEvent.click(screen.getByRole('button', { name: 'Back to list' }));
-    expect(await screen.findByRole('heading', { name: 'Explore' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Plugins' })).toBeTruthy();
 
     // Toggle language from EN to zh-CN live
     fireEvent.click(screen.getByRole('button', { name: 'Switch to Chinese' }));
@@ -172,6 +165,6 @@ describe('console main views, bilingual fallback, drawer inert isolation, and Co
       expect(patchUiState).toHaveBeenCalledWith({ locale: 'zh-CN' });
       expect(getPlugins).toHaveBeenCalledWith({ context: 'user' }, 'zh-CN', expect.anything());
     });
-    expect(await screen.findByRole('heading', { name: '探索' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '插件' })).toBeTruthy();
   });
 });

@@ -12,6 +12,7 @@ import { resolveWorkContext } from '../intent/work-context.js';
 
 interface ReviewedConfigApply {
   confirmation: Confirmation;
+  previewBlockers?: Array<{ code: string; message: string }>;
   commandPackageEvidence: ConfigCommandPackageEvidence[];
   evidence?: unknown;
   hostPermissionEffects: Confirmation['effects'];
@@ -21,9 +22,10 @@ interface ReviewedConfigApply {
   handoff?: PreparedConfigMutationHandoff;
 }
 
-/** Review the same candidates selected for the write, under its AW_HOME mutation lock. */
+/** Review the same candidates selected for the write, using a read-only plan for previews. */
 export async function preparePublicConfigConfirmation(options: ApplyPluginConfigOptions & {
   yes?: boolean;
+  dryRun?: boolean;
 }): Promise<ReviewedConfigApply> {
   const token = options.awHomeMutationToken;
   const rebuildRuntime: NonNullable<ApplyPluginConfigOptions['rebuildRuntime']> = {
@@ -65,13 +67,25 @@ export async function preparePublicConfigConfirmation(options: ApplyPluginConfig
     if (!selection?.commandOnly && !selection?.skipReason) {
       prepared = await preparePluginConfigApply({ ...options, ...selection,
         rebuildRuntime: { ...options.rebuildRuntime, referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins,
-          prepareLockedExecution: options.awHomeMutationToken !== undefined } }, { comparePublishedOutputs: options.mutation === undefined });
+          prepareLockedExecution: options.awHomeMutationToken !== undefined } }, { comparePublishedOutputs: options.mutation === undefined, dryRun: options.dryRun });
       commandPackageEvidence = prepared.commandPackageEvidence;
     }
     const hostPermissionEffects = prepared ? recoveryHostPermissionEffects(prepared.plan) : [];
     const confirmation = deriveConfigApplyConfirmation(options, prepared, {
       commandPackageEvidence,
     });
+    if (options.dryRun) {
+      const receipt = prepared?.plan.receipt;
+      const previewBlockers = [
+        ...commandPackageEvidence.flatMap(entry => entry.blocker ? [entry.blocker] : []),
+        ...(prepared?.commandDiscoveryErrors ?? []), ...(receipt?.blockers ?? []), ...(receipt?.errors ?? []),
+        ...(receipt?.targetResults.flatMap(target => target.blockers) ?? []),
+      ];
+      if (prepared?.plan.blockExecution && !previewBlockers.length) {
+        previewBlockers.push({ code: 'configApplyBlocked', message: 'Check plugin status before applying.' });
+      }
+      return { confirmation, selection, commandPackageEvidence, hostPermissionEffects, previewBlockers };
+    }
     if (confirmation.required && !confirmation.provided) {
       const receipt = prepared?.plan.receipt;
       const onlyConfirmationRequired = !commandPackageEvidence.some(({ blocker }) => blocker)

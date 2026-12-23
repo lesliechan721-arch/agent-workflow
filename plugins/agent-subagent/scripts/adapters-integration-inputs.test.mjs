@@ -4,12 +4,85 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { PassThrough } from 'node:stream';
+import { resolveAdapterEnvironment } from '../commands/scripts/runtime/adapter-environment.mjs';
+import { redact } from '../commands/scripts/runtime/contracts.mjs';
+import { runProbeProcess } from '../commands/scripts/introspection/process.mjs';
 import { introspectExecutor } from '../commands/scripts/introspection/models.mjs';
 import { protectPrivatePath } from '../commands/scripts/runtime/platform.mjs';
 import { createChildBridge, invokeChildTool } from '../commands/scripts/runtime/adapter-channel.mjs';
 import { executeClaude, negotiateClaudeCommunication, claudeArguments } from '../commands/scripts/adapters/claude-code-v8.mjs';
 import { deferred } from '../commands/scripts/adapters/common.mjs';
 import { fixture, supported, testTimeoutMs, answer, scripts, sourceEntries } from './fixtures/adapter-v8.mjs';
+
+test('proxy masking preserves JSON-RPC keys and masks escaped passwords in streaming and one-shot probes', async () => {
+  const invocation = { command: process.execPath, args: ['-e', `
+    const url = process.env.HTTPS_PROXY;
+    const description = [url, new URL(url).password, decodeURIComponent(new URL(url).password)].join(' ');
+    console.log(JSON.stringify({ id: 1, result: { data: [{ model: 'sample-v1', description }] } }));
+    console.error('probe: ' + JSON.stringify(description));
+  `] };
+  const env = { HTTPS_PROXY: 'https://data:Pass123%22xyz@localhost:8091', HTTP_PROXY: 'http://model:result@localhost' };
+  const expected = { id: 1, result: { data: [{ model: 'sample-v1', description: 'https://***@localhost:8091 [redacted] [redacted]' }] } };
+  const output = await runProbeProcess(invocation, { env, maxStderrBytes: 256 });
+  assert.deepEqual(JSON.parse(output.stdout), expected);
+  assert.doesNotMatch(output.stderr, /Pass123/);
+  const streamed = await runProbeProcess(invocation, { env, onLine: line => JSON.parse(line) });
+  assert.deepEqual(streamed.result, expected);
+});
+
+for (const scope of ['global', 'agent']) test('ignores masked proxy URLs in ' + scope + ' policy', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'proxy-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const masked = { mode: 'custom', proxy: { url: 'https://***@localhost:8091' } };
+  await fs.writeFile(path.join(home, 'network-proxy.json'), JSON.stringify({
+    kind: 'aw-network-proxy', schemaVersion: 1,
+    global: scope === 'global' ? masked : { mode: 'inherit' },
+    agents: scope === 'agent' ? { codex: masked } : {},
+  }));
+  const source = { AW_HOME: home, HTTPS_PROXY: 'http://terminal' };
+  const { environment } = resolveAdapterEnvironment(source, { adapter: 'codex' });
+  assert.deepEqual(environment, source);
+});
+
+test('adapter launches and read-only probes share proxy policy and redact credentials', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'proxy-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const url = 'http://name:fixture%40password@proxy:8080';
+  await fs.writeFile(path.join(home, 'network-proxy.json'), JSON.stringify({
+    kind: 'aw-network-proxy', schemaVersion: 1, global: { mode: 'custom', proxy: { url: 'http://global' } },
+    agents: { claude: { mode: 'custom', proxy: { url } }, antigravity: { mode: 'direct' },
+      pi: { mode: 'inherit-global' }, codex: { mode: 'direct' }, opencode: { mode: 'custom', proxy: { httpsProxy: url } } },
+  }));
+  const source = { AW_HOME: home, Https_Proxy: 'http://terminal', no_proxy: '*' };
+  for (const [executor, expected] of [
+    [{ adapter: 'claude-code' }, url], [{ adapter: 'acp', acpPreset: 'agy' }, 'direct'],
+    [{ adapter: 'acp', acpPreset: 'opencode' }, url], [{ adapter: 'pi' }, 'http://global'], [{ adapter: 'codex' }, 'direct'],
+  ]) {
+    const { environment, secretValues } = resolveAdapterEnvironment(source, executor);
+    const output = await runProbeProcess({ command: process.execPath, args: ['-e',
+      'console.log(new URL(process.env.HTTPS_PROXY ?? process.env.Https_Proxy ?? "http://direct").host)'] }, { env: environment, cwd: home });
+    assert.equal(output.stdout.trim(), expected === 'direct' ? expected : new URL(expected).host);
+    if (expected === url) assert.equal(environment.HTTPS_PROXY, url);
+    assert.equal(environment.no_proxy, undefined);
+    if (expected === url) {
+      assert.doesNotMatch(redact(url + ' fixture@password', environment, secretValues), /password/);
+      const echoed = await runProbeProcess({ command: process.execPath, args: ['-e',
+        'console.log(process.env.HTTPS_PROXY); console.error(decodeURIComponent(new URL(process.env.HTTPS_PROXY).password))'] },
+      { env: environment, cwd: home, maxStderrBytes: 256 });
+      assert.equal(echoed.stdout.trim(), 'http://***@proxy:8080');
+      assert.doesNotMatch(echoed.stderr, /password/);
+    }
+  }
+  const probe = await runProbeProcess({ command: process.execPath, args: ['-e',
+    'console.log(JSON.stringify({ type: "supported", message: process.env.HTTPS_PROXY }))'] },
+  { env: { HTTPS_PROXY: 'http://u:p@proxy:8080' }, cwd: home });
+  assert.deepEqual(JSON.parse(probe.stdout), { type: 'supported', message: 'http://***@proxy:8080' });
+  let observed;
+  await introspectExecutor({ adapter: 'codex', key: 'demo', args: [] }, {
+    env: source, workspace: home, probe: async (_, __, env) => { observed = Object.keys(env).filter((key) => /_proxy$/i.test(key)); },
+  });
+  assert.deepEqual(observed, []);
+});
 
 for (const backend of ['codex', 'claude']) test(`${backend}: installed v8 preserves input, configuration and real exit`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t, backend);

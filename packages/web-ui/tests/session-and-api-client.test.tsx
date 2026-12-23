@@ -96,9 +96,9 @@ describe('session token extraction and 401 recovery', () => {
       if (url === '/api/bootstrap') {
         return jsonResponse(200, {
           cwd: '/tmp/repo',
-          uiState: { schemaVersion: 1, locale: 'en', onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' },
+          uiState: { schemaVersion: 1, locale: 'en', onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
           projects: [],
-          activeContext: 'user',
+          activeProjectRoot: null,
           cli: { version: '0.1.0', capabilities: [] },
         });
       }
@@ -129,7 +129,7 @@ describe('session token extraction and 401 recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: /进入控制台|Open console/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Explore' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Plugins' })).toBeTruthy();
     });
   });
 });

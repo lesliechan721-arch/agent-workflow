@@ -89,7 +89,7 @@ aw dev plugin capabilities --surface config --json
 - `description`：插件功能简要描述文本。
 - `platforms`：无重复的目标 ID 数组：`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`、`generic`。省略或 `[]` 允许全部八个 target。该字段限定作者允许范围，不证明客户端或五类组件可运行。
 - `marketplace`：必填对象，声明市场分类、标签与策略：
-  - `category`：市场分类标识（非空字符串）。
+  - `category`：市场分类标识（必填非空字符串）。推荐使用 `workflow`（研发工作流）、`agents`（多代理协作）、`design-content`（界面设计与内容）、`authoring`（技能与插件创作）、`evaluation`（评测与质量）或 `utilities`（工具与命令）。`aw dev plugin validate` 对非标准写法给出建议，仍接受旧值。分组时忽略首尾空白和大小写，外部 Catalog 条目缺失品类、值为空白或无法匹配时归入 `other`（其他）。
   - `tags`：标签字符串数组。
   - `strict`：布尔值，是否启用严格策略模式。
   - `policy`：包含 `installation` 与 `authentication` 枚举。
@@ -97,8 +97,12 @@ aw dev plugin capabilities --surface config --json
 - `requires.aw.capabilities`：声明插件生产行为所必需的 AW 能力标识集合。仅声明实际依赖的能力，不要用 CLI 版本字符串替代：
   - `aw.plugin-recovery.v3`：插件生产内容依赖当前 `target {list,set,exclude,include}` 或 `plugin {list,show,install,remove,status,sync}` 行为时声明。调用方按[插件恢复业务数据 v3](cli.md#插件恢复业务数据-v3)读取状态与生命周期业务载荷。
   - `aw.cli-output.v2`：脚本读取统一 CLI JSON 外壳时声明。消费者按顶层 `schemaVersion: 2` 读取响应。参见[统一结果结构](cli.md#2-统一结果结构)。
-  - `aw.cli-dry-run.v1`：脚本或 Skill 调用生命周期/来源命令的 `--dry-run` 只读预检时声明。
-  - `aw.plugin-config-patch.v1`：脚本或 Skill 调用 `aw plugin config patch --value-stdin` 执行原子批量配置写入时声明。
+  - `aw.cli-dry-run.v1`：脚本或 Skill 依赖 CLI 的 `--dry-run` 只读预检时声明。
+  - `aw.cli-progress.v1`：消费 `--progress-jsonl` 输出的阶段与逐目标进度时声明。
+  - `aw.network-proxy.v1`：依赖 AW 网络代理策略时声明。
+  - `aw.plugin-category.v1`：依赖标准品类解析时声明。
+  - `aw.plugin-config-multilayer-patch.v1`：使用 `layers` 一次提交多个配置层时声明。
+  - `aw.plugin-config-patch.v1`：脚本或 Skill 调用 `aw plugin config patch --value-stdin` 执行单层批量配置写入时声明。
   - `aw.plugin-i18n.v1`：声明顶层 `i18n` 多语言词典时自动派生；在 Catalog 构建期由 `getCatalogBuildCapabilities` 上提至 Catalog Header 能力集合。
   - `aw.plugin-config.v5`：使用 Config Definition v5 时声明。
   - `aw.plugin-config-set.v1`：使用有序规范化的有限标量集合字段（`type: "set"`）时派生要求。
@@ -386,7 +390,7 @@ Config v5 的非敏感标量字段、`type: "set"` 字段及固定对象的标�
 - **仅限顶层 string**：仅允许顶层 `type: "string"` 的字段声明 `sensitive: true`。
 - **严禁默认值与枚举**：敏感字段严禁声明 `default` 或 `choices`。
 - **禁止复合类型声明**：`object`、对象子属性、KV child、`number`、`boolean`、`array` 严禁声明 sensitive。
-- **写入保护**：`aw plugin config set` 与 `aw plugin config patch` 严禁通过 argv `--value-json` 或 `--preset` 提交敏感值；必须经标准输入使用 `--value-stdin`（单键 `set` 读取原始 UTF-8 直至 EOF 且不自动 trim；批量 `patch` 读取单个 UTF-8 JSON 对象 `{ set?, unset? }`，敏感值永不进入 argv、日志或诊断）。
+- **写入保护**：`aw plugin config set` 与 `aw plugin config patch` 严禁通过 argv `--value-json` 或 `--preset` 提交敏感值；必须经标准输入使用 `--value-stdin`（单键 `set` 读取原始 UTF-8 直至 EOF 且不自动 trim；批量 `patch` 读取单个 UTF-8 JSON 对象，敏感值永不进入 argv、日志或诊断）。
 
 #### 正则模式与长度校验（RE2-WASM）
 
@@ -437,7 +441,7 @@ Store v6 内部隔离维护两类配置值容器：
 ### 4.3 配置变更命令行为
 
 - `aw plugin config set`：基于编译后的字段定义校验输入并原子提交单键变更。
-- `aw plugin config patch <plugin> --value-stdin`（能力 `aw.plugin-config-patch.v1`）：从 stdin 读取单个 UTF-8 JSON 对象 `{ set?: Record<string, unknown>, unset?: string[] }`（非空、`set`/`unset` 键集合严格互斥、拒绝未知顶层键），与 `set`/`unset` 共享同一校验与写入引擎，在单次 `AW_HOME` 写锁内原子提交全部键变更并执行至多一次 `--apply`；若 `--apply` 触发删输出或共享影响且未传 `--yes`，在保存前返回 `blocked`（退出码 `3`）与 `confirmationRequired`。
+- `aw plugin config patch <plugin> --value-stdin` 支持单层补丁和以 `layers` 包裹的多层补丁。每层可设置或清除字段，所有层联合校验后一次原子提交。用 `--dry-run` 只读校验，加 `--apply` 可同时预览生效影响。格式、互斥选项、确认与重试规则见 [CLI 合同](cli.md)。
 - `aw plugin config unset`：仅移除当前配置层中已存在的键，清理过期字段，不虚构未变化的生效状态。
 - `aw plugin config reset`：显式恢复通道。清除选定的 common 或指定平台层后，若仍有其它非空值层保留则回执标记 `clearedLayer`；若健康普通文件的最后一个值层被清空，或执行整文档重置与损坏文件恢复，文件被删除并返回 `deletedFile`。其它节点按实际类型处置：不存在为 `absent`、符号链接解除为 `unlinkedSymlink`、仅目录节点执行同父隔离并返回 `quarantinedDirectory`。具体底层物理存储恢复语义参见[状态与配置架构说明](../maintainers/architecture/config-and-status.md#41-store-v6-物理持久化-envelope-规范)。
 - `aw config profile {list,show,save,edit,apply,delete}`：插件零感知的跨插件外置配置方案（存储于 `<AW_HOME>/config-profiles/<id>.json`，`schemaVersion: 1`），按值比对当前唯一生效 Store v6，不引入激活指针或覆盖层。方案对目标配置层对称记录 `set` / `unset`（自动跳过或显式拒绝 `sensitive: true` 字段，绝不写入 `[redacted]` 或清空敏感凭据），切换时先做跨插件联合校验再按插件单次原子提交 Store v6（全部层均清空时安全删除空配置文件）并合并刷新产物；详见[CLI 合同](cli.md#1-入口请求与确认)与[跨插件配置方案架构](../maintainers/architecture/config-and-status.md#44-跨插件配置方案config-profiles与批量切换)。

@@ -54,7 +54,7 @@ const exactPlugin = { description: 'Source-qualified plugin ID', format: 'source
 const configKey = { description: 'Configuration key declared by the plugin', format: 'key' };
 const sourceId = { description: 'Configured Catalog source ID', format: 'id' };
 const sourcePluginDir = { description: 'Path to a source plugin directory', format: 'path' };
-const targetApply = 'Use --apply to refresh affected outputs and --yes if the review requires confirmation.';
+const targetApply = 'Preview with --apply --dry-run. Use --apply to refresh affected outputs and --yes if the review requires confirmation.';
 const profileId = { description: 'Configuration profile ID', format: '1 to 64 lowercase letters, digits, dots, underscores or hyphens' };
 const profileRead = {
   '--profile': { conflicts: ['--profile-draft-stdin'] },
@@ -221,10 +221,10 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'plugin', 'config', 'set', 'official/agent-subagent', 'routingMode', '--value-json', '"native-only"']],
   },
   'plugin.config.patch': {
-    description: 'Save multiple configuration changes atomically in one layer',
+    description: 'Save one or more configuration layers atomically',
     arguments: { plugin: pluginSelector },
-    options: { '--value-stdin': { required: true } },
-    rules: ['Read one UTF-8 JSON object with optional set (object) and unset (array of keys). Change at least one key and use each key only once.'],
+    options: { ...previewOptions, '--value-stdin': { required: true } },
+    rules: ['Read one UTF-8 JSON object with optional set (object) and unset (array of keys). Alternatively, omit --platform and supply layers.common and/or layers.platforms with one patch per layer. Change at least one key and use each key only once per layer.'],
     effects: ['Saves the whole patch after validation and any required confirmation.', configApply],
     examples: [['aw', 'plugin', 'config', 'patch', 'official/agent-subagent', '--value-stdin']],
   },
@@ -234,6 +234,13 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     rules: ['The key must exist in the selected saved layer.'],
     effects: ['Removes the saved override.', configApply],
     examples: [['aw', 'plugin', 'config', 'unset', 'official/agent-subagent', 'routingMode']],
+  },
+  'plugin.config.purge': {
+    description: 'Delete all saved configuration layers, including for a retired plugin',
+    arguments: { plugin: pluginSelector },
+    rules: ['Use a source-qualified plugin ID. Preview with --dry-run and confirm deletion with --yes.'],
+    effects: ['Removes only the local configuration file. Installed outputs remain unchanged.'],
+    examples: [['aw', 'plugin', 'config', 'purge', 'official/agent-subagent', '--dry-run']],
   },
   'plugin.config.reset': {
     description: 'Clear a plugin’s saved configuration for the selected layer',
@@ -310,6 +317,29 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     effects: ['Removes the source configuration. Affected or unknown references may require --yes.'],
     examples: [['aw', 'source', 'remove', 'team']],
   },
+  proxy: {
+    description: 'Manage global and per-agent network proxies',
+    examples: [['aw', 'proxy', 'show']],
+  },
+  'proxy.show': {
+    description: 'Show network proxy settings with credentials masked',
+    examples: [['aw', 'proxy', 'show', '--json']],
+  },
+  'proxy.set': {
+    description: 'Replace the global proxy policy or one agent override',
+    rules: [
+      'Use inherit or custom globally. With --agent use inherit-global, direct or custom. Addresses imply custom.',
+      'Use --url-stdin alone for credentials. Supply a URL or JSON with url, httpProxy, httpsProxy, allProxy and noProxy.',
+      'Supported schemes are http, https, socks4, socks4a, socks5 and socks5h.',
+    ],
+    effects: ['Applies to future launches under this AW home.'],
+    examples: [['aw', 'proxy', 'set', '--url-stdin'], ['aw', 'proxy', 'set', '--agent', 'pi', '--mode', 'direct']],
+  },
+  'proxy.unset': {
+    description: 'Reset the global proxy policy, one agent override or all settings',
+    rules: ['Omit --agent and --all to reset only the global policy.'],
+    examples: [['aw', 'proxy', 'unset', '--agent', 'pi']],
+  },
   target: {
     description: 'Manage the local platform policy',
     examples: [['aw', 'target', 'list']],
@@ -319,6 +349,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'target', 'list']],
   },
   'target.set': {
+    options: previewOptions,
     description: 'Save the selected platform targets',
     usage: 'aw target set (<targets...> | --none) [options]',
     arguments: { targets: { description: 'Canonical platform IDs to save', format: 'target' } },
@@ -327,12 +358,14 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'target', 'set', 'codex', 'claude']],
   },
   'target.exclude': {
+    options: previewOptions,
     description: 'Exclude a plugin from one platform target',
     arguments: { plugin: exactPlugin },
     effects: ['Saves a plugin-specific exclusion.', targetApply],
     examples: [['aw', 'target', 'exclude', 'official/agent-subagent', '--target', 'codex']],
   },
   'target.include': {
+    options: previewOptions,
     description: 'Clear a plugin’s exclusion on one platform target',
     arguments: { plugin: exactPlugin },
     effects: ['Removes a plugin-specific exclusion.', targetApply],

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ApiClient } from '../src/api/apiClient.ts';
 import { App } from '../src/App.tsx';
-import { PluginDetailDrawer } from '../src/features/plugins/PluginDetailDrawer.tsx';
+import { PluginWorkspacePage } from '../src/features/plugins/PluginWorkspacePage.tsx';
 import type {
   BootstrapResponse,
   PluginCatalogItem,
@@ -20,10 +20,10 @@ function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapRes
       locale: 'en',
       onboardingDismissed: false,
       recentProjects: [],
-      lastActiveContext: 'user',
+      activeProjectRoot: null,
     },
     projects: [],
-    activeContext: 'user',
+    activeProjectRoot: null,
     ...overrides,
   };
 }
@@ -106,7 +106,7 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     );
 
     const apiClient = {
-      getBootstrap: vi.fn(async () => makeBootstrap({ uiState: { schemaVersion: 1, locale: 'en', onboardingDismissed: false, recentProjects: [], lastActiveContext: 'user' } })),
+      getBootstrap: vi.fn(async () => makeBootstrap({ uiState: { schemaVersion: 1, locale: 'en', onboardingDismissed: false, recentProjects: [], activeProjectRoot: null } })),
       getTargets,
       getSources: vi.fn(async () => ({
         exitCode: 0,
@@ -121,8 +121,9 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Deployment preferences file is corrupted');
     expect(alert.textContent).toContain('deploymentPreferencesInvalid');
+    expect(alert.querySelector('details:not([open])')?.textContent).toContain('deploymentPreferencesInvalid');
     expect(screen.queryByRole('heading', { name: 'Choose your Agents' })).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Explore' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Plugins' })).toBeTruthy();
     expect(screen.queryByText(/No Agents are enabled yet/i)).toBeNull();
 
     // Preserved availability rows remain visible when navigating to Agents view
@@ -142,7 +143,7 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     const apiClient = {
       getBootstrap: vi.fn(async () =>
         makeBootstrap({
-          uiState: { schemaVersion: 1, locale: 'en', onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' },
+          uiState: { schemaVersion: 1, locale: 'en', onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
         }),
       ),
       getTargets: vi.fn(async () => ({
@@ -197,6 +198,7 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Catalog source official snapshot is unavailable.');
     expect(alert.textContent).toContain('catalogSourceUnavailable');
+    expect(alert.querySelector('details:not([open])')?.textContent).toContain('catalogSourceUnavailable');
 
     // Navigate to Plugin sources and verify the broken source row and recovery actions are preserved
     fireEvent.click(screen.getByRole('button', { name: 'Plugin sources' }));
@@ -207,7 +209,7 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     expect(screen.getByRole('button', { name: 'Check updates' })).toBeTruthy();
   });
 
-  it('displays blocked and failed detail.show diagnostics inside PluginDetailDrawer', async () => {
+  it('displays blocked and failed detail.show diagnostics inside PluginWorkspacePage', async () => {
     const item: PluginCatalogItem = {
       pluginId: 'official/demo',
       sourceId: 'official',
@@ -255,17 +257,15 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     } as unknown as ApiClient;
 
     render(
-      <PluginDetailDrawer
-        summary={summary!}
+      <PluginWorkspacePage
+        summaries={[summary!]}
+        route={{ pluginId: summary!.item.pluginId, sourceId: summary!.item.sourceId,
+          pluginName: summary!.item.name, pluginKind: summary!.kind, destination: 'overview' }}
+        targets={[]} onSaved={vi.fn()} onRefreshPlugins={vi.fn()}
         activeContext="user"
         locale="en"
         apiClient={blockedClient}
-        onClose={vi.fn()}
-        onOpenConfig={vi.fn()}
-        onInstallScope={vi.fn()}
-        onRemoveScope={vi.fn()}
-        onUpdate={vi.fn()}
-        onRetryTargets={vi.fn()}
+        onBack={vi.fn()} onOpen={vi.fn()} onOperation={vi.fn()}
         onCopyText={vi.fn()}
       />,
     );
@@ -273,6 +273,7 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     const blockedAlert = await screen.findByRole('alert');
     expect(blockedAlert.textContent).toContain('Active snapshot for source official is missing.');
     expect(blockedAlert.textContent).toContain('sourceActiveUnavailable');
+    expect(blockedAlert.querySelector('details:not([open])')?.textContent).toContain('sourceActiveUnavailable');
     cleanup();
 
     // Case 2: detail.show returns failed
@@ -311,17 +312,15 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     } as unknown as ApiClient;
 
     render(
-      <PluginDetailDrawer
-        summary={summary!}
+      <PluginWorkspacePage
+        summaries={[summary!]}
+        route={{ pluginId: summary!.item.pluginId, sourceId: summary!.item.sourceId,
+          pluginName: summary!.item.name, pluginKind: summary!.kind, destination: 'overview' }}
+        targets={[]} onSaved={vi.fn()} onRefreshPlugins={vi.fn()}
         activeContext="user"
         locale="en"
         apiClient={failedClient}
-        onClose={vi.fn()}
-        onOpenConfig={vi.fn()}
-        onInstallScope={vi.fn()}
-        onRemoveScope={vi.fn()}
-        onUpdate={vi.fn()}
-        onRetryTargets={vi.fn()}
+        onBack={vi.fn()} onOpen={vi.fn()} onOperation={vi.fn()}
         onCopyText={vi.fn()}
       />,
     );
@@ -329,5 +328,6 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     const failedAlert = await screen.findByRole('alert');
     expect(failedAlert.textContent).toContain('Failed to read plugin manifest JSON.');
     expect(failedAlert.textContent).toContain('pluginManifestUnavailable');
+    expect(failedAlert.querySelector('details:not([open])')?.textContent).toContain('pluginManifestUnavailable');
   });
 });

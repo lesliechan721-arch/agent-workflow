@@ -939,6 +939,7 @@ export function buildConfigPatch(input: {
   entriesByKey: Record<string, ConfigFieldEntry>;
   baselineValues: Record<string, unknown>;
   draftValues: Record<string, unknown>;
+  jsonKeys?: ReadonlySet<string>;
   unsetKeys: ReadonlySet<string>;
   sensitiveDrafts: Record<string, SensitiveDraftState>;
   layer: ConfigLayerSelection;
@@ -982,8 +983,10 @@ export function buildConfigPatch(input: {
 
     const baseVal = baselineValues[key];
     const draftVal = draftValues[key];
-    const cleanBase = sanitizeValueForPatch(field, baseVal, isCommonLayer);
-    const cleanDraft = sanitizeValueForPatch(field, draftVal, isCommonLayer);
+    // JSON inputs already passed schema validation. An explicit "" or {} is a value.
+    const exact = input.jsonKeys?.has(key);
+    const cleanBase = exact ? baseVal : sanitizeValueForPatch(field, baseVal, isCommonLayer);
+    const cleanDraft = exact ? draftVal : sanitizeValueForPatch(field, draftVal, isCommonLayer);
 
     if (!deepEqual(cleanBase, cleanDraft)) {
       if (cleanDraft === undefined) {
@@ -1028,10 +1031,9 @@ export function buildReceiptBanner(
     };
   }
 
-  const savedOk =
-    mode === 'apply-only'
-      ? true
-      : data.configWrite === 'succeeded' || result.status === 'success' || result.status === 'partial';
+  const savedOk = mode === 'apply-only' || (data.configWrite === undefined
+    ? result.status === 'success' || result.status === 'partial'
+    : data.configWrite === 'succeeded');
 
   if (mode === 'save-only') {
     return {

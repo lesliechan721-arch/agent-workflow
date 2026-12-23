@@ -5,7 +5,8 @@ import { projectConfigProfileApplyReceipt, projectReceipt } from '../output/rece
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import { ConfigLayerError, type ConfigLayer } from '../utils/config-platforms.js';
-import { applyPluginConfigBatch, type ConfigProfileApplyProgressEvent } from '../utils/plugin-config-batch-write.js';
+import type { OperationProgress } from '../output/progress-jsonl.js';
+import { applyPluginConfigBatch } from '../utils/plugin-config-batch-write.js';
 import {
   captureConfigProfile, ConfigProfileError, deleteConfigProfile, editConfigProfile, inspectConfigProfile, listConfigProfiles,
 } from '../utils/plugin-config-profiles.js';
@@ -31,7 +32,7 @@ export interface ProfileOptions {
 
 export async function runConfigProfile(verb: 'list' | 'show' | 'save' | 'edit' | 'apply' | 'delete',
   id: string | undefined, raw: ProfileOptions, context: CliExecutionContext, input: unknown,
-  onProgress?: (event: ConfigProfileApplyProgressEvent) => void): Promise<CommandResult<object>> {
+  progress?: OperationProgress): Promise<CommandResult<object>> {
   const { env, cwd, nativeCliRunner } = context;
   const command = `config.profile.${verb}` as const;
   const invalid = (message: string) => commandResult(command, {}, { status: 'failed',
@@ -60,7 +61,7 @@ export async function runConfigProfile(verb: 'list' | 'show' | 'save' | 'edit' |
         const work = await resolveWorkContext({ cwd, context: raw.context });
         const batch = await applyPluginConfigBatch({ profileId: id!, cwd, env, nativeCliRunner, signal: context.signal,
           mode: raw.apply === false ? 'save-only' : raw.applyOnly ? 'apply-only' : 'apply',
-          context: work.context, allowUpgradeSync: raw.sync, dryRun: raw.dryRun, yes: raw.yes, onProgress });
+          context: work.context, allowUpgradeSync: raw.sync, dryRun: raw.dryRun, yes: raw.yes, progress });
         const result = projectConfigProfileApplyReceipt(batch);
         if (batch.nextActions) result.nextActions = batch.nextActions;
         return result;

@@ -1,3 +1,4 @@
+import { InlineSuggestions } from './InlineSuggestions.tsx';
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactElement } from 'react';
 
 import { Icon } from '../../components/Icons.tsx';
@@ -6,7 +7,6 @@ import type { PlatformTarget, UiLocale } from '../../types.ts';
 import {
   applyObjectPropertyChange,
   deepEqual,
-  extractSuggestionDeps,
   isRecord,
   partitionObjectProperties,
   reorderList,
@@ -21,7 +21,6 @@ import type {
   ConfigScalar,
   ConfigSchemaField,
   SensitiveDraftState,
-  SuggestionsModalTarget,
 } from './configTypes.ts';
 import { NestedArrayDialog } from './NestedArrayDialog.tsx';
 import { kvProperty, type KvScopePath, type RowIdentityRegistry } from './rowIdentity.ts';
@@ -640,21 +639,17 @@ export function SetFieldControl({
   field,
   label,
   value,
-  siblingObj,
   error,
   locale,
   onChange,
-  onOpenSuggestions,
 }: {
   fieldPath: string;
   field: ConfigSchemaField;
   label: string;
   value: unknown;
-  siblingObj?: Record<string, unknown>;
   error?: string;
   locale: UiLocale;
   onChange: (next: ConfigScalar[]) => void;
-  onOpenSuggestions?: (spec: SuggestionsModalTarget) => void;
 }): ReactElement {
   const m = getConfigMessages(locale);
   const [customDraft, setCustomDraft] = useState('');
@@ -693,33 +688,13 @@ export function SetFieldControl({
           {label}
           {field.required ? <span className={styles.reqMark} aria-hidden="true">*</span> : null}
         </span>
-        {field.suggestions && onOpenSuggestions ? (
-          <button
-            type="button"
-            className={styles.textAction}
-            onClick={() =>
-              onOpenSuggestions({
-                fieldPath,
-                title: field.suggestions?.title ?? label,
-                description: field.suggestions?.description,
-                kind: 'set',
-                hint: field.suggestions?.hint,
-                deps: extractSuggestionDeps(field.suggestions?.dependsOn, siblingObj),
-                onApplyScalar: (suggested) => {
-                  if (Array.isArray(suggested)) {
-                    onChange(suggested as ConfigScalar[]);
-                  } else if (!selected.some((item) => deepEqual(item, suggested))) {
-                    onChange([...selected, suggested]);
-                  }
-                },
-              })
-            }
-          >
-            <ConfigIcon name="sparkles" size={13} />
-            <span>{field.suggestions.title ?? m.suggestBtn}</span>
-          </button>
-        ) : null}
       </div>
+
+      {field.suggestions && <InlineSuggestions path={fieldPath} field={field} locale={locale}
+        onPick={next => {
+          if (Array.isArray(next)) onChange(next);
+          else if (!selected.some(item => deepEqual(item, next))) onChange([...selected, next]);
+        }} />}
 
       {presets.length > 0 ? (
         <div className={styles.toggleSet} role="group" aria-label={label}>
@@ -789,33 +764,30 @@ export function SetFieldControl({
 /* ============================================================================
    Single Scalar Field / Property Control (String / Number / Boolean)
    ============================================================================ */
-export function ScalarFieldControl({
-  fieldPath,
-  field,
-  label,
-  value,
-  siblingObj,
-  localValues,
-  externalPluginValues,
-  error,
-  locale,
-  compact = false,
-  onChange,
-  onOpenSuggestions,
-}: {
+type ScalarProps = {
   fieldPath: string;
   field: ConfigSchemaField;
   label: string;
   value: unknown;
-  siblingObj?: Record<string, unknown>;
   localValues: Record<string, unknown>;
   externalPluginValues: Record<string, Record<string, unknown>>;
   error?: string;
   locale: UiLocale;
   compact?: boolean;
   onChange: (next: unknown) => void;
-  onOpenSuggestions?: (spec: SuggestionsModalTarget) => void;
-}): ReactElement {
+};
+
+export function ScalarFieldControl(props: ScalarProps): ReactElement {
+  const control = <ScalarInput {...props} />;
+  return props.field.suggestions ? <div className={styles.controlStack}>
+    {control}
+    <InlineSuggestions path={props.fieldPath} field={props.field} locale={props.locale} onPick={props.onChange} />
+  </div> : control;
+}
+
+function ScalarInput({
+  field, label, value, localValues, externalPluginValues, error, locale, compact = false, onChange,
+}: ScalarProps): ReactElement {
   const m = getConfigMessages(locale);
   const inputId = useId();
 
@@ -1041,26 +1013,6 @@ export function ScalarFieldControl({
             {label}
             {field.required ? <span className={styles.reqMark} aria-hidden="true">*</span> : null}
           </label>
-          {field.suggestions && onOpenSuggestions ? (
-            <button
-              type="button"
-              className={styles.textAction}
-              onClick={() =>
-                onOpenSuggestions({
-                  fieldPath,
-                  title: field.suggestions?.title ?? label,
-                  description: field.suggestions?.description,
-                  kind: 'scalar',
-                  hint: field.suggestions?.hint,
-                  deps: extractSuggestionDeps(field.suggestions?.dependsOn, siblingObj),
-                  onApplyScalar: (suggested) => onChange(String(suggested)),
-                })
-              }
-            >
-              <ConfigIcon name="sparkles" size={13} />
-              <span>{field.suggestions.title ?? m.suggestBtn}</span>
-            </button>
-          ) : null}
         </div>
       ) : null}
 
@@ -1073,26 +1025,6 @@ export function ScalarFieldControl({
           value={currentStr}
           onChange={(e) => onChange(e.target.value)}
         />
-        {!compact && field.suggestions && onOpenSuggestions ? (
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() =>
-              onOpenSuggestions({
-                fieldPath,
-                title: field.suggestions?.title ?? label,
-                description: field.suggestions?.description,
-                kind: 'scalar',
-                hint: field.suggestions?.hint,
-                deps: extractSuggestionDeps(field.suggestions?.dependsOn, siblingObj),
-                onApplyScalar: (suggested) => onChange(String(suggested)),
-              })
-            }
-          >
-            <ConfigIcon name="sparkles" size={13} />
-            <span>{field.suggestions.title ?? m.suggestBtn}</span>
-          </button>
-        ) : null}
       </div>
 
       {customPresets.length > 0 ? (
@@ -1137,7 +1069,6 @@ export function ObjectPropertiesEditor({
   skipPropertyKeys,
   onSwitchPlatform,
   onChange,
-  onOpenSuggestions,
 }: {
   objectPath: string;
   kvScopePath: KvScopePath;
@@ -1152,7 +1083,6 @@ export function ObjectPropertiesEditor({
   skipPropertyKeys?: ReadonlySet<string>;
   onSwitchPlatform: (target: PlatformTarget) => void;
   onChange: (nextObj: ConfigObject) => void;
-  onOpenSuggestions: (spec: SuggestionsModalTarget) => void;
 }): ReactElement {
   const m = getConfigMessages(locale);
   const kvDraftStore = useKvDraftStore();
@@ -1230,11 +1160,9 @@ export function ObjectPropertiesEditor({
             field={propSchema}
             label={propLabel}
             value={propValue}
-            siblingObj={value}
             error={propError}
             locale={locale}
             onChange={(next) => handlePropChange(propKey, next)}
-            onOpenSuggestions={onOpenSuggestions}
           />
         </div>
       );
@@ -1259,7 +1187,6 @@ export function ObjectPropertiesEditor({
               availablePlatforms={availablePlatforms}
               onSwitchPlatform={onSwitchPlatform}
               onChange={(nextObj) => handlePropChange(propKey, nextObj)}
-              onOpenSuggestions={onOpenSuggestions}
             />
           </div>
         </div>
@@ -1318,14 +1245,12 @@ export function ObjectPropertiesEditor({
           field={propSchema}
           label={propLabel}
           value={propValue}
-          siblingObj={value}
           localValues={localValues}
           externalPluginValues={externalPluginValues}
           error={propError}
           locale={locale}
           compact
           onChange={(next) => handlePropChange(propKey, next)}
-          onOpenSuggestions={onOpenSuggestions}
         />
       </div>
     );
@@ -1341,28 +1266,9 @@ export function ObjectPropertiesEditor({
 
   return (
     <div className={styles.objectEditorStack}>
-      {objSuggestions && !objSuggestionTargetsAllPlatformOnly ? (
-        <div className={styles.objectSuggestRow}>
-          <button
-            type="button"
-            className="btn btn-accent-soft"
-            onClick={() =>
-              onOpenSuggestions({
-                fieldPath: objectPath,
-                title: objSuggestions.title ?? m.suggestBtn,
-                description: objSuggestions.description,
-                kind: 'object',
-                hint: objSuggestions.hint,
-                deps: extractSuggestionDeps(objSuggestions.dependsOn, value),
-                onApplyObjectPatch: handleObjectSuggestionPatch,
-              })
-            }
-          >
-            <ConfigIcon name="sparkles" size={14} />
-            <span>{objSuggestions.title ?? m.suggestBtn}</span>
-          </button>
-        </div>
-      ) : null}
+      {objSuggestions && !objSuggestionTargetsAllPlatformOnly && (
+        <InlineSuggestions path={objectPath} field={objectSchema} locale={locale} onApply={handleObjectSuggestionPatch} />
+      )}
 
       {clearedNotice && clearedNotice.length > 0 ? (
         <p className={styles.fieldNotice} role="status">
@@ -1446,7 +1352,6 @@ export function ObjectPropertiesEditor({
                     externalPluginValues={externalPluginValues}
                     availablePlatforms={availablePlatforms}
                     onSwitchPlatform={onSwitchPlatform}
-                    onOpenSuggestions={onOpenSuggestions}
                   />
                 )}
               />

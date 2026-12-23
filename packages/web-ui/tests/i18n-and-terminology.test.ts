@@ -1,6 +1,9 @@
+import { humanizeDiagnostic, humanizeEffect } from '../src/i18n/humanizeEffects.ts';
+import architecture from '../../../docs/maintainers/architecture/web-ui.md?raw';
 import { describe, expect, it } from 'vitest';
 
 import {
+  getMessages,
   detectBrowserLocale,
   formatOriginalLanguageNote,
   shouldShowOriginalLanguageNote,
@@ -31,10 +34,9 @@ const FORBIDDEN_SHARED_JARGON: readonly RegExp[] = [
   /\bActive\b/,
   /插件目录/,
   /目录源/,
+  /所有项目|all projects/i,
+  /\bscope\b/i,
 ];
-
-// `scope` is forbidden in zh-CN UI copy, while natural English phrases like "selected scope" are allowed.
-const FORBIDDEN_ZH_ONLY_JARGON: readonly RegExp[] = [/\bscope\b/i];
 
 // Node 22+ compatible Unicode emoji detector that avoids false positives on digits, '#', '*', and '✓'.
 const EMOJI_RE = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3)/u;
@@ -64,7 +66,7 @@ function stripPlaceholders(value: string): string {
 
 function auditStringEntry(
   label: string,
-  locale: DictLocale,
+  _locale: DictLocale,
   value: unknown,
   violations: string[],
 ): value is string {
@@ -84,13 +86,6 @@ function auditStringEntry(
   for (const pattern of FORBIDDEN_SHARED_JARGON) {
     if (pattern.test(sanitized)) {
       violations.push(`${label}: forbidden jargon ${pattern} in "${value}"`);
-    }
-  }
-  if (locale === 'zh-CN') {
-    for (const pattern of FORBIDDEN_ZH_ONLY_JARGON) {
-      if (pattern.test(sanitized)) {
-        violations.push(`${label}: forbidden zh-CN jargon ${pattern} in "${value}"`);
-      }
     }
   }
   return true;
@@ -230,6 +225,39 @@ export function auditBilingualModules(
 }
 
 describe('bilingual dictionary and terminology discipline', () => {
+  it('keeps the architecture glossary aligned with both locales', () => {
+    for (const pattern of FORBIDDEN_SHARED_JARGON) expect(architecture).not.toMatch(pattern);
+    expect(architecture).toContain('| 全局 | Global |');
+    expect(architecture).toContain('| 当前项目 | Current project |');
+  });
+
+  it('explains risky effects and common errors in both languages without echoing raw messages', () => {
+    const violations: string[] = [];
+    for (const code of ['changeHostPermissions', 'replaceSharedOutput', 'changeCommandRoutes', 'changeNativeTools', 'deletePluginConfig', 'changeRelatedProjectPermissions', 'writePluginConfig', 'refreshTarget']) {
+      const item = { code, impact: 'shared' as const, message: 'RAW' };
+      const [zh, en] = LOCALES.map(locale => humanizeEffect(item, locale));
+      expect(zh.title).not.toBe('还有其他变更');
+      expect(en.title).not.toBe('Additional changes');
+      expect(JSON.stringify([zh, en])).not.toContain('RAW');
+      auditLocalePair(code, zh.title, en.title, violations);
+      auditLocalePair(code, zh.description, en.description, violations);
+    }
+    for (const code of ['configStoreInvalid', 'sourceActiveUnavailable', 'platformMutationFailed', 'targetWriteFailed', 'configSchemaUnavailable']) {
+      const [zh, en] = LOCALES.map(locale => humanizeDiagnostic({ code }, locale));
+      expect(zh.title).not.toBe('需要核对操作详情');
+      expect(en.title).not.toBe('Review operation details');
+      auditLocalePair(code, zh.title, en.title, violations);
+      auditLocalePair(code, zh.description, en.description, violations);
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('names both installation locations consistently', () => {
+    expect(LOCALES.map((l) => [getMessages(l).scopeUser, getMessages(l).scopeProject])).toEqual([
+      ['全局', '当前项目'], ['Global', 'Current project'],
+    ]);
+  });
+
   it('auto-discovers all message modules via narrow glob, covers all 4 required exports, and has zero violations', () => {
     const result = auditBilingualModules(DISCOVERED_MESSAGE_MODULES, REQUIRED_DICTIONARY_EXPORTS);
     expect(result.discoveredExports.length).toBeGreaterThanOrEqual(REQUIRED_DICTIONARY_EXPORTS.length);
@@ -239,7 +267,7 @@ describe('bilingual dictionary and terminology discipline', () => {
     expect(result.violations).toEqual([]);
   });
 
-  it('rejects malformed modules, missing locales, blank target names, placeholder renames, forbidden jargon, zh-CN scope, and emoji while allowing valid English scope and safe symbols', () => {
+  it('rejects malformed modules, missing locales, blank target names, placeholder renames, forbidden jargon, scope in either language, and emoji while allowing placeholders and safe symbols', () => {
     // 1. Missing locale in locale-first dictionary (must NOT be silently skipped)
     const missingLocale = auditBilingualModules({
       '../src/fake/brokenMessages.ts': {
@@ -332,7 +360,7 @@ describe('bilingual dictionary and terminology discipline', () => {
         },
       },
     });
-    expect(zhScopeBad.violations).toHaveLength(1);
+    expect(zhScopeBad.violations).toHaveLength(2);
     expect(zhScopeBad.violations[0]).toContain('zh-CN');
     expect(zhScopeBad.violations[0]).toContain('scope');
 
@@ -360,7 +388,7 @@ describe('bilingual dictionary and terminology discipline', () => {
       expect.arrayContaining([expect.stringContaining('Active')]),
     );
 
-    // 8. Legal English "selected scope" + lowercase "active" + digits / "#" / "✓" must pass
+    // 8. Legal English + lowercase "active" + digits / "#" / "✓" must pass
     const validCopy = auditBilingualModules({
       '../src/fake/okMessages.ts': {
         OK_COPY: {
@@ -369,7 +397,7 @@ describe('bilingual dictionary and terminology discipline', () => {
             symbolsOk: '第 1 步，共 2 步 #token= ✓',
           },
           en: {
-            scopeOk: 'Changes will apply to the selected scope while active writes finish.',
+            scopeOk: 'Changes will apply to the selected location while active writes finish.',
             symbolsOk: 'Step 1 of 2 #token= ✓',
           },
         },

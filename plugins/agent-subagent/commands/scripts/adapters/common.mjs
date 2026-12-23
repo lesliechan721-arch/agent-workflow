@@ -2,6 +2,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ADAPTER_PROTOCOL_VERSION, LIMITS, fail, redact, safeError, fields, text, absolutePath, validateCommunication, validateDelivery, validateInitialization, validateBinding, validateRecovery, answerText, identifier } from '../runtime/contracts.mjs';
+import { maskProxyText, proxyCredentials } from '../runtime/adapter-environment.mjs';
 import { summarizeDiagnostics } from '../runtime/diagnostics.mjs';
 import { safePath, readLimited, textFromBytes } from '../runtime/files.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState } from '../runtime/protocol.mjs';
@@ -278,6 +279,8 @@ export function adapterMain(moduleUrl, descriptor, help) {
   process.umask(0o077);
   if (process.argv.length === 3 && ['--help', '-h'].includes(process.argv[2])) { process.stdout.write(help); return; }
   if (process.argv.length !== 2) { process.stderr.write('adapterArgumentsInvalid: This adapter accepts v8 JSONL on stdin or --help.\n'); process.exitCode = 1; return; }
+  const credentials = proxyCredentials(process.env);
+  const mask = (value) => maskProxyText(value, credentials);
   const state = createProtocolState();
   const writer = createFrameWriter(process.stdout, { direction: 'adapter' });
   const deliveries = new Set();
@@ -287,6 +290,8 @@ export function adapterMain(moduleUrl, descriptor, help) {
   let introspection, recovery, writingOneShot = false;
   const emit = async (value) => {
     const frame = { protocolVersion: ADAPTER_PROTOCOL_VERSION, ...value };
+    if (frame.text) frame.text = mask(frame.text);
+    if (frame.message) frame.message = mask(frame.message);
     state.acceptAdapter(frame);
     await writer.write(frame);
   };
@@ -382,7 +387,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
         context.initialization.capabilities.recovery = context.recovery;
         validateInitialization(context.initialization, { ready: true });
         context.diagnostics.push(...diagnostics);
-        const safe = summarizeDiagnostics(context.diagnostics, context.environment);
+        const safe = summarizeDiagnostics(context.diagnostics, context.environment, credentials);
         await emit({ type: 'ready', initialization: context.initialization, ...(safe.length ? { diagnostics: safe } : {}) });
         ready = true;
       },
@@ -471,7 +476,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
       result = await descriptor.execute(context);
     } catch (error) {
       const safe = safeError(error);
-      result = { state: context.generationStarted === false ? 'failed' : 'unknown', code: safe.code, message: redact(safe.message, process.env).slice(0, 2048), text: '' };
+      result = { state: context.generationStarted === false ? 'failed' : 'unknown', code: safe.code, message: redact(mask(safe.message), process.env).slice(0, 2048), text: '' };
     }
     try {
       let treeStopped = true;
@@ -506,13 +511,13 @@ export function adapterMain(moduleUrl, descriptor, help) {
       if (!ready && result.state === 'unknown' && context.generationStarted === false) result.state = 'failed';
       const final = { type: 'result', generationStarted: context.generationStarted, backendExitCode: context.backend?.exitCode ?? null, ...result };
       if (context.initialization) final.initialization = context.initialization;
-      const diagnostics = summarizeDiagnostics(context.diagnostics, context.environment);
+      const diagnostics = summarizeDiagnostics(context.diagnostics, context.environment, credentials);
       if (diagnostics.length) final.diagnostics = diagnostics;
       const redactedText = redact(final.text ?? '', process.env);
       if (answerText(redactedText)) final.text = redactedText;
       else if (answerPublished || final.state !== 'completed') delete final.text;
       else final.text = redactedText;
-      if (final.message) final.message = redact(final.message, process.env).slice(0, 2048);
+      if (final.message) final.message = redact(mask(final.message), process.env).slice(0, 2048);
       await emit(final);
     } finally {
       finished = true;
@@ -548,7 +553,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
         recovery = frame;
       } else if (frame.type === 'start') {
         task = run(frame);
-        task.catch((error) => { const safe = safeError(error); process.stderr.write(`${safe.code}: ${redact(safe.message, process.env)}\n`); process.exitCode = 1; process.stdin.destroy(); });
+        task.catch((error) => { const safe = safeError(error); process.stderr.write(`${safe.code}: ${redact(mask(safe.message), process.env)}\n`); process.exitCode = 1; process.stdin.destroy(); });
       } else if (frame.type === 'stop') shutdown(frame.reason);
       else if (frame.type === 'drain') {
         drained = true;
@@ -605,7 +610,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
           signal: AbortSignal.any([signal, AbortSignal.timeout(INTROSPECTION_TIMEOUT_MS)]),
         });
         if (signal.aborted) return;
-        const line = `${JSON.stringify(presentIntrospectionFrame(frame, probePresentation(process.env)))}\n`;
+        const line = `${JSON.stringify(presentIntrospectionFrame(frame, probePresentation(process.env, credentials)))}\n`;
         if (Buffer.byteLength(line) > INTROSPECTION_MAX_BYTES) fail('protocolTooLarge', 'The introspection frame exceeds its byte limit.');
         writingOneShot = true;
         await new Promise((resolve, reject) => {

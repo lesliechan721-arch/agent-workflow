@@ -17,6 +17,7 @@ export function registerManagedCommandCli(
     { parent: group, name: 'list', args: '', options: [['--contract <id>', 'List ready packages with routes declaring this contract']] },
     { parent: group, name: 'show', args: '<selector>', options: [] },
     { parent: packages, name: 'sync', args: '<source/plugin>', options: [
+      ['--progress-jsonl', 'Stream JSON progress on stderr and return a single JSON result'],
       ['--dry-run', 'Preview the listed package changes without publishing'],
       ['--yes', 'Confirm the listed package changes'],
     ] },
@@ -33,7 +34,7 @@ export function registerManagedCommandCli(
       const current = args.at(-1) as Command;
       const tokens = [...(entry.parent === packages ? ['package'] : []), entry.name, ...current.args];
       for (const option of current.options) {
-        if (['verbose', 'debug', 'logFile', 'color', 'progress'].includes(option.attributeName())) continue;
+        if (['verbose', 'debug', 'logFile', 'color', 'progress', 'progressJsonl'].includes(option.attributeName())) continue;
         const value = current.getOptionValue(option.attributeName());
         if (value === undefined || value === false) continue;
         tokens.push(option.long!);

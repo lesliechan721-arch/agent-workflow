@@ -363,7 +363,7 @@ export async function assertNoConfigSymlink(
   }
 }
 
-async function inspectConfigReadTarget(
+export async function inspectConfigReadTarget(
   allowedRoot: string,
   filePath: string,
 ): Promise<fs.Stats | null> {

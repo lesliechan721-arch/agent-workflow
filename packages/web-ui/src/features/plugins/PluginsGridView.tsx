@@ -1,19 +1,19 @@
-import { useMemo, useState, type ReactElement } from 'react';
-
+import { useEffect, useState, type ReactNode } from 'react';
+import { contextRefToQuery, type ApiClient } from '../../api/apiClient.ts';
 import { Icon, iconForPlugin } from '../../components/Icons.tsx';
-import {
-  formatOriginalLanguageNote,
-  getMessages,
-  shouldShowOriginalLanguageNote,
-} from '../../i18n/messages.ts';
-import type { Diagnostic, UiLocale } from '../../types.ts';
-import type { PluginScene, PluginSummaryView } from '../../utils/pluginStatus.ts';
+import { formatOriginalLanguageNote, getMessages, shouldShowOriginalLanguageNote } from '../../i18n/messages.ts';
+import type { ActiveWorkContextRef, Diagnostic, UiLocale } from '../../types.ts';
+import { runWithConcurrencyLimit } from '../../utils/concurrency.ts';
+import { categories, type PluginSummaryView } from '../../utils/pluginStatus.ts';
+import { Diagnostics, TechnicalDetails } from '../lifecycle/OperationFeedback.tsx';
 import styles from './PluginsGridView.module.css';
 
-interface PluginsGridViewProps {
-  mode: 'explore' | 'installed';
+export type PluginDestination = 'overview' | 'configure' | 'install';
+interface GridProps {
   locale: UiLocale;
-  contextLabel: string;
+  apiClient: ApiClient;
+  activeContext: ActiveWorkContextRef;
+  project?: string;
   summaries: readonly PluginSummaryView[];
   loading: boolean;
   loadError?: string | null;
@@ -21,332 +21,193 @@ interface PluginsGridViewProps {
   statusUnreadable?: boolean;
   statusDiagnostics?: readonly Diagnostic[];
   onRefreshStatus?: () => void;
-  onOpenDetail: (summary: PluginSummaryView) => void;
-  onInstall: (summary: PluginSummaryView) => void;
-  onUpdate: (summary: PluginSummaryView) => void;
-  onRetry: (summary: PluginSummaryView) => void;
+  onOpenDetail: (summary: PluginSummaryView, destination: PluginDestination) => void;
   onSyncAll: () => void;
-  onGoExplore: () => void;
+  onCheckUpdates: () => void;
+  checking?: boolean;
+  updates?: ReactNode;
   onGoAgents: () => void;
 }
 
-const SCENES: readonly PluginScene[] = ['all', 'daily', 'multi', 'content', 'tools'];
+export function sourceName(id: string, locale: UiLocale) {
+  return id === 'official' ? getMessages(locale).officialSource : id;
+}
+
+export function pluginLabel(entry: PluginSummaryView, locale: UiLocale) {
+  const m = getMessages(locale);
+  if (entry.visualState === 'unknown') return m.stateStatusUnknown;
+  if (entry.cleanup) return entry.cleanup === 'retired-from-source' ? m.retired : m.orphaned;
+  if (entry.residual) return m.retainedConfig;
+  if (entry.visualState === 'attention') return m.stateNeedsAttention;
+  if (entry.hasUpdate) return m.pendingUpdate;
+  return entry.installedAny ? m.stateInstalled : m.stateNotInstalled;
+}
+
+export function PluginLoading({ locale }: { locale: UiLocale }) {
+  return <div role="status" className={styles.loading}>{getMessages(locale).loadingPlugins}<div /><div /><div /></div>;
+}
+
+type Choice = { label: string; match: (entry: PluginSummaryView) => boolean; disabled?: boolean };
+type Dimension = 'status' | 'category' | 'location' | 'source';
 
 export function PluginsGridView({
-  mode,
-  locale,
-  contextLabel,
-  summaries,
-  loading,
-  loadError = null,
-  hasNoTargets,
-  statusUnreadable = false,
-  statusDiagnostics = [],
-  onRefreshStatus,
-  onOpenDetail,
-  onInstall,
-  onUpdate,
-  onRetry,
-  onSyncAll,
-  onGoExplore,
-  onGoAgents,
-}: PluginsGridViewProps): ReactElement {
+  locale, apiClient, activeContext, project, summaries, loading, loadError, hasNoTargets,
+  statusUnreadable, statusDiagnostics = [], onRefreshStatus, onOpenDetail, onSyncAll,
+  onCheckUpdates, checking, updates, onGoAgents,
+}: GridProps) {
   const m = getMessages(locale);
-  const [scene, setScene] = useState<PluginScene>('all');
+  const [filters, setFilters] = useState<Partial<Record<Dimension, string>>>({});
   const [query, setQuery] = useState('');
+  const [configurable, setConfigurable] = useState(new Set<string>());
+  useEffect(() => {
+    // Only plugin.show exposes config.available. Keep the first paint independent of these reads.
+    const controller = new AbortController();
+    setConfigurable(new Set());
+    const installed = summaries.filter(s => s.installedAny && s.inCatalog && !s.cleanup);
+    void runWithConcurrencyLimit(installed, 2, async ({ item }, signal) => {
+      const { show } = await apiClient.getPluginDetail(item.sourceId, item.name, contextRefToQuery(activeContext), locale, signal);
+      if (!signal.aborted && show.result.data.config?.available && show.result.data.pluginId === item.pluginId) {
+        setConfigurable(prev => new Set(prev).add(item.pluginId));
+      }
+    }, controller.signal);
+    return () => controller.abort();
+  }, [summaries, apiClient, activeContext, locale]);
 
-  const sceneLabels: Record<PluginScene, string> = {
-    all: m.sceneAll,
-    daily: m.sceneDaily,
-    multi: m.sceneMulti,
-    content: m.sceneContent,
-    tools: m.sceneTools,
+  const dimensions: Record<Dimension, Map<string, Choice>> = {
+    status: new Map<string, Choice>([
+      ['installed', { label: m.stateInstalled, match: s => s.installedAny }],
+      ['update', { label: m.pendingUpdate, match: s => s.hasUpdate }],
+      ['new', { label: m.stateNotInstalled, match: s => !s.installedAny && !s.cleanup && s.inCatalog && s.visualState !== 'unknown' }],
+      ['attention', { label: m.attentionFilter, match: s => ['attention', 'unknown'].includes(s.visualState) }],
+    ]),
+    category: new Map(categories.map(c => [c, { label: m[c], match: s => s.category === c }])),
+    location: new Map<string, Choice>([
+      ['user', { label: m.scopeUser, match: s => s.installedInUser || s.targetResults.some(t => t.physicalScope === 'user') || s.extra.some(t => t.scope === 'user') }],
+      ['project', { label: m.scopeProject, disabled: activeContext === 'user', match: s => s.installedInProject || s.targetResults.some(t => t.physicalScope === 'project') || s.extra.some(t => t.scope === 'project') }],
+      ['dependency', { label: m.viaDependency, match: s => !!s.requiredBy.length }],
+    ]),
+    source: new Map(summaries.map(({ item }) => [item.sourceId, { label: sourceName(item.sourceId, locale), match: s => s.item.sourceId === item.sourceId }])),
   };
+  const search = query.trim().toLowerCase();
+  const hits = summaries.filter(s => !search || [s.displayName, s.shortDescription, s.item.pluginId, m[s.category],
+    sourceName(s.item.sourceId, locale)].join(' ').toLowerCase().includes(search));
+  const keys: Dimension[] = ['status', 'category', 'location', 'source'];
+  const matching = (except?: Dimension) => hits.filter(s => keys.every(k =>
+    k === except || (dimensions[k].get(filters[k] ?? '')?.match(s) ?? true)));
+  const visible = matching();
+  const names = new Map(summaries.map(s => [s.item.pluginId, s.displayName]));
+  const clear = () => { setFilters({}); setQuery(''); };
 
-  const baseItems = useMemo(
-    () => (mode === 'installed' ? summaries.filter((s) => s.installedInActiveScope) : summaries),
-    [mode, summaries],
-  );
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return baseItems.filter((entry) => {
-      if (scene !== 'all' && entry.scene !== scene) return false;
-      if (!q) return true;
-      const hay = `${entry.displayName} ${entry.shortDescription} ${entry.item.name} ${entry.item.pluginId}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [baseItems, scene, query]);
-
-  const updateCount = baseItems.filter((s) => s.visualState === 'update-available').length;
-  const attentionCount = baseItems.filter((s) => s.visualState === 'attention').length;
-
-  function renderActionButton(entry: PluginSummaryView): ReactElement {
-    if (entry.visualState === 'unknown') {
-      return (
-        <button
-          type="button"
-          className="btn btn-amber-soft btn-pill"
-          onClick={() => onOpenDetail(entry)}
-        >
-          {m.stateStatusUnknown}
-        </button>
-      );
+  function choices(key: Dimension, label: string, all: string) {
+    const rows = matching(key);
+    const group = dimensions[key];
+    const selected = group.has(filters[key] ?? '') ? filters[key] : '';
+    function button(value: string, text: string, choice?: Choice) {
+      const count = key === 'status' || key === 'category';
+      return <button type="button" key={value} className={key === 'status' ? 'seg-btn' : styles.pick}
+        disabled={choice?.disabled} title={choice?.disabled ? m.selectProject : undefined}
+        aria-pressed={selected === value} onClick={() => setFilters({ ...filters, [key]: value })}>
+        {text}{count && <span className={styles.count}>{choice ? rows.filter(choice.match).length : rows.length}</span>}
+      </button>;
     }
-    if (!entry.installedInActiveScope || entry.visualState === 'not-installed') {
-      return (
-        <button
-          type="button"
-          className="btn btn-accent-soft btn-pill"
-          onClick={() => onInstall(entry)}
-        >
-          {m.actionInstall}
-        </button>
-      );
-    }
-    if (entry.visualState === 'update-available') {
-      return (
-        <button
-          type="button"
-          className="btn btn-accent-soft btn-pill"
-          onClick={() => onUpdate(entry)}
-        >
-          {m.actionUpdate}
-        </button>
-      );
-    }
-    if (entry.visualState === 'attention') {
-      return (
-        <button
-          type="button"
-          className="btn btn-amber-soft btn-pill"
-          onClick={() => (entry.retryableTargets.length > 0 ? onRetry(entry) : onOpenDetail(entry))}
-        >
-          {entry.retryableTargets.length > 0 ? m.actionRetry : m.actionDetails}
-        </button>
-      );
-    }
-    return (
-      <button
-        type="button"
-        className="btn btn-soft btn-pill"
-        onClick={() => onOpenDetail(entry)}
-      >
-        {mode === 'installed' ? m.actionDetails : m.stateInstalled}
-      </button>
-    );
+    return <div role="group" aria-label={label} className={key === 'status' ? 'segmented'
+      : key === 'category' ? styles.categories : styles.picks}>
+      {button('', all)}
+      {Array.from(group, ([value, choice]) => button(value, choice.label, choice))}
+    </div>;
   }
 
-  return (
-    <section className={styles.inner}>
-      <header className={styles.head}>
-        <div className={styles.titleGroup}>
-          <h1 className={styles.title}>
-            {mode === 'explore' ? m.exploreTitle : m.installedTitle}
-          </h1>
-          <span className={styles.contextLabel}>{contextLabel}</span>
-        </div>
-        {mode === 'installed' && (updateCount > 0 || attentionCount > 0) ? (
-          <button type="button" className="btn btn-soft" onClick={onSyncAll}>
-            <Icon name="refresh" size="xs" />
-            <span>{m.syncAll}</span>
-          </button>
-        ) : null}
+  function card(s: PluginSummaryView) {
+    const { item, displayName, shortDescription, visualState, cleanup, installedAny, requiredBy } = s;
+    const unknown = visualState === 'unknown';
+    const install = !installedAny && !cleanup && !unknown && s.inCatalog;
+    const configure = !cleanup && !unknown && configurable.has(item.pluginId);
+    const label = unknown ? m.stateStatusUnknown : cleanup ? m.clean : install ? m.actionInstall : configure ? m.actionConfigure : m.actionView;
+    const tone = unknown || cleanup ? 'amber-soft' : install ? 'accent-soft' : configure ? 'soft' : 'quiet';
+    const owners = requiredBy.map(id => names.get(id) ?? id).join(locale === 'en' ? ', ' : '、');
+    const global = s.installedInUser || (!!owners && s.targetResults.some(t => t.physicalScope === 'user'));
+    const local = s.installedInProject || (!!owners && s.targetResults.some(t => t.physicalScope === 'project'));
+    return <article key={item.pluginId} className={styles.card} onClick={event => {
+      if (event.target instanceof Element && !event.target.closest('button') && !window.getSelection()?.toString()) onOpenDetail(s, 'overview');
+    }}>
+      <header>
+        <span className={styles.tile}><Icon name={iconForPlugin(item.name, s.kind)} size="plugin" /></span>
+        <button type="button" className={styles.name} onClick={() => onOpenDetail(s, 'overview')}>{displayName}</button>
+        {shouldShowOriginalLanguageNote(locale, item.i18n) && <small>{formatOriginalLanguageNote(locale, item.i18n?.defaultLocale)}</small>}
+        <button type="button" className={'btn btn-' + tone}
+          onClick={() => onOpenDetail(s, install ? 'install' : configure ? 'configure' : 'overview')}>
+          {configure && <Icon name="settings" size="xs" />}{label}
+          {tone === 'quiet' && <Icon name="chevronRight" size="xs" />}
+        </button>
       </header>
-
-      {loadError && baseItems.length > 0 ? (
-        <div className="notice-line notice-line-warn" role="alert">
-          <span className="notice-line-main">
-            <span className="status-dot status-dot-warn" aria-hidden="true" />
-            <span className="notice-line-text">
-              {loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed}
-            </span>
-          </span>
-          {onRefreshStatus ? (
-            <button type="button" className="notice-action" onClick={onRefreshStatus}>
-              {m.refresh}
-            </button>
-          ) : null}
+      <p>{shortDescription}</p>
+      <footer>
+        <div className={styles.state}>
+          {installedAny && <span><Icon name={global ? 'globe' : 'folder'} size="sm" />
+            {global && local ? m.scopeBoth : global ? m.scopeUser : m.scopeProject}</span>}
+          {owners && <span className={styles.dep}>{m.dependencyLabel.replace('{owners}', owners)}</span>}
+          {visualState !== 'healthy' && <span data-state={visualState}>{pluginLabel(s, locale)}</span>}
+          {s.hasUpdate && visualState === 'attention' && <span data-state="update-available">{m.pendingUpdate}</span>}
         </div>
-      ) : null}
-
-      {statusUnreadable ? (
-        <div className="notice-line notice-line-warn" role="alert">
-          <span className="notice-line-main">
-            <span className="status-dot status-dot-warn" aria-hidden="true" />
-            <span className="notice-line-text">
-              {m.noticeStatusUnknown}
-              {statusDiagnostics[0]?.code ? ` (${statusDiagnostics[0].code})` : ''}
-            </span>
-          </span>
-          {onRefreshStatus ? (
-            <button type="button" className="notice-action" onClick={onRefreshStatus}>
-              {m.refresh}
-            </button>
-          ) : null}
+        <div className={styles.origin}><Icon name="sources" size="xs" />{sourceName(item.sourceId, locale)}
+          <span>{item.version ? 'v' + item.version : m.unknownVersion}</span>
         </div>
-      ) : null}
+      </footer>
+    </article>;
+  }
 
-      {hasNoTargets ? (
-        <div className="notice-line notice-line-warn">
-          <span className="notice-line-main">
-            <span className="status-dot status-dot-warn" aria-hidden="true" />
-            <span className="notice-line-text">{m.noticeNoTargets}</span>
-          </span>
-          <button type="button" className="notice-action" onClick={onGoAgents}>
-            {m.goAgents}
-          </button>
-        </div>
-      ) : null}
-
-      {attentionCount > 0 ? (
-        <div className="notice-line notice-line-warn">
-          <span className="notice-line-main">
-            <span className="status-dot status-dot-warn" aria-hidden="true" />
-            <span className="notice-line-text">{m.noticeAttention}</span>
-          </span>
-          <button type="button" className="notice-action" onClick={onSyncAll}>
-            {m.syncAll}
-          </button>
-        </div>
-      ) : updateCount > 0 ? (
-        <div className="notice-line">
-          <span className="notice-line-main">
-            <span className="status-dot status-dot-update" aria-hidden="true" />
-            <span className="notice-line-text">{m.noticeUpdates}</span>
-          </span>
-          <button type="button" className="notice-action" onClick={onSyncAll}>
-            {m.syncAll}
-          </button>
-        </div>
-      ) : null}
-
-      <div className={styles.controls}>
-        <div className="segmented" role="group" aria-label={m.sceneAll}>
-          {SCENES.map((key) => (
-            <button
-              key={key}
-              type="button"
-              className="seg-btn"
-              aria-pressed={scene === key}
-              onClick={() => setScene(key)}
-            >
-              {sceneLabels[key]}
-            </button>
-          ))}
-        </div>
-
-        <label className={styles.searchWrap}>
-          <span className="sr-only">{m.searchAria}</span>
-          <Icon name="search" size="xs" className={styles.searchIcon} />
-          <input
-            type="search"
-            className={styles.searchInput}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={m.searchPlaceholder}
-            aria-label={m.searchAria}
-          />
-        </label>
+  return <section className={styles.inner}>
+    <header className={styles.head}>
+      <div><h1>{m.navPlugins}</h1>{project && <small>{m.scopeProject} · {project}</small>}</div>
+      <div>
+        <button type="button" className="btn btn-soft" disabled={loading || !!loadError || statusUnreadable} onClick={onSyncAll}>{m.syncAll}</button>
+        <button type="button" className="btn btn-quiet" disabled={checking || loading} onClick={onCheckUpdates}>
+          <Icon name="refresh" size="sm" />{checking ? m.checkingUpdates : m.sourceCheckOne}
+        </button>
       </div>
-
-      {loading && baseItems.length === 0 ? (
-        <div className="empty-state">
-          <p className="empty-desc">{m.loadingConsole}</p>
-        </div>
-      ) : loadError && baseItems.length === 0 ? (
-        <div className="empty-state" role="alert">
-          <p className="empty-title">{m.emptyStatusUnknownTitle}</p>
-          <p className="empty-desc">
-            {loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed}
-          </p>
-          {onRefreshStatus ? (
-            <button type="button" className="btn btn-soft" onClick={onRefreshStatus}>
-              {m.refresh}
-            </button>
-          ) : null}
-        </div>
-      ) : baseItems.length === 0 && mode === 'installed' ? (
-        statusUnreadable ? (
-          <div className="empty-state" role="alert">
-            <p className="empty-title">{m.emptyStatusUnknownTitle}</p>
-            <p className="empty-desc">
-              {m.emptyStatusUnknownDesc}
-              {statusDiagnostics[0]?.message ? ` ${statusDiagnostics[0].message}` : ''}
-            </p>
-            {onRefreshStatus ? (
-              <button type="button" className="btn btn-soft" onClick={onRefreshStatus}>
-                {m.refresh}
-              </button>
-            ) : null}
+    </header>
+    {updates}
+    {(statusUnreadable || loadError) && <div className="notice-line notice-line-warn" role="alert">
+      <div className="notice-line-text">{loadError ? loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed : m.noticeStatusUnknown}
+        <Diagnostics items={statusDiagnostics} locale={locale} />
+        {!!statusDiagnostics.length && <TechnicalDetails value={statusDiagnostics} locale={locale} />}
+      </div>
+      <button type="button" className="notice-action" onClick={onRefreshStatus}>{m.refresh}</button>
+    </div>}
+    {hasNoTargets && <div className="notice-line notice-line-warn">
+      <span>{m.noticeNoTargets}</span><button type="button" className="notice-action" onClick={onGoAgents}>{m.goAgents}</button>
+    </div>}
+    {loading && !summaries.length ? <PluginLoading locale={locale} /> : !summaries.length && (statusUnreadable || loadError)
+      ? <div className="empty-state"><p className="empty-title">{m.emptyStatusUnknownTitle}</p><p className="empty-desc">{m.emptyStatusUnknownDesc}</p></div>
+      : <>
+        <div className={styles.filters}>
+          <div className={styles.filterRow}>
+            {choices('status', m.installState, m.all)}
+            <label className={styles.search}><Icon name="search" size="sm" />
+              <input type="search" className="input" aria-label={m.searchAria} placeholder={m.searchPlaceholder}
+                value={query} onChange={e => setQuery(e.target.value)} />
+            </label>
           </div>
-        ) : (
-          <div className="empty-state">
-            <p className="empty-title">{m.emptyInstalledTitle}</p>
-            <p className="empty-desc">{m.emptyInstalledDesc}</p>
-            <button type="button" className="btn btn-primary" onClick={onGoExplore}>
-              {m.browseExplore}
-            </button>
+          {choices('category', m.category, m.allCategories)}
+          <div className={styles.filterRow}>
+            <div className={styles.by}>{m.locationFilter}{choices('location', m.locationFilter, m.all)}</div>
+            <div className={styles.by}>{m.sourceFilter}{choices('source', m.sourceFilter, m.allSources)}</div>
+            {(query || Object.values(filters).some(Boolean)) && <button type="button" className={styles.clear} onClick={clear}>
+              <Icon name="close" size="xs" />{m.clearFilter}
+            </button>}
           </div>
-        )
-      ) : filtered.length === 0 ? (
-        <div className="empty-state">
-          <p className="empty-title">{m.emptySearchTitle}</p>
+        </div>
+        {categories.map(category => {
+          const rows = visible.filter(s => s.category === category);
+          return rows.length ? <section key={category} className={styles.group}>
+            <h2>{m[category]}<small>{rows.length}</small></h2>
+            <div className={styles.grid}>{rows.map(card)}</div>
+          </section> : null;
+        })}
+        {!visible.length && <div className="empty-state"><p className="empty-title">{m.emptySearchTitle}</p>
           <p className="empty-desc">{m.emptySearchDesc}</p>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => {
-              setScene('all');
-              setQuery('');
-            }}
-          >
-            {m.clearFilter}
-          </button>
-        </div>
-      ) : (
-        <ul className={styles.grid}>
-          {filtered.map((entry) => {
-            const showFallback = shouldShowOriginalLanguageNote(locale, entry.item.i18n);
-            return (
-              <li key={entry.item.pluginId} className={styles.item}>
-                <button
-                  type="button"
-                  className={styles.itemMainBtn}
-                  onClick={() => onOpenDetail(entry)}
-                >
-                  <span className={styles.iconTile}>
-                    <Icon name={iconForPlugin(entry.item.name, entry.kind)} size="plugin" />
-                  </span>
-                  <span className={styles.itemText}>
-                    <span className={styles.itemTitleLine}>
-                      <span className={styles.itemTitle}>{entry.displayName}</span>
-                      {entry.visualState === 'update-available' ? (
-                        <span
-                          className="status-dot status-dot-update"
-                          title={m.stateUpdateAvailable}
-                        />
-                      ) : entry.visualState === 'attention' || entry.visualState === 'unknown' ? (
-                        <span
-                          className="status-dot status-dot-warn"
-                          title={entry.visualState === 'unknown' ? m.stateStatusUnknown : m.stateNeedsAttention}
-                        />
-                      ) : null}
-                      {showFallback ? (
-                        <span className={styles.fallbackNote}>
-                          {formatOriginalLanguageNote(locale, entry.item.i18n?.defaultLocale)}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className={styles.itemDesc}>{entry.shortDescription}</span>
-                  </span>
-                </button>
-                {renderActionButton(entry)}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
+          <button type="button" className="btn btn-soft" onClick={clear}>{m.clearFilter}</button>
+        </div>}
+      </>}
+  </section>;
 }

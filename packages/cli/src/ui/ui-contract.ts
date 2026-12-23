@@ -32,13 +32,13 @@ export interface UiStateV1 {
   locale: UiLocale | null;
   onboardingDismissed: boolean;
   recentProjects: StoredProjectHistoryEntry[];
-  lastActiveContext: ActiveWorkContextRef;
+  activeProjectRoot: string | null;
 }
 
 export interface UiStateSnapshot {
   uiState: UiStateV1;
   projects: ProjectHistoryEntry[];
-  activeContext: ActiveWorkContextRef;
+  activeProjectRoot: string | null;
   warning?: string;
 }
 
@@ -54,6 +54,49 @@ export interface FsListResponse {
   directories: string[];
   parentPath: string;
   isRepository: boolean;
+}
+
+export type PickDirectoryResult =
+  | { status: 'selected'; path: string; isRepository: boolean }
+  | { status: 'cancelled' }
+  | { status: 'unavailable'; reason: string };
+
+export interface PickDirectoryRequest {
+  prompt?: string;
+  initialDirectory?: string;
+}
+
+export interface RedactedProxyEndpointView {
+  url?: string;
+  httpProxy?: string;
+  httpsProxy?: string;
+  allProxy?: string;
+  noProxy?: string;
+  hasCredentials: boolean;
+}
+
+type ProxyAgent = Exclude<PlatformTarget, 'generic'>;
+type CustomProxyView = { mode: 'custom'; proxy: RedactedProxyEndpointView };
+
+export interface NetworkProxyView {
+  schemaVersion: 1;
+  kind: 'aw-network-proxy';
+  global: { mode: 'inherit' } | CustomProxyView;
+  agents: Partial<Record<ProxyAgent, { mode: 'inherit-global' | 'direct' } | CustomProxyView>>;
+}
+
+export type NetworkProxyRequest =
+  | { mode: 'unset' | 'inherit'; agent?: ProxyAgent }
+  | { mode: 'direct' | 'inherit-global'; agent: ProxyAgent }
+  | { mode: 'custom'; agent?: ProxyAgent; proxy: Omit<RedactedProxyEndpointView, 'hasCredentials'> };
+
+export interface RecommendedCliCommand {
+  id: string;
+  command: string;
+  titleKey: string;
+  descriptionKey: string;
+  category: 'inspect' | 'sync' | 'cleanup' | 'source';
+  params?: Record<string, string>;
 }
 
 export interface DiagnosticSubject {
@@ -138,7 +181,13 @@ export interface CliReceipt<TData extends object = Record<string, unknown>> {
 
 export type TargetAvailabilityState = 'available' | 'missing' | 'unsupported' | 'unknown' | 'notApplicable';
 
+export type HostEntry =
+  | { kind: 'cli'; executable: string; configRoot: string }
+  | { kind: 'directory'; configRoot: string }
+  | { kind: 'generic'; root: string };
+
 export interface TargetAvailabilityEntry {
+  minimumVersion?: string | null;
   id: PlatformTarget;
   platform?: PlatformTarget;
   displayName?: string;
@@ -148,6 +197,7 @@ export interface TargetAvailabilityEntry {
   installations?: Array<{
     id?: string;
     product?: string;
+    entry?: HostEntry | null;
     version?: string | null;
     availability?: TargetAvailabilityState;
     reasonCodes?: string[];
@@ -210,6 +260,46 @@ export type RootSummaryState =
 
 export type RootSatisfactionState = 'satisfied' | 'pending' | 'not-applicable' | 'unknown';
 
+export interface StatusProviderAssessment {
+  readonly expectedVersion?: string;
+  readonly physicalScope?: 'user' | 'project';
+  readonly deployments?: ReadonlyArray<{
+    installedVersion?: string;
+    platformObservation?: { after: { nativeIdentity: { sourceLocation: string } | null } };
+  }>;
+}
+
+export type DependencyStatus =
+  | { readonly kind: 'bound'; readonly pluginId: string; readonly providerScope: 'user' | 'project';
+    readonly viaPath: readonly string[]; readonly assessment: StatusProviderAssessment }
+  | { readonly kind: 'unbound'; readonly pluginId: string; readonly viaPath: readonly string[];
+    readonly reasonCode: string; readonly diagnostic: Diagnostic };
+
+export interface ResidualConfigEntry {
+  pluginId: string;
+  sourceId: string;
+  pluginName: string;
+  layers: Array<'common' | PlatformTarget>;
+  hasSensitive: boolean;
+  configState: 'valid' | 'invalid';
+}
+
+export type DependencyInstallation = DependencyInstallationEntry;
+
+export interface DependencyInstallationEntry {
+  pluginId: string;
+  requiredBy: string[];
+  targetResults: Array<{
+    target: PlatformTarget | null;
+    physicalScope: 'user' | 'project';
+    summary: RootSummaryState;
+    installedVersion: string | null;
+    expectedVersion: string | null;
+    blockerCodes: string[];
+    deliveryPath: string | null;
+  }>;
+}
+
 export interface RootTargetStatus {
   readonly pluginId: string;
   readonly requirementScope: 'user' | 'project';
@@ -218,11 +308,8 @@ export interface RootTargetStatus {
   readonly summary: RootSummaryState;
   readonly satisfaction?: RootSatisfactionState;
   readonly blockerCodes: readonly string[];
-  readonly own?: {
-    expectedVersion?: string;
-    physicalScope?: 'user' | 'project';
-    deployments?: ReadonlyArray<{ installedVersion?: string }>;
-  } | null;
+  readonly own?: StatusProviderAssessment | null;
+  readonly dependencies?: readonly DependencyStatus[];
 }
 
 export interface StatusInventoryEntry {
@@ -270,6 +357,17 @@ export interface PluginStatusData {
     exclusions?: Array<{ pluginId: string; target: PlatformTarget }> | null;
   };
   inventory: StatusInventoryEntry[] | null;
+  dependencyInstallations?: DependencyInstallationEntry[];
+  residualConfigs?: ResidualConfigEntry[];
+  extraObserved?: Array<{
+    pluginId: string;
+    target: PlatformTarget | null;
+    scope: 'user' | 'project';
+    delivery: { kind: 'native'; platform: PlatformTarget } | { kind: 'agent-skills'; provider: 'aw'; agentId: 'generic' } | null;
+    observation: 'verified' | 'missing' | 'unknown';
+    content: 'absent' | 'satisfied' | 'drifted' | 'conflict' | 'unknown';
+    assessment?: StatusProviderAssessment;
+  }>;
   commandPlugins?: CommandPluginStatusEntry[];
   allSatisfied?: boolean | null;
   inSync?: boolean | null;
@@ -301,7 +399,7 @@ export interface PluginShowData extends PluginCatalogItem {
 export interface PluginDetailResponse {
   show: CliReceipt<PluginShowData>;
   status: CliReceipt<PluginStatusData>;
-  commands: string[];
+  commands: RecommendedCliCommand[];
 }
 
 export type LifecycleExecutionState = 'not-run' | 'no-op' | 'applied' | 'partial' | 'failed';
@@ -407,6 +505,10 @@ export interface SourceStatusData {
   complete?: boolean;
 }
 
+export interface SourcesResponse extends CliReceipt<SourceStatusData> {
+  commands: RecommendedCliCommand[];
+}
+
 export interface SourceMutationData {
   dryRun?: boolean;
   sourceId?: string;
@@ -461,6 +563,22 @@ export interface ConfigProfilePluginEntryDto {
   binding: { kind: 'source'; sourceIdentity: string };
   common?: ConfigProfileLayerPatchDto;
   platforms?: Partial<Record<PlatformTarget, ConfigProfileLayerPatchDto>>;
+}
+
+export type MultiLayerConfigPatchPayload = {
+  layers: Pick<ConfigProfilePluginEntryDto, 'common' | 'platforms'>;
+};
+
+export type PluginConfigPatchRequest = ContextQuery & { apply?: boolean; yes?: boolean; scriptTimeoutMs?: number } & (
+  | (MultiLayerConfigPatchPayload & { platform?: never; set?: never; unset?: never })
+  | (ConfigProfileLayerPatchDto & { platform?: PlatformTarget; layers?: never })
+);
+
+export interface TargetExclusionRequest extends ContextQuery {
+  action: 'exclude' | 'include';
+  pluginId: string;
+  target: PlatformTarget;
+  yes?: boolean;
 }
 
 export interface ConfigProfileDocumentDto {
@@ -613,27 +731,23 @@ export interface ConfigProfileApplyData {
   confirmation?: Confirmation | null;
 }
 
-export type ConfigProfileApplyProgressEventDto =
-  | {
-    event: 'progress';
-    protocol: 'aw.progress.v1';
-    operationId: string;
-    stage: 'preflight' | 'writing';
-    state: 'running' | 'completed' | 'failed';
-  }
-  | {
-    event: 'progress';
-    protocol: 'aw.progress.v1';
-    operationId: string;
-    stage: 'target';
-    target: PlatformTarget;
-    state: 'pending' | 'running' | 'completed' | 'failed' | 'blocked';
-    message?: string;
-  };
+export interface OperationProgressFrame {
+  protocol: 'aw.progress.v1';
+  event: 'progress';
+  operationId: string;
+  operationKind: 'lifecycle' | 'source' | 'config' | 'profile' | 'target' | 'command-package';
+  stage: 'preflight' | 'source-sync' | 'config-write' | 'deliver' | 'cleanup' | 'verify';
+  pluginId?: string;
+  target?: PlatformTarget;
+  status: 'pending' | 'running' | 'done' | 'failed' | 'blocked';
+  current?: number;
+  total?: number;
+  detailKey?: string;
+}
 
-export type ConfigProfileApplyStreamFrame =
-  | ConfigProfileApplyProgressEventDto
-  | { event: 'result'; receipt: CliReceipt<ConfigProfileApplyData> }
+export type OperationStreamFrame<T extends object = Record<string, unknown>> =
+  | OperationProgressFrame
+  | { event: 'result'; receipt: CliReceipt<T & { operationId?: string }> }
   | { event: 'error'; code: string; status: number; message?: string };
 
 export interface CommandPackageSyncData {

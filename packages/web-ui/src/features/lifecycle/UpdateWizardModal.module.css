@@ -1,0 +1,44 @@
+.timeline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 0 22px;
+  color: var(--muted);
+}
+
+.stage {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: var(--text-meta);
+}
+
+.marker {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--control-border);
+  font-weight: 600;
+}
+
+.stage[aria-current="step"] { color: var(--accent-press); font-weight: 600; }
+
+.stage[aria-current="step"] .marker, .done {
+  color: white;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.connector { height: 1px; background: var(--control-border); flex: 1; }
+.changes { margin: 12px 0 6px; }
+.version { font: var(--text-meta)/1.4 var(--font-mono); }
+.changes label { min-width: 0; }
+.changes label span { min-width: 0; }
+
+@media (max-width: 690px) {
+  .timeline { flex-wrap: wrap; }
+  .connector { display: none; }
+}

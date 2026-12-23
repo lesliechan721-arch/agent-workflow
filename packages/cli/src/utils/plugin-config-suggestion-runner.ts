@@ -21,6 +21,8 @@ import {
   redactPluginScriptOutput,
 } from './plugin-scripts.js';
 import { readSafeOperationError } from './safe-operation-diagnostic.js';
+import { collectSensitiveTokenRepresentations } from './sensitive-content.js';
+import { observeNetworkProxy, proxySecrets, resolveProxyEnvironment } from './network-proxy.js';
 import { readEnvironmentValue } from './state-paths.js';
 
 const MAX_STDOUT_BYTES = 1024 * 1024;
@@ -98,6 +100,7 @@ type ProjectionOptions = {
   hint?: string;
   mode: 'cache' | 'field';
   targets?: readonly string[];
+  proxyCredentials?: readonly string[];
   isValidValue?: (value: PluginConfigScalar) => boolean;
   isValidPatch?: (patch: ObjectSuggestionPatch) => boolean;
   normalizePatch?: (patch: ObjectSuggestionPatch) => ObjectSuggestionPatch;
@@ -168,10 +171,24 @@ export function projectConfigSuggestionsResponse(
 
   // Redact after stripping control sequences so they cannot split a token.
   const tokens = [...new Set(sensitiveValues.flatMap((value) => [value, stripUnsafeCharacters(value)]))];
-  const sanitize = (value: string): string => redactPluginScriptOutput(stripUnsafeCharacters(value), tokens);
+  const credentials = collectSensitiveTokenRepresentations((options.proxyCredentials ?? []).map(stripUnsafeCharacters));
+  // Match short credentials only as standalone tokens, never inside a model ID.
+  const patterns = credentials.map(secret => {
+    const literal = secret.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    return secret.length < 4 ? `(?<!\\w)${literal}(?!\\w)` : literal;
+  });
+  // redactPluginScriptOutput already masked userinfo. Match the resulting
+  // address first so a credential like "https" cannot rewrite the scheme.
+  const maskedAddress = /(\b\w+:\/\/\*{3}@(?:\[[\da-fA-F:.]+\]|[\w.-]+)(?::\d+)?)/u;
+  const proxyPattern = patterns.length ? new RegExp([maskedAddress.source, ...patterns].join('|'), 'gu') : undefined;
+  const sanitizeConfig = (value: string): string => redactPluginScriptOutput(stripUnsafeCharacters(value), tokens);
+  const sanitize = (value: string): string => {
+    const text = sanitizeConfig(value);
+    return proxyPattern ? text.replace(proxyPattern, (_, address) => address ?? '[REDACTED]') : text;
+  };
   // Reject a candidate instead of changing what applying it would save.
   const safeScalar = (value: unknown): value is PluginConfigScalar => isScalar(value)
-    && (typeof value === 'string' ? sanitize(value) === value : !tokens.includes(String(value)));
+    && (typeof value === 'string' ? sanitize(value) === value : !tokens.includes(String(value)) && !credentials.includes(String(value)));
   const safePatchValue = (value: unknown): value is PluginConfigScalar | PluginConfigScalarArray => {
     if (safeScalar(value)) return true;
     if (!Array.isArray(value) || value.length > PLUGIN_CONFIG_ARRAY_MAX_ITEMS) return false;
@@ -211,7 +228,7 @@ export function projectConfigSuggestionsResponse(
   } else {
     const allowedTargets = new Set(options.targets);
     const safeKey = (key: unknown): key is string => typeof key === 'string'
-      && allowedTargets.has(key) && sanitize(key) === key;
+      && allowedTargets.has(key) && sanitizeConfig(key) === key;
     const patch = (item: Record<string, unknown>): ObjectSuggestionPatch | undefined => {
       if ((item.set !== undefined && (!isRecord(item.set)
           || Object.entries(item.set).some(([key, value]) => !safeKey(key) || !safePatchValue(value))))
@@ -353,6 +370,7 @@ export async function runPluginConfigSuggestions(options: {
     return unavailable('configSuggestionsTimeoutInvalid', 'The config suggestions timeout is outside the supported range.');
   }
 
+  let proxyCredentials: string[];
   let result: Awaited<ReturnType<typeof defaultPluginProcessRunner.run>>;
   try {
     const bundleRoot = await realpath(request.providerPlugin.rootDir);
@@ -367,10 +385,15 @@ export async function runPluginConfigSuggestions(options: {
     }
     assertNoSensitiveConfigValues([request.dependencyValues, request.providerConfigValues], sensitiveValues,
       'Config suggestions input contains a sensitive config value.');
-    const env = Object.fromEntries(Object.entries(options.env).filter(([key]) => !/^AW_/iu.test(key)));
+    const config = await observeNetworkProxy(options.env);
+    const base = Object.fromEntries(Object.entries(options.env).filter(([key]) => !/^AW_/iu.test(key)));
+    const env = resolveProxyEnvironment(base, config);
+    proxyCredentials = proxySecrets(env, config);
     const evalProcessMarker = readEnvironmentValue(options.env, EVAL_PROCESS_MARKER);
     if (evalProcessMarker !== undefined) env[EVAL_PROCESS_MARKER] = evalProcessMarker;
     const commandHost = await resolveSuggestionCommandHost(options.env);
+    // Adapter probes need the same home after the script boundary strips inherited AW controls.
+    if (commandHost && config && Object.keys(config.agents).length) env.AW_COMMAND_PROXY_HOME = commandHost.awHome;
     const invocation = buildNodeScriptInvocation({
       entryPath,
       cwd: bundleRoot,
@@ -400,6 +423,7 @@ export async function runPluginConfigSuggestions(options: {
   }
   try {
     return projectConfigSuggestionsResponse(JSON.parse(result.stdout), sensitiveValues, {
+      proxyCredentials,
       kind: request.kind, mode: 'cache', ...(request.kind === 'object' ? { targets: request.targets } : {}),
     });
   } catch {

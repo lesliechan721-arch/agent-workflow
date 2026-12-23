@@ -2634,7 +2634,10 @@ function normalizeCatalogManifestEntry(
     kind,
     version: assertStrictSemVer(input.version, `${fieldName}.version`),
     description: ensureString(input.description, `${fieldName}.description`),
-    category: ensureString(input.category, `${fieldName}.category`),
+    // Preserve legacy labels for marketplace comparisons. Only absent or blank labels need a fallback.
+    category: input.category === undefined || (typeof input.category === 'string' && !input.category.trim())
+      ? 'other'
+      : ensureString(input.category, `${fieldName}.category`),
     strict: ensureBoolean(input.strict, `${fieldName}.strict`),
     policy: normalizeMarketplacePolicy(input.policy, `${fieldName}.policy`),
     dependencies: input.dependencies === undefined

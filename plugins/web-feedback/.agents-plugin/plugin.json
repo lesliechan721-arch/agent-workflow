@@ -15,7 +15,7 @@
     "generic"
   ],
   "marketplace": {
-    "category": "workflow",
+    "category": "utilities",
     "tags": ["web", "feedback", "prototyping"],
     "strict": true,
     "policy": {

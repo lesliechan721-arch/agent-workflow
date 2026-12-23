@@ -1,3 +1,4 @@
+import { EffectReview } from '../lifecycle/OperationFeedback.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 
 import {
@@ -11,7 +12,7 @@ import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type {
   ActiveWorkContextRef,
   ConfigProfileApplyData,
-  ConfigProfileApplyProgressEventDto,
+  OperationProgressFrame,
   ConfigProfilePreviewCommandPackageDto,
   ConfigProfilePreviewTargetDto,
   ConfigProfileSummaryDto,
@@ -22,7 +23,6 @@ import type {
   UiLocale,
 } from '../../types.ts';
 import {
-  formatConfirmationEffectMessage,
   formatProfileCodeMessage,
   formatProfileDiagnosticMessage,
   splitPluginId,
@@ -43,7 +43,6 @@ interface AgentLiveState {
   target: PlatformTarget;
   plugins: string[];
   state: 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'saved-only' | 'no-op';
-  message?: string;
 }
 
 interface StandaloneCommandTarget {
@@ -437,7 +436,7 @@ export function ProfileSwitchModal({
         setAgentRows((prev) =>
           prev.map((row) =>
             row.state === 'failed' || row.state === 'blocked' || row.state === 'saved-only'
-              ? { ...row, state: 'pending', message: undefined }
+              ? { ...row, state: 'pending' }
               : row,
           ),
         );
@@ -445,38 +444,25 @@ export function ProfileSwitchModal({
 
       let writeOrApplyStarted = false;
 
-      const handleProgress = (ev: ConfigProfileApplyProgressEventDto): void => {
+      const handleProgress = (ev: OperationProgressFrame): void => {
         if (!mountedRef.current || mySeq !== seqRef.current) return;
         if (ev.stage === 'preflight') {
           setStageNote(pm.switchStagePreflight);
-          if (ev.state === 'completed') {
+          if (ev.status === 'done') {
             writeOrApplyStarted = true;
           }
-        } else if (ev.stage === 'writing') {
+        } else if (ev.stage === 'config-write') {
           writeOrApplyStarted = true;
           setStageNote(pm.switchStageWriting);
-        } else if (ev.stage === 'target') {
+        } else if (ev.stage === 'deliver') {
           writeOrApplyStarted = true;
           setStageNote(mode === 'apply-only' ? pm.switchStageRetrying : pm.switchStageApplying);
-          setAgentRows((prev) => {
-            const exists = prev.some((r) => r.target === ev.target);
-            if (!exists) {
-              return [
-                ...prev,
-                {
-                  target: ev.target,
-                  plugins: [],
-                  state: ev.state,
-                  message: ev.message,
-                },
-              ];
-            }
-            return prev.map((row) =>
-              row.target === ev.target
-                ? { ...row, state: ev.state, message: ev.message ?? row.message }
-                : row,
-            );
-          });
+          const { target } = ev;
+          if (!target) return;
+          const state = ev.status === 'done' ? 'completed' : ev.status;
+          setAgentRows((prev) => prev.some(row => row.target === target)
+            ? prev.map(row => row.target === target ? { ...row, state } : row)
+            : [...prev, { target, plugins: [], state }]);
         }
       };
 
@@ -1283,18 +1269,8 @@ export function ProfileSwitchModal({
           ) : null}
 
           {upgradePlan && upgradePlan.effects.length > 0 ? (
-            <>
-              <div className={styles.modalSectionHead}>
-                <span className={styles.modalSectionTitle}>{pm.switchEffectsTitle}</span>
-              </div>
-              <ul className={styles.breakdownList}>
-                {upgradePlan.effects.map((eff, idx) => (
-                  <li key={`${eff.code}-${idx}`}>
-                    {formatConfirmationEffectMessage(eff, locale, pluginDisplayNames)}
-                  </li>
-                ))}
-              </ul>
-            </>
+            <EffectReview locale={locale} effects={upgradePlan.effects} pluginDisplayNames={pluginDisplayNames}
+              disclosed={['upgradePlugin', 'upgradeCommandPackage']} />
           ) : null}
         </>
       ) : (
@@ -1522,18 +1498,8 @@ export function ProfileSwitchModal({
           ) : null}
 
           {previewData?.confirmation?.effects?.length && phase === 'ready' ? (
-            <>
-              <div className={styles.modalSectionHead}>
-                <span className={styles.modalSectionTitle}>{pm.switchEffectsTitle}</span>
-              </div>
-              <ul className={styles.breakdownList}>
-                {previewData.confirmation.effects.map((eff, idx) => (
-                  <li key={`${eff.code}-${idx}`}>
-                    {formatConfirmationEffectMessage(eff, locale, pluginDisplayNames)}
-                  </li>
-                ))}
-              </ul>
-            </>
+            <EffectReview locale={locale} effects={previewData.confirmation.effects} pluginDisplayNames={pluginDisplayNames}
+              disclosed={['writeConfig', 'writePluginConfig', 'refreshTarget']} />
           ) : null}
 
           {diagnostics.length > 0 && phase !== 'ready' ? (

@@ -1,9 +1,13 @@
 import { useEffect, useState, type ReactElement } from 'react';
-
-import { ApiClientError, type ApiClient } from '../../api/apiClient.ts';
+import type { ApiClient } from '../../api/apiClient.ts';
+import { Icon } from '../../components/Icons.tsx';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
-import type { PlatformTarget, TargetAvailabilityEntry, UiLocale } from '../../types.ts';
+import type { CliReceipt, NetworkProxyRequest, NetworkProxyView, PlatformTarget, TargetAvailabilityEntry, UiLocale } from '../../types.ts';
+import { LatestAsyncTask } from '../../utils/latestAsyncTask.ts';
+import { OperationProgressModal, type PendingOperationSpec } from '../lifecycle/OperationProgressModal.tsx';
+import { availabilityLabel, installationStatus, needsConfirmation } from './agentAvailability.ts';
+import { ProxyEditor } from './ProxyEditor.tsx';
 import styles from './AgentsView.module.css';
 
 interface AgentsViewProps {
@@ -13,236 +17,171 @@ interface AgentsViewProps {
   apiClient: ApiClient;
   onBusyChange?: (busy: boolean) => void;
   onTargetsUpdated: () => Promise<void>;
-  onRequestSync: () => void;
 }
 
-const FORCE_REQUIRED_STATES = new Set(['missing', 'unsupported', 'unknown']);
+type Installation = NonNullable<TargetAvailabilityEntry['installations']>[number];
+
+function isProxyView(data: CliReceipt<NetworkProxyView>['result']['data']): data is NetworkProxyView {
+  return data.kind === 'aw-network-proxy' && data.schemaVersion === 1;
+}
+
+function proxyResult({ result }: CliReceipt<NetworkProxyView>): NetworkProxyView {
+  if (result.status !== 'success' || !isProxyView(result.data)) throw new Error();
+  return result.data;
+}
+
+function productName(product: Installation, locale: UiLocale) {
+  if (product.product === 'app' || product.entry?.kind === 'directory') return getMessages(locale).agentDesktop;
+  if (product.product === 'cli' || product.entry?.kind === 'cli') return 'CLI';
+}
+
+function Detection({ target, product, locale }: {
+  target: TargetAvailabilityEntry;
+  product?: Installation;
+  locale: UiLocale;
+}) {
+  const m = getMessages(locale);
+  const { label, hint, status } = installationStatus(target, locale, product);
+  const entry = product?.entry;
+  const form = product && productName(product, locale);
+  return <div className={styles.info}>
+    <div className={styles.between}>
+      <span className={styles.flag} data-status={status}>{label}</span>
+      <span>
+        {form && (target.installations?.length ?? 0) > 1 && form + ' · '}
+        {product?.version && <code>v{product.version}</code>}
+        {target.minimumVersion && <>
+          {product?.version && ' · '}{m.agentMinimum} <code>v{target.minimumVersion}</code>
+        </>}
+      </span>
+    </div>
+    {hint && <p data-status={status}>{hint}</p>}
+    {target.id === 'generic' && <p>{m.agentGenericDesc}</p>}
+    {entry?.kind === 'cli' && <p>{m.agentExecutable} <code>{entry.executable}</code></p>}
+    {entry && <p>{m.agentFolder} <code>{entry.kind === 'generic' ? entry.root : entry.configRoot}</code></p>}
+  </div>;
+}
 
 export function AgentsView({
-  locale,
-  targets,
-  loading,
-  apiClient,
-  onBusyChange,
-  onTargetsUpdated,
-  onRequestSync,
+  locale, targets, loading, apiClient, onBusyChange, onTargetsUpdated,
 }: AgentsViewProps): ReactElement {
   const m = getMessages(locale);
-  const [draft, setDraft] = useState<PlatformTarget[]>([]);
-  const [dirty, setDirty] = useState(false);
+  const [draft, setDraft] = useState<PlatformTarget[]>();
+  const [pending, setPending] = useState<TargetAvailabilityEntry>();
+  const [operation, setOperation] = useState<PendingOperationSpec | null>(null);
+  const [proxy, setProxy] = useState<NetworkProxyView | 'failed'>();
+  const [retry, setRetry] = useState(0);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [savedPromptSync, setSavedPromptSync] = useState(false);
-  const [pendingForceTarget, setPendingForceTarget] = useState<TargetAvailabilityEntry | null>(null);
+  const selection = draft ?? targets.filter(t => t.selected).map(t => t.id);
+  const changed = targets.filter(t => t.selected !== selection.includes(t.id));
 
   useEffect(() => {
-    const initial = targets.filter((t) => t.selected).map((t) => t.id);
-    setDraft(initial);
-    setDirty(false);
-  }, [targets]);
+    const task = new LatestAsyncTask();
+    void task.run(signal => apiClient.getProxy(signal).then(proxyResult), {
+      onSuccess: setProxy,
+      onError: () => setProxy('failed'),
+    });
+    return () => task.dispose();
+  }, [apiClient, retry]);
 
-  function availabilityText(entry: TargetAvailabilityEntry): string {
-    if (entry.id === 'generic') return m.agentGenericDesc;
-    switch (entry.availability) {
-      case 'available':
-        return m.agentDetected;
-      case 'missing':
-        return m.agentNotDetected;
-      case 'unsupported':
-        return m.agentUnsupported;
-      case 'unknown':
-        return m.agentUnknown;
-      default:
-        return '';
-    }
-  }
-
-  function handleToggle(entry: TargetAvailabilityEntry): void {
-    setSavedPromptSync(false);
-    setError(null);
-    const isCurrentlyOn = draft.includes(entry.id);
-    if (isCurrentlyOn) {
-      // Unchecking NEVER pops a dangerous confirmation
-      setDraft((prev) => prev.filter((id) => id !== entry.id));
-      setDirty(true);
-      return;
-    }
-    const wasOriginallySelected = entry.selected;
-    // Newly selecting missing/unsupported/unknown requires secondary confirm
-    // Selecting `generic` (`notApplicable`) or `available` requires NO dangerous confirm
-    if (!wasOriginallySelected && FORCE_REQUIRED_STATES.has(entry.availability)) {
-      setPendingForceTarget(entry);
-      return;
-    }
-    setDraft((prev) => [...prev, entry.id]);
-    setDirty(true);
-  }
-
-  function confirmForceTarget(): void {
-    if (!pendingForceTarget) return;
-    setDraft((prev) =>
-      prev.includes(pendingForceTarget.id) ? prev : [...prev, pendingForceTarget.id],
-    );
-    setDirty(true);
-    setPendingForceTarget(null);
-  }
-
-  async function handleSave(): Promise<void> {
-    onBusyChange?.(true);
+  async function saveProxy(request: NetworkProxyRequest) {
     setSaving(true);
-    setError(null);
+    onBusyChange?.(true);
     try {
-      const needsForce = draft.some((id) => {
-        const entry = targets.find((t) => t.id === id);
-        return entry ? FORCE_REQUIRED_STATES.has(entry.availability) : false;
-      });
-      const receipt = await apiClient.setTargets({
-        context: 'user',
-        targets: draft,
-        ...(needsForce ? { force: true } : {}),
-      });
-      if (receipt.result.status === 'blocked' || receipt.result.status === 'failed') {
-        setError(receipt.result.diagnostics[0]?.message ?? m.errRequestFailed);
-      } else {
-        setDirty(false);
-        setSavedPromptSync(true);
-        await onTargetsUpdated();
-      }
-    } catch (err) {
-      const code = err instanceof ApiClientError ? err.code : 'requestFailed';
-      setError(
-        code === 'writeInProgress'
-          ? m.errWriteInProgress
-          : code === 'sessionShuttingDown'
-            ? m.errShuttingDown
-            : m.errRequestFailed,
-      );
+      setProxy(proxyResult(await apiClient.putProxy(request)));
     } finally {
-      onBusyChange?.(false);
       setSaving(false);
+      onBusyChange?.(false);
     }
   }
 
-  return (
-    <section className={styles.inner}>
-      <header className={styles.head}>
-        <h1 className={styles.title}>{m.agentsTitle}</h1>
-      </header>
-      <p className={styles.desc}>{m.agentsDesc}</p>
+  function toggle(target: TargetAvailabilityEntry) {
+    if (selection.includes(target.id)) setDraft(selection.filter(id => id !== target.id));
+    else if (!target.selected && needsConfirmation(target.availability)) setPending(target);
+    else setDraft([...selection, target.id]);
+  }
 
-      {savedPromptSync ? (
-        <div className="notice-line">
-          <span className="notice-line-text">{m.agentsSyncPrompt}</span>
-          <button
-            type="button"
-            className="notice-action"
-            onClick={() => {
-              setSavedPromptSync(false);
-              onRequestSync();
-            }}
-          >
-            {m.syncAll}
-          </button>
-        </div>
-      ) : null}
+  function review() {
+    const force = changed.some(t => !t.selected && needsConfirmation(t.availability));
+    const request = { context: 'user', targets: selection, apply: true, ...(force && { force: true }) } as const;
+    setOperation({
+      kind: 'custom', level: 'L1', title: m.agentsReview,
+      summary: changed.map(t => (t.selected ? m.agentsDisable : m.agentsEnable) + ' ' + TARGET_DISPLAY_NAMES[t.id][locale]).join(' · '),
+      preview: signal => apiClient.previewTargets(request, signal),
+      execute: (confirmed, signal, progress) => apiClient.setTargets(
+        confirmed ? { ...request, yes: true } : request, signal, progress),
+    });
+  }
 
-      {error ? (
-        <div className="notice-line notice-line-danger" role="alert">
-          <span className="notice-line-text">{error}</span>
-        </div>
-      ) : null}
+  const editor = proxy && proxy !== 'failed' ? { locale, view: proxy, busy: saving, onSave: saveProxy } : null;
+  return <section className={styles.inner}>
+    <header className={styles.head}>
+      <h1>{m.agentsTitle}</h1>
+      <div className={styles.row}>
+        {changed.length ? <>
+          <button type="button" className="btn btn-quiet" onClick={() => setDraft(undefined)}>{m.cancel}</button>
+          <button type="button" className="btn btn-primary" disabled={saving || loading} onClick={review}>{m.agentsSave}</button>
+        </> : <button type="button" className="btn btn-quiet" disabled={loading || saving}
+          onClick={() => void onTargetsUpdated()}><Icon name="refresh" size="sm" />{m.agentsDetect}</button>}
+      </div>
+    </header>
 
-      {loading && targets.length === 0 ? (
-        <p className="field-hint">{m.onboardDetecting}</p>
-      ) : (
-        <ul className={styles.list}>
-          {targets.map((entry) => {
-            const checked = draft.includes(entry.id);
-            const name = TARGET_DISPLAY_NAMES[entry.id]?.[locale] ?? entry.displayName ?? entry.id;
-            return (
-              <li key={entry.id} className={styles.row}>
-                <div className={styles.rowText}>
-                  <div className={styles.rowTitle}>{name}</div>
-                  <div className={styles.rowMeta}>{availabilityText(entry)}</div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={checked}
-                  aria-label={name}
-                  className="switch-btn"
-                  disabled={saving}
-                  onClick={() => handleToggle(entry)}
-                >
-                  <span className="switch-track">
-                    <span className="switch-thumb" />
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+    {editor ? <ProxyEditor {...editor} /> : <div className={styles.proxy} role="status">
+      {proxy === 'failed' ? <>
+        {m.proxyLoadFailed}
+        <button type="button" className="btn btn-quiet" onClick={() => {
+          setProxy(undefined);
+          setRetry(n => n + 1);
+        }}>{m.proxyRetry}</button>
+      </> : m.loadingConsole}
+    </div>}
 
-      {dirty ? (
-        <div className={styles.actions}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={saving}
-            onClick={() => void handleSave()}
-          >
-            {saving ? m.onboardSaving : m.agentsSave}
-          </button>
-          <button
-            type="button"
-            className="btn btn-quiet"
-            disabled={saving}
-            onClick={() => {
-              setDraft(targets.filter((t) => t.selected).map((t) => t.id));
-              setDirty(false);
-              setError(null);
-            }}
-          >
-            {m.cancel}
-          </button>
-        </div>
-      ) : null}
+    {loading && targets.length === 0 ? <p className="field-hint">{m.onboardDetecting}</p> :
+      <div className={styles.agentGrid}>
+        {targets.map(target => {
+          const name = TARGET_DISPLAY_NAMES[target.id][locale];
+          const products = target.installations ?? [];
+          const kinds = new Set(products.map(p => productName(p, locale)));
+          const description = ['CLI', m.agentDesktop].filter(label => kinds.has(label)).join(' + ');
+          return <article className={styles.agent} key={target.id} aria-label={name}>
+            <header className={styles.row}>
+              <span className={styles.tile}>
+                <Icon name={target.id === 'generic' ? 'folder' : kinds.has(m.agentDesktop) ? 'screen' : 'pluginCommand'} />
+              </span>
+              <div className={styles.identity}>
+                <h3>{name}</h3>
+                {description && <small>{description}</small>}
+              </div>
+              <button type="button" role="switch" aria-label={name} className="switch-btn"
+                disabled={loading || saving} aria-checked={selection.includes(target.id)} onClick={() => toggle(target)}>
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </button>
+            </header>
+            {products.length ? products.map((product, index) => (
+              <Detection key={product.id ?? index} target={target} product={product} locale={locale} />
+            )) : <Detection target={target} locale={locale} />}
+            {target.id !== 'generic' && editor && <ProxyEditor {...editor} agent={target.id} />}
+          </article>;
+        })}
+      </div>}
 
-      <ModalDialog
-        open={Boolean(pendingForceTarget)}
-        title={m.agentForceConfirmTitle}
-        closeLabel={m.close}
-        onClose={() => setPendingForceTarget(null)}
-        footer={
-          <>
-            <button
-              type="button"
-              className="btn btn-soft"
-              autoFocus
-              onClick={() => setPendingForceTarget(null)}
-            >
-              {m.cancel}
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={confirmForceTarget}
-            >
-              {m.agentForceConfirmAction}
-            </button>
-          </>
-        }
-      >
-        <p className="modal-copy">{m.agentForceConfirmDesc}</p>
-        {pendingForceTarget ? (
-          <div className="inline-warn">
-            {TARGET_DISPLAY_NAMES[pendingForceTarget.id]?.[locale] ?? pendingForceTarget.id}
-            {' · '}
-            {availabilityText(pendingForceTarget)}
-          </div>
-        ) : null}
-      </ModalDialog>
-    </section>
-  );
+    <ModalDialog open={!!pending} title={m.agentForceConfirmTitle} closeLabel={m.close}
+      onClose={() => setPending(undefined)} footer={<>
+        <button type="button" className="btn btn-soft" autoFocus onClick={() => setPending(undefined)}>{m.cancel}</button>
+        <button type="button" className="btn btn-primary" onClick={() => {
+          if (pending) setDraft([...selection, pending.id]);
+          setPending(undefined);
+        }}>{m.agentForceConfirmAction}</button>
+      </>}>
+      <p className="modal-copy">{m.agentForceConfirmDesc}</p>
+      {pending && <div className="inline-warn">{TARGET_DISPLAY_NAMES[pending.id][locale]}
+        {' · '}{availabilityLabel(pending.availability, locale)}</div>}
+    </ModalDialog>
+    <OperationProgressModal operation={operation} locale={locale} apiClient={apiClient}
+      onClose={() => setOperation(null)} onExecutingChange={onBusyChange}
+      onCompleted={async ({ result }) => {
+        if (result.status === 'success' || result.status === 'partial') setDraft(undefined);
+        await onTargetsUpdated();
+      }} />
+  </section>;
 }

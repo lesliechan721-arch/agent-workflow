@@ -4,6 +4,10 @@
   background: var(--canvas);
 }
 
+@media (max-width: 690px) {
+  .shell { display: block; }
+}
+
 .canvas {
   flex: 1;
   min-width: 0;
@@ -11,14 +15,14 @@
 }
 
 .topNotice {
-  max-width: 960px;
+  max-width: 1032px;
   margin: 16px auto 0;
   padding: 0 48px;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1120px) {
   .topNotice {
-    padding: 0 28px;
+    padding: 0 26px;
   }
 }
 
@@ -68,6 +72,7 @@
 .unavailableActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 20px;
 }

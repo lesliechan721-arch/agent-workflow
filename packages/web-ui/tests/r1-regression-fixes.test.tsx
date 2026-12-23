@@ -6,7 +6,7 @@ import { App } from '../src/App.tsx';
 import { buildReceiptBanner, sanitizeValueForPatch } from '../src/features/config/configEngine.ts';
 import { ConfigWorkspace } from '../src/features/config/ConfigWorkspace.tsx';
 import type { ConfigSchemaField } from '../src/features/config/configTypes.ts';
-import { OperationModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationModal.tsx';
+import { OperationProgressModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationProgressModal.tsx';
 import { OnboardingFlow } from '../src/features/onboarding/OnboardingFlow.tsx';
 import { PluginsGridView } from '../src/features/plugins/PluginsGridView.tsx';
 import { SourcesView } from '../src/features/sources/SourcesView.tsx';
@@ -102,18 +102,15 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
   it('R1-F1a: locks layer switch and draft editing while ConfigWorkspace write is in flight, and freezes confirmation payload', async () => {
     const firstPatch = deferred<CliReceipt>();
     const secondPatch = deferred<CliReceipt>();
-    let callIdx = 0;
-
-    const patchPluginConfig = vi.fn((_s: string, _p: string, _body: Record<string, unknown>) => {
-      callIdx += 1;
-      return callIdx === 1 ? firstPatch.promise : secondPatch.promise;
-    });
+    const previewPluginConfigPatch = vi.fn(() => firstPatch.promise);
+    const patchPluginConfig = vi.fn((_s: string, _p: string, _body: Record<string, unknown>) => secondPatch.promise);
 
     const apiClient = {
       getPluginConfig: vi.fn(async (_s: string, _p: string, _ctx: unknown, _loc: string, platform?: string) =>
         makeSimpleConfig(platform === 'codex' ? 'codex-override' : 'common-value'),
       ),
       postPluginConfigSuggestions: vi.fn(),
+      previewPluginConfigPatch,
       patchPluginConfig,
       applyPluginConfig: vi.fn(),
       resetPluginConfig: vi.fn(),
@@ -137,26 +134,26 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     );
 
     const endpointInput = (await screen.findByLabelText('Endpoint')) as HTMLInputElement;
-    const layerSelect = screen.getByLabelText('Applies to:') as HTMLSelectElement;
+    const layerButton = screen.getByRole('button', { name: /^Codex/ }) as HTMLButtonElement;
 
     fireEvent.change(endpointInput, { target: { value: 'new-common' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save & apply' }));
 
     // While in flight: layer selector and field input must be disabled and ignore edits/switches!
-    expect(layerSelect.disabled).toBe(true);
+    expect(layerButton.disabled).toBe(true);
     expect(endpointInput.matches(':disabled')).toBe(true);
-    fireEvent.change(layerSelect, { target: { value: 'codex' } });
+    fireEvent.click(layerButton);
     fireEvent.change(endpointInput, { target: { value: 'new-codex' } });
-    expect(layerSelect.value).toBe('all');
+    expect(screen.getByRole('button', { name: /^Shared settings/, pressed: true })).toBeTruthy();
     expect(endpointInput.value).toBe('new-common');
 
-    // Resolve first patch with confirmationRequired
+    // Resolve the dry run with a required confirmation
     firstPatch.resolve({
-      exitCode: 3,
+      exitCode: 0,
       result: {
         schemaVersion: 2,
         command: 'plugin.config.patch',
-        status: 'blocked',
+        status: 'success',
         data: {
           confirmation: {
             required: true,
@@ -171,23 +168,23 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     const dialog = await screen.findByRole('dialog');
     // Confirming must send the exact frozen payload from the original request (common layer, new-common)
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm & continue' }));
-
-    await waitFor(() => {
-      expect(patchPluginConfig).toHaveBeenCalledTimes(2);
-    });
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Confirm save & apply' }));
+    expect(layerButton.disabled).toBe(true);
+    expect(endpointInput.matches(':disabled')).toBe(true);
+    expect(previewPluginConfigPatch).toHaveBeenCalledOnce();
+    await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledOnce());
     expect(patchPluginConfig).toHaveBeenNthCalledWith(
-      2,
+      1,
       'official',
       'demo',
       expect.objectContaining({
         context: 'user',
-        set: { endpoint: 'new-common' },
+        layers: { common: { set: { endpoint: 'new-common' } } },
         apply: true,
         yes: true,
-      }),
+      }), expect.any(AbortSignal), expect.any(Function),
     );
-    const secondPayload = patchPluginConfig.mock.calls[1]![2] as Record<string, unknown>;
+    const secondPayload = patchPluginConfig.mock.calls[0]![2] as Record<string, unknown>;
     expect(secondPayload.platform).toBeUndefined();
 
     secondPatch.resolve({
@@ -204,7 +201,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     await screen.findByText('Saved and applied to all Agents');
   });
 
-  it('R1-F1b: OperationModal aborts manual re-preview on close/switch and discards late preview & execution receipts', async () => {
+  it('R1-F1b: OperationProgressModal aborts manual re-preview on close/switch and discards late preview & execution receipts', async () => {
     const aPreview1 = deferred<CliReceipt<LifecycleData>>();
     const aPreview2 = deferred<CliReceipt<LifecycleData>>();
     const bPreview1 = deferred<CliReceipt<LifecycleData>>();
@@ -229,7 +226,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     };
 
     const { rerender } = render(
-      <OperationModal
+      <OperationProgressModal
         operation={opA}
         locale="en"
         apiClient={apiClient}
@@ -252,7 +249,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         nextActions: [],
       },
     });
-    await screen.findByText('A blocked');
+    expect((await screen.findByText(/A blocked/)).closest('details')?.open).toBe(false);
 
     // User clicks manual "Preview again" on A -> starts aPreview2
     previewLifecycle.mockReturnValueOnce(aPreview2.promise);
@@ -263,7 +260,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     // Close modal & switch to Op B while aPreview2 is still in flight
     rerender(
-      <OperationModal
+      <OperationProgressModal
         operation={null}
         locale="en"
         apiClient={apiClient}
@@ -276,7 +273,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     previewLifecycle.mockReturnValueOnce(bPreview1.promise);
     rerender(
-      <OperationModal
+      <OperationProgressModal
         operation={opB}
         locale="en"
         apiClient={apiClient}
@@ -298,7 +295,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         nextActions: [],
       },
     });
-    await screen.findByText('B blocked');
+    expect((await screen.findByText(/B blocked/)).closest('details')?.open).toBe(false);
 
     // Now A's manual re-preview resolves late with confirmable success -> MUST be discarded!
     aPreview2.resolve({
@@ -321,8 +318,8 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText('B blocked')).toBeTruthy();
-      expect(screen.queryByText('Stale effect from A')).toBeNull();
+      expect(screen.getByText(/B blocked/)).toBeTruthy();
+      expect(screen.queryByText(/Stale effect from A/)).toBeNull();
       expect(screen.queryByRole('button', { name: 'Confirm & run' })).toBeNull();
     });
 
@@ -339,7 +336,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
       },
     });
     rerender(
-      <OperationModal
+      <OperationProgressModal
         operation={{ ...opA, title: 'Op A Run' }}
         locale="en"
         apiClient={apiClient}
@@ -354,7 +351,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     // Switch to Op B before A's execution finishes
     previewLifecycle.mockReturnValueOnce(bPreview2.promise);
     rerender(
-      <OperationModal
+      <OperationProgressModal
         operation={{ ...opB, title: 'Op B Pending' }}
         locale="en"
         apiClient={apiClient}
@@ -457,9 +454,9 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
       });
 
     const patchUiState = vi.fn(async () => ({
-      uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' as const },
+      uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
       projects: [],
-      activeContext: 'user' as const,
+      activeProjectRoot: null,
     }));
     const onCompleted = vi.fn(async () => {});
 
@@ -481,7 +478,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     // Step 1 fails with HTTP 200 status=failed -> stays on Step 1 & shows diagnostic
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    expect(await screen.findByText(/Cannot write target policy/)).toBeTruthy();
+    expect((await screen.findByText(/Cannot write target policy/)).closest('details')?.open).toBe(false);
     expect(screen.getByText('Step 1 of 2')).toBeTruthy();
     expect(patchUiState).not.toHaveBeenCalled();
 
@@ -492,14 +489,15 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     // Select plugin and click install -> preview returns blocked -> must NOT call executeLifecycle or dismiss!
     fireEvent.click(screen.getByRole('button', { name: /Git Toolkit/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Install selected & continue' }));
-    expect(await screen.findByText(/Catalog source damaged/)).toBeTruthy();
+    expect((await screen.findByText(/Catalog source damaged/)).closest('details')?.open).toBe(false);
     expect(executeLifecycle).not.toHaveBeenCalled();
     expect(patchUiState).not.toHaveBeenCalled();
 
     // Retry -> preview returns confirmation.required=true -> MUST NOT execute silently; MUST show confirmation dialog!
     fireEvent.click(screen.getByRole('button', { name: 'Install selected & continue' }));
     const confirmDialog = await screen.findByRole('dialog');
-    expect(within(confirmDialog).getByText('Replaces shared command output.')).toBeTruthy();
+    expect(within(confirmDialog).getByText('Additional impact')).toBeTruthy();
+    expect(within(confirmDialog).getByText(/Replaces shared command output/).closest('details')?.open).toBe(false);
     expect(executeLifecycle).not.toHaveBeenCalled();
 
     // User confirms -> executes with yes:true -> execute returns HTTP 200 status=failed -> MUST NOT dismiss onboarding!
@@ -507,7 +505,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     await waitFor(() => {
       expect(executeLifecycle).toHaveBeenCalledWith(expect.objectContaining({ yes: true }));
     });
-    expect(await screen.findByText(/Install failed on disk/)).toBeTruthy();
+    expect((await screen.findByText(/Install failed on disk/)).closest('details')?.open).toBe(false);
     expect(patchUiState).not.toHaveBeenCalled();
     expect(onCompleted).not.toHaveBeenCalled();
   });
@@ -578,6 +576,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     const apiClient = {
       getPluginConfig: vi.fn(async () => makeSimpleConfig('https://a.example.com')),
       postPluginConfigSuggestions: vi.fn(),
+      previewPluginConfigPatch: vi.fn(async () => ({ result: { status: 'success', data: {} } })),
       patchPluginConfig,
       applyPluginConfig: vi.fn(),
       resetPluginConfig: vi.fn(),
@@ -606,34 +605,42 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Set new value' }));
     fireEvent.change(screen.getByLabelText('New value'), { target: { value: 'secret-one' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await screen.findByText(/Rejected/);
+    fireEvent.click(screen.getByText('Close'));
     // Input must be gone (reset to keep)
     expect(screen.queryByLabelText('New value')).toBeNull();
 
     // Edit normal field and save -> apiToken must NOT be re-sent!
     fireEvent.change(screen.getByLabelText('Endpoint'), { target: { value: 'https://b.example.com' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(2));
-    expect((patchPluginConfig.mock.calls[1]![2] as { set?: Record<string, unknown> }).set).toEqual({
+    expect((patchPluginConfig.mock.calls[1]![2] as { layers: { common: { set?: Record<string, unknown> } } }).layers.common.set).toEqual({
       endpoint: 'https://b.example.com',
     });
 
+    fireEvent.click(await screen.findByText('Close'));
     // Case 2: HTTP 409 -> wipes secret
     fireEvent.click(screen.getByRole('button', { name: 'Set new value' }));
     fireEvent.change(screen.getByLabelText('New value'), { target: { value: 'secret-two' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(3));
     expect(screen.queryByLabelText('New value')).toBeNull();
 
+    fireEvent.click(await screen.findByText('Cancel'));
     // Case 3: confirmationRequired -> wipes form input immediately and requires re-entry in modal
     fireEvent.click(screen.getByRole('button', { name: 'Set new value' }));
     fireEvent.change(screen.getByLabelText('New value'), { target: { value: 'secret-three' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save & apply' }));
     const confirmDialog = await screen.findByRole('dialog');
+    fireEvent.click(await within(confirmDialog).findByRole('button', { name: 'Confirm save & apply' }));
+    await within(confirmDialog).findByLabelText(/API Token/i);
     // Main form's sensitive input is already wiped (reset to keep)
     expect(screen.queryByLabelText('New value')).toBeNull();
     // Confirm button disabled until user re-enters the sensitive value in the confirm modal
-    const confirmBtn = within(confirmDialog).getByRole('button', { name: 'Confirm & continue' }) as HTMLButtonElement;
+    const confirmBtn = within(confirmDialog).getByRole('button', { name: 'Confirm save & apply' }) as HTMLButtonElement;
     expect(confirmBtn.disabled).toBe(true);
     const reenterInput = within(confirmDialog).getByLabelText(/API Token/i) as HTMLInputElement;
     expect(reenterInput.type).toBe('password');
@@ -647,10 +654,10 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
       'official',
       'demo',
       expect.objectContaining({
-        set: { apiToken: 'secret-reentered' },
+        layers: { common: { set: { apiToken: 'secret-reentered' } } },
         apply: true,
         yes: true,
-      }),
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 
@@ -798,19 +805,20 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     fireEvent.change(retriesInput, { target: { value: '5' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
     expect(patchPluginConfig).toHaveBeenCalledWith(
       'official',
       'typed',
       expect.objectContaining({
-        set: {
+        layers: { common: { set: {
           flags: [false, false],
           tags: ['', 'edited'],
           singleObj: { name: 'updated' },
           boolMap: { dark: false },
           numMap: { retries: 5 },
-        },
-      }),
+        } } },
+      }), expect.any(AbortSignal), expect.any(Function),
     );
   });
 
@@ -837,9 +845,10 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     const { rerender: rerenderGrid } = render(
       <PluginsGridView
-        mode="explore"
+
         locale="en"
-        contextLabel="All projects"
+        activeContext="user"
+        apiClient={{} as ApiClient}
         summaries={summaries}
         loading={false}
         hasNoTargets={false}
@@ -847,11 +856,9 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         statusDiagnostics={[{ code: 'pluginIntentStateInvalid', severity: 'error', message: 'Intent file damaged.' }]}
         onRefreshStatus={vi.fn()}
         onOpenDetail={vi.fn()}
-        onInstall={vi.fn()}
-        onUpdate={vi.fn()}
-        onRetry={vi.fn()}
+        onCheckUpdates={vi.fn()}
         onSyncAll={vi.fn()}
-        onGoExplore={vi.fn()}
+
         onGoAgents={vi.fn()}
       />,
     );
@@ -861,21 +868,20 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     rerenderGrid(
       <PluginsGridView
-        mode="installed"
+
         locale="en"
-        contextLabel="All projects"
-        summaries={summaries}
+        activeContext="user"
+        apiClient={{} as ApiClient}
+        summaries={[]}
         loading={false}
         hasNoTargets={false}
         statusUnreadable
         statusDiagnostics={[{ code: 'pluginIntentStateInvalid', severity: 'error', message: 'Intent file damaged.' }]}
         onRefreshStatus={vi.fn()}
         onOpenDetail={vi.fn()}
-        onInstall={vi.fn()}
-        onUpdate={vi.fn()}
-        onRetry={vi.fn()}
+        onCheckUpdates={vi.fn()}
         onSyncAll={vi.fn()}
-        onGoExplore={vi.fn()}
+
         onGoAgents={vi.fn()}
       />,
     );
@@ -904,7 +910,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     expect(skippedBanner.kind).toBe('saved-skipped');
     expect(skippedBanner.applyReason).toBe('noVisibleTarget');
 
-    // 3) OperationModal: execution === 'no-op' with root ready -> NOT "Unconfirmed"
+    // 3) OperationProgressModal: execution === 'no-op' with root ready -> NOT "Unconfirmed"
     const previewLifecycle = vi.fn(async () => ({
       exitCode: 0,
       result: {
@@ -957,7 +963,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     const onRetryTargets = vi.fn();
 
     const { rerender } = render(
-      <OperationModal
+      <OperationProgressModal
         operation={{
           kind: 'lifecycle',
           title: 'Sync',
@@ -977,14 +983,14 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     expect(screen.queryByText('Unconfirmed')).toBeNull();
     expect(screen.getByText(/Up to date/i)).toBeTruthy();
 
-    // 4) OperationModal: remove target retry MUST include only: 'outputs'
+    // 4) OperationProgressModal: remove target retry MUST include only: 'outputs'
     rerender(
-      <OperationModal
+      <OperationProgressModal
         operation={{
           kind: 'lifecycle',
           title: 'Remove',
           summary: 'official/demo',
-          request: { action: 'remove', plugins: ['official/demo'], scope: 'user', context: 'user' },
+          request: { action: 'remove', deleteConfig: true, plugins: ['official/demo'], scope: 'user', context: 'user' },
         }}
         locale="en"
         apiClient={apiClient}
@@ -996,6 +1002,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm & run' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Retry failed targets' }));
+    expect(onRetryTargets.mock.calls[0]?.[0].request.deleteConfig).toBeUndefined();
     expect(onRetryTargets).toHaveBeenCalledWith(
       expect.objectContaining({
         request: expect.objectContaining({
@@ -1083,7 +1090,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     const { unmount } = render(
       <SourcesView
         locale="en"
-        activeContext="user"
+        commands={[]}
         apiClient={{ checkSource } as unknown as ApiClient}
         sources={sources}
         primarySourceId="s1"
@@ -1166,9 +1173,9 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     const apiClient = {
       getBootstrap: vi.fn(async () => ({
         cwd: '/tmp/repo-31',
-        uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' as const },
+        uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
         projects: [],
-        activeContext: 'user' as const,
+        activeProjectRoot: null,
         warning: 'allProjectsPinned',
         cli: { version: '0.1.0', capabilities: [] },
       })),
@@ -1240,9 +1247,9 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         result: { schemaVersion: 2, command: 'source.status', status: 'success' as const, data: { sources: [] }, diagnostics: [], nextActions: [] },
       })),
       patchUiState: vi.fn(async (patch: { locale?: 'zh-CN' | 'en' }) => ({
-        uiState: { schemaVersion: 1 as const, locale: patch.locale ?? 'en', onboardingDismissed: true, recentProjects: [], lastActiveContext: 'user' as const },
+        uiState: { schemaVersion: 1 as const, locale: patch.locale ?? 'en', onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
         projects: [],
-        activeContext: 'user' as const,
+        activeProjectRoot: null,
       })),
     } as unknown as ApiClient;
 
@@ -1253,7 +1260,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     // Open ConfigWorkspace for Demo Plugin
     fireEvent.click(await screen.findByRole('button', { name: /Demo Plugin/i }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Configure' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Configure' }));
     expect(await screen.findByRole('heading', { name: 'Demo Plugin' })).toBeTruthy();
 
     // User edits ONLY endpoint -> 'B', while another process externally updates `other` -> 'changed-externally'
@@ -1264,6 +1271,8 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     // Switch language EN -> zh-CN
     fireEvent.click(screen.getByRole('button', { name: 'Switch to Chinese' }));
 
+    expect(screen.queryByLabelText('Endpoint')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Demo Plugin' })).toBeNull();
     // R1-F8b: Title MUST re-localize to '演示插件'
     expect(await screen.findByRole('heading', { name: '演示插件' })).toBeTruthy();
     // Untouched field `other` must reflect fresh backend value, while edited `endpoint` stays 'B'
@@ -1273,17 +1282,18 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     });
 
     // R1-F8c: Clicking sidebar nav while dirty MUST open discard confirmation dialog instead of silently leaving!
-    fireEvent.click(screen.getByRole('button', { name: '已安装' }));
+    fireEvent.click(screen.getByRole('button', { name: '插件' }));
     const navDialog = await screen.findByRole('dialog');
-    expect(within(navDialog).getByText('当前层有未保存的修改')).toBeTruthy();
+    expect(within(navDialog).getByText('配置有未保存的修改')).toBeTruthy();
     // Stay preserves edits
-    fireEvent.click(within(navDialog).getByRole('button', { name: '留在本层' }));
+    fireEvent.click(within(navDialog).getByRole('button', { name: '留在此页' }));
     expect((screen.getByLabelText('Endpoint') as HTMLInputElement).value).toBe('B');
 
     // R1-F8a: Saving now MUST send ONLY { endpoint: 'B' } and MUST NOT overwrite `other`!
     fireEvent.click(screen.getByRole('button', { name: '仅保存' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认仅保存' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
-    expect((patchPluginConfig.mock.calls[0]![2] as { set?: Record<string, unknown> }).set).toEqual({
+    expect((patchPluginConfig.mock.calls[0]![2] as { layers: { common: { set?: Record<string, unknown> } } }).layers.common.set).toEqual({
       endpoint: 'B',
     });
   });
@@ -1342,7 +1352,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         locale: 'en';
         onboardingDismissed: boolean;
         recentProjects: [];
-        lastActiveContext: { kind: 'project'; projectRoot: string };
+        activeProjectRoot: string;
       };
       projects: Array<{
         projectRoot: string;
@@ -1352,7 +1362,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         addedVia: 'cli-cwd';
         availability: 'ready';
       }>;
-      activeContext: { kind: 'project'; projectRoot: string };
+      activeProjectRoot: string;
     }>();
 
     let onboardingDone = false;
@@ -1364,7 +1374,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
           locale: 'zh-CN' as const,
           onboardingDismissed: onboardingDone,
           recentProjects: [],
-          lastActiveContext: { kind: 'project' as const, projectRoot },
+          activeProjectRoot: projectRoot,
         },
         projects: [
           {
@@ -1376,7 +1386,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
             availability: 'ready' as const,
           },
         ],
-        activeContext: { kind: 'project' as const, projectRoot },
+        activeProjectRoot: projectRoot,
         cli: { version: '0.1.0', capabilities: [] },
       })),
       getTargets: vi.fn(async () => ({
@@ -1428,7 +1438,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
               locale: 'zh-CN' as const,
               onboardingDismissed: true,
               recentProjects: [],
-              lastActiveContext: { kind: 'project' as const, projectRoot },
+              activeProjectRoot: projectRoot,
             },
             projects: [
               {
@@ -1440,7 +1450,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
                 availability: 'ready' as const,
               },
             ],
-            activeContext: { kind: 'project' as const, projectRoot },
+            activeProjectRoot: projectRoot,
           });
         }
         return patchDeferred.promise;
@@ -1449,15 +1459,15 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     render(<App apiClient={apiClient} initialToken="test-token-1234567890" />);
 
-    // Complete onboarding (Step 1 -> Step 2 -> skip) -> enters Explore while post-onboarding zh-CN loadPlugins is in flight
+    // Complete onboarding (Step 1 -> Step 2 -> skip) -> enters Plugins while post-onboarding zh-CN loadPlugins is in flight
     const continueBtn = await screen.findByRole('button', { name: '下一步' });
     fireEvent.click(continueBtn);
     await screen.findByText('第 2 步，共 2 步');
     const skipBtn = await screen.findByRole('button', { name: '跳过，直接进入' });
     fireEvent.click(skipBtn);
 
-    // Explore view mounts; immediately toggle locale to EN while slowManualZh is still pending
-    await screen.findByRole('heading', { name: '探索' });
+    // Plugins view mounts; immediately toggle locale to EN while slowManualZh is still pending
+    await screen.findByRole('heading', { name: '插件' });
     const toggleBtn = await screen.findByRole('button', { name: '切换为英文' });
     fireEvent.click(toggleBtn);
 
@@ -1471,7 +1481,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         locale: 'en',
         onboardingDismissed: true,
         recentProjects: [],
-        lastActiveContext: { kind: 'project', projectRoot },
+        activeProjectRoot: projectRoot,
       },
       projects: [
         {
@@ -1483,7 +1493,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
           availability: 'ready',
         },
       ],
-      activeContext: { kind: 'project', projectRoot },
+      activeProjectRoot: projectRoot,
     });
     await new Promise((r) => setTimeout(r, 20));
 

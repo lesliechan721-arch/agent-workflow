@@ -7,8 +7,8 @@ import { PROFILE_MESSAGES } from '../src/features/profiles/profileMessages.ts';
 import type {
   CliReceipt,
   ConfigProfileApplyData,
-  ConfigProfileApplyProgressEventDto,
-  ConfigProfileApplyStreamFrame,
+  OperationProgressFrame,
+  OperationStreamFrame,
   ConfigProfileDocumentDto,
   ConfigProfileFieldDiffDto,
   ConfigProfileListData,
@@ -30,7 +30,7 @@ function okReceipt<T extends object>(command: string, data: T): CliReceipt<T> {
   };
 }
 
-function makeNdjsonResponse(frames: ConfigProfileApplyStreamFrame[], closeEarly = false): Response {
+function makeNdjsonResponse(frames: OperationStreamFrame<ConfigProfileApplyData>[], closeEarly = false): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -219,10 +219,10 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
         locale: 'zh-CN' as const,
         onboardingDismissed: true,
         recentProjects: [],
-        lastActiveContext: 'user' as const,
+        activeProjectRoot: null,
       },
       projects: [],
-      activeContext: 'user' as const,
+      activeProjectRoot: null,
       cli: { version: '0.1.0', capabilities: [] },
     })),
     patchUiState: vi.fn(async (patch: { locale?: 'zh-CN' | 'en' }) => ({
@@ -231,10 +231,10 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
         locale: patch.locale ?? 'zh-CN',
         onboardingDismissed: true,
         recentProjects: [],
-        lastActiveContext: 'user' as const,
+        activeProjectRoot: null,
       },
       projects: [],
-      activeContext: 'user' as const,
+      activeProjectRoot: null,
     })),
     getTargets: vi.fn(async () =>
       okReceipt('target.list', {
@@ -488,7 +488,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
   afterEach(() => cleanup());
 
   it('parses NDJSON progress frames and detects premature stream disconnect in createApiClient().applyProfileStream', async () => {
-    const progressEvents: ConfigProfileApplyProgressEventDto[] = [];
+    const progressEvents: OperationProgressFrame[] = [];
     const terminalReceipt = okReceipt<ConfigProfileApplyData>('config.profile.apply', {
       operationId: 'op-1',
       profileId: 'no-codex',
@@ -501,16 +501,16 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(
         makeNdjsonResponse([
-          { event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-1', stage: 'writing', state: 'running' },
-          { event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-1', stage: 'target', target: 'codex', state: 'running' },
-          { event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-1', stage: 'target', target: 'codex', state: 'completed' },
+          { event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-1', operationKind: 'profile', stage: 'config-write', status: 'running' },
+          { event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-1', operationKind: 'profile', stage: 'deliver', target: 'codex', status: 'running' },
+          { event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-1', operationKind: 'profile', stage: 'deliver', target: 'codex', status: 'done' },
           { event: 'result', receipt: terminalReceipt },
         ]),
       )
       .mockResolvedValueOnce(
         makeNdjsonResponse(
           [
-            { event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-2', stage: 'writing', state: 'running' },
+            { event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-2', operationKind: 'profile', stage: 'config-write', status: 'running' },
           ],
           true,
         ),
@@ -525,7 +525,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     );
     expect(okOutcome.kind).toBe('receipt');
     expect(progressEvents).toHaveLength(3);
-    expect(progressEvents[1]).toMatchObject({ stage: 'target', target: 'codex', state: 'running' });
+    expect(progressEvents[1]).toMatchObject({ operationKind: 'profile', stage: 'deliver', target: 'codex', status: 'running' });
 
     const disconnectedOutcome = await client.applyProfileStream('no-codex', { context: 'user', yes: true });
     expect(disconnectedOutcome.kind).toBe('streamDisconnected');
@@ -595,7 +595,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
 
   it('handles switch modal previewTargets/previewCommandPackages, live NDJSON progress, partial retry, half-write distinction, and stream disconnect', async () => {
     let resolveApply!: (value: unknown) => void;
-    let capturedOnProgress: ((ev: ConfigProfileApplyProgressEventDto) => void) | undefined;
+    let capturedOnProgress: ((ev: OperationProgressFrame) => void) | undefined;
 
     const applyProfileStream = vi
       .fn()
@@ -604,7 +604,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
         async (
           _id: string,
           _body: unknown,
-          handlers?: { onProgress?: (ev: ConfigProfileApplyProgressEventDto) => void },
+          handlers?: { onProgress?: (ev: OperationProgressFrame) => void },
         ) => {
           capturedOnProgress = handlers?.onProgress;
           return new Promise((resolve) => {
@@ -684,12 +684,17 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     await waitFor(() => expect(capturedOnProgress).toBeDefined());
 
     capturedOnProgress!({
+      event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-1',
+      operationKind: 'profile', stage: 'config-write', status: 'running',
+    });
+    expect(await within(dialog).findByText('正在原子写入受影响插件配置…')).toBeTruthy();
+    capturedOnProgress!({
       event: 'progress',
       protocol: 'aw.progress.v1',
       operationId: 'op-1',
-      stage: 'target',
+      operationKind: 'profile', stage: 'deliver',
       target: 'codex',
-      state: 'running',
+      status: 'running',
     });
     expect(await within(dialog).findByText(/同步中/)).toBeTruthy();
 
@@ -896,6 +901,27 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     });
   });
 
+  it('edits profile values as JSON without admitting credentials or changing live configuration', async () => {
+    const apiClient = createBaseMockApiClient();
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    const routing = await screen.findByRole('group', { name: '路由策略' });
+    fireEvent.click(within(routing).getByRole('button', { name: '平衡' }));
+    fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
+    const input = screen.getByLabelText('编辑 JSON') as HTMLTextAreaElement;
+    expect(JSON.parse(input.value)).toEqual({ routingMode: 'balanced' });
+    for (const value of ['{"apiSecret":"invalid"}', '{"routingMode":"typo"}']) {
+      fireEvent.change(input, { target: { value } });
+      expect(screen.getAllByRole('button', { name: '保存方案修改' }).every(b => b.matches(':disabled'))).toBe(true);
+    }
+    fireEvent.change(input, { target: { value: '{"routingMode":"conservative"}' } });
+    fireEvent.click(screen.getByRole('button', { name: '表单' }));
+    expect(screen.getByRole('button', { name: '省额', pressed: true })).toBeTruthy();
+    expect(apiClient.patchPluginConfig).not.toHaveBeenCalled();
+  });
+
   it('supports offline multi-plugin 3-state editor with draft-injected suggestions, joint validation, save isolation, and dirty leave guard', async () => {
     const apiClient = createBaseMockApiClient();
     render(<App apiClient={apiClient} initialToken="tok-123" />);
@@ -910,6 +936,11 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     expect(await screen.findByText(/API 密钥/)).toBeTruthy();
     expect(screen.getAllByText(/敏感凭据始终自动排除/).length).toBeGreaterThanOrEqual(1);
 
+    // Warm the consumer cache before editing a different plugin in the same profile.
+    fireEvent.click(screen.getByRole('button', { name: '开发工作流 · 通用设置' }));
+    expect(await screen.findByRole('button', { name: 'Pi Fast Runner' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '子代理调度 · 通用设置' }));
+
     // Edit provider plugin field (routingMode -> balanced) using shared ConfigWorkspace segmented control
     const routingGroup = await screen.findByRole('group', { name: '路由策略' });
     fireEvent.click(within(routingGroup).getByRole('button', { name: '平衡' }));
@@ -918,8 +949,8 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     fireEvent.click(screen.getByRole('button', { name: '开发工作流 · 通用设置' }));
     expect(await screen.findByLabelText('审查执行器')).toBeTruthy();
 
-    // Open dynamic suggestions modal -> verify unsaved cross-plugin draft is passed!
-    fireEvent.click(screen.getByRole('button', { name: '可用执行器推荐' }));
+    // Inline recommendations must see the unsaved cross-plugin draft.
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(await screen.findByText('Balanced Runner (from unsaved draft)')).toBeTruthy();
     expect(apiClient.postProfileSuggestions).toHaveBeenCalledWith(
       'no-codex',
@@ -954,7 +985,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     expect(within(routingGroupAgain).getByRole('button', { name: '平衡' }).getAttribute('aria-pressed')).toBe('true');
 
     // Attempt to leave via Sidebar nav -> dirty guard dialog intercepts!
-    fireEvent.click(screen.getByRole('button', { name: '探索' }));
+    fireEvent.click(screen.getByRole('button', { name: '插件' }));
     const dirtyDialog = await screen.findByRole('dialog');
     expect(within(dirtyDialog).getByRole('heading', { name: '当前方案有未保存的修改' })).toBeTruthy();
     // Stay in editor
@@ -1798,14 +1829,14 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         async (
           _id: string,
           _body: unknown,
-          handlers?: { onProgress?: (ev: ConfigProfileApplyProgressEventDto) => void },
+          handlers?: { onProgress?: (ev: OperationProgressFrame) => void },
         ) => {
           handlers?.onProgress?.({
             event: 'progress',
             protocol: 'aw.progress.v1',
             operationId: 'op-err-1',
-            stage: 'writing',
-            state: 'running',
+            operationKind: 'profile', stage: 'config-write',
+            status: 'running',
           });
           storeMatched = true;
           return { kind: 'error' as const, code: 'cliFailed', status: 500, message: 'process crashed' };
@@ -2520,6 +2551,8 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
     const dialog = await screen.findByRole('dialog');
     await within(dialog).findByRole('button', { name: '确认切换并生效' });
+    expect(within(dialog).getByText('额外影响提示')).toBeTruthy();
+    expect(within(dialog).getByText('更新命令运行设置')).toBeTruthy();
     const rawEffectNode = within(dialog).queryByText(/Runtime configuration for common/);
     if (rawEffectNode) {
       expect(rawEffectNode.closest('details')).not.toBeNull();

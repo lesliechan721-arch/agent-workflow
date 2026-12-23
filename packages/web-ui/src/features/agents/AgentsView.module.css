@@ -1,79 +1,108 @@
 .inner {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 40px 48px 96px;
+  max-width: 1032px;
+  margin: auto;
+  padding: 36px 48px 72px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 1080px) {
-  .inner {
-    padding: 32px 28px 80px;
-  }
-}
-
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  margin-bottom: 10px;
-}
-
-.title {
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
-  color: var(--ink);
-}
-
-.desc {
-  margin: 0 0 24px;
-  font-size: var(--text-body);
-  color: var(--muted);
-  max-width: 660px;
-}
-
-.list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-width: 720px;
-  border-top: 1px solid var(--line);
-}
-
-.row {
+.head, .between, .row, .fieldsProxy, .advanced summary, .flag {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 2px;
-  border-bottom: 1px solid var(--line);
-}
-
-.rowText {
   min-width: 0;
-  flex: 1;
+  gap: 8px;
 }
 
-.rowTitle {
-  font-size: var(--text-body);
-  font-weight: 500;
-  color: var(--ink);
-  line-height: 1.35;
+.head, .between, .fieldsProxy {
+  flex-wrap: wrap;
+  justify-content: space-between;
 }
 
-.rowMeta {
-  margin-top: 3px;
+.head { margin-bottom: 22px; }
+.inner h1 { margin: 0; font-size: var(--text-title); font-weight: 600; line-height: 1.25; letter-spacing: -.02em; }
+.inner h2, .inner h3 { margin: 0; font-size: var(--text-body); font-weight: 600; }
+.inner p { margin: 0; }
+.inner small, .info, .hint, .success { font-size: var(--text-meta); color: var(--muted); }
+.inner code { font-family: var(--font-mono); }
+
+.proxy {
+  padding: 18px 20px;
+  background: var(--sidebar-bg);
+  border-radius: 12px;
+  margin-bottom: 22px;
+}
+
+.fieldsProxy { margin-top: 12px; align-items: end; }
+.fieldsProxy > small, .fieldsProxy :global(.field) { flex: 1 1 150px; }
+.advanced summary {
+  width: fit-content;
+  margin-top: 10px;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--accent);
   font-size: var(--text-meta);
-  color: var(--muted);
-  line-height: 1.45;
+  font-weight: 500;
 }
-
-.actions {
-  margin-top: 24px;
+.advanced[open] summary svg { transform: rotate(180deg); }
+.advancedFields, .agentGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.advancedFields { margin-top: 12px; }
+.agent {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
   gap: 10px;
+  background: white;
+}
+.tile {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  background: var(--surface);
+  border-radius: 10px;
+  color: var(--accent-press);
+}
+.agent :global(.switch-track) { width: 32px; height: 18px; }
+.agent :global(.switch-thumb) { width: 14px; height: 14px; top: 2px; left: 2px; }
+.agent :global(.switch-btn[aria-checked="true"] .switch-thumb) { transform: translateX(14px); }
+.identity { flex: 1; min-width: 0; }
+.info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.flag { gap: 5px; font-weight: 500; }
+.flag::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.info [data-status="unsupported"] { color: var(--danger); }
+.info [data-status="missing"], .info [data-status="unknown"] { color: var(--amber-ink); }
+
+.agentProxy { border-top: 1px solid var(--line); padding-top: 13px; margin-top: auto; }
+.agentProxy :global(.segmented) { width: 100%; }
+.agentProxy :global(.seg-btn) { flex: 1; padding: 0 6px; }
+.agentProxy :global(.input) { font-size: var(--text-meta); }
+.agentProxy .fieldsProxy:has(small), .inner .hint, .inner .success { margin-top: 8px; }
+.inner .success { color: var(--accent); }
+
+@media (max-width: 1120px) {
+  .inner { padding: 28px 26px 60px; }
+  .agent { padding: 15px; }
+  .agentGrid { gap: 12px; }
+  .inner :global(.seg-btn) { padding-inline: 6px; }
+}
+@media (max-width: 900px) {
+  .agentGrid, .advancedFields { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 690px) {
+  .inner { padding-inline: 16px; }
+  .fieldsProxy :global(.field) { flex-basis: 180px; }
 }

@@ -17,10 +17,10 @@ function deferred<T>() {
 
 function snapshot(locale: UiLocale): UiStateSnapshot {
   return {
-    activeContext: 'user',
+    activeProjectRoot: null,
     projects: [],
     uiState: {
-      schemaVersion: 1, locale, lastActiveContext: 'user', recentProjects: [], onboardingDismissed: true,
+      schemaVersion: 1, locale, activeProjectRoot: null, recentProjects: [], onboardingDismissed: true,
     },
   };
 }

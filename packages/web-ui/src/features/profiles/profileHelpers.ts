@@ -7,7 +7,6 @@ import type {
   ConfigProfileLayerPatchDto,
   ConfigProfilePluginEntryDto,
   ConfigProfileUnsetEffectiveProjectionDto,
-  ConfirmationEffect,
   Diagnostic,
   DiagnosticSubject,
   PlatformTarget,
@@ -15,7 +14,7 @@ import type {
   UiLocale,
 } from '../../types.ts';
 import { cloneValue, deepEqual } from '../config/configEngine.ts';
-import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
+import { getProfileMessages } from './profileMessages.ts';
 
 export type OfflineFieldMode = 'set' | 'unset' | 'excluded';
 
@@ -633,51 +632,4 @@ export function formatProfileDiagnosticMessage(
   const prefix = formatSubjectPrefix(diagnostic.subject, locale, pluginDisplayNames);
   if (!prefix) return base;
   return locale === 'zh-CN' ? `${prefix}：${base}` : `${prefix}: ${base}`;
-}
-
-export function formatConfirmationEffectMessage(
-  effect: ConfirmationEffect,
-  locale: UiLocale,
-  pluginDisplayNames?: ReadonlyMap<string, string>,
-): string {
-  const pm = getProfileMessages(locale);
-  const targetLabel =
-    formatSubjectPrefix(effect.subject, locale, pluginDisplayNames)
-    || (effect.subject?.target ? formatLayerLabel(effect.subject.target as ConfigProfileLayer, locale) : '');
-  const versionSuffix =
-    effect.versionChange?.from && effect.versionChange?.to
-      ? ` (${effect.versionChange.from} → ${effect.versionChange.to})`
-      : '';
-  const targetText = `${targetLabel}${versionSuffix}`.trim();
-
-  let template: string;
-  switch (effect.code) {
-    case 'upgradePlugin':
-      template = pm.effectUpgradePlugin;
-      break;
-    case 'upgradeCommandPackage':
-      template = pm.effectUpgradeCommandPackage;
-      break;
-    case 'replaceSharedOutput':
-      template = pm.effectReplaceSharedOutput;
-      break;
-    case 'reviewCommandPackage':
-      template = pm.effectReviewCommandPackage;
-      break;
-    case 'updateCommandRuntimeConfig':
-    case 'commandRuntimeConfig':
-      template = pm.effectUpdateCommandRuntimeConfig;
-      break;
-    case 'writeConfig':
-    case 'writePluginConfig':
-      template = pm.effectWriteConfig;
-      break;
-    case 'refreshTarget':
-      template = pm.effectRefreshTarget;
-      break;
-    default:
-      template = pm.effectGeneric;
-      break;
-  }
-  return formatProfileMessage(template, { target: targetText }).trim();
 }
