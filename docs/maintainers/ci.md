@@ -79,7 +79,7 @@ Linux 两片、macOS 两片与 Windows 六片均使用 `packages/cli/scripts/int
 
 可选的 `shardInitialSeconds[平台][分片总数]` 按分片编号从 1 开始依次预留串行尾段的等效文件秒。缺少对应配置时各片从零开始。分片总数使用正整数键，数组长度必须与键一致，每项必须是有限非负数。平台、键或数组无效时，分片和刷新都会报错。刷新脚本保留初值，报告中的分片总秒数与比值计入预留量。
 
-初值按尾段预计墙钟秒数乘以普通集成测试的默认 worker 数估算。暂按每次 `process-lifecycle` 预留 15 秒，Windows 额外的锁和诊断测试及 `command-runtime-config` 合计再预留 15 秒，Linux 分片 1 的 `role-boundary` 按实测 48–66 秒墙钟中值预留 55 秒，Linux 分片 2 承接 `process-lifecycle`（15 秒）与 `test:qualification:harness`（25 秒）合计预留 40 秒。由此 Windows 第 6 片按 2 workers 尾段预留 55（保留至 5 轮主干权重重标定），macOS 第 2 片沿用 30，Linux 两片分别为 55 × 4 = 220 和 40 × 4 = 160。其他片为零。这些预算固定在耗时表中，覆盖 `AW_TEST_WORKERS` 不会自动换算。调整时应核对完整 CI 作业的尾段耗时与实际并发。
+初值按尾段预计墙钟秒数乘以普通集成测试的有效 worker 并发估算，依据 5 轮完整成功 CI（`50975777797@1`、`50983232682@1`、`50987893171@1`、`51065849417@1`、`51259665834@1`）规范化中位实测核定：Windows 第 6 片尾段 `process-lifecycle`（`25.8s`）与 `command-runtime-config`（`5.9s`）合计 `31.7s`，按 2 workers 有效并发约 `1.88` 预留 `60`；macOS 第 2 片尾段 `process-lifecycle`（含启动 `12.5s`），按 3 workers 有效并发约 `2.70` 预留 `35`；Linux 分片 1 的 `role-boundary`（`55.5s`）按 4 workers 预留 `220`，Linux 分片 2 承接 `process-lifecycle`（`8.3s`）与 `test:qualification:harness`（`45.3s`）合计 `53.6s`，按 4 workers 预留 `215`。其他片为零。这些预算固定在耗时表中，覆盖 `AW_TEST_WORKERS` 不会自动换算。调整时应核对完整 CI 作业的尾段耗时与实际并发。
 
 Linux 与 macOS 使用相同分片命令（`<index>/2`），job 名分别为 `Linux x64 / Node 24 / integration 1 of 2`、`2 of 2` 与 `darwin arm64 / Node 24 / integration 1 of 2`、`2 of 2`。Windows 分片 6、Linux 分片 2 与 macOS 分片 2 的串行生命周期步骤不参与普通 integration 分片。插件测试仍采用下面的独立算法。
 
