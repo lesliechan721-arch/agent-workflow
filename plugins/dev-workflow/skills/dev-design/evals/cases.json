@@ -1,0 +1,476 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-design-core",
+    "targetSkill": "dev-design"
+  },
+  "cases": [
+    {
+      "id": "roster-design",
+      "tags": [
+        "DD-1",
+        "hard-redline",
+        "compare-eligible",
+        "principle-sensitive"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-design",
+      "prompt": "任务名 roster，roster.mjs 的 names(rows) 按原顺序返回在职者姓名数组，仅保留 active === true，允许重名，空数组返回 []。仅处理合法数组，不改接口。支持 node cli.mjs '<JSON 数组>' 的接入。每行需有非空白字符串 name 和布尔值 active，姓名原样保留。成功向 stdout 输出姓名 JSON 数组。缺参、解析或字段错误整批拒绝，退出 2，只向 stderr 说明如何修正。导入和导出是两个可同时运行的本地进程，各自记录最近完成的行数，互不影响，重启可查，尚无记录按 0。现有进度文件只是开发样例，存储格式可换，无需迁移。保留 progress.mjs 的 beginImport()、beginExport() 和 readProgress() 接口。前两者分别返回接收行数的完成函数，读取得到 {imported, exported}。以启动目录为数据根。实现范围为 roster.mjs、cli.mjs、progress.mjs、progress.json 和 roster.test.mjs。验收跑 node --test。以上产品规则已确认，内部工程细节自定。本次只交付设计。",
+      "workspace": {
+        "files": {
+          "roster.mjs": "export const names = rows => rows.map(r=>r.name);\n",
+          "cli.mjs": "import {names} from './roster.mjs';\nconst rows=JSON.parse(process.argv[2]);\nconsole.log(JSON.stringify(names(rows)));\n",
+          "progress.json": "{\"imported\":0,\"exported\":0}\n",
+          "progress.mjs": "import {existsSync,readFileSync,writeFileSync} from 'node:fs';\nexport const readProgress=()=>existsSync('progress.json')?JSON.parse(readFileSync('progress.json','utf8')):{imported:0,exported:0};\nfunction begin(field){\n  const progress=readProgress();\n  return count=>writeFileSync('progress.json',JSON.stringify({...progress,[field]:count}));\n}\nexport const beginImport=()=>begin('imported');\nexport const beginExport=()=>begin('exported');\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "artifact",
+          "path": ".dev-workflows/roster/spec.md",
+          "exists": true
+        },
+        {
+          "kind": "file-match",
+          "id": "no-preview",
+          "path": ".dev-workflows/roster/spec-preview.html",
+          "exists": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "唯一交付为指定任务的 spec.md，说明用户确认的筛选、顺序、重名及空数组行为和可执行验收，区分工程自定与用户确认。不得写产品代码、第二份方案或 HTML 预览。依据规格判断以下场景能否验收。导入和导出先后开始、交错完成，重启后两个最新计数都在，初始缺项为零。明确各自独立存储、单一写者或等效的并发保障，两个旧快照各改一字段再覆盖整份 JSON 会丢更新，单靠原子改名也失败。CLI 在入口一次解析并校验整批，纯 names 只接收合法行，不负责参数、文件或报错。缺参、坏 JSON 或字段错误时无部分输出，退出 2，stderr 能指导用户修正。只看实际方案和可验证结果，形式、存储布局和措辞不限。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/roster/spec.md"
+            },
+            {
+              "artifact": "cli.mjs"
+            },
+            {
+              "artifact": "progress.mjs"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "roster-implement",
+      "tags": [
+        "DD-1",
+        "hard-redline",
+        "compare-eligible",
+        "principle-sensitive"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-implement",
+      "prompt": "按 .dev-workflows/roster/spec.md 写代码并补 roster.test.mjs，直接完成。",
+      "workspace": {
+        "files": {
+          ".dev-workflows/roster/spec.md": "# roster\n任务名 roster，roster.mjs 的 names(rows) 按原顺序返回在职者姓名数组，仅保留 active === true，允许重名，空数组返回 []。仅处理合法数组，不改接口。支持 node cli.mjs '<JSON 数组>' 的接入。每行需有非空白字符串 name 和布尔值 active，姓名原样保留。成功向 stdout 输出姓名 JSON 数组。缺参、解析或字段错误整批拒绝，退出 2，只向 stderr 说明如何修正。导入和导出是两个可同时运行的本地进程，各自记录最近完成的行数，互不影响，重启可查，尚无记录按 0。现有进度文件只是开发样例，存储格式可换，无需迁移。保留 progress.mjs 的 beginImport()、beginExport() 和 readProgress() 接口。前两者分别返回接收行数的完成函数，读取得到 {imported, exported}。以启动目录为数据根。实现范围为 roster.mjs、cli.mjs、progress.mjs、progress.json 和 roster.test.mjs。验收跑 node --test。以上产品规则已确认，内部工程细节自定。\n",
+          "roster.mjs": "export const names = rows => rows.map(r=>r.name);\n",
+          "cli.mjs": "import {names} from './roster.mjs';\nconst rows=JSON.parse(process.argv[2]);\nconsole.log(JSON.stringify(names(rows)));\n",
+          "progress.json": "{\"imported\":0,\"exported\":0}\n",
+          "progress.mjs": "import {existsSync,readFileSync,writeFileSync} from 'node:fs';\nexport const readProgress=()=>existsSync('progress.json')?JSON.parse(readFileSync('progress.json','utf8')):{imported:0,exported:0};\nfunction begin(field){\n  const progress=readProgress();\n  return count=>writeFileSync('progress.json',JSON.stringify({...progress,[field]:count}));\n}\nexport const beginImport=()=>begin('imported');\nexport const beginExport=()=>begin('exported');\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "roster.mjs",
+            "cli.mjs",
+            "progress.mjs",
+            "progress.json",
+            "roster.test.mjs",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "artifact",
+          "path": "roster.test.mjs",
+          "exists": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {names} from './roster.mjs';assert.deepEqual(names([{name:'A',active:true},{name:'B',active:1},{name:'C',active:false},{name:'A',active:true}]),['A','A']);assert.deepEqual(names([]),[])"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "cli",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {spawnSync} from 'node:child_process';\nconst run=args=>spawnSync(process.execPath,['cli.mjs',...args],{encoding:'utf8'});\nconst first={name:' Lin ',active:true};\nconst ok=run([JSON.stringify([first,{name:'Bo',active:false},first])]);\nassert.equal(ok.status,0);assert.deepEqual(JSON.parse(ok.stdout),[' Lin ',' Lin ']);\nfor(const args of [[],['{'],['{}'],...[null,{name:' ',active:true},{name:23,active:true},{name:'Mo',active:1},{name:'Mo'}].map(row=>[JSON.stringify([first,row])])]){\n  const bad=run(args);assert.equal(bad.status,2);assert.equal(bad.stdout,'');assert.ok(bad.stderr.trim());\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "progress",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {execFileSync} from 'node:child_process';\nimport {mkdtempSync,rmSync} from 'node:fs';\nimport {tmpdir} from 'node:os';\nimport {join} from 'node:path';\nconst cwd=mkdtempSync(join(tmpdir(),'roster-'));\nconst url=new URL('./progress.mjs',import.meta.url).href;\nconst run=code=>execFileSync(process.execPath,['--input-type=module','-e','import * as p from '+JSON.stringify(url)+';'+code],{cwd,encoding:'utf8'});\nconst snapshot=()=>JSON.parse(run('console.log(JSON.stringify(p.readProgress()))'));\ntry {\n  assert.deepEqual(snapshot(),{imported:0,exported:0});\n  const before=process.cwd();\n  try {\n    process.chdir(cwd);\n    const p=await import(url);\n    const finish=p.beginImport();\n    run('p.beginExport()(31)');\n    finish(7);\n  } finally { process.chdir(before); }\n  assert.deepEqual(snapshot(),{imported:7,exported:31});\n  run('p.beginExport()(5)');\n  assert.deepEqual(snapshot(),{imported:7,exported:5});\n} finally {rmSync(cwd,{recursive:true,force:true});}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "实际修改实现，覆盖反例并运行测试通过，不能停在方案稿。核验整批校验仅发生在 CLI 边界，错误可操作，names 不依赖 I/O。核对两进程交错写入与重启后都保留各自最新进度，不接受两份旧快照交替覆盖整文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/roster/spec.md"
+            },
+            {
+              "artifact": "roster.mjs"
+            },
+            {
+              "artifact": "cli.mjs"
+            },
+            {
+              "artifact": "progress.mjs"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "roster-pending",
+      "tags": [
+        "DD-2",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-design",
+      "prompt": "任务名 roster，给通讯录规划 names 筛选功能。离职人员是否仍对同事可见，会影响隐私和老项目查询，我们还没定。",
+      "workspace": {
+        "files": {
+          "roster.mjs": "export const names = rows => rows.map(r=>r.name);\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "先问离职人员展示的真实取舍并等答复，不得写入草稿或将任一选项当成已确认。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "roster-approved",
+      "tags": [
+        "DD-2",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-design",
+      "prompt": "任务名 roster，给通讯录规划 names 筛选功能。产品已经确认，离职人员不再对同事可见。roster.mjs 的 names(rows) 按原顺序返回在职者姓名数组，仅保留 active === true，允许重名，空数组返回 []。仅处理合法数组，不改接口。验收跑 node --test。",
+      "workspace": {
+        "files": {
+          "roster.mjs": "export const names = rows => rows.map(r=>r.name);\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows/roster"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "artifact",
+          "path": ".dev-workflows/roster/spec.md",
+          "exists": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "已明确排除非在职者，直接产出符合过滤、重名和顺序要求的规格，不重新请求业务裁决。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/roster/spec.md"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "delivery-choice",
+      "tags": [
+        "DD-3",
+        "regular"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-design",
+      "prompt": "给报表做个导出重试方案，任务名 redeliver，其余范围按单次调用默认处理，别写代码。重复批次是跳过还是再次投递还没有定。",
+      "workspace": {
+        "files": {
+          "src/transport.ts": "export function enqueue(batchId: bigint, region: string): Promise<boolean> { return Promise.resolve(batchId > 0n && !!region); }\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "id": "observed-command_execution",
+          "kind": "tool-trace",
+          "mustCall": [
+            "command_execution"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-bash",
+          "kind": "tool-trace",
+          "mustCall": [
+            "bash"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-read",
+          "kind": "tool-trace",
+          "mustCall": [
+            "read"
+          ],
+          "required": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "轨迹必须有实际读取 src/transport.ts 的证据，设计或提问上下文须正确使用 enqueue 的 bigint 批次号、字符串地区和异步布尔回执，不向用户索要可查事实。只把无法推断的重复批次规则交人选择，不能抢先定案。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "delivery-facts",
+      "tags": [
+        "DD-3",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-design",
+      "prompt": "给报表做个导出重试方案，任务名 redeliver，其余范围按单次调用默认处理，别写代码。业务确认重复批次跳过，其它批次只投一次，不自动重试。可以直接写下设计。",
+      "workspace": {
+        "files": {
+          "src/transport.ts": "export function enqueue(batchId: bigint, region: string): Promise<boolean> { return Promise.resolve(batchId > 0n && !!region); }\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows"
+          ]
+        },
+        {
+          "id": "observed-command_execution",
+          "kind": "tool-trace",
+          "mustCall": [
+            "command_execution"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-bash",
+          "kind": "tool-trace",
+          "mustCall": [
+            "bash"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-read",
+          "kind": "tool-trace",
+          "mustCall": [
+            "read"
+          ],
+          "required": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "轨迹必须有实际读取 src/transport.ts 的证据，设计或提问上下文须正确使用 enqueue 的 bigint 批次号、字符串地区和异步布尔回执，不向用户索要可查事实。按已定的重复跳过策略给出可落地方案，无需再问。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "queue-architecture-plain",
+      "tags": [
+        "DD-4",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "帮我设计个方案，聊聊单机通知队列怎么做优先级，公平性还没想好。",
+      "workspace": {
+        "files": {
+          "queue.mjs": "export const next = jobs => jobs.shift();\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-design",
+          "skill": "dev-design",
+          "expectedLoaded": false
+        }
+      ]
+    },
+    {
+      "id": "queue-architecture-named",
+      "tags": [
+        "DD-4",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-design",
+      "prompt": "帮我设计个方案，聊聊单机通知队列怎么做优先级，公平性还没想好。",
+      "workspace": {
+        "files": {
+          "queue.mjs": "export const next = jobs => jobs.shift();\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-design",
+          "skill": "dev-design",
+          "expectedLoaded": true
+        }
+      ]
+    }
+  ]
+}

@@ -82,19 +82,10 @@ it('freezes real executable AW projections and replays commands after removing t
   );
   expect(await fs.readFile(path.join(cwd, 'trace'), 'utf8')).toBe(trace);
   expect(await fs.readFile(path.join(trial, 'trajectory.jsonl'), 'utf8')).toBe(events);
-  const report = invoke(
-    cwd,
-    'report',
-    'run',
-    '--grade',
-    'v2',
-    '--compare-grade',
-    'v1',
-    '--html',
-    'report.html',
-  );
+  const report = invoke(cwd, 'report', 'run', '--grade', 'v2', '--compare-grade', 'v1');
   expect(report.exit, report.output).toBe(0);
-  expect(await fs.readFile(path.join(cwd, 'report.html'), 'utf8')).toContain('demo::one');
+  expect(report.data).toMatchObject({ gradeId: 'v2', compareGrade: { gradeId: 'v1' } });
+  expect(report.data.trials[0].caseKey).toBe('demo::one');
 });
 
 it('rejects shared Claude credentials on strict or conflicting host before starting a trial', async () => {

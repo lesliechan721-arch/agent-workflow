@@ -85,6 +85,7 @@ export async function noLinks(filename: string): Promise<void> {
 export async function walk(
   root: string,
   visit: (name: string, directory: boolean) => Promise<void>,
+  options: { skipTopLevelGit?: boolean; skipTopLevelAw?: boolean } = {},
   prefix = '',
 ): Promise<void> {
   if (!prefix) await noLinks(root);
@@ -92,16 +93,21 @@ export async function walk(
     const name = relative(prefix + entry.name, false);
     const stat = await fs.lstat(path.join(root, name));
     ensure(stat.isDirectory() || (stat.isFile() && stat.nlink === 1), 'snapshot node');
+    if (options.skipTopLevelAw && name.toLowerCase() === '.aw') continue;
+    if (options.skipTopLevelGit && entry.name.toLowerCase() === '.git') {
+      ensure(name === '.git' && stat.isDirectory(), 'Git directory');
+      continue;
+    }
     await visit(name, stat.isDirectory());
-    if (stat.isDirectory()) await walk(root, visit, name + '/');
+    if (stat.isDirectory()) await walk(root, visit, options, name + '/');
   }
 }
 
-export async function copyTree(source: string, out: string, workspace = false): Promise<void> {
+export async function copyTree(source: string, out: string, mode?: 'workspace' | 'judge'): Promise<void> {
   ensure(!isPathInside(source, out) && !isPathInside(out, source), 'overlapping directories');
   await fs.mkdir(out, { recursive: true });
   await walk(source, async (name, dir) => {
-    if (workspace) relative(name);
+    if (mode === 'workspace') relative(name);
     const dst = path.join(out, name);
     if (dir) await fs.mkdir(dst, { recursive: true });
     else {
@@ -109,11 +115,12 @@ export async function copyTree(source: string, out: string, workspace = false): 
       await fs.copyFile(src, dst);
       await fs.chmod(dst, (await fs.stat(src)).mode & 0o111 ? 0o755 : 0o644);
     }
-  });
+  }, mode === 'judge' ? { skipTopLevelGit: true, skipTopLevelAw: true } : {});
 }
 
 // Publish only complete trees. Leave directories removable for weak-state cleanup.
-export async function publish(out: string, fill: (stage: string) => Promise<void>): Promise<void> {
+export async function publish(out: string, fill: (stage: string) => Promise<void>, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   await noLinks(out);
   ensure(!(await fs.lstat(out).catch(() => null)), 'existing output');
   const parent = path.dirname(out);
@@ -126,6 +133,7 @@ export async function publish(out: string, fill: (stage: string) => Promise<void
       if (!dir) await fs.chmod(file, (await fs.stat(file)).mode & 0o111 ? 0o555 : 0o444);
     });
     ensure(!(await fs.lstat(out).catch(() => null)), 'existing output');
+    signal?.throwIfAborted();
     await fs.rename(stage, out);
   } finally {
     await fs.rm(stage, { recursive: true, force: true });

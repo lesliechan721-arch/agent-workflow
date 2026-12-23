@@ -121,6 +121,8 @@ export async function materializeProfilePluginComponents(options: {
 }): Promise<{
   skills: Array<{ id: string; name: string; path: string; dynamic: boolean }>;
   codexRoleFiles: string[];
+  codexRuleFiles: string[];
+  instructions: string[];
   preparation: ComponentPreparationBinding[];
 }> {
   const sourceId = options.plugin.sourceId ?? 'authoring';
@@ -150,6 +152,8 @@ export async function materializeProfilePluginComponents(options: {
   const preparation: ComponentPreparationBinding[] = [];
   const skills: Array<{ id: string; name: string; path: string; dynamic: boolean }> = [];
   const codexRoleFiles: string[] = [];
+  const codexRuleFiles: string[] = [];
+  const instructions: string[] = [];
   const rawUnits: RawPlatformUnit[] = [];
   const preparedResults: PreparedArtifactRenderResults = options.preparedResults ?? new Map();
   const preparedUnits: Array<{ unit: RenderUnit; capabilities: PlatformCapabilitiesV3;
@@ -198,6 +202,11 @@ export async function materializeProfilePluginComponents(options: {
     }
     for (const { unit, capabilities, finalized } of preparedUnits) {
       const current = finalized.prepared;
+      for (const component of current.expected.components) {
+        if (component.kind === 'instruction' && component.content.coverage.includes('main') && !component.content.paths?.length) {
+          instructions.push(component.content.content);
+        }
+      }
       const sameScope = options.platform === 'grok' ? preparedUnits.filter((entry) =>
         artifactValueDigest(entry.unit.renderScope) === artifactValueDigest(unit.renderScope)) : [];
       const components = sameScope.length <= 1 ? current.expected.components : mergeExpectedComponentSets(
@@ -220,8 +229,11 @@ export async function materializeProfilePluginComponents(options: {
         resources: current.resources,
         policy: finalized.invocationPolicy.policy,
       });
-      if (options.platform === 'codex' && unit.output === 'supplement' && projection) {
-        codexRoleFiles.push(...projection.supplements.map(({ stagingPath }) => stagingPath));
+      if (options.platform === 'codex' && projection) {
+        for (const { id, stagingPath } of projection.supplements) {
+          if (id.startsWith('policy:') && stagingPath.endsWith('.rules')) codexRuleFiles.push(stagingPath);
+          else if (unit.output === 'supplement') codexRoleFiles.push(stagingPath);
+        }
       }
       const outputs = projection && await fs.pathExists(nativeRoot)
         ? [{ path: relativeNativeRoot, digest: await computeCanonicalDirectoryDigest(nativeRoot) }] : [];
@@ -272,7 +284,7 @@ export async function materializeProfilePluginComponents(options: {
         || unit.omitted.some((entry) => entry.kind === 'skill' && entry.id === `skill:${selected}`))) continue;
     throw new Error(`Selected Skill was not produced by the complete component set: ${selected}.`);
   }
-  return { skills, codexRoleFiles, preparation };
+  return { skills, codexRoleFiles, codexRuleFiles, instructions, preparation };
 }
 
 export async function createIsolatedSkillEnv(

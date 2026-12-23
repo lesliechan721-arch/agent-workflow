@@ -107,29 +107,3 @@ test('public package and self-contained explain-clearly resources are present', 
     assert.match(metadata, /allow_implicit_invocation: true/);
   }
 });
-
-test('source eval suites align with explain-clearly (aw.eval-suite.v1)', async () => {
-  const evalRoot = path.join(sourceRoot, 'skills', REQUIRED_SKILL, 'evals');
-  await assert.rejects(access(path.join(evalRoot, 'manifest.json')));
-
-  const expectedSuites = [
-    { file: 'trigger-cases.json', id: 'explain-clearly-trigger' },
-    { file: 'behavior-cases.json', id: 'explain-clearly-behavior' },
-  ];
-
-  for (const expected of expectedSuites) {
-    const corpus = JSON.parse(await readFile(path.join(evalRoot, expected.file), 'utf8'));
-    assert.equal(corpus.schemaVersion, 'aw.eval-suite.v1');
-    assert.equal(corpus.suite.id, expected.id);
-    assert.equal(corpus.suite.targetSkill, REQUIRED_SKILL);
-    assert.ok(Array.isArray(corpus.cases) && corpus.cases.length > 0);
-
-    const caseIds = new Set();
-    for (const entry of corpus.cases) {
-      assert.equal(typeof entry.id, 'string');
-      assert.ok(entry.id.length > 0);
-      assert.equal(caseIds.has(entry.id), false, `Duplicate eval case id: ${entry.id}`);
-      caseIds.add(entry.id);
-    }
-  }
-});

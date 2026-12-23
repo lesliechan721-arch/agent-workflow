@@ -144,7 +144,7 @@ it('excludes errors, retains coverage, and samples without replacement', () => {
   expect(passMetrics(5, 2, 2).passPowerK).toBeCloseTo(0.1);
 });
 
-import { eventCheck, renderHtmlReport, type Event, type HtmlReportModel } from '../../src/index.js';
+import { eventCheck, type Event } from '../../src/index.js';
 it('scores witnessed effects but requires the full tail for exact or negative assertions', () => {
   const events: Event[] = [
     { type: 'tool_call', name: 'read', input: {}, callId: '1', turnIndex: 1 },
@@ -175,22 +175,6 @@ it('scores witnessed effects but requires the full tail for exact or negative as
     'observabilityGap',
   );
 });
-it('round trips hostile HTML as inert JSON in an offline document', () => {
-  const runName = '</script><img src=x onerror=alert(1)>&\u2028\u2029';
-  const doc = renderHtmlReport({
-    runName,
-    gradeId: 'v1',
-    availableGrades: [],
-    grades: [],
-    columns: [],
-    evidence: {},
-  } satisfies HtmlReportModel);
-  const data = doc.match(/<script[^>]*application\/json[^>]*>([\s\S]*?)<\/script>/)?.[1]!;
-  expect(data).not.toMatch(/[<>&\u2028\u2029]/);
-  expect(JSON.parse(data).runName).toBe(runName);
-  expect(doc).not.toContain('<img');
-});
-
 import { parseMaterialization } from '../../src/index.js';
 it('rejects counterfeit success, missing runtime templates and malformed AW envelopes', () => {
   const hash = 'sha256:' + '1'.repeat(64);

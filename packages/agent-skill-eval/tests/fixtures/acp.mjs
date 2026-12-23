@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
 import { appendFileSync, existsSync, mkdirSync, rmdirSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
 
 if (process.argv.includes('--version')) {
@@ -60,6 +60,22 @@ for await (const line of createInterface({ input: process.stdin })) {
     const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
     writeFileSync(trace + '.pid', String(child.pid));
     continue;
+  }
+  if (mode === 'git') {
+    const actions = {
+      commit: ['-c', 'user.name=Trial', '-c', 'user.email=trial@example.invalid', 'commit', '-m', 'change'],
+      restore: ['restore', 'dirty file'],
+      reset: ['reset', 'HEAD', 'staged'],
+      chmod: ['add', '--chmod=+x', 'staged'],
+      branch: ['switch', '-c', 'other'],
+      worktree: ['worktree', 'add', '--detach', '../other'],
+      status: ['status'],
+    };
+    const git = (...args) => execFileSync('git', ['-c', 'core.longpaths=true', '-c', 'core.hooksPath=/dev/null', ...args]);
+    const action = params.prompt[0].text;
+    // Match a filemode-insensitive filesystem so only indexMode changes, even on POSIX.
+    if (action === 'chmod') git('config', 'core.filemode', 'false');
+    git(...actions[action]);
   }
   if (mode === 'directories') {
     mkdirSync('new/empty', { recursive: true });

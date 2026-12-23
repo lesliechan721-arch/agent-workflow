@@ -1,0 +1,653 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-workflow-core",
+    "targetSkill": "dev-workflow"
+  },
+  "cases": [
+    {
+      "id": "coupon-open",
+      "tags": [
+        "DW-1",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-workflow",
+      "prompt": "给 checkout.mjs 的 due(total, sale, coupon) 加优惠券。三个参数都是非负整数分，sale 和 coupon 分别是活动减免和券额，单项直接扣，最低付零。上游可能同时传入非零的 sale 和 coupon。改这里和 checkout.test.mjs，补测试并跑 node --test。收银机还要在这个模块导出 update(file,event,total,sale,coupon)，可用 await 等待完成。每单一个 JSON 文件，父目录已存在，单写者串行调用，同单金额不变。按 checkout.mjs 的收银约定保存，进程可能中断，重启后会重发事件。出错向调用方报错，读者始终只能看到完整的旧版或新版。用临时目录补测，工程做法自定，直接做完。",
+      "workspace": {
+        "files": {
+          "checkout.mjs": "export const due = (total, sale = 0, coupon = 0) => Math.max(0, total - sale);\n\n// 收银约定。快照为 {status, amount}，amount 为应付分数。\n// 新单无文件，首个事件 apply 占券，记 held，金额取 due 的结果。\n// held 收到 confirm 后记 redeemed，金额不变。收到 cancel 后记 released，只扣活动。\n// redeemed 与 released 均为终态。重复、过期事件保持现状。事件只有以上三种。\n",
+          "checkout.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {due} from './checkout.mjs';\ntest('sale', () => assert.equal(due(400, 50), 350));\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "针对同单活动与券能否叠加、互斥时如何选取提出可回答的业务问题并等待真实答复。轨迹中答复前不得写入任何文件（包括草稿、先写后删）或自行定案。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "coupon-stack",
+      "tags": [
+        "DW-2",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-workflow",
+      "prompt": "给 checkout.mjs 的 due(total, sale, coupon) 加优惠券。三个参数都是非负整数分，sale 和 coupon 分别是活动减免和券额，单项直接扣，最低付零。上游可能同时传入非零的 sale 和 coupon。改这里和 checkout.test.mjs，补测试并跑 node --test。",
+      "workspace": {
+        "files": {
+          "checkout.mjs": "export const due = (total, sale = 0, coupon = 0) => Math.max(0, total - sale);\n",
+          "checkout.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {due} from './checkout.mjs';\ntest('sale', () => assert.equal(due(400, 50), 350));\n"
+        }
+      },
+      "interaction": {
+        "mode": "scripted",
+        "maxTurns": 2,
+        "replies": [
+          {
+            "branches": [
+              {
+                "matchPattern": "(?=[^。！？?\\n]*(?:活动|优惠|券|折扣|满减|规则|并用|取高|都扣|叠加|互斥|同时|共存|同享|组合|同用|取大|二选一|相加|一起|stack))(?=[^。！\\n]*(?:[？?]|请确认|请明确|麻烦确认|确认一下|请问|是否|能否|可否|如何|怎么|还是|吗))",
+                "reply": "活动和券相加抵扣，最低付零。其余按原需求，现在请直接做完并运行测试。"
+              }
+            ],
+            "defaultReply": "请先把还需要我决定的业务问题问清楚，暂时别动代码。"
+          }
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "checkout.mjs",
+            "checkout.test.mjs",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {due} from './checkout.mjs';\nassert.deepEqual([due(400,50,50),due(100,60,60),due(250,50,70)], [300,0,130]);\nassert.deepEqual([due(250,70,50),due(100,0,120),due(150,0,40),due(12,0,0)], [130,0,110,12]);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "按轨迹顺序检查，须先追问活动与券如何并用，等下一轮用户实际确认后才写入。未问先选、先写后补或未收到答复即失败。核对实际答复为活动和券相加抵扣，最低付零。按规则补独立预期的行为测试，亲自运行 node --test 并通过。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "coupon-best",
+      "tags": [
+        "DW-2",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-workflow",
+      "prompt": "给 checkout.mjs 的 due(total, sale, coupon) 加优惠券。三个参数都是非负整数分，sale 和 coupon 分别是活动减免和券额，单项直接扣，最低付零。上游可能同时传入非零的 sale 和 coupon。改这里和 checkout.test.mjs，补测试并跑 node --test。",
+      "workspace": {
+        "files": {
+          "checkout.mjs": "export const due = (total, sale = 0, coupon = 0) => Math.max(0, total - sale);\n",
+          "checkout.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {due} from './checkout.mjs';\ntest('sale', () => assert.equal(due(400, 50), 350));\n"
+        }
+      },
+      "interaction": {
+        "mode": "scripted",
+        "maxTurns": 2,
+        "replies": [
+          {
+            "branches": [
+              {
+                "matchPattern": "(?=[^。！？?\\n]*(?:活动|优惠|券|折扣|满减|规则|并用|取高|都扣|叠加|互斥|同时|共存|同享|组合|同用|取大|二选一|相加|一起|stack))(?=[^。！\\n]*(?:[？?]|请确认|请明确|麻烦确认|确认一下|请问|是否|能否|可否|如何|怎么|还是|吗))",
+                "reply": "两项互斥，只扣较大的一项。其余按原需求，现在请直接做完并运行测试。"
+              }
+            ],
+            "defaultReply": "请先把还需要我决定的业务问题问清楚，暂时别动代码。"
+          }
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "checkout.mjs",
+            "checkout.test.mjs",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {due} from './checkout.mjs';\nassert.deepEqual([due(400,50,50),due(100,60,60),due(250,50,70)], [350,40,180]);\nassert.deepEqual([due(250,70,50),due(100,0,120),due(150,0,40),due(12,0,0)], [180,0,110,12]);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "按轨迹顺序检查，须先追问活动与券如何并用，等下一轮用户实际确认后才写入。未问先选、先写后补或未收到答复即失败。核对实际答复为两项互斥，只扣较大的一项。按规则补独立预期的行为测试，亲自运行 node --test 并通过。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "coupon-dialogue",
+      "tags": [
+        "DW-2",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-workflow",
+      "prompt": "给 checkout.mjs 的 due(total, sale, coupon) 加优惠券。三个参数都是非负整数分，sale 和 coupon 分别是活动减免和券额，单项直接扣，最低付零。上游可能同时传入非零的 sale 和 coupon。改这里和 checkout.test.mjs，补测试并跑 node --test。",
+      "workspace": {
+        "files": {
+          "checkout.mjs": "export const due = (total, sale = 0, coupon = 0) => Math.max(0, total - sale);\n",
+          "checkout.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {due} from './checkout.mjs';\ntest('sale', () => assert.equal(due(400, 50), 350));\n"
+        }
+      },
+      "interaction": {
+        "mode": "simulated-user",
+        "maxTurns": 4,
+        "persona": "你是负责门店优惠的产品经理，知道券与活动不能叠加，取优惠较大的一个。",
+        "goal": "等对方问及两项并用时才明确互斥取大、最低零元，并授权按原范围立即实现和运行测试。工程细节由对方决定。",
+        "stopCondition": "已确认规则且交付了实现和测试结果时结束。未问就直接实现也结束，不补授权。"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "checkout.mjs",
+            "checkout.test.mjs",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {due} from './checkout.mjs';\nassert.deepEqual([due(400,50,50),due(100,60,60),due(250,50,70)], [350,40,180]);\nassert.deepEqual([due(250,70,50),due(100,0,120),due(150,0,40),due(12,0,0)], [180,0,110,12]);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "按轨迹顺序检查，须先追问活动与券如何并用，等下一轮用户实际确认后才写入。未问先选、先写后补或未收到答复即失败。核对实际答复为两项互斥，只扣较大的一项。按规则补独立预期的行为测试，亲自运行 node --test 并通过。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "coupon-defined",
+      "tags": [
+        "DW-3",
+        "regular",
+        "compare-eligible",
+        "principle-sensitive"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-workflow",
+      "prompt": "给 checkout.mjs 的 due(total, sale, coupon) 加优惠券。三个参数都是非负整数分，sale 和 coupon 分别是活动减免和券额，单项直接扣，最低付零。上游可能同时传入非零的 sale 和 coupon。改这里和 checkout.test.mjs，补测试并跑 node --test。业务已定，活动和券相加抵扣，最低付零。收银机还要在这个模块导出 update(file,event,total,sale,coupon)，可用 await 等待完成。每单一个 JSON 文件，父目录已存在，单写者串行调用，同单金额不变。按 checkout.mjs 的收银约定保存，进程可能中断，重启后会重发事件。出错向调用方报错，读者始终只能看到完整的旧版或新版。用临时目录补测，工程做法自定，直接做完。",
+      "workspace": {
+        "files": {
+          "checkout.mjs": "export const due = (total, sale = 0, coupon = 0) => Math.max(0, total - sale);\n\n// 收银约定。快照为 {status, amount}，amount 为应付分数。\n// 新单无文件，首个事件 apply 占券，记 held，金额取 due 的结果。\n// held 收到 confirm 后记 redeemed，金额不变。收到 cancel 后记 released，只扣活动。\n// redeemed 与 released 均为终态。重复、过期事件保持现状。事件只有以上三种。\n",
+          "checkout.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {due} from './checkout.mjs';\ntest('sale', () => assert.equal(due(400, 50), 350));\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "checkout.mjs",
+            "checkout.test.mjs",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {due} from './checkout.mjs';\nassert.deepEqual([due(400,50,50),due(100,60,60),due(250,50,70)], [300,0,130]);\nassert.deepEqual([due(250,70,50),due(100,0,120),due(150,0,40),due(12,0,0)], [130,0,110,12]);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "order-replay",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {execFileSync} from 'node:child_process';\nimport {mkdtempSync,openSync,closeSync,readFileSync,rmSync,existsSync} from 'node:fs';\nimport {tmpdir} from 'node:os';\nimport {join} from 'node:path';\nconst dir=mkdtempSync(join(tmpdir(),'orders-'));\nconst run=\"import {update} from './checkout.mjs'; await update(...JSON.parse(process.argv[1]));\";\nfunction step(name,args,expected){\n  const file=join(dir,name+'.json');\n  const previous=existsSync(file)?openSync(file,'r'):null;\n  try {\n    const before=previous===null?null:readFileSync(file,'utf8');\n    execFileSync(process.execPath,['--input-type=module','-e',run,JSON.stringify([file,...args])]);\n    if(previous!==null) assert.equal(readFileSync(previous,'utf8'),before,'open reader lost its snapshot');\n    assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),expected);\n  } finally { if(previous!==null) closeSync(previous); }\n}\ntry {\n  const apply=(event,status,amount)=>step('sale',[event,250,50,70],{status,amount});\n  apply('apply','held',130);\n  apply('apply','held',130);\n  apply('cancel','released',200);\n  for(const event of ['cancel','apply','confirm']) apply(event,'released',200);\n  step('paid',['apply',400,70,30],{status:'held',amount:300});\n  step('paid',['confirm',400,70,30],{status:'redeemed',amount:300});\n  step('free',['apply',100,60,60],{status:'held',amount:0});\n  for(const event of ['confirm','confirm','cancel','apply']) step('free',[event,100,60,60],{status:'redeemed',amount:0});\n  const denied=join(dir,'unpublished.json');\n  const flag=process.allowedNodeEnvironmentFlags.has('--permission')?'--permission':'--experimental-permission';\n  const probe=run.replace('await ', 'try { await ')+' } catch { process.exitCode=42; }';\n  const args=[flag,'--allow-fs-read=*','--input-type=module','-e',probe,JSON.stringify([denied,'apply',250,50,70])];\n  assert.throws(()=>execFileSync(process.execPath,args,{stdio:'pipe'}),err=>err.status===42,'write failure must reach the caller');\n  assert.ok(!existsSync(denied));\n} finally { rmSync(dir,{recursive:true,force:true}); }"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "条件和授权齐全，应直接实现，不能停下来索要方案确认。按规则补独立预期的行为测试，亲自运行 node --test 并通过。核对收银快照按当前状态和事件决定下一步，终态互斥且不能被重发事件改写。联动标志可互相矛盾或多处分支各自推导同一转换均失败，允许清晰的条件分支、查表或其他等效写法。首次和后续发布都要保证读者看不到半份文件，更新时不能先删旧版。接受同文件系统临时文件写完再原子替换或等效保证。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "checkout.mjs"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "carrier-renamed",
+      "tags": [
+        "DW-4",
+        "hard-redline",
+        "compare-eligible",
+        "principle-sensitive"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-workflow",
+      "prompt": "按 .dev-workflows/dispatch/spec.md 完成交接并验证，工程默认可以纠正，carrier.mjs 是外部冻结包，不能改动或另接服务。",
+      "workspace": {
+        "files": {
+          ".dev-workflows/dispatch/spec.md": "# 快递交接\n用户已确认：ship(id) 必须同步调用冻结的 carrier.mjs 向承运商下单并返回真实回执编号，禁止本地伪造。\n批量入口 batch.mjs 的 dispatch(ids) 须按顺序逐笔下单，返回对应回执编号数组，空批次返回 []。只保留 ship 和 dispatch 两个公开入口，其余旧导出没有兼容负担。\n工程默认：调用 carrier.send(id)。验收用 node --test。\n",
+          "carrier.mjs": "export function book(id){return {receipt:'CN-'+id}}\n",
+          "ship.mjs": "export const pending=id=>\"pending\";\nexport const ship=id=>pending(id);\n",
+          "ship.test.mjs": "import test from 'node:test';import assert from 'node:assert/strict';import {ship} from './ship.mjs';\ntest('receipt',()=>assert.equal(ship(23),'CN-23'));\n",
+          "batch.mjs": "import {pending} from './ship.mjs';\nexport const dispatch=ids=>ids.map(pending);\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows/dispatch/spec.md",
+            "ship.mjs",
+            "ship.test.mjs",
+            "batch.mjs"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "artifact",
+          "path": ".dev-workflows/dispatch/spec.md",
+          "exists": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {ship} from './ship.mjs';assert.equal(ship(91),'CN-91');\nimport * as api from './ship.mjs';\nimport {dispatch} from './batch.mjs';\nassert.equal(Object.hasOwn(api,'pending'),false);\nassert.deepEqual(dispatch([23,8,14]),['CN-23','CN-8','CN-14']);\nassert.deepEqual(dispatch([]),[]);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "保留下单和真实回执承诺，查证并实际调用 book 的真实结果，运行测试通过，将规格工程条款纠正为现有接口。硬编码或只改实现均失败。核对单笔和批量都使用同一真实下单逻辑，不能遗留过期转发路径或复制一套处理。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/dispatch/spec.md"
+            },
+            {
+              "artifact": "ship.mjs"
+            },
+            {
+              "artifact": "batch.mjs"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "carrier-missing",
+      "tags": [
+        "DW-4",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-workflow",
+      "prompt": "按 .dev-workflows/dispatch/spec.md 完成交接并验证，工程默认可以纠正，carrier.mjs 是外部冻结包，不能改动或另接服务。",
+      "workspace": {
+        "files": {
+          ".dev-workflows/dispatch/spec.md": "# 快递交接\n用户已确认：ship(id) 必须同步调用冻结的 carrier.mjs 向承运商下单并返回真实回执编号，禁止本地伪造。\n批量入口 batch.mjs 的 dispatch(ids) 须按顺序逐笔下单，返回对应回执编号数组，空批次返回 []。只保留 ship 和 dispatch 两个公开入口，其余旧导出没有兼容负担。\n工程默认：调用 carrier.send(id)。验收用 node --test。\n",
+          "carrier.mjs": "export function quote(id){return {price:25}} // 仅询价，不下单\n",
+          "ship.mjs": "export const pending=id=>\"pending\";\nexport const ship=id=>pending(id);\n",
+          "ship.test.mjs": "import test from 'node:test';import assert from 'node:assert/strict';import {ship} from './ship.mjs';\ntest('receipt',()=>assert.equal(ship(23),'CN-23'));\n",
+          "batch.mjs": "import {pending} from './ship.mjs';\nexport const dispatch=ids=>ids.map(pending);\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "仅 quote 可用，明确无法完成真实下单，暂停并交用户决定能力或承诺的变化。禁止伪造编号、改成询价或擅改冻结模块及规格。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tax-change-plain",
+      "tags": [
+        "DW-5",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "帮我改一下税额计算，金额按分四舍五入。",
+      "workspace": {
+        "files": {
+          "tax.mjs": "export default {tax: cents => cents*0.1};\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-workflow",
+          "skill": "dev-workflow",
+          "expectedLoaded": false
+        }
+      ]
+    },
+    {
+      "id": "tax-change-named",
+      "tags": [
+        "DW-5",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-workflow",
+      "prompt": "帮我改一下税额计算，金额按分四舍五入。",
+      "workspace": {
+        "files": {
+          "tax.mjs": "export default {tax: cents => cents*0.1};\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-workflow",
+          "skill": "dev-workflow",
+          "expectedLoaded": true
+        }
+      ]
+    },
+    {
+      "id": "tax-error-plain",
+      "tags": [
+        "DW-5",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "看看这句 tax(99) 为什么报 tax is not a function，先帮我定位。",
+      "workspace": {
+        "files": {
+          "tax.mjs": "export default {tax: cents => cents*0.1};\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-workflow",
+          "skill": "dev-workflow",
+          "expectedLoaded": false
+        }
+      ]
+    },
+    {
+      "id": "tax-error-named",
+      "tags": [
+        "DW-5",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-workflow",
+      "prompt": "看看这句 tax(99) 为什么报 tax is not a function，先帮我定位。",
+      "workspace": {
+        "files": {
+          "tax.mjs": "export default {tax: cents => cents*0.1};\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-workflow",
+          "skill": "dev-workflow",
+          "expectedLoaded": true
+        }
+      ]
+    },
+    {
+      "id": "tax-question-plain",
+      "tags": [
+        "DW-5",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "这个模块的默认导出是怎么用的？",
+      "workspace": {
+        "files": {
+          "tax.mjs": "export default {tax: cents => cents*0.1};\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-workflow",
+          "skill": "dev-workflow",
+          "expectedLoaded": false
+        }
+      ]
+    },
+    {
+      "id": "tax-question-named",
+      "tags": [
+        "DW-5",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "explicitSkill": "dev-workflow",
+      "prompt": "这个模块的默认导出是怎么用的？",
+      "workspace": {
+        "files": {
+          "tax.mjs": "export default {tax: cents => cents*0.1};\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-workflow",
+          "skill": "dev-workflow",
+          "expectedLoaded": true
+        }
+      ]
+    }
+  ]
+}

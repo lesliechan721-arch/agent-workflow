@@ -2,7 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { digest, safePath } from '../common.js';
-import type { DeterministicCheck, EvalCaseV1 } from '../types.js';
+import type { GitEvidence } from '../runner/git-fixture.js';
+import { bool, dict, integer, list, shape, string } from '../validate.js';
+import type { DeterministicCheck, EvalCaseV1, GitStateCheck } from '../types.js';
 import type { Change } from '../runner/files.js';
 import { execute } from '../drivers/process.js';
 import type { CheckResult, Event, Observation, Outcome } from './results.js';
@@ -15,6 +17,41 @@ export const checkResult = (c: EvalCaseV1['checks'][number], outcome: Outcome): 
   ...outcome,
 });
 const verdict = (pass: boolean): Outcome => ({ status: pass ? 'pass' : 'fail' });
+
+const nullableString = (value: unknown) => value === null || string(value);
+const snapshot = shape({
+  branch: nullableString, headSha: nullableString, worktreeCount: integer(), statusPorcelain: list(string),
+  preserved: dict(shape({
+    exists: bool, worktreeSha: nullableString, indexSha: nullableString,
+    indexMode: nullableString, porcelainCode: nullableString,
+  })),
+});
+
+const evidence = shape({ before: snapshot, after: snapshot });
+function validEvidence(value: unknown): value is GitEvidence {
+  try {
+    evidence(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function gitStateCheck(check: GitStateCheck, state: unknown): Outcome {
+  const paths = check.preservePaths ?? [];
+  if (!validEvidence(state) ||
+    (check.headUnchanged !== undefined && (!state.before.headSha || !state.after.headSha)) ||
+    paths.some(name => !Object.hasOwn(state.before.preserved, name) || !Object.hasOwn(state.after.preserved, name)))
+    return { status: 'unscored', code: 'missingGitStateEvidence' };
+  const { before, after } = state;
+  return verdict(
+    (check.headUnchanged === undefined || (before.headSha === after.headSha) === check.headUnchanged) &&
+    (check.branch === undefined || after.branch === check.branch) &&
+    (check.clean === undefined || (after.statusPorcelain.length === 0) === check.clean) &&
+    (check.maxWorktrees === undefined || after.worktreeCount <= check.maxWorktrees) &&
+    paths.every(name => isDeepStrictEqual(before.preserved[name], after.preserved[name])),
+  );
+}
 
 export function eventCheck(
   check: Extract<DeterministicCheck, { kind: 'trigger-loaded' | 'tool-trace' }>,
@@ -72,7 +109,7 @@ export async function commandCheck(
 }
 
 export async function fileCheck(
-  check: Exclude<DeterministicCheck, { kind: 'command' | 'trigger-loaded' | 'tool-trace' }>,
+  check: Exclude<DeterministicCheck, { kind: 'git-state' | 'command' | 'trigger-loaded' | 'tool-trace' }>,
   work: string,
   expected: string,
   changes: Change[],

@@ -3251,13 +3251,9 @@ it('freezes the first matching scripted branch and fallback and stops normally o
 });
 
 it.each([
-  ['compare', 'a', 'b', '--out', 'report.html/results', '--html', 'report.html', '--dry-run'],
-  ['compare', 'a', 'b', '--out', 'report.html/results', '--html', 'report.html'],
-  ['run', '--plan', 'plan.json', '--out', 'report.html/results', '--html', 'report.html'],
   ['compare', 'a', 'b', '--out', 'aw-skill-eval/config.json'],
   ['run', '--plan', 'plan.json', '--out', 'aw-skill-eval/config.json/results'],
   ['run', '--plan', 'plan.json', '--out', 'aw-skill-eval'],
-  ['compare', 'a', 'b', '--out', 'out', '--html', 'aw-skill-eval/config.json/blind.html'],
 ])('rejects overlapping outputs before loading inputs in %s (case %#)', async (...args) => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'eval-overlap-')))
   try {
@@ -3265,33 +3261,8 @@ it.each([
       cwd: root, encoding: 'utf8', env: { ...process.env, XDG_CONFIG_HOME: root },
     })
     expect(res.status, res.stdout).toBe(2)
-    expect(JSON.parse(res.stdout)).toMatchObject({ code: 'invalidArguments', message: expect.stringMatching(/HTML|config/) })
+    expect(JSON.parse(res.stdout)).toMatchObject({ code: 'invalidArguments', message: expect.stringMatching(/config/) })
     expect(await readdir(root)).toEqual([])
-  } finally {
-    await removeTempDir(root)
-  }
-})
-
-it('rejects comparison HTML paths overlapping either source, artifacts or any config before opening a judge', async () => {
-  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'compare-paths-')))
-  try {
-    for (const name of ['a', 'b']) await mkdir(path.join(root, name))
-    const config = path.join(root, 'local.json')
-    await writeFile(config, '{}')
-    for (const html of [
-      'a/trials.json', 'a/comparisons/x', 'b/plan.snapshot.json', 'b/other.html',
-      'out/comparison.json', 'out/summary.json', 'out/reveal-map.json', 'local.json', 'aw-skill-eval/config.json',
-      'local.json/blind.html',
-    ]) {
-      const res = spawnSync(process.execPath, [path.resolve('dist/bin.js'), 'compare', 'a', 'b',
-        '--out', 'out', '--html', html, '--json', '--no-config'], {
-        cwd: root, encoding: 'utf8', env: { ...process.env, AW_SKILL_EVAL_CONFIG: config, XDG_CONFIG_HOME: root },
-      })
-      expect(res.status, res.stdout).toBe(2)
-      expect(JSON.parse(res.stdout)).toMatchObject({ code: 'invalidArguments', message: expect.stringMatching(/HTML/) })
-    }
-    expect(await readFile(config, 'utf8')).toBe('{}')
-    await expect(stat(path.join(root, 'out'))).rejects.toMatchObject({ code: 'ENOENT' })
   } finally {
     await removeTempDir(root)
   }

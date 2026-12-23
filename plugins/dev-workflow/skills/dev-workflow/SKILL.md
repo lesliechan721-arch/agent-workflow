@@ -10,11 +10,11 @@ metadata:
 
 # Dev Workflow
 
-对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 10 条正交路线：仅评估方案走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；整理 backlog 或点名卡片 `ID` 走 `playbooks/backlog.md`（刚收口回执的 `⚡` 现修/删卡直接响应除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
+对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 10 条正交路线：仅评估方案走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；整理 backlog 或点名卡片 `ID` 走 `playbooks/backlog.md`（刚收口回执的顺手小修/删卡直接响应除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
 
 {{aw.include:core-rules}}
-- **写入型路线**：只在获准范围内做最小修复，禁静默改界外文件、公开旧债或收口后补改。界内非阻塞微修按 `playbooks/implement.md` Phase 4.3 判定并复验。
-- **延后线索与旧债（本入口写入型收口启用免确认直记）**：常规**开发**启动零读取 `.dev-workflows/backlog.md`。写入型收口发现经实证跨范围/延后线索（无发现静默，不收猜测/偏好）时，按 `references/feedback-backlog.md` 判权并先去重：符合免确认直记条件时主会话直接落盘，末尾附 1–4 行回执（含活跃计数，分 **`⚡ 容易顺手修`**［跨范围低风险单文件代码/测试小修］与 **`📦 建议延后`**，附“不急着处理可直接结束；`⚡` 项想现在修掉、或哪张不想记直接告诉我编号就行”）；否则零自动写入，改末尾 1 句询问确认（需仓库复盘切 `playbooks/retro.md`）。下轮点名 `⚡` 编号按入口委派规则修复验绿后 `remove --reason landed`、点名删卡调 `remove --reason closed`；点名 `📦` 高风险 `retro`/`skill` 卡先过 `playbooks/retro.md` 前置复核，专用手动入口卡仅复述切换提示。
+- **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义的 Agent-Facing 改动哪怕只有 1 行也不豁免。界内非阻塞微修按同文 Phase 4.3 判定并复验。
+- **延后线索与旧债**：常规**开发**启动零读取 `.dev-workflows/backlog.md`。仅在写入型收口发现实证跨范围/延后线索（本入口启用免确认直记，无发现静默）或点名卡片 `ID` 时，按 `references/feedback-backlog.md` 处理（需仓库复盘切 `playbooks/retro.md`）。
 
 ## 跨阶段工程判据（0 跳速查 + 按需单文件展开）
 
@@ -25,7 +25,7 @@ metadata:
 
 **前置设计分流**：按主目标读取对应 Playbook；`implement` / `compose` 发现需求模糊、含未定产品取舍或命中未定型原型校准时，先流内读取并执行 `playbooks/design.md`。
 
-**转入实施**：故障修复、重构、单次性能优化、仓内开发卡与复盘落地超出入口直写豁免①时，先完成各路线前置，再携基线与硬门禁转 `playbooks/implement.md`。豁免②只改变执行者。
+**转入实施**。故障修复、重构、单次性能优化、仓内开发卡与复盘落地，先完成专用路线前置。跨模块、宽范围迁移、命中 Gate A 强制外派或 `playbooks/implement.md` Gate B 建计划条件时，携基线与硬门禁转入该实施流程。仅其余清晰单垂直切片可留在原路线直写并完成验证。
 
 **流内暂停规则**（仅前置 `playbooks/design.md`）：仅存未确认新产品决定、非显然 `工程默认(可改)`（用户显式全自动委托除外）或用户要求先审时展示 Part I 暂停；否则直接实施。
 

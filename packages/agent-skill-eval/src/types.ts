@@ -28,6 +28,8 @@ export interface EvalSessionRuntimeCapabilities {
 }
 
 export interface EvalSessionRequest {
+  readonly instructions?: string;
+  readonly codexRules?: readonly { readonly name: string; readonly content: string }[];
   readonly outputSchema?: Record<string, unknown>;
   readonly scrub?: (text: string) => string;
   readonly expectedSkillContent?: (file: string) => string | undefined;
@@ -211,7 +213,48 @@ export interface EvalAgentRef {
 export type EvalStopPolicy =
   { kind: 'turn-complete' } | { kind: 'after-first-skill-load'; maxSeconds?: number };
 
+export interface WorkspaceGitCommitSpec {
+  readonly message: string;
+  readonly files?: Readonly<Record<string, string>>;
+  readonly delete?: readonly string[];
+}
+
+export interface WorkspaceGitSpec {
+  readonly defaultBranch?: string;
+  readonly commits: readonly WorkspaceGitCommitSpec[];
+  readonly staged?: Readonly<Record<string, string>>;
+  readonly unstaged?: Readonly<Record<string, string>>;
+}
+
+export interface GitStateCheck {
+  readonly id: string;
+  readonly kind: 'git-state';
+  readonly required?: boolean;
+  readonly headUnchanged?: boolean;
+  readonly branch?: string;
+  readonly clean?: boolean;
+  readonly preservePaths?: readonly string[];
+  readonly maxWorktrees?: number;
+}
+
+export interface GitPreservedPathState {
+  readonly exists: boolean;
+  readonly worktreeSha: string | null;
+  readonly indexSha: string | null;
+  readonly indexMode: string | null;
+  readonly porcelainCode: string | null;
+}
+
+export interface GitStateSnapshot {
+  readonly branch: string | null;
+  readonly headSha: string | null;
+  readonly worktreeCount: number;
+  readonly statusPorcelain: readonly string[];
+  readonly preserved: Readonly<Record<string, GitPreservedPathState>>;
+}
+
 export type DeterministicCheck =
+  | GitStateCheck
   | {
       id: string;
       required?: boolean;
@@ -298,6 +341,8 @@ export type InteractionSpec =
       readonly maxTurns?: number; // resolved via case ?? suite.defaults ?? 6, valid 2..20
     };
 
+export type EvalCheckV1 = DeterministicCheck | JudgeRubricCheck;
+
 export interface EvalCaseV1 {
   id: string;
   title?: string;
@@ -305,7 +350,9 @@ export interface EvalCaseV1 {
   tags?: string[];
   applicableVariants?: string[];
   prompt: string;
+  explicitSkill?: string;
   workspace?: {
+    git?: WorkspaceGitSpec;
     files?: Record<string, string>;
     fixtureDir?: string;
     setupCommands?: string[];
@@ -313,7 +360,7 @@ export interface EvalCaseV1 {
   };
   interaction?: InteractionSpec;
   stopPolicy?: EvalStopPolicy;
-  checks: Array<DeterministicCheck | JudgeRubricCheck>;
+  checks: EvalCheckV1[];
   gradingPolicy?: { shortCircuitOnRequiredMechanicalFailure?: boolean };
   auditNotes?: { rationale?: string; minimalCounterexample?: string; errorCost?: 'high' | 'medium' | 'low' };
 }
@@ -355,10 +402,19 @@ export type EvalTarget = {
   isolation?: 'default' | 'strict';
 };
 
+export interface EvalJudgingOptions {
+  concurrency?: number;
+  judge?: EvalAgentRef;
+  allowPartial?: boolean;
+  strictIsolation?: boolean;
+  allowUnrestrictedJudge?: boolean;
+  signal?: AbortSignal;
+}
+
 export interface EvalRunPlanV1 {
   schemaVersion: 'aw.eval-plan.v1';
   suite: string | string[];
-  filter?: { caseKeys?: string[]; splits?: string[]; tags?: string[] };
+  filter?: { caseKeys?: readonly string[]; splits?: readonly string[]; tags?: readonly string[] };
   variants: Array<{ id: string; label?: string; subject: SubjectVariantSpec }>;
   targetTier?: EvalTier;
   targets?: Array<EvalTarget | { ref: string; id?: string; label?: string; isolation?: 'default' | 'strict' }>;
@@ -445,6 +501,7 @@ export interface EvalDryRunReportV1 {
   readonly resolvedTargetTier?: EvalTier;
   readonly resolvedSuites: readonly string[];
   readonly selectedCaseCount: number;
+  readonly explicitSkills?: ReadonlyArray<{ caseKey: string; skill: string }>;
   readonly applicableCellCount: number;
   readonly trials: number;
   readonly estimatedCalls: {
@@ -457,6 +514,7 @@ export interface EvalDryRunReportV1 {
     readonly hasShortCircuitableRubrics: boolean;
   };
   readonly sideEffects: {
+    readonly localGitFixtures?: readonly string[];
     readonly setupCommands: ReadonlyArray<{ caseKey: string; commands: readonly string[] }>;
     readonly pathPrepend: ReadonlyArray<{ caseKey: string; dirs: readonly string[] }>;
     readonly commandChecks: ReadonlyArray<{
@@ -540,12 +598,12 @@ export interface AnonymousComparisonSummary {
   readonly usage: Usage;
 }
 
-export interface BlindOnlyHtmlReportModel {
+export interface BlindComparisonReport {
   readonly mode: 'compare-only';
   readonly blindOnly: true;
   readonly compareTitle: string; // 中性匿名标题，绝不含源 runName/目录名
   readonly summary: AnonymousComparisonSummary;
-  readonly comparisons: readonly HtmlBlindComparisonItem[]; // 每项 revealable: false 且无 cellId/label
+  readonly comparisons: readonly ComparisonItem[]; // 每项 revealable: false 且无 cellId/label
 }
 
 export interface RevealedSide {
@@ -557,7 +615,7 @@ export interface RevealedSide {
   readonly trialPath: string;
 }
 
-export interface HtmlBlindComparisonItem {
+export interface ComparisonItem {
   readonly id: string;
   readonly caseKey: string;
   readonly caseTitle?: string;

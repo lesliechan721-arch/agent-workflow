@@ -3,13 +3,14 @@ import fs from 'node:fs/promises';
 import { digest, ensure, EvalError, json, noLinks, publish, safePath, save, segment } from '../common.js';
 import { selectedCases, type Plan } from '../plan/index.js';
 import { authIsolation } from '../drivers/auth.js';
-import { resolveAcpPreset } from '../validate.js';
-import type { EvalAgentRef, EvalJudgeIdentity, JudgeRubricCheck } from '../types.js';
+import { integer, resolveAcpPreset } from '../validate.js';
+import type { EvalAgentRef, EvalJudgeIdentity, EvalJudgingOptions, JudgeRubricCheck } from '../types.js';
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import type { TrialRef } from '../runner/trial.js';
-import { freezeExpected, restore } from '../runner/files.js';
+import { freezeExpected, restore, type Change } from '../runner/files.js';
 import { sandbox, environmentRedactor } from '../runner/environment.js';
-import { checkResult, commandCheck, eventCheck, fileCheck } from './mechanical.js';
+import { checkResult, commandCheck, eventCheck, fileCheck, gitStateCheck } from './mechanical.js';
+import { judgeJobs } from './workers.js';
 import { judge } from './judge.js';
 import {
   trialStatus,
@@ -21,14 +22,9 @@ import {
 } from './results.js';
 import { summarize, type Summary } from '../metrics/index.js';
 
-export interface GradeOptions {
+export interface GradeOptions extends EvalJudgingOptions {
   suite?: string[];
   gradeId?: string;
-  judge?: EvalAgentRef;
-  allowPartial?: boolean;
-  strictIsolation?: boolean;
-  allowUnrestrictedJudge?: boolean;
-  signal?: AbortSignal;
 }
 interface ResolvedJudge {
   readonly source: 'cli' | 'check' | 'plan' | 'config';
@@ -126,12 +122,24 @@ async function gradeTrial(
     .map((line) => JSON.parse(line));
   const box = await sandbox(root);
   try {
-    const changes = await restore(root, trial, box, c, ref.subject);
+    const gitState = c.checks.some(x => x.kind === 'git-state')
+      ? await json(await safePath(trial, 'git-state.json')).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+          return undefined;
+        })
+      : undefined;
+    // Pure Git and diff checks can be regraded without a Git executable or replaying any commits.
+    const needsWorkspace = !c.workspace?.git || c.checks.some(x => x.kind === 'file-exact' ||
+      x.kind === 'file-match' || x.kind === 'json-assert' || x.kind === 'judge-rubric');
+    const changes = needsWorkspace ? await restore(root, trial, box, c, ref.subject)
+      : await json<Change[]>(await safePath(trial, 'workspace-diff.json'));
     for (const x of c.checks) {
+      opts.signal?.throwIfAborted();
       if (x.kind === 'judge-rubric') continue;
       let result: Outcome;
       try {
-        if (x.kind === 'command') {
+        if (x.kind === 'git-state') result = gitStateCheck(x, gitState);
+        else if (x.kind === 'command') {
           if (x.runOnFrozenSnapshot) {
             const replay = await sandbox(root);
             try {
@@ -163,6 +171,7 @@ async function gradeTrial(
       checks.some((x) => x.required && x.status === 'fail');
     for (const x of c.checks)
       if (x.kind === 'judge-rubric') {
+        opts.signal?.throwIfAborted();
         if (skip) {
           checks.push(checkResult(x, { status: 'skipped-short-circuit' }));
           continue;
@@ -191,6 +200,7 @@ export async function alignRegrade(runDir: string, opts: GradeOptions) {
   await noLinks(root);
   const gradeId = segment(opts.gradeId ?? 'grade-' + Date.now());
   const plan = await json<Plan>(await safePath(root, 'plan.snapshot.json'));
+  if (opts.concurrency !== undefined) integer()(opts.concurrency);
   const original = await json<ResolvedSuite[]>(await safePath(root, 'suites.snapshot.json'));
   const index = await json<TrialRef[]>(await safePath(root, 'trials.json'));
   for (const ref of index) {
@@ -220,19 +230,29 @@ export async function alignRegrade(runDir: string, opts: GradeOptions) {
 
 export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<Grade> {
   const { root, gradeId, plan, suites, cases, modified, aligned } = await alignRegrade(runDir, opts);
+  const concurrency = opts.concurrency ?? plan.concurrency ?? 1;
+  integer()(concurrency);
   if (modified.size && !opts.allowPartial)
     throw new EvalError('caseExecutionModified', [...modified].join(', '));
-  const rows: GradedTrial[] = [];
-  const redact = environmentRedactor();
-  const judges = new Map<string, ResolvedJudge>();
-  function resolveJudge(check: JudgeRubricCheck) {
-    const { source, agent } = selectJudge(check, plan, opts.judge);
-    if (!agent) return {};
-    const identity = judgeIdentity(agent, redact);
-    const resolved = { source, agent: identity };
-    judges.set(JSON.stringify(resolved), resolved);
-    return { agent, identity };
+  const jobs = aligned.flatMap<{ c: ResolvedCase; cellId: string; ref?: TrialRef }>(({ c, refs, applicable, missing }) =>
+    missing
+      ? applicable.map(cell => ({ c, cellId: cell.id }))
+      : refs.map(ref => ({ c, cellId: ref.cellId, ref })));
+  const rows = new Array<GradedTrial>(jobs.length);
+  const runnable: { index: number; c: ResolvedCase; ref: TrialRef; judges: ResolvedJudge[] }[] = [];
+  for (const [index, { c, cellId, ref }] of jobs.entries()) {
+    if (ref && !modified.has(c.caseKey)) {
+      runnable.push({ index, c, ref, judges: [] });
+    } else {
+      rows[index] = {
+        caseKey: c.caseKey, cellId, attempt: ref?.attempt ?? null,
+        ...(ref && { trialPath: ref.trialPath }),
+        gradingDigest: c.gradingDigest, status: 'unscored',
+        code: ref ? 'caseExecutionModified' : 'missingFrozenTrial', checks: [],
+      };
+    }
   }
+  const redact = environmentRedactor();
   let grade: Grade;
   await publish(path.join(root, 'grades', gradeId), async (stage) => {
     if (opts.suite) {
@@ -240,34 +260,18 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
       for (const [i, s] of suites.entries())
         for (const c of s.cases) await freezeExpected(stage, path.dirname(opts.suite[i]), c);
     }
-    for (const { c, refs, applicable, missing } of aligned) {
-      if (missing) {
-        for (const cell of applicable)
-          rows.push({
-            caseKey: c.caseKey,
-            cellId: cell.id,
-            attempt: null,
-            gradingDigest: c.gradingDigest,
-            status: 'unscored',
-            code: 'missingFrozenTrial',
-            checks: [],
-          });
-      }
-      for (const ref of refs) {
-        if (modified.has(c.caseKey)) {
-          rows.push({
-            caseKey: c.caseKey,
-            cellId: ref.cellId,
-            attempt: ref.attempt,
-            trialPath: ref.trialPath,
-            gradingDigest: c.gradingDigest,
-            status: 'unscored',
-            code: 'caseExecutionModified',
-            checks: [],
-          });
-        } else rows.push(await gradeTrial(root, opts.suite ? stage : root, c, ref, plan, opts, resolveJudge));
-      }
-    }
+    await judgeJobs(runnable, concurrency, opts.signal, async (job, signal) => {
+      rows[job.index] = await gradeTrial(root, opts.suite ? stage : root, job.c, job.ref, plan, { ...opts, signal }, check => {
+        const { source, agent } = selectJudge(check, plan, opts.judge);
+        if (!agent) return {};
+        const identity = judgeIdentity(agent, redact);
+        job.judges.push({ source, agent: identity });
+        return { agent, identity };
+      });
+    });
+    const judges = new Map<string, ResolvedJudge>();
+    for (const job of runnable)
+      for (const resolved of job.judges) judges.set(JSON.stringify(resolved), resolved);
     const identities = {
       ...(opts.judge ? { judgeOverride: judgeIdentity(opts.judge, redact) } : {}),
       resolvedJudges: [...judges.values()],
@@ -299,6 +303,6 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
     };
     await save(path.join(stage, 'summary.json'), { gradeId, ...identities, ...grade.summary, cells: grade.cells });
     await save(path.join(stage, 'grade.json'), grade);
-  });
+  }, opts.signal);
   return grade!;
 }

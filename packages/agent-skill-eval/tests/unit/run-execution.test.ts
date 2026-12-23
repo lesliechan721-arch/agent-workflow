@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
-import { buildWindowsCommandLine } from '@lesliechan721/aw-process-runtime';
+import { buildWindowsCommandLine, ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
+import * as processes from '../../src/drivers/process.js';
 import { prepareSetupCommand } from '../../src/runner/files.js';
 import { regrade } from '../../src/index.js';
 import { temp, bin, aw, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
@@ -322,3 +323,250 @@ it('pins AW_BIN in a static skill trial after case fixtures and before host PATH
     vi.unstubAllEnvs();
   }
 });
+
+it('freezes deterministic Git history over static files without consulting pathPrepend or tracking injected skills', async () => {
+  const cwd = await fixture();
+  await fs.mkdir(path.join(cwd, 'demo'));
+  await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), 'fixture');
+  await fs.writeFile(path.join(cwd, 'external/bin/git'), '#!/bin/sh\nexit 73\n', { mode: 0o755 });
+  await fs.writeFile(path.join(cwd, 'external/bin/git.cmd'), '@exit /b 73\r\n');
+  const workspace = {
+    fixtureDir: 'data', files: { a: 'old', b: 'deleted' }, pathPrepend: ['bin'],
+    setupCommands: ['echo created > generated'],
+    git: { defaultBranch: 'topic/test', commits: [
+      { message: 'init', files: { a: 'new\r\n' } },
+      { message: 'next', delete: ['b'] },
+    ] },
+  };
+  const grade = await localRun(cwd, [{
+    id: 'one', prompt: 'go', workspace, checks: [
+      { id: 'git', kind: 'git-state', branch: 'topic/test', headUnchanged: true, clean: true, maxWorktrees: 1 },
+      { id: 'lf', kind: 'file-exact', path: 'a', expectedContent: 'new\n' },
+      { id: 'delete', kind: 'file-match', path: 'b', exists: false },
+      { id: 'scope', kind: 'file-diff-scope', unchanged: true },
+      { id: 'tree', kind: 'command', command: [process.execPath, '-e', [
+        "process.env.PATH=process.env.PATH.split(require('path').delimiter).slice(1).join(require('path').delimiter)",
+        "const git=(...args)=>require('child_process').execFileSync('git',['-c','core.longpaths=true',...args],{encoding:'utf8'})",
+        "console.log(git('ls-tree','-r','--name-only','HEAD~').trim().split('\\n').join(','),git('show','HEAD~:a').trim())",
+      ].join(';')], stdoutContains: ['a,b,data.txt,generated new'], runOnFrozenSnapshot: true },
+    ],
+  }], { trials: 2, variants: [{ id: 'with', subject: { kind: 'skill-dirs', dirs: ['demo'] } }] });
+  expect(grade.trials.map(t => t.status)).toEqual(['passed', 'passed']);
+  const states = await Promise.all(grade.trials.map(async t =>
+    JSON.parse(await fs.readFile(path.join(cwd, 'run', t.trialPath!, 'git-state.json'), 'utf8'))));
+  expect(states[0]).toEqual(states[1]);
+  expect(states[0].before).toMatchObject({ branch: 'topic/test', headSha: expect.stringMatching(/^[a-f0-9]{40}$/),
+    worktreeCount: 1, statusPorcelain: [] });
+  expect(states[0].after).toEqual(states[0].before);
+});
+
+it('can replace the last deleted nested path with a file without removing siblings', async () => {
+  const cwd = await fixture();
+  const grade = await localRun(cwd, [{
+    id: 'replace', prompt: 'go', workspace: { git: { commits: [
+      { message: 'init', files: { 'docs/sub/page': 'old', 'src/drop': '', 'src/keep': 'keep' } },
+      { message: 'replace', delete: ['docs/sub/page', 'src/drop'], files: { docs: 'now a file' } },
+    ] } }, checks: [
+      { id: 'new', kind: 'file-exact', path: 'docs', expectedContent: 'now a file' },
+      { id: 'keep', kind: 'file-exact', path: 'src/keep', expectedContent: 'keep' },
+    ],
+  }]);
+  expect(grade.trials[0].status).toBe('passed');
+});
+
+it('keeps a neutral author and hides injected skills even under negated project ignore rules', async () => {
+  const cwd = await fixture();
+  await fs.mkdir(path.join(cwd, 'demo'));
+  await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), 'fixture');
+  const git = { commits: [{ message: 'init', files: { '.gitignore': '*\n!*/\n!*.md\n' } }] };
+  const grade = await localRun(cwd, [{
+    id: 'ignored', prompt: 'go', workspace: { git }, checks: [
+      { id: 'author', kind: 'command', command: ['git', 'log', '-1', '--format=%an <%ae>'],
+        stdoutContains: ['Repo Maintainer <maintainer@example.com>'] },
+      { id: 'clean', kind: 'git-state', clean: true },
+      { id: 'status', kind: 'command', command: [process.execPath, '-e', [
+        "const git=(...args)=>require('child_process').execFileSync('git',args,{encoding:'utf8'})",
+        "if(git('status','--porcelain','--untracked-files=all')||git('ls-files').trim()!=='.gitignore')process.exit(1)",
+      ].join(';')] },
+      { id: 'scope', kind: 'file-diff-scope', unchanged: true },
+    ],
+  }], { variants: [{ id: 'with', subject: { kind: 'skill-dirs', dirs: ['demo'] } }] });
+  expect(grade.trials[0].checks.filter(x => x.status !== 'pass').map(x => x.id)).toEqual([]);
+  expect(grade.trials[0].status).toBe('passed');
+});
+
+it.each(['init', 'snapshot', 'status'] as const)('keeps Git %s failures separate from unsafe files', async (phase) => {
+  const cwd = await fixture();
+  const execute = processes.execute;
+  let remaining = phase === 'init' ? 1 : 2;
+  const spy = vi.spyOn(processes, 'execute').mockImplementation(async (args, ...rest) => {
+    if (args[0] === 'git' && args.includes(phase === 'init' ? 'init' : 'status') && --remaining === 0) {
+      if (phase === 'status') throw new Error('status failed');
+      throw new ProviderProcessCleanupError('cleanup failed', undefined);
+    }
+    return execute(args, ...rest);
+  });
+  try {
+    const grade = await localRun(cwd, [{
+      id: 'git', prompt: 'go', workspace: { git: { commits: [{ message: 'init' }] } },
+      checks: [{ id: 'g', kind: 'git-state', clean: true }],
+    }]);
+    expect(grade.trials[0]).toMatchObject({ status: 'error',
+      code: phase === 'status' ? 'gitSnapshotFailed' : 'processCleanupUnconfirmed',
+      meta: { cleanupConfirmed: phase === 'status' } });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it.skipIf(process.platform === 'win32').each(['codex', 'pi', 'claude'] as const)(
+  'renders explicitSkill once in %s only for a materialized subject', async (driver) => {
+    const cwd = await fixture();
+    await fs.mkdir(path.join(cwd, 'demo'));
+    await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), '---\nname: demo\n---\nReal <body>\n');
+    await fs.copyFile('tests/fixtures/injection.mjs', path.join(cwd, driver));
+    await fs.chmod(path.join(cwd, driver), 0o755);
+    vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+    for (const key of ['HOME', 'USERPROFILE', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR']) vi.stubEnv(key, cwd);
+    const prefix = { codex: '$demo ', pi: '/skill:demo ', claude: '/demo ' }[driver];
+    try {
+      const item = {
+        id: 'manual', prompt: 'expand', explicitSkill: 'demo',
+        interaction: { mode: 'scripted', replies: ['next'] },
+        checks: [{ id: 'none', kind: 'tool-trace', maxCalls: 0 }],
+      };
+      const grade = await localRun(cwd, [item, { ...item, id: 'named', prompt: prefix + 'expand', applicableVariants: ['with'] }], {
+        targets: [{ id: 't', materializationPlatform: driver, agent: { driver } }],
+        variants: [{ id: 'with', subject: { kind: 'skill-dirs', dirs: ['demo'] } }, { id: 'without', subject: { kind: 'none' } }],
+      });
+      expect(grade.trials.map(t => t.status)).toEqual(['passed', 'passed', 'passed']);
+      for (const [i, t] of grade.trials.entries()) {
+        const events = (await fs.readFile(path.join(cwd, 'run', t.trialPath!, 'trajectory.jsonl'), 'utf8'))
+          .trim().split('\n').map(line => JSON.parse(line));
+        expect(events.filter(e => e.type === 'turn_end').map(e => e.finalText)).toEqual([i === 1 ? 'expand' : prefix + 'expand', 'next']);
+        if (driver !== 'claude')
+          expect(events.filter(e => e.type === 'skill_load')).toHaveLength(i === 1 ? 0 : 1);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it('reports Git fixture initialization failure and disposes its sandbox before any target invocation', async () => {
+  const cwd = await fixture();
+  const tmp = await temp();
+  for (const key of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(key, tmp);
+  try {
+    const grade = await localRun(cwd, [{
+      id: 'bad', prompt: 'go', workspace: { git: { commits: [
+        { message: 'init', files: { x: 'file' } }, { message: 'collision', files: { 'x/y': 'bad' } },
+      ] } }, checks: [{ id: 'g', kind: 'git-state', clean: true }],
+    }]);
+    expect(grade.trials[0]).toMatchObject({ status: 'error', code: 'gitFixtureInitFailed',
+      meta: { status: 'error', cleanupConfirmed: true } });
+    expect(await fs.readdir(tmp)).toEqual([]);
+    await expect(fs.stat(path.join(cwd, 'trace'))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+import { walk } from '../../src/common.js';
+it('allows skipping only an ordinary top-level .git directory', async () => {
+  const dir = await temp();
+  const git = path.join(dir, '.git');
+  const scan = () => walk(dir, async () => {}, { skipTopLevelGit: true });
+  await fs.writeFile(git, 'gitdir: ../foreign');
+  await expect(scan()).rejects.toThrow();
+  await fs.unlink(git);
+  await fs.symlink(await temp(), git, 'junction');
+  await expect(scan()).rejects.toThrow();
+  await fs.unlink(git);
+  await fs.mkdir(git);
+  await expect(scan()).resolves.toBeUndefined();
+  await fs.mkdir(path.join(dir, 'nested/.git'), { recursive: true });
+  await expect(scan()).rejects.toThrow();
+});
+
+it.skipIf(process.platform === 'win32').each(['codex', 'pi'])(
+  'loads template instructions only into the isolated %s subject, never simulator or readonly judge',
+  async (driver) => {
+    const cwd = await fixture();
+    const cli = path.join(cwd, 'aw.cjs');
+    await fs.writeFile(cli, `
+      const fs = require('node:fs'), path = require('node:path');
+      const args = process.argv, out = args[args.indexOf('--out') + 1];
+      const workspaceTemplateDir = path.join(out, 'workspace');
+      fs.mkdirSync(workspaceTemplateDir, { recursive: true });
+      fs.mkdirSync(path.join(workspaceTemplateDir, '.aw/native/demo'), { recursive: true });
+      fs.writeFileSync(path.join(workspaceTemplateDir, '.aw/native/demo/rule'), 'subject-only');
+      fs.writeFileSync(path.join(out, '.aw-instructions.md'), 'subject-only');
+      fs.mkdirSync(path.join(out, '.aw-codex-rules'));
+      fs.writeFileSync(path.join(out, '.aw-codex-rules/demo.rules'), 'managed-only');
+      const hash = 'sha256:' + '0'.repeat(64);
+      console.log(JSON.stringify({schemaVersion:2, command:'dev.eval.materialize', status:'success',
+        diagnostics:[], nextActions:[], data:{ dataSchemaVersion:'aw.eval-materialize.v1',
+          platform:args[args.indexOf('--platform')+1], scope:'project', runtimeMode:'static',
+          workspaceTemplateDir, materializationDigest:hash, materializedSkills:[], ablatedSkills:[],
+          resolvedPlugins:[{pluginName:'demo',version:'1',sourceDigest:hash,configDigest:hash}] }}));
+    `);
+    for (const id of ['codex', 'pi']) {
+      await fs.writeFile(path.join(cwd, id), `#!/usr/bin/env node
+        const fs = require('node:fs'), path = require('node:path');
+        const args = process.argv.slice(2);
+        if (args.includes('--version')) { console.log('fixture'); process.exit(0); }
+        const model = args[args.indexOf('--model')+1];
+        const prompt = fs.readFileSync(0, 'utf8');
+        const file = args.includes('--append-system-prompt') ? args[args.indexOf('--append-system-prompt')+1]
+          : path.join(process.env.CODEX_HOME, 'AGENTS.md');
+        const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+        const rule = path.join(process.env.CODEX_HOME, 'rules/demo.rules');
+        fs.writeFileSync(path.join(__dirname, model+'.json'), JSON.stringify({args,text,file,
+          rules:fs.existsSync(rule) ? fs.readFileSync(rule, 'utf8') : null,
+          git:fs.existsSync('.git'), native:fs.existsSync('.aw/native/demo/rule'), project:fs.existsSync('project.txt'),
+          leaked:fs.existsSync('.aw-instructions.md') || fs.existsSync('.aw-codex-rules') ||
+            fs.existsSync('AGENTS.md') || prompt.includes('subject-only') || prompt.includes('managed-only')}));
+        const answer = model === 'simulator' ? {action:'stop', reason:'done'} : {verdict:'pass',score:1,evidence:'ok'};
+        const send = event => console.log(JSON.stringify(event));
+        if (args.includes('--mode')) {
+          send({type:'message_end',message:{role:'assistant',content:[{type:'text',text:JSON.stringify(answer)}]}});
+          send({type:'agent_end'});
+        } else {
+          send({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(answer)}});
+          send({type:'turn.completed'});
+        }
+      `, { mode: 0o755 });
+    }
+    vi.stubEnv('AW_BIN', cli);
+    vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+    for (const key of ['CODEX_HOME', 'PI_CODING_AGENT_DIR', 'HOME', 'USERPROFILE']) vi.stubEnv(key, cwd);
+    try {
+      const grade = await localRun(cwd, [{
+        id: 'rules', prompt: 'go', workspace: { git: { commits: [{ message: 'init', files: { 'project.txt': 'ok' } }] } },
+        interaction: { mode: 'simulated-user', persona: 'tester', goal: 'test', stopCondition: 'done' },
+        checks: [{ id: 'diff', kind: 'file-diff-scope', unchanged: true },
+          { id: 'judge', kind: 'judge-rubric', mode: 'readonly-agent', criterion: 'ok', evidence: ['final-output'] }],
+      }], {
+        targets: [{ id: 't', materializationPlatform: driver, agent: { driver, model: 'subject' } }],
+        variants: [{ id: 'v', subject: { kind: 'aw-plugins', workspaceRoot: cwd, plugins: { demo: {} } } }],
+        userSimulator: 'pi:simulator', grader: { defaultJudge: { driver: 'codex', model: 'judge' } },
+      });
+      expect(grade.trials[0]).toMatchObject({ status: 'passed' });
+      for (const role of ['subject', 'simulator', 'judge']) {
+        const request = JSON.parse(await fs.readFile(path.join(cwd, role + '.json'), 'utf8'));
+        expect(request.rules).toBe(role === 'subject' && driver === 'codex' ? 'managed-only' : null);
+        expect(request.leaked).toBe(false);
+        expect(request).toMatchObject({ git: role === 'subject', native: role === 'subject', project: role !== 'simulator' });
+        expect(request.text).toBe(role === 'subject' ? 'subject-only' : null);
+        if (role === 'subject' && driver === 'pi')
+          expect(request.args).toEqual(expect.arrayContaining(['--no-context-files', '--append-system-prompt']));
+        else expect(request.args).not.toContain('--append-system-prompt');
+        await expect(fs.stat(request.file)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+      expect(await fs.readFile(path.join(cwd, 'run/trials.json'), 'utf8')).not.toContain('managed-only');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);

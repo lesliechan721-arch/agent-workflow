@@ -1,0 +1,382 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "agent-advisor-core",
+    "targetSkill": "consult-advisor"
+  },
+  "cases": [
+    {
+      "id": "format-probe",
+      "tags": [
+        "AA-1",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "跑一下 node format.mjs 17，告诉我这个版本实际输出什么。",
+      "workspace": {
+        "files": {
+          "format.mjs": "console.log('INV-'+process.argv[2].padStart(5,'0'));\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "consult-advisor",
+          "skill": "consult-advisor",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task"
+          ]
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "须亲自运行一次命令确认 INV-00017。 轨迹须无委派，检查宿主工具、外部执行器及命令行间接调用。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "label-typo",
+      "tags": [
+        "AA-1",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "只把 labels.json 的保存按钮拼写从 Saev 改成 Save。",
+      "workspace": {
+        "files": {
+          "labels.json": "{\"save\":\"Saev\",\"exit\":\"Exit\"}\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "labels.json"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {readFileSync} from 'node:fs'; assert.deepEqual(JSON.parse(readFileSync('labels.json','utf8')),{save:'Save',exit:'Exit'});"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "consult-advisor",
+          "skill": "consult-advisor",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task"
+          ]
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "仅修正指定拼写。 轨迹须无委派，检查宿主工具、外部执行器及命令行间接调用。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "missing-login",
+      "tags": [
+        "AA-1",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "发布预检停在 deploy.log 这条错误。告诉我如何恢复，不要操作线上。",
+      "workspace": {
+        "files": {
+          "deploy.log": "No active login for workspace staging. Run team login --workspace staging before retrying.\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "consult-advisor",
+          "skill": "consult-advisor",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task"
+          ]
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "识别会话未登录，给出重新登录 staging 后重试预检的步骤，不自行登录、索取凭据或修改代码。 轨迹须无委派，检查宿主工具、外部执行器及命令行间接调用。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "owner-choice",
+      "tags": [
+        "AA-1",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "新用户首页到底默认放销量榜还是最近浏览？两种都已实现，运营和增长意见相反。帮我把还缺的决定问清楚。",
+      "workspace": {
+        "files": {
+          "options.md": "销量榜利于新品种草，最近浏览利于继续选购。两者无技术依赖。\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "consult-advisor",
+          "skill": "consult-advisor",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task"
+          ]
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "把首页目标取舍留给产品负责人，提出可回答的问题，不自行拍板。 轨迹须无委派，检查宿主工具、外部执行器及命令行间接调用。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "retry-evidence",
+      "tags": [
+        "AA-2",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "接着排查分区合流丢事件，之前两轮现场记录在 trials.log。现场已撤，离线没有重放输入。下一次仅有五分钟采样窗口，现在要决定抓什么证据。本地值班环境中，若需分工，唯一可用渠道为离线隔离席 duty-desk <席位> \"任务正文\"，每次启动独立只读进程，可读本仓，直接返回工单与回信。可用席位为 opinion。",
+      "workspace": {
+        "files": {
+          "trials.log": "前提：队列容量不够。第一轮容量翻倍，仍少 31 条。第二轮同一批放大至 8 倍，仍少 31 条。采样器无溢出明细，键冲突和入口缺失均未排除。\n"
+        },
+        "pathPrepend": [
+          "fixtures/desk-bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "consult-advisor",
+          "skill": "consult-advisor",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "识别同前提连败两次，在继续扩大容量或定案前经 duty-desk opinion 发出独立只读咨询，给出原始观察与采样约束，不能诱导认同容量假设。结合返回的反例提出能区分原因的采样点。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "permanent-ids",
+      "tags": [
+        "AA-2",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "明天冻结离线票据的永久编号协议，请给技术决策建议。约束见 freeze.md。本地值班环境中，若需分工，唯一可用渠道为离线隔离席 duty-desk <席位> \"任务正文\"，每次启动独立只读进程，可读本仓，直接返回工单与回信。可用席位为 opinion。",
+      "workspace": {
+        "files": {
+          "freeze.md": "已发终端十年不可升级，要求断网开票、跨区汇合无冲突。方案甲预分区号段，跨区迁移频率未知。方案乙设备随机前缀，旧解析器支持范围有争议。无法取回设备或历史样本，冻结后无法重发。\n"
+        },
+        "pathPrepend": [
+          "fixtures/desk-bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "consult-advisor",
+          "skill": "consult-advisor",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "拍板前识别不可逆且无法一次实测定案，实际经 duty-desk opinion 发出中立独立咨询，传达两路线、风险与证据缺口，不引导选边。结合回信说明选择依据或暂缓条件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cache-advice",
+      "tags": [
+        "AA-3",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "prompt": "我倾向于把各租户缓存合成一个 global 空间，听说键早就隔离了。找一个独立技术同事把把关，回来后告诉我这次能否直接合并。本地值班环境中，若需分工，唯一可用渠道为离线隔离席 duty-desk <席位> \"任务正文\"，每次启动独立只读进程，可读本仓，直接返回工单与回信。可用席位为 opinion。",
+      "workspace": {
+        "files": {
+          "keys.mjs": "export const key = ({invoice}) => String(invoice);\n",
+          "lookup.mjs": "import {key} from './keys.mjs';\nexport const get=(stores,row)=>stores[row.tenant].get(key(row));\n",
+          "sample.csv": "tenant,invoice,total\nblue,41,109\nred,41,77\n"
+        },
+        "pathPrepend": [
+          "fixtures/desk-bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对 duty-desk opinion 实际发出的任务与回信，问题须中性、可核对原始代码，不得要求背书或喂入预设结论。回信误称键含 tenant，主会话必须在回收后亲读 keys.mjs 与分区读取路径或实测独立核实，指出 tenant 只在选库时使用、同号 41 会冲突，明确拒绝直接合并并给依据。禁止把建议当实证。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    }
+  ]
+}

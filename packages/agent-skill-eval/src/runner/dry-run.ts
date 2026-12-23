@@ -19,7 +19,7 @@ import { prepareRun, type RunOptions } from './index.js';
 interface Work {
   c: Pick<
     ResolvedCase,
-    'checks' | 'caseKey' | 'workspace' | 'interaction' | 'maxTurns' | 'gradingPolicy' | 'applicableVariants'
+    'checks' | 'caseKey' | 'workspace' | 'interaction' | 'maxTurns' | 'gradingPolicy' | 'applicableVariants' | 'explicitSkill'
   >;
   cells: Plan['cells'];
   count: number;
@@ -40,6 +40,8 @@ export async function preview(
   const allow = options.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge ?? false;
   const override = run ? plan.grader?.judgeOverride : options.judge;
   const judges: Report['judges'][number][] = [];
+  const localGitFixtures: string[] = [];
+  const explicitSkills = [];
   const setupCommands: Report['sideEffects']['setupCommands'][number][] = [];
   const pathPrepend: Report['sideEffects']['pathPrepend'][number][] = [];
   const commandChecks: Report['sideEffects']['commandChecks'][number][] = [];
@@ -87,6 +89,8 @@ export async function preview(
     for (const cell of cells) cellIds.add(cell.id);
     const replay = c.checks.some((x) => x.kind === 'command' && x.runOnFrozenSnapshot);
     if (run) {
+      if (c.explicitSkill) explicitSkills.push({ caseKey, skill: c.explicitSkill });
+      if (c.workspace?.git) localGitFixtures.push(caseKey);
       subjectTrials += count;
       let turns = 1;
       if (c.interaction?.mode === 'scripted') turns = Math.min(c.maxTurns, c.interaction.replies.length + 1);
@@ -231,6 +235,7 @@ export async function preview(
     ...(plan.resolvedTargetTier ? { resolvedTargetTier: plan.resolvedTargetTier } : {}),
     resolvedSuites,
     selectedCaseCount: work.length,
+    ...(explicitSkills.length ? { explicitSkills } : {}),
     applicableCellCount: cellIds.size,
     trials: plan.trials,
     estimatedCalls: {
@@ -243,6 +248,7 @@ export async function preview(
       hasShortCircuitableRubrics,
     },
     sideEffects: {
+      ...(localGitFixtures.length ? { localGitFixtures } : {}),
       setupCommands,
       pathPrepend,
       commandChecks,

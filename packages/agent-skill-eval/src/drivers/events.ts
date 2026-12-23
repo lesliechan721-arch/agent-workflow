@@ -1,9 +1,32 @@
+import path from 'node:path';
+import { isPathInside } from '../common.js';
 import type { EvalDriverEvent, EvalSessionRequest } from '../types.js';
 import type { Usage } from '../grader/results.js';
 
-// Only protocol tool events can supply skill evidence. Never infer a load
-// from assistant prose or from an advertised list of available skills.
+// Only verified host expansions and protocol tool events can supply skill evidence.
 type Load = Extract<EvalDriverEvent, { type: 'skill_load' }>;
+
+export function nativeSkill(
+  driver: 'codex' | 'pi', text: unknown, input: string, request: EvalSessionRequest, turnIndex: number,
+): Load | undefined {
+  if (typeof text !== 'string' || !request.expectedSkillContent || /<skill(?:\s|>)/i.test(input)) return;
+  const block = text.replaceAll('\r\n', '\n').trim();
+  const match = driver === 'pi'
+    ? /^<skill name="([^"]+)" location="([^"]+)">\s*([\s\S]+)<\/skill>(?:\s|$)/.exec(block)
+    : /^<skill>\s*<name>([^<]+)<\/name>\s*<path>([^<]+)<\/path>\s*([\s\S]+)<\/skill>$/.exec(block);
+  if (!match) return;
+  const [, skillName, location, body] = match;
+  const file = path.resolve(request.cwd, location);
+  if (!isPathInside(request.cwd, file, { allowEqual: false }) || path.basename(file) !== 'SKILL.md' ||
+      path.basename(path.dirname(file)) !== skillName) return;
+  const original = request.expectedSkillContent(location)?.replaceAll('\r\n', '\n');
+  if (!original) return;
+  const expected = driver === 'pi' ? original.replace(/^---[ \t]*\n[\s\S]*?\n---[ \t]*\n/, '') : original;
+  const base = 'References are relative to ' + path.dirname(location) + '.\n';
+  const actual = driver === 'pi' && body.startsWith(base) ? body.slice(base.length) : body;
+  if (!expected.trim() || actual.trim() !== expected.trim()) return;
+  return { type: 'skill_load', skillName, path: location, source: 'native-event', turnIndex };
+}
 
 type ReadSegment = { text: string; match?: 'whole' | 'prefix' };
 type Candidate = { load: Load; match?: ReadSegment['match'] };

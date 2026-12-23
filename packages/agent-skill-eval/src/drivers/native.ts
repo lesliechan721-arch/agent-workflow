@@ -1,13 +1,14 @@
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { ensure, EvalError, save, json } from '../common.js';
+import { ensure, EvalError, save, json, safePath } from '../common.js';
 import type { EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
 import { redactor } from '../runner/environment.js';
 import { sumUsage } from '../metrics/index.js';
 import { validateModelOptions } from '../validate.js';
 import { connect, type Channel, type Closure } from './process.js';
-import { pendingSkills, usage } from './events.js';
+import { nativeSkill, pendingSkills, usage } from './events.js';
+import { openRollout } from './codex-rollout.js';
 
 export type SchemaName = 'judge' | 'compare' | 'simulated-user';
 
@@ -31,6 +32,27 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
   const judge = r.toolPolicy === 'zero-tool';
   const root = r.isolation?.ephemeralAuthDir;
   ensure(root && r.isolation && r.env.HOME === r.isolation.trialHomeDir, 'isolated home');
+  const promptArgs: string[] = [];
+  const writableSubject = !judge && r.sandbox !== 'read-only';
+  const rollout = id === 'codex' && r.env.CODEX_HOME === path.join(root, 'codex')
+    ? await openRollout(r.env.CODEX_HOME, r) : undefined;
+  if (id === 'codex' && writableSubject && r.codexRules?.length) {
+    const home = path.join(root, 'codex');
+    ensure(r.env.CODEX_HOME === home, 'isolated CODEX_HOME');
+    const dir = await safePath(home, 'rules');
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    for (const { name, content } of r.codexRules) {
+      ensure(name.endsWith('.rules') && !name.includes('/'), 'Codex rule filename');
+      await fs.writeFile(await safePath(dir, name), content, { flag: 'wx', mode: 0o600 });
+    }
+  }
+  if (writableSubject && r.instructions && (id === 'codex' || id === 'pi')) {
+    const file = id === 'codex' ? path.join(root, 'codex', 'AGENTS.md') : path.join(root, 'instructions.md');
+    if (id === 'codex') ensure(r.env.CODEX_HOME === path.dirname(file), 'isolated CODEX_HOME');
+    else promptArgs.push('--append-system-prompt', file);
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await fs.writeFile(file, r.instructions, { flag: 'wx', mode: 0o600 });
+  }
   const settings = path.join(root, 'settings.json');
   const configured = id === 'claude' && (await fs.stat(settings).catch(() => null));
   const shared = id === 'claude' && (await fs.stat(path.join(root, 'host-shared')).catch(() => null));
@@ -106,6 +128,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         '--no-extensions',
         '--no-mcp',
         '--no-context-files',
+        ...promptArgs,
         '--no-prompt-templates',
         '--no-skills',
         ...(judge
@@ -175,7 +198,14 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       let failed = false;
       let complete = true;
       let tokens = {};
-      const calls = new Map<string, string>();
+      const calls = new Map<string, Extract<EvalDriverEvent, { type: 'tool_call' }>>();
+      const builtins = new Set<string>();
+      // Keep stdout ordering while waiting for missing built-in arguments and results.
+      let deferred: EvalDriverEvent[] | undefined;
+      function* emit(...events: EvalDriverEvent[]) {
+        if (deferred) deferred.push(...events);
+        else yield* events;
+      }
       const skills = pendingSkills(turnIndex);
       try {
         signal.throwIfAborted();
@@ -215,7 +245,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
             }
             if (type === 'item.completed' && item?.type === 'agent_message') text = item.text;
             if (type === 'item.completed' && item?.type === 'reasoning')
-              yield { type: 'thinking_delta', text: item.text, turnIndex };
+              yield* emit({ type: 'thinking_delta', text: item.text, turnIndex });
             if (
               item &&
               ['item.started', 'item.completed'].includes(type) &&
@@ -224,21 +254,40 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
                 'mcp_tool_call',
                 'file_change',
                 'web_search',
+                'tool_call',
                 'collab_tool_call',
                 'dynamic_tool_call',
               ].includes(item.type)
             ) {
+              const builtin = item.type === 'tool_call';
+              if (builtin) builtins.add(item.tool);
+              if (builtin || item.type === 'collab_tool_call') deferred ??= [];
+              const args = item.type === 'collab_tool_call'
+                ? Object.fromEntries(['prompt', 'receiver_thread_ids', 'agents_states', 'arguments']
+                  .filter(key => Object.hasOwn(item, key)).map(key => [key, item[key]]))
+                : item.arguments ?? (builtin ? {} : { command: item.command, changes: item.changes });
+              const started = calls.get(item.id);
+              if (started && (builtin || item.type === 'collab_tool_call') &&
+                  typeof args === 'object' && typeof started.input === 'object')
+                started.input = { ...started.input, ...args };
+              const error = item.status === 'failed' || !!item.exit_code || !!item.isError || !!item.result?.isError;
               tools.push({
                 callId: item.id,
                 name: item.tool ?? item.type,
-                input: item.arguments ?? { command: item.command, changes: item.changes },
+                input: args,
                 result: type === 'item.completed',
                 output: item.aggregated_output ?? item.result,
-                isError: item.status === 'failed' || !!item.exit_code || !!item.isError || !!item.result?.isError,
+                isError: item.tool === 'view_image' && !error && !item.status ? undefined : error,
               });
             }
           } else if (id === 'pi') {
             if (type === 'session') sessionId = event.id;
+            if (type === 'message_end' && message?.role === 'user') {
+              const content = message.content;
+              const text = Array.isArray(content) ? content.find(block => block?.type === 'text')?.text : content;
+              const load = nativeSkill('pi', text, input, r, turnIndex);
+              if (load) yield load;
+            }
             if (type === 'agent_end') done = true;
             if (type === 'error' || type === 'agent_error') {
               failed = true;
@@ -260,7 +309,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
             }
             if (['tool_execution_start', 'tool_execution_end'].includes(type))
               tools.push({
-                name: event.toolName ?? calls.get(event.toolCallId),
+                name: event.toolName ?? calls.get(event.toolCallId)?.name,
                 callId: event.toolCallId,
                 input: event.args,
                 result: type.endsWith('_end'),
@@ -307,7 +356,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
           }
           if (text) {
             finalText = text;
-            yield { type: 'text_delta', turnIndex, text };
+            yield* emit({ type: 'text_delta', turnIndex, text });
           }
           for (const { name, input: args, callId, result, output, isError } of tools) {
             if (!callId || !name) {
@@ -315,13 +364,14 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
               continue;
             }
             if (!calls.has(callId)) {
-              calls.set(callId, name);
-              yield { type: 'tool_call', callId, name, input: args, turnIndex };
+              const call = { type: 'tool_call', callId, name, input: args, turnIndex } as const;
+              calls.set(callId, call);
+              yield* emit(call);
             }
             skills.observe(callId, name, args);
             if (result) {
-              yield { type: 'tool_result', callId, name, output, isError, turnIndex };
-              yield* skills.finish(callId, isError, output, r.expectedSkillContent);
+              yield* emit({ type: 'tool_result', callId, name, output, isError, turnIndex },
+                ...skills.finish(callId, isError, output, r.expectedSkillContent));
             }
           }
         }
@@ -330,6 +380,16 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         await finish(pipe);
         active = undefined;
       }
+      if (rollout) {
+        try {
+          const loads = await rollout(sessionId, turnIndex, input, deferred ?? [], builtins);
+          yield* loads;
+        } catch {
+          complete = false;
+          yield diagnostic('rollout', 'Incomplete Codex session evidence');
+        }
+      }
+      if (deferred) yield* deferred;
       if (last.exitCode !== 0 && !signal.aborted)
         yield diagnostic('exit', id + ' exited with ' + (last.signal ?? last.exitCode ?? 'unknown status'));
       yield { type: 'usage', ...tokens };

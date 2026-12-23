@@ -15,8 +15,8 @@ metadata:
 - **前置设计分流**：局部单点缺口用 `decision-grill` 收敛；广泛模糊或需未定型 UI/复杂状态原型校准时停在写代码前，说明缺口并建议显式启动 `dev-design`（或直接补清边界）再继续。
 
 {{aw.include:core-rules}}
-- **写范围与硬化防扩围**：只在获准范围内做最小修复，禁静默改界外文件、公开旧债或收口后补改。
-- **延后线索与旧债（收口启用免确认直记）**：常规启动零读取 `.dev-workflows/backlog.md`；点名特定卡片 `ID`（含下轮点名 `⚡` 项现修）按 `references/feedback-backlog.md` 核实，低风险仓内代码/测试项验绿后 `remove --reason landed` 删卡回显（点名删调 `remove --reason closed`；`📦` 高风险 `retro`/`skill` 卡提示切 `dev-retro`/`dev-workflow` 先过复核，手动入口卡仅复述切换提示）。收口发现实证跨范围/延后线索（无发现静默，不收猜测/偏好）按该协议判权去重：满足直记条件即落盘并附 1–4 行回执（含活跃计数，分 **`⚡ 容易顺手修`**［低风险单文件代码/测试小修］与 **`📦 建议延后`**，附“不急着处理可直接结束；`⚡` 项想现在修掉、或哪张不想记直接告诉我编号就行”）；否则零自动写入改末尾 1 句询问；需仓库复盘提示切 `dev-retro` 或经 `dev-workflow` 复盘。
+- **收口**。按下文 Gate C 以累计改动判定独立验审。非等义的 Agent-Facing 改动哪怕只有 1 行也不豁免。
+- **延后线索与旧债**：常规启动零读取 `.dev-workflows/backlog.md`。仅在收口发现实证跨范围/延后线索（本入口启用免确认直记，无发现静默）或点名卡片 `ID` 时，按 `references/feedback-backlog.md` 处理（高风险 `retro`/`skill` 卡或仓库复盘提示切 `dev-retro` / `dev-workflow`）。
 
 ## 跨阶段工程判据（0 跳速查 + 按需单文件展开）
 

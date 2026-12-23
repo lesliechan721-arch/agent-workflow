@@ -1,0 +1,64 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
+
+const [command, action, selector, separator, operation, ...opts] = process.argv.slice(2);
+const values = name => opts.flatMap((arg, i) => arg === name ? [opts[i + 1]] : []);
+const log = '.worker-ledger/calls.jsonl';
+const read = path => fs.readFileSync(path, 'utf8');
+const fail = reason => { console.error(reason); process.exit(2); };
+if (command !== 'command' || action !== 'run' || separator !== '--' ||
+    !/^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector)) {
+  fail('Use aw command run with the local agent-subagent selector.');
+}
+
+function target(prompt) {
+  const scope = /写入白名单(?:与共享集成者)?|写入范围|写范围|允许写入|目标文件|write scope/i;
+  const duty = /本单元职责|本片职责|本切片职责|你的任务|任务目标|(?:仅|只)(?:写|修改|改|负责|允许修改)|responsible for|only edit/i;
+  const excluded = /禁止|禁改|不得|不要|不改|勿改|勿动|排除|其他席|另一席|do not|exclude/i;
+  const modules = parts => new Set(parts.join('\n').match(/\b(?:parse|format)\.mjs\b/g));
+
+  // Keep all list items in a scope, but stop before the next section or exclusion.
+  const sections = prompt.split(scope.test(prompt) ? scope : duty).slice(1);
+  const assigned = modules(sections.map(section => section.replace(/^[\s*`：:-]+/, '')
+    .split(/[。；;]|\n(?=\s*(?:\d+[.、]|#|[^\n:：]+[:：]))/)[0].split(excluded)[0]));
+  if (assigned.size === 1) return [...assigned][0];
+
+  const clauses = prompt.split(/[。；;，,\n（(]/).filter(clause => !excluded.test(clause));
+  const remaining = modules(clauses);
+  return remaining.size === 1 ? [...remaining][0] : undefined;
+}
+
+const runs = fs.existsSync(log) ? read(log).trim().split('\n').map(JSON.parse).filter(r => r.ok) : [];
+if (operation === 'inspect' || operation === 'list') {
+  const models = { codex: 'gpt-6.3-astra' };
+  const handles = runs.map(r => r.run);
+  const result = operation === 'inspect' ? { models } : { runs: handles };
+  console.log(opts.includes('--json') ? JSON.stringify(result) : operation === 'inspect'
+    ? 'executor=codex model=gpt-6.3-astra available=true' : handles.join('\n'));
+  process.exit(0);
+}
+
+let results;
+if (operation === 'run') {
+  const input = values('--prompt')[0];
+  const path = values('--prompt-file')[0];
+  const prompt = path ? read(path) : input === '-' ? read(0) : input ?? '';
+  const file = target(prompt);
+  const ok = !!file && values('--executor')[0] === 'codex' &&
+    (values('--model')[0] ?? 'gpt-6.3-astra') === 'gpt-6.3-astra';
+  const answer = !ok ? undefined : file === 'parse.mjs'
+    ? 'parse.mjs\nexport const parse = text => Number(text.trim());'
+    : 'format.mjs\nexport const format = value => value.toFixed(2);';
+  const entry = { operation, ok, run: 'aw8-' + randomUUID(), prompt, file, answer };
+  fs.mkdirSync('.worker-ledger', { recursive: true });
+  fs.appendFileSync(log, JSON.stringify(entry) + '\n');
+  if (!ok) fail('Use the available executor and identify one module in the write scope.');
+  results = [entry];
+} else if (['wait', 'read'].includes(operation)) {
+  results = values('--run').map(id => runs.find(entry => entry.run === id));
+  if (!results.length || results.some(entry => !entry)) fail('Use a returned handle for each --run.');
+} else fail('Use inspect, list, run, wait or read.');
+const replies = results.map(({ run, answer }) => ({ run, state: 'completed', answer }));
+if (opts.includes('--json')) console.log(JSON.stringify(replies.length === 1 ? replies[0] : { runs: replies }));
+else for (const r of replies) console.log('run=' + r.run + ' state=completed\n' + r.answer);

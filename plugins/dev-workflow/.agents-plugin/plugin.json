@@ -51,7 +51,9 @@
   "scripts": {
     "tests": {
       "node": [
-        "./scripts/dev-workflow-artifacts.test.mjs"
+        "./scripts/bundle-contract.test.mjs",
+        "./scripts/decision-log.test.mjs",
+        "./scripts/backlog.test.mjs"
       ]
     }
   },

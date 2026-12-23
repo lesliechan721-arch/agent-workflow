@@ -8,7 +8,7 @@
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
  *   subagent-v8     Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
  *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack (incl. --choices), MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only v1/v2 batch ingest (choices, styleTweaks, textOverride, move).
- *   eval-surface    Verify aw dev eval materialize, aw dev eval passthrough (version/--version/--help, config set-target/unset + corrupt reject, --tier & humanSummary, safe regrade, compare & blind HTML, scripted branches, simulator safety and ACP isolation), aw-skill-eval-runner offline-export, verify-eval-runtime-owner, and standalone aw-skill-eval CLI.
+ *   eval-surface    Verify aw dev eval materialize, aw dev eval passthrough (version/--version/--help, config set-target/unset + corrupt reject, --tier & humanSummary, safe regrade, compare & blind JSON, scripted branches, simulator safety and ACP isolation), aw-skill-eval-runner offline-export, verify-eval-runtime-owner, and standalone aw-skill-eval CLI.
  *   web-console     Verify CLI protocol extensions (--dry-run, config patch --value-stdin, --locale, config schema presentation), aw ui entry/exit boundaries, loopback security/static/shutdown, and optional headless Chromium (agent-browser) E2E gate.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
  *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery under one unified evidence directory.
@@ -70,7 +70,7 @@ Commands:
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
   subagent-v8      Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
   web-feedback     Verify shipped official web-feedback generic managed commands, pack (incl. --choices), MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only v1/v2 ingest
-  eval-surface     Verify aw dev eval materialize, aw dev eval passthrough (2c compare, blind HTML, multi-turn and ACP isolation), runner offline-export, runtime-owner gate & standalone aw-skill-eval offline in an isolated sandbox
+  eval-surface     Verify aw dev eval materialize, aw dev eval passthrough (2c compare, blind JSON, multi-turn and ACP isolation), runner offline-export, runtime-owner gate & standalone aw-skill-eval offline in an isolated sandbox
   web-console      Verify --dry-run, config patch --value-stdin, --locale/presentation, aw config profile CLI, aw ui loopback server & optional headless Chromium E2E
   delivery         Run selected repo delivery smoke gates serially
   all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery into one evidence directory
@@ -7028,30 +7028,48 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E19 Copilot shared skill conflict missed', conflictPreview);
     }
 
-    // E20: validate the published cases, then isolate one real interaction for exact call accounting.
-    const grill = path.join(ctx.repoRoot, 'plugins/decision-kit/skills/decision-grill/evals');
-    const suites = fs.readdirSync(grill).filter((name) => name.endsWith('.json')).sort().map((name) => path.join(grill, name));
-    const validated = devEval('E20a-decision-grill', ['cases', 'validate', ...suites]);
-    const simulated = validated.cases.filter((c) => c.interaction?.mode === 'simulated-user');
-    const branching = validated.cases.filter((c) => c.interaction?.mode === 'scripted'
-      && c.interaction.replies.some((step) => step.branches?.length));
-    if (validated.cases.length !== 72 || validated.warnings.length || branching.length !== 3 || simulated.length !== 4) {
-      throw new AssertionFailure('E20a decision-grill case coverage mismatch', {
-        cases: validated.cases.length, warnings: validated.warnings, branching: branching.length, simulated: simulated.length,
-      });
-    }
-    const interaction = simulated[0].interaction;
+    // E20: validate both interactions, then budget the simulator alone. E21 executes the same branches.
     const interactionSuite = path.join(sandbox.root, 'interaction.json');
     const interactionPlan = path.join(sandbox.root, 'interaction-plan.json');
-    const probeCase = { id: 'probe', prompt: 'Ask once', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] };
     const probeSuite = { schemaVersion: 'aw.eval-suite.v1', suite: { id: 'interaction' } };
+    const scripted = {
+      mode: 'scripted', maxTurns: 3, replies: [
+        { branches: [{ matchPattern: 'option', reply: 'first match' }, { matchPattern: 'Which', reply: 'wrong' }] },
+        { branches: [{ matchPattern: 'never', reply: 'wrong' }], defaultReply: 'fallback' },
+      ],
+    };
+    const scriptedCase = {
+      id: 'probe', prompt: 'Ask once', interaction: scripted,
+      checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+    };
+    const interaction = {
+      mode: 'simulated-user', maxTurns: 4, persona: 'Project owner',
+      goal: 'Choose a release date', stopCondition: 'A date is confirmed',
+    };
+    const simulatedCase = {
+      id: 'owner', prompt: 'Confirm the date without changing the checkout', interaction,
+      workspace: { git: { commits: [{ message: 'Initial schedule', files: { 'date.txt': 'Monday' } }] } },
+      checks: [{ id: 'preserved', kind: 'git-state', headUnchanged: true, preservePaths: ['date.txt'] }],
+    };
+    writeJson(interactionSuite, { ...probeSuite, cases: [scriptedCase, simulatedCase] });
+    const validated = devEval('E20a-interactions', ['cases', 'validate', interactionSuite]);
+    const branch = validated.cases.find(c => c.interaction?.mode === 'scripted');
+    const owner = validated.cases.find(c => c.interaction?.mode === 'simulated-user');
+    if (validated.cases.length !== 2 || validated.warnings.length
+      || branch?.interaction.replies[0].branches?.length !== 2
+      || branch.interaction.replies[1].defaultReply !== 'fallback'
+      || owner?.interaction.maxTurns !== interaction.maxTurns
+      || owner.workspace?.git?.commits[0].files['date.txt'] !== 'Monday'
+      || owner.checks[0].kind !== 'git-state' || owner.checks[0].preservePaths?.[0] !== 'date.txt') {
+      throw new AssertionFailure('E20a interaction or Git fixture mismatch', validated);
+    }
     const probePlan = {
       schemaVersion: 'aw.eval-plan.v1', suite: interactionSuite, trials: 1,
       variants: [{ id: 'plain', subject: { kind: 'none' } }],
       targets: [{ id: 'offline', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture' } }],
       grader: { defaultJudge: { driver: 'pi', model: 'fixture-judge' } },
     };
-    writeJson(interactionSuite, { ...probeSuite, cases: [{ ...probeCase, interaction }] });
+    writeJson(interactionSuite, { ...probeSuite, cases: [simulatedCase] });
     writeJson(interactionPlan, probePlan);
     const simulatorArgs = ['run', '--plan', interactionPlan, '--user-simulator'];
     const rejectedOut = path.join(evalOutputs, 'unsafe-simulator');
@@ -7063,8 +7081,19 @@ async function runEvalSurface(ctx) {
     const safe = devEval('E20c-simulator-preview', [...simulatorArgs, 'codex:demo', '--dry-run']);
     if (safe.estimatedCalls?.maxSubjectTurns !== interaction.maxTurns
       || safe.estimatedCalls.maxUserSimulatorCalls !== interaction.maxTurns - 1
+      || safe.sideEffects?.hasAnyExternalSideEffects !== false
+      || safe.sideEffects.localGitFixtures?.length !== 1 || safe.sideEffects.localGitFixtures[0] !== owner.caseKey
       || safe.canAutoAuthorizeForExplicitUserRequest !== false) {
       throw new AssertionFailure('E20c simulator budget or confirmation mismatch', safe);
+    }
+
+    for (const [id, workspace] of [
+      ['E20d-missing-git', {}],
+      ['E20e-reserved-git-path', { git: { commits: [{ message: 'Invalid', files: { '.git/config': 'bad' } }] } }],
+    ]) {
+      writeJson(interactionSuite, { ...probeSuite, cases: [{ ...simulatedCase, workspace }] });
+      const invalid = devEval(id, ['cases', 'validate', interactionSuite], 2);
+      if (invalid.code !== 'invalidArguments') throw new AssertionFailure(id + ' must reject invalid Git fixtures', invalid);
     }
 
     // E21: the same local Pi protocol shim plays the subject and a deliberately position-biased judge.
@@ -7108,13 +7137,7 @@ if (process.argv.includes('--version')) {
     }
     const single = path.join(evalOutputs, 'single');
     const cross = ['left', 'right'].map((parent) => path.join(evalOutputs, parent, 'same-run'));
-    const scripted = {
-      mode: 'scripted', maxTurns: 3, replies: [
-        { branches: [{ matchPattern: 'option', reply: 'first match' }, { matchPattern: 'Which', reply: 'wrong' }] },
-        { branches: [{ matchPattern: 'never', reply: 'wrong' }], defaultReply: 'fallback' },
-      ],
-    };
-    writeJson(interactionSuite, { ...probeSuite, cases: [{ ...probeCase, interaction: scripted }] });
+    writeJson(interactionSuite, { ...probeSuite, cases: [scriptedCase] });
     writeJson(interactionPlan, { ...probePlan, variants: [...probePlan.variants, { id: 'other', subject: { kind: 'none' } }] });
     devEval('E21a-scripted-run', ['run', '--plan', interactionPlan, '--out', single], 0, shimEnv);
     const readJson = (dir, file) => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
@@ -7144,11 +7167,6 @@ if (process.argv.includes('--version')) {
     const beforeCross = snapshot(cross);
     const cmp = path.join(evalOutputs, 'comparison');
     const singleCmp = path.join(single, 'comparisons', 'c1');
-    const reportModel = (html) => {
-      const data = /<script[^>]+id="report-data"[^>]*>([\s\S]*?)<\/script>/.exec(html);
-      if (!data) throw new AssertionFailure('E22 missing embedded report data');
-      return JSON.parse(data[1]);
-    };
     for (const [kind, roots, dir] of [['single', [single], singleCmp], ['cross', cross, cmp]]) {
       const args = ['compare', ...roots];
       const dry = devEval('E22-' + kind + '-preview', [...args, '--dry-run']);
@@ -7156,17 +7174,14 @@ if (process.argv.includes('--version')) {
         || !dry.humanSummary?.includes('双盲') || fs.existsSync(dir)) {
         throw new AssertionFailure('E22 invalid compare preview', dry);
       }
-      const blind = path.join(evalOutputs, kind + '-blind.html');
-      const htmlArgs = ['--html', blind, '--no-reveal'];
-      const destination = kind === 'single' ? ['--compare-id', 'c1'] : ['--out', cmp, ...htmlArgs];
-      const receipt = devEval('E22-' + kind + '-compare', [...args, ...destination], 0, shimEnv);
-      if (kind === 'single') {
-        devEval('E22-single-blind', ['report', single, '--compare', 'c1', ...htmlArgs]);
-        const revealable = path.join(evalOutputs, 'revealable.html');
-        devEval('E22-single-report', ['report', single, '--html', revealable]);
-        if (reportModel(fs.readFileSync(revealable, 'utf8')).comparisons[0]?.revealable !== true) {
-          throw new AssertionFailure('E22 default report did not discover the comparison');
-        }
+      const destination = kind === 'single' ? ['--compare-id', 'c1'] : ['--out', cmp];
+      const receipt = devEval('E22-' + kind + '-compare', [...args, ...destination, '--no-reveal'], 0, shimEnv);
+      const query = kind === 'single' ? ['report', single, '--compare', 'c1'] : ['report', cmp];
+      const model = devEval('E22-' + kind + '-blind', [...query, '--no-reveal']);
+      const revealed = devEval('E22-' + kind + '-report', query);
+      if (revealed.comparisons[0]?.revealable !== true
+        || (kind === 'single' ? revealed.gradeId !== 'v1' : revealed.blindOnly !== false)) {
+        throw new AssertionFailure('E22 missing comparison source labels', kind);
       }
       const comparison = readJson(dir, 'comparison.json');
       const summary = readJson(dir, 'summary.json');
@@ -7174,7 +7189,7 @@ if (process.argv.includes('--version')) {
       const pair = comparison.pairs[0];
       const origins = reveal.pairs[pair?.pairId];
       const sides = [origins?.sideA, origins?.sideB];
-      const anonymous = JSON.stringify([comparison, summary]);
+      const anonymous = JSON.stringify([comparison, summary, receipt.comparison, receipt.summary]);
       if (receipt.outputDir !== dir || comparison.schemaVersion !== 'aw.eval-compare.v1'
         || comparison.pairs.length !== 1 || pair.winner !== 'tie' || pair.positionBiasDetected !== true
         || pair.abOrder?.rawWinner !== 'first' || pair.baOrder?.rawWinner !== 'first'
@@ -7188,29 +7203,27 @@ if (process.argv.includes('--version')) {
           || !sides.every((side) => side.runLabel && side.label === side.runLabel + ' · plain / fast-pi')))) {
         throw new AssertionFailure('E22 missing or ambiguous reveal labels', reveal);
       }
-      const html = fs.readFileSync(blind, 'utf8');
-      const model = reportModel(html);
+      const blind = JSON.stringify(model);
       if (Object.keys(model).sort().join(',') !== 'blindOnly,compareTitle,comparisons,mode,summary'
         || model.blindOnly !== true || model.mode !== 'compare-only' || model.comparisons.length !== 1
-        || model.comparisons[0].revealable !== false
-        || /runName|gradeId|compareGradeId|availableGrades|columns|grades|evidence|revealMap|cellId|label|runLabel|揭晓来源/.test(html)
+        || model.comparisons[0].revealable !== false || model.comparisons[0].winner !== pair.winner
+        || /runName|gradeId|compareGradeId|availableGrades|columns|grades|evidence|revealMap|cellId|label|runLabel|trialPath|variant|target/.test(blind)
         || sides.some((side) => [side.cellId, side.label, side.trialPath, ...(kind === 'cross' ? [side.runLabel] : [])].some((value) =>
-          html.includes(value) || anonymous.includes(value)))) {
-        throw new AssertionFailure('E22 invalid blind HTML or source disclosure', kind);
+          blind.includes(value) || anonymous.includes(value)))) {
+        throw new AssertionFailure('E22 invalid blind JSON or source disclosure', kind);
       }
     }
 
     const published = snapshot([singleCmp, cmp]);
-    const collision = path.join(evalOutputs, 'collision');
     for (const [id, args] of [
       ['missing-out', cross],
       ['duplicate-id', [single, '--compare-id', 'c1']],
-      ['html-overlap', [...cross, '--out', collision, '--html', path.join(collision, 'comparison.json')]],
+      ['duplicate-out', [...cross, '--out', cmp]],
     ]) {
       const error = devEval('E23-' + id, ['compare', ...args], 2, shimEnv);
       if (error.code !== 'invalidArguments') throw new AssertionFailure('E23 ' + id, error);
     }
-    if (fs.existsSync(collision) || published !== snapshot([singleCmp, cmp]) || beforeCross !== snapshot(cross)) {
+    if (published !== snapshot([singleCmp, cmp]) || beforeCross !== snapshot(cross)) {
       throw new AssertionFailure('E23 compare modified a source or overwrote published artifacts');
     }
 
