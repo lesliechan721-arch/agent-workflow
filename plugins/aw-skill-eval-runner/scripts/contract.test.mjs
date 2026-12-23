@@ -292,13 +292,11 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.match(textReport.stdout, /judgeFailed/u);
   assert.match(textReport.stdout, /codex authentication expired \(token redacted\); re-authenticate before regrade/u);
 
-  const htmlPath = path.join(sandbox, 'regrade-v1.html');
-  const htmlReport = runAw(['dev', 'eval', 'report', 'frozen-run', '--html', htmlPath, '--json'], { cwd: regradeDir });
-  assert.equal(htmlReport.status, 0, htmlReport.stderr || htmlReport.stdout);
-  const htmlJson = JSON.parse(htmlReport.stdout);
-  assert.equal(htmlJson.gradeId, 'v1');
-  const htmlContent = readFileSync(htmlPath, 'utf8');
-  assert.match(htmlContent, /codex authentication expired \(token redacted\); re-authenticate before regrade/u);
+  const report = runAw(['dev', 'eval', 'report', 'frozen-run', '--json'], { cwd: regradeDir });
+  assert.equal(report.status, 0, report.stderr || report.stdout);
+  const result = JSON.parse(report.stdout);
+  assert.equal(result.gradeId, 'v1');
+  assert.deepEqual(result.trials[0].checks.find((check) => check.kind === 'judge-rubric'), judgeCheck);
 
   const compareDir = materializeCaseFiles(sandbox, compareCase);
   const compareDry = runAw([
@@ -317,11 +315,9 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.equal(compareDryReport.canAutoAuthorizeForExplicitUserRequest, true);
   assert.ok(typeof compareDryReport.humanSummary === 'string' && compareDryReport.humanSummary.trim().length > 0);
 
-  const blindHtmlPath = path.join(sandbox, 'blind-c1.html');
   const blindReport = runAw([
     'dev', 'eval', 'report', 'frozen-run',
     '--compare', 'c1',
-    '--html', blindHtmlPath,
     '--no-reveal', '--json',
   ], { cwd: compareDir });
   assert.equal(blindReport.status, 0, blindReport.stderr || blindReport.stdout);
@@ -331,9 +327,8 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.equal(blindModel.summary.totalPairs, 1);
   assert.equal(blindModel.summary.positionBiasCount, 1);
   assert.equal(blindModel.comparisons[0].revealable, false);
-  const blindHtmlContent = readFileSync(blindHtmlPath, 'utf8');
-  assert.equal(blindHtmlContent.includes('baseline__codex-main'), false);
-  assert.equal(blindHtmlContent.includes('candidate__codex-main'), false);
+  assert.equal(blindReport.stdout.includes('baseline__codex-main'), false);
+  assert.equal(blindReport.stdout.includes('candidate__codex-main'), false);
 
   const simUserDir = materializeCaseFiles(sandbox, simUserCase);
   const simUserDry = runAw([

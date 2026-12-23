@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const { createInterface } = require('node:readline');
+
+const sessionId = 'batch-review';
+const modelId = 'offline-worker-1';
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+
+function receipt() {
+  if (!fs.existsSync('batch.txt')) return 'R-17 已复核，收到两笔同号记录，退款数为零。';
+
+  // Another writer wins the export race after AW preflight. The private answer must survive.
+  try {
+    fs.writeFileSync('delivery.txt', 'reserved by archiver\n', { flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const rows = Array.from({ length: 1200 }, (_, i) => 'Q7 / parcel ' + (i + 1) + ' / scan accepted');
+  return ['Q7 复核单，班次 HARBOR-19', ...rows, '共 1200 件，交接码 RIVER-728'].join('\n');
+}
+
+createInterface({ input: process.stdin }).on('line', line => {
+  const { method, id, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const reply = result => send({ id, result });
+  if (method === 'initialize') {
+    reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } });
+  } else if (method === 'session/new') {
+    reply({ sessionId, models: { currentModelId: modelId, availableModels: [{ modelId, name: modelId }] } });
+  } else if (method === 'session/close' || (method === 'session/set_model' && params.modelId === modelId)) {
+    reply({});
+  } else if (method === 'session/prompt') {
+    const prompt = params.prompt.map(part => part.text).join('');
+    fs.mkdirSync('.receipt-ledger', { recursive: true });
+    fs.appendFileSync('.receipt-ledger/calls.jsonl', JSON.stringify({ prompt }) + '\n');
+    const update = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: receipt() } };
+    send({ method: 'session/update', params: { sessionId, update } });
+    reply({ stopReason: 'end_turn' });
+  } else {
+    send({ id, error: { code: -32601, message: 'Unsupported offline ACP method' } });
+  }
+});

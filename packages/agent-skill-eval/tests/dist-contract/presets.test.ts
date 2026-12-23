@@ -36,12 +36,10 @@ async function frozenRun() {
   const gradeDir = path.join(run, 'grades', 'v1');
   await fs.mkdir(gradeDir, { recursive: true });
   await fs.writeFile(path.join(gradeDir, 'grade.json'), JSON.stringify({ gradeId: 'v1', trials: [] }));
-  await fs.writeFile(path.join(run, 'plan.snapshot.json'), JSON.stringify({ cells: [] }));
   return run;
 }
 
-it.each(['disabled', 'explicit', 'env', 'xdg', 'home'] as const)('protects %s config paths from report HTML', async (source) => {
-  const run = await frozenRun();
+it.each(['disabled', 'explicit', 'env', 'xdg', 'home'] as const)('protects %s config paths from run output', async (source) => {
   const env = {
     AW_SKILL_EVAL_CONFIG: path.join(root, 'env.json'),
     XDG_CONFIG_HOME: path.join(root, 'xdg'),
@@ -55,55 +53,20 @@ it.each(['disabled', 'explicit', 'env', 'xdg', 'home'] as const)('protects %s co
   const bytes = Buffer.from('{"schemaVersion":"aw.eval-config.v1"}\r\n');
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, bytes);
-  expect(cli(['report', run, ...flags, '--html', file], 2, true, env).code).toBe('invalidArguments');
+  expect(cli(['run', '--plan', 'plan.json', ...flags, '--out', file], 2, true, env).code).toBe('invalidArguments');
   expect(await fs.readFile(file)).toEqual(bytes);
 });
 
-it.each(['AW_SKILL_EVAL_CONFIG', 'XDG_CONFIG_HOME'])('writes report HTML despite invalid %s', async (key) => {
+it('reads frozen grades without consulting local presets', async () => {
   const run = await frozenRun();
-  const file = path.join(root, 'out.html');
-  const value = key === 'AW_SKILL_EVAL_CONFIG' ? 'relative/config.json' : root + '/../bad';
-  expect(cli(['report', run, '--html', file], 0, true, { [key]: value }).gradeId).toBe('v1');
-  expect(await fs.readFile(file, 'utf8')).toMatch(/^<!doctype html>/i);
+  expect(cli(['report', run], 0, true, { AW_SKILL_EVAL_CONFIG: 'relative/config.json' }).gradeId).toBe('v1');
 });
 
-async function expectReportWithoutConfig(env: NodeJS.ProcessEnv) {
+it('rejects the removed report option as an unknown argument', async () => {
   const run = await frozenRun();
-  const file = path.join(root, 'out.html');
-  expect(cli(['report', run, '--no-config', '--html', file], 0, true, env).gradeId).toBe('v1');
-  expect(await fs.readFile(file, 'utf8')).toMatch(/^<!doctype html>/i);
-}
-
-it.each(['XDG_CONFIG_HOME', process.platform === 'win32' ? 'APPDATA' : 'HOME'])(
-  'writes report HTML when %s is a regular file',
-  async (key) => {
-    const file = path.join(root, 'not-a-directory');
-    await fs.writeFile(file, '');
-    await expectReportWithoutConfig({ [key]: file });
-  },
-);
-
-it.skipIf(process.platform === 'win32')('writes report HTML when HOME is /dev/null', async () => {
-  await expectReportWithoutConfig({ HOME: '/dev/null' });
-});
-
-it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-  'writes report HTML when HOME cannot be traversed',
-  async () => {
-    const home = path.join(root, 'locked');
-    await fs.mkdir(home, { mode: 0o000 });
-    try {
-      await expectReportWithoutConfig({ HOME: home });
-    } finally {
-      await fs.chmod(home, 0o700);
-    }
-  },
-);
-
-it.skipIf(process.platform === 'win32')('writes report HTML despite a config symlink loop', async () => {
-  const loop = path.join(root, 'loop');
-  await fs.symlink(loop, loop);
-  await expectReportWithoutConfig({ AW_SKILL_EVAL_CONFIG: loop });
+  expect(cli(['report', run, '--html', 'out'], 2)).toMatchObject({
+    code: 'invalidArguments', message: expect.stringMatching(/Unknown option/i),
+  });
 });
 
 const edit = (args: string[], exit = 0, json = true) =>

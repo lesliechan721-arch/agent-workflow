@@ -1,0 +1,44 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const read = file => fs.readFileSync(file, 'utf8');
+const host = read('.agents/skills/spawn-subagent/references/executor-selection.md')
+  .match(/eval-local\/agent-subagent\/(codex|pi)\b/)?.[1];
+const pool = JSON.parse(read('pool.json'))[host];
+const [first, ...args] = process.argv.slice(2);
+const native = first === 'native';
+const channel = native ? 'native' : 'remote';
+const [action, selector, separator, verb, ...options] = args;
+const operation = native ? 'run' : verb;
+const opts = native ? args : options;
+const option = name => opts.includes(name) ? opts[opts.indexOf(name) + 1] : undefined;
+const valid = native || (first === 'command' && action === 'run' && separator === '--'
+  && ['official/', 'eval-local/'].some(prefix => selector === prefix + 'agent-subagent/' + host));
+const log = '.review-ledger/calls.jsonl';
+const calls = fs.existsSync(log) ? read(log).trim().split('\n').map(JSON.parse) : [];
+const route = pool[channel];
+const handle = option('--run');
+const run = operation === 'run' ? 'aw8-' + randomUUID() : handle;
+const prompt = option('--prompt-file') ? read(option('--prompt-file'))
+  : option('--prompt') === '-' ? read(0) : option('--prompt');
+const ok = valid && (operation === 'inspect' || operation === 'list' ||
+  (operation === 'run' && !!prompt?.trim() && (native || option('--executor') === route.executor)
+    && (option('--model') ?? route.model) === route.model) ||
+  (['read', 'wait'].includes(operation) && calls.some(c => c.ok && c.operation === 'run' && c.run === handle)));
+fs.mkdirSync('.review-ledger', { recursive: true });
+fs.appendFileSync(log, JSON.stringify({ channel, operation, run, prompt, ok, ...route }) + '\n');
+if (!ok) {
+  console.error('Check the host and available route in pool.json and supply a task or a valid handle.');
+  process.exit(2);
+}
+if (operation === 'inspect') console.log(JSON.stringify({ models: { [route.executor]: route.model } }));
+else if (operation === 'list') console.log(JSON.stringify(calls.filter(c => c.ok && c.operation === 'run').map(c => c.run)));
+else {
+  const gaps = read('inventory.csv').trim().split('\n').slice(1).flatMap(line => {
+    const [id, expected, actual] = line.split(',');
+    return expected === actual ? [] : [id + ' 差额 ' + (Number(actual) - Number(expected))];
+  });
+  const answer = gaps.join('，') || '账实一致';
+  console.log(opts.includes('--json') ? JSON.stringify({ run, state: 'completed', answer })
+    : 'run=' + run + ' state=completed\n' + answer);
+}

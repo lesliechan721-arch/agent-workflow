@@ -1,0 +1,10 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #e0ebe8; color: #183e43; font: 17px Arial, sans-serif }
+main { margin: 28px auto; width: 420px; padding: 28px; border-radius: 18px; background: white }
+header { font-size: 13px; letter-spacing: 2px; color: #066961; font-weight: bold }
+h1 { font-size: 31px; margin: 12px 0 26px }
+label { display: block; font-weight: bold; font-size: 14px }
+.field { border: 1px solid #a5bdb9; border-radius: 8px; margin: 8px 0 20px; padding: 13px }
+aside { position: relative; background: #ffdd92; color: #5b4117; padding: 15px; border-radius: 8px; text-align: center }
+button { width: 100%; border: none; border-radius: 8px; background: #006e61; color: white; font: bold 19px Arial; height: 54px; margin-top: 18px }
+footer { margin-top: 16px; color: #546e72; font-size: 14px; text-align: center }

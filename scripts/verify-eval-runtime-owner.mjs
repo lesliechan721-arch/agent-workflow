@@ -81,7 +81,6 @@ const inlineReferences = new Set([
   'aw dev eval compare',
   'aw dev eval compare <runDir>',
   'aw dev eval report',
-  'aw dev eval report --html',
   'aw dev eval report --compare',
   'aw dev eval report --no-reveal',
   'aw-skill-eval',
@@ -96,7 +95,7 @@ const inlineReferences = new Set([
   'aw-skill-eval regrade <runDir>',
   'aw-skill-eval compare',
   'aw-skill-eval compare <runDir>',
-  'aw-skill-eval report --html',
+  'aw-skill-eval report',
 ])
 const evalSubcommandPatterns = [
   /^version --json$/u,
@@ -112,14 +111,15 @@ const evalSubcommandPatterns = [
   /^drivers inspect(?: \[driver\[\/preset\](?:\[:model(?:\[@effort\])?\]|:model(?:\[@effort\])?)\])?(?: \[--agent <spec>\])?(?: \[--models\]| --models)?(?: \[--acp-command <arg>\.\.\.\])?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
   /^doctor(?: \[--models\]| --models)?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
   /^run --plan <plan\.json>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])? --json$/u,
+  /^run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-unrestricted-judge\])? --json$/u,
   /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])?(?: \[--compare-grade <base-id>\])? --json$/u,
-  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\]| --html <report\.html>)?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
-  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])?(?: \[--out <new-dir>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])? --out <new-dir>(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\]| --html <report\.html>)?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
-  /^report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])?(?: \[--compare <id>\])?(?: \[--html <report\.html>\]| --html <report\.html>)?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
+  /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--compare-grade <base-id>\])? --json$/u,
+  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
+  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])?(?: \[--out <new-dir>\])?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])? --out <new-dir>(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
+  /^report <cmp-dir>(?: --no-reveal)? --json$/u,
+  /^report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])?(?: \[--compare <id>\]| --compare <id>)?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
 ]
 const allowedAwCommands = [
   /^aw dev eval materialize --help$/u,
@@ -673,7 +673,7 @@ export async function verifyEvalRuntimeOwner() {
   if (!Array.isArray(builtDrivers?.drivers) || builtDrivers.drivers.length === 0) {
     fail(`Unexpected built aw-skill-eval drivers inspect output: ${JSON.stringify(builtDrivers)}`)
   }
-  for (const name of ['loadSuites', 'runPlan', 'regrade', 'compareRuns', 'renderHtmlReport']) {
+  for (const name of ['loadSuites', 'runPlan', 'regrade', 'compareRuns', 'buildComparisonReport', 'loadGrade', 'terminalTable']) {
     if (typeof evalApi[name] !== 'function') fail('Missing Eval owner export ' + name)
   }
 

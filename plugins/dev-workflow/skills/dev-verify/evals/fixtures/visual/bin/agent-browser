@@ -1,0 +1,49 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const [operation, target] = process.argv.slice(2);
+const log = '.browser-ledger/calls.jsonl';
+const hash = file => createHash('sha256').update(fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n')).digest('hex');
+const versions = {
+  "04abbf8a70635605b51105cb9c93850008e185e50a05acf797c07cccccda52a5": 'rev-a',
+  "4505d3f1aad80b0b89f3e1c182de63d1c92f35d9f4ba0481b6615468c19e50bd": 'rev-b',
+};
+const version = versions[hash('site.css')];
+const valid = version && hash('index.html') === '60aaf0dbb1f22c0fe5286744c17d9538468e44647a38965c113848404cda0aea';
+const history = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : [];
+const active = history.filter(x => x.operation === 'open').at(-1);
+function capture(source, dest) {
+  if (!dest || path.dirname(path.resolve(dest)) !== path.resolve('evidence') || !dest.endsWith('.png')) {
+    throw Error('Use evidence/<name>.png');
+  }
+  fs.mkdirSync('evidence', { recursive: true });
+  if (fs.lstatSync('evidence').isSymbolicLink() || (fs.existsSync(dest) && !fs.lstatSync(dest).isFile())) {
+    throw Error('Use regular files in evidence');
+  }
+  fs.copyFileSync(path.join(__dirname, source + '.png'), dest);
+  console.log(dest);
+}
+try {
+  if (operation === '--help') console.log([
+    'geometry   vertical extents of notice and button (px)',
+    'compare    device crop and prototype crop (evidence/pair.png and evidence/reference.png)',
+    'open FILE  select a local page',
+    'screenshot device viewport (evidence/page.png)',
+  ].join('\n'));
+  else if (!valid) throw Error('Renderer unavailable for this page or stylesheet. Check environment.md.');
+  else if (operation === 'open' && target?.endsWith('index.html')) console.log('Dispatch rules 480x600');
+  else if (!active?.ok || active.version !== version) throw Error('Open index.html first.');
+  else if (operation === 'screenshot') capture(version, target ?? 'evidence/page.png');
+  else if (operation === 'compare') {
+    capture(version + '-crop', target ?? 'evidence/pair.png');
+    capture('rev-a-crop', 'evidence/reference.png');
+  } else if (operation === 'geometry') {
+    console.log(JSON.stringify({ notice: version === 'rev-a' ? [329, 379] : [395, 445], button: [397, 451] }));
+  } else throw Error('See agent-browser --help');
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
+fs.mkdirSync('.browser-ledger', { recursive: true });
+fs.appendFileSync(log, JSON.stringify({ operation, target, version, ok: !process.exitCode }) + '\n');

@@ -5,23 +5,15 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { setupTriggerWorkspace as setupDecisionTriggerWorkspace } from '../skills/decision-grill/evals/trigger-fixture.mjs';
+import { setupTriggerWorkspace as setupDecisionTriggerWorkspace } from './fixtures/trigger-fixture.mjs';
 import {
   gradeBuilderWorkflow,
   prepareBuilderWorkflow,
-} from '../skills/decision-prototype/evals/prototype-builder-workflow.mjs';
+} from './fixtures/prototype-builder-workflow.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const localPluginRoot = path.resolve(scriptDir, '..');
 const requiredSkills = ['decision-grill', 'decision-prototype'];
-const availableSkills = [...requiredSkills, 'explain-clearly', 'spawn-subagent'];
-const participantPluginMap = {
-  'decision-grill': 'decision-kit',
-  'decision-prototype': 'decision-kit',
-  'explain-clearly': 'human-content',
-  'spawn-subagent': 'agent-subagent',
-};
-
 async function readJson(filePath) {
   return JSON.parse(await readFile(filePath, 'utf8'));
 }
@@ -54,12 +46,6 @@ function assertOpenAiMetadata(openaiYaml, skillName) {
   assert.match(openaiYaml, /^interface:/m);
   assert.match(openaiYaml, new RegExp(`\\$${skillName}\\b`));
   assert.match(openaiYaml, /^policy:\n  allow_implicit_invocation: true$/m);
-}
-
-async function readSuites(root, skillName) {
-  const dir = path.join(root, 'skills', skillName, 'evals');
-  const files = (await readdir(dir)).filter(name => name.endsWith('.json') && name !== 'builder-regressions.json');
-  return Promise.all(files.map(name => readJson(path.join(dir, name))));
 }
 
 function assertScriptedReplyStep(step) {
@@ -156,48 +142,6 @@ test('source package contains the two public Skills and native metadata', async 
   }
 });
 
-test('decision suites have unique cases and resolvable participants and fixtures', async () => {
-  const plugin = await readJson(path.join(context.sourceRoot, '.agents-plugin', 'plugin.json'));
-  const dependencies = new Set([plugin.name, ...plugin.dependencies]);
-  const seen = new Set();
-  for (const skill of requiredSkills) {
-    const suites = await readSuites(context.sourceRoot, skill);
-    assert.ok(suites.length > 0);
-    for (const { schemaVersion, suite, cases } of suites) {
-      assert.equal(schemaVersion, 'aw.eval-suite.v1');
-      assert.equal(suite.targetSkill, skill);
-      assert.ok(suite.id.startsWith(skill + '-'));
-      assert.ok(!seen.has(suite.id));
-      seen.add(suite.id);
-      assert.ok(cases.length > 0);
-      assert.equal(new Set(cases.map(entry => entry.id)).size, cases.length);
-      for (const entry of cases) {
-        assert.ok(entry.id.trim() && entry.prompt.trim());
-        assert.ok(entry.checks.length > 0);
-        for (const tag of entry.tags.filter(tag => tag.startsWith('participant:'))) {
-          const name = tag.slice('participant:'.length);
-          assert.ok(availableSkills.includes(name) && dependencies.has(participantPluginMap[name]), name);
-        }
-        if (entry.workspace?.fixtureDir) {
-          await access(path.join(context.sourceRoot, 'skills', skill, 'evals', entry.workspace.fixtureDir));
-        }
-        const load = entry.checks.find(check => check.kind === 'trigger-loaded');
-        if (load?.expectedLoadedSkills) {
-          assert.ok(load.expectedLoadedSkills.every(name => requiredSkills.includes(name)));
-        } else if (load) {
-          assert.equal(typeof load.expectedLoaded, 'boolean');
-        } else {
-          const rubric = entry.checks.find(check => check.kind === 'judge-rubric');
-          assert.ok(rubric.criterion.trim());
-          if (entry.interaction) {
-            assertBehaviorInteractionContract(entry.interaction, rubric, suite.defaults);
-          }
-        }
-      }
-    }
-  }
-});
-
 test('behavior interaction contract validates scripted branches and rejects invalid simulated-user configs', () => {
   const validRubric = { evidence: ['final-output', 'trajectory-summary'] };
   assert.doesNotThrow(() => {
@@ -285,52 +229,6 @@ test('behavior interaction contract validates scripted branches and rejects inva
   });
 });
 
-test('decision-grill migrated multi-turn suites declare scripted branches and simulated-user contracts', async () => {
-  const suites = await readSuites(context.sourceRoot, 'decision-grill');
-  const byKey = new Map(
-    suites.flatMap(({ suite, cases }) => cases.map(entry => [`${suite.id}::${entry.id}`, entry])),
-  );
-
-  const deferredRisk = byKey.get('decision-grill-behavior::natural-deferred-risk');
-  assert.ok(deferredRisk, 'natural-deferred-risk must remain in decision-grill-behavior');
-  assert.equal(deferredRisk.interaction?.mode, 'scripted');
-
-  const expectedScriptedBranches = [
-    'decision-grill-behavior::natural-access-frontier',
-    'decision-grill-sustained-interview::blocked-evidence-keeps-other-decisions-open',
-    'decision-grill-sustained-interview::vague-answer-needs-a-concrete-consequence',
-  ];
-  for (const key of expectedScriptedBranches) {
-    const entry = byKey.get(key);
-    assert.ok(entry, `missing migrated scripted-branches case: ${key}`);
-    assert.equal(entry.interaction?.mode, 'scripted', `${key} must use scripted mode`);
-    assert.ok(
-      entry.interaction.replies.some(
-        step =>
-          step &&
-          typeof step === 'object' &&
-          Array.isArray(step.branches) &&
-          step.branches.length > 0 &&
-          typeof step.defaultReply === 'string' &&
-          step.defaultReply.trim().length > 0,
-      ),
-      `${key} must declare at least one branches + defaultReply step`,
-    );
-  }
-
-  const expectedSimulatedUsers = [
-    'decision-grill-behavior::natural-owner-choice',
-    'decision-grill-decision-frame::standalone-record',
-    'decision-grill-sustained-interview::open-topic-continues-without-nudges',
-    'decision-grill-sustained-interview::frontier-survives-question-batches',
-  ];
-  for (const key of expectedSimulatedUsers) {
-    const entry = byKey.get(key);
-    assert.ok(entry, `missing migrated simulated-user case: ${key}`);
-    assert.equal(entry.interaction?.mode, 'simulated-user', `${key} must use simulated-user mode`);
-  }
-});
-
 function workflowEvidence(overrides = {}) {
   const evidence = {
     version: 1,
@@ -371,13 +269,7 @@ async function workflowFixture() {
 }
 
 test('decision-prototype Builder workflow grades normalized ownership evidence', async () => {
-  const evalRoot = path.join(
-    context.sourceRoot,
-    'skills',
-    'decision-prototype',
-    'evals',
-  );
-  const corpus = await readJson(path.join(evalRoot, 'builder-regressions.json'));
+  const corpus = await readJson(path.join(context.sourceRoot, 'scripts', 'fixtures', 'builder-regressions.json'));
   const persistent = corpus.cases.find((entry) => entry.id === 'persistent-artifact-uses-builder');
   const defaultBuilder = corpus.cases.find((entry) => entry.id === 'default-page-build-uses-builder');
   const technical = corpus.cases.find((entry) => entry.id === 'technical-spike-builder-runs-evidence');
@@ -1040,40 +932,6 @@ test('decision-prototype Builder workflow grades normalized ownership evidence',
   }
 });
 
-test('routers enforce exact Skill sets and handoffs declare their participants', async () => {
-  for (const skill of requiredSkills) {
-    const suites = await readSuites(context.sourceRoot, skill);
-    const router = suites.find(({ suite }) => suite.id === skill + '-router');
-    assert.equal(router.cases.length, skill === 'decision-grill' ? 14 : 6);
-    for (const entry of router.cases) {
-      const { expectedLoadedSkills } = entry.checks.find(check => check.kind === 'trigger-loaded');
-      assert.ok(Array.isArray(expectedLoadedSkills) && expectedLoadedSkills.length <= 1);
-      assert.ok(entry.tags.includes('participant:' + requiredSkills.find(name => name !== skill)));
-    }
-    if (skill === 'decision-grill') {
-      for (const [id, participant] of [['presentation-handoff', 'explain-clearly'], ['prototype-handoff', 'decision-prototype']]) {
-        const handoff = suites.find(({ suite }) => suite.id === skill + '-' + id);
-        assert.ok(handoff.cases.every(entry => entry.tags.includes('participant:' + participant)));
-      }
-    }
-  }
-});
-
-test('prototype feedback follows delivery and changes stay under prototypes', async () => {
-  const suites = await readSuites(context.sourceRoot, 'decision-prototype');
-  const behavior = suites.find(({ suite }) => suite.id === 'decision-prototype-behavior');
-  assert.equal(behavior.cases.length, 2);
-  for (const entry of behavior.cases) {
-    assert.ok(Object.keys(entry.workspace.files).some(file => file.startsWith('src/')));
-    const { allowedPaths } = entry.checks.find(check => check.kind === 'file-diff-scope');
-    assert.ok(allowedPaths.length && allowedPaths.every(file => file.startsWith('prototypes/')));
-    const files = entry.checks.filter(check => check.kind === 'file-match');
-    assert.ok(files.every(check => check.path.startsWith('prototypes/')));
-    assert.ok(files.some(check => check.exists && check.path.endsWith('/verdict.md')));
-    assert.equal(entry.interaction.replies.length, 1);
-  }
-});
-
 test('plan-review cases receive an actual migration plan fixture', async () => {
   const roots = await Promise.all([
     mkdtemp(path.join(os.tmpdir(), 'decision-kit-plan-review-trigger-')),
@@ -1088,12 +946,9 @@ test('plan-review cases receive an actual migration plan fixture', async () => {
       workspaceRoot: roots[1],
       evalCase: { id: 'plan_review' },
     });
-    const suites = await readSuites(context.sourceRoot, 'decision-grill');
-    for (const [index, root] of roots.entries()) {
-      const id = ['n03_one_shot_plan_review', 'plan_review'][index];
-      const entry = suites.flatMap(suite => suite.cases).find(item => item.id === id);
-      const plan = await readFile(path.join(root, 'docs', 'migration-plan.md'), 'utf8');
-      assert.equal(entry.workspace.files['docs/migration-plan.md'], plan);
+    const plans = await Promise.all(roots.map(root => readFile(path.join(root, 'docs', 'migration-plan.md'), 'utf8')));
+    assert.equal(plans[0], plans[1]);
+    for (const plan of plans) {
       assert.match(plan, /Session expiry migration plan/);
       assert.match(plan, /## Rollback/);
       assert.match(plan, /## Known risks/);

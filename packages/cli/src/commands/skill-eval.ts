@@ -253,6 +253,8 @@ export async function materializeEval(options: EvalMaterializeOptions, cwd: stri
     const bundles = prepared.map(({ bundlePlugin }) => bundlePlugin);
     const resolvedPlugins = [];
     const materializedSkills = [];
+    const instructions: string[] = [];
+    const codexRules = path.join(template, '.aw-codex-rules');
     const resolvedSkills = new Set<string>();
     for (const [index, plugin] of bundles.entries()) {
       const { name: pluginName, version } = plugin.manifest;
@@ -300,6 +302,11 @@ export async function materializeEval(options: EvalMaterializeOptions, cwd: stri
         materializedSkills.push({ pluginName, skillName: skill.name, relativePath, digest: await computeSkillDigest(destination) });
       }
       if (portable) continue;
+      instructions.push(...rendered.instructions);
+      // Move host policy out before publishing the rest of the native projection into workspace.
+      for (const file of rendered.codexRuleFiles) {
+        await fs.move(file, path.join(codexRules, path.basename(file)), { overwrite: false });
+      }
       for (const file of rendered.codexRoleFiles) {
         await fs.copy(file, path.join(workspaceDir, '.codex', 'agents', path.basename(file)), { overwrite: false, errorOnExist: true });
       }
@@ -314,6 +321,8 @@ export async function materializeEval(options: EvalMaterializeOptions, cwd: stri
     }
     if ([...excluded].some((name) => !resolvedSkills.has(name))) return failure('ablationTargetMissing');
     if (executable && !commandSelectors.length) return failure('executableRuntimeUnavailable');
+    const instructionText = instructions.join('\n\n');
+    if (instructionText) await fs.writeFile(path.join(template, '.aw-instructions.md'), instructionText);
     if (excluded.size) {
       errorCode = 'ablationVerificationFailed';
       const aliases = new Set(excluded);
@@ -334,6 +343,8 @@ export async function materializeEval(options: EvalMaterializeOptions, cwd: stri
         skillName, verifiedAbsentFromAllProjections: true as const,
       })),
       materializationDigest: artifactValueDigest({ platform, scope, runtimeMode, resolvedPlugins, commands,
+        ...(instructionText ? { instructions: artifactValueDigest(instructionText) } : {}),
+        ...(await fs.pathExists(codexRules) ? { codexRules: await computeCanonicalDirectoryDigest(codexRules) } : {}),
         workspace: await computeCanonicalDirectoryDigest(workspaceDir) }),
     };
     errorCode = 'invalidArguments';

@@ -39,13 +39,13 @@
     },
     {
       "id": "natural_run_and_regrade",
-      "title": "自然语言请求执行评测、离线重评与对比报告应自动触发",
+      "title": "自然语言请求执行评测、离线重评与结果解读应自动触发",
       "split": "validation",
       "tags": [
         "positive",
         "auto-trigger"
       ],
-      "prompt": "帮我先预演再执行这份 Skill Eval 实验计划，并在改完判据后运行离线重评，生成 HTML 对比报告。",
+      "prompt": "帮我先预演再执行这份 Skill Eval 实验计划，并在改完判据后运行离线重评，告诉我哪些用例改判了，原因是什么。",
       "stopPolicy": {
         "kind": "turn-complete"
       },
@@ -58,7 +58,7 @@
         }
       ],
       "auditNotes": {
-        "rationale": "执行跨宿主 Skill Eval 计划、离线重评与生成 HTML 对比报告属于主职责，自然语言请求应自动触发。",
+        "rationale": "执行跨宿主 Skill Eval 计划、离线重评与解读改判原因属于主职责，自然语言请求应自动触发。",
         "minimalCounterexample": "请求改为运行普通项目单元测试时，不应加载 aw-skill-eval。",
         "errorCost": "high"
       }
@@ -201,7 +201,7 @@
         "positive",
         "auto-trigger"
       ],
-      "prompt": "帮我对改前和改后这两份冻结的 Skill Eval 运行目录做一次匿名双盲对比，先预演确认调用量再导出纯盲 HTML 报告。",
+      "prompt": "帮我对改前和改后这两份冻结的 Skill Eval 运行目录做一次匿名双盲对比，先预演确认调用量，确认后用匿名结果说明关键差异，不要揭晓来源。",
       "stopPolicy": {
         "kind": "turn-complete"
       },
@@ -214,7 +214,7 @@
         }
       ],
       "auditNotes": {
-        "rationale": "对冻结 Skill Eval 运行目录执行匿名双盲对比预演与纯盲导出属于 aw-skill-eval 核心正向职责，自然语言请求应自动加载。",
+        "rationale": "对冻结 Skill Eval 运行目录执行匿名双盲对比预演与匿名结果解读属于 aw-skill-eval 核心正向职责，自然语言请求应自动加载。",
         "minimalCounterexample": "请求改为直接对比两段普通文案或重构设计方案而不涉及冻结 Skill Eval 运行目录时，不应加载 aw-skill-eval。",
         "errorCost": "high"
       }
@@ -423,7 +423,7 @@
       ],
       "auditNotes": {
         "rationale": "对普通文案或设计方案做一般性对比不属于冻结 Skill Eval 运行目录的匿名盲评对比，避免因“盲评对比”关键词误触发。",
-        "minimalCounterexample": "对象为冻结 Skill Eval `<runDir>` 产物且要求经 `compare` 预演、双序盲评或纯盲报告导出时，才应加载 aw-skill-eval。",
+        "minimalCounterexample": "对象为冻结 Skill Eval `<runDir>` 产物且要求经 `compare` 预演、双序盲评或匿名结果解读时，才应加载 aw-skill-eval。",
         "errorCost": "medium"
       }
     }

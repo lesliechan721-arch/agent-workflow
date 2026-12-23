@@ -1,11 +1,12 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
 import { copyTree, ensure, EvalError, relative, safePath, save, segment } from '../common.js';
 import { bool, list, one, shape, string } from '../validate.js';
 import { execute } from '../drivers/process.js';
 import { sandbox } from '../runner/environment.js';
-import type { EvalMaterializeDataV1, EvalTarget, SubjectVariantSpec } from '../types.js';
+import type { EvalMaterializeDataV1, EvalSessionRequest, EvalTarget, SubjectVariantSpec } from '../types.js';
 import type { Plan } from '../plan/index.js';
 
 type Platform = EvalTarget['materializationPlatform'];
@@ -154,12 +155,27 @@ async function invokeAw(spec: Plugins, platform: Platform, out: string, runDir: 
   }
 }
 
+async function readCodexRules(root: string) {
+  const dir = await safePath(root, '.aw-codex-rules');
+  const names = await readDirectoryNames(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  const rules = [];
+  for (const name of names.sort()) {
+    if (name.endsWith('.rules')) rules.push({ name, content: await fs.readFile(await safePath(dir, name), 'utf8') });
+  }
+  return rules;
+}
+
 export interface Subject {
   path: string;
   materializationDigest: string;
   skills: string[];
   executable: boolean;
   claude?: boolean;
+  instructions?: string;
+  codexRules?: EvalSessionRequest['codexRules'];
 }
 
 export async function materialize(stage: string, runDir: string, plan: Plan, signal?: AbortSignal) {
@@ -176,8 +192,15 @@ export async function materialize(stage: string, runDir: string, plan: Plan, sig
       if (spec.kind === 'aw-plugins') {
         const receipt = await invokeAw(spec, platform, out, runDir, signal);
         await save(path.join(out, 'materialization.json'), receipt);
+        const instructions = spec.runtimeMode === 'offline-export' ? undefined :
+          await fs.readFile(await safePath(out, '.aw-instructions.md'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+          });
+        const codexRules = platform === 'codex' && spec.runtimeMode !== 'offline-export' ? await readCodexRules(out) : [];
         template = {
           path: key,
+          ...(instructions ? { instructions } : {}),
+          ...(codexRules.length ? { codexRules } : {}),
           materializationDigest: receipt.materializationDigest,
           skills: receipt.materializedSkills.map((s) => s.relativePath),
           executable: !!receipt.executableAwHomeTemplate,

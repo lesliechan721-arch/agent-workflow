@@ -1,6 +1,7 @@
 import { resolveAcpPreset } from '../validate.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import { EvalError, noLinks, publish, save } from '../common.js';
 import { getDriver } from '../drivers/index.js';
 import { prepareAuth } from '../drivers/auth.js';
@@ -13,6 +14,7 @@ import type { ResolvedCase } from '../suite/index.js';
 import type { EvalAgentRef, EvalTarget, EvalSession, IsolationLevel, ScriptedReplyStep } from '../types.js';
 import { files, freezeDiff, instantiate } from './files.js';
 import { environmentRedactor, redactor, sandbox, scrub } from './environment.js';
+import { gitSnapshot, type GitEvidence } from './git-fixture.js';
 import { createSimulator } from './simulator.js';
 
 export function checkIsolation(level: IsolationLevel, strict: boolean, conflicts: string[]) {
@@ -41,10 +43,16 @@ function scriptedTurn(step: ScriptedReplyStep | undefined, answer: string, turnI
 
 type Simulator = Awaited<ReturnType<typeof createSimulator>>;
 
+function firstPrompt({ prompt, explicitSkill }: ResolvedCase, subject: Subject, driver: EvalAgentRef['driver']) {
+  if (!explicitSkill || driver === 'acp' || !subject.skills.some(dir => path.basename(dir) === explicitSkill)) return prompt;
+  const prefix = { codex: '$', pi: '/skill:', claude: '/' }[driver] + explicitSkill;
+  return prompt === prefix || prompt.startsWith(prefix + ' ') ? prompt : prefix + ' ' + prompt;
+}
+
 async function converse(
-  session: EvalSession, c: ResolvedCase, events: Event[], signal: AbortSignal, simulator?: Simulator,
+  session: EvalSession, c: ResolvedCase, prompt: string, events: Event[], signal: AbortSignal, simulator?: Simulator,
 ) {
-  let input: UserTurn = { type: 'user_turn', text: c.prompt, turnIndex: 1 };
+  let input: UserTurn = { type: 'user_turn', text: prompt, turnIndex: 1 };
   const interaction = c.interaction!;
   for (let i = 0; i < c.maxTurns; i++) {
     events.push(input);
@@ -150,16 +158,39 @@ export async function runTrial(
   let cleanupConfirmed = true;
   let session: EvalSession | undefined;
   let before: Awaited<ReturnType<typeof files>> = new Map();
-  let after: typeof before = new Map();
+  let after: typeof before | undefined;
+  const scan = { skipTopLevelGit: !!c.workspace?.git };
+  let gitBefore: GitEvidence['before'] | undefined;
+  let gitState: GitEvidence | undefined;
+  async function snapshot(tree: typeof before) {
+    try {
+      return await gitSnapshot(box, c.checks, tree, signal);
+    } catch (error) {
+      if (error instanceof ProviderProcessCleanupError) throw error;
+      throw new EvalError('gitSnapshotFailed', String(error));
+    }
+  }
+  function recordFailure(error: unknown, code?: string) {
+    status = 'error';
+    if (error instanceof ProviderProcessCleanupError ||
+        (error instanceof EvalError && error.code === 'processCleanupUnconfirmed')) {
+      cleanupConfirmed = false;
+      diagnostics.push('processCleanupUnconfirmed');
+    } else if (error instanceof EvalError && ['gitFixtureInitFailed', 'gitSnapshotFailed'].includes(error.code))
+      diagnostics.push(error.code);
+    else if (code) diagnostics.push(code);
+    diagnostics.push(signal.aborted ? (outer?.aborted ? 'interrupted' : 'timeout') : String(error));
+  }
   const simulatorAgent = c.interaction?.mode === 'simulated-user' ? userSimulator : undefined;
   let simulator: Simulator | undefined;
   try {
     try {
       if (simulatorAgent)
         simulator = await createSimulator(simulatorAgent, box, redact, { root, signal, timeoutMs: c.timeoutMs });
-      await instantiate(root, box, c, ref.subject);
+      await instantiate(root, box, c, ref.subject, signal);
       box.env = { ...commandEnv };
-      before = await files(box.cwd);
+      before = await files(box.cwd, scan);
+      if (c.workspace?.git) gitBefore = await snapshot(before);
       const skillFiles = new Set(ref.subject.skills.map((dir) => dir + '/SKILL.md'));
       if (ref.subject.claude) {
         for (const file of [...skillFiles]) skillFiles.add(file.replace(/^\.agents\//, '.claude/'));
@@ -181,6 +212,8 @@ export async function runTrial(
         env: box.env,
         signal,
         permissionMode: 'auto',
+        instructions: ref.subject.instructions,
+        codexRules: ref.subject.codexRules,
         isolation: {
           ...box.isolation,
           strictRequested: target.isolation === 'strict',
@@ -190,15 +223,14 @@ export async function runTrial(
       });
       if (session.runtimeCapabilities.actualIsolation === 'host-shared') level = 'host-shared';
       checkIsolation(level, target.isolation === 'strict', []);
-      const failure = await converse(session, c, events, signal, simulator);
+      const failure = await converse(session, c, firstPrompt(c, ref.subject, driver), events, signal, simulator);
       if (failure) {
         diagnostics.push(failure.code, failure.diagnostic);
         if (failure.code === 'processCleanupUnconfirmed') cleanupConfirmed = false;
       } else status = 'completed';
     } catch (error) {
       if (error instanceof EvalError && error.code === 'hostIsolationConflict') throw error;
-      if (error instanceof EvalError && error.code === 'processCleanupUnconfirmed') cleanupConfirmed = false;
-      diagnostics.push(signal.aborted ? (outer?.aborted ? 'interrupted' : 'timeout') : String(error));
+      recordFailure(error);
     } finally {
       if (session) {
         const closed = await session.close();
@@ -215,11 +247,12 @@ export async function runTrial(
     }
     if (!cleanupConfirmed) status = 'error';
     try {
-      after = await files(box.cwd);
-    } catch {
-      status = 'error';
-      diagnostics.push('unsafeWorkspace');
-      after = before;
+      if (!c.workspace?.git || gitBefore)
+        after = await files(box.cwd, scan);
+      if (gitBefore && after && !signal.aborted)
+        gitState = { before: gitBefore, after: await snapshot(after) };
+    } catch (error) {
+      recordFailure(error, 'unsafeWorkspace');
     }
     if (status === 'completed')
       for (const x of c.checks) {
@@ -264,7 +297,8 @@ export async function runTrial(
     };
     const trial = path.join(root, ref.trialPath);
     await publish(trial, async (stage) => {
-      await freezeDiff(stage, before, after, redact);
+      await freezeDiff(stage, before, after ?? before, redact);
+      if (gitState) await save(path.join(stage, 'git-state.json'), scrub(gitState, redact));
       await save(path.join(stage, 'trial-meta.json'), {
         ...scrub(meta, redact),
         caseKey: meta.caseKey,

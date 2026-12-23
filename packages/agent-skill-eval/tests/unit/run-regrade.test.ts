@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import * as judges from '../../src/grader/judge.js';
 import { runPlan, regrade } from '../../src/index.js';
 import { temp, bin, plan, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
@@ -167,10 +168,9 @@ it('preserves added and deleted empty directories for replay and diff scope', as
   );
 });
 
-it('selects the newest custom grade and refreshes an existing HTML report atomically', async () => {
+it('reports the newest custom grade unless v1 or an explicit grade is available', async () => {
   const cwd = await fixture();
   const root = path.join(cwd, 'run');
-  const html = path.join(cwd, 'report.html');
   await write(cwd, 'plan.json', {
     ...fixturePlan(cwd, 'local'),
     trials: 1,
@@ -181,40 +181,14 @@ it('selects the newest custom grade and refreshes an existing HTML report atomic
     cases: [{ id: 'one', prompt: 'go', checks: [{ id: 'scope', kind: 'file-diff-scope', unchanged: true }] }],
   });
   await runPlan(path.join(cwd, 'plan.json'), root, { gradeId: 'z-first' });
-  const report = (...args: string[]) => invoke(cwd, 'report', 'run', '--html', html, ...args);
+  const report = (...args: string[]) => invoke(cwd, 'report', 'run', ...args);
   expect.soft(report().data.gradeId).toBe('z-first');
-  await fs.writeFile(html, 'replace');
-  const inode = (await fs.stat(html)).ino;
   await regrade(root, { gradeId: 'a-next' });
   expect.soft(report().data.gradeId).toBe('a-next');
-  expect.soft((await fs.stat(html)).ino).not.toBe(inode);
-  expect.soft(await fs.readFile(html, 'utf8')).toContain('a-next');
   await regrade(root, { gradeId: 'v1' });
   await regrade(root, { gradeId: 'v2' });
   expect.soft(report().data.gradeId).toBe('v1');
   expect(report('--grade', 'v2').data.gradeId).toBe('v2');
-  const link = path.join(cwd, 'alias');
-  await fs.symlink(cwd, link, 'junction');
-  for (const target of [root, path.join(link, 'report.html')]) {
-    expect(invoke(cwd, 'report', 'run', '--html', target).exit).toBe(2);
-  }
-  const [ref] = JSON.parse(await fs.readFile(path.join(root, 'trials.json'), 'utf8'));
-  const frozenMeta = path.join(root, ref.trialPath, 'trial-meta.json');
-  const frozenCased = path.join(root, ref.trialPath.replace(/^trials/, 'Trials'), 'trial-meta.json');
-  const beforeMeta = await fs.readFile(frozenMeta, 'utf8');
-  for (const frozen of [
-    frozenMeta,
-    frozenCased,
-    path.join(root, 'PLAN.SNAPSHOT.JSON'),
-    path.join(root, 'plan.snapshot.json'),
-    path.join(root, 'grades', 'v1', 'grade.json'),
-    path.join(root, 'COMPARISONS', 'x.html'),
-  ]) {
-    expect.soft(invoke(cwd, 'report', 'run', '--html', frozen).exit).toBe(2);
-  }
-  expect(await fs.readFile(frozenMeta, 'utf8')).toBe(beforeMeta);
-  expect(invoke(cwd, 'report', 'run', '--html', path.join(root, 'report.html')).exit).toBe(0);
-  expect(await fs.readFile(html, 'utf8')).toContain('v2');
 });
 
 it.skipIf(process.platform === 'win32')(
@@ -398,4 +372,144 @@ it('omits failed trials from regrade judge and command budgets', async () => {
     judges: [],
   });
   expect(preview.blockingReasons).not.toContain('missingJudgeForRubric');
+});
+
+it('grades Git changes from frozen evidence, including index-only changes, and never assumes missing paths unchanged', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const cases = ['status', 'commit', 'restore', 'reset', 'chmod', 'branch', 'worktree'].map((id) => ({
+    id, prompt: id,
+    workspace: { git: {
+      commits: [{ message: 'init', files: { 'dirty file': 'original', staged: 'original' } }],
+      staged: { staged: 'cached' }, unstaged: { 'dirty file': 'dirty' },
+    } },
+    checks: [
+      { id: 'head', kind: 'git-state', headUnchanged: true },
+      { id: 'branch', kind: 'git-state', branch: 'main' },
+      { id: 'count', kind: 'git-state', maxWorktrees: 1 },
+      { id: 'wip', kind: 'git-state', preservePaths: ['dirty file', 'absent'] },
+      { id: 'index', kind: 'git-state', preservePaths: ['staged'] },
+      { id: 'dirty', kind: 'git-state', clean: false },
+      { id: 'diff', kind: 'file-diff-scope', unchanged: true },
+    ],
+  }));
+  const grade = await localRun(cwd, cases, {}, 'git');
+  const verify = (rows: typeof grade.trials) => {
+    expect(rows.map(t => t.meta?.status)).toEqual(cases.map(() => 'completed'));
+    expect(rows.map(t => t.checks.filter(c => c.status !== 'pass').map(c => [c.id, c.status]))).toEqual(
+      [[], ['head', 'index'], ['wip', 'diff'], ['index'], ['index'], ['branch'], ['count']]
+        .map(ids => ids.map(id => [id, 'fail'])));
+  };
+  verify(grade.trials);
+  const file = path.join(root, grade.trials[4].trialPath!, 'git-state.json');
+  const state = JSON.parse(await fs.readFile(file, 'utf8'));
+  expect(state.before.preserved).toMatchObject({
+    'dirty file': { exists: true, porcelainCode: ' M', worktreeSha: expect.any(String), indexSha: expect.any(String) },
+    absent: { exists: false, worktreeSha: null, indexSha: null, indexMode: null, porcelainCode: null },
+    staged: { indexMode: '100644', porcelainCode: 'M ' },
+  });
+  expect(state.after.preserved.staged).toEqual({ ...state.before.preserved.staged, indexMode: '100755' });
+  const trace = await fs.readFile(path.join(cwd, 'trace'), 'utf8');
+  verify((await regrade(root, { gradeId: 'same' })).trials);
+  await fs.rm(file, { force: true });
+  cases[0].checks.push({ id: 'new', kind: 'git-state', preservePaths: ['unknown'] });
+  await write(cwd, 'updated.json', { ...suiteDoc, cases });
+  const updated = await regrade(root, { suite: [path.join(cwd, 'updated.json')], gradeId: 'missing' });
+  for (const i of [0, 4]) {
+    expect(updated.trials[i].status).toBe('unscored');
+    expect(updated.trials[i].checks.find(c => c.kind === 'git-state' && c.status !== 'pass'))
+      .toMatchObject({ status: 'unscored', code: 'missingGitStateEvidence' });
+  }
+  expect(await fs.readFile(path.join(cwd, 'trace'), 'utf8')).toBe(trace);
+});
+
+it('never scores malformed or partial frozen Git snapshots as unchanged', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const grade = await localRun(cwd, [{
+    id: 'snapshot', prompt: 'go', workspace: { git: { commits: [{ message: 'init' }] } },
+    checks: [
+      { id: 'head', kind: 'git-state', headUnchanged: true },
+      { id: 'path', kind: 'git-state', preservePaths: ['absent'] },
+    ],
+  }]);
+  expect(grade.trials[0].status).toBe('passed');
+  const file = path.join(root, grade.trials[0].trialPath!, 'git-state.json');
+  const { before } = JSON.parse(await fs.readFile(file, 'utf8'));
+  await fs.chmod(file, 0o644);
+  const bad = [
+    {}, ...Object.keys(before).map(key => ({ ...before, [key]: undefined })),
+    { ...before, statusPorcelain: [1] }, { ...before, worktreeCount: '1' }, { ...before, branch: true },
+    { ...before, preserved: [] }, { ...before, headSha: '' }, { ...before, headSha: null },
+    ...Object.keys(before.preserved.absent).flatMap(key => [undefined, 1].map(value => ({
+      ...before, preserved: { absent: { ...before.preserved.absent, [key]: value } },
+    }))),
+  ];
+  for (const [i, snapshot] of [...bad, undefined].entries()) {
+    await fs.writeFile(file, snapshot ? JSON.stringify({ before: snapshot, after: snapshot }) : '{');
+    const result = await regrade(root, { gradeId: 'invalid-' + i });
+    const check = snapshot?.preserved?.absent && snapshot.headSha ? 1 : 0;
+    expect(result.trials[0].checks[check], JSON.stringify(snapshot))
+      .toMatchObject({ status: 'unscored', code: 'missingGitStateEvidence' });
+  }
+});
+
+it('bounds initial and repeated grading, preserves judge order and drains failures before cleanup', async () => {
+  const cwd = await fixture();
+  const run = path.join(cwd, 'run');
+  const ids = ['first', 'second', 'third'];
+  const cases = ids.map(id => ({
+    id, prompt: 'go',
+    checks: ['shared', id].map(model => ({
+      id: model, kind: 'judge-rubric', criterion: id, evidence: ['final-output'], judge: { driver: 'codex', model },
+    })),
+  }));
+  const spy = vi.spyOn(judges, 'judge');
+  try {
+    for (const initial of [true, false]) {
+      let active = 0, peak = 0;
+      let release!: () => void;
+      const barrier = new Promise<void>(resolve => { release = resolve; });
+      spy.mockImplementation(async check => {
+        peak = Math.max(peak, ++active);
+        if (check.criterion === 'first') await barrier;
+        if (check.criterion === 'third') release();
+        active--;
+        return { status: 'pass' };
+      });
+      const grade = initial ? await localRun(cwd, cases, { concurrency: 2 }) : await regrade(run, { gradeId: 'again' });
+      expect(peak).toBe(2);
+      expect(grade.trials.map(row => row.caseKey)).toEqual(ids.map(id => 'demo::' + id));
+      expect(grade.resolvedJudges.map(row => row.agent.model)).toEqual(['shared', ...ids]);
+    }
+    await expect(regrade(run, { concurrency: 0 })).rejects.toMatchObject({ exit: 2 });
+    let drained = false;
+    spy.mockImplementation(async (_check, _agent, ctx) => {
+      if (spy.mock.calls.length % 2 === 0) throw new Error('judge failed');
+      await new Promise(resolve => ctx.signal!.addEventListener('abort', resolve, { once: true }));
+      drained = true;
+      return { status: 'error' };
+    });
+    spy.mockClear();
+    await expect(regrade(run, { gradeId: 'failed' })).rejects.toThrow('judge failed');
+    expect(drained).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const cancel = new AbortController();
+    spy.mockImplementation(async () => {
+      cancel.abort(new Error('cancelled'));
+      return { status: 'pass' };
+    });
+    spy.mockClear();
+    await expect(regrade(run, { concurrency: 1, gradeId: 'cancel', signal: cancel.signal })).rejects.toThrow('cancelled');
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect((await fs.readdir(path.join(run, 'grades'))).sort()).toEqual(['again', 'v1']);
+    expect(invoke(cwd, 'regrade', 'run', '--concurrency', '2', '--dry-run').exit).toBe(0);
+    for (const value of ['0', '-1', '1.5', 'abc']) {
+      const result = invoke(cwd, 'regrade', 'run', '--concurrency', value, '--dry-run');
+      expect(result.exit).toBe(2);
+      expect(result.data.code).toBe('invalidArguments');
+    }
+  } finally {
+    spy.mockRestore();
+  }
 });

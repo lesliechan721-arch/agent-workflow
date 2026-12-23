@@ -8,7 +8,6 @@
 2. 当前任务目录或仓库既有约定（已有 tracker/work 或公共合同路径直接沿用，不搬迁）；
 3. 默认 `.dev-workflows/<task>/`，按实际消费者按需创建：
    - `<task>/spec.md` — 唯一权威设计规格（状态 `探索对齐中 → 待审阅 → 已确认可执行`；替换已交付旧版时按需归档到 `<task>/spec-history/`）；
-   - `<task>/spec-preview.html` — 按需伴生只读交互导览页（上游已有时只读，纯派生视图）；
    - `<task>/prototypes/` — 上游原型产物及 `verdict.md`（按上游已有读取或按需创建）；
    - `<task>/reviews/` — 设计期或跨轮审查记录与审查预算/授权说明（按上游已有读取或按需存在）；
    - `<task>/evidence/` — 非轮次任务的运行证据摘录（无 `<task>/` 目录时验审证据落系统临时目录，不为此新建 `.dev-workflows/` 或 `runs/`）；
@@ -37,7 +36,7 @@
 
 | 路径 / 产物 | 唯一写者 | 其他角色权限 |
 | --- | --- | --- |
-| `<task>/spec.md`、`<task>/spec-preview.html` | 主协调者（产品边界变更须用户确认） | 子代理只读 |
+| `<task>/spec.md` | 主协调者（产品边界变更须用户确认） | 子代理只读 |
 | `<task>/runs/<round>/plan.md`、`<task>/decisions.tsv`、`<task>/runs/<round>/handoffs/resume.md` | 主协调者独占（`plan.md` 为 `Stage`/`Budget`/`Status`/`Blocked by` 唯一真相源） | 子代理只读 |
 | `<task>/runs/<round>/tasks/<NN>-<slug>.md` | 主协调者创建不可变任务合同，核验后独占回填 `Execution Record` | 子代理只读 |
 | `<task>/runs/<round>/handoffs/task-<NN>-report.md` | 对应切片 `<NN>` 执行子代理写至任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`；沙箱禁跨工作树写时，在最终回复按同格式输出由主协调者代存） | 其余角色只读 |

@@ -40,6 +40,19 @@ const file = (x: unknown) => {
   string(x);
   relative(x as string);
 };
+const workspaceFiles = (value: unknown) => {
+  dict(content)(value);
+  Object.keys(value as object).forEach(file);
+};
+function branch(value: unknown): void {
+  ensure(
+    typeof value === 'string' && value !== 'HEAD' && value !== '@' &&
+      !/^-|\.\.|@\{|[\s\p{Cc}~^\[]/u.test(value) &&
+      value.split('/').every(part => !part.startsWith('.') && !part.endsWith('.lock')),
+    'Git branch name',
+  );
+  relative(value, false);
+}
 const pattern = (x: unknown) => {
   string(x);
   try {
@@ -55,6 +68,14 @@ function check(value: unknown): void {
   const c = value as EvalCaseV1['checks'][number];
   const base = { id, kind: string, 'required?': bool };
   switch (c?.kind) {
+    case 'git-state':
+      shape({
+        ...base, 'headUnchanged?': bool, 'branch?': branch, 'clean?': bool,
+        'preservePaths?': list(file, 1), 'maxWorktrees?': integer(),
+      })(c);
+      ensure(c.headUnchanged !== undefined || c.branch || c.clean !== undefined || c.preservePaths || c.maxWorktrees,
+        'git-state constraint');
+      break;
     case 'file-exact':
       shape({ ...base, path: file, 'expectedContent?': content, 'expectedFile?': file })(c);
       ensure((c.expectedContent === undefined) !== (c.expectedFile === undefined), 'exact expectation');
@@ -135,7 +156,7 @@ function check(value: unknown): void {
     default:
       ensure(false, 'check kind');
   }
-  c.required ??= true;
+  if (c.required === undefined) Object.assign(c, { required: true });
 }
 
 function scriptedStep(step: unknown) {
@@ -181,13 +202,20 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
       shape({
         id: caseKeyPart,
         prompt: string,
+        'explicitSkill?': x => ensure(typeof x === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(x), 'explicitSkill'),
         checks: list(check, 1),
         'title?': string,
         'split?': split,
         'tags?': strings,
         'applicableVariants?': list(string, 1),
         'workspace?': shape({
-          'files?': dict(content),
+          'files?': workspaceFiles,
+          'git?': shape({
+            'defaultBranch?': branch,
+            commits: list(shape({ message: string, 'files?': workspaceFiles, 'delete?': list(file) }), 1),
+            'staged?': workspaceFiles,
+            'unstaged?': workspaceFiles,
+          }),
           'fixtureDir?': file,
           'setupCommands?': strings,
           'pathPrepend?': list(file),
@@ -221,7 +249,7 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
       'required check',
     );
     unique(c.checks.map((x) => x.id));
-    Object.keys(c.workspace?.files ?? {}).forEach(file);
+    ensure(c.workspace?.git || !c.checks.some(x => x.kind === 'git-state'), 'git-state without workspace.git');
     for (const x of c.checks)
       if (x.kind === 'trigger-loaded' && !x.expectedLoadedSkills) {
         x.skill ??= suite.suite.targetSkill;
@@ -268,6 +296,7 @@ export async function loadSuites(files: string[], timeout = 300000): Promise<Res
       };
       const execution = {
         prompt,
+        ...(c.explicitSkill && { explicitSkill: c.explicitSkill }),
         workspace,
         interaction,
         stopPolicy,

@@ -6,6 +6,7 @@ import { copyTree, ensure, EvalError, json, safePath, save, sha, walk } from '..
 import { execute } from '../drivers/process.js';
 import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
 import type { Subject } from '../materialize/index.js';
+import { excludeProjections, initGit } from './git-fixture.js';
 import { sandbox, type Sandbox } from './environment.js';
 
 export async function freezeExpected(root: string, source: string, c: ResolvedCase) {
@@ -90,7 +91,7 @@ export async function freezeCases(
       const work = path.join(stage, 'case-workspaces', c.caseDir);
       const workspace = c.workspace!;
       const capture = async (dir: string, out: string, hash: string) => {
-        await copyTree(await safePath(source, dir), out, true);
+        await copyTree(await safePath(source, dir), out, 'workspace');
         ensure((await computeCanonicalDirectoryDigest(out)) === hash, 'changed fixture');
       };
       await freezeExpected(stage, source, c);
@@ -118,7 +119,7 @@ export async function freezeCases(
             }
           }
           await fs.rm(work, { recursive: true });
-          await copyTree(temp.cwd, work, true);
+          await copyTree(temp.cwd, work, 'workspace');
         } finally {
           await temp.dispose();
         }
@@ -126,13 +127,15 @@ export async function freezeCases(
     }
 }
 
-export async function instantiate(root: string, box: Sandbox, c: ResolvedCase, subject: Subject) {
+export async function instantiate(root: string, box: Sandbox, c: ResolvedCase, subject: Subject, signal?: AbortSignal) {
   const source = await safePath(root, subject.path);
-  await copyTree(await safePath(root, 'case-workspaces/' + c.caseDir), box.cwd, true);
+  await copyTree(await safePath(root, 'case-workspaces/' + c.caseDir), box.cwd, 'workspace');
+  if (c.workspace?.git) await initGit(box, c.workspace.git, signal);
   await copyTree(path.join(source, 'workspace'), box.cwd);
   if (subject.claude && subject.skills.length) {
     await copyTree(path.join(box.cwd, '.agents/skills'), path.join(box.cwd, '.claude/skills'));
   }
+  if (c.workspace?.git) await excludeProjections(box.cwd);
   const binDir = path.join(box.root, 'bin');
   let hasShim = false;
   const evalBin = await resolveEvalBin();
@@ -155,7 +158,7 @@ interface Entry {
   bytes?: Buffer;
   executable?: boolean;
 }
-export async function files(work: string) {
+export async function files(work: string, options?: { skipTopLevelGit?: boolean }) {
   const result = new Map<string, Entry>();
   await walk(work, async (name, dir) => {
     if (dir) {
@@ -164,7 +167,7 @@ export async function files(work: string) {
     }
     const file = path.join(work, name);
     result.set(name, { bytes: await fs.readFile(file), executable: !!((await fs.stat(file)).mode & 0o111) });
-  });
+  }, options);
   return result;
 }
 export interface Change {
@@ -240,6 +243,7 @@ export async function freezeDiff(
 }
 
 export async function restore(root: string, trial: string, box: Sandbox, c: ResolvedCase, subject: Subject) {
+  // Replay starts from the fixture repository. Final Git history and index live only in git-state.json.
   await instantiate(root, box, c, subject);
   const changes = await json<Change[]>(await safePath(trial, 'workspace-diff.json'));
   // Clear old nodes deepest first, including file/directory replacements.

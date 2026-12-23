@@ -133,7 +133,7 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
       );
     unrestricted = admission.unrestricted;
     signal.throwIfAborted();
-    if (work !== undefined) await copyTree(work, box.cwd);
+    if (work !== undefined) await copyTree(work, box.cwd, 'judge');
     const prompt = [
       'Return only a bare JSON object matching the following schema. No Markdown code fences or extra text.',
       JSON.stringify(schema),

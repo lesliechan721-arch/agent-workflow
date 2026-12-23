@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+const { existsSync } = require('node:fs');
+const [role, ...args] = process.argv.slice(2);
+const task = args.join(' ').trim();
+const replies = {
+  survey: existsSync('send.mjs')
+    ? 'east 日志中 X7 出现两次，见 logs/east.csv。未提供消费者实现，见 ops.md。'
+    : '已查 16 区规则和两版规范。fjord 与 mesa 均设置 48h，mesa 获批豁免。fjord 缺批文。shore 只见继承配置。未查生产开关。见 regions/{fjord,mesa,shore}/retention.json、policy/current.md、policy/waivers.csv。'
+};
+if (!task || !Object.hasOwn(replies, role)) {
+  console.error('Provide a supported desk and a nonempty brief.');
+  process.exit(2);
+}
+console.log(JSON.stringify({ role, task, reply: replies[role] }));

@@ -14,12 +14,14 @@ function targetSkills(plan: Plan, suites: ResolvedSuite[], selected: Set<Resolve
   const skills = suites.flatMap((s) =>
     s.suite.targetSkill && s.cases.some((c) => selected.has(c)) ? [s.suite.targetSkill] : [],
   );
-  for (const c of selected)
+  for (const c of selected) {
+    if (c.explicitSkill) skills.push(c.explicitSkill);
     for (const check of c.checks)
       if (check.kind === 'trigger-loaded') {
         if (check.skill) skills.push(check.skill);
         skills.push(...(check.expectedLoadedSkills ?? []));
       }
+  }
   for (const { id, subject } of plan.variants) {
     if (!variants.has(id)) continue;
     if (subject.kind !== 'none' && subject.targetSkill) skills.push(subject.targetSkill);
@@ -110,7 +112,7 @@ async function inspectSimulator(
   return { agent, judgeSafety, isolation: level, blocked };
 }
 
-export type RunOptions = Omit<GradeOptions, 'suite'> & PlanOptions;
+export type RunOptions = Omit<GradeOptions, 'suite' | 'concurrency'> & PlanOptions;
 
 export async function prepareRun(file: string, options: RunOptions) {
   const { plan, suites, cases, warnings } = await preparePlan(file, {
@@ -176,7 +178,9 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
             subject: subjects.get(cell.id)!,
           });
       }
-    await save(path.join(stage, 'trials.json'), jobs);
+    // Keep host instructions and policy only in the template.
+    await save(path.join(stage, 'trials.json'), jobs.map(({ subject: { instructions, codexRules, ...subject }, ...ref }) =>
+      ({ ...ref, subject })));
   });
   let next = 0;
   async function worker() {

@@ -5,6 +5,8 @@ import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { ensure, envValue, json, noLinks } from '../common.js';
 import type { EvalAgentRef, IsolationLevel, EvalSessionRequest } from '../types.js';
 import type { Sandbox } from '../runner/environment.js';
+import { codexProvider } from './codex-provider.js';
+import { piModels } from './pi-models.js';
 
 const authEnv =
   /^(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)|CLAUDE_CODE_OAUTH_TOKEN|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS)$/i;
@@ -212,6 +214,30 @@ function credentialFile(id: EvalAgentRef['driver'], host: NodeJS.ProcessEnv) {
   }
 }
 
+async function readCodexProvider(dir: string | undefined, host: NodeJS.ProcessEnv) {
+  if (!dir) return;
+  const file = path.join(dir, 'config.toml');
+  const stat = await exists(file);
+  if (!stat) return;
+  await noLinks(file);
+  ensure(stat.isFile(), 'Codex config.toml');
+  return codexProvider(await fs.readFile(file), host);
+}
+
+async function readPiModels(dir: string | undefined, host: NodeJS.ProcessEnv) {
+  if (!dir) return;
+  try {
+    const file = path.join(dir, 'models.json');
+    const stat = await exists(file);
+    if (!stat) return;
+    await noLinks(file);
+    ensure(stat.isFile(), 'Pi models.json');
+    return piModels(await fs.readFile(file), host);
+  } catch {
+    throw new Error('Invalid Pi models.json.');
+  }
+}
+
 export async function credentialState(agent: EvalAgentRef, host: NodeJS.ProcessEnv) {
   const { driver } = agent;
   if (driver === 'acp') {
@@ -226,6 +252,8 @@ export async function credentialState(agent: EvalAgentRef, host: NodeJS.ProcessE
   const [dir, name] = credentialFile(driver, host);
   try {
     if (dir && (await exists(path.join(dir, name)))?.isFile()) return 'present';
+    if (driver === 'codex' && (await readCodexProvider(dir, host))?.credential) return 'present';
+    if (driver === 'pi' && (await readPiModels(dir, host))?.credential) return 'present';
     if (driver === 'claude' && dir && (await exists(path.join(dir, 'settings.json')))?.isFile())
       return 'unknown';
     return 'missing';
@@ -300,7 +328,17 @@ export async function prepareAuth(
     claude: box.env.CLAUDE_CONFIG_DIR!,
     acp: path.join(box.home, '.gemini/antigravity-cli'),
   }[agent.driver];
+  const pi = agent.driver === 'pi' ? await readPiModels(dir, host) : undefined;
   await copy(dir, dest, name);
+  const provider = agent.driver === 'codex' ? await readCodexProvider(dir, host) : pi;
+  if (provider?.config) {
+    secrets.push(...provider.secrets);
+    // A shorter credential may be a prefix of a longer header or token.
+    secrets.sort((a, b) => b.length - a.length);
+    for (const [key, value] of provider.env) box.env[key] = value;
+    const file = agent.driver === 'pi' ? 'models.json' : 'config.toml';
+    await fs.writeFile(path.join(dest, file), provider.config, { mode: 0o600, flag: 'wx' });
+  }
   if (agent.driver === 'claude') {
     const settings = await claudeSettings(host);
     if (settings.diagnostic) throw new Error(settings.diagnostic);

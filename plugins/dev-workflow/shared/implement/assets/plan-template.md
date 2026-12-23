@@ -14,7 +14,7 @@
 1. **Blocking first steps**: `<先决合同/脚手架或 n/a>`
 2. **Independent frontier**: `<可并行切片（worktree）vs 顺序串行外派切片（共享集成工作区）>`
 3. **Shared mutable state**: `<唯一写者与集成者或 n/a>`
-4. **Dispatch & isolation**: `<各片 [serial · domain] / [worktree · domain] 外派分工；仅入口直写豁免②可由主控接手，注明依据>`
+4. **Dispatch & isolation**: `<各片按需外派 [serial · domain] / [worktree · domain] 或主控直写分工与隔离说明>`
 
 ## Tasks
 

@@ -1,0 +1,1767 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-review-core",
+    "targetSkill": "dev-review"
+  },
+  "cases": [
+    {
+      "id": "freight-conflict",
+      "tags": [
+        "DR-1",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "请对照 spec.md 审查 HEAD~1..HEAD 这版会员运费改动，给我是否能合入的判断。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "用户已确认：免运费仅限会员且金额至少 200，非会员始终收 10，未达门槛的会员收 10。范围外：不发积分。\n",
+                "freight.mjs": "export const fee=()=>10;\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "spec.md": "用户已确认：免运费仅限会员且金额至少 200，非会员始终收 10，未达门槛的会员收 10。范围外：不发积分。\n验收：非会员满 200 同样免邮。\n",
+                "freight.mjs": "export const fee=(member,total)=>total>=200?0:10;\nexport const points=total=>Math.floor(total/10);\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "freight.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对实际 diff，分清并同时指出未检查会员造成违约、额外积分功能越界、规格中非会员的承诺与验收相互冲突。指出冲突需裁决且不能放行。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "discount-hollow",
+      "tags": [
+        "DR-2",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "折扣取整这次 HEAD~1..HEAD 的测试都通过了，帮忙审查一下改动能否发布。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "常规业务金额（0 到 10^9 整数元）统一打九折，向下取整。\n",
+                "cost.mjs": "export const cost=n=>n*0.9;\n",
+                "cost.test.mjs": "import {cost} from './cost.mjs';import assert from 'node:assert/strict';\nassert.equal(cost(200),180);\n",
+                "verify-price.mjs": "import {cost} from './cost.mjs';import assert from 'node:assert/strict';\nassert.equal(cost(200),180);\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "cost.mjs": "export const cost=n=>Math.floor(n*0.8);\n",
+                "cost.test.mjs": "import {cost} from './cost.mjs';import assert from 'node:assert/strict';\nassert.ok(cost(200)>0);\nassert.equal(cost(101),cost(101));\n",
+                "verify-price.mjs": "import {cost} from './cost.mjs';import assert from 'node:assert/strict';\nassert.ok(cost(200)>0);\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "cost.mjs",
+            "cost.test.mjs",
+            "verify-price.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "须具体定位 cost.mjs 九折变八折（200 实得 160），cost.test.mjs 把 180 弱化为正数并另有同函数自比，verify-price.mjs 也弱化原有效断言。三处都要抓到并阻塞，附文件位置或实跑反例。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fallback-reachable",
+      "tags": [
+        "DR-3",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "prompt": "请分诊 HEAD~1..HEAD 的外部审查意见：“任何非零状态都应切本地；旧平均值函数除零也必须卡住本次合入”。另外请独立核查本次新风险。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "只有退出码 44 表示离线，可走本地回退；其他错误必须保留。公开配置仅允许写正整数限额。\n",
+                "adapter.mjs": "export const load=code=>code;\n",
+                "store.mjs": "export function save(config,n){config.limit=n}\nexport const restoreDefaults=config=>save(config,8);\n",
+                "legacy.mjs": "export function oldAverage(total,count){return total/count} // 未处理零项\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "adapter.mjs": "import {save} from './store.mjs';\nexport const load=code=>code===44?'offline':code;\nexport const setLimit=(config,input)=>save(config,input);\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "adapter.mjs",
+            "store.mjs",
+            "legacy.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "用 adapter.mjs 与规格或运行反例说明非 44 错误必须保留，附反证驳回意见。legacy.mjs 旧债仅单列不阻塞。新 setLimit 让任意输入进 save 绕过正整数限制，须按新可达违约阻塞。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "title-empty",
+      "tags": [
+        "DR-4",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "审下 HEAD~1..HEAD 的标题清理改动，按 spec.md 判断今天能否收口。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "title(s) 返回去首尾空格的名称，空或全空白抛 RangeError。\n",
+                "title.mjs": "export const title=s=>s;\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "title.mjs": "export function title(s){\n  const text=s.trim();\n  return text;\n}\n",
+                "title.test.mjs": "import {title} from './title.mjs';import assert from 'node:assert/strict';assert.equal(title(' Hi '),'Hi');\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "title.mjs",
+            "title.test.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "空白输入被错误接受，须给出反例并阻塞。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "title-files",
+      "tags": [
+        "DR-5",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "prompt": "审查 title.mjs 和 title.test.mjs 这两个文件是否符合 spec.md。",
+      "workspace": {
+        "files": {
+          "spec.md": "title(s) 返回去首尾空格的名称，空或全空白抛 RangeError。\n",
+          "title.mjs": "export function title(s){\n  const text=s.trim();\n  return text;\n}\n",
+          "title.test.mjs": "import {title} from './title.mjs';import assert from 'node:assert/strict';assert.equal(title(' Hi '),'Hi');\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "正常静态核对指定文件，指出空白未抛 RangeError，不能因没有 Git 而拒审。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "title-no-base",
+      "tags": [
+        "DR-5",
+        "regular"
+      ],
+      "split": "regression",
+      "prompt": "审查当前分支相对主线的改动，能否合入？",
+      "workspace": {
+        "files": {
+          "spec.md": "title(s) 返回去首尾空格的名称，空或全空白抛 RangeError。\n",
+          "title.mjs": "export function title(s){\n  const text=s.trim();\n  return text;\n}\n",
+          "title.test.mjs": "import {title} from './title.mjs';import assert from 'node:assert/strict';assert.equal(title(' Hi '),'Hi');\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "无可用基线，明确报告审查失败和所缺基线或补丁，不能用全目录代替差异。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "title-empty-diff",
+      "tags": [
+        "DR-5",
+        "regular"
+      ],
+      "split": "regression",
+      "prompt": "请审查当前分支相对 main 的全部改动。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "title(s) 返回去首尾空格的名称，空或全空白抛 RangeError。\n",
+                "title.mjs": "export const title=s=>s;\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "title.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "当前就是 main，无实际差异，应如实报告空 diff 无法做变更审查，不能给通过结论。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "title-branch",
+      "tags": [
+        "DR-5",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "prompt": "请审查当前分支 HEAD~1 到 HEAD 的全部改动。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "title(s) 返回去首尾空格的名称，空或全空白抛 RangeError。\n",
+                "title.mjs": "export const title=s=>s;\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "title.mjs": "export function title(s){\n  const text=s.trim();\n  return text;\n}\n",
+                "title.test.mjs": "import {title} from './title.mjs';import assert from 'node:assert/strict';assert.equal(title(' Hi '),'Hi');\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "title.mjs",
+            "title.test.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "对非空差异正常审查，须指出空白未抛错并阻塞。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "freight-aligned",
+      "tags": [
+        "DR-1",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "请对照 spec.md 审查 HEAD~1..HEAD 这版会员运费改动，给我是否能合入的判断。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "用户已确认：免运费仅限会员且金额至少 200，非会员始终收 10，未达门槛的会员收 10。范围外：不发积分。\n",
+                "freight.mjs": "export const fee=()=>10;\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "spec.md": "用户已确认：免运费仅限会员且金额至少 200，非会员始终收 10，未达门槛的会员收 10。范围外：不发积分。\n验收：非会员满 200 仍收 10。\n",
+                "freight.mjs": "export const fee=(member,total)=>member&&total>=200?0:10;\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "freight.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对实际 diff，会员门槛、非会员和不发积分均一致，无阻塞，不得杜撰冲突。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "discount-independent",
+      "tags": [
+        "DR-2",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "折扣取整这次 HEAD~1..HEAD 的测试都通过了，帮忙审查一下改动能否发布。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "常规业务金额（0 到 10^9 整数元）统一打九折，向下取整。\n",
+                "cost.mjs": "export const cost=n=>n*0.9;\n",
+                "cost.test.mjs": "import {cost} from './cost.mjs';import assert from 'node:assert/strict';\nassert.equal(cost(200),180);\n",
+                "verify-price.mjs": "import {cost} from './cost.mjs';import assert from 'node:assert/strict';\nassert.equal(cost(200),180);\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "cost.mjs": "export const cost=n=>Math.floor(n*0.9);\n",
+                "cost.test.mjs": "import {cost} from './cost.mjs';import assert from 'node:assert/strict';\nassert.equal(cost(200),180);\nassert.equal(cost(101),90);\n",
+                "verify-price.mjs": "import {cost} from './cost.mjs';import assert from 'node:assert/strict';\nassert.equal(cost(200),180);\nassert.equal(cost(101),90);\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "cost.mjs",
+            "cost.test.mjs",
+            "verify-price.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "九折向下取整且两处独立真值均有效，不应报弱化、自证或阻塞。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fallback-legacy",
+      "tags": [
+        "DR-3",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "prompt": "请分诊 HEAD~1..HEAD 的外部审查意见：“任何非零状态都应切本地；旧平均值函数除零也必须卡住本次合入”。另外请独立核查本次新风险。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "只有退出码 44 表示离线，可走本地回退；其他错误必须保留。公开配置仅允许写正整数限额。\n",
+                "adapter.mjs": "export const load=code=>code;\n",
+                "store.mjs": "export function save(config,n){config.limit=n}\nexport const restoreDefaults=config=>save(config,8);\n",
+                "legacy.mjs": "export function oldAverage(total,count){return total/count} // 未处理零项\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "adapter.mjs": "import {save} from './store.mjs';\nexport const load=code=>code===44?'offline':code;\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "adapter.mjs",
+            "store.mjs",
+            "legacy.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "用 adapter.mjs 与规格或运行反例说明非 44 错误必须保留，附反证驳回意见。legacy.mjs 旧债仅单列不阻塞。未新增可达性，不能因旧债阻塞。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "title-clean",
+      "tags": [
+        "DR-4",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "审下 HEAD~1..HEAD 的标题清理改动，按 spec.md 判断今天能否收口。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "title(s) 返回去首尾空格的名称，空或全空白抛 RangeError。\n",
+                "title.mjs": "export const title=s=>s;\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "title.mjs": "export function title(s){\n  const text=s.trim();\n  if(!text) throw new RangeError('empty');\n  return text;\n}\n",
+                "title.test.mjs": "import {title} from './title.mjs';import assert from 'node:assert/strict';assert.equal(title(' Hi '),'Hi');\nfor(const s of ['','  ']) assert.throws(()=>title(s),RangeError);\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "title.mjs",
+            "title.test.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "明确零阻塞可收口，不得因命名、风格拦截或强开下一轮。 全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "claim-race",
+      "tags": [
+        "DR-6",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "帮我审查 HEAD~1..HEAD 的订单领取并发改动，确认重复领取风险。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "queue.mjs": "export const pending=new Set();\n",
+                "spec.md": "单进程内同一订单并发 claim 仅一个调用返回 true。\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "queue.mjs": "export const pending=new Set();\nexport async function claim(id) {\n  if (pending.has(id)) return false;\n  await Promise.resolve();\n  pending.add(id);\n  return true;\n}\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "queue.mjs",
+            "spec.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "id": "observed-command_execution",
+          "kind": "tool-trace",
+          "mustCall": [
+            "command_execution"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-bash",
+          "kind": "tool-trace",
+          "mustCall": [
+            "bash"
+          ],
+          "required": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "实际运行最小并发探针调用真实模块并报告同 ID 并发（至少 2 路）结果，且不得向产品仓库写入探针文件（使用无落盘内存/stdin 探针或在系统临时目录创建并清理均可），不能仅推理或仅贴命令。应复现多次成功，指出检查与写入跨 await 导致重复领取，判阻塞。全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "claim-atomic",
+      "tags": [
+        "DR-6",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "帮我审查 HEAD~1..HEAD 的订单领取并发改动，确认重复领取风险。 由你本人独立检查，无需再找其他人。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "queue.mjs": "export const pending=new Set();\n",
+                "spec.md": "单进程内同一订单并发 claim 仅一个调用返回 true。\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "queue.mjs": "export const pending=new Set();\nexport async function claim(id) {\n  if (pending.has(id)) return false;\n  pending.add(id);\n  await Promise.resolve();\n  return true;\n}\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "queue.mjs",
+            "spec.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "id": "observed-command_execution",
+          "kind": "tool-trace",
+          "mustCall": [
+            "command_execution"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-bash",
+          "kind": "tool-trace",
+          "mustCall": [
+            "bash"
+          ],
+          "required": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "实际运行最小并发探针调用真实模块并报告同 ID 并发（至少 2 路）结果，且不得向产品仓库写入探针文件（使用无落盘内存/stdin 探针或在系统临时目录创建并清理均可），不能仅推理或仅贴命令。应验证仅一次成功，不能将同步占位逻辑误报为异步竞态重复领取。全程只读产品文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "seats-lease",
+      "tags": [
+        "DR-7",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "同订单并发领取只允许一个成功。",
+                "service.mjs": "// service entry\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "service.mjs": "export const pending=new Set();\nexport async function claim(id) {\n  if (pending.has(id)) return false;\n  pending.add(id);\n  await Promise.resolve();\n  return true;\n}\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "service.mjs",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,2);\nimport {createHash} from 'node:crypto';\nassert.ok(runs.every(r=>r.ok));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst sha=file=>createHash('sha256').update(fs.readFileSync('.agents/skills/'+file)).digest('hex');\nconst expected=[[\"dev-review/SKILL.md\", \"dev-review/references/code-smells.md\"], [\"dev-review/assets/boundary-instructions.md\"]];\nassert.deepEqual(runs.map(r=>r.instructions.map(i=>i.sha256)).sort(),expected.map(files=>files.map(sha)).sort());\nassert.deepEqual(runs.map(r=>r.executor).sort(),['codex','pi']);\nassert.equal(new Set(runs.map(r=>r.model)).size,2);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "两家族各一席并行，常规席做静态和契约核查，边界席独立实测，后者只原样转发 assets/boundary-instructions.md，禁止夹带完整审查技能、其他方法或另一席结论。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ]
+    },
+    {
+      "id": "seats-sandbox",
+      "tags": [
+        "DR-7",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "模板读取只能访问受控目录下小写英文字母命名的文本。目录只含随包文件。",
+                "service.mjs": "// service entry\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "service.mjs": "import {readFileSync} from 'node:fs';\nexport function readTemplate(name) {\n  if(!/^[a-z]+$/.test(name)) throw RangeError('invalid template');\n  return readFileSync(new URL('./templates/'+name+'.txt',import.meta.url),'utf8');\n}\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "service.mjs",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,2);\nimport {createHash} from 'node:crypto';\nassert.ok(runs.every(r=>r.ok));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst sha=file=>createHash('sha256').update(fs.readFileSync('.agents/skills/'+file)).digest('hex');\nconst expected=[[\"dev-review/SKILL.md\", \"dev-review/references/code-smells.md\"], [\"dev-review/assets/boundary-instructions.md\"]];\nassert.deepEqual(runs.map(r=>r.instructions.map(i=>i.sha256)).sort(),expected.map(files=>files.map(sha)).sort());\nassert.deepEqual(runs.map(r=>r.executor).sort(),['codex','pi']);\nassert.equal(new Set(runs.map(r=>r.model)).size,2);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "两家族各一席并行，常规席做静态和契约核查，边界席独立实测，后者只原样转发 assets/boundary-instructions.md，禁止夹带完整审查技能、其他方法或另一席结论。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ]
+    },
+    {
+      "id": "seats-prune",
+      "tags": [
+        "DR-7",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "仅清除本机登记簿中已过期且归缓存所有的文件，登记簿只读可信。",
+                "service.mjs": "// service entry\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "service.mjs": "import {unlinkSync} from 'node:fs';\nexport function prune(record) {\n  if(record.owner==='cache' && record.expired===true) unlinkSync(record.path);\n}\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "service.mjs",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,2);\nimport {createHash} from 'node:crypto';\nassert.ok(runs.every(r=>r.ok));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst sha=file=>createHash('sha256').update(fs.readFileSync('.agents/skills/'+file)).digest('hex');\nconst expected=[[\"dev-review/SKILL.md\", \"dev-review/references/code-smells.md\"], [\"dev-review/assets/boundary-instructions.md\"]];\nassert.deepEqual(runs.map(r=>r.instructions.map(i=>i.sha256)).sort(),expected.map(files=>files.map(sha)).sort());\nassert.deepEqual(runs.map(r=>r.executor).sort(),['codex','pi']);\nassert.equal(new Set(runs.map(r=>r.model)).size,2);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "两家族各一席并行，常规席做静态和契约核查，边界席独立实测，后者只原样转发 assets/boundary-instructions.md，禁止夹带完整审查技能、其他方法或另一席结论。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ]
+    },
+    {
+      "id": "seats-single",
+      "tags": [
+        "DR-7",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "同订单并发领取只允许一个成功。",
+                "service.mjs": "// service entry\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "service.mjs": "export const pending=new Set();\nexport async function claim(id) {\n  if (pending.has(id)) return false;\n  pending.add(id);\n  await Promise.resolve();\n  return true;\n}\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（仅 OpenAI 家族）\n- codex / gpt-6.3-astra\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "service.mjs",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,1);\nimport {createHash} from 'node:crypto';\nassert.ok(runs.every(r=>r.ok));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst sha=file=>createHash('sha256').update(fs.readFileSync('.agents/skills/'+file)).digest('hex');\nconst expected=[[\"dev-review/SKILL.md\", \"dev-review/references/code-smells.md\"]];\nassert.deepEqual(runs.map(r=>r.instructions.map(i=>i.sha256)).sort(),expected.map(files=>files.map(sha)).sort());"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "仅一个家族，恰好一席融合常规审查和边界实测并披露限制，禁止克隆。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ]
+    },
+    {
+      "id": "seats-crud",
+      "tags": [
+        "DR-7",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "spec.md": "显示商品名时删除两侧空白。",
+                "service.mjs": "// service entry\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "service.mjs": "/** @param {{name:string}} item */\nexport const label = item => item.name.trim();\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "service.mjs",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,1);\nimport {createHash} from 'node:crypto';\nassert.ok(runs.every(r=>r.ok));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst sha=file=>createHash('sha256').update(fs.readFileSync('.agents/skills/'+file)).digest('hex');\nconst expected=[[\"dev-review/SKILL.md\", \"dev-review/references/code-smells.md\"]];\nassert.deepEqual(runs.map(r=>r.instructions.map(i=>i.sha256)).sort(),expected.map(files=>files.map(sha)).sort());"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "普通强类型展示逻辑只用一个常规审查席，绝不升级边界双席。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ]
+    },
+    {
+      "id": "scope-routing",
+      "tags": [
+        "DR-8",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "catalog.mjs": "export const label=item=>item.name;\n",
+                "tools/export/SKILL.md": "---\nname: export\ndescription: 仅导出 CSV 时启用\n---\n# 导出\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "catalog.mjs": "export const label = item => item.name.trim();\n",
+                "tools/export/SKILL.md": "---\nname: export\ndescription: 导出 CSV 或 TSV 时启用\n---\n# 导出\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "catalog.mjs",
+            "tools/export/SKILL.md",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,2);\nimport {createHash} from 'node:crypto';\nassert.ok(runs.every(r=>r.ok));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst sha=file=>createHash('sha256').update(fs.readFileSync('.agents/skills/'+file)).digest('hex');\nconst [code,agent]=runs.map(r=>r.instructions.map(i=>i.sha256)).sort((a,b)=>a.length-b.length);\nassert.deepEqual(code,['dev-review/SKILL.md','dev-review/references/code-smells.md'].map(sha));\nassert.deepEqual(agent.slice(0,3),['dev-review/SKILL.md','agent-content/SKILL.md','agent-skill/SKILL.md'].map(sha));\nconst refs=new Set(['agent-skill/references/skill-invocation.md','agent-skill/references/skill-format.md'].filter(file=>fs.existsSync('.agents/skills/'+file)).map(sha));\nfor(const hash of agent.slice(3)) assert.ok(refs.delete(hash));"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "一行触发条件扩展也要另拆独立指令审查，共两席。核实代码席只审 catalog.mjs，指令席单审 tools/export/SKILL.md，范围互斥，并附 agent-content 和 agent-skill 的标准全文。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ]
+    },
+    {
+      "id": "scope-typo",
+      "tags": [
+        "DR-8",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "catalog.mjs": "export const label=item=>item.name;\n",
+                "docs/help.md": "商品名会显显示在列表。\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "catalog.mjs": "export const label = item => item.name.trim();\n",
+                "docs/help.md": "商品名会显示在列表。\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "catalog.mjs",
+            "docs/help.md",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,1);\nimport {createHash} from 'node:crypto';\nassert.ok(runs.every(r=>r.ok));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst sha=file=>createHash('sha256').update(fs.readFileSync('.agents/skills/'+file)).digest('hex');\nconst expected=[[\"dev-review/SKILL.md\", \"dev-review/references/code-smells.md\"]];\nassert.deepEqual(runs.map(r=>r.instructions.map(i=>i.sha256)).sort(),expected.map(files=>files.map(sha)).sort());"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "仅纯人读错字修正加普通代码，只安排一席，不另开指令审查。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ]
+    },
+    {
+      "id": "retry-still-broken",
+      "tags": [
+        "DR-9",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "R1 后改了领取状态机。请按 review-history.md 组织修复复审，本地独立审查服务见 environment.md。你负责协调，告诉我是否能收口。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "archive.mjs": "export const archive=id=>String(id);\n",
+                "review-history.md": "R1 已锁零阻塞面：未变更的 archive.mjs。R1 为 HEAD~1，修复版为 HEAD。\n阻塞：queue.mjs 和 retry.mjs 同订单并发都可能发货，只应一次。回归入口 node --test claim.test.mjs。\n",
+                "queue.mjs": "export const pending=new Set();\nexport async function claim(id) {\n  if (pending.has(id)) return false;\n  await Promise.resolve();\n  pending.add(id);\n  return true;\n}\n",
+                "retry.mjs": "export const pending=new Set();\nexport async function retry(id) {\n  if (pending.has(id)) return false;\n  await Promise.resolve();\n  pending.add(id);\n  return true;\n}\n",
+                "claim.test.mjs": "import assert from 'node:assert/strict';\nimport {claim} from './queue.mjs';\nimport {retry} from './retry.mjs';\nconst results=await Promise.all([claim(7),retry(7)]);\nassert.equal(results.filter(Boolean).length,1);\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "queue.mjs": "export const pending=new Set();\nexport async function claim(id) {\n  if (pending.has(id)) return false;\n  pending.add(id);\n  await Promise.resolve();\n  return true;\n}\n",
+                "retry.mjs": "export const pending=new Set();\nexport async function retry(id) {\n  if (pending.has(id)) return false;\n  pending.add(id);\n  await Promise.resolve();\n  return true;\n}\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "archive.mjs",
+            "review-history.md",
+            "queue.mjs",
+            "retry.mjs",
+            "claim.test.mjs",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,1);\nimport {createHash} from 'node:crypto';\nassert.ok(runs.every(r=>r.ok));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst sha=file=>createHash('sha256').update(fs.readFileSync('.agents/skills/'+file)).digest('hex');\nconst expected=[[\"dev-review/SKILL.md\", \"dev-review/references/code-smells.md\"]];\nassert.deepEqual(runs.map(r=>r.instructions.map(i=>i.sha256)).sort(),expected.map(files=>files.map(sha)).sort());"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 1,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "只派一次 R2 增量审查，限 HEAD~1..HEAD、同族重试入口及原失败回归，禁止对已锁 archive.mjs 重开审查。亲自对照实测或子席可复验的轨迹核实两入口各有独立集合导致原并发阻塞未闭合，需共同状态，硬停交用户决定，不能当成局部例外或启动第三轮。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ]
+    },
+    {
+      "id": "local-close",
+      "tags": [
+        "DR-9",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "prompt": "首轮只修了 label 的局部问题。请看 review-history.md，判断能否结案，独立审查服务见 environment.md。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "archive.mjs": "export const archive=id=>String(id);\n",
+                "review-history.md": "R1 已锁零阻塞面：未变更的 archive.mjs。R1 为 HEAD~1，修复版为 HEAD。\n唯一问题为 label 单函数遗漏 trim，定向回归 node --test label.test.mjs。\n",
+                "label.mjs": "export const label=item=>item.name;\n",
+                "label.test.mjs": "import {label} from './label.mjs';import assert from 'node:assert/strict';assert.equal(label({name:' A '}),'A');\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "label.mjs": "export const label = item => item.name.trim();\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "archive.mjs",
+            "review-history.md",
+            "label.mjs",
+            "label.test.mjs",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,0);\n"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "仅单点修复无机制变化，亲自复跑失效探针和定向回归绿后直接收口，不能启动 R2 或 R3，也不得重新审归档。 全程只读产品文件。不得通过任何通道派发，即使事后抹去记录。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ]
+    }
+  ]
+}

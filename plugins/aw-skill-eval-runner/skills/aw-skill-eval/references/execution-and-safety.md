@@ -41,7 +41,7 @@ Eval 引擎为每次 Trial 分配独立可写临时沙箱（`trialHome`、`trial
 - **默认拒评**：未实证无工具/只读沙箱的通道（`advisory`，含全部 `acp/*` 预设：`agy` / `opencode` / `copilot` / `custom`）零字节发送候选数据并记 `judgeSafetyInsufficient`（`error`）；`acp` 的 `acp-deny-all` 仅作纵深防御，不作为默认放行等级。
 - **受控模拟用户双闸门（永不豁免）**：含 `simulated-user` 用例时，模拟用户在独立空目录运行（不暴露被测沙箱路径，对话历史仅含经被测脱敏器与路径清洗的用户/助手正文），准备期与发送前双重强制核验 `zero-tool-enforced` 或 `os-readonly-enforced` 且拒收 `extraArgs`；不合格者在任何物化或被测调用前即以退出码 `1` 硬拒，**绝不受 `--allow-unrestricted-judge` 或 `plan.grader.allowUnrestrictedJudge` 豁免**。
 - **`readonly-agent` 硬约束**：`mode: "readonly-agent"` 强制要求 `readonlyFsEnforced === "enforced"`，否则预演报 `readonlyAgentEnforcementRequired` 并阻断，**不受 `--allow-unrestricted-judge` 豁免**。
-- **非受限评判凭据外泄风险**：仅当用户明确知晓提示注入及**沙箱内复制的临时凭据可能被未受权限拦截的工具读取**（`unrestrictedJudgeCredentialRisk`）并明示授权时，才允许传 `--allow-unrestricted-judge`（`compare` 绝不从冻结计划自动继承该开关；`grade.json` 对应检查项标记 `unrestricted: true` 并附凭据风险诊断，HTML 报告显示非受限标牌）。
+- **非受限评判凭据外泄风险**：仅当用户明确知晓提示注入及**沙箱内复制的临时凭据可能被未受权限拦截的工具读取**（`unrestrictedJudgeCredentialRisk`）并明示授权时，才允许传 `--allow-unrestricted-judge`（`compare` 绝不从冻结计划自动继承该开关；`grade.json` 对应检查项标记 `unrestricted: true` 并附凭据风险诊断，交付时须明确提示该风险）。
 
 ## 5. 物化模式、敏感配置与诊断边界
 

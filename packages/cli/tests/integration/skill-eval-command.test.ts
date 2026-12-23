@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { readdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
 import path from 'node:path'
@@ -425,4 +426,63 @@ it('binds AW_BIN to the CLI when runCli is called without an executable argv', (
   `], { encoding: 'utf8', timeout: 8000 })
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout.trim()).toBe(fs.realpathSync(awEntry))
+})
+
+it('exports effective Codex permission rules only at template root with stable names and digest', async () => {
+  const fixture = await commandFixture()
+  const file = path.join(fixture.ownerRoot, '.agents-plugin/plugin.json')
+  const manifest = await fs.readJson(file)
+  async function project(mode = 'executable-aw-home') {
+    const { result, exit, out } = await invoke(fixture, ['--runtime-mode', mode], 'codex')
+    expect(exit, JSON.stringify(result)).toBe(0)
+    const rules = path.join(out, '.aw-codex-rules')
+    const files = await fs.pathExists(rules) ? await fs.readdir(rules) : null
+    const contents = files && await Promise.all(files.map(name => fs.readFile(path.join(rules, name), 'utf8')))
+    const workspace = await readdir(path.join(out, 'workspace'), { recursive: true })
+    expect(workspace.filter(name => name.endsWith('.rules') || name.includes('.aw-codex-rules'))).toEqual([])
+    await fs.remove(out)
+    return { files, contents, digest: result.data.materializationDigest }
+  }
+  expect((await project()).files).toBeNull()
+  manifest.extensions ??= {}
+  manifest.extensions.permissions = [{ name: 'check', allow: [{ argsPrefix: ['check'] }] }]
+  await fs.writeJson(file, manifest)
+  const first = await project()
+  expect(first.files).toEqual([expect.stringMatching(/\.rules$/)])
+  expect(first.contents?.join('')).toContain('eval-local/eval-owner/codex')
+  expect(first.contents?.join('')).toContain('prefix_rule')
+  expect(await project()).toEqual(first)
+  expect((await project('offline-export')).files).toBeNull()
+})
+
+it.each(['codex', 'pi'])('projects only effective %s instructions outside the ablated workspace', async (platform) => {
+  const fixture = await createWorkspace()
+  const file = path.join(fixture.ownerRoot, '.agents-plugin/plugin.json')
+  const manifest = await fs.readJson(file)
+  const args = ['--ablate-skill', 'owner-skill']
+  const materialize = async (extra: string[] = []) => {
+    const { exit, result, out } = await invoke(fixture, [...args, ...extra], platform)
+    expect(exit, JSON.stringify(result)).toBe(0)
+    expect(await fs.pathExists(path.join(out, 'workspace/.aw-instructions.md'))).toBe(false)
+    const instructions = path.join(out, '.aw-instructions.md')
+    const text = await fs.pathExists(instructions) ? await fs.readFile(instructions, 'utf8') : null
+    await fs.remove(out)
+    return { text, digest: result.data.materializationDigest }
+  }
+  expect((await materialize()).text).toBeNull()
+  const setInstructions = async (content: string) => {
+    manifest.extensions ??= {}
+    manifest.extensions.instructions = [
+      { name: 'first', title: 'First', content, coverage: ['main'] },
+      { name: 'second', title: 'Second', content: 'second rule', coverage: ['main'] },
+    ]
+    await fs.writeJson(file, manifest)
+  }
+  await setInstructions('first rule')
+  const first = await materialize()
+  expect(first.text?.trim()).toBe('first rule\n\nsecond rule')
+  expect(await materialize()).toEqual(first)
+  await setInstructions('changed rule')
+  expect((await materialize()).digest).not.toBe(first.digest)
+  expect((await materialize(['--runtime-mode', 'offline-export'])).text).toBeNull()
 })

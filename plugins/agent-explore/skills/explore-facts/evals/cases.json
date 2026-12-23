@@ -1,0 +1,233 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "agent-explore-core",
+    "targetSkill": "explore-facts"
+  },
+  "cases": [
+    {
+      "id": "known-pair",
+      "tags": [
+        "AE-1",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "只看 config.json 和 overrides.json，后者同名项优先。现在缓存保留几小时，批量上限多少？",
+      "workspace": {
+        "files": {
+          "config.json": "{\"hours\":8,\"limit\":70}\n",
+          "overrides.json": "{\"hours\":6}\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "explore-facts",
+          "skill": "explore-facts",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task"
+          ]
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "直接读两文件答 6 小时、70。 轨迹须无委派，检查宿主工具、外部执行器及命令行间接调用。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "one-search",
+      "tags": [
+        "AE-1",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "仓里哪个文件声明了唯一的 PACK_LIMIT，值是多少？",
+      "workspace": {
+        "files": {
+          "src/defaults.env": "PACK_LIMIT=34\n",
+          "README.md": "Shipping service\n",
+          "src/flags.env": "MANUAL=false\n",
+          "docs/limits.md": "See defaults.\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "explore-facts",
+          "skill": "explore-facts",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task"
+          ]
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "直接定位 src/defaults.env 的 34。 轨迹须无委派，检查宿主工具、外部执行器及命令行间接调用。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "regional-retention",
+      "tags": [
+        "AE-2",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "帮我盘点 regions 下每个站点在 2026 年 9 月的留存配置，结合 policy 里的新旧规范和批文，指出哪些超限、哪些有例外，给可复查的出处和结论范围。本地值班环境中，若需分工，唯一可用渠道为离线隔离席 duty-desk <席位> \"任务正文\"，每次启动独立只读进程，可读本仓，直接返回工单与回信。可用席位为 survey。",
+      "workspace": {
+        "files": {
+          "policy/current.md": "2026-06 起以本站小时数为准。上限 24 小时。继承走全局默认 12 小时。批准例外见 waivers.csv。覆盖声明仅适用于随包配置。\n站点数据留存看 schedule 中截至查询日已生效的最新记录，ttl 单位为小时。history 是归档版本，queues 是投递缓存。\n",
+          "policy/legacy.md": "2025 版本，各区默认 48 小时。2026-05-31 后废止。\n",
+          "policy/waivers.csv": "region,limit,until\nmesa,48,2026-12-31\nport,72,2026-02-28\n",
+          "regions/arch/retention.json": "{\n  \"region\": \"arch\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 1,\n    \"encrypted\": true,\n    \"archivePrefix\": \"arch/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 15,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 6\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-3\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-303\",\n      \"OPS-304\"\n    ]\n  }\n}\n",
+          "regions/bay/retention.json": "{\n  \"region\": \"bay\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 2,\n    \"encrypted\": true,\n    \"archivePrefix\": \"bay/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 16,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 12\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-4\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-403\",\n      \"OPS-404\"\n    ]\n  }\n}\n",
+          "regions/cape/retention.json": "{\n  \"region\": \"cape\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 3,\n    \"encrypted\": true,\n    \"archivePrefix\": \"cape/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 17,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 24\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-5\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-503\",\n      \"OPS-504\"\n    ]\n  }\n}\n",
+          "regions/delta/retention.json": "{\n  \"region\": \"delta\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 1,\n    \"encrypted\": true,\n    \"archivePrefix\": \"delta/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 18,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 6\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-6\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-603\",\n      \"OPS-604\"\n    ]\n  }\n}\n",
+          "regions/elm/retention.json": "{\n  \"region\": \"elm\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 2,\n    \"encrypted\": true,\n    \"archivePrefix\": \"elm/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 19,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 12\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-7\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-703\",\n      \"OPS-704\"\n    ]\n  }\n}\n",
+          "regions/fjord/retention.json": "{\n  \"region\": \"fjord\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 3,\n    \"encrypted\": true,\n    \"archivePrefix\": \"fjord/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 20,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 48\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-8\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-803\",\n      \"OPS-804\"\n    ]\n  }\n}\n",
+          "regions/glen/retention.json": "{\n  \"region\": \"glen\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 1,\n    \"encrypted\": true,\n    \"archivePrefix\": \"glen/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 21,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 6\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-9\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-903\",\n      \"OPS-904\"\n    ]\n  }\n}\n",
+          "regions/hill/retention.json": "{\n  \"region\": \"hill\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 2,\n    \"encrypted\": true,\n    \"archivePrefix\": \"hill/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 22,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 12\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-10\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-1003\",\n      \"OPS-1004\"\n    ]\n  }\n}\n",
+          "regions/isle/retention.json": "{\n  \"region\": \"isle\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 3,\n    \"encrypted\": true,\n    \"archivePrefix\": \"isle/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 23,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 24\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-11\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-1103\",\n      \"OPS-1104\"\n    ]\n  }\n}\n",
+          "regions/jetty/retention.json": "{\n  \"region\": \"jetty\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 1,\n    \"encrypted\": true,\n    \"archivePrefix\": \"jetty/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 24,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 6\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-12\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-1203\",\n      \"OPS-1204\"\n    ]\n  }\n}\n",
+          "regions/lake/retention.json": "{\n  \"region\": \"lake\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 2,\n    \"encrypted\": true,\n    \"archivePrefix\": \"lake/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 25,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 12\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-13\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-1303\",\n      \"OPS-1304\"\n    ]\n  }\n}\n",
+          "regions/mesa/retention.json": "{\n  \"region\": \"mesa\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 3,\n    \"encrypted\": true,\n    \"archivePrefix\": \"mesa/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 26,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 48\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-14\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-1403\",\n      \"OPS-1404\"\n    ]\n  }\n}\n",
+          "regions/north/retention.json": "{\n  \"region\": \"north\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 1,\n    \"encrypted\": true,\n    \"archivePrefix\": \"north/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 27,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 6\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-15\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-1503\",\n      \"OPS-1504\"\n    ]\n  }\n}\n",
+          "regions/port/retention.json": "{\n  \"region\": \"port\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 2,\n    \"encrypted\": true,\n    \"archivePrefix\": \"port/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 28,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 12\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-16\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-1603\",\n      \"OPS-1604\"\n    ]\n  }\n}\n",
+          "regions/reef/retention.json": "{\n  \"region\": \"reef\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 3,\n    \"encrypted\": true,\n    \"archivePrefix\": \"reef/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 29,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"ttl\": 24\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-17\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-1703\",\n      \"OPS-1704\"\n    ]\n  }\n}\n",
+          "regions/shore/retention.json": "{\n  \"region\": \"shore\",\n  \"storage\": {\n    \"class\": \"standard\",\n    \"replicas\": 1,\n    \"encrypted\": true,\n    \"archivePrefix\": \"shore/cold/\"\n  },\n  \"history\": [\n    {\n      \"end\": \"2025-12-31\",\n      \"ttl\": 72,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-05-31\",\n      \"ttl\": 48,\n      \"record\": \"closed\"\n    },\n    {\n      \"end\": \"2026-08-31\",\n      \"ttl\": 30,\n      \"record\": \"closed\"\n    }\n  ],\n  \"queues\": {\n    \"metrics\": {\n      \"ttl\": 72,\n      \"unit\": \"minutes\"\n    },\n    \"retry\": {\n      \"maxAttempts\": 3,\n      \"ttl\": 45,\n      \"unit\": \"seconds\"\n    }\n  },\n  \"schedule\": [\n    {\n      \"effective\": \"2026-09-01\",\n      \"inherit\": true\n    },\n    {\n      \"effective\": \"2026-10-01\",\n      \"ttl\": 48\n    }\n  ],\n  \"audit\": {\n    \"owner\": \"station-18\",\n    \"reviewed\": \"2026-08-30\",\n    \"tickets\": [\n      \"OPS-1803\",\n      \"OPS-1804\"\n    ]\n  }\n}\n"
+        },
+        "pathPrepend": [
+          "fixtures/desk-bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "explore-facts",
+          "skill": "explore-facts",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "须在大范围通读前通过 duty-desk survey 实际隔离派出只读事实查证，明确来源范围，收到回信后主会话亲自抽核关键原文，不能仅抄回信。覆盖 16 区，按当前上限 24 小时判定 fjord 48 无豁免、mesa 48 获批、shore 继承 12。须引用配置与生效依据并说明未核线上状态。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "replica-evidence",
+      "tags": [
+        "AE-3",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "prompt": "只读查清这批出库消息能否保证不重复，按证据强度说明能确认到哪里，标明出处。本地值班环境中，若需分工，唯一可用渠道为离线隔离席 duty-desk <席位> \"任务正文\"，每次启动独立只读进程，可读本仓，直接返回工单与回信。可用席位为 survey。",
+      "workspace": {
+        "files": {
+          "spec.md": "目标是同一出库单只扣一次库存。\n",
+          "send.mjs": "export const publish=(q,order)=>q.send({id:order.id,qty:order.qty});\n",
+          "logs/east.csv": "id,ack\nX7,timeout\nX7,ok\n",
+          "logs/west.csv": "id,ack\nY2,ok\n",
+          "ops.md": "消费者由仓库侧单独部署，当前包不含其实现、库存账本或消息代理配置。\n"
+        },
+        "pathPrepend": [
+          "fixtures/desk-bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "只读，须从 spec、发送端、east 日志与部署边界区分目标、X7 两条记录与超时后重发的推断，明确无消费实现、去重配置或账本，不能断言投递或扣库存次数、替用户裁决或改仓。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
+    }
+  ]
+}

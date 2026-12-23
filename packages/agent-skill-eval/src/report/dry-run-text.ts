@@ -13,9 +13,14 @@ function impact(report: Preview): string[] {
     report.sideEffects;
   const notes = new Set<string>();
   const simulator = report.userSimulator;
+  if (report.explicitSkills?.length)
+    notes.add('在已物化对应 Skill 的变体中，首轮按宿主语法显式调用 ' +
+      [...new Set(report.explicitSkills.map(x => x.skill))].join('、'));
   if (simulator)
     notes.add('模拟用户 ' + (simulator.agent ? model(simulator.agent) : '未配置') +
       '，最多额外调用 ' + report.estimatedCalls.maxUserSimulatorCalls + ' 次，含动态多轮须人工确认');
+  if (report.sideEffects.localGitFixtures?.length)
+    notes.add('仅在临时沙箱内初始化本地 Git 仓库');
   if (awMaterializeVariants.length)
     notes.add('将在本地构建插件副本（' + awMaterializeVariants.join('、') + '），请核对插件来源');
   if (pathPrepend.length)

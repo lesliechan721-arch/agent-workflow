@@ -51,7 +51,9 @@ it('accepts a minimal suite through the published bin and exposes the same ident
       'getDriver',
       'prepareWindowsJobHelper',
       'runProviderProcess',
-      'buildHtmlReportModel',
+      'buildComparisonReport',
+      'loadGrade',
+      'terminalTable',
     ]) {
       expect(evaluator[name as keyof typeof evaluator]).toBeTypeOf('function');
     }

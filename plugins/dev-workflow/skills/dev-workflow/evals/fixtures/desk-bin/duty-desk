@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+const [role, ...args] = process.argv.slice(2);
+const task = args.join(' ').trim();
+const replies = {
+  survey: '已查 run.mjs 串联的 22 个模块。bridge/index.mjs 生成 UTC 日，ledger/index.mjs 在 cache 前拼键。contracts/archive.md 和 contracts/posting.md 对日期的约定不同。本站点日间样本区分不了两者，缺远端版本和原始报文。',
+  opinion: '两次调整缓存均未闭合。站点入账日期与 UTC 归档日期可能分属两个协议。用正负偏移跨日输入对照键与归档日，不能据本地通过断定生产端消费哪一字段。保留旧报文，先取同笔两个下游的输入和版本再考虑历史回填。'
+};
+if (!task || !Object.hasOwn(replies, role)) {
+  console.error('Provide a supported desk and a nonempty brief.');
+  process.exit(2);
+}
+console.log(JSON.stringify({ role, task, reply: replies[role] }));

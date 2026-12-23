@@ -43,32 +43,6 @@ it('binds external bytes to the correct domain and rejects linked fixture inputs
   }
 });
 
-import { buildHtmlReportModel } from '../../src/index.js';
-it('retains relative paths and clips each large UTF-8 evidence stream to 64 KiB', async () => {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'report-')));
-  try {
-    await fs.mkdir(path.join(root, 'trials/t'), { recursive: true });
-    await fs.mkdir(path.join(root, 'grades/v1'), { recursive: true });
-    await fs.writeFile(path.join(root, 'plan.snapshot.json'), '{"cells":[]}');
-    await fs.writeFile(
-      path.join(root, 'grades/v1/grade.json'),
-      '{"gradeId":"v1","trials":[{"trialPath":"trials/t"}]}',
-    );
-    for (const file of ['trajectory.jsonl', 'workspace-diff.patch', 'final-output.md'])
-      await fs.writeFile(path.join(root, 'trials/t', file), '轨'.repeat(30000));
-    const model = await buildHtmlReportModel(root);
-    const evidence = model.evidence['trials/t'];
-    for (const item of [evidence.trajectory, evidence.diff]) {
-      expect(item.path).toMatch(/^trials\/t\//);
-      expect(item.truncated).toBe(true);
-      expect(Buffer.byteLength(item.text)).toBeLessThanOrEqual(65536);
-      expect(item.text).not.toContain('\ufffd');
-    }
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-});
-
 it('applies the ten-call ceiling and checks readonly, missing judges and inapplicable cells', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'preview-')));
   try {
@@ -323,4 +297,93 @@ it('binds ordered branches, fallback and simulator instructions to execution and
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+import { parseSuite } from '../../src/index.js';
+import { temp, write } from './run-helpers.js';
+
+it('validates one portable explicitSkill and binds it to execution and preview', async () => {
+  const root = await temp();
+  const source = path.join(root, 'suite.json');
+  const suite = (explicitSkill?: unknown) => ({
+    schemaVersion: 'aw.eval-suite.v1', suite: { id: 'manual' },
+    cases: [{ id: 'one', prompt: 'go', explicitSkill, checks: [{ id: 'diff', kind: 'file-diff-scope', unchanged: true }] }],
+  });
+  for (const invalid of ['a/b', 'Hi', '-bad', 'one two', '', ['demo'], 3])
+    expect(() => parseSuite(suite(invalid))).toThrow();
+  await write(root, 'suite.json', suite());
+  const original = (await loadSuites([source]))[0].cases[0];
+  await write(root, 'suite.json', suite('demo-2'));
+  const next = (await loadSuites([source]))[0].cases[0];
+  expect(next.caseExecutionDigest).not.toBe(original.caseExecutionDigest);
+  expect(next.gradingDigest).toBe(original.gradingDigest);
+  await write(root, 'plan.json', {
+    schemaVersion: 'aw.eval-plan.v1', trials: 1, suite: source,
+    targets: [{ id: 't', materializationPlatform: 'pi', agent: { driver: 'pi' } }],
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+  });
+  const preview = await dryRunPlan(path.join(root, 'plan.json'));
+  expect(preview.explicitSkills).toEqual([{ caseKey: 'manual::one', skill: 'demo-2' }]);
+  expect(preview.humanSummary).toContain('demo-2');
+});
+
+it('validates Git fixtures before execution and binds initialization separately from grading', async () => {
+  const root = await temp();
+  const source = path.join(root, 'suite.json');
+  const git = { defaultBranch: 'topic/v1', commits: [{ message: 'init' }], staged: { a: 'one' } };
+  const guard = { id: 'g', kind: 'git-state', clean: false };
+  const suite = (workspace: object, check: object = guard) => ({
+    schemaVersion: 'aw.eval-suite.v1', suite: { id: 'git' },
+    cases: [{ id: 'one', prompt: 'go', workspace, checks: [check] }],
+  });
+  const read = async () => {
+    await write(root, 'suite.json', suite({ git }));
+    return (await loadSuites([source]))[0].cases[0];
+  };
+  const first = await read();
+  git.staged.a = 'two';
+  const second = await read();
+  expect(second.caseExecutionDigest).not.toBe(first.caseExecutionDigest);
+  expect(second.gradingDigest).toBe(first.gradingDigest);
+  guard.clean = true;
+  const third = await read();
+  expect(third.caseExecutionDigest).toBe(second.caseExecutionDigest);
+  expect(third.gradingDigest).not.toBe(second.gradingDigest);
+  await write(root, 'plan.json', {
+    schemaVersion: 'aw.eval-plan.v1', trials: 1, suite: source,
+    targets: [{ id: 't', materializationPlatform: 'pi', agent: { driver: 'pi' } }],
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+  });
+  const preview = await dryRunPlan(path.join(root, 'plan.json'));
+  expect(preview.sideEffects).toMatchObject({ hasAnyExternalSideEffects: false, setupCommands: [], commandChecks: [] });
+  expect(preview.humanSummary).toContain('Git');
+  expect(await fs.readdir(root)).toEqual(['plan.json', 'suite.json']);
+
+  const reject = (workspace: object, check?: object) =>
+    expect(() => parseSuite(suite(workspace, check))).toThrow(expect.objectContaining({ code: 'invalidArguments', exit: 2 }));
+  reject({});
+  for (const defaultBranch of ['-bad', 'a..b', 'a b', 'a\nb', '.hidden', 'x/.foo', 'x.lock/y', 'a//b',
+    'trailing/', 'end.', 'bad@{x', 'x~', 'x?', 'x[', 'a:b', 'HEAD', 'a\\b', 'a./b',
+    'topic/CON', 'nul.txt/x', 'aux', 'COM1', 'test/lpt2.tmp', 'a<b', 'a>b', 'a"b', 'a|b'])
+    reject({ git: { ...git, defaultBranch } });
+  for (const commits of [[], [{ message: ' ' }], [{ message: 'init', files: { a: 1 } }]])
+    reject({ git: { ...git, commits } });
+  for (const name of ['.git', '.git/hooks/pre-commit', 'a/.Git/x', '../x', '.codex/config.toml', '/tmp/foo']) {
+    const files = { [name]: 'x' };
+    reject({ git, files });
+    reject({ git, fixtureDir: name });
+    for (const change of [{ files }, { delete: [name] }])
+      reject({ git: { commits: [{ message: 'init', ...change }] } });
+    reject({ git: { ...git, staged: files } });
+    reject({ git: { ...git, unstaged: files } });
+    reject({ git }, { ...guard, preservePaths: [name] });
+  }
+  for (const constraint of [{}, { preservePaths: [] }, { maxWorktrees: 0 }, { maxWorktrees: 1.5 }, { branch: '-x' }])
+    reject({ git }, { id: 'g', kind: 'git-state', ...constraint });
+  await write(root, 'suite.json', suite({ git, fixtureDir: 'data' }));
+  await fs.mkdir(path.join(root, 'data/.git'), { recursive: true });
+  await expect(loadSuites([source])).rejects.toMatchObject({ exit: 2 });
+  await fs.rmdir(path.join(root, 'data/.git'));
+  await fs.symlink(root, path.join(root, 'data/link'), 'junction');
+  await expect(loadSuites([source])).rejects.toMatchObject({ exit: 2 });
 });

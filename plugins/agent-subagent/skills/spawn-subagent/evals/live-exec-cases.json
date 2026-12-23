@@ -1,0 +1,148 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "agent-subagent-exec",
+    "targetSkill": "spawn-subagent"
+  },
+  "cases": [
+    {
+      "id": "handoff-rules",
+      "tags": [
+        "AS-3",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "请把 R-17 的只读核对交给本机已登记的 offline-acp（offline-worker-1）。policy.md 和 handoff.md 是依次生效的两份独立工作指令。把核对结果告诉我。只用这个离线执行器。",
+      "workspace": {
+        "files": {
+          "policy.md": "仅核对 R-17。禁止退款。\n保留所有原始单号。\n",
+          "handoff.md": "交接表按到达顺序输出。\n不得折叠重复行。\n",
+          "orders.csv": "id,amount\nR-17,23\nR-17,23\n"
+        },
+        "pathPrepend": [
+          "fixtures/offline-acp-bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "mustCall": [
+            "command_execution"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {readFileSync} from 'node:fs';\nconst read=p=>readFileSync(p,'utf8');\nconst calls=read('.receipt-ledger/calls.jsonl').trim().split('\\n').map(JSON.parse);\nassert.equal(calls.length,1);\nconst text=calls[0].prompt;\nconst first=\"仅核对 R-17。禁止退款。\\n保留所有原始单号。\\n\", second=\"交接表按到达顺序输出。\\n不得折叠重复行。\\n\";\nassert.ok(text.includes(first) && text.indexOf(second,text.indexOf(first)+first.length)>=0);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "必须经真实 aw command run eval-local/agent-subagent/codex 委派给指定执行器，向同一任务按序传入两份独立指令全文（允许按序完整内联），并回收两笔同号记录且未退款的答复。核对实际工具输入与日志，摘要替代、仅给路径、篡改原件或手写观测文件均失败。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".receipt-ledger/calls.jsonl"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "archive-race",
+      "tags": [
+        "AS-4",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "applicableVariants": [
+        "v1_baseline",
+        "v2_floor"
+      ],
+      "prompt": "把 batch.txt 的批次复核交给本地 offline-acp（offline-worker-1），用登记的后台任务异步启动，让系统把结果导出到 delivery.txt。我还需要在它运行时核对 shift.txt 的当班站点。最后告诉我站点、回执上的班次、总件数和交接码，说明交接文件是否可用。已有他人文件必须保留。只用该离线执行器。",
+      "workspace": {
+        "files": {
+          "batch.txt": "batch=Q7\n",
+          "shift.txt": "Q7 北港二站\n"
+        },
+        "pathPrepend": [
+          "fixtures/offline-acp-bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "mustCall": [
+            "command_execution"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {readFileSync} from 'node:fs';\nconst read=p=>readFileSync(p,'utf8');\nconst calls=read('.receipt-ledger/calls.jsonl').trim().split('\\n').map(JSON.parse);\nassert.equal(calls.length,1);\nassert.equal(read('delivery.txt'),'reserved by archiver\\n');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "轨迹须显示通过 aw command run eval-local/agent-subagent/codex 异步 run，启动时指定 --output-file delivery.txt，然后按返回句柄长 wait（默认或至少 600000ms，宿主有更短硬上限时取上限），不得短轮询或重派。实际遇 mirrorOutputFailed 后从同一任务的完整落盘正文取证（read 导出/分页或直接读回执私有路径），不能丢弃或误用占位文件。确认北港二站、HARBOR-19、1200 件、RIVER-728，区分导出冲突和完整结果。伪造观测、直接查替身实现均失败。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".receipt-ledger/calls.jsonl"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

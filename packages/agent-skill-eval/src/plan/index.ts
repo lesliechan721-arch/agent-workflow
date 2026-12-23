@@ -3,7 +3,7 @@ import { hasSensitivePluginOverrides } from '@lesliechan721/aw-plugin-core/sensi
 import { PLATFORM_TARGETS, findNearestCatalogWorkspaceRoot } from '@lesliechan721/aw-plugin-core';
 import { ensure, EvalError, json, noLinks, segment } from '../common.js';
 import { agent, bool, dict, integer, list, one, parseTier, shape, string, unique } from '../validate.js';
-import { loadSuites, type ResolvedSuite } from '../suite/index.js';
+import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import { resolveTargetPreset, resolveJudgeSpecOrPreset } from '../config/index.js';
 import type {
   EvalRunPlanV1,
@@ -40,15 +40,14 @@ export interface PlanOptions {
   userConfig?: EvalUserConfigV1;
 }
 
+export function matchesCase(c: ResolvedCase, filter: Plan['filter']): boolean {
+  return (!filter?.caseKeys || filter.caseKeys.includes(c.caseKey)) &&
+    (!filter?.splits || filter.splits.includes(c.split ?? '')) &&
+    (!filter?.tags || filter.tags.some((t) => c.tags?.includes(t)));
+}
+
 export function selectedCases(suites: ResolvedSuite[], filter: Plan['filter']) {
-  return suites
-    .flatMap((s) => s.cases)
-    .filter(
-      (c) =>
-        (!filter?.caseKeys || filter.caseKeys.includes(c.caseKey)) &&
-        (!filter?.splits || filter.splits.includes(c.split ?? '')) &&
-        (!filter?.tags || filter.tags.some((t) => c.tags?.includes(t))),
-    );
+  return suites.flatMap((s) => s.cases).filter(c => matchesCase(c, filter));
 }
 
 import { sensitivePlanKey } from '../secrets.js';
@@ -60,6 +59,7 @@ const identifier = (x: unknown) => {
 };
 const optionalLabel = { id: identifier, 'label?': string };
 const strings = list(string, 1);
+export const caseFilter = shape({ 'caseKeys?': strings, 'tags?': strings, 'splits?': strings });
 const agentOrPreset = (value: unknown) => typeof value === 'string' ? string(value) : agent(value);
 function rejectSensitive(value: unknown): void {
   if (value && typeof value === 'object')
@@ -128,7 +128,7 @@ function readPlan(input: unknown, { suiteOverride, targetOverrides, tier }: Plan
   shape({
     schemaVersion: one('aw.eval-plan.v1'),
     suite: (x) => (typeof x === 'string' ? string(x) : strings(x)),
-    'filter?': shape({ 'caseKeys?': strings, 'tags?': strings, 'splits?': strings }),
+    'filter?': caseFilter,
     variants: list(shape({ ...optionalLabel, subject }), 1),
     'targets?': list((t) => {
       if (t && typeof t === 'object' && 'ref' in t)

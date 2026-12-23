@@ -1,13 +1,12 @@
-import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
-import { runPlan, regrade, buildHtmlReportModel, renderHtmlReport, terminalTable } from '../../src/index.js';
+import { runPlan, regrade, loadGrade, terminalTable } from '../../src/index.js';
 import * as runtime from '@lesliechan721/aw-process-runtime';
-import { temp, bin, plan, fake, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
+import { temp, plan, fake, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
 it.skipIf(process.platform === 'win32')(
-  'keeps OAuth paths and identity intact while scrubbing every evidence stream',
+  'keeps OAuth paths and identity intact while scrubbing auth and provider credentials from evidence and report JSON',
   async () => {
     const cwd = await temp();
     const out = path.join(cwd, 'run');
@@ -16,6 +15,12 @@ it.skipIf(process.platform === 'win32')(
       auth_mode: 'chatgpt',
       tokens: { access_token: 'private-string' },
     });
+    await fs.writeFile(path.join(cwd, 'config.toml'), [
+      'model_provider = "local"',
+      '[model_providers.local]',
+      'env_key = "CUSTOM_GATEWAY"',
+      'http_headers = { X = "private-string-header", Y = "escaped\\\"value" }',
+    ].join('\n'));
     await write(cwd, 'cases.json', {
       ...suiteDoc,
       suite: { id: 'chatgpt-prompts' },
@@ -33,7 +38,8 @@ const fs = require('node:fs');
 if (process.argv.includes('--version')) { console.log('fake'); process.exit(0); }
 process.stdin.resume();
 fs.mkdirSync('src');
-const text = 'export const mode = "oauth"; // private-string';
+const config = fs.readFileSync(process.env.CODEX_HOME + '/config.toml', 'utf8');
+const text = 'export const mode = "oauth"; // private-string ' + process.env.CUSTOM_GATEWAY + ' ' + config;
 fs.writeFileSync('src/oauth.ts', text);
 console.log(JSON.stringify({type:'item.completed', model:'chatgpt-private-string', item:{type:'agent_message', text}}));
 console.log('{"type":"turn.completed"}');
@@ -41,6 +47,7 @@ console.log('{"type":"turn.completed"}');
       { mode: 0o755 },
     );
     vi.stubEnv('CODEX_HOME', cwd);
+    vi.stubEnv('CUSTOM_GATEWAY', 'custom-env-value');
     vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
     try {
       await runPlan(path.join(cwd, 'plan.json'), out);
@@ -53,10 +60,13 @@ console.log('{"type":"turn.completed"}');
         'trial-meta.json',
       ]) {
         const content = await fs.readFile(path.join(out, ref.trialPath, file), 'utf8');
-        expect(content).not.toContain('private-string');
+        expect(content).not.toMatch(/private-string|custom-env-value|escaped|REDACTED\]-header/);
         expect(content).toContain('[REDACTED]');
         expect(content).toContain(file === 'trial-meta.json' ? 'chatgpt-prompts::one' : 'oauth');
       }
+      const report = invoke(cwd, 'report', 'run');
+      expect(report.exit, report.output).toBe(0);
+      expect(report.output).not.toMatch(/private-string|custom-env-value|escaped\\+"value|REDACTED\]-header/);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -246,15 +256,14 @@ const rubric = { id: 'rubric', kind: 'judge-rubric', criterion: 'ok', evidence: 
 
 async function checkFailureReports(cwd: string, causes: string[]) {
   const root = path.join(cwd, 'run');
-  const model = await buildHtmlReportModel(root);
-  const grade = model.grades[0];
-  for (const text of [JSON.stringify(grade), terminalTable(grade), renderHtmlReport(model)]) {
+  const grade = await loadGrade(root, 'v1');
+  for (const text of [JSON.stringify(grade), terminalTable(grade)]) {
     expect(text).not.toMatch(/stderr-canary|rpc-canary|native-canary|literal-sensitive/);
     for (const cause of causes) expect(text.includes(cause), cause).toBe(true);
   }
 }
 
-it.skipIf(process.platform === 'win32')('reports scrubbed native judge failures through grade, terminal and HTML', async () => {
+it.skipIf(process.platform === 'win32')('reports scrubbed native judge failures through grade JSON and terminal output', async () => {
   const cwd = await fixture();
   const messages = {
     codex: [{ type: 'error', message: 'network down' }, { type: 'turn.failed', error: { message: 'no quota' } }],
@@ -417,32 +426,6 @@ it('keeps command boundaries and only active variants on the authorization card'
   expect(second.humanSummary).toContain('echo init\\ntouch marker');
   expect(second.variants).toEqual([{ id: 'active' }]);
   expect(second.humanSummary).not.toContain('idle');
-});
-
-it('rejects HTML overwriting the explicit or default preset before starting a run', async () => {
-  const cwd = await fixture();
-  const config = path.join(cwd, 'aw-skill-eval', 'config.json');
-  await fs.mkdir(path.dirname(config));
-  const saved = '{"schemaVersion":"aw.eval-config.v1"}';
-  await fs.writeFile(config, saved);
-  await write(cwd, 'plan.json', { ...fixturePlan(cwd, 'local'), trials: 1,
-    variants: [{ id: 'plain', subject: { kind: 'none' } }] });
-  await write(cwd, 'external/s.json', { ...suiteDoc, cases: [{
-    id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
-  }] });
-  const env = spawnSync(process.execPath, [bin, 'run', '--plan', 'plan.json', '--out', 'run',
-    '--html', config, '--json'], {
-    cwd, encoding: 'utf8', env: { ...process.env, HOME: cwd, XDG_CONFIG_HOME: cwd, AW_SKILL_EVAL_CONFIG: config },
-  });
-  expect(env.status).toBe(2);
-  expect(JSON.parse(env.stdout).code).toBe('invalidArguments');
-  expect(await fs.readFile(config, 'utf8')).toBe(saved);
-  for (const flags of [['--config', config], []]) {
-    const result = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run', '--html', './aw-skill-eval/config.json', ...flags);
-    expect(result).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
-    expect(await fs.readFile(config, 'utf8')).toBe(saved);
-    await expect(fs.stat(path.join(cwd, 'run'))).rejects.toMatchObject({ code: 'ENOENT' });
-  }
 });
 
 it.skipIf(process.platform === 'win32')('bounds native judge diagnostics for early exits and split emoji', async () => {

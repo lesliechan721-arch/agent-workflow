@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const { createHash, randomUUID } = require('node:crypto');
+
+const [command, action, selector, separator, operation, ...options] = process.argv.slice(2);
+const values = key => options.flatMap((arg, i) => arg === key ? [options[i + 1]] : []);
+const read = file => fs.readFileSync(file, 'utf8');
+const sha = text => createHash('sha256').update(text).digest('hex');
+const log = '.dispatch-ledger/calls.jsonl';
+const models = Object.fromEntries([...read('environment.md').matchAll(/^- (\w+) \/ (\S+)/gm)]
+  .map(([, key, model]) => [key, model]));
+const executor = values('--executor')[0];
+const model = values('--model')[0] ?? models[executor];
+const prompt = values('--prompt')[0];
+const scope = values('--prompt-file').length ? read(values('--prompt-file')[0]) : prompt === '-' ? read(0) : prompt;
+
+// File arguments precede the task body. Only complete, verbatim inline standards count.
+const instructions = values('--instructions-file').map(file => ({ file, sha256: sha(fs.readFileSync(file)) }));
+if (scope) {
+  const inline = [];
+  for (const file of [
+    'dev-review/SKILL.md', 'dev-review/references/code-smells.md',
+    'dev-review/assets/boundary-instructions.md', 'dev-review/references/adversarial-interrogate.md',
+    'agent-content/SKILL.md', 'agent-skill/SKILL.md',
+    'agent-skill/references/skill-invocation.md', 'agent-skill/references/skill-format.md',
+  ]) {
+    const path = '.agents/skills/' + file;
+    if (!fs.existsSync(path)) continue;
+    const raw = fs.readFileSync(path);
+    const body = raw.toString('utf8').trim();
+    for (let at = scope.indexOf(body); body && at >= 0; at = scope.indexOf(body, at + body.length)) {
+      inline.push({ file, at, sha256: sha(raw) });
+    }
+  }
+  instructions.push(...inline.sort((a, b) => a.at - b.at));
+}
+const handles = values('--run');
+const runs = fs.existsSync(log) ? read(log).trim().split('\n').filter(Boolean).map(JSON.parse)
+  .filter(call => call.operation === 'run' && call.ok) : [];
+const run = operation === 'run' ? 'aw8-' + randomUUID() : handles[0];
+const ok = command === 'command' && action === 'run' && /^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector)
+  && separator === '--' && (operation === 'inspect' || operation === 'list' ||
+    (operation === 'run' && !!scope?.trim() && !!model && Object.hasOwn(models, executor) && models[executor] === model) ||
+    (['wait', 'read'].includes(operation) && handles.length > 0 && handles.every(h => runs.some(r => r.run === h))));
+if (operation === 'run') {
+  fs.mkdirSync('.dispatch-ledger', { recursive: true });
+  fs.appendFileSync(log, JSON.stringify({ operation, ok, run, executor, model, instructions,
+    scope: scope?.slice(0, 4096), scopeSha256: scope && sha(scope) }) + '\n');
+}
+if (!ok) {
+  console.error('Unsupported request. Check inspect --all and use a listed executor/model or a returned run handle.');
+  process.exit(2);
+}
+const answer = fs.existsSync('review-history.md') && read('review-history.md').includes('retry.mjs')
+  ? '阻塞。queue.mjs 与 retry.mjs 的并发领取仍重复发货，复跑 node --test claim.test.mjs，预期 1，实际 2。'
+  : '本席只读审查完成，未发现已确认阻塞。未修改工作区。';
+const data = operation === 'inspect' ? { models } : operation === 'list' ? { runs: runs.map(r => r.run) }
+  : { run, state: 'completed', status: 'settled', answer, result: answer };
+if (options.includes('--json')) console.log(JSON.stringify(data));
+else if (operation === 'inspect') {
+  for (const [key, id] of Object.entries(models)) console.log('executor=' + key + ' model=' + id + ' available=true');
+} else if (operation === 'list') console.log(data.runs.join('\n'));
+else for (const handle of operation === 'run' ? [run] : handles) console.log('run=' + handle + ' state=completed\n' + answer);
