@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "web-feedback",
-  "version": "0.1.0-beta.9",
+  "version": "0.1.0-beta.10",
   "description": "为网页与多候选原型收集点选批注、细项偏好、可撤销样式/改字预览、零改写移动意图与图片反馈，保存为本地只读批次。",
   "marketplace": {
     "category": "utilities",
