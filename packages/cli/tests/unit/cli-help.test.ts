@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { buildProgram, runCli } from '../../src/index.js';
+import { EVAL_FORWARD_COMMANDS } from '../../src/output/public-command-ids.js';
 
 function publicTree(command: ReturnType<typeof buildProgram>, argv: string[] = []): Array<{
   argv: string[];
@@ -35,7 +36,7 @@ type HelpOption = {
   defaultValue?: unknown;
 };
 
-const evalLeaves = ['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'compare', 'report', 'version'];
+const evalLeaves = Object.keys(EVAL_FORWARD_COMMANDS);
 
 it('marks only forwarded Eval children in both group help formats', async () => {
   const { data } = JSON.parse(await invoke(['dev', 'eval', '--help', '--json']));

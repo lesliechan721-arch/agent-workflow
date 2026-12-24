@@ -50,6 +50,13 @@ it('reuses only clean execution inventory and keeps forced provider reads indepe
   });
 });
 
+function isolatedPathEnv(baseEnv: NodeJS.ProcessEnv, ...bins: string[]): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
+  env.PATH = bins.join(path.delimiter);
+  return env;
+}
+
 async function fixture() {
   const isolation = getCurrentSourceTestIsolation();
   const root = path.join(isolation.layout.fixtureCwd, 'empty-platform-plugin');
@@ -62,7 +69,7 @@ async function fixture() {
   });
   const plugin = await readPluginManifest(root, { mode: 'bundle' });
   plugin.sourceId = 'team'; plugin.pluginId = 'team/empty-plugin'; plugin.sourceIdentity = `sha256:${'a'.repeat(64)}`;
-  const env = { ...isolation.env, PATH: `${bin}${path.delimiter}${isolation.env.PATH ?? ''}` };
+  const env = isolatedPathEnv(isolation.env, bin);
   const runner = vi.fn(async (_request: Parameters<RebuildExecutionContext['nativeCliRunner']>[0]) => ({ exitCode: 0, stdout: 'opencode 2.0.0', stderr: '' }));
   const context: RebuildExecutionContext = { env, nativeCliRunner: runner, reporter: createNoopReporter(),
     debugLogger: createNoopDebugLogger(), preparedArtifactRenderResults: new Map() };
@@ -457,7 +464,7 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     await fs.outputFile(entry, 'controlled Pi entry', { mode: 0o755 });
     let version = '1.5.0';
     let probes = 0;
-    const context = { ...item.context, env: { ...item.context.env, PATH: bin }, preparedArtifactRenderResults: new Map(),
+    const context = { ...item.context, env: isolatedPathEnv(item.context.env, bin), preparedArtifactRenderResults: new Map(),
       nativeCliRunner: async (request: Parameters<typeof item.runner>[0]) => {
         if (request.args[0] === '--version') { probes++; return { exitCode: 0, stdout: `pi coding agent ${version}`, stderr: '' }; }
         return item.runner(request);
@@ -773,7 +780,7 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     let opencodeDiscovery = 0;
     let opencodeInspection = 0;
     const opencodeContext: RebuildExecutionContext = {
-      env: { ...isolation.env, PATH: `${opencodeBin}${path.delimiter}${isolation.env.PATH ?? ''}` },
+      env: isolatedPathEnv(isolation.env, opencodeBin),
       nativeCliRunner: async () => ({ exitCode: 0, stdout: 'opencode 2.0.0', stderr: '' }),
       reporter: createNoopReporter(),
       debugLogger: createNoopDebugLogger(),
@@ -1398,10 +1405,10 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
 
 async function marketplaceFixture(extras = false, names: readonly string[] = ['first', 'second']) {
   const isolated = getCurrentSourceTestIsolation();
-  const claude = await createClaudeNativeTestRuntime(isolated);
   const bin = path.join(isolated.layout.fixtureCwd, 'marketplace-bin');
   await fs.outputFile(path.join(bin, 'opencode'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const env = { ...isolated.env, PATH: `${bin}${path.delimiter}${isolated.env.PATH ?? ''}` };
+  const env = isolatedPathEnv(isolated.env, bin);
+  const claude = await createClaudeNativeTestRuntime({ env, layout: isolated.layout });
   async function nativeRunner(invocation: Parameters<NonNullable<RebuildExecutionContext['nativeCliRunner']>>[0]) {
     if (invocation.args.includes('--version') && /opencode/iu.test(invocation.command)) {
       return { exitCode: 0, stdout: 'opencode 2.0.0', stderr: '' };
@@ -1853,7 +1860,7 @@ describe('shared marketplace generation', () => {
     await fs.outputFile(path.join(root, 'skills/check/SKILL.md'), '---\nname: check\ndescription: Check.\n---\nCheck.\n');
     const plugin = await readPluginManifest(root, { mode: 'bundle' });
     Object.assign(plugin, { sourceId: 'team', pluginId: 'team/symlink-override-demo', sourceIdentity: `sha256:${'a'.repeat(64)}` });
-    const env = { ...isolation.env, PATH: `${bin}${path.delimiter}${isolation.env.PATH ?? ''}` };
+    const env = isolatedPathEnv(isolation.env, bin);
     const context: RebuildExecutionContext = {
       env,
       nativeCliRunner: async (request) => {
