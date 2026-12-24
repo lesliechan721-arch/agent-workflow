@@ -1,7 +1,8 @@
 import path from 'node:path';
+import { isRecord, nonNegativeNumber } from '../validate.js';
 import { isPathInside } from '../common.js';
-import type { EvalDriverEvent, EvalSessionRequest } from '../types.js';
-import type { Usage } from '../grader/results.js';
+import type { EvalDriverId, EvalDriverEvent, EvalSessionRequest } from '../types.js';
+import type { Event, FileRead, Usage } from '../grader/results.js';
 
 // Only verified host expansions and protocol tool events can supply skill evidence.
 type Load = Extract<EvalDriverEvent, { type: 'skill_load' }>;
@@ -166,6 +167,71 @@ function readCommandSegments(command: string): ReadSegment[] {
   return segments;
 }
 
+const readTool = /^(read_file|read|Read|readFile)$/;
+const shellTool = /^(command_execution|bash|shell|execute)$/i;
+
+// Accept a single read command. Mixed scripts can report success after a failed read.
+export function isReadCall(name: string, input: unknown): boolean {
+  if (readTool.test(name)) return true;
+  if (!shellTool.test(name) || !isRecord(input) || typeof input.command !== 'string') return false;
+  const parts = shellParts(input.command);
+  return parts.length === 1 && !/[<>$&\x60]/.test(input.command) &&
+    /^(?:[^\s"']*[\\/])?(?:cat|head|tail|nl|Get-Content|type)\s/i.test(parts[0].text);
+}
+
+function readSources(name: string, args: Record<string, unknown>): ReadSegment[] {
+  if (readTool.test(name)) {
+    const text = args.Path ?? args.file_path ?? args.filePath ?? args.path;
+    return typeof text === 'string' ? [{ text }] : [];
+  }
+  return shellTool.test(name) && typeof args.command === 'string'
+    ? readCommandSegments(args.command) : [];
+}
+
+// Best effort only. Never expand variables or access a tool-supplied path.
+function* shellFiles(text: string) {
+  const [command, ...words] = text.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [];
+  if (!command) return;
+  const tool = path.win32.basename(command).toLowerCase();
+  let script = tool === 'sed' || tool === 'awk';
+  let skip = false;
+  for (const word of words) {
+    if (skip) {
+      skip = false;
+      continue;
+    }
+    if (/^\d*>|^&>/.test(word)) break;
+    if (word.startsWith('-')) {
+      skip = ((tool === 'head' || tool === 'tail') && /^(-[nc]|--lines|--bytes)$/.test(word)) ||
+        (tool === 'get-content' && /^-(TotalCount|Head|Tail)$/i.test(word));
+      if ((tool === 'sed' || tool === 'awk') && /^-[ef]$/.test(word)) {
+        script = false;
+        skip = true;
+      }
+      continue;
+    }
+    if (script) {
+      script = false;
+      continue;
+    }
+    const file = word.replace(/^(['"])(.*)\1$/, '$2');
+    if (file && !/[$`*?<>]/.test(file)) yield file;
+  }
+}
+
+export function extractFileReads(events: readonly Event[]): FileRead[] {
+  const reads = new Map<string, FileRead['confidence']>();
+  for (const event of events) {
+    if (event.type !== 'tool_call' || !isRecord(event.input)) continue;
+    for (const { text } of readSources(event.name, event.input)) {
+      if (!text.trim()) continue;
+      if (readTool.test(event.name)) reads.set(text, 'exact');
+      else for (const file of shellFiles(text)) if (!reads.has(file)) reads.set(file, 'shell-heuristic');
+    }
+  }
+  return Array.from(reads, ([path, confidence]) => ({ path, confidence }));
+}
+
 function* skillEvents(name: string, input: unknown, turnIndex: number): Generator<Candidate> {
   if (typeof input !== 'object' || !input) return;
   const args = input as Record<string, unknown>;
@@ -173,11 +239,7 @@ function* skillEvents(name: string, input: unknown, turnIndex: number): Generato
   if (name.toLowerCase() === 'skill' && typeof skill === 'string') {
     yield { load: { type: 'skill_load', skillName: skill.split(':').at(-1)!, source: 'native-event', turnIndex } };
   }
-  const sources: ReadSegment[] = /^(read_file|read|Read|readFile)$/.test(name)
-    ? [args.Path ?? args.file_path ?? args.filePath ?? args.path].flatMap((text) => typeof text === 'string' ? [{ text }] : [])
-    : /^(command_execution|bash|shell|execute)$/i.test(name) && typeof args.command === 'string'
-      ? readCommandSegments(args.command)
-      : [];
+  const sources = readSources(name, args);
   const pattern = /((?:[^\s"']*[\\/])?([^\\/\s"']+)[\\/]SKILL\.md)(?=$|[\s"';|&])/gi;
   for (const { text, match: mode } of sources)
     for (const match of text.matchAll(pattern))
@@ -262,25 +324,26 @@ export function pendingSkills(turnIndex: number) {
   };
 }
 
-export function usage(raw: Record<string, unknown> = {}): Usage {
-  const result: Usage = {};
+function count(n: unknown): number | undefined {
+  return nonNegativeNumber(n) ? n : undefined;
+}
+
+export function usage(raw: Record<string, unknown> = {}, driver?: EvalDriverId): Usage {
   const cost = raw.cost && typeof raw.cost === 'object' ? raw.cost : undefined;
   const usd = cost && (!('currency' in cost) || cost.currency == null || cost.currency === 'USD')
     ? ('total' in cost ? cost.total : undefined) ?? ('amount' in cost ? cost.amount : undefined)
     : undefined;
+  const total = driver === 'codex' ? count(raw.input_tokens) : undefined;
+  const cacheReadTokens = count(raw.cached_input_tokens ?? raw.cachedReadTokens ?? raw.cache_read_input_tokens ??
+    raw.cacheRead ?? raw.cacheReadTokens);
+  const uncachedInputTokens = total === undefined
+    ? count(raw.uncachedInputTokens ?? raw.inputTokens ?? raw.input_tokens ?? raw.input)
+    : Math.max(0, total - (cacheReadTokens ?? 0));
   const fields = {
-    inputTokens: raw.inputTokens ?? raw.input_tokens ?? raw.input,
-    outputTokens: raw.outputTokens ?? raw.output_tokens ?? raw.output,
-    thinkingTokens: raw.thoughtTokens ?? raw.thinking_tokens ?? raw.reasoning_output_tokens ?? raw.thinkingTokens,
-    cacheReadTokens:
-      raw.cachedReadTokens ??
-      raw.cache_read_input_tokens ??
-      raw.cached_input_tokens ??
-      raw.cacheRead ??
-      raw.cacheReadTokens,
-    costUsd: raw.total_cost_usd ?? raw.costUsd ?? usd,
+    uncachedInputTokens, cacheReadTokens,
+    outputTokens: count(raw.outputTokens ?? raw.output_tokens ?? raw.output),
+    thinkingTokens: count(raw.thoughtTokens ?? raw.thinking_tokens ?? raw.reasoning_output_tokens ?? raw.thinkingTokens),
+    costUsd: count(raw.total_cost_usd ?? raw.costUsd ?? usd),
   };
-  for (const [key, n] of Object.entries(fields))
-    if (typeof n === 'number' && n >= 0) result[key as keyof Usage] = n;
-  return result;
+  return Object.fromEntries(Object.entries(fields).filter(([, n]) => n !== undefined));
 }

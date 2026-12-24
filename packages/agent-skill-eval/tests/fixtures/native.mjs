@@ -23,7 +23,23 @@ const final =
 const command = 'cat /x/demo/SKILL.md /x/second/SKILL.md /x/demo/SKILL.md';
 if (id === 'codex') {
   send({ type: 'thread.started', thread_id: 'tid' });
-  if (prompt === 'compound-tail') {
+  if (prompt === 'overlap' || prompt === 'standalone') {
+    const tool = (id, tool, args) => send({ type: 'item.completed', item: { id, type: 'tool_call', tool, arguments: args } });
+    tool('placeholder', 'exec');
+    if (prompt === 'overlap') {
+      send({ type: 'item.completed', item: {
+        id: 'cmd', type: 'command_execution', command: "cat 'a b.txt' file.md; sed -n '1,3p' file.md", exit_code: 0,
+      } });
+      tool('empty', 'exec', {});
+      tool('shared', 'exec', {});
+      send({ type: 'item.completed', item: { id: 'shared', type: 'command_execution', command: 'ls', exit_code: 0 } });
+      tool('actual', 'exec', { command: 'pwd' });
+      tool('read', 'Read', { file_path: 'file.md' });
+      tool('other', 'read_file', { path: process.env.OPENAI_API_KEY + '/private' });
+      tool('img', 'view_image', { path: 'sample.png' });
+      tool('skill', 'skills.read', { name: 'demo' });
+    }
+  } else if (prompt === 'compound-tail') {
     for (const [id, file] of [['real', '.agents/skills/demo/SKILL.md'], ['other', 'sample/SKILL.md']]) {
       send({
         type: 'item.completed',
@@ -66,7 +82,7 @@ if (id === 'codex') {
     send({ type: 'item.completed', item: { id: 'a', type: 'command_execution', command, exit_code: 0 } });
   }
   send({ type: 'item.completed', item: { type: 'agent_message', text: final } });
-  send({ type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 4 } });
+  send({ type: 'turn.completed', usage: { input_tokens: 712, cached_input_tokens: 700, output_tokens: 4 } });
 } else if (id === 'pi') {
   send({ type: 'session', id: 'p' });
   if (!args.includes('--no-tools')) {

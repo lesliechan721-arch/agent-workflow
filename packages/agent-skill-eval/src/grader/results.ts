@@ -1,4 +1,5 @@
 import type {
+  EffectiveEndpointSummary,
   EvalDriverEvent,
   Usage,
   EvalJudgeIdentity,
@@ -21,6 +22,10 @@ export interface Observation {
   streamComplete: boolean;
   truncatedByStopPolicy: boolean;
 }
+export interface FileRead {
+  path: string;
+  confidence: 'exact' | 'shell-heuristic';
+}
 export interface TrialMeta extends Observation {
   caseKey: string;
   caseExecutionDigest: string;
@@ -32,10 +37,14 @@ export interface TrialMeta extends Observation {
   requestedModel: string | null;
   requestedEffort?: string | null;
   observedModel: string | null;
+  endpointChannel?: EffectiveEndpointSummary['channel'];
   isolation: IsolationLevel;
   stopPolicy: EvalCaseV1['stopPolicy'];
   stopReason: TurnEnd['stopReason'];
   timing: { startedAt: string; durationMs: number };
+  usageNormalized?: boolean;
+  toolCallCount?: number;
+  fileReads?: readonly FileRead[];
   executionUsage: Usage;
   userSimulator?: EvalJudgeIdentity;
   usage?: { userSimulator: Usage };

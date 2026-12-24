@@ -50,7 +50,7 @@ console.log('{"type":"turn.completed"}');
     vi.stubEnv('CUSTOM_GATEWAY', 'custom-env-value');
     vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
     try {
-      await runPlan(path.join(cwd, 'plan.json'), out);
+      await runPlan(path.join(cwd, 'plan.json'), out, { noPricingFetch: true });
       const [ref] = JSON.parse(await fs.readFile(path.join(out, 'trials.json'), 'utf8'));
       for (const file of [
         'trajectory.jsonl',
@@ -126,7 +126,7 @@ it('preserves validated caseKey identities matching credential words and marks u
       },
     ],
   });
-  const grade = await runPlan(path.join(cwd, 'plan.json'), root);
+  const grade = await runPlan(path.join(cwd, 'plan.json'), root, { noPricingFetch: true });
   expect(grade.trials).toHaveLength(1);
   expect(grade.trials[0]!.caseKey).toBe('token::alpha');
   expect(grade.trials[0]!.status).toBe('unscored');

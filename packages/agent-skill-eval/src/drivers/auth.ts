@@ -1,10 +1,11 @@
-import { resolveAcpPreset } from '../validate.js';
+import { isRecord, resolveAcpPreset } from '../validate.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
-import { ensure, envValue, json, noLinks } from '../common.js';
-import type { EvalAgentRef, IsolationLevel, EvalSessionRequest } from '../types.js';
-import type { Sandbox } from '../runner/environment.js';
+import { digest, ensure, envValue, json, noLinks } from '../common.js';
+import { sensitiveText } from '../secrets.js';
+import type { EffectiveEndpointSummary, EvalAgentRef, IsolationLevel, EvalSessionRequest } from '../types.js';
+import { redactor, type Sandbox } from '../runner/environment.js';
 import { codexProvider } from './codex-provider.js';
 import { piModels } from './pi-models.js';
 
@@ -371,4 +372,110 @@ export async function prepareAuth(
     return level;
   }
   return 'strict';
+}
+
+type Channel = EffectiveEndpointSummary['channel'];
+
+function endpoint(
+  id: string | undefined, channel: Channel, baseUrl?: string, secrets: readonly string[] = [],
+) {
+  const sensitive = (value: string) => sensitiveText.test(value) ||
+    secrets.some(secret => secret && value.toLowerCase().includes(secret.toLowerCase()));
+  const provider = id && /^[\w.-]+$/.test(id) && !sensitive(id) ? id : null;
+  const url = baseUrl && URL.canParse(baseUrl) ? new URL(baseUrl) : null;
+  const http = url?.host && ['http:', 'https:'].includes(url.protocol) ? url : null;
+  const local = http && /^(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|.+\.local)\.?$/i.test(http.hostname);
+  const effectiveEndpoint: EffectiveEndpointSummary = {
+    provider, channel: local ? 'local-proxy' : channel,
+    baseUrlHost: http && !sensitive(http.host) ? http.origin : null,
+  };
+  // Only the digest binds the service route. Never persist URL credentials, query or fragment.
+  const redact = redactor([...secrets]);
+  const route = http && http.pathname.split('/').map(redact).join('/');
+  const endpointDigest = digest([provider, effectiveEndpoint.channel, http && redact(http.origin), route]);
+  return { effectiveEndpoint, endpointDigest };
+}
+
+async function loginData(dir: string | undefined, name: string): Promise<Record<string, unknown>> {
+  if (!dir) return {};
+  const file = path.join(dir, name);
+  if (!(await exists(file))?.isFile()) return {};
+  await noLinks(file);
+  const data = await json(file);
+  return isRecord(data) ? data : {};
+}
+
+export async function resolveEffectiveEndpoint(
+  agent: EvalAgentRef, host: NodeJS.ProcessEnv = process.env,
+): Promise<EffectiveEndpointSummary> {
+  return (await resolveEndpoint(agent, host)).effectiveEndpoint;
+}
+
+async function resolveEndpoint(agent: EvalAgentRef, host: NodeJS.ProcessEnv) {
+  const { driver, model = '' } = agent;
+  if (driver === 'acp') {
+    const preset = resolveAcpPreset(agent);
+    switch (preset) {
+      case 'agy': return endpoint(preset, 'oauth');
+      case 'custom': return endpoint(undefined, 'unknown');
+      case 'opencode': return endpoint(preset, providerKeys(host).length ? 'api-key' : 'unknown');
+      case 'copilot': {
+        const auth = await copilotAuth(host).catch(() => undefined);
+        return endpoint(preset, auth?.kind === 'token' ? 'api-key' : auth?.kind === 'keychain' ? 'oauth' : 'unknown');
+      }
+    }
+  }
+  const [dir, name] = credentialFile(driver, host);
+  const login = await loginData(dir, name).catch((): Record<string, unknown> => ({}));
+  const secrets: string[] = [];
+  collectCredentials(login, secrets);
+  for (const [key, value] of Object.entries(host))
+    if (value && allowedEnv[driver].test(key) && secretEnv.test(key)) secrets.push(value);
+  const get = (key: string) => envValue(host, key)?.trim() || undefined;
+  if (driver === 'codex') {
+    const config = await readCodexProvider(dir, host).catch(() => undefined);
+    const key = config?.credential || get('OPENAI_API_KEY') || get('CODEX_API_KEY') || login.OPENAI_API_KEY;
+    const oauth = login.tokens || login.auth_mode === 'chatgpt' || login.auth_mode === 'oauth';
+    return endpoint(config?.id ?? 'openai', key ? 'api-key' : oauth ? 'oauth' : 'unknown',
+      config?.baseUrl ?? get('OPENAI_BASE_URL'), secrets.concat(config?.secrets ?? []));
+  }
+  if (driver === 'claude') {
+    const settings = await claudeSettings(host).catch(() => undefined);
+    const field = (name: string) => get(name) ?? envValue(settings?.env ?? {}, name);
+    const key = field('ANTHROPIC_API_KEY') || field('ANTHROPIC_AUTH_TOKEN') || settings?.helper;
+    const oauth = field('CLAUDE_CODE_OAUTH_TOKEN') || login.claudeAiOauth;
+    collectCredentials(settings?.env, secrets);
+    return endpoint('anthropic', key ? 'api-key' : oauth ? 'oauth' : 'unknown', field('ANTHROPIC_BASE_URL'), secrets);
+  }
+
+  const pi = await readPiModels(dir, host).catch(() => undefined);
+  const slash = model.indexOf('/');
+  const prefix = slash > 0 ? model.slice(0, slash) : undefined;
+  const matches = [...(pi?.endpoints ?? [])].filter(([, group]) => group.models.has(model));
+  const known = new Set(Object.keys(login).filter(key => isRecord(login[key])));
+  for (const key of Object.keys(host)) {
+    if (!allowedEnv.pi.test(key) || !host[key]?.trim()) continue;
+    const vendor = key.split('_')[0].toLowerCase();
+    known.add(vendor === 'gemini' ? 'google' : vendor);
+  }
+  // A slash may be part of the model ID itself. Prefer a configured provider,
+  // then a unique full ID match. Never borrow an arbitrary provider's credentials.
+  const provider = prefix && pi?.endpoints.has(prefix) ? prefix
+    : matches.length === 1 ? matches[0][0] : prefix ?? (known.size === 1 ? [...known][0] : undefined);
+  const group = provider ? pi?.endpoints.get(provider) : undefined;
+  const auth = provider && Object.hasOwn(login, provider) ? login[provider] : undefined;
+  const oauth = isRecord(auth) && (auth.type === 'oauth' || auth.access);
+  const envKey = provider && provider.toUpperCase() + '_API_KEY';
+  const key = group?.credential || (isRecord(auth) && (auth.type === 'api_key' || auth.key)) ||
+    (envKey && allowedEnv.pi.test(envKey) && get(envKey)) || (provider === 'google' && get('GEMINI_API_KEY'));
+  const baseUrl = group?.models.get(provider === prefix ? model.slice(slash + 1) : model) ?? group?.baseUrl;
+  return endpoint(provider, oauth ? 'oauth' : key ? 'api-key' : 'unknown', baseUrl, secrets.concat(pi?.secrets ?? []));
+}
+
+// Codex receives the isolated provider configuration, never the host's OPENAI_BASE_URL.
+export function sessionEndpoint(agent: EvalAgentRef) {
+  const host = agent.driver === 'codex'
+    ? Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'OPENAI_BASE_URL'))
+    : process.env;
+  return resolveEndpoint(agent, host);
 }

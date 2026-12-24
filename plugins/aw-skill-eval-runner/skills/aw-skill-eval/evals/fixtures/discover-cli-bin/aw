@@ -13,7 +13,7 @@ if (rawArgs[0] !== 'dev' || rawArgs[1] !== 'eval') {
 const args = rawArgs.slice(2);
 const hasModels = args.includes('--models');
 const passthroughCommands = new Set([
-  'cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'compare', 'report', 'version',
+  'cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'compare', 'status', 'pricing', 'report', 'version',
 ]);
 
 if (args.includes('--help') || args.includes('-h')) {
@@ -23,17 +23,20 @@ if (args.includes('--help') || args.includes('-h')) {
         'version [--json]',
         'cases validate <suite...> [--suite FILE...] [--json]',
         'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
-        'doctor [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
+        'status DIR [--json]',
+        'pricing sync [--source <url-or-preset>] [--config FILE] [--json]',
+        'pricing show [--config FILE | --no-config] [--json]',
+        'doctor [--probe <spec-or-preset> | --agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
         'config show [--config FILE | --no-config] [--json]',
         'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
         'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
         'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
         'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR] [--dry-run] [--json]',
-        'regrade DIR [--concurrency <n>] [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade ID] [--dry-run] [--json]',
-        'compare <run-dir> [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] (--out <new-dir> | --dry-run) [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
-        'report DIR [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal] [--json]',
-      ],
+        'run [--plan FILE] [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR | --resume DIR [--retry-errors]] [--no-pricing-fetch] [--dry-run] [--json]',
+        'regrade DIR [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade ID] [--dry-run] [--json]',
+        'compare [<run-dir>] [--resume <dir-or-id> [--retry-errors]] [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] (--out <new-dir> | --resume <dir> [--retry-errors] | --dry-run) [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
+        'report DIR [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal | --breakdown <dims>...] [--json]'
+      ]
     }) + '\n');
     process.exit(0);
   }
@@ -43,19 +46,53 @@ if (args.includes('--help') || args.includes('-h')) {
     status: 'success',
     data: {
       command: 'dev.eval',
-      commands: [
-        { command: 'dev.eval.materialize', name: 'materialize' },
-        { command: 'dev.eval.cases', name: 'cases', passthroughExitCode: true },
-        { command: 'dev.eval.config', name: 'config', passthroughExitCode: true },
-        { command: 'dev.eval.drivers', name: 'drivers', passthroughExitCode: true },
-        { command: 'dev.eval.doctor', name: 'doctor', passthroughExitCode: true },
-        { command: 'dev.eval.run', name: 'run', passthroughExitCode: true },
-        { command: 'dev.eval.regrade', name: 'regrade', passthroughExitCode: true },
-        { command: 'dev.eval.compare', name: 'compare', passthroughExitCode: true },
-        { command: 'dev.eval.report', name: 'report', passthroughExitCode: true },
-        { command: 'dev.eval.version', name: 'version', passthroughExitCode: true },
+      usage: 'aw dev eval <command> [options]',
+      description: 'Prepare templates and run Skill evaluations',
+      arguments: [],
+      options: [
+        { flags: '-h, --help', description: 'Show command help', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '-j, --json', description: 'Output one JSON result', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '-v, --verbose', description: 'Show additional details', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '-D, --debug', description: 'Write diagnostic logs', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '--log-file <path>', description: 'Write diagnostics to the specified log file', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '--no-color', description: 'Disable ANSI colors', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '--no-progress', description: 'Disable intermediate progress', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] }
       ],
+      commands: [
+        { command: 'dev.eval.materialize', name: 'materialize', description: 'Materialize Workspace plugins for offline evaluation or isolated command execution' },
+        { command: 'dev.eval.cases', name: 'cases', description: 'Validate evaluation suites', passthroughExitCode: true },
+        { command: 'dev.eval.config', name: 'config', description: 'Inspect or manage evaluation presets', passthroughExitCode: true },
+        { command: 'dev.eval.drivers', name: 'drivers', description: 'Inspect evaluation drivers and models', passthroughExitCode: true },
+        { command: 'dev.eval.doctor', name: 'doctor', description: 'Check the evaluation environment', passthroughExitCode: true },
+        { command: 'dev.eval.run', name: 'run', description: 'Preview or run an evaluation plan', passthroughExitCode: true },
+        { command: 'dev.eval.regrade', name: 'regrade', description: 'Score frozen results again', passthroughExitCode: true },
+        { command: 'dev.eval.compare', name: 'compare', description: 'Compare frozen evaluation runs blindly', passthroughExitCode: true },
+        { command: 'dev.eval.status', name: 'status', description: 'Show progress for a run, regrade or comparison', passthroughExitCode: true },
+        { command: 'dev.eval.pricing', name: 'pricing', description: 'Inspect or refresh cached model prices', passthroughExitCode: true },
+        { command: 'dev.eval.report', name: 'report', description: 'Render an evaluation report', passthroughExitCode: true },
+        { command: 'dev.eval.version', name: 'version', description: 'Show the Eval engine version', passthroughExitCode: true }
+      ],
+      resultSchema: {
+        schemaVersion: 2,
+        statuses: [ 'success', 'partial', 'blocked', 'failed' ],
+        exitCodes: { '0': 'success', '1': 'failed', '2': 'invalid arguments', '3': 'blocked', '4': 'partial' },
+        signalExitCodes: { '130': 'SIGINT', '143': 'SIGTERM' }
+      },
+      rules: [ 'Forwarded commands use Eval options, output and exit codes. Use --version to query the Eval engine.' ],
+      effects: [],
+      examples: [
+        [
+          'aw',         'dev',
+          'eval',       'materialize',
+          '--plugin',   'demo',
+          '--platform', 'codex',
+          '--scope',    'project',
+          '--out',      './subject'
+        ]
+      ]
     },
+    diagnostics: [],
+    nextActions: []
   }) + '\n');
   process.exit(0);
 }
@@ -66,7 +103,7 @@ const [cmd, sub] = args;
 if (cmd === 'version' || args.includes('--version')) {
   process.stdout.write(
     args.includes('--json')
-      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'] }) + '\n'
+      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: [ 'aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4' ] }) + '\n'
       : '0.1.0\n',
   );
   process.exit(0);

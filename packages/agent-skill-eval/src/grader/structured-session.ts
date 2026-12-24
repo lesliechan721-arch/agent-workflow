@@ -1,7 +1,8 @@
+import { isRecord } from '../validate.js';
 import { clipDiagnostic, copyTree, ensure, EvalError } from '../common.js';
 import { prepareAuth } from '../drivers/auth.js';
 import { getDriver } from '../drivers/index.js';
-import { outputSchema, type SchemaName } from '../drivers/native.js';
+import { outputSchema, type SchemaName } from '../schemas.js';
 import { sumUsage } from '../metrics/index.js';
 import { sandbox, redactor, scrub } from '../runner/environment.js';
 import type { BlindPairOrderResult, EvalAgentRef, EvalSession, JudgeSafetyLevel, Usage } from '../types.js';
@@ -54,10 +55,6 @@ const parsers: { [K in SchemaName]: (data: Record<string, unknown>) => Outputs[K
   },
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 export function parseStructuredOutput<K extends SchemaName>(schema: K, value: unknown): Outputs[K] {
   ensure(isRecord(value), 'structured output');
   return parsers[schema](value);
@@ -107,7 +104,7 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
   let code = role + 'Failed';
   try {
     const { driver, ...options } = req.agent;
-    const schema = await outputSchema(req.schema);
+    const schema = outputSchema(req.schema);
     await prepareAuth(req.agent, box, secrets);
     session = await getDriver(driver).openSession({
       ...options,

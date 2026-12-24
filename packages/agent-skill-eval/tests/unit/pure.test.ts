@@ -117,6 +117,57 @@ it('uses required errors, failures and unscored in that order', () => {
 });
 
 import { passMetrics, summarize, type GradedTrial } from '../../src/index.js';
+it('selects ITT and a five-error limit by default and validates metric configuration', () => {
+  const base = {
+    schemaVersion: 'aw.eval-plan.v1', suite: 's', trials: 3,
+    targets: [{ id: 't', agent: parseAgent('pi:x'), materializationPlatform: 'generic' }],
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+  };
+  expect(parsePlan(base)).toMatchObject({ metrics: { primary: 'itt' }, failFastConsecutiveErrors: 5 });
+  const options = { metrics: { primary: 'valid', baselineVariant: 'v' }, failFastConsecutiveErrors: 0 };
+  expect(parsePlan({ ...base, ...options })).toMatchObject(options);
+  for (const invalid of [
+    { metrics: { baselineVariant: 'other' } }, { metrics: { primary: 'all' } }, { metrics: { extra: 1 } },
+    ...[-1, 1.5, 2 ** 53, '1'].map(failFastConsecutiveErrors => ({ failFastConsecutiveErrors })),
+  ]) expect(() => parsePlan({ ...base, ...invalid })).toThrow(expect.objectContaining({ code: 'invalidArguments', exit: 2 }));
+});
+
+it('pairs ITT by target and case with the selected baseline, even at the two-thirds boundary', () => {
+  const plan = parsePlan({
+    schemaVersion: 'aw.eval-plan.v1', suite: 's', trials: 3, metrics: { primary: 'valid', baselineVariant: 'base' },
+    targets: ['x', 'y'].map(id => ({ id, agent: parseAgent('pi:x'), materializationPlatform: 'generic' })),
+    variants: ['new', 'base'].map(id => ({ id, subject: { kind: 'none' } })),
+  });
+  const group = (cellId: string, caseKey: string, ...statuses: GradedTrial['status'][]) =>
+    statuses.map((status, i): GradedTrial => ({ caseKey, cellId, status, attempt: i + 1, checks: [], gradingDigest: 'x' }));
+  const rows = [
+    ...group('new__x', 's::1', 'passed', 'error', 'unscored'),
+    ...group('new__y', 's::1', 'failed', 'failed', 'failed'),
+    ...group('new__x', 's::2', 'failed', 'failed'),
+    ...group('new__y', 's::3', 'passed'),
+    ...group('base__x', 's::1', 'passed', 'passed', 'passed'),
+    ...group('base__y', 's::1', 'passed', 'failed', 'failed'),
+    ...group('base__x', 's::2', 'passed', 'passed'),
+  ];
+  const result = summarize(rows, 3, { plan });
+  expect(result).toMatchObject({ primaryMetric: 'valid', plannedCount: 17, completedCount: 15, n: 15, c: 8,
+    completionRate: 15 / 17, ittPassRate: 8 / 17, validPassRate: 8 / 15 });
+  expect(result.cases.slice(0, 4)).toMatchObject([
+    { primaryMetric: 'valid', plannedCount: 3, completedCount: 1, completionRate: 1 / 3, ittPassRate: 1 / 3,
+      validPassRate: 1, baselineIttDelta: expect.closeTo(-2 / 3), dropGeTwoThirds: true },
+    { baselineIttDelta: -1 / 3, dropGeTwoThirds: false },
+    { baselineIttDelta: -1, dropGeTwoThirds: false },
+    { baselineIttDelta: null, dropGeTwoThirds: false },
+  ]);
+  expect(summarize(rows, 3).cases[0]).not.toHaveProperty('baselineIttDelta');
+  const defaultBaseline = summarize(rows, 3, { plan: { ...plan, metrics: undefined } });
+  expect(defaultBaseline.cases[4]).toMatchObject({
+    primaryMetric: 'itt', baselineIttDelta: expect.closeTo(2 / 3), dropGeTwoThirds: false,
+  });
+  expect(summarize([], 1)).toMatchObject({ primaryMetric: 'itt', plannedCount: 0, completedCount: 0,
+    completionRate: null, ittPassRate: null, validPassRate: null, estimatedCostUsd: null, pricingChannel: 'unpriced' });
+});
+
 it('excludes errors, retains coverage, and samples without replacement', () => {
   const rows = (['passed', 'passed', 'failed'] as const).map((status, i): GradedTrial => ({
     status,
@@ -632,8 +683,35 @@ it('keeps frozen simulator usage separate from subject and grading even on trial
     ...meta, meta: { ...meta, diagnostics: [] }, gradingDigest: 'g',
     checks: [{ id: 'j', kind: 'judge-rubric', required: true, checkDigest: 'c', status: 'error', usage: { inputTokens: 7 } }],
   }], 1);
-  const expected = { subject: { inputTokens: 2 }, grader: { inputTokens: 7 }, userSimulator: { inputTokens: 5 } };
+  const expected = { subject: { uncachedInputTokens: 2 }, grader: { uncachedInputTokens: 7 }, userSimulator: { uncachedInputTokens: 5 } };
   expect(summary.userSimulator).toEqual(meta.userSimulator);
   expect(summary.usage).toEqual(expected);
   expect(summary.cases[0].usage).toEqual(expected);
+});
+
+it('separates priced subject tokens and driver cash across endpoint channels', () => {
+  const rows = ['api', 'quota', 'proxy'].map((cellId): GradedTrial => ({
+    cellId, caseKey: 's::1', attempt: 1, checks: [], gradingDigest: 'x', status: 'passed',
+    meta: {
+      caseKey: 's::1', cellId, attempt: 1, caseExecutionDigest: 'x', subjectMaterializationDigest: 'm',
+      driverId: 'pi', driverVersion: null, requestedModel: 'model', observedModel: null, isolation: 'strict',
+      stopPolicy: undefined, stopReason: 'completed', status: 'completed', cleanupConfirmed: true, diagnostics: [],
+      timing: { startedAt: '', durationMs: 1 }, executionUsage: { costUsd: 1, uncachedInputTokens: 500000 },
+      ...aggregate({ toolTrace: 'complete', skillLoadObservability: 'complete' }, []),
+    },
+  }));
+  const cache = { schemaVersion: 'aw.eval-pricing-cache.v1', fetchedAt: '2026-01-01T00:00:00Z', source: 'test',
+    models: { model: { inputPerMillionUsd: 3, outputPerMillionUsd: 2 } } } as const;
+  const endpoint = { provider: null, baseUrlHost: null };
+  const pricing = { cache, cellEndpoints: {
+    api: { ...endpoint, channel: 'api-key' }, quota: { ...endpoint, channel: 'oauth' },
+    proxy: { ...endpoint, channel: 'local-proxy' },
+  } } as const;
+  const summary = summarize(rows, 1, { pricing });
+  expect(summary).toMatchObject({ costUsd: 1, estimatedCostUsd: 4.5, pricingChannel: 'billed', pricingFetchedAt: cache.fetchedAt });
+  expect(summary.usage.subject.costUsd).toBe(1);
+  expect(rows[1].meta?.executionUsage.costUsd).toBe(1);
+  for (const row of summary.cases.slice(1))
+    expect(row).toMatchObject({ costUsd: null, estimatedCostUsd: 1.5, pricingChannel: 'quota-equivalent' });
+  expect(summarize(rows, 1)).toMatchObject({ costUsd: 3, estimatedCostUsd: null, pricingFetchedAt: null, pricingChannel: 'unpriced' });
 });

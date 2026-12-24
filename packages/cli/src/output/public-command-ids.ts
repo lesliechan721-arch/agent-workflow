@@ -38,6 +38,8 @@ export const EVAL_FORWARD_COMMANDS = {
   run: 'Preview or run an evaluation plan',
   regrade: 'Score frozen results again',
   compare: 'Compare frozen evaluation runs blindly',
+  status: 'Show progress for a run, regrade or comparison',
+  pricing: 'Inspect or refresh cached model prices',
   report: 'Render an evaluation report',
   version: 'Show the Eval engine version',
 } as const;

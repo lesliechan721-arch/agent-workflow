@@ -257,6 +257,36 @@ test('a quote in a regular expression does not hide a later standalone waiver', 
   assert.deepEqual(violations.map(({ line, rule }) => [line, rule]), [[2, 'expired-waiver']]);
 });
 
+test('flags slash-only character classes in regex literals and static RegExp patterns', (t) => {
+  const root = makeFixture(t, {
+    'scripts/example.mjs': String.raw`const a = /[\/]/;
+const b = /[\/]+/;
+const c = /[/]/;
+const d = new RegExp('[\\/]');
+const e = RegExp('[/]');
+const f = /^[\/]/;`,
+  });
+  const { violations } = checkCrossOsPaths({ root });
+  assert.deepEqual(violations.map(hit => hit.line), [1, 2, 3, 4, 5, 6]);
+  for (const hit of violations) {
+    assert.equal(hit.rule, 'slash-only-char-class');
+    assert.ok(hit.message.includes(String.raw`[\\/]`));
+  }
+});
+
+test('allows portable classes, plain slashes, examples and waived slash-only classes', (t) => {
+  const root = makeFixture(t, {
+    'scripts/example.test.mjs': String.raw`
+const portable = [/[\\/]/, /[\\\/]/, new RegExp('[\\\\/]')];
+const other = [/[^\/]/, /\//g, /https?:\/\//, /\[\/]/, /[[\/]/];
+const sample = '/[\/]/'; // new RegExp('[/]')
+const a = /[/]/; // cross-os-path-ok: fixture (remove-when: migrated)
+// cross-os-path-ok: fixture (remove-when: migrated)
+const b = RegExp('[/]');`,
+  });
+  assert.deepEqual(checkCrossOsPaths({ root }).violations, []);
+});
+
 test('flags bare startsWith("..") and missing isAbsolute on path.relative() containment checks', (t) => {
   const root = makeFixture(t, {
     'packages/cli/src/bad.ts': [

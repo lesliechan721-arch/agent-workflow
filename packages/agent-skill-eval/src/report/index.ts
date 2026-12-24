@@ -1,11 +1,14 @@
+import path from 'node:path';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { ensure, EvalError, json, safePath, segment } from '../common.js';
 import type { Grade } from '../grader/index.js';
+import type { ResolvedSuite } from '../suite/index.js';
 import { assertAnonymous, checkedPath, type Comparison, type RevealMap } from '../compare/index.js';
 import type {
   AnonymousComparisonPair, AnonymousComparisonSummary, BlindComparisonReport, ComparisonItem,
+  CompareBreakdownDimension, CompareBreakdownRow, RevealedSide,
 } from '../types.js';
-import { bool, content, integer, list, one, shape, string, unique } from '../validate.js';
+import { bool, content, integer, list, nonNegativeNumber, one, shape, string, unique } from '../validate.js';
 
 export async function loadGrade(root: string, id: string): Promise<Grade> {
   const grade = await json<Grade>(await safePath(root, 'grades/' + segment(id) + '/grade.json'));
@@ -17,8 +20,13 @@ type RevealableReport = Omit<BlindComparisonReport, 'blindOnly'> & { blindOnly: 
 type ComparisonReport = BlindComparisonReport | RevealableReport;
 const title = 'A/B 双盲对比';
 const count = integer(0);
-const usage = shape(Object.fromEntries(['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'costUsd']
-  .map((key) => [key + '?', (v: unknown) => ensure(Number.isFinite(v), 'usage')])));
+const amount = (v: unknown) => ensure(nonNegativeNumber(v), 'usage');
+const usage = shape({
+  'inputTokens?': amount, 'uncachedInputTokens?': amount, 'outputTokens?': amount,
+  'thinkingTokens?': amount, 'cacheReadTokens?': amount, 'costUsd?': amount,
+  'estimatedCostUsd?': v => v === null || amount(v),
+  'pricingChannel?': one('billed', 'quota-equivalent', 'unpriced'),
+});
 const summaryShape = shape({
   totalPairs: count, validPairs: count, decisivePairs: count, ties: count, positionBiasCount: count,
   errorPairs: count, skippedPairs: count,
@@ -67,14 +75,14 @@ function comparisonItem(pair: AnonymousComparisonPair, map?: RevealMap): Compari
   const winners = { A: '候选甲胜出', B: '候选乙胜出', tie: '平局', error: '评判出错' };
   ensure(Object.hasOwn(winners, pair.winner), 'comparison winner');
   return {
-    id: segment(pair.pairId), caseKey: pair.caseKey, caseTitle: pair.caseTitle ?? pair.caseKey,
+    id: pair.pairId, caseKey: pair.caseKey, caseTitle: pair.caseTitle ?? pair.caseKey,
     winner: pair.winner, winnerText: winners[pair.winner], positionBiasDetected: pair.positionBiasDetected,
     summary: ['第 ' + pair.attempt + ' 次 · ' + pair.summary, ...orders, ...pair.keyDifferences].join('\n'),
     revealable: !!origin, sideA: side('sideA'), sideB: side('sideB'),
   };
 }
 
-export async function buildComparisonReport(directory: string, noReveal = false): Promise<ComparisonReport> {
+async function loadComparison(directory: string, noReveal: boolean) {
   const dir = await checkedPath(directory);
   const data = await json<Comparison>(await safePath(dir, 'comparison.json'));
   ensure(data.schemaVersion === 'aw.eval-compare.v1' && Array.isArray(data.pairs), 'comparison version');
@@ -84,8 +92,17 @@ export async function buildComparisonReport(directory: string, noReveal = false)
   ensure(data.pairs.length === summary.totalPairs, 'comparison pair count');
   const map = noReveal ? undefined : await json<RevealMap>(await safePath(dir, 'reveal-map.json'));
   ensure(noReveal || map?.schemaVersion === 'aw.eval-compare-reveal.v1', 'reveal map version');
+  unique(data.pairs.map(pair => segment(pair.pairId)));
+  return { dir, data, map, summary };
+}
+
+export async function buildComparisonReport(directory: string, noReveal = false): Promise<ComparisonReport> {
+  return comparisonReport(await loadComparison(directory, noReveal));
+}
+
+function comparisonReport({ data, map, summary }: Awaited<ReturnType<typeof loadComparison>>): ComparisonReport {
+  const noReveal = !map;
   const comparisons = data.pairs.map((pair) => comparisonItem(pair, map));
-  unique(comparisons.map(({ id }) => id));
   const report: ComparisonReport = {
     mode: 'compare-only', blindOnly: noReveal, compareTitle: title, summary, comparisons,
   };
@@ -93,11 +110,120 @@ export async function buildComparisonReport(directory: string, noReveal = false)
   return report;
 }
 
+export function exactTwoSidedSignTestPValue(winsA: number, winsB: number): number | null {
+  const n = winsA + winsB;
+  ensure([winsA, winsB, n].every(x => Number.isSafeInteger(x) && x >= 0), 'sign test counts');
+  if (!n) return null;
+  const k = Math.min(winsA, winsB);
+  if (k === Math.floor(n / 2)) return 1;
+  let p = 2 ** (1 - n);
+  let logC = 0;
+  for (let i = 1; i <= k; i++) {
+    logC += Math.log(n - i + 1) - Math.log(i);
+    p += 2 * Math.exp(logC - n * Math.LN2);
+  }
+  return Math.min(1, p);
+}
+
+export function parseBreakdownDims(raw: string | readonly string[]): CompareBreakdownDimension[] {
+  const dims = new Set<CompareBreakdownDimension>();
+  for (const arg of typeof raw === 'string' ? [raw] : raw) {
+    string(arg);
+    for (const part of arg.split(',')) {
+      const dim = part.trim();
+      ensure(dim === 'suite' || dim === 'tag' || dim === 'explicitSkill', '--breakdown. Choose suite, tag or explicitSkill.');
+      dims.add(dim);
+    }
+  }
+  ensure(dims.size, '--breakdown. Specify at least one dimension.');
+  return [...dims];
+}
+
+function sourceWinner(pair: AnonymousComparisonPair, reveal: RevealMap): 'winsA' | 'winsB' | 'ties' | 'errorPairs' {
+  const sides = reveal.pairs[pair.pairId];
+  ensure(sides?.sideA && sides.sideB, 'reveal mapping');
+  const index = (side: RevealedSide) => reveal.sources.findIndex(source =>
+    source.runLabel === side.runLabel && source.cellId === side.cellId &&
+    source.variant === side.variant && source.target === side.target);
+  const a = index(sides.sideA);
+  const b = index(sides.sideB);
+  ensure(a >= 0 && b >= 0 && a !== b, 'reveal sources. Restore the original reveal map.');
+  if (pair.winner === 'error') return 'errorPairs';
+  if (pair.winner === 'tie') return 'ties';
+  ensure(pair.winner === 'A' || pair.winner === 'B', 'comparison winner');
+  return (pair.winner === 'A' ? a : b) === 0 ? 'winsA' : 'winsB';
+}
+
+export async function buildComparisonBreakdown(
+  directory: string, dims: readonly CompareBreakdownDimension[], options: { noReveal?: boolean; runDir?: string } = {},
+): Promise<CompareBreakdownRow[]> {
+  if (options.noReveal) throw new EvalError('invalidArguments', '--breakdown cannot be used with --no-reveal.', 2);
+  const dimensions = parseBreakdownDims(dims);
+  return (await buildBreakdownReport(directory, dimensions, options.runDir)).breakdown;
+}
+
+export async function buildBreakdownReport(
+  directory: string, dimensions: readonly CompareBreakdownDimension[], runDir?: string,
+) {
+  const loaded = await loadComparison(directory, false);
+  const { dir, data, map } = loaded;
+  ensure(map && Array.isArray(map.sources) && map.sources.length === 2, 'reveal sources');
+  const sources = map.sources.map(({ runLabel, cellId, label, variant, target }) => {
+    for (const value of [runLabel, cellId, label, variant, target]) string(value);
+    return { runLabel, cellId, label, variant, target };
+  });
+  let metadata = map.caseMetadata;
+  if (!metadata && dimensions.some(dim => dim !== 'suite')) {
+    const parent = path.dirname(dir);
+    const run = runDir ?? (path.basename(parent) === 'comparisons' ? path.dirname(parent) : undefined);
+    if (run) {
+      const suites = await json<ResolvedSuite[]>(await safePath(await checkedPath(run), 'suites.snapshot.json'));
+      metadata = Object.fromEntries(suites.flatMap(s => s.cases.map(c => [c.caseKey, c])));
+    }
+  }
+  const groups = dimensions.map(dimension => ({ dimension, rows: new Map<string, CompareBreakdownRow>() }));
+  for (const pair of data.pairs) {
+    const winner = sourceWinner(pair, map);
+    const [suite, id, extra] = pair.caseKey.split('::');
+    ensure(suite && id && extra === undefined, 'case key');
+    const c = metadata?.[pair.caseKey];
+    if (c?.tags !== undefined) list(string)(c.tags);
+    if (c?.explicitSkill !== undefined) string(c.explicitSkill);
+    for (const { dimension, rows } of groups) {
+      // Older standalone comparisons lack case metadata. Never infer an implicit skill from missing evidence.
+      if (!c && dimension !== 'suite') continue;
+      const keys = dimension === 'suite' ? [suite] :
+        dimension === 'tag' ? new Set(c?.tags) : [c?.explicitSkill ?? '(implicit)'];
+      for (const key of keys) {
+        let row = rows.get(key);
+        if (!row) {
+          row = { dimension, key, totalPairs: 0, validPairs: 0, winsA: 0, winsB: 0, ties: 0, errorPairs: 0,
+            netWinRate: null, signTestPValue: null };
+          rows.set(key, row);
+        }
+        row[winner]++;
+        row.totalPairs++;
+      }
+    }
+  }
+  const breakdown = groups.flatMap(({ rows }) => [...rows.values()].map(row => {
+    row.validPairs = row.winsA + row.winsB + row.ties;
+    row.netWinRate = row.validPairs ? (row.winsB - row.winsA) / row.validPairs : null;
+    row.signTestPValue = exactTwoSidedSignTestPValue(row.winsA, row.winsB);
+    return row;
+  }));
+  return { ...comparisonReport(loaded), sources, breakdown };
+}
+
 export async function readRunComparison(runDir: string, id: string | undefined, noReveal: boolean): Promise<ComparisonReport> {
+  return buildComparisonReport(await runComparisonDirectory(runDir, id, noReveal), noReveal);
+}
+
+export async function runComparisonDirectory(runDir: string, id: string | undefined, noReveal: boolean) {
   const root = await checkedPath(runDir);
   const dir = await safePath(root, 'comparisons');
   if (id !== undefined)
-    return buildComparisonReport(await safePath(dir, segment(id)), noReveal);
+    return safePath(dir, segment(id));
   const entries = await readDirectoryEntries(dir).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
     throw error;
@@ -105,7 +231,9 @@ export async function readRunComparison(runDir: string, id: string | undefined, 
   const ids = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
   for (const id of ids.sort().reverse()) {
     try {
-      return await buildComparisonReport(await safePath(dir, segment(id)), noReveal);
+      const candidate = await safePath(dir, segment(id));
+      await buildComparisonReport(candidate, noReveal);
+      return candidate;
     } catch (error) {
       // Auto-discovery skips incomplete or unsupported comparisons. An explicit ID fails closed.
       if (error instanceof EvalError || error instanceof SyntaxError || error instanceof TypeError ||
@@ -117,24 +245,31 @@ export async function readRunComparison(runDir: string, id: string | undefined, 
 }
 
 export function terminalTable(grade: Grade): string {
+  const itt = grade.summary.primaryMetric === 'itt';
+  const costs = grade.summary.costUsd != null || grade.summary.estimatedCostUsd != null;
+  const money = (value: number | null) => value == null ? '—' : String(value);
   const lines = [
-    'Cell\t请求模型\t通过率\tpass@' +
-      grade.summary.k +
-      '\tpass^' +
-      grade.summary.k +
-      '\t有效题\t短路\t未评分\t错误\t中位耗时\t隔离',
+    ['Cell', '请求模型', itt ? 'ITT通过率' : '有效通过率', '完成率', itt ? '有效通过率' : 'ITT通过率',
+      'pass@' + grade.summary.k, 'pass^' + grade.summary.k, '有效题', '短路', '未评分', '错误', '中位耗时', '隔离',
+      ...(costs ? ['现金(USD)', '等价估算(USD)'] : [])].join('\t'),
   ];
-  const pct = (value: number | null) => (value === null ? '—' : (100 * value).toFixed(1) + '%');
+  const pct = (value: number | null) => (value == null ? '—' : (100 * value).toFixed(1) + '%');
+  const rate = (value: number | null, count: number, total: number) =>
+    total == null ? '—' : pct(value) + ' (' + count + '/' + total + ')';
   const targets = new Map<string, string>();
   for (const { cellId, meta } of grade.trials)
     if (meta && !targets.has(cellId))
       targets.set(cellId, (meta.requestedModel || '默认') + (meta.requestedEffort ? '@' + meta.requestedEffort : ''));
   for (const [id, s] of Object.entries(grade.cells)) {
+    const intention = rate(s.ittPassRate, s.c, s.plannedCount);
+    const valid = rate(s.validPassRate, s.c, s.n);
     lines.push(
       [
         id,
         targets.get(id) ?? '—',
-        pct(s.validPassRate) + ' (' + s.c + '/' + s.n + ')',
+        itt ? intention : valid,
+        rate(s.completionRate, s.completedCount, s.plannedCount),
+        itt ? valid : intention,
         pct(s.passAtK),
         pct(s.passPowerK),
         s.eligibleCases + '/' + s.totalCases,
@@ -143,6 +278,7 @@ export function terminalTable(grade: Grade): string {
         s.errorCount,
         s.medianDurationMs === null ? '—' : s.medianDurationMs + 'ms',
         s.hostShared ? '⚠ host-shared' : '',
+        ...(costs ? [money(s.costUsd), money(s.estimatedCostUsd)] : []),
       ].join('\t'),
     );
   }

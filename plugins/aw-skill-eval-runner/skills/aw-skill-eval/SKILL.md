@@ -1,28 +1,24 @@
 ---
 name: aw-skill-eval
 description: >-
-  校验 aw.eval-suite.v1 套件、物化或排查 Eval 插件变体与单 Skill 消融、查看/管理 Skill Eval 预设或诊断评测驱动、执行跨宿主 Skill 评测/分档消融对照/离线重评/匿名盲评对比/结果解读，或对冻结评测异常归因时使用。不用于运行普通单元/集成测试或项目自有 evals 目录离线单测、验证评测 CLI 自身构建与运行面，也不用于编写、修改或只读评审 Skill 与 Eval 用例资产。
-compatibility: 需要支持 aw.skill-eval.v6 的 aw（配套内置 @lesliechan721/agent-skill-eval >=0.1.0），或在无 AW 环境中独立安装 aw-skill-eval。
+  校验 aw.eval-suite.v1 套件、物化或排查 Eval 插件变体与单 Skill 消融、查看/管理 Skill Eval 预设或诊断评测驱动、执行或续跑跨宿主 Skill 评测、分档消融对照、离线重评与匿名盲评，查询进度与费用，或解读冻结结果、归因异常与复核评测决策时使用。不用于运行普通单元/集成测试或项目自有 evals 目录离线单测、验证评测 CLI 自身构建与运行面，也不用于编写、修改或只读评审 Skill 与 Eval 用例资产。
+compatibility: 需要支持 aw.skill-eval.v7 的 aw（配套内置 @lesliechan721/agent-skill-eval >=0.1.0），或在无 AW 环境中独立安装支持 aw.eval-cli.v4 的 aw-skill-eval。
 metadata:
-  short-description: 校验套件、管理预设、预演与授权执行跨宿主 Skill Eval、离线重评、匿名盲评对比及异常归因
+  short-description: 预演、执行与续跑 Skill Eval，查进度与费用，离线重评、匿名盲评、异常归因与决策复核
 ---
 
 # AW Skill Eval
 
-Skill Eval 工作流入口：负责 `aw.eval-suite.v1` 套件校验、驱动与用户预设查看/管理、跑前 `--dry-run` 预演决策卡与授权把关、跨宿主评测执行（`run` / `regrade` / `compare` / `report`）及冻结产物异常归因（`triage`）。底层 schema、告警检测、摘要计算、分档展开、预演核算与运行一律交给公开 CLI（优先 `aw dev eval`），不在对话或临时脚本中复制其实现。
-
-评测与归因期间，被测 Skill 与用例文件保持只读；不为通过评测而修改用例、Oracle 或目标 Skill。
+套件校验、摘要、预演核算、执行与统计一律走公开 CLI。不要在对话或临时脚本中复制实现。评测与归因期间只读被测 Skill、用例和 Oracle。
 
 ## 1. 按请求选择完成点
 
-| 请求意图 | 核心动作与完成点 | 按需读取 |
+| 用户要什么 | 做到哪里停 | 按需读取 |
 | --- | --- | --- |
-| 校验套件或排查字段/告警 | 运行 `aw dev eval cases validate`，交付用例键、双摘要与告警后结束；不启动模型 | 字段语义、分档、预设写入、消融与重评对齐读 套件与计划契约（`references/suite-and-plan.md`） |
-| 查看/管理预设、排查驱动/模型或插件物化 | 运行 `aw dev eval config show`、`aw dev eval drivers inspect`（按需加 `--models`）、`aw dev eval doctor`、`aw dev eval materialize` 或经用户明确要求的 `config set-*` / `unset` 后结束 | 预设路径、模型发现、隔离与安全读 执行与安全（`references/execution-and-safety.md`）；预设写入骨架、分档展开与代理语法读 套件与计划契约（`references/suite-and-plan.md`） |
-| 执行评测、按档消融对照、离线重评、匿名盲评对比 | 缺目标/评判/模拟用户时先查预设或探测模型确认 → 执行对应 `--dry-run --json` → 按授权门槛确认 → 运行 `run` / `regrade` / `compare` → 异常时按需 `triage` | 执行与安全（`references/execution-and-safety.md`）；计划、分档、多轮与模拟用户、`regrade` 与 `compare` 单/跨运行规则读 套件与计划契约（`references/suite-and-plan.md`）；需要跑后归因时读 跑后异常归因（`references/triage.md`） |
-| 解读已有结果或归因异常 | 用 `report` 读取冻结结果，盲评遵守第 4 节。环境/工具/隔离/观测故障当场查冻结产物；模糊语义失败、回归或将驱动生产 Skill 修改时按下方独立归因边界处理 | 跑后异常归因（`references/triage.md`） |
-
-已有冻结 `<runDir>` 时直接复用，不重复运行被测 Agent；改评判标准优先走 `regrade`，盲审两组冻结输出优劣优先走 `compare`。
+| 校验套件 | 用 `aw dev eval cases validate` 交付用例键、双摘要与告警，不启动模型 | 排查字段、告警或写预设读 `references/suite-and-plan.md` |
+| 查预设、驱动、定价或物化 | 默认只查。用户明确发起真实工具冒烟才用 `doctor --probe <spec-or-preset>` | 选择探测方式、查隔离与副作用读 `references/execution-and-safety.md` |
+| 查进度或解读结果 | 只查进度用 `status`，已有结果用 `report`，盲评先看第 4 节。只报事实到此结束 | 进度字段读 `references/execution-and-safety.md`，异常归因或决策复核按第 4 节分流 |
+| 运行、续跑、重评或盲评 | 已冻结输出可用时，改判据走 `regrade`，比较两组输出走 `compare`，均不重跑被测模型。先预演并按第 3 节授权 | 实验卡、分档、消融、多轮与冻结对齐读 `references/suite-and-plan.md`，执行、巡检与恢复读 `references/execution-and-safety.md` |
 
 ## 2. 权威公开命令、入口分流与选型不变量
 
@@ -31,7 +27,7 @@ Skill Eval 工作流入口：负责 `aw.eval-suite.v1` 套件校验、驱动与�
 - 仅当环境不存在 `aw` 命令、且任务不依赖 `materialize` 或 `aw-plugins` 变体时，改用独立 `aw-skill-eval ...`；涉及物化或 `aw-plugins` 变体却缺少 `aw` 时，直接报告缺失前置条件并停止。
 - 任一入口返回校验、参数或执行错误时按报错信息处置，**绝不换另一 CLI 入口重试、绕过拒绝或手写回退脚本**（调用方自身传错参数如相对 `--config` 路径可按报错修正后同入口重调；套件、配置或环境失败须 fail-closed 停止）；若当前 `aw` 缺少下列子命令，停止并提示升级 `aw`（无 AW 独立环境则提示升级 `@lesliechan721/agent-skill-eval`）。
 
-始终通过公开 CLI 获取机器事实，绝不自写离线校验脚本或手工计算摘要：
+常用命令如下（预演加 `--dry-run` 且可省略 `--out`；完整参数见对应子命令 `--help`）。真实工具探针和手动同步定价仅按用户明确要求执行。
 
 ```bash
 aw dev eval version --json
@@ -39,14 +35,14 @@ aw dev eval cases validate <suite.json...> --json
 aw dev eval config show [--config <file>] [--no-config] --json
 aw dev eval drivers inspect [driver[/preset][:model[@effort]]] [--models] [--acp-command <arg>...] --json
 aw dev eval doctor [--models] [--config <file>] [--no-config] --json
-aw dev eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json
-aw dev eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] --json
-aw dev eval regrade <run-dir> [--suite <updated.json>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] --dry-run --json
-aw dev eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade <base-id>] --json
-aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--case <key>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json
-aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--case <key>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] --json
-aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] [--case <key>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json
-aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] --out <new-dir> [--case <key>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] --json
+aw dev eval doctor --probe <spec-or-preset> [--config <file>] [--no-config] --json
+aw dev eval pricing show [--config <file>] [--no-config] --json
+aw dev eval pricing sync [--source <url-or-preset>] [--config <file>] --json
+aw dev eval status <dir> --json
+aw dev eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-partial] [--allow-unrestricted-judge] [--no-pricing-fetch] [--dry-run] --json
+aw dev eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--concurrency <n>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade <base-id>] [--dry-run] --json
+aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--case <key>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--concurrency <n>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--dry-run] --json
+aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] --out <new-dir> [--case <key>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--concurrency <n>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--dry-run] --json
 aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --json
 aw dev eval report <run-dir> --compare <id> --no-reveal --json
 aw dev eval report <cmp-dir> --no-reveal --json
@@ -55,15 +51,17 @@ aw dev eval materialize --help
 
 - **`--config <file>` 路径约束**：区别于接受相对路径的 `--plan` / `--suite`，`--config <file>` 须为不含 `..` 且无符号链接的绝对路径（详见 执行与安全（`references/execution-and-safety.md`））。
 - `cases validate` 退出 `0` 即合法，返回用例键、双摘要与告警；非零退出按错误信息报告并停止。
-- **模型选型不变量**：模型 ID 只能来自用户当轮指定、计划文件、用户预设或带 `--models` 的只读探测输出，严禁凭记忆编造。仅当计划或请求缺少目标或评判时，先查 `aw dev eval config show --json`，无可用预设再查 `aw dev eval drivers inspect --models --json` 并向用户确认方案。
+- **模型选型不变量**：模型 ID 只能来自用户当轮指定、计划文件、用户预设或带 `--models` 的只读探测输出，严禁凭记忆编造。仅当计划或请求缺少目标、评判或所需模拟用户时，先查 `aw dev eval config show --json`，无可用预设再查 `aw dev eval drivers inspect --models --json` 并向用户确认方案。
 - **持久写配置授权边界**：仅当用户明确要求保存、修改或删除预设时，才按 套件与计划契约（`references/suite-and-plan.md`）调用 `config set-*` / `unset`；单次运行评测缺预设时不得静默写入用户配置文件。
 - 单独排查多平台物化、单 Skill 消融或可执行托管命令模板时，先查 `aw dev eval materialize --help`；要求 JSON 外壳 `schemaVersion: 2` 且 `status: "success"`。
 
 ## 3. 跑前 `--dry-run` 预演护栏与授权闸门（硬门槛）
 
-启动任何 `run`、`regrade` 或 `compare` 前，**必须先运行对应的 `--dry-run --json`**，不在对话中手算调用量或手工扫描 JSON。
+启动 `run`、`regrade` 或 `compare`（含续跑）前，**必须先按同一条件执行对应的 `--dry-run --json`**。普通体检或预演均不隐式触发真实探针。
 
-**向用户展示预演决策卡**：
+**向用户展示预演决策卡**
+
+- 逐角色核对模型、推理档位、脱敏端点和共享配额。未设推理档位时提醒用户，正式运行将首次联网取价时提前说明。发现错配时说明影响，区分提醒和阻断。
 - 直接消费 `--dry-run --json` 返回的单一事实源 `humanSummary`，用通俗中文向用户传达评测/重评/盲评范围、调用规模（`run` 注明单轮内工具调用可能触发多次底层请求，含模拟用户时单列模拟用户模型与最大额外调用次数；`regrade` 与 `compare` 注明复用冻结结果且不重跑被测模型）、真实外部副作用或档位错配/轨迹泄密提醒，以及阻断或需要确认的原因；不向用户倾倒原始 JSON 键名、内部 schema 名或空项列表，绝不读取或显示凭据值。
 
 **结构化阻断与授权判定（依据 JSON 结构字段，不从自然语言 `humanSummary` 反推）**：
@@ -72,13 +70,23 @@ aw dev eval materialize --help
 - **显式确认**：其余情形（`canAutoAuthorizeForExplicitUserRequest` 为 `false`——含动态多轮/`simulated-user`、超额调用、外部副作用、轨迹摘要或共享认证等，或属于**上游工作流/其他 Skill 组合触发的执行请求**、用户未明示开跑，无论调用量多少均不算用户当轮直接明示执行），必须先展示上述预演决策卡并取得覆盖本次计划、副作用与风险的明确授权后才能正式运行。
 - 隔离冲突、20 次安全离线重评/盲评门槛、受控模拟用户双闸门与非受限评判凭据风险见 执行与安全（`references/execution-and-safety.md`）。
 
-## 4. 执行、报告与跑后异常归因（`triage`）
+**仅预演或未获正式执行授权前零写入**。多用例对照或正式消融获准后、开跑前，按 `references/suite-and-plan.md`「登记实验卡」将 `EXPERIMENT.md` 写入仓外或 Git 已忽略的专属实验目录。不得改动被测 Git 跟踪文件、写脏工作树或写入共享根目录。汇报先写白话名，内部 ID 只放括号，不用卡外代号。
 
-- **不自动重试、不绕过拒绝**：命中配置损坏/敏感拦截、未知预设/档位、宿主隔离冲突、消融校验失败、评判或模拟用户安全不足、或冻结执行条件变更等阻断时，保留原始错误码与恢复选项并停止，严禁擅自追加 `--allow-unrestricted-judge`、`--allow-partial` 或改动用户宿主目录/凭据。
-- **先讲结论和关键异常**。读取 `run`、`regrade`、`compare` 或 `report` 的 `--json` 输出，结合冻结证据，用用户能理解的话说明结果、哪些用例影响判断、原因与尚不确定之处。需要交互式可视化且当前环境已安装时，可按需借助 `explain-clearly`，盲评只传匿名信息。
-- **运行与重评**。给出运行目录、评判版本、生效评判器、各组合有效通过率和实际外部副作用。单列未评分、出错、机械短路数量及共享宿主机或非受限评判提醒，未评分和出错不计入通过率分母。重评时指出相对基线的改判及依据。仅在报告硬阻断故障或用户明确询问时附公开隔离或安全等级、错误码。
-- **盲评交付与不剧透纪律**。未获用户明确要求揭晓前，严禁读取 `reveal-map.json`、推断或披露匿名候选与变体、目标、运行来源的对应关系。`compare` 自身仅输出匿名统计；未获揭晓要求时，查询盲评报告必带 `--no-reveal`（单运行用 `report <run-dir> --compare <id> --no-reveal --json`，跨运行用 `report <cmp-dir> --no-reveal --json`，仅用户明确要求揭晓后才省略 `--no-reveal`）。直接查证只读匿名 `summary.json` 和 `comparison.json`。交付对比目录、生效评判器、匿名结论和告警，说明总对数、分出胜负、平局、位置偏差、出错与跳过对数，不套用通过率。
-- **跑后 `triage` 与独立归因边界**：
-  - 环境、工具、隔离或观测故障（如超时、隔离冲突、观测缺口、脱敏评判报错）允许当场诊断交付；仅含预期的无 Skill / 消融基线失败且不修改生产 Skill 时可直接交付。
-  - 若出现模糊语义失败、跨重评改判、相对基线回归或结果将驱动生产 Skill 修改，须由**独立上下文**（未参与本次被测 Skill 或 Oracle 设计、且未接收作者预设结论）读取 跑后异常归因（`references/triage.md`）完成独立归因：当前上下文满足该条件时可直接执行；否则须另启干净隔离上下文，仅传客观路径与冻结证据，不传作者预设结论。
-  - 若当前上下文不满足上述独立条件且无法另启干净隔离上下文，交付结果**必须显式标注“尚未独立归因”**，且任何消费者在完成独立归因前不得据此修改生产 Skill。
+## 4. 执行、报告与独立归因和决策复核边界
+
+**巡检与恢复**。仅对后台运行的较长批次，在启动约 60–90 秒后按 `references/execution-and-safety.md` 第 3 节用 `status` 做首轮健康巡检并报进度。前台同步运行或批次已结束时直接核对终态，不为巡检额外等待。中断后按该节的 `--resume` 命令和恢复规则仅以原配置预演续跑。遇配置、隔离、安全或冻结条件阻断，保留错误码与恢复选项并停止。禁止自动重试、擅加 `--retry-errors`、`--allow-unrestricted-judge`、`--allow-partial` 或改动宿主目录和凭据。
+
+**运行与重评**。从 JSON 和冻结证据报关键结果、运行目录、评分版本、生效评判器及真实副作用。说明共享宿主或非受限评判风险，单列未评分、出错和机械短路。分角色报运行期用量，分列被测现金与 API 等价估算，缺失标未知。常规成功结果不倾倒内部隔离/安全等级与错误码，仅在硬阻断、风险提醒或用户明确询问时附注。
+
+按 `plan.metrics.primary` 先报主口径，默认全样本通过率（ITT），出错、超时和未评分均留在分母。并列完成率与另一种通过率，分母和多变体逐题对照见 `references/suite-and-plan.md`「主口径与逐题对照」。重评标明改判及依据。
+
+**盲评**。交付对比目录、生效评判器、匿名结果与告警，列总对数、分出胜负、平局、位置偏差、出错和跳过对数，不套用通过率。用户明确要求揭晓前，查盲评报告必带 `--no-reveal`，直接取证只读匿名 `summary.json` 与 `comparison.json`。严禁读取来源映射（含 `reveal-map.json`）、推断或披露匿名候选来源。获准揭晓后才可按 `references/suite-and-plan.md` 做 `report --breakdown <dims>`，禁与 `--no-reveal` 同传。需要交互可视化且已安装时可用 `explain-clearly`，未揭盲只传匿名信息。
+
+**先判用途，再给结论**。纯事实计数、`status`、`cases validate`、驱动排查和冒烟本身不触发独立复核。环境、工具、隔离或观测故障可当场排查。出现模糊语义失败、跨重评改判或相对基线回归，或准备作出以下任一结论（全绿与失败均适用），先按 `references/triage.md` 的独立性、意见复用与中性移交规则完成复核。
+
+1. 裁决预注册门槛通过或失败。
+2. 推荐合入、拒收或回退候选。
+3. 建议追加一轮高成本或付费评测（冒烟除外）。
+4. 据结果驱动修改生产 Skill、用例或 Oracle。
+
+本会话已给过该结论或推荐，即使未参与设计也不能自审。无可用独立意见且无法隔离时，只报事实并标注 **尚未完成独立决策复核**，交用户拍板。每条归因标 `[实测]`、`[推断]` 或 `[未知]`。

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createOrdinaryTempDir, isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { canonicalJson } from '@lesliechan721/aw-plugin-core/skill-digest';
 
@@ -32,6 +32,26 @@ export const sha = (data: string | Buffer) => createHash('sha256').update(data).
 export const digest = (value: unknown) => 'sha256:' + sha(canonicalJson(value));
 export const json = async <T = unknown>(file: string): Promise<T> => JSON.parse(await fs.readFile(file, 'utf8'));
 export const save = (file: string, value: unknown) => fs.writeFile(file, JSON.stringify(value, null, 2) + '\n');
+
+export async function publishPrivateJson(file: string, value: unknown): Promise<void> {
+  const dir = path.dirname(file);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  await noLinks(file);
+  const temp = path.join(dir, '.eval-' + randomUUID());
+  const handle = await fs.open(temp, 'wx', 0o600);
+  let published = false;
+  try {
+    try {
+      await handle.writeFile(JSON.stringify(value, null, 2) + '\n');
+    } finally {
+      await handle.close();
+    }
+    await fs.rename(temp, file);
+    published = true;
+  } finally {
+    if (!published) await fs.rm(temp, { force: true });
+  }
+}
 
 export function segment(name: string): string {
   ensure(
@@ -138,4 +158,16 @@ export async function publish(out: string, fill: (stage: string) => Promise<void
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
   }
+}
+
+// Check each parent before a lexical ".." can erase a symlink from the path.
+export async function checkedPath(input: string): Promise<string> {
+  ensure(typeof input === 'string' && input.trim() && !input.includes('\0'), 'directory');
+  const parts = input.split(process.platform === 'win32' ? /[\\/]/ : '/');
+  for (const [index, part] of parts.entries()) {
+    if (part === '..' && index) await noLinks(parts.slice(0, index).join(path.sep));
+  }
+  const resolved = path.resolve(input);
+  await noLinks(resolved);
+  return resolved;
 }

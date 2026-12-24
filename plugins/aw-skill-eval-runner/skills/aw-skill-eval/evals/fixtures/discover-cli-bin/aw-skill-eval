@@ -9,17 +9,20 @@ if (args.includes('--help') || args.includes('-h')) {
       'version [--json]',
       'cases validate <suite...> [--suite FILE...] [--json]',
       'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
-      'doctor [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
+      'status DIR [--json]',
+      'pricing sync [--source <url-or-preset>] [--config FILE] [--json]',
+      'pricing show [--config FILE | --no-config] [--json]',
+      'doctor [--probe <spec-or-preset> | --agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
       'config show [--config FILE | --no-config] [--json]',
       'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
       'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
       'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
       'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-      'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR] [--dry-run] [--json]',
-      'regrade DIR [--concurrency <n>] [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade ID] [--dry-run] [--json]',
-      'compare <run-dir> [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] (--out <new-dir> | --dry-run) [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
-      'report DIR [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal] [--json]',
-    ],
+      'run [--plan FILE] [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR | --resume DIR [--retry-errors]] [--no-pricing-fetch] [--dry-run] [--json]',
+      'regrade DIR [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade ID] [--dry-run] [--json]',
+      'compare [<run-dir>] [--resume <dir-or-id> [--retry-errors]] [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] (--out <new-dir> | --resume <dir> [--retry-errors] | --dry-run) [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
+      'report DIR [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal | --breakdown <dims>...] [--json]'
+    ]
   }) + '\n');
   process.exit(0);
 }
@@ -30,7 +33,7 @@ const [cmd, sub] = args;
 if (cmd === 'version' || args.includes('--version')) {
   process.stdout.write(
     args.includes('--json')
-      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'] }) + '\n'
+      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: [ 'aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4' ] }) + '\n'
       : '0.1.0\n',
   );
   process.exit(0);

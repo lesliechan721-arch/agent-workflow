@@ -3,8 +3,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  clipDiagnostic, digest, ensure, EvalError, isPathInside, noLinks, publish, safePath, save, segment,
+  checkedPath, clipDiagnostic, digest, ensure, EvalError, isPathInside, publish, publishPrivateJson, safePath, save, segment, sha,
 } from '../common.js';
+import { sessionEndpoint } from '../drivers/auth.js';
+import { optionalJson, trackProgress } from '../runner/progress.js';
+import { clearCheckpoints, matching, snapshot } from '../runner/resume.js';
 import { judgeCapabilities } from '../drivers/index.js';
 import { alignRegrade, judgeIdentity, readTrialMeta, sharedJudge, strictJudging } from '../grader/index.js';
 import { judgeJobs } from '../grader/workers.js';
@@ -51,6 +54,7 @@ export interface RevealMap {
   schemaVersion: 'aw.eval-compare-reveal.v1';
   sources: Source[];
   pairs: Record<string, { sideA: RevealedSide; sideB: RevealedSide }>;
+  caseMetadata?: Record<string, Pick<ResolvedCase, 'tags' | 'explicitSkill'>>;
 }
 
 export function cellLabel(plan: Plan, cell: Cell): string {
@@ -111,17 +115,7 @@ export async function canonicalizeExistingAncestor(target: string): Promise<stri
   }
 }
 
-// Check each parent before a lexical ".." can erase a symlink from the path.
-export async function checkedPath(input: string): Promise<string> {
-  string(input);
-  const parts = input.split(process.platform === 'win32' ? /[\\/]/ : '/');
-  for (const [index, part] of parts.entries()) {
-    if (part === '..' && index) await noLinks(parts.slice(0, index).join(path.sep));
-  }
-  const resolved = path.resolve(input);
-  await noLinks(resolved);
-  return resolved;
-}
+export { checkedPath } from '../common.js';
 
 async function statIfPresent(file: string) {
   try {
@@ -214,7 +208,7 @@ async function selectInputs(runDir: string, opts: CompareOptions, dry: boolean) 
   const cross = opts.runDirB !== undefined;
   if (cross) {
     ensure(opts.cells === undefined && opts.compareId === undefined, 'cross-run options. Use --cell-a and --cell-b.');
-    ensure(dry || opts.out, 'cross-run destination. Specify --out <new-dir> or --dry-run.');
+    ensure(dry || opts.out || opts.resume, 'cross-run destination. Specify --out <new-dir> or --dry-run.');
   } else {
     ensure(opts.cellA === undefined && opts.cellB === undefined && opts.out === undefined, 'single-run options. Use --cells and --compare-id.');
   }
@@ -232,10 +226,10 @@ async function selectInputs(runDir: string, opts: CompareOptions, dry: boolean) 
     second = pick(a, ids[1], '--cells');
   }
   const selected = sources(a, b, first, second);
-  const destination = cross ? opts.out : path.join(a.root, 'comparisons', segment(opts.compareId ?? 'c1'));
+  const destination = opts.resume ?? (cross ? opts.out : path.join(a.root, 'comparisons', segment(opts.compareId ?? 'c1')));
   const outputDir = destination === undefined ? undefined : await checkedPath(destination);
   if (outputDir) {
-    ensure(!(await statIfPresent(outputDir)), 'existing comparison. Use a new output directory or comparison ID.');
+    if (!opts.resume) ensure(!(await statIfPresent(outputDir)), 'existing comparison. Use a new output directory or comparison ID.');
     if (cross) {
       const resolved = await canonicalizeExistingAncestor(outputDir);
       for (const run of [a, b])
@@ -249,7 +243,38 @@ const finalFile = 'final-output.md';
 const diffFile = 'workspace-diff.patch';
 const traceFile = 'trajectory.jsonl';
 
+interface ComparisonSnapshot {
+  root: string; other: string; total: number; cells: string[]; fingerprint: string; swaps: number[];
+}
+
 export async function prepareCompare(runDir: string, opts: CompareOptions, dry: boolean) {
+  ensure(!opts.retryErrors || opts.resume, 'retryErrors requires resume');
+  if (!opts.resume) return alignCompare(runDir, opts, dry);
+  ensure(!opts.compareId && !opts.out, '--resume with new destination');
+  const dir = runDir && !opts.runDirB && !path.isAbsolute(opts.resume) && !/[\\/]/.test(opts.resume)
+    ? await safePath(await checkedPath(runDir), 'comparisons/' + segment(opts.resume)) : await checkedPath(opts.resume);
+  const old = await snapshot<ComparisonSnapshot>(dir, 'compare.snapshot.json');
+  matching(old && typeof old.root === 'string' && typeof old.other === 'string' &&
+    Array.isArray(old.cells) && Array.isArray(old.swaps) && old.swaps.length === old.total &&
+    old.swaps.every(value => value === 0 || value === 1));
+  const cross = old.root !== old.other;
+  if (runDir) matching(await checkedPath(runDir) === old.root);
+  if (opts.runDirB) matching(cross && await checkedPath(opts.runDirB) === old.other);
+  const selection = cross
+    ? { runDirB: old.other, cellA: opts.cellA ?? old.cells[0], cellB: opts.cellB ?? old.cells[1] }
+    : { cells: opts.cells ?? old.cells };
+  try {
+    const work = await alignCompare(runDir || old.root, { ...opts, ...selection, resume: dir }, dry, old.swaps);
+    matching(digest(work.checkpoint) === digest(old));
+    return work;
+  } catch (error) {
+    opts.signal?.throwIfAborted();
+    if (error instanceof EvalError && error.code === 'resumeConfigMismatch') throw error;
+    matching(false);
+  }
+}
+
+async function alignCompare(runDir: string, opts: CompareOptions, dry: boolean, swaps?: number[]) {
   if (opts.filter !== undefined) caseFilter(opts.filter);
   const { a, b, first, second, selected, outputDir } = await selectInputs(runDir, opts, dry);
   const defaultConcurrency = a === b ? a.plan.concurrency ?? 1
@@ -300,7 +325,7 @@ export async function prepareCompare(runDir: string, opts: CompareOptions, dry: 
         skippedPairs++;
         continue;
       }
-      // Validate all paths before opening the first session. Contents remain unread until admission.
+      // Validate paths up front. Only an admitted session can receive candidate content.
       for (const { trial } of [l, r]) {
         for (const file of opts.includeTrajectory ? [finalFile, diffFile, traceFile] : [finalFile, diffFile]) {
           const stat = await statIfPresent(await safePath(trial, file));
@@ -321,9 +346,31 @@ export async function prepareCompare(runDir: string, opts: CompareOptions, dry: 
     warn('emptyMatrix', message, 'blocking');
   }
   const policy = await reviewPolicy(a, b, first, second, opts, warnings);
+  const { effectiveEndpoint, endpointDigest } = await sessionEndpoint(policy.judge);
+  const info = { ...policy.info, effectiveEndpoint };
   const criteria = await criteriaText(opts.criteria);
+  const identity = (run: Run) => digest([run.plan, run.suites, run.aligned.map(row => row.refs)]);
+  const inputs = [];
+  if (!dry || opts.resume) for (const { c, attempt, left, right } of pairs) {
+    const files = opts.includeTrajectory ? [finalFile, diffFile, traceFile] : [finalFile, diffFile];
+    const hashes = [];
+    for (const { trial } of [left, right])
+      for (const name of files) hashes.push(sha(await fs.readFile(await safePath(trial, name))));
+    inputs.push([c.caseKey, attempt, left.origin.trialPath, right.origin.trialPath, hashes]);
+  }
+  const checkpoint: ComparisonSnapshot = {
+    root: a.root, other: b.root, total: pairs.length, cells: [first.id, second.id],
+    fingerprint: digest({
+      sources: [identity(a), identity(b)], inputs, judge: policy.judge, endpointDigest,
+      criteria: criteria ?? null, includeTrajectory: !!opts.includeTrajectory, filter: opts.filter ?? {}, concurrency,
+      allowPartial: !!opts.allowPartial, allowUnrestrictedJudge: !!opts.allowUnrestrictedJudge,
+      strictIsolation: !!opts.strictIsolation, shared: policy.shared,
+    }),
+    swaps: swaps ?? (dry ? [] : pairs.map(() => opts.chooseSide ? opts.chooseSide() : crypto.randomInt(2))),
+  };
   return {
-    root: a.root, other: b.root, outputDir, selected, pairs, criteria, policy, selectedCaseCount, concurrency,
+    checkpoint,
+    root: a.root, other: b.root, outputDir, selected, pairs, criteria, policy: { ...policy, info }, selectedCaseCount, concurrency,
     alignment: { skippedCases, skippedPairs, unmatchedCases, warnings },
   };
 }
@@ -424,7 +471,7 @@ async function assess(work: Work, pair: Pair, opts: CompareOptions, pairId: stri
     keyDifferences: [...new Set([...(abOrder?.keyDifferences ?? []), ...(baOrder?.keyDifferences ?? [])])],
     ...(diagnostics.length ? { diagnostics } : {}),
   };
-  return { result, usage: sumUsage(usage), origins: { sideA: a.origin, sideB: b.origin } };
+  return { ...result, usage: sumUsage(usage) };
 }
 
 const privateKeys = new Set(['cellId', 'variant', 'target', 'runDir', 'trialPath', 'revealMap', 'label', 'runLabel']);
@@ -436,6 +483,47 @@ export function assertAnonymous(value: unknown): void {
   }
 }
 
+export async function comparisonJobs(work: Work, options: CompareOptions) {
+  const { outputDir, checkpoint } = work;
+  ensure(outputDir, 'comparison destination');
+  const dir = await safePath(outputDir, '.pairs');
+  const jobs = work.pairs.map((pair, index) => ({
+    pair, index, pairId: 'p' + (index + 1), swap: checkpoint.swaps[index],
+  }));
+  const pairs = new Array<AnonymousComparisonPair>(jobs.length);
+  const origins = new Array<RevealMap['pairs'][string]>(jobs.length);
+  const previous = options.resume ? await optionalJson<Comparison>(outputDir, 'comparison.json') : undefined;
+  const map = previous ? await optionalJson<RevealMap>(outputDir, 'reveal-map.json') : undefined;
+  const pending: typeof jobs = [];
+  for (const job of jobs) {
+    const { pair, index, pairId, swap } = job;
+    const { left, right } = pair;
+    const expected = { sideA: swap ? right.origin : left.origin, sideB: swap ? left.origin : right.origin };
+    origins[index] = expected;
+    if (options.resume) {
+      const item = await optionalJson<AnonymousComparisonPair>(dir, pairId + '.json');
+      const old = item ?? previous?.pairs[index];
+      if (old) {
+        assertAnonymous(old);
+        const origin = item ? await optionalJson(dir, pairId + '.reveal.json') : map?.pairs[pairId];
+        matching(origin && digest(origin) === digest(expected) && old.pairId === pairId &&
+          old.caseKey === pair.c.caseKey && old.attempt === pair.attempt &&
+          (old.status === 'error' ? old.winner === 'error' :
+            old.status === 'completed' && ['A', 'B', 'tie'].includes(old.winner)));
+        const verdict = adjudicate(old.abOrder, old.baOrder);
+        matching(old.status === verdict.status && old.winner === verdict.winner &&
+          old.positionBiasDetected === verdict.positionBiasDetected);
+        if (!options.retryErrors || old.winner !== 'error') {
+          pairs[index] = old;
+          continue;
+        }
+      }
+    }
+    pending.push(job);
+  }
+  return { jobs, pending, pairs, origins, dir };
+}
+
 export async function compareRuns(runDir: string, options: CompareOptions = {}) {
   const work = await prepareCompare(runDir, options, false);
   const { root, other, policy, outputDir, alignment } = work;
@@ -445,42 +533,57 @@ export async function compareRuns(runDir: string, options: CompareOptions = {}) 
   const temp = await fs.realpath(os.tmpdir());
   ensure(!isPathInside(root, temp) && !isPathInside(other, temp), 'temporary directory inside evidence');
   options.signal?.throwIfAborted();
-  const jobs = work.pairs.map((pair, index) => ({
-    pair, index, pairId: 'p' + (index + 1), swap: options.chooseSide ? options.chooseSide() : crypto.randomInt(2),
-  }));
-  const pairs = new Array<AnonymousComparisonPair>(jobs.length);
-  const tokens = new Array<Usage>(jobs.length);
-  const origins = new Array<RevealMap['pairs'][string]>(jobs.length);
-  await judgeJobs(jobs, work.concurrency, options.signal, async ({ pair, index, pairId, swap }, signal) => {
-    const result = await assess(work, pair, { ...options, signal }, pairId, swap);
-    pairs[index] = result.result;
-    tokens[index] = result.usage;
-    origins[index] = result.origins;
-  });
-  const reveal: RevealMap = {
-    schemaVersion: 'aw.eval-compare-reveal.v1', sources: work.selected,
-    pairs: Object.fromEntries(jobs.map(({ pairId, index }) => [pairId, origins[index]])),
-  };
-  const redact = environmentRedactor();
-  const resolvedJudge = judgeIdentity(policy.judge, redact);
-  const usage = sumUsage(tokens);
-  const valid = pairs.filter((p) => p.status === 'completed');
-  const ties = valid.filter((p) => p.winner === 'tie').length;
-  const summary: Summary = {
-    totalPairs: pairs.length, validPairs: valid.length, decisivePairs: valid.length - ties, ties,
-    positionBiasCount: valid.filter((p) => p.positionBiasDetected).length, errorPairs: pairs.length - valid.length,
-    ...alignment, resolvedJudge, usage,
-  };
-  const comparison: Comparison = scrub({
-    schemaVersion: 'aw.eval-compare.v1', pairs, warnings: alignment.warnings, resolvedJudge, usage,
-  }, redact);
-  assertAnonymous(comparison);
-  assertAnonymous(summary);
-  await publish(outputDir, async (stage) => {
-    await save(path.join(stage, 'comparison.json'), comparison);
-    await save(path.join(stage, 'reveal-map.json'), reveal);
-    await save(path.join(stage, 'summary.json'), summary);
-    await noLinks(outputDir);
+  const { checkpoint } = work;
+  if (!options.resume) await publish(outputDir, async stage => {
+    await save(path.join(stage, 'compare.snapshot.json'), checkpoint);
+    await fs.mkdir(path.join(stage, '.pairs'));
   }, options.signal);
-  return { outputDir, summary, comparison };
+  const redact = environmentRedactor();
+  const { jobs, pending, pairs, origins, dir } = await comparisonJobs(work, options);
+  const completed = await trackProgress(outputDir, 'compare', options.signal, async progress => {
+    await judgeJobs(pending, work.concurrency, options.signal, async ({ pair, index, pairId, swap }, signal) => {
+      const start = Date.now();
+      const result = scrub(await assess(work, pair, { ...options, signal }, pairId, swap), redact);
+      signal.throwIfAborted();
+      assertAnonymous(result);
+      // Publish the mapping first. The anonymous item is the commit point for a pair.
+      await publishPrivateJson(await safePath(dir, pairId + '.reveal.json'), origins[index]);
+      await publishPrivateJson(await safePath(dir, pairId + '.json'), result);
+      pairs[index] = result;
+      await progress.append({
+        phase: 'compare', key: pairId, status: result.status, durationMs: Date.now() - start,
+        ...(result.status === 'error' && { code: 'compareFailed' }),
+      });
+    });
+    const reveal: RevealMap = {
+      schemaVersion: 'aw.eval-compare-reveal.v1', sources: work.selected,
+      pairs: Object.fromEntries(jobs.map(({ pairId, index }) => [pairId, origins[index]])),
+    };
+    // Standalone comparisons retain source A's frozen case dimensions without recording host paths.
+    if (root !== other) {
+      reveal.caseMetadata = Object.fromEntries(work.pairs.map(({ c }) =>
+        [c.caseKey, { tags: c.tags, explicitSkill: c.explicitSkill }]));
+    }
+    const resolvedJudge = judgeIdentity(policy.judge, redact);
+    const usage = sumUsage(pairs.map(pair => pair.usage ?? {}));
+    const valid = pairs.filter((p) => p.status === 'completed');
+    const ties = valid.filter((p) => p.winner === 'tie').length;
+    const summary: Summary = {
+      totalPairs: pairs.length, validPairs: valid.length, decisivePairs: valid.length - ties, ties,
+      positionBiasCount: valid.filter((p) => p.positionBiasDetected).length, errorPairs: pairs.length - valid.length,
+      ...alignment, resolvedJudge, usage,
+    };
+    const comparison: Comparison = scrub({
+      schemaVersion: 'aw.eval-compare.v1', pairs, warnings: alignment.warnings, resolvedJudge, usage,
+    }, redact);
+    assertAnonymous(comparison);
+    assertAnonymous(summary);
+    options.signal?.throwIfAborted();
+    await publishPrivateJson(path.join(outputDir, 'reveal-map.json'), reveal);
+    await publishPrivateJson(path.join(outputDir, 'comparison.json'), comparison);
+    await publishPrivateJson(path.join(outputDir, 'summary.json'), summary);
+    return { outputDir, summary, comparison };
+  }, options.resume ? pending.map(({ pairId }) => pairId) : undefined);
+  await clearCheckpoints(dir, jobs.flatMap(({ pairId }) => [pairId + '.json', pairId + '.reveal.json']));
+  return completed;
 }

@@ -1,10 +1,16 @@
 import path from 'node:path';
-import { prepareCompare, type CompareOptions } from '../compare/index.js';
+import { checkedPath } from '../common.js';
+import { sessionEndpoint } from '../drivers/auth.js';
+import { needsPricingFetch } from '../pricing/index.js';
+import type { EffectiveEndpointSummary, EvalAgentRef } from '../types.js';
+import { comparisonJobs, prepareCompare, type CompareOptions } from '../compare/index.js';
 import { judgeCapabilities } from '../drivers/index.js';
 import { credentialRisk, judgeAdmission } from '../grader/judge.js';
 import {
   alignRegrade,
-  readTrialMeta,
+  incompleteFrozenRunMessage,
+  readRegradeTrial,
+  sameExecution,
   selectJudge,
   sharedJudge,
   strictJudging,
@@ -14,7 +20,18 @@ import type { Plan } from '../plan/index.js';
 import { collectSuiteWarnings, type ResolvedCase } from '../suite/index.js';
 import type { AnonymousComparisonSummary, EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1 } from '../types.js';
 import { dryRunText } from '../report/dry-run-text.js';
-import { prepareRun, type RunOptions } from './index.js';
+import { prepareRun, prepareTrials, remainingTrials, type RunOptions } from './index.js';
+
+async function disclose<T extends { readonly agent?: EvalAgentRef; readonly effectiveEndpoint?: EffectiveEndpointSummary }>(
+  row: T, scope: EvalWarning['scope'], ref: string, warnings: EvalWarning[],
+) {
+  if (!row.agent) return row;
+  if (!row.agent.effort) warnings.push({
+    scope, ref, code: 'effortUnset', severity: 'warn',
+    message: 'Reasoning effort is not pinned. Set @effort for reproducible comparisons.',
+  });
+  return row.effectiveEndpoint ? row : { ...row, effectiveEndpoint: (await sessionEndpoint(row.agent)).effectiveEndpoint };
+}
 
 interface Work {
   c: Pick<
@@ -23,6 +40,7 @@ interface Work {
   >;
   cells: Plan['cells'];
   count: number;
+  ungraded?: number;
 }
 
 export async function preview(
@@ -31,7 +49,7 @@ export async function preview(
   suites: EvalSuiteV1[],
   work: Work[],
   targets: Report['targets'],
-  options: GradeOptions,
+  options: GradeOptions & { noPricingFetch?: boolean },
   alignment: EvalWarning[],
   directory?: string,
   userSimulator?: Report['userSimulator'],
@@ -75,7 +93,7 @@ export async function preview(
     }
     if (isolation.conflictingSkills.length) reasons.add('hostIsolationConflict');
   }
-  for (const { c, cells, count } of work) {
+  for (const { c, cells, count, ungraded = 0 } of work) {
     const { caseKey, applicableVariants } = c;
     if (applicableVariants && !plan.cells.some((cell) => applicableVariants.includes(cell.variant)))
       warnings.push({
@@ -85,7 +103,7 @@ export async function preview(
         ref: caseKey,
         message: 'No cell matches the applicable variants.',
       });
-    if (!count) continue;
+    if (!count && !ungraded) continue;
     for (const cell of cells) cellIds.add(cell.id);
     const replay = c.checks.some((x) => x.kind === 'command' && x.runOnFrozenSnapshot);
     if (run) {
@@ -113,7 +131,7 @@ export async function preview(
           runOnFrozenSnapshot: !!x.runOnFrozenSnapshot,
         });
       if (x.kind !== 'judge-rubric') continue;
-      maxJudgeCalls += count;
+      maxJudgeCalls += count + ungraded;
       hasShortCircuitableRubrics ||=
         c.gradingPolicy?.shortCircuitOnRequiredMechanicalFailure !== false &&
         c.checks.some((check) => check.kind !== 'judge-rubric' && check.required !== false);
@@ -198,7 +216,7 @@ export async function preview(
   ].some((list) => list.length > 0);
   const maxEngineInvocations = maxSubjectTurns + maxJudgeCalls + maxUserSimulatorCalls;
   const hasMultiTurn = maxSubjectTurns > subjectTrials;
-  if (!cellIds.size) reasons.add('emptyMatrix');
+  if (!cellIds.size && !options.resume) reasons.add('emptyMatrix');
   const autoAuthorizeLimit = run ? 10 : 20;
   if ((run ? maxEngineInvocations : maxJudgeCalls) > autoAuthorizeLimit)
     reasons.add('invocationLimitExceeded');
@@ -256,9 +274,10 @@ export async function preview(
       awMaterializeVariants,
       hasAnyExternalSideEffects,
     },
-    targets,
-    judges,
-    ...(userSimulator ? { userSimulator } : {}),
+    ...(run && { willFetchPricingCache: await needsPricingFetch(options) }),
+    targets: await Promise.all(targets.map(t => disclose(t, 'target', t.id, warnings))),
+    judges: await Promise.all(judges.map(j => disclose(j, 'judge', j.ref!, warnings))),
+    ...(userSimulator && { userSimulator: await disclose(userSimulator, 'userSimulator', 'userSimulator', warnings) }),
     warnings,
     canAutoAuthorizeForExplicitUserRequest: reasons.size === 0,
     blockingReasons: [...reasons],
@@ -270,18 +289,24 @@ export async function dryRunPlan(
   file: string,
   options: RunOptions & { outputDir?: string } = {},
 ): Promise<Report> {
-  const { plan, suites, cases, cells, targets, warnings, userSimulator } = await prepareRun(file, options);
+  const prepared = await prepareRun(file, options);
+  const { plan, suites, cases, cells, targets, warnings, userSimulator } = prepared;
+  const root = options.resume && await checkedPath(options.resume);
+  const remaining = root ? await remainingTrials(root, prepared, options,
+    await prepareTrials(file, root, prepared, options), true) : undefined;
   const work = cases.map((c) => {
     const matched = cells.filter(
       (cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant),
     );
-    return { c, cells: matched, count: matched.length * plan.trials };
+    const count = remaining ? remaining.pending.filter(job => job.c === c).length : matched.length * plan.trials;
+    return { c, cells: matched, count, ungraded: remaining?.ungraded.get(c) };
   });
-  return preview('run', plan, suites, work, targets, options, warnings, options.outputDir, userSimulator);
+  const publicTargets = targets.map(({ endpointDigest, ...target }) => target);
+  return preview('run', plan, suites, work, publicTargets, options, warnings, options.outputDir, userSimulator);
 }
 
 export async function dryRunRegrade(root: string, options: GradeOptions = {}): Promise<Report> {
-  const { plan, suites, modified, aligned } = await alignRegrade(root, options);
+  const { plan, suites, modified, aligned, saved } = await alignRegrade(root, options);
   const warnings: EvalWarning[] = [];
   const work: Work[] = [];
   for (const { c, applicable, refs, missing } of aligned) {
@@ -306,8 +331,17 @@ export async function dryRunRegrade(root: string, options: GradeOptions = {}): P
     let count = 0;
     if (!changed) {
       for (const ref of refs) {
-        const { meta } = await readTrialMeta(root, c, ref);
-        if (meta.status !== 'completed') continue;
+        const frozen = await readRegradeTrial(root, c, ref);
+        if (!frozen) {
+          warnings.push({
+            scope: 'suite', ref: ref.trialPath,
+            code: options.allowPartial ? 'missingFrozenTrial' : 'incompleteFrozenRun',
+            severity: options.allowPartial ? 'warn' : 'blocking',
+            message: options.allowPartial ? 'Missing frozen trial. It will be left unscored.' : incompleteFrozenRunMessage,
+          });
+          continue;
+        }
+        if (frozen.meta.status !== 'completed' || sameExecution(saved.get(ref)?.meta, frozen.meta)) continue;
         completed.add(ref.cellId);
         count++;
       }
@@ -322,9 +356,10 @@ export type ComparePreview = Report & Pick<AnonymousComparisonSummary,
   'skippedCases' | 'skippedPairs' | 'unmatchedCases'> & { readonly mode: 'compare'; readonly pairedCount: number };
 
 export async function dryRunCompare(runDir: string, options: CompareOptions = {}): Promise<ComparePreview> {
-  const { pairs, selectedCaseCount, alignment, policy, outputDir } = await prepareCompare(runDir, options, true);
+  const work = await prepareCompare(runDir, options, true);
+  const { pairs, selectedCaseCount, alignment, policy, outputDir } = work;
   const pairedCount = pairs.length;
-  const maxJudgeCalls = pairedCount * 2;
+  const maxJudgeCalls = (options.resume ? (await comparisonJobs(work, options)).pending.length : pairedCount) * 2;
   const autoAuthorizeLimit = 20;
   const reasons = new Set<string>();
   if (maxJudgeCalls > autoAuthorizeLimit) reasons.add('invocationLimitExceeded');
@@ -338,7 +373,7 @@ export async function dryRunCompare(runDir: string, options: CompareOptions = {}
   if (command) reasons.add('externalSideEffects');
   const report: Omit<ComparePreview, 'humanSummary'> = {
     schemaVersion: 'aw.eval-dry-run.v1', mode: 'compare', autoAuthorizeLimit, outputDir,
-    suites: [], variants: [], targets: [], resolvedSuites: [], judges: [policy.info],
+    suites: [], variants: [], targets: [], resolvedSuites: [], judges: [await disclose(policy.info, 'judge', 'compare', alignment.warnings)],
     pairedCount, selectedCaseCount, applicableCellCount: pairedCount ? 2 : 0, trials: pairedCount,
     completedFrozenTrials: pairedCount * 2, ...alignment,
     estimatedCalls: {

@@ -13,7 +13,7 @@ metadata:
 对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 10 条正交路线：仅评估方案走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；整理 backlog 或点名卡片 `ID` 走 `playbooks/backlog.md`（刚收口回执的顺手小修/删卡直接响应除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
 
 {{aw.include:core-rules}}
-- **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义的 Agent-Facing 改动哪怕只有 1 行也不豁免。界内非阻塞微修按同文 Phase 4.3 判定并复验。
+- **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义的 Agent-Facing 改动（含指令、Skill、触发 `description`、工具/参数启用条件或示例、路由/门禁、跨 Skill 边界/引用及作为裁决依据的 Eval 用例/fixture/Oracle）哪怕只有 1 行也不豁免。界内非阻塞微修按同文 Phase 4.3 判定并复验。
 - **延后线索与旧债**：常规**开发**启动零读取 `.dev-workflows/backlog.md`。仅在写入型收口发现实证跨范围/延后线索（本入口启用免确认直记，无发现静默）或点名卡片 `ID` 时，按 `references/feedback-backlog.md` 处理（需仓库复盘切 `playbooks/retro.md`）。
 
 ## 跨阶段工程判据（0 跳速查 + 按需单文件展开）

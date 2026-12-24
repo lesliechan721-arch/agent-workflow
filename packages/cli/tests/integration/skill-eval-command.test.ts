@@ -368,7 +368,7 @@ function forwardProbe(args: string[], probe: string) {
   })
 }
 
-it.each(['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'report', 'version', '--version'])(
+it.each(['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'compare', 'status', 'pricing', 'report', 'version', '--version'])(
   'forwards Eval %s argv and streams verbatim with the physical AW entry', (command) => {
     const args = [command, '--help', '--version', '--json', '--', 'a b', '', '$(echo ignored)']
     const result = forwardProbe(args, `
@@ -409,10 +409,25 @@ it.each([
   expect(output.stdout() + output.stderr()).toContain('invalidArguments')
 })
 
+it.each(['status', 'pricing show'])('forwards Eval %s JSON without an AW envelope', async (command) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-eval-forward-'))
+  roots.push(dir)
+  await fs.writeJson(path.join(dir, 'grade.snapshot.json'), { total: 2 })
+  const args = command === 'status' ? ['status', dir, '--json'] : ['pricing', 'show', '--no-config', '--json']
+  const result = spawnSync(process.execPath, [awEntry, 'dev', 'eval', ...args], { encoding: 'utf8', timeout: 8000 })
+  expect(result.status, result.stderr || result.stdout).toBe(0)
+  expect(JSON.parse(result.stdout)).toMatchObject(command === 'status'
+    ? { mode: 'regrade', total: 2, remaining: 2 }
+    : { cachePath: null, exists: false, modelCount: 0 })
+})
+
 it.each(['--json --version', '-V --json', '--json -V'])('returns Eval metadata for %s', (line) => {
   const result = spawnSync(process.execPath, [awEntry, 'dev', 'eval', ...line.split(' ')], { encoding: 'utf8' })
   expect(result.status, result.stderr).toBe(0)
-  expect(JSON.parse(result.stdout).name).toBe('@lesliechan721/agent-skill-eval')
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    name: '@lesliechan721/agent-skill-eval',
+    capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
+  })
 })
 
 it('binds AW_BIN to the CLI when runCli is called without an executable argv', () => {

@@ -9,6 +9,7 @@
 - `materialize` 由 AW 自管，声明 `aw.skill-eval.v4`。
 - `cases`、`config`、`drivers`、`doctor`、`run`、`regrade`、`report`、`version` 和别名 `aw dev eval --version` 声明 `aw.skill-eval.v5`。
 - `compare` 用于盲评冻结的运行结果，声明 `aw.skill-eval.v6`。
+- `status` 查询进度，`pricing show` 查看定价缓存，`pricing sync` 刷新缓存，均声明 `aw.skill-eval.v7`。
 
 标有 `passthroughExitCode: true` 的子命令和 `aw dev eval --version` 使用同版 Eval 引擎，参数、帮助、输出和退出码遵循引擎协议。
 

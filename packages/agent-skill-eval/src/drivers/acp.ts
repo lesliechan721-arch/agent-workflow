@@ -65,10 +65,11 @@ export async function acpSession(
       ensure(msg?.jsonrpc === '2.0', 'ACP envelope');
       if (msg.method && msg.id !== undefined) {
         if (msg.method === 'session/request_permission') {
-          const option =
-            request.permissionMode === 'auto' && request.toolPolicy !== 'acp-deny-all'
-              ? msg.params.options?.find((o: { kind: string }) => o.kind === 'allow_once')
-              : undefined;
+          const allowed = request.toolPolicy !== 'acp-deny-all' && (request.sandbox === 'read-only'
+            ? msg.params?.toolCall?.kind === 'read'
+            : request.permissionMode === 'auto');
+          const option = allowed && Array.isArray(msg.params?.options) &&
+            msg.params.options.find((o: { kind: string }) => o?.kind === 'allow_once');
           send({
             id: msg.id,
             result: {
@@ -151,7 +152,7 @@ export async function acpSession(
             prompt: [{ type: 'text', text: input }],
           })) {
             if (result) {
-              yield { type: 'usage', ...tokens, ...usage(result.usage) };
+              yield { type: 'usage', ...tokens, ...usage(result.usage, 'acp') };
               const stopReason =
                 result.stopReason === 'end_turn'
                   ? 'completed'
@@ -183,7 +184,7 @@ export async function acpSession(
               if (!thinking) finalText += text;
               yield { type: thinking ? 'thinking_delta' : 'text_delta', text, turnIndex };
             } else if (u.sessionUpdate === 'usage_update') {
-              tokens = { ...tokens, ...usage(u.usage ?? u) };
+              tokens = { ...tokens, ...usage(u.usage ?? u, 'acp') };
             } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
               const callId = u.toolCallId;
               const name =

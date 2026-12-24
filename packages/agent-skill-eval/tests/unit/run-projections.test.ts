@@ -40,7 +40,7 @@ it('freezes real executable AW projections and replays commands after removing t
   expect(first.data.summary, first.output).toMatchObject({
     passed: 2,
     validPassRate: 1,
-    usage: { subject: { inputTokens: 48 } },
+    usage: { subject: { uncachedInputTokens: 48 } },
   });
   const roots = (await fs.readFile(path.join(cwd, 'trace.roots'), 'utf8'))
     .trim()
@@ -71,7 +71,7 @@ it('freezes real executable AW projections and replays commands after removing t
   await fs.rename(path.join(cwd, 'external'), path.join(cwd, 'moved'));
   const again = invoke(cwd, 'regrade', 'run', '--grade-id', 'v2', '--allow-unrestricted-judge');
   expect(again.exit, again.output).toBe(0);
-  expect(again.data.summary).toMatchObject({ passed: 2, usage: { grader: { inputTokens: 24 } } });
+  expect(again.data.summary).toMatchObject({ passed: 2, usage: { grader: { uncachedInputTokens: 24 } } });
   expect(again.data.trials[0].checks).toContainEqual(
     expect.objectContaining({
       id: 'judge',
@@ -145,7 +145,7 @@ it('blocks unselected variants with sensitive local and dependency refs before s
       cells: [{ id: 'only', variant: 'used', target: 'toy' }],
     });
     const out = path.join(cwd, key);
-    await expect(runPlan(path.join(cwd, 'plan.json'), out)).rejects.toMatchObject({
+    await expect(runPlan(path.join(cwd, 'plan.json'), out, { noPricingFetch: true })).rejects.toMatchObject({
       code: 'sensitiveConfigRejected',
       exit: 3,
     });

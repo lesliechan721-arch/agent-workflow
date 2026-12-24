@@ -77,7 +77,7 @@ function providers(outputs: unknown[] = [], safety: 'advisory' | 'zero-tool-enfo
       },
       async *sendTurn(input): AsyncGenerator<EvalDriverEvent> {
         turnIndex++;
-        yield { type: 'usage', inputTokens: subject ? 2 : simulator ? 5 : 11 };
+        yield { type: 'usage', uncachedInputTokens: subject ? 2 : simulator ? 5 : 11 };
         let finalText: string;
         if (subject) {
           subjects.push(input);
@@ -122,7 +122,7 @@ it('resolves scripted matches before marking a pending reply as truncated at the
     ...example, id: 'case-' + i, interaction: { mode: 'scripted', replies: [first, fallback, step] },
   })));
   const driver = providers();
-  const { trials } = await runPlan(file, out);
+  const { trials } = await runPlan(file, out, { noPricingFetch: true });
   expect(trials.map((t) => t.meta?.stopReason)).toEqual([
     'completed', 'completed', 'max-turns', 'max-turns', 'max-turns', 'max-turns',
   ]);
@@ -166,7 +166,7 @@ it('warns on shared simulator auth and rejects a matching host skill even withou
   }));
   await fs.mkdir(path.join(root, 'skills/venue'), { recursive: true });
   await fs.writeFile(path.join(root, 'skills/venue/SKILL.md'), 'venue');
-  await expect(runPlan(file, out)).rejects.toMatchObject({ code: 'hostIsolationConflict', exit: 1 });
+  await expect(runPlan(file, out, { noPricingFetch: true })).rejects.toMatchObject({ code: 'hostIsolationConflict', exit: 1 });
   await expect(fs.stat(out)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
@@ -184,7 +184,7 @@ it('counts only applicable simulated trials, including suite defaults and per-ca
     { userSimulator: undefined });
   expect((await dryRunPlan(file)).canAutoAuthorizeForExplicitUserRequest).toBe(true);
   providers();
-  expect((await runPlan(file, out)).trials).toHaveLength(1);
+  expect((await runPlan(file, out, { noPricingFetch: true })).trials).toHaveLength(1);
 });
 
 it('sends only sanitized messages to fresh enforced sessions, freezes replies, stop and three usage accounts', async () => {
@@ -196,7 +196,7 @@ it('sends only sanitized messages to fresh enforced sessions, freezes replies, s
     judge: { driver: 'codex', model: 'judge' },
   }] }]);
   const driver = providers([reply, stop]);
-  const grade = await runPlan(file, out, { userSimulator: 'pi:helper-simulator-canary@low' });
+  const grade = await runPlan(file, out, { noPricingFetch: true, userSimulator: 'pi:helper-simulator-canary@low' });
   expect(driver.subjects).toEqual([prompt, reply.reply]);
   expect(driver.requests).toHaveLength(2);
   expect(new Set(driver.requests.map((r) => r.cwd)).size).toBe(2);
@@ -224,7 +224,7 @@ it('sends only sanitized messages to fresh enforced sessions, freezes replies, s
     { type: 'user_simulator_stop', turnIndex: 2, simulatorReason: 'done [REDACTED]' },
   ]);
   const userSimulator = { driver: 'pi', model: 'helper-[REDACTED]', effort: 'low' };
-  const usage = { subject: { inputTokens: 4 }, grader: { inputTokens: 11 }, userSimulator: { inputTokens: 10 } };
+  const usage = { subject: { uncachedInputTokens: 4 }, grader: { uncachedInputTokens: 11 }, userSimulator: { uncachedInputTokens: 10 } };
   expect(JSON.parse(await fs.readFile(path.join(out, 'plan.snapshot.json'), 'utf8')).userSimulator)
     .toEqual({ ...userSimulator, model: 'helper-simulator-canary' });
   expect(JSON.parse(await fs.readFile(path.join(out, row.trialPath!, 'trial-meta.json'), 'utf8')))
@@ -243,7 +243,7 @@ it('does not simulate after stop-policy, failed, cancelled or the last allowed t
   })));
   const driver = providers([reply]);
   driver.stops.push('stop-policy', 'failed', 'cancelled');
-  const { trials } = await runPlan(file, out);
+  const { trials } = await runPlan(file, out, { noPricingFetch: true });
   expect(trials.map((t) => t.meta?.stopReason)).toEqual(['stop-policy', 'failed', 'failed', 'max-turns']);
   expect(driver.requests).toHaveLength(1);
   expect(driver.subjects).toHaveLength(5);
@@ -261,11 +261,11 @@ it.each([
     : failure === 'empty' ? { ...reply, reply: ' ' } : 'subject-canary simulator-canary';
   const downgraded = failure === 'advisory';
   const driver = providers([reply, failure === 'tool' ? toolCall : bad], downgraded ? 'advisory' : 'zero-tool-enforced');
-  const { trials } = await runPlan(file, out, { allowUnrestrictedJudge: true });
+  const { trials } = await runPlan(file, out, { noPricingFetch: true, allowUnrestrictedJudge: true });
   expect(trials[0]).toMatchObject({
     status: 'error', code, meta: {
       status: 'error', userSimulator: { driver: 'pi', model: 'helper' },
-      usage: { userSimulator: downgraded ? {} : { inputTokens: 10 } },
+      usage: { userSimulator: downgraded ? {} : { uncachedInputTokens: 10 } },
     },
   });
   expect(JSON.stringify(trials[0].meta!.diagnostics)).not.toContain('canary');

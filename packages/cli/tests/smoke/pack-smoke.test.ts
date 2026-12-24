@@ -785,7 +785,7 @@ describe('pack smoke', () => {
       return result;
     };
     const evalVersion = {
-      name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'],
+      name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
     };
     const evalOptions = { cwd: tempRoot, env: externalAuthoringEnv };
     const compareHelp = await execAw(['dev', 'eval', 'compare', '--help'], evalOptions);

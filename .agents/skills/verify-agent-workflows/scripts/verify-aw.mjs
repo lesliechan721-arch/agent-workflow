@@ -6388,7 +6388,7 @@ async function runEvalSurface(ctx) {
       }
     }
 
-    // E01b-E01e: aw dev eval --help --json group help (materialize + 9 passthrough subcommands) & version/--version passthrough.
+    // E01b-E01e: aw dev eval --help --json group help (materialize + 11 passthrough subcommands) & version/--version passthrough.
     const evalPkgJson = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, 'packages/agent-skill-eval/package.json'), 'utf8'));
     const groupHelpRes = execNode('E01b-dev-eval-group-help', ctx.cliEntry, [
       'dev', 'eval', '--help', '--json',
@@ -6396,15 +6396,16 @@ async function runEvalSurface(ctx) {
     const groupCmds = groupHelpRes.json.data?.commands ?? [];
     const expectedPassthroughIds = [
       'dev.eval.cases', 'dev.eval.config', 'dev.eval.drivers', 'dev.eval.doctor',
-      'dev.eval.run', 'dev.eval.regrade', 'dev.eval.compare', 'dev.eval.report', 'dev.eval.version',
+      'dev.eval.run', 'dev.eval.regrade', 'dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing',
+      'dev.eval.report', 'dev.eval.version',
     ];
     if (groupHelpRes.json.data?.command !== 'dev.eval'
       || groupCmds.length !== expectedPassthroughIds.length + 1
       || !groupCmds.some((c) => c.command === 'dev.eval.materialize' && !c.passthroughExitCode)
       || expectedPassthroughIds.some((id) => !groupCmds.some((c) => c.command === id && c.passthroughExitCode === true))) {
-      throw new AssertionFailure('E01b dev eval --help --json did not list materialize + 9 passthrough subcommands', groupHelpRes.json.data);
+      throw new AssertionFailure('E01b dev eval --help --json did not list materialize + 11 passthrough subcommands', groupHelpRes.json.data);
     }
-    const evalCapabilities = ['aw.eval-cli.v2', 'aw.eval-cli.v3'];
+    const evalCapabilities = ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'];
     const verCmdRes = execNode('E01c-dev-eval-version-passthrough', ctx.cliEntry, [
       'dev', 'eval', 'version', '--json',
     ], { expectedExit: 0 });
@@ -6582,11 +6583,11 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E06 existing --out did not fail cleanly or damaged existing template', existingRes.json);
     }
 
-    // E07: Standalone aw-skill-eval --help lists all 13 public commands (including version & config write subcommands).
+    // E07: Standalone aw-skill-eval --help lists all 16 public commands (including version & config write subcommands).
     const evalHelp = execNode('E07-eval-bin-help', evalBinEntry, ['--help'], { expectedExit: 0 });
     const evalHelpJson = JSON.parse(evalHelp.res.stdout);
     const expectedCmdPrefixes = [
-      'version', 'cases validate', 'drivers inspect', 'doctor',
+      'version', 'cases validate', 'drivers inspect', 'status ', 'pricing sync', 'pricing show', 'doctor',
       'config show', 'config set-target', 'config set-judge', 'config set-default-judge', 'config unset',
       'run ', 'regrade ', 'compare ', 'report ',
     ];
@@ -6981,13 +6982,14 @@ async function runEvalSurface(ctx) {
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v4')
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v5')
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v6')
+      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v7')
       || discoverStubs?.verified !== true
       || !Array.isArray(discoverStubs?.stubs)
       || !discoverStubs.stubs.includes('aw')
       || !discoverStubs.stubs.includes('aw-skill-eval')
       || !Array.isArray(discoverStubs?.driverKeys)
       || discoverStubs.driverKeys.length === 0) {
-      throw new AssertionFailure('E18b verify-eval-runtime-owner.mjs did not confirm one-way eval-forward boundary, v4/v5/v6 capabilities, and discover-cli-bin stub parity', runtimeOwnerJson);
+      throw new AssertionFailure('E18b verify-eval-runtime-owner.mjs did not confirm one-way eval-forward boundary, v4/v5/v6/v7 capabilities, and discover-cli-bin stub parity', runtimeOwnerJson);
     }
 
     // E19: inspect login metadata without invoking a host CLI. Only a plan has target skills to match.
@@ -7139,7 +7141,7 @@ if (process.argv.includes('--version')) {
     const cross = ['left', 'right'].map((parent) => path.join(evalOutputs, parent, 'same-run'));
     writeJson(interactionSuite, { ...probeSuite, cases: [scriptedCase] });
     writeJson(interactionPlan, { ...probePlan, variants: [...probePlan.variants, { id: 'other', subject: { kind: 'none' } }] });
-    devEval('E21a-scripted-run', ['run', '--plan', interactionPlan, '--out', single], 0, shimEnv);
+    devEval('E21a-scripted-run', ['run', '--plan', interactionPlan, '--no-pricing-fetch', '--out', single], 0, shimEnv);
     const readJson = (dir, file) => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
     const trialRefs = readJson(single, 'trials.json');
     if (trialRefs.length !== 2) throw new AssertionFailure('E21a expected two frozen cells', trialRefs);
@@ -7225,6 +7227,29 @@ if (process.argv.includes('--version')) {
     }
     if (published !== snapshot([singleCmp, cmp]) || beforeCross !== snapshot(cross)) {
       throw new AssertionFailure('E23 compare modified a source or overwrote published artifacts');
+    }
+
+    // E24-E26: offline pricing, blind report safety and read-only progress on published outputs.
+    const pricing = devEval('E24-pricing-show', ['pricing', 'show', '--no-config']);
+    if (pricing.exists !== false || pricing.overrideCount !== 0) {
+      throw new AssertionFailure('E24 expected no pricing cache or overrides', pricing);
+    }
+    const blindConflict = devEval('E25-blind-breakdown', ['report', cmp, '--no-reveal', '--breakdown', 'suite'], 2);
+    if (blindConflict.code !== 'invalidArguments') {
+      throw new AssertionFailure('E25 blind report must reject breakdown', blindConflict);
+    }
+    for (const [mode, dir, total] of [['run', single, trialRefs.length], ['compare', cmp, 1]]) {
+      const before = snapshot([evalOutputs]);
+      const status = devEval('E26-status-' + mode, ['status', dir]);
+      if (status.mode !== mode || status.state !== 'completed' || status.total !== total
+        || status.completed !== total || status.failed !== 0 || status.errored !== 0 || status.remaining !== 0
+        || JSON.stringify(status.errorHistogram) !== '{}' || status.estimatedRemainingMs !== 0
+        || ![status.elapsedMs, status.medianItemMs].every((ms) => Number.isFinite(ms) && ms >= 0)) {
+        throw new AssertionFailure('E26 unexpected ' + mode + ' progress', status);
+      }
+      if (before !== snapshot([evalOutputs])) {
+        throw new AssertionFailure('E26 status modified frozen outputs', mode);
+      }
     }
 
     const report = {

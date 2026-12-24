@@ -38,7 +38,7 @@ it('accepts a minimal suite through the published bin and exposes the same ident
     expect(suites[0].cases[0].caseKey).toBe('a::b');
     expect(evaluator.collectSuiteWarnings(suites)).toEqual(JSON.parse(result.stdout).warnings);
     for (const name of [
-      'runPlan',
+      'runPlan', 'probeAgent', 'readEvalStatus', 'ProgressWriter',
       'loadUserConfig',
       'resolveAcpPreset',
       'resolveTargetPreset',
@@ -138,14 +138,19 @@ it('exposes the standalone CLI version and capabilities via the public bin entry
     const json = spawnSync(process.execPath, [entry, command, '--json'], { encoding: 'utf8' });
     expect(json.status, json.stdout + json.stderr).toBe(0);
     expect(json.stderr).toBe('');
-    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'] });
+    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'] });
   }
   const help = spawnSync(process.execPath, ['dist/bin.js', '--help'], { encoding: 'utf8' });
   expect(help.status).toBe(0);
   const compare = spawnSync(process.execPath, [entry, 'compare', '--help'], { encoding: 'utf8' });
   expect(compare.status).toBe(0);
   const { commands } = JSON.parse(compare.stdout);
-  expect(commands).toHaveLength(13);
+  expect(commands).toHaveLength(16);
+  for (const prefix of ['status ', 'pricing sync ', 'pricing show '])
+    expect(commands.some((line: string) => line.startsWith(prefix))).toBe(true);
+  for (const [cmd, flag] of [['doctor', '--probe'], ['run', '--no-pricing-fetch'], ['report', '--breakdown'],
+    ['run', '--resume'], ['regrade', '--resume'], ['compare', '--resume']])
+    expect(commands.find((line: string) => line.startsWith(cmd + ' '))).toContain(flag);
   expect(commands).toContainEqual(expect.stringMatching(/^compare .*--cells .*--out .*--no-reveal/u));
   expect(JSON.parse(help.stdout).commands).toEqual(expect.arrayContaining([
     expect.stringMatching(/^version(?: |$)/u),

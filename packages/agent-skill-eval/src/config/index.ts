@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
-import { ensure, envValue, EvalError, noLinks, segment } from '../common.js';
+import { ensure, envValue, EvalError, noLinks, publishPrivateJson, segment } from '../common.js';
 import { sensitiveConfigKey, sensitiveText } from '../secrets.js';
 import {
   agent,
@@ -12,6 +11,7 @@ import {
   one,
   parseAgent,
   parseTier,
+  pricingRates,
   unique,
   shape,
   string,
@@ -104,6 +104,7 @@ function validateConfig(input: unknown): EvalUserConfigV1 {
     schemaVersion: one('aw.eval-config.v1'),
     'defaultJudge?': (v) => (typeof v === 'string' ? string(v) : configured(false)(v)),
     'judges?': dict(configured(true)),
+    'pricingOverrides?': pricingRates,
     'targets?': dict(
       shape({
         'label?': string,
@@ -249,26 +250,6 @@ function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfi
   }
 }
 
-async function publishConfig(file: string, config: EvalUserConfigV1): Promise<void> {
-  const dir = path.dirname(file);
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  await noLinks(file);
-  const temp = path.join(dir, '.eval-' + randomUUID());
-  const handle = await fs.open(temp, 'wx', 0o600);
-  let published = false;
-  try {
-    try {
-      await handle.writeFile(JSON.stringify(config, null, 2) + '\n');
-    } finally {
-      await handle.close();
-    }
-    await fs.rename(temp, file);
-    published = true;
-  } finally {
-    if (!published) await fs.rm(temp, { force: true });
-  }
-}
-
 export async function editUserConfig(edit: ConfigEdit, options: ConfigOptions = {}) {
   const { configPath, config } = await readConfig(options, 'edit');
   ensure(configPath, 'config path for editing');
@@ -282,6 +263,6 @@ export async function editUserConfig(edit: ConfigEdit, options: ConfigOptions = 
       if (names.length > 1) warnings.push(tier + ' 档将同时使用以下默认目标：' + names.join('、'));
     }
   }
-  await publishConfig(configPath, next).catch(invalidConfig);
+  await publishPrivateJson(configPath, next).catch(invalidConfig);
   return { configPath, warnings };
 }

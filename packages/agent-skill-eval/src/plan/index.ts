@@ -129,6 +129,8 @@ function readPlan(input: unknown, { suiteOverride, targetOverrides, tier }: Plan
     schemaVersion: one('aw.eval-plan.v1'),
     suite: (x) => (typeof x === 'string' ? string(x) : strings(x)),
     'filter?': caseFilter,
+    'metrics?': shape({ 'primary?': one('itt', 'valid'), 'baselineVariant?': identifier }),
+    'failFastConsecutiveErrors?': integer(0),
     variants: list(shape({ ...optionalLabel, subject }), 1),
     'targets?': list((t) => {
       if (t && typeof t === 'object' && 'ref' in t)
@@ -148,6 +150,10 @@ function readPlan(input: unknown, { suiteOverride, targetOverrides, tier }: Plan
       'allowUnrestrictedJudge?': bool,
     }),
   })(raw);
+  const baseline = raw.metrics?.baselineVariant;
+  ensure(baseline === undefined || raw.variants.some(v => v.id === baseline), 'metrics.baselineVariant. Choose a variant ID.');
+  raw.metrics = { primary: 'itt', ...raw.metrics };
+  raw.failFastConsecutiveErrors ??= 5;
   return raw;
 }
 
