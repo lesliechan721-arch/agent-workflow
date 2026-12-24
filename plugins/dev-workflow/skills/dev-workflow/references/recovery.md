@@ -4,7 +4,8 @@
 
 执行前先判别当前所处分支：
 - **分支 A（存在活跃 `runs/<round>/plan.md`）**：实施轮次，按 `plan.md` 的 `Stage`、`Budget` 与下列锚点对账续跑，或按 `assets/resume-template.md` 写入 `handoffs/resume.md`。
-- **分支 B（无活跃 `runs/<round>/plan.md`）**：非轮次或直做任务，默认**不额外新建 `runs/` 目录**；只读核对已有 `<task>/spec.md`（或独立规格）、`prototypes/<topic>/verdict.md`、`reviews/`、`evidence/`、`research/`（如有）及工作树后继续或汇报停点。**唯一补锚例外**：若扩围后命中实施流程 Gate B，或跨会话续跑/同会话压缩后仍余多步需追踪（非收口或最后单步），先对账磁盘原依据、现行代码与 `git diff`（严禁把压缩摘要写入锚点；关键阈值无磁盘依据且存疑则先停手问用户），再按实施流程补建 `plan.md` 转分支 A。
+- **分支 B（无活跃 `runs/<round>/plan.md`）**：非轮次或直做任务，默认**不额外新建 `runs/` 目录**；只读核对已有 `<task>/spec.md`（或独立规格）、`prototypes/<topic>/verdict.md`、`reviews/`、`evidence/`、`research/`（如有）及工作树后继续或汇报停点。
+  - **唯一补锚例外**：仅当扩围命中实施流程 Gate B，或跨会话续跑/同会话压缩后仍余多步需追踪（非收口或最后单步）时，先对账磁盘原依据、现行代码与 `git diff`（严禁把压缩摘要写入锚点；关键阈值无磁盘依据且存疑则先停手问用户），再按实施流程补建 `plan.md` 转分支 A。
 
 ## 1. 零返工恢复协议（续跑或接手）
 
