@@ -4,31 +4,50 @@ import fs from 'fs-extra';
 import { readEnvironmentValue } from '../../src/utils/state-paths.js';
 
 type Client = 'claude' | 'codex';
-// Some tests compose both fixtures in the same environment.
-const installed = new WeakMap<NodeJS.ProcessEnv, Partial<Record<Client, string>>>();
+// Track controlled fixture bin roots by normalized directory path so cloning env
+// (e.g. `{ ...isolation.env, PATH: claude.binRoot }`) still preserves the sibling client.
+const controlledDirectories = new Map<string, Client>();
+
+function normalizeDirectoryKey(directory: string, windows: boolean): string {
+  let resolved = path.resolve(directory);
+  try { resolved = fs.realpathSync.native(resolved); } catch { /* Directory may not exist. */ }
+  return windows ? resolved.toLowerCase() : resolved;
+}
 
 export async function installNativeFixturePath(env: NodeJS.ProcessEnv, client: Client, binRoot: string): Promise<void> {
   const windows = process.platform === 'win32';
   const inherited = readEnvironmentValue(env, 'PATH') ?? '';
-  const other = installed.get(env)?.[client === 'claude' ? 'codex' : 'claude'];
-  const directories = [...new Set(inherited.split(path.delimiter).map((entry) => entry.replace(/^"|"$/gu, ''))
-    .filter((entry) => path.isAbsolute(entry) && entry !== binRoot))];
+  const otherClient: Client = client === 'claude' ? 'codex' : 'claude';
+  const binRootKey = normalizeDirectoryKey(binRoot, windows);
+  const seen = new Set<string>([binRootKey]);
+  const directories: Array<{ directory: string; key: string }> = [];
+  for (const raw of inherited.split(path.delimiter)) {
+    const entry = raw.replace(/^"|"$/gu, '');
+    if (!path.isAbsolute(entry)) continue;
+    const key = normalizeDirectoryKey(entry, windows);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    directories.push({ directory: entry, key });
+  }
   // Cover the union of Claude's fixed suffixes and Codex's supported PATHEXT entries.
   const extensions = windows ? ['', '.exe', '.com', '.cmd', '.bat'] : [''];
   const clients = ['claude', 'codex'].flatMap((name) => extensions.map((ext) => name + ext));
-  const excluded = new Set(directories.filter((directory) =>
-    directory !== other && clients.some((name) => fs.existsSync(path.join(directory, name)))));
-  const retained = [binRoot, ...directories.filter((directory) => !excluded.has(directory))];
+  const excluded = new Set(directories
+    .filter(({ directory, key }) => controlledDirectories.get(key) !== otherClient
+      && clients.some((name) => fs.existsSync(path.join(directory, name))))
+    .map(({ directory }) => directory));
+  const retained = [binRoot, ...directories.map(({ directory }) => directory).filter((directory) => !excluded.has(directory))];
 
   // Resolve before filtering so a later PATH entry cannot silently replace a removed tool.
   const node = windows ? 'node.exe' : 'node';
-  const activeNodeExcluded = [...excluded].some((directory) => path.relative(directory, path.dirname(process.execPath)) === '');
+  const activeNodeDirKey = normalizeDirectoryKey(path.dirname(process.execPath), windows);
+  const activeNodeExcluded = directories.some(({ directory, key }) => excluded.has(directory) && key === activeNodeDirKey);
   const tools = windows ? ['git.exe', 'sh.exe', 'tar.exe', 'cmd.exe', 'powershell.exe'] : ['git', 'sh', 'tar', 'ps'];
   const isFile = (file: string) => fs.statSync(file, { throwIfNoEntry: false })?.isFile();
   for (const tool of excluded.size ? [node, ...tools] : [node]) {
     const target = path.join(binRoot, tool);
     if (isFile(target)) continue;
-    const first = directories.find((directory) => isFile(path.join(directory, tool)));
+    const first = directories.find(({ directory }) => isFile(path.join(directory, tool)))?.directory;
     let source = process.execPath;
     if (tool === node) {
       if (!activeNodeExcluded && first && !excluded.has(first)) continue;
@@ -50,5 +69,5 @@ export async function installNativeFixturePath(env: NodeJS.ProcessEnv, client: C
   }
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
   env.PATH = retained.join(path.delimiter);
-  installed.set(env, { ...installed.get(env), [client]: binRoot });
+  controlledDirectories.set(binRootKey, client);
 }

@@ -70,6 +70,28 @@ it('keeps both controlled clients and Git when a second fixture is installed', a
     .toBe(windows ? process.version : 'fixture-git');
 });
 
+it('keeps the first controlled client when the second fixture runs on a cloned env', async () => {
+  const isolation = getCurrentSourceTestIsolation();
+  const { layout: { fixtureCwd: cwd } } = isolation;
+  const windows = process.platform === 'win32';
+  const hostDir = path.join(cwd, 'host-clients');
+  await fs.outputFile(path.join(hostDir, windows ? 'claude.exe' : 'claude'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await fs.outputFile(path.join(hostDir, windows ? 'codex.exe' : 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+  const claude = await createClaudeNativeTestRuntime(isolation);
+  const env: NodeJS.ProcessEnv = { ...isolation.env };
+  setFixturePath(env, claude.binRoot, hostDir);
+  const codex = await createCodexNativeTestRuntime({ env, layout: isolation.layout });
+  const ctx = { cwd, env, macApplicationsDirectories: [], windowsApplicationsDirectories: [] };
+
+  const claudeResult = await discoverPlatform('claude', { ...ctx, runner: claude.nativeCliRunner });
+  const codexResult = await discoverPlatform('codex', { ...ctx, runner: codex.nativeCliRunner });
+  expect(claudeResult.installations).toMatchObject([{ availability: 'available' }]);
+  expect(codexResult.installations).toMatchObject([{ availability: 'available' }]);
+  expect(env.PATH!.split(path.delimiter)).not.toContain(hostDir);
+  expect(execFileSync('node', ['--version'], { cwd, env, encoding: 'utf8' }).trim()).toBe(process.version);
+});
+
 it.each(['a lower-priority Node', 'a directory named node'])('keeps the active Node despite %s', async (scenario) => {
   const isolation = getCurrentSourceTestIsolation();
   const { env, layout: { fixtureCwd: cwd } } = isolation;
