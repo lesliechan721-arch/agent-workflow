@@ -191,11 +191,7 @@ describe('Directory and Pi native recovery', () => {
     }
   });
 
-  // A generated extension must not stale the next install or hide a missing role consumer. External drift still invalidates Review.
-  it.each([
-    { scope: 'user', foreignRegistration: false }, { scope: 'project', foreignRegistration: false },
-    { scope: 'project', foreignRegistration: true },
-  ] as const)('validates Pi $scope batch evidence (external registration: $foreignRegistration)', async ({ scope, foreignRegistration }) => {
+  async function piFixture(scope: 'user' | 'project', drift?: 'registration' | 'trust' | 'settings' | 'extension' | 'package') {
     const isolation = getCurrentSourceTestIsolation();
     const cwd = isolation.layout.fixtureCwd;
     const source = path.join(cwd, 'pi-batch-catalog');
@@ -218,17 +214,28 @@ describe('Directory and Pi native recovery', () => {
     const userRoot = resolvePlatformConfigRoot('pi', { cwd, env });
     const root = scope === 'user' ? userRoot : path.join(cwd, '.pi');
     const settings = path.join(root, 'settings.json');
-    if (scope === 'project') await fs.outputJson(path.join(userRoot, 'settings.json'), { defaultProjectTrust: 'always' });
+    const trustFile = path.join(userRoot, 'trust.json');
+    const guide = path.join(root, 'aw-packages', 'aw-local-guide');
+    const roles = path.join(root, 'aw-packages', 'aw-local-roles');
+    let foreignRegistration = false;
     const externalSource = './external-package';
-    if (foreignRegistration) await fs.outputJson(path.join(root, externalSource, 'package.json'), { name: 'external-package', pi: { extensions: [] } });
+    const injectRegistrationOnInstall = async () => {
+      await fs.outputJson(path.join(root, externalSource, 'package.json'), { name: 'external-package', pi: { extensions: [] } });
+      foreignRegistration = true;
+    };
+    if (drift === 'registration') await injectRegistrationOnInstall();
     const nativeCliRunner = async ({ args, cwd: nativeCwd }: NativeCliInvocation) => {
       const reply = (stdout: string) => ({ exitCode: 0, stdout, stderr: '' });
       if (args.includes('--version')) return reply('1.5.0');
       if (args.includes('--help')) return reply('Pi coding agent');
       const current = await fs.readJson(settings, { throws: false }).catch(() => null) ?? {};
       const packages: string[] = current.packages ?? [];
-      if (args[0] === 'list') return reply(packages.length && (scope === 'user' || nativeCwd === cwd) ? [scope === 'user' ? 'User packages:' : 'Project packages:',
-        ...packages.flatMap((item) => [`  ${item}`, `    ${path.join(root, item)}`]), ''].join('\n') : 'No packages installed.\n');
+      if (args[0] === 'list') {
+        const visible = scope === 'user' || nativeCwd === cwd && (await fs.pathExists(trustFile)
+          || (await fs.readJson(path.join(userRoot, 'settings.json')).catch(() => null))?.defaultProjectTrust === 'always');
+        return reply(packages.length && visible ? [scope === 'user' ? 'User packages:' : 'Project packages:',
+          ...packages.flatMap((item) => [`  ${item}`, `    ${path.join(root, item)}`]), ''].join('\n') : 'No packages installed.\n');
+      }
       const installedPath = args.at(-1)!;
       if (args[0] !== 'install' || args.includes('--local') !== (scope === 'project') || !path.isAbsolute(installedPath)) {
         throw new Error('Unexpected Pi operation');
@@ -236,28 +243,205 @@ describe('Directory and Pi native recovery', () => {
       const registration = path.relative(root, installedPath).split(path.sep).join('/');
       const sources = [...packages, registration, ...(foreignRegistration ? [externalSource] : [])];
       await fs.outputJson(settings, { ...current, packages: [...new Set(sources)] });
+      if (drift === 'trust') await fs.appendFile(trustFile, ' ');
+      if (drift === 'settings') await fs.outputJson(path.join(userRoot, 'settings.json'), {});
+      if (drift === 'extension') await fs.outputFile(path.join(root, 'extensions', 'external.ts'), 'export default function () {}');
+      if (drift === 'package') await fs.outputFile(path.join(roles, 'foreign'), 'preserve');
       return reply(`Installed ${installedPath}`);
     };
 
-    const result = await runCliEntry(['plugin', 'install', 'local/guide', 'local/roles', '--scope', scope, '--context', scope, '--yes', '--json'],
-      { cwd, env, nativeCliRunner, interactive: false });
-    const install = result.parseJsonStdout<CommandResult<LifecycleData>>();
-    const guide = path.join(root, 'aw-packages', 'aw-local-guide');
-    const roles = path.join(root, 'aw-packages', 'aw-local-roles');
+    const aw = async (...args: string[]) => {
+      const result = await runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner, interactive: false });
+      return { exitCode: result.exitCode, value: result.parseJsonStdout<CommandResult<LifecycleData>>() };
+    };
+    return { cwd, env, nativeCliRunner, root, userRoot, trustFile, settings, guide, roles, externalSource, injectRegistrationOnInstall, aw };
+  }
+
+  it('requires approval on the first Pi sync and refreshes project consumer evidence for sibling packages', async () => {
+    const { aw, cwd, env, root, guide, roles, trustFile } = await piFixture('project');
+    await writeIntentFixture({ scope: 'project', cwd, env }, { roots: [{ pluginId: 'local/roles' }], targets: ['pi'] });
+    const extension = path.join(root, 'extensions', 'subagents');
+    await fs.outputJson(path.join(extension, 'package.json'), { name: '@tintinweb/pi-subagents', version: '0.22.0', pi: { extensions: ['./index.ts'] } });
+    await fs.outputFile(path.join(extension, 'index.ts'), 'export default function () {}');
+    const args = ['sync', '--context', 'project'];
+    const preview = await aw(...args);
+    expect(preview.exitCode).toBe(3);
+    expect(preview.value.data?.confirmation).toMatchObject({ required: true, provided: false });
+    expect(preview.value.data?.confirmation?.effects.filter(({ code }) => code === 'trustHostProject')).toHaveLength(1);
+    for (const file of [trustFile, guide, roles]) expect(await fs.pathExists(file)).toBe(false);
+    const applied = await aw(...args, '--yes');
+    expect(applied.exitCode, JSON.stringify(applied.value.diagnostics)).toBe(0);
+    expect(applied.value.data).toMatchObject({ remainingTargets: [], nodeResults: ['local/guide', 'local/roles'].map((pluginId) => ({
+      pluginId, execution: 'applied', postAssessment: { deployments: [{ registration: 'present' }] },
+    })) });
+    expect(await fs.readJson(trustFile)).toEqual({ [await fs.realpath(cwd)]: true });
+  });
+
+  it('never publishes or invokes Pi install on a failed package list query', async () => {
+    const { cwd, env, nativeCliRunner, root, trustFile } = await piFixture('project');
+    const writes: string[] = [];
+    const result = await runCliEntry(['plugin', 'install', 'local/guide', '--scope', 'project', '--json'], {
+      cwd, env, interactive: false, nativeCliRunner: async (call) => {
+        if (call.args[0] === 'list') return { exitCode: 1, stdout: '', stderr: 'query unavailable' };
+        if (call.args[0] === 'install') writes.push(call.args.join(' '));
+        return nativeCliRunner(call);
+      },
+    });
+    expect(writes).toEqual([]);
+    expect(result.parseJsonStdout<CommandResult>().diagnostics).toContainEqual(expect.objectContaining({ code: 'nativeObservationUnknown' }));
+    expect(await fs.pathExists(path.join(root, 'aw-packages'))).toBe(false);
+    expect(await fs.pathExists(trustFile)).toBe(false);
+  });
+
+  it.each([
+    { configured: 'neither', rebuild: true },
+    { configured: 'both', rebuild: false },
+    { configured: 'both', rebuild: true },
+    { configured: 'roles only', rebuild: false },
+  ])('recovers two Pi packages after trust loss (configured: $configured, rebuild: $rebuild)', async ({ configured, rebuild }) => {
+    const { aw, cwd, guide, roles, settings, trustFile } = await piFixture('project');
+    const roots = configured === 'neither' ? ['local/roles'] : ['local/guide', 'local/roles'];
+    expect((await aw('install', ...roots, '--scope', 'project', '--yes')).exitCode).toBe(0);
+    const packages = ['aw-packages/aw-local-guide', 'aw-packages/aw-local-roles'];
+    expect(await fs.readJson(settings)).toMatchObject({ packages });
+    if (configured === 'neither') await fs.remove(settings);
+    if (configured === 'roles only') await fs.writeJson(settings, { packages: packages.slice(1) });
+    await fs.remove(trustFile);
+    const manifests = new Map([['local/guide', path.join(guide, 'package.json')], ['local/roles', path.join(roles, 'package.json')]]);
+    for (const file of manifests.values()) {
+      expect(await fs.pathExists(file)).toBe(true);
+      if (rebuild) await fs.utimes(file, 1, 1);
+    }
+
+    const result = await aw('sync', '--context', 'project', ...(rebuild ? ['--rebuild'] : []), '--yes');
+    expect(result.exitCode, JSON.stringify(result.value.data?.nodeResults.map(({ pluginId, execution, blockerCodes }) =>
+      ({ pluginId, execution, blockerCodes })))).toBe(0);
+    expect(result.value.data).toMatchObject({ remainingTargets: [], nodeResults: ['local/guide', 'local/roles'].map((pluginId) => ({
+      pluginId, execution: 'applied', postAssessment: { deployments: [{ registration: 'present' }] },
+    })) });
+    expect(await fs.readJson(trustFile)).toEqual({ [await fs.realpath(cwd)]: true });
+    expect((await fs.readJson(settings)).packages).toEqual(configured === 'roles only' ? [...packages].reverse() : packages);
+    if (rebuild) {
+      // Only selected roots are rebuilt. An intact dependency only needs registration.
+      for (const [pluginId, file] of manifests) {
+        const modified = (await fs.stat(file)).mtimeMs;
+        if (roots.includes(pluginId)) expect(modified).toBeGreaterThan(1000);
+        else expect(modified).toBe(1000);
+      }
+    }
+  });
+
+  it('rejects a new external registration while recovering two configured Pi packages after trust loss', async () => {
+    const { aw, settings, trustFile, externalSource, injectRegistrationOnInstall } = await piFixture('project');
+    expect((await aw('install', 'local/guide', 'local/roles', '--scope', 'project', '--yes')).exitCode).toBe(0);
+    await fs.remove(trustFile);
+    await injectRegistrationOnInstall();
+    const result = await aw('sync', '--context', 'project', '--yes');
+    expect(result.exitCode).toBe(4);
+    expect(result.value.data).toMatchObject({ remainingTargets: [{ pluginId: 'local/roles', target: 'pi', scope: 'project' }], nodeResults: [
+      { pluginId: 'local/guide', execution: 'applied' }, { pluginId: 'local/roles', execution: 'failed', blockerCodes: ['operationPlanStale'] },
+    ] });
+    expect((await fs.readJson(settings)).packages).toContain(externalSource);
+  });
+
+  it('confirms a single Pi install and repairs or removes an unregistered AW package without trusting on removal', async () => {
+    const { aw, cwd, guide, settings, trustFile } = await piFixture('project');
+    const project = await fs.realpath(cwd);
+    const install = ['install', 'local/guide', '--scope', 'project'];
+    const sync = ['sync', 'local/guide', '--context', 'project'];
+    for (const args of [install, sync]) {
+      const preview = await aw(...args);
+      expect(preview.exitCode).toBe(3);
+      expect(preview.value.data?.confirmation).toMatchObject({ required: true, provided: false,
+        effects: expect.arrayContaining([expect.objectContaining({ code: 'trustHostProject',
+          message: expect.stringContaining(`Trust project ${project} in Pi (${trustFile})`) })]) });
+      expect(await fs.pathExists(trustFile)).toBe(false);
+      expect(await fs.pathExists(settings)).toBe(false);
+      expect(await fs.pathExists(guide)).toBe(args === sync);
+      const applied = await aw(...args, '--yes');
+      expect(applied.exitCode, JSON.stringify(applied.value.diagnostics)).toBe(0);
+      expect(applied.value.data).toMatchObject({ nodeResults: [{ postAssessment: { deployments: [{ registration: 'present',
+        platformObservation: { after: { piProjectTrust: 'trusted' } } }] } }] });
+      expect(await fs.readJson(trustFile)).toEqual({ [project]: true });
+      expect(await fs.readJson(settings)).toMatchObject({ packages: ['aw-packages/aw-local-guide'] });
+      await fs.remove(settings);
+      await fs.remove(trustFile);
+    }
+    const removed = await aw('remove', 'local/guide', '--only', 'outputs', '--scope', 'project', '--target', 'pi', '--yes');
+    expect(removed.exitCode, JSON.stringify(removed.value.diagnostics)).toBe(0);
+    expect(await fs.pathExists(guide)).toBe(false);
+    expect(await fs.pathExists(trustFile)).toBe(false);
+    expect(await fs.pathExists(settings)).toBe(false);
+  });
+
+  it.for(['symlink', 'case'])('protects an untrusted Pi package referenced by a %s alias during outputs removal', async (alias, t) => {
+    const { aw, cwd, env, nativeCliRunner, guide, root, settings, trustFile } = await piFixture('project');
+    expect((await aw('install', 'local/guide', '--scope', 'project', '--yes')).exitCode).toBe(0);
+    await fs.remove(trustFile);
+    const folder = alias === 'case' ? 'AW-PACKAGES' : 'local';
+    if (alias === 'symlink') await fs.symlink(path.dirname(guide), path.join(root, folder), 'junction');
+    const source = `./${folder}/aw-local-guide`;
+    if (alias === 'case' && !await fs.pathExists(path.join(root, source))) t.skip('Case-sensitive filesystem');
+    await fs.writeJson(settings, { packages: [source] });
+    const result = await runCliEntry(['plugin', 'remove', 'local/guide', '--only', 'outputs', '--scope', 'project', '--target', 'pi', '--yes', '--json'], {
+      cwd, env, interactive: false, nativeCliRunner: async (call) => call.args[0] === 'list'
+        ? { exitCode: 0, stdout: 'No packages installed.\n', stderr: '' } : nativeCliRunner(call),
+    });
+    expect(await fs.pathExists(path.join(guide, 'package.json'))).toBe(true);
+    expect(await fs.readJson(settings)).toEqual({ packages: [source] });
+    expect(await fs.pathExists(trustFile)).toBe(false);
+    expect(result.parseJsonStdout<CommandResult>().diagnostics).toContainEqual(expect.objectContaining({ code: 'nativeObservationUnknown' }));
+  });
+
+  it.each(['false', 'never'])('keeps a denied Pi project unchanged even with --yes (%s)', async (policy) => {
+    const { aw, cwd, root, userRoot, trustFile } = await piFixture('project');
+    const refusal = policy === 'false' ? JSON.stringify({ [await fs.realpath(cwd)]: false }) : null;
+    if (refusal) await fs.outputFile(trustFile, refusal);
+    else await fs.outputJson(path.join(userRoot, 'settings.json'), { defaultProjectTrust: 'never' });
+    const result = await aw('install', 'local/guide', '--scope', 'project', '--yes');
+    expect(result.exitCode).not.toBe(0);
+    expect(result.value.diagnostics).toContainEqual(expect.objectContaining({ code: 'piProjectTrustDenied' }));
+    expect(JSON.stringify(result.value.nextActions)).toContain('/trust');
+    expect(JSON.stringify(result.value.nextActions)).not.toContain('Restore access to the host output');
+    expect(await fs.pathExists(path.join(root, 'aw-packages'))).toBe(false);
+    if (refusal) expect(await fs.readFile(trustFile, 'utf8')).toBe(refusal);
+    else expect(await fs.pathExists(trustFile)).toBe(false);
+  });
+
+  // A generated extension must not stale the next install or hide a missing role consumer. External drift still invalidates Review.
+  it.each([
+    ['user', undefined, undefined], ['project', 'always', undefined], ['project', 'always', 'registration'],
+    ['project', 'ask', undefined], ['project', 'ask', 'registration'], ['project', 'ask', 'trust'],
+    ['project', 'ask', 'settings'], ['project', 'ask', 'extension'], ['project', 'ask', 'package'],
+  ] as const)('validates Pi %s batch evidence (policy: %s, external drift: %s)', async (scope, policy, drift) => {
+    const { aw, cwd, env, guide, roles, nativeCliRunner, settings, externalSource, trustFile, userRoot } = await piFixture(scope, drift);
+    if (policy === 'always') await fs.outputJson(path.join(userRoot, 'settings.json'), { defaultProjectTrust: 'always' });
+    const args = ['install', 'local/guide', 'local/roles', '--scope', scope, '--context', scope];
+    if (policy === 'ask' && !drift) {
+      const preview = await aw(...args);
+      expect(preview.exitCode).toBe(3);
+      expect(preview.value.data?.confirmation?.effects.filter(({ code }) => code === 'trustHostProject')).toHaveLength(1);
+      for (const file of [trustFile, guide, roles]) expect(await fs.pathExists(file)).toBe(false);
+    }
+    const result = await aw(...args, '--yes');
+    const install = result.value;
+    if (policy === 'ask') expect(await fs.readJson(trustFile)).toEqual({ [await fs.realpath(cwd)]: true });
+    else expect(await fs.pathExists(trustFile)).toBe(false);
     expect(await fs.readJson(path.join(guide, 'package.json'))).toMatchObject({ pi: { extensions: ['./index.mjs'] } });
-    if (foreignRegistration) {
+    if (drift) {
       expect(result.exitCode, JSON.stringify(install)).toBe(4);
       expect(install.data).toMatchObject({ remainingTargets: [{ pluginId: 'local/roles', target: 'pi', scope }], nodeResults: [
         { pluginId: 'local/guide', execution: 'applied' }, { pluginId: 'local/roles', blockerCodes: ['operationPlanStale'] },
       ] });
-      expect(await fs.pathExists(roles)).toBe(false);
-      expect(await fs.readJson(settings)).toMatchObject({ packages: expect.arrayContaining([externalSource]) });
+      if (drift === 'package') expect(await fs.readFile(path.join(roles, 'foreign'), 'utf8')).toBe('preserve');
+      else expect(await fs.pathExists(roles)).toBe(false);
+      if (drift === 'registration') expect(await fs.readJson(settings)).toMatchObject({ packages: expect.arrayContaining([externalSource]) });
       return;
     }
     expect(result.exitCode, JSON.stringify(install)).toBe(0);
     expect(install.data).toMatchObject({ remainingTargets: [], nodeResults: [
-      { pluginId: 'local/guide', execution: 'applied', postAssessment: { alignment: { outputHealth: 'intact' } } },
-      { pluginId: 'local/roles', execution: 'applied', postAssessment: { alignment: { outputHealth: 'intact' } } },
+      { pluginId: 'local/guide', execution: 'applied', postAssessment: { alignment: { outputHealth: 'intact' }, deployments: [{ registration: 'present' }] } },
+      { pluginId: 'local/roles', execution: 'applied', postAssessment: { alignment: { outputHealth: 'intact' }, deployments: [{ registration: 'present' }] } },
     ] });
     expect(install.diagnostics).toContainEqual(expect.objectContaining({ code: 'piAgentConsumerUnavailable',
       subject: expect.objectContaining({ pluginId: 'local/roles' }), detail: { reasonCode: 'piAgentConsumerMissing' } }));

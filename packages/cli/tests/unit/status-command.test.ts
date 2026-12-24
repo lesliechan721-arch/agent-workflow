@@ -23,6 +23,7 @@ import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-i
 import { getAgentPluginAdapter } from '../../src/platforms/registry.js';
 import { getQualifiedPlatformProfile } from '../../src/platforms/capabilities.js';
 import { getDeploymentLayout } from '../../src/platforms/layout.js';
+import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { writePlatformSupplementState } from '../../src/platforms/supplement-state.js';
 import { ownedSupplementFile, supplementRelativePath } from '../../src/platforms/supplement-layout.js';
 import { deploymentPackageComponent } from '../../src/platforms/inspection.js';
@@ -879,6 +880,33 @@ describe('public status through platform adapters', () => {
       blockers: expect.arrayContaining([expect.objectContaining({ code: 'previousDeploymentRetained', detail: expect.objectContaining({ path: file }) })]) });
     expect(status.allSatisfied).toBe(false);
     expect(await fs.readFile(file, 'utf8')).toBe(previous);
+  });
+
+  it.each(['required', 'denied'] as const)('reports actionable Pi Project trust when a package is missing (%s)', async (trust) => {
+    const value = await fixture('pi', { available: true, scope: 'project' });
+    const probe = value.runner.getMockImplementation()!;
+    value.runner.mockImplementation(async (invocation) => invocation.args.includes('list')
+      ? { exitCode: 0, stderr: '', stdout: 'No packages installed.' } : probe(invocation));
+    const file = path.join(resolvePlatformConfigRoot('pi', value), 'trust.json');
+    if (trust === 'denied') await fs.outputJson(file, { [await fs.realpath(value.cwd)]: false });
+    const io = createCapturedCliIo();
+    await runCli(['plugin', 'status', '--context', 'project', '--json'], {
+      cwd: value.cwd, env: value.env, io: io.io, nativeCliRunner: value.runner,
+    });
+    const status = JSON.parse(io.readStdout());
+    const result = status.data.inventory[0].targetResults[0];
+    expect(result.own.deployments[0].platformObservation.after.piProjectTrust).toBe(trust);
+    expect(JSON.stringify(status.nextActions)).not.toContain('Restore access to the host output');
+    if (trust === 'denied') {
+      expect(result).toMatchObject({ summary: 'blocked', own: { alignment: { activationHealth: 'blocked' } } });
+      expect(status.diagnostics).toContainEqual(expect.objectContaining({ code: 'piProjectTrustDenied' }));
+      expect(JSON.stringify(status.nextActions)).toContain('/trust');
+    } else {
+      expect(result.summary).not.toBe('blocked');
+      expect(status.diagnostics).toContainEqual(expect.objectContaining({ code: 'piProjectTrustRequired', severity: 'warning' }));
+      expect(status.nextActions).toContainEqual(expect.objectContaining({ argv: expect.arrayContaining(['aw', 'plugin', 'sync']) }));
+      expect(await fs.pathExists(file)).toBe(false);
+    }
   });
 
   it.each([true, false])('keeps ordinary Pi Project readiness tied to native list visibility (%s)', async (listed) => {

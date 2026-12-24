@@ -12,7 +12,7 @@ import type {
   ProjectionResult,
 } from './contracts.js';
 import { inspectDeployment, requiredDeploymentActivation, selectedNativeConsumer } from './inspection.js';
-import { executeNativeLifecycle, grokRegistrationOwned, nativeLifecycleEffectKey, nativeRoute, piProjectRegistrationHidden, routeReload } from './lifecycle-native.js';
+import { executeNativeLifecycle, grokRegistrationOwned, nativeLifecycleEffectKey, nativeRoute, piProjectRegistrationHidden, recoverablePiProjectPackage, routeReload } from './lifecycle-native.js';
 import { selectNativeProduct } from './discovery.js';
 import { permissionFailureNotice } from './permission-sidecar.js';
 import { relatedProjectPermissionNotices } from './permission-ownership.js';
@@ -107,6 +107,9 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
   });
   if (observation.physicalKey !== binding.physicalKey) {
     return blocked('deploymentEvidenceMismatch', 'The observation does not belong to this deployment. Prepare the operation again.');
+  }
+  if (binding.route === 'pi-package' && observation.diagnostics.some(({ code }) => code === 'piNativeObservationUnconfirmed')) {
+    return blocked('nativeObservationUnknown', 'Pi package registration could not be verified. Check pi list and retry.');
   }
   const legacyConflict = observation.diagnostics.find(({ code }) => code === 'antigravityLegacyPackageUnconfirmed');
   if (!removing && legacyConflict) return { status: 'blocked', diagnostics: [legacyConflict] };
@@ -232,8 +235,12 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     && observation.scopeRegistration === 'present' && observation.ownership === 'aw';
   const claudeProjectObservationUnknown = claudeProject
     && (observation.scopeRegistration === 'unknown' || observation.registration === 'unknown');
-  // Copilot can mask a configured activation while the project is untrusted.
   const configured = observation.configuration?.activation;
+  const piProject = binding.route === 'pi-package' && binding.scope.kind === 'project';
+  const piProjectHidden = piProjectRegistrationHidden(binding, observation);
+  const piUnregisteredProjectPackage = piProjectHidden && configured === 'absent';
+  const piTrustDeniedMessage = 'Pi is configured not to trust this project. Open this project in Pi and review /trust before syncing.';
+  // Copilot can mask a configured activation while the project is untrusted.
   const revokeActivation = !claudeProject
     && (observation.consumers.some((consumer) => consumer.activation === 'enabled' || consumer.activation === 'unknown')
       || binding.route === 'copilot-marketplace' && (configured === 'enabled' || configured === 'unknown'));
@@ -289,12 +296,16 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
         [], true, slot.component.identity.artifactKey, slot.physicalKey), component: slot.component });
     }
   } else if (removing || empty) {
+    if (piProject && observation.registration === 'unknown' && !piUnregisteredProjectPackage && observation.package !== 'absent') {
+      return observation.piProjectTrust === 'denied' ? blocked('piProjectTrustDenied', piTrustDeniedMessage)
+        : blocked('nativeObservationUnknown', 'The native registration could not be observed. Check the client and retry.');
+    }
     if (claudeProjectObservationUnknown) {
       return blocked('nativeObservationUnknown', 'The native registration could not be observed. Check the client and retry.');
     }
     // Claude local uninstall also removes the activation override, even when the package stays shared.
     if (claudeLocalUnregister && identity) unregisterClaude('local');
-    else if (nativeRoute(binding.route) && identity && observation.registration !== 'absent'
+    else if (!piUnregisteredProjectPackage && nativeRoute(binding.route) && identity && observation.registration !== 'absent'
       && (observation.ownership === 'aw' || observation.ownership === 'shared') && revokeActivation) {
       add('deactivate', evidence.layout.activationPath, [], true);
     }
@@ -327,20 +338,34 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
       && (observation.ownership !== 'aw' || evidence.sharedReferences !== 'none' || !observation.nativePackageContentDigest)) {
       return blocked('nativeIdentityUnconfirmed', 'The Antigravity copy is not a confirmed exclusive AW package. Keep local data and check its ownership before replacement.');
     }
-    if (!retainPackage && state.bundle && packageChanged) {
-      if (!packageSlot || !['present', 'partial', 'absent'].includes(packageSlot.state)) {
-        return blocked('exclusiveOwnerEvidenceInvalid', 'The package slot cannot be safely written. Check ownership and retry.');
+    const newPiSource = piProjectHidden && operation === 'ensure'
+      && observation.package === 'absent' && observation.ownership === 'absent' && packageSlot?.state === 'absent';
+    const recoverablePiProject = (packageSlot?.state === 'present' || packageSlot?.state === 'partial')
+      && recoverablePiProjectPackage(binding, observation);
+    const registerHiddenPi = newPiSource || recoverablePiProject;
+    if (!retainPackage && state.bundle) {
+      if (piProject && observation.piProjectTrust === 'denied') return blocked('piProjectTrustDenied', piTrustDeniedMessage);
+      if (piProject && observation.piProjectTrust === 'unknown') {
+        return blocked('nativeObservationUnknown', 'Pi project trust could not be verified. Check ~/.pi/agent/trust.json and retry.');
       }
-      add('publish-package', evidence.layout.packageRoot, ids);
+      if (nativeRoute(binding.route) && observation.registration === 'unknown' && !registerHiddenPi) {
+        return blocked('nativeObservationUnknown', 'The native registration could not be observed. Check the client and retry.');
+      }
+      const needsPiProjectTrust = piProject && observation.piProjectTrust === 'required'
+        && (piProjectHidden || observation.registration === 'absent');
+      if (needsPiProjectTrust) {
+        if (product?.entry?.kind !== 'cli') return blocked('clientInstallEntryUnavailable', 'The required native client entry is unavailable. Install or repair the client and retry.');
+        add('trust-project', path.join(product.entry.configRoot, 'trust.json'), ids);
+      }
+      if (packageChanged) {
+        if (!packageSlot || !['present', 'partial', 'absent'].includes(packageSlot.state)) {
+          return blocked('exclusiveOwnerEvidenceInvalid', 'The package slot cannot be safely written. Check ownership and retry.');
+        }
+        add('publish-package', evidence.layout.packageRoot, ids);
+      }
     }
     if (!retainPackage && nativeRoute(binding.route) && state.bundle) {
-      // A new, exclusive Pi source can be offered to the native installer even
-      // when list hides an empty/untrusted project. The host enforces trust;
-      // unknown state never authorizes replacement or removal of existing data.
-      const newPiSource = binding.route === 'pi-package' && operation === 'ensure'
-        && observation.package === 'absent' && observation.ownership === 'absent' && packageSlot?.state === 'absent';
-      if (observation.registration === 'unknown' && !newPiSource) return blocked('nativeObservationUnknown', 'The native registration could not be observed. Check the client and retry.');
-      if (observation.registration === 'absent' || newPiSource && observation.registration === 'unknown'
+      if (observation.registration === 'absent' || registerHiddenPi
         || binding.route === 'claude-marketplace' && observation.scopeRegistration === 'absent') add('register', identity!.sourceLocation, ids);
       else if ((packageChanged || nativeCopyChanged) && binding.route !== 'pi-package' && binding.route !== 'copilot-marketplace') {
         add('refresh', identity!.sourceLocation, ids, ['codex-marketplace', 'antigravity-cli', 'grok-cli'].includes(binding.route));
@@ -443,9 +468,11 @@ export async function executePlatformLifecycle(ctx: MutationContext,
     receipt.after = await observe();
     return receipt;
   }
+  let trustReady = true;
   let packageReady = true;
   let nativeReady = true;
-  let nativeRemoved = !nativeRoute(binding.route) || state.before.registration === 'absent';
+  const piUnregisteredProjectPackage = piProjectRegistrationHidden(binding, state.before) && state.before.configuration?.activation === 'absent';
+  let nativeRemoved = !nativeRoute(binding.route) || state.before.registration === 'absent' || piUnregisteredProjectPackage;
   let activationRemoved = true;
   let cannotContinue = false;
   for (const effect of plan.effects) {
@@ -456,10 +483,11 @@ export async function executePlatformLifecycle(ctx: MutationContext,
     const packageRemoval = removal && componentPath(removal.component) === plan.evidence.layout.packageRoot;
     const scopedClaudeLocalOnly = effect.kind === 'unregister' && binding.route === 'claude-marketplace'
       && !retiring && effect.nativeScope === 'local';
-    const dependencyFailed = cannotContinue || !packageReady && ['register', 'refresh', 'activate'].includes(effect.kind)
+    const dependencyFailed = cannotContinue || !trustReady && effect.kind === 'publish-package'
+      || (!trustReady || !packageReady) && ['register', 'refresh', 'activate'].includes(effect.kind)
       || !nativeReady && (effect.kind === 'activate' || binding.route === 'grok-cli'
         && contribution?.component.kind === 'shared-config' && contribution.component.locator.kind === 'host-permissions')
-      || !packageReady && contribution?.contribution.kind === 'config-entry'
+      || (!trustReady || !packageReady) && contribution?.contribution.kind === 'config-entry'
       || removal && (plan.operation === 'ensure' || plan.operation === 'reinstall') && (!packageReady || !nativeReady)
       || packageRemoval && (!nativeRemoved || !activationRemoved);
     if (ctx.signal?.aborted || dependencyFailed) {
@@ -477,7 +505,9 @@ export async function executePlatformLifecycle(ctx: MutationContext,
     try {
       started = true;
       let outcome;
-      if (effect.kind === 'publish-package') {
+      if (effect.kind === 'trust-project') {
+        outcome = await ctx.services.trustProject(binding);
+      } else if (effect.kind === 'publish-package') {
         outcome = await ctx.services.publishPackage(binding, state.bundle!, effect.destination, state.packageComponent!);
       } else if (contribution) {
         outcome = await ctx.services.writeContribution(binding, contribution.contribution, contribution.component);
@@ -486,7 +516,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       } else {
         outcome = await executeNativeLifecycle(ctx, prepared, effect);
       }
-      if (outcome.mutation !== 'none' && (effect.kind === 'publish-package' || contribution || removal
+      if (outcome.mutation !== 'none' && (effect.kind === 'trust-project' || effect.kind === 'publish-package' || contribution || removal
         || effect.kind === 'remove-marketplace-entry')) ctx.onMutation?.('inspect');
       if (outcome.diagnostics) result.diagnostics.push(...outcome.diagnostics);
       result.mutation = outcome.mutation;
@@ -542,7 +572,8 @@ export async function executePlatformLifecycle(ctx: MutationContext,
         receipt.reload = 'unknown';
         return receipt;
       }
-      const definite = code === 'clientInstallEntryUnavailable' || code === 'nativeIdentityUnconfirmed' || code === 'nativeTrustRequired';
+      const definite = code === 'clientInstallEntryUnavailable' || code === 'nativeIdentityUnconfirmed'
+        || code === 'nativeTrustRequired' || code === 'piProjectTrustDenied';
       result.mutation = mutation === 'none' || definite ? 'none' : mutation === 'confirmed' ? 'confirmed' : started ? 'possible' : 'none';
       result.status = definite ? 'blocked' : result.mutation === 'possible' ? 'unknown' : 'failed';
       const subject = { pluginId: binding.plugin.pluginId, target: binding.platform, scope: binding.scope.kind };
@@ -576,6 +607,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
           message: 'Use this Grok configuration root when reviewing the retained source.', subject: { ...subject, field: 'nativeConfigRoot' },
           detail: { reasonCode: 'grokNativeInstallConfigRoot', path: state.product.entry.configRoot } });
       }
+      if (effect.kind === 'trust-project') trustReady = false;
       if (effect.kind === 'publish-package') packageReady = false;
       if (retiring || ctx.stopAfterFailedDeactivation && effect.kind === 'deactivate') cannotContinue = true;
       if (effect.kind === 'register' || effect.kind === 'refresh') nativeReady = false;

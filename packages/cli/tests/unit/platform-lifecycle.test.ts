@@ -12,6 +12,7 @@ import { deploymentPackageComponent, inspectDeployment, inspectStaticSupplements
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { getDeploymentLayout } from '../../src/platforms/layout.js';
 import { createNativeLifecycleServices } from '../../src/platforms/lifecycle-native-services.js';
+import { nativeInstallResources } from '../../src/commands/rebuild-platform-integration.js';
 import { readCodexConfigFile, upsertCodexMarketplaceFile } from '../../src/utils/codex-config.js';
 import type { OwnedComponent } from '../../src/utils/ownership.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -40,6 +41,20 @@ function prepared(input: LifecyclePrepareInput): PreparedDeployment<PlatformDriv
   const result = preparePlatformLifecycle(input);
   if (result.status !== 'ready') throw new Error(JSON.stringify(result.diagnostics));
   return result.prepared;
+}
+function hiddenPiProject(existing = false): LifecyclePrepareInput {
+  const input = fixture('pi-package');
+  const projectRoot = getCurrentSourceTestIsolation().layout.fixtureCwd;
+  input.binding.scope = { kind: 'project', projectRoot };
+  input.binding.consumers[0]!.entry = { kind: 'cli', executable: '/fake/pi', configRoot: path.join(projectRoot, 'agent') };
+  input.evidence.ownership[0]!.component.identity.scope = 'project';
+  input.evidence.ownership[0]!.state = existing ? 'present' : 'absent';
+  input.evidence.contentMatches = existing;
+  input.observation = { ...input.observation, package: existing ? 'present' : 'absent', ownership: existing ? 'aw' : 'absent',
+    registration: 'unknown', piProjectTrust: 'required', configuration: { scope: 'project', activation: 'absent', reasonCodes: [] },
+    consumers: input.observation.consumers.map((consumer) => ({ ...consumer, activation: 'unknown' })),
+    diagnostics: [{ code: 'piProjectRegistrationNotVisible', severity: 'warning', message: 'Project scope not visible.' }] };
+  return input;
 }
 function grokRefreshFixture(): LifecyclePrepareInput {
   const input = fixture('grok-cli');
@@ -79,7 +94,8 @@ function supplementOnlyFixture(): LifecyclePrepareInput {
 function context(after: DeploymentObservation): MutationContext {
   return { cwd: root, env: getCurrentSourceTestIsolation().env, runner: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })), inspect: vi.fn(async () => after),
     services: { verifyEvidence: vi.fn(async () => true), publishPackage: vi.fn(async () => confirmed), writeContribution: vi.fn(async () => confirmed),
-      removeOwned: vi.fn(async () => confirmed), setActivation: vi.fn(async () => confirmed), registerMarketplace: vi.fn(async () => confirmed) } };
+      trustProject: vi.fn(async () => confirmed), removeOwned: vi.fn(async () => confirmed),
+      setActivation: vi.fn(async () => confirmed), registerMarketplace: vi.fn(async () => confirmed) } };
 }
 
 describe('native platform lifecycle', () => {
@@ -398,6 +414,126 @@ describe('native platform lifecycle', () => {
     expect(receipt.effects[2]?.status).toBe('skipped');
     expect(receipt.unmet.length).toBeGreaterThan(0);
     expect(ctx.services.removeOwned).not.toHaveBeenCalled();
+  });
+
+  it('grants Pi trust in the selected agent root before publishing and registering a new project package', async () => {
+    const input = hiddenPiProject();
+    const projectRoot = getCurrentSourceTestIsolation().layout.fixtureCwd;
+    const file = path.join(projectRoot, 'agent', 'trust.json');
+    const plan = prepared(input);
+    expect(plan.plan.effects.map(({ kind }) => kind)).toEqual(['trust-project', 'publish-package', 'register']);
+    expect(plan.plan.effects[0]).toMatchObject({ destination: file, destructive: false });
+    expect(nativeInstallResources([plan.plan])).toContainEqual({ kind: 'path', value: file });
+    expect(await fs.pathExists(file)).toBe(false);
+    const ctx = context({ ...currentNativeObservation(input), piProjectTrust: 'trusted' });
+    const onWrite = vi.fn();
+    ctx.services.trustProject = createNativeLifecycleServices(ctx, input.evidence, undefined, undefined, onWrite).trustProject;
+    ctx.onMutation = vi.fn();
+    vi.mocked(ctx.services.publishPackage).mockImplementation(async () => {
+      expect(await fs.readJson(file)).toEqual({ [await fs.realpath(projectRoot)]: true });
+      expect(ctx.onMutation).toHaveBeenCalledWith('inspect');
+      expect(ctx.runner).not.toHaveBeenCalled();
+      return confirmed;
+    });
+    const receipt = await executePlatformLifecycle(ctx, plan);
+    expect(receipt.effects.map(({ status }) => status)).toEqual(['applied', 'applied', 'applied']);
+    expect(ctx.runner).toHaveBeenCalledWith(expect.objectContaining({ args: ['install', '--local', input.evidence.layout.packageRoot] }));
+    expect(await ctx.services.trustProject(input.binding)).toEqual({ changed: false, mutation: 'none' });
+    expect(onWrite.mock.calls).toEqual([[{ trustFilePath: file, previousRawText: null, currentRawText: await fs.readFile(file, 'utf8') }]]);
+  });
+
+  it('blocks Pi publication and registration on a failed package list query', () => {
+    const input = hiddenPiProject();
+    input.observation.diagnostics[0]!.code = 'piNativeObservationUnconfirmed';
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'nativeObservationUnknown' }] });
+  });
+
+  it('skips publication and Pi installation if the trust decision becomes denied', async () => {
+    const input = hiddenPiProject();
+    const plan = prepared(input);
+    const ctx = context({ ...input.observation, piProjectTrust: 'denied' });
+    const project = getCurrentSourceTestIsolation().layout.fixtureCwd;
+    await fs.outputJson(path.join(project, 'agent', 'trust.json'), { [await fs.realpath(project)]: false });
+    ctx.services.trustProject = createNativeLifecycleServices(ctx, input.evidence).trustProject;
+    const receipt = await executePlatformLifecycle(ctx, plan);
+    expect(receipt.effects).toMatchObject([
+      { status: 'blocked', mutation: 'none', diagnostics: [{ code: 'piProjectTrustDenied' }] },
+      { status: 'skipped', mutation: 'none' }, { status: 'skipped', mutation: 'none' },
+    ]);
+    expect(ctx.services.publishPackage).not.toHaveBeenCalled();
+    expect(ctx.runner).not.toHaveBeenCalled();
+  });
+
+  it.each(['denied', 'unknown'] as const)('blocks Pi project trust %s before any write', async (trust) => {
+    const input = hiddenPiProject();
+    input.observation.piProjectTrust = trust;
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked',
+      diagnostics: [{ code: trust === 'denied' ? 'piProjectTrustDenied' : 'nativeObservationUnknown' }] });
+    expect(await fs.pathExists(path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, 'agent'))).toBe(false);
+  });
+
+  it.each(['ensure', 'reinstall'] as const)('recovers an AW-owned hidden Pi project package during %s', async (operation) => {
+    const input = hiddenPiProject(true);
+    input.operation = operation;
+    if (operation === 'reinstall') {
+      input.evidence.ownership[0]!.state = 'partial';
+      input.observation.configuration!.activation = 'enabled';
+    }
+    const plan = prepared(input);
+    expect(plan.plan.effects.map(({ kind }) => kind)).toEqual(operation === 'ensure'
+      ? ['trust-project', 'register'] : ['trust-project', 'publish-package', 'register']);
+    const ctx = context({ ...currentNativeObservation(input), piProjectTrust: 'trusted' });
+    ctx.services.trustProject = async () => confirmed;
+    const receipt = await executePlatformLifecycle(ctx, plan);
+    expect(receipt.effects.at(-1)).toMatchObject({ status: 'applied', mutation: 'confirmed' });
+    expect(ctx.runner).toHaveBeenCalledTimes(1);
+    expect(ctx.services.publishPackage).toHaveBeenCalledTimes(operation === 'ensure' ? 0 : 1);
+  });
+
+  it('requires a visible Pi registration after granting trust and installing', async () => {
+    const input = hiddenPiProject(true);
+    const ctx = context({ ...input.observation, piProjectTrust: 'trusted' });
+    ctx.services.trustProject = async () => confirmed;
+    const receipt = await executePlatformLifecycle(ctx, prepared(input));
+    expect(receipt.effects.at(-1)).toMatchObject({ status: 'unknown', diagnostics: [{ code: 'nativeMutationPostcheckFailed' }] });
+  });
+
+  it('refuses to re-register a trusted configured package or infer absence from a failed Pi query', () => {
+    const input = hiddenPiProject(true);
+    input.observation.piProjectTrust = 'trusted';
+    expect(prepared(input).plan.effects.map(({ kind }) => kind)).toEqual(['register']);
+    input.observation.configuration!.activation = 'enabled';
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'nativeObservationUnknown' }] });
+    input.observation.configuration!.activation = 'absent';
+    input.observation.diagnostics[0]!.code = 'piNativeObservationUnconfirmed';
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'nativeObservationUnknown' }] });
+    input.operation = 'remove';
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'nativeObservationUnknown' }] });
+  });
+
+  it.each(['remove', 'cleanup'] as const)('allows %s of an unregistered Pi package but protects configured sources', async (operation) => {
+    const input = hiddenPiProject(true);
+    input.operation = operation;
+    const ctx = context({ ...input.observation, package: 'absent', ownership: 'absent' });
+    const plan = prepared(input);
+    expect(plan.plan.effects.map(({ kind }) => kind)).toEqual(['remove-owned']);
+    const receipt = await executePlatformLifecycle(ctx, plan);
+    expect(receipt.effects).toMatchObject([{ status: 'applied', mutation: 'confirmed' }]);
+    expect(ctx.services.removeOwned).toHaveBeenCalledTimes(1);
+    expect(ctx.runner).not.toHaveBeenCalled();
+    input.observation.configuration!.activation = 'enabled';
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'nativeObservationUnknown' }] });
+    input.observation.piProjectTrust = 'denied';
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'piProjectTrustDenied' }] });
+  });
+
+  it('classifies Pi project trust stderr as a definite native refusal', async () => {
+    const input = hiddenPiProject();
+    input.observation.piProjectTrust = 'trusted';
+    const ctx = context(input.observation);
+    vi.mocked(ctx.runner!).mockResolvedValue({ exitCode: 1, stdout: '', stderr: 'Error: Project is not trusted. Use /trust.' });
+    const receipt = await executePlatformLifecycle(ctx, prepared(input));
+    expect(receipt.effects.at(-1)).toMatchObject({ status: 'blocked', mutation: 'none', diagnostics: [{ code: 'nativeTrustRequired' }] });
   });
 
   it('accepts an exact Pi Skill registration while activation remains unobserved', async () => {

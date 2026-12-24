@@ -28,6 +28,11 @@ export function piProjectRegistrationHidden(binding: DeploymentBinding, observat
     && !observation.diagnostics.some((diagnostic) => ['piNativeObservationUnconfirmed', 'deploymentPostcheckFailed'].includes(diagnostic.code));
 }
 
+export function recoverablePiProjectPackage(binding: DeploymentBinding, before: DeploymentObservation): boolean {
+  return piProjectRegistrationHidden(binding, before) && before.ownership === 'aw'
+    && (before.configuration?.activation === 'absent' || before.piProjectTrust === 'required' && before.configuration?.activation === 'enabled');
+}
+
 export function piProjectEmptyDeliveryObserved(binding: DeploymentBinding, observation: DeploymentObservation): boolean {
   return piProjectRegistrationHidden(binding, observation) && observation.package === 'absent'
     && observation.ownership === 'absent' && observation.configuration?.activation === 'absent';
@@ -197,7 +202,15 @@ async function dispatchNativeEffect(ctx: MutationContext,
       break;
     }
     case 'pi-package': {
-      const result = await run([effect.kind === 'unregister' ? 'remove' : 'install', ...(binding.scope.kind === 'project' ? ['--local'] : []), identity.sourceLocation]);
+      let result: NativeCliResult;
+      try {
+        result = await run([effect.kind === 'unregister' ? 'remove' : 'install', ...(binding.scope.kind === 'project' ? ['--local'] : []), identity.sourceLocation]);
+      } catch (error) {
+        if (error instanceof NativeCliError && !error.cleanupError && /Project is not trusted/iu.test(error.stderr)) {
+          blocked('nativeTrustRequired');
+        }
+        throw error;
+      }
       if (effect.kind === 'unregister' && binding.scope.kind === 'project'
         && !result.stderr.trim() && result.stdout.replace(/\u001b\[[0-9;]*m/gu, '').replace(/\r\n/gu, '\n').trimEnd()
           === `Removing ${identity.sourceLocation}...\nRemoved ${identity.sourceLocation}`) {

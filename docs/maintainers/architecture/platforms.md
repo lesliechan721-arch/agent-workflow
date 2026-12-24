@@ -166,13 +166,26 @@ Codex scoped plugin list 与 Claude Code 只读清单（`plugin list --json` / `
 
 Codex Instructions 不写顶层 developer_instructions 或共享 AGENTS；角色本身的 prompt 仍属于 Agent。直接注入覆盖受支持的 Startup/Fork，接受子代理压缩后不再注入的限制。Hook 禁用、trust 或管理策略受限时保持未满足，不回退其他载体。Claude 主会话和子代理分别核验，不能用一条事件推定另一条。
 
-Pi 在 User 和 Project 都按 `aw.pi.agents.v1` 交付可保真的角色。在包中写入按统一 Agent 命名策略带前缀的 Markdown，并用 `package.json` 的 `pi.subagents.agents` 声明目录。AW 检查名称冲突，跳过无法保留必要限制的角色。用户选择执行扩展，AW 不安装扩展或修改信任。
+Pi 在 User 和 Project 都按 `aw.pi.agents.v1` 交付可保真的角色。在包中写入按统一 Agent 命名策略带前缀的 Markdown，并用 `package.json` 的 `pi.subagents.agents` 声明目录。AW 检查名称冲突，跳过无法保留必要限制的角色。用户自行选择和安装执行扩展。
+
+Pi 项目部署按规范化的项目根路径在所选 Pi 配置根的 `trust.json`（默认 `~/.pi/agent/trust.json`）中查找本目录或最近祖先的布尔决定，跳过 `null`。没有保存决定时才采用用户 `settings.json` 的 `defaultProjectTrust`。只读观察在 `piProjectTrust` 中报告四种状态。
+
+| 状态 | 判定与处理 |
+| --- | --- |
+| `trusted` | 保存了 `true` 或默认策略为 `always`，直接按原生登记证据部署。 |
+| `required` | 默认策略未设置或为 `ask`。有效清单显示登记缺席或隐藏项目段时，先请求确认。 |
+| `denied` | 保存了 `false` 或默认策略为 `never`，以 `piProjectTrustDenied` 阻断部署。请在 Pi 中用 `/trust` 或检查用户设置后重试。AW 不覆盖拒绝决定。 |
+| `unknown` | 无法安全读取或解析信任配置，或默认策略无法识别。以 `nativeObservationUnknown` 阻断部署，保留原文件。 |
+
+授信会让 Pi 加载该项目的本地设置、包、Skill、MCP 服务器和扩展。CLI 与 Web 控制台共用 `confirmation.effects` 中的 `trustHostProject`，同一项目和信任文件只提示一次。确认前不写信任文件或项目包。用户在界面确认或传入 `--yes` 后，AW 在准备写入和原子替换前都检查用户 `settings.json` 的默认策略及 `trust.json` 的决定，复核信任文件原文后写入该项目的 `true`，再发布包并执行 `pi install --local`。授信失败时跳过发布和登记。同批后续安装或重建只接受本次实际写入的信任文件原文变化和已确认的项目登记，其他冻结证据变化仍使计划失效。
 
 inspect 只读返回候选身份、版本、有效 scope、enabled、trust、packageAccess、promptMode/loadExtensions 和配置证据。识别 `pi-subagents` 和 `@tintinweb/pi-subagents` 以改善提示。完成发现但未找到可用扩展，或已确认所有相关候选停用、受信任限制或拒绝包访问时，角色仍正常交付并附提示。配置不可读时，执行保持未知，另用实际读取失败原因 `piConfigurationUnconfirmed` 生成非阻塞角色提示；可能有未知自定义消费者或候选状态无法判定时仍保持未知，不声称扩展缺失。多个候选及未核验版本不影响角色写入。已知缺少必要的执行限制仍按交付能力处理。Pi 注册所需状态若无法安全写入或核验，按原生包实际结果报告。
 
-Pi 的原生登记来自经结构校验的 list 的可见包、scope 和实际路径；普通包以精确登记和内容作为安装依据。清单未报告的 activation 保持 unknown。公开 settings、已安装包 manifest、资源过滤、trust.json 及消费者 subagents.json 仅提供配置补充和 Agent 消费者能力证据。User binding 只读取用户 settings/subagents；执行所用 neutral cwd 的项目配置不参与观察或摘要。Project binding 读取用户和项目配置，项目 subagents 覆盖同名用户配置，也适用于安装在 User scope 的消费者。没有完成发现范围或无法证明配置含义时保留 unknown；包名和版本元数据本身不授予消费者协议资格。扩展观察只影响运行提示，不改变角色或依赖角色的 Skill 交付能力，也不因扩展变化使角色输入摘要漂移。原始配置摘要保留在锁内 stale 检查。
+Pi 的原生登记来自经结构校验的 `pi list` 的可见包、scope 和实际路径。普通包以精确登记和内容作为安装依据。清单未报告的 activation 保持 unknown。有效清单隐藏 `Project packages:` 段时，登记保持 unknown。若 `.pi/aw-packages/...` 下的完整或部分包已确认归 AW 所有，且项目设置没有引用该包，安装或重建可补登记。若已有引用且仍需授信，确认后也可恢复登记。已授信且有引用却仍不可见时阻断恢复。移除或清理时仅在确认无引用且归属独占时跳过原生注销并删除自有包，不撤销项目信任。查询失败或清单无法解析时，以 `nativeObservationUnknown` 阻断写入。
 
-Pi 会将 AW 包来源保存为相对 settings 所在目录的 `aw-packages/...`，不保证带 `./` 前缀。登记观察和消费者输入检查采用同一 AW 本地路径解释。已知扩展版本无法读取实际来源写法时，按包访问缺口提示，保留 Pi 的原生登记。npm、Git 与无法解析的来源保持独立，仅凭名称不能认领 AW 包。
+公开 settings、已安装包 manifest、资源过滤及消费者 subagents.json 提供配置补充和 Agent 消费者能力证据。User binding 只读取用户 settings/subagents，执行所用 neutral cwd 的项目配置不参与观察或摘要。Project binding 读取用户和项目配置，项目 subagents 覆盖同名用户配置，也适用于安装在 User scope 的消费者。没有完成发现范围或无法证明配置含义时保留 unknown。包名和版本元数据本身不授予消费者协议资格。扩展观察只影响运行提示，不改变角色或依赖角色的 Skill 交付能力，也不因扩展变化使角色输入摘要漂移。原始配置摘要保留在锁内 stale 检查。
+
+Pi 会将 AW 包来源保存为相对 settings 所在目录的 `aw-packages/...`，不保证带 `./` 前缀。检查设置中的本地包引用时，除直接匹配外，还通过规范路径或设备号与 inode 识别别名。无法安全核实时，配置激活状态保持 unknown，不能据此清理包。原生登记仍须由清单确认。已知扩展版本无法读取实际来源写法时，按包访问缺口提示，保留 Pi 的原生登记。npm、Git 与无法解析的来源保持独立，仅凭名称不能认领 AW 包。
 
 在 macOS arm64 的 Pi `1.5.0`，User 和 Project 已登记包的角色可由 `@tintinweb/pi-subagents` `0.22.0` 和 `0.26.1` 发现。对照中的 `pi-subagents` `0.87.0` 和 `0.89.1` 需要 `./` 前缀才能读到同一角色。证据覆盖角色发现，完整会话和执行仍未知。[Pi 原生包与角色发现证据](../../../scripts/qualification/evidence/native-pi-package-agents-2026-11-20.json)
 
@@ -222,7 +235,7 @@ AgentPluginAdapter 提供 discover、resolve、inspect、capabilities、project 
 
 Codex 的平台安装从 adapter 的冻结 product binding 构造管理入口，平台观察在读取前绑定同一产品；重建入口不再提前调用没有有效计划消费者的旧 manager 发现。adapter 发现、版本探测、锁内重新准备及执行前指纹校验仍重新读取现场，客户端入口、版本或 App 集合变化使旧 Review 失效。入口发现在普通观察、构建基线、收口和执行窗口之间独立取证。作者 renderer 退出后使所有平台的发现和原生清单失效。锁内执行窗的已知输出写入只失效原生清单，不重复探测未变的入口。普通 status 可在一次只读操作中复用同一入口发现，必要的 scope 清单仍独立查询；下一命令和写入复核重新读取。
 
-效果分类为 publish-package、register、refresh、activate、deactivate、unregister、write-supplement、remove-owned，用于 Review/回执关联，不是通用 shell 动作语言。每个回执效果对应审核 ID；未执行项显式 skipped。原生命令超时或异常后先有限只读观测，未知写入保留 unknown/possible，不盲目重试。安装成功但激活失败、卸载成功但补足清理失败分别保留事实。
+效果分类为 trust-project、publish-package、register、refresh、activate、deactivate、unregister、write-supplement、remove-owned，用于 Review/回执关联，不是通用 shell 动作语言。每个回执效果对应审核 ID；未执行项显式 skipped。原生命令超时或异常后先有限只读观测，未知写入保留 unknown/possible，不盲目重试。安装成功但激活失败、卸载成功但补足清理失败分别保留事实。
 
 后置观察确认登记成功，不能消除后续必需激活被跳过的事实；因失败跳过的必需 effect 仍使目标未完成。同一命令按真实物理范围复用共享 register/refresh 的结果，各 scope 分别激活；Claude 按 scope 独立的安装不合并。
 

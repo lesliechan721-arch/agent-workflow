@@ -95,6 +95,11 @@ export function deploymentConfirmationEffects(deployment: FrozenDeploymentPlan):
     || packageSlot !== undefined && packageSlot.component.identity.scope !== binding.scope.kind;
   const permissions = [...restorationEffects(evidence.permissionBatch?.restorations), ...relatedProjectPermissionEffects(evidence.permissionBatch),
     ...additionalPermissionEffects(deploymentAdditionalPermissionImpacts(deployment))];
+  const trustEffect = deployment.effects.find((effect) => effect.kind === 'trust-project');
+  if (trustEffect && binding.scope.kind === 'project') {
+    permissions.push({ code: 'trustHostProject', impact: 'selected-scope', subject: { target: binding.platform, scope: binding.scope.kind },
+      message: `Trust project ${binding.scope.projectRoot} in Pi (${trustEffect.destination}). Pi will load project-local settings, packages, skills, MCP servers, and extensions from this folder.` });
+  }
   const writesSupplement = deployment.effects.some((effect) => effect.kind === 'write-supplement');
   if (isPermissionHost(binding.platform) && writesSupplement) {
     for (const item of evidence.managedCommandReview?.permissions ?? []) {
@@ -142,7 +147,8 @@ function frozenOutputEffects(plan: RecoveryPlan, purpose: 'lifecycle' | 'config-
       for (const deployment of preview.operationPlan?.deploymentPlans ?? []) {
         if (purpose === 'config-apply' && configApplyDeploymentUnavailable(plan, deployment)) continue;
         const deploymentEffects = deploymentConfirmationEffects(deployment);
-        effects.push(...(purpose === 'lifecycle' ? deploymentEffects : deploymentEffects.filter((effect) => effect.code === 'removeOwnedOutput')),
+        effects.push(...(purpose === 'lifecycle' ? deploymentEffects : deploymentEffects.filter((effect) =>
+          effect.code === 'removeOwnedOutput' || effect.code === 'trustHostProject')),
           ...inactiveCommandPermissionEffects(deployment));
       }
       for (const action of preview.operationPlan?.actions ?? []) {
@@ -208,7 +214,7 @@ function recoveryEffects(plan: RecoveryPlan): Confirmation['effects'] {
   }
   return [...new Map(effects.map((effect) => [JSON.stringify([effect.code, effect.subject, effect.impact,
     ...(['changeCommandRoutes', 'changeCommandRuntimeConfig', 'retainInactiveCommandRestriction', 'changeHostPermissions', 'changeRelatedProjectPermissions',
-      'invocationPolicyNotApplied', HOST_PERMISSION_ADDITIONAL_IMPACT].includes(effect.code) ? [effect.message] : []),
+      'invocationPolicyNotApplied', 'trustHostProject', HOST_PERMISSION_ADDITIONAL_IMPACT].includes(effect.code) ? [effect.message] : []),
   ]), effect])).values()];
 }
 

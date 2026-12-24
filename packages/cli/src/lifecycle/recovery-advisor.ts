@@ -231,6 +231,7 @@ const suppressedRetry = new Set([
   'stateInventoryFailed', 'forceCleanupPathUnavailable', 'sourceIdentityMismatch', 'intentUnreadable',
   'dependencyContractInvalid', 'deliveryUnsupported', 'providerUnobserved', 'nativeStateUnreadable', 'awCapabilityUnsupported',
   'codexSystemCliUnsupported', 'codexCliNotFound', 'sourceMissing', 'sourceActiveUnavailable', 'grokProjectAuthorizationDenied',
+  'piProjectTrustDenied',
 ]);
 
 function permissionOwnershipDegraded({ code, detail }: RecoveryIssue): boolean {
@@ -272,6 +273,10 @@ function recoveryCandidates(issue: RecoveryIssue, issues: readonly RecoveryIssue
     return [manual(`${id}: Back up the affected output and verify its owner marker and source identity. Ask the host to identify the exact copy and keep shared or foreign files. After resolving ownership, run status again before rebuilding.`, code, subject)];
   }
   if (trustIssue(issue)) {
+    if (code === 'piProjectTrustDenied') {
+      return [manual(`${id}: Open this project in Pi and run /trust (or review defaultProjectTrust in ~/.pi/agent/settings.json) if you want to trust this workspace, then retry syncing.`, code, subject)];
+    }
+    if (code === 'piProjectTrustRequired') return [];
     if (code === 'grokProjectAuthorizationDenied') {
       return [manual(`${id}: Open this project in Grok and review its authorization. Grant trust only if you trust this workspace. Verify that Grok reports it as trusted, then recheck the same context in AW.`, code, subject)];
     }
@@ -349,7 +354,7 @@ export function preferLocatedOwnershipConflicts<T extends RecoveryIssue>(issues:
 }
 
 function trustIssue({ code, detail }: RecoveryIssue): boolean {
-  return code === 'grokProjectAuthorizationDenied'
+  return code === 'grokProjectAuthorizationDenied' || code === 'piProjectTrustDenied'
     || [code, detail?.reasonCode].some((reason) => reason && /trust[-_ ]?required|trustMissing|TrustRequired|workspaceNotTrusted/u.test(reason));
 }
 
@@ -413,7 +418,8 @@ export function deriveRecoveryFrontier(input: RecoveryEvidence): StructuredNextA
     const local = causes.flatMap(forIssue).filter((action) => !repeats(action));
     const rebuiltAfterCleanup = local.some((action) => action.kind === 'command' && action.reasonCode === 'exclusiveOwnerEvidenceInvalid'
       && (matchesRecoveryPosition(action.subject, position) || !roots.some((root) => matchesRecoveryPosition(action.subject, root.position))));
-    const retry = retryCandidate(position, 'retryRoot', local.length
+    const retry = retryCandidate(position, 'retryRoot', causes.some(({ code }) => code === 'piProjectTrustRequired')
+      ? 'Review and confirm trusting this project in Pi before syncing its packages.' : local.length
       ? 'After completing the prerequisite recovery, review the dependent target again.'
       : 'Review the incomplete target after resolving its diagnostics.', mode === 'rebuild' || rebuiltAfterCleanup);
     const alreadyIncluded = retry.kind === 'command' && local.some((action) => action.kind === 'command' && invocationKey(action.argv) === invocationKey(retry.argv));
@@ -500,7 +506,7 @@ function rootCauses(root: RootTargetStatus, graph: BoundProviderGraph | undefine
   const causes = [...known, ...root.blockerCodes.filter((code) => !known.some((item) => item.code === code))
     .map((code) => located({ code }, position))];
   if (unconfirmedFallback && root.summary === 'unconfirmed'
-    && !causes.some((issue) => suppressedRetry.has(issue.code) || permissionOwnershipDegraded(issue))) {
+    && !causes.some((issue) => issue.code === 'piProjectTrustRequired' || suppressedRetry.has(issue.code) || permissionOwnershipDegraded(issue))) {
     causes.push(located({ code: 'providerUnobserved' }, position));
   }
   return causes;

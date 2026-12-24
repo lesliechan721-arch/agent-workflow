@@ -1,8 +1,10 @@
 import type { ComponentKind, PluginComponent, PlatformId, PlatformCapabilitiesV3, ResolvedInvocationPolicy, ExpectedComponentSet, ComponentGap, FeatureRequirement } from '@lesliechan721/aw-plugin-core/manifest';
 import type { Diagnostic, ProductInstallation, DiscoveryResult, ReadContext } from './discovery.js';
+import type { PiProjectTrustState } from './pi-trust.js';
 import type { VerifiedResourceClosure } from '../utils/component-resources.js';
 export type { PlatformId, ComponentKind, ExpectedComponentSet, ComponentGap, ResolvedInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
 export type { Diagnostic, ProductInstallation, HostEntry, DiscoveryResult, ReadContext, Availability } from './discovery.js';
+export type { PiProjectTrustState } from './pi-trust.js';
 export type { VerifiedResourceClosure } from '../utils/component-resources.js';
 
 
@@ -145,7 +147,7 @@ export interface FrozenDeploymentPlan {
 }
 export interface PlannedEffect {
   id: string;
-  kind: 'publish-package' | 'register' | 'refresh' | 'activate' |
+  kind: 'trust-project' | 'publish-package' | 'register' | 'refresh' | 'activate' |
     'deactivate' | 'unregister' | 'write-supplement' | 'remove-owned' | 'remove-marketplace-entry';
   /** Exact Claude uninstall scope for a confirmed retirement. */
   nativeScope?: 'user' | 'local';
@@ -227,6 +229,7 @@ export interface DeploymentObservation {
   scopeActivation?: Activation;
   ownership: 'aw' | 'foreign' | 'shared' | 'unknown' | 'absent';
   configuration?: DeploymentConfigurationObservation;
+  piProjectTrust?: PiProjectTrustState;
   /** Grok inspect.projectTrusted for this binding's selected product and scope. */
   grokScopeAuthorization?: 'granted' | 'denied' | 'unknown';
   consumers: Array<{
@@ -374,6 +377,7 @@ export interface MutationContext extends ReadContext {
   nativeEffects?: Map<string, Promise<MutationOutcome>>;
   services: {
     verifyEvidence(plan: FrozenDeploymentPlan): Promise<boolean | DeploymentEvidenceChangeReason>;
+    trustProject(binding: DeploymentBinding): Promise<MutationOutcome>;
     publishPackage(binding: DeploymentBinding, bundle: NonNullable<ProjectionResult['bundle']>, destination: string,
       component: import('../utils/ownership.js').OwnedComponent): Promise<MutationOutcome>;
     writeContribution(binding: DeploymentBinding, contribution: HostContribution,

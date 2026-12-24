@@ -1,4 +1,4 @@
-import { humanizeDiagnostic, humanizeEffect } from '../src/i18n/humanizeEffects.ts';
+import { humanizeDiagnostic, humanizeEffect, isAdditionalRisk } from '../src/i18n/humanizeEffects.ts';
 import architecture from '../../../docs/maintainers/architecture/web-ui.md?raw';
 import { describe, expect, it } from 'vitest';
 
@@ -249,6 +249,45 @@ describe('bilingual dictionary and terminology discipline', () => {
       auditLocalePair(code, zh.title, en.title, violations);
       auditLocalePair(code, zh.description, en.description, violations);
     }
+    expect(violations).toEqual([]);
+  });
+
+  it('flags Pi project trust as an additional risk and explains what Pi can load', () => {
+    const effect = {
+      code: 'trustHostProject',
+      impact: 'selected-scope',
+      subject: { target: 'pi', scope: 'project' },
+      message: 'Trust project /private/demo in Pi (/private/trust.json).',
+    } as const;
+    expect(isAdditionalRisk(effect)).toBe(true);
+    const [zh, en] = LOCALES.map(locale => humanizeEffect(effect, locale));
+    expect(zh).toEqual({
+      title: '信任当前项目',
+      context: 'Pi · 当前项目',
+      description: expect.stringMatching(/trust\.json.*当前项目文件夹.*加载.*设置、插件包、技能、MCP 服务器和扩展.*核对/),
+    });
+    expect(en).toEqual({
+      title: 'Trust current project',
+      context: 'Pi · Current project',
+      description: expect.stringMatching(/current project folder as trusted in Pi’s trust\.json.*load.*settings, packages, skills, MCP servers, and extensions.*Review/),
+    });
+    expect(JSON.stringify([zh, en])).not.toContain('/private/');
+    const violations: string[] = [];
+    auditLocalePair(effect.code, zh.title, en.title, violations);
+    auditLocalePair(effect.code, zh.description, en.description, violations);
+    expect(violations).toEqual([]);
+  });
+
+  it.each([
+    ['piProjectTrustDenied', 'Pi 已拒绝信任当前项目', 'Pi project trust denied', /拒绝.*默认信任.*\/trust.*重试/, /not to trust.*\/trust.*retry/],
+    ['piProjectTrustRequired', '需要确认项目信任', 'Project trust required', /尚未信任.*同步.*确认信任.*\/trust/, /not trusted.*Sync.*confirm trust.*\/trust/],
+  ] as const)('explains how to resolve %s in both languages', (code, zhTitle, enTitle, zhAction, enAction) => {
+    const [zh, en] = LOCALES.map(locale => humanizeDiagnostic({ code }, locale));
+    expect(zh).toEqual({ title: zhTitle, description: expect.stringMatching(zhAction) });
+    expect(en).toEqual({ title: enTitle, description: expect.stringMatching(enAction) });
+    const violations: string[] = [];
+    auditLocalePair(code, zh.title, en.title, violations);
+    auditLocalePair(code, zh.description, en.description, violations);
     expect(violations).toEqual([]);
   });
 

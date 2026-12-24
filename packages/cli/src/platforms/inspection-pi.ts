@@ -9,6 +9,7 @@ import { resolvePlatformConfigRoot } from './discovery.js';
 import { getPhysicalKey } from './identity.js';
 import type { DeploymentLayout } from './layout.js';
 import { queryNativeDeployment } from './inspection-query.js';
+import { inspectPiProjectTrust, type PiProjectTrustWrite } from './pi-trust.js';
 import { rethrowFatalError } from '../utils/codex-executable-discovery.js';
 import { readSkillOwnerMarker } from '../utils/ownership.js';
 import { resolveUserHome } from '../utils/state-paths.js';
@@ -26,6 +27,17 @@ function localSource(source: string, root: string, home: string): string | null 
   return null;
 }
 
+async function packageIdentity(file: string, platform: NodeJS.Platform) {
+  try {
+    const canonical = await fs.realpath(file);
+    const { dev, ino } = await fs.stat(file, { bigint: true });
+    return { canonical: platform === 'win32' ? canonical.toLowerCase() : canonical, dev, ino };
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 interface ConfiguredPackage {
   scope: ScopeRef['kind'];
   source: string;
@@ -41,9 +53,36 @@ export function piProjectListsUserSkills(observation: DeploymentObservation, sou
 }
 
 const projectRegistrations = new WeakMap<DeploymentObservation, (string | null)[]>();
+const projectTrustEvidence = new WeakMap<DeploymentObservation, {
+  trustFilePath: string;
+  rawTrustFileText: string | null;
+  configuredRoots: ReadonlySet<string | null>;
+  nonTrustEvidenceDigest: string;
+}>();
+
+/** Only the exact trust write from this batch may refresh consumer evidence. */
+export function piProjectTrustTransitionMatches(before: DeploymentObservation, after: DeploymentObservation,
+  expectedTrust: PiProjectTrustWrite): boolean {
+  const previous = projectTrustEvidence.get(before);
+  const current = projectTrustEvidence.get(after);
+  return before.piProjectTrust === 'required' && after.piProjectTrust === 'trusted'
+    && previous?.trustFilePath === expectedTrust.trustFilePath && current?.trustFilePath === expectedTrust.trustFilePath
+    && previous.rawTrustFileText === expectedTrust.previousRawText && current.rawTrustFileText === expectedTrust.currentRawText
+    && previous.nonTrustEvidenceDigest === current.nonTrustEvidenceDigest;
+}
 
 /** Keep exact native sources available to the current write without exposing them in status. */
-export function piProjectListContainsOnly(observation: DeploymentObservation, knownRoots: ReadonlySet<string>): boolean {
+export function piProjectListContainsOnly(observation: DeploymentObservation, registered: ReadonlySet<string> | undefined,
+  beforeTrust?: DeploymentObservation): boolean {
+  const knownRoots = new Set(registered);
+  if (beforeTrust) {
+    const configured = projectTrustEvidence.get(beforeTrust)?.configuredRoots;
+    if (!configured) return false;
+    for (const root of configured) {
+      if (root === null) return false;
+      knownRoots.add(root);
+    }
+  }
   const roots = projectRegistrations.get(observation);
   return !!roots?.length && roots.length === knownRoots.size && new Set(roots).size === roots.length
     && roots.every((root) => root !== null && knownRoots.has(root));
@@ -118,6 +157,7 @@ export async function inspectPiDeployment(ctx: ReadContext, binding: DeploymentB
   try { await inspectPiConfiguration(ctx, binding, layout, result, agentRoot, listed); }
   catch (error) {
     rethrowFatalError(error); ctx.signal?.throwIfAborted();
+    if (binding.scope.kind === 'project') result.piProjectTrust = 'unknown';
     result.configuration ??= { scope: binding.scope.kind, activation: 'unknown', reasonCodes: ['piConfigurationUnconfirmed'] };
     result.prerequisites.agentConsumers = { observation: 'unknown', candidates: [], reasonCodes: ['agentConsumerDiscoveryUnverified', 'piConfigurationUnconfirmed'] };
     result.diagnostics.push({ code: 'piConfigurationUnconfirmed', severity: 'warning',
@@ -271,9 +311,11 @@ async function inspectPiConfiguration(ctx: ReadContext, binding: DeploymentBindi
   result: DeploymentObservation, agentRoot: string, listed: ConfiguredPackage[]): Promise<void> {
   const evidence: unknown[] = [];
   let complete = true;
+  const projectRoot = binding.scope.kind === 'project' ? binding.scope.projectRoot : undefined;
+  const userSettingsFile = path.join(agentRoot, 'settings.json');
   async function read(file: string, record = true): Promise<ObjectValue> {
     try {
-      const stat = await fs.stat(file);
+      const stat = projectRoot && file === userSettingsFile ? await fs.lstat(file) : await fs.stat(file);
       if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('piObservationLimit');
       const text = await fs.readFile(file, 'utf8'); if (record) evidence.push([file, text]);
       return object(JSON.parse(text));
@@ -282,39 +324,45 @@ async function inspectPiConfiguration(ctx: ReadContext, binding: DeploymentBindi
       throw error;
     }
   }
-  const user = await read(path.join(agentRoot, 'settings.json'), false);
-  const projectRoot = binding.scope.kind === 'project' ? binding.scope.projectRoot : undefined;
+  // A Project install can update only Project registrations. Keep the User
+  // settings bytes intact in its evidence, including absence and package filters.
+  const user = await read(userSettingsFile, projectRoot !== undefined);
   const project = projectRoot ? await read(path.join(projectRoot, '.pi', 'settings.json'), false) : {};
-  // Package registrations are outputs of installation. Record actual consumer
-  // manifests and filters below, not unrelated package registration text.
-  // User execution uses operation-owned neutral directories. Their paths and
-  // project files are not inputs to a User binding.
-  const settingsRoots: Array<readonly [string, ObjectValue]> = [[agentRoot, user]];
-  if (projectRoot) settingsRoots.push([path.join(projectRoot, '.pi'), project]);
-  for (const [root, config] of settingsRoots) {
-    const { packages: _packages, ...consumerSettings } = config;
-    evidence.push([path.join(root, 'settings.json'), consumerSettings]);
-  }
+  // The selected scope's registrations are installation outputs. Record
+  // consumer manifests and filters separately below.
   const settings = binding.scope.kind === 'user' ? user : project;
+  const { packages: _packages, ...consumerSettings } = settings;
+  evidence.push([layout.activationPath, consumerSettings]);
   const packages = settings.packages ?? [];
-  if (!Array.isArray(packages)) throw new Error('piPackagesInvalid');
-  const home = resolveUserHome(ctx.env ?? process.env, ctx.platform ?? process.platform);
-  const installedSources: string[] = packages.flatMap((entry) => {
+  if (!Array.isArray(packages) || packages.length > 256) throw new Error('piPackagesInvalid');
+  const platform = ctx.platform ?? process.platform;
+  const home = resolveUserHome(ctx.env ?? process.env, platform);
+  const installedSources: string[] = [];
+  const configuredRoots = new Set<string | null>();
+  const settingsRoot = path.dirname(layout.activationPath);
+  let target: ReturnType<typeof packageIdentity> | undefined;
+  for (const entry of packages) {
     const source = typeof entry === 'string' ? entry : object(entry).source;
-    return typeof source === 'string' && localSource(source, path.dirname(layout.activationPath), home) === layout.packageRoot ? [source] : [];
-  });
+    if (typeof source !== 'string') throw new Error('piPackageSourceInvalid');
+    if (projectRoot) configuredRoots.add(localSource(source, settingsRoot, home));
+    const location = sourceLocation(source, settingsRoot, home);
+    if (!location || location.identity !== location.root) continue;
+    // Settings can refer to an AW package through an alias even while Pi hides its registration.
+    if (location.root !== layout.packageRoot) {
+      const candidate = await packageIdentity(location.root, platform);
+      if (!candidate) continue;
+      const pkg = await (target ??= packageIdentity(layout.packageRoot, platform));
+      if (!pkg || candidate.canonical !== pkg.canonical && (candidate.dev !== pkg.dev || candidate.ino !== pkg.ino)) continue;
+    }
+    installedSources.push(source);
+  }
   result.configuration = { scope: binding.scope.kind, activation: installedSources.length ? 'enabled' : 'absent', reasonCodes: [] };
 
-  const trustFile = projectRoot ? await read(path.join(agentRoot, 'trust.json')) : {};
-  let projectTrust: AgentConsumerObservation['trust'] = 'required';
-  let directory = projectRoot ? await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot)) : undefined;
-  while (directory) {
-    if (typeof trustFile[directory] === 'boolean') { projectTrust = trustFile[directory] ? 'trusted' : 'blocked'; break; }
-    const parent = path.dirname(directory); if (parent === directory) break; directory = parent;
-  }
-  if (projectTrust === 'required') {
-    if (user.defaultProjectTrust === 'always') projectTrust = 'trusted';
-    if (user.defaultProjectTrust === 'never') projectTrust = 'blocked';
+  let projectTrust: AgentConsumerObservation['trust'] = 'unknown';
+  const trust = projectRoot ? await inspectPiProjectTrust({ agentRoot, projectRoot, userSettings: user, platform: ctx.platform }) : undefined;
+  if (trust) {
+    result.piProjectTrust = trust.state;
+    projectTrust = trust.state === 'denied' ? 'blocked' : trust.state;
   }
   const candidates: AgentConsumerObservation[] = [];
   const packageNames = [layout.nativeIdentity.packageId, layout.nativeIdentity.packageId.split('/').pop()!, ...installedSources]
@@ -440,6 +488,13 @@ async function inspectPiConfiguration(ctx: ReadContext, binding: DeploymentBindi
     await inspectRoot(root, entry, patterns, delta, 'package', autoload);
   }
   if (binding.scope.kind === 'project') projectUserSkillSources.set(result, userSkillSources);
+  if (trust) {
+    const { trustFilePath, rawTrustFileText } = trust;
+    const normalized = candidates.map((candidate) => candidate.scope.kind === 'project' && candidate.trust === 'required'
+      ? { ...candidate, trust: 'trusted' } : candidate);
+    projectTrustEvidence.set(result, { trustFilePath, rawTrustFileText, configuredRoots, nonTrustEvidenceDigest: digest([evidence, normalized]) });
+    evidence.push([trustFilePath, rawTrustFileText]);
+  }
   const configurationEvidence = digest(evidence);
   for (const candidate of candidates) candidate.configurationEvidence = configurationEvidence;
   result.prerequisites.agentConsumers = { observation: complete ? 'complete' : 'unknown', candidates,

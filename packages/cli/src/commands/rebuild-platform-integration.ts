@@ -23,9 +23,10 @@ import { getDeploymentLayout, getDeploymentResourceKey, getInvocationPolicyPhysi
 import { getPhysicalKey, identityDigest } from '../platforms/identity.js';
 import { antigravityLegacyProjectComponent, deploymentPackageComponent, inspectStaticSupplements, requiredDeploymentActivation } from '../platforms/inspection.js';
 import { hasCompleteDeliveryDeclaration, type PlatformDriverState } from '../platforms/lifecycle.js';
-import { piAgentConsumerDiagnostic, piProjectListContainsOnly } from '../platforms/inspection-pi.js';
+import { piAgentConsumerDiagnostic, piProjectListContainsOnly, piProjectTrustTransitionMatches } from '../platforms/inspection-pi.js';
+import type { PiProjectTrustWrite } from '../platforms/pi-trust.js';
 import { inspectGrokInstalledCopy } from '../platforms/inspection-grok.js';
-import { grokRegistrationOwned, piProjectEmptyDeliveryObserved, piProjectRegistrationHidden, piProjectRemovalConfirmed } from '../platforms/lifecycle-native.js';
+import { grokRegistrationOwned, piProjectEmptyDeliveryObserved, piProjectRegistrationHidden, piProjectRemovalConfirmed, recoverablePiProjectPackage } from '../platforms/lifecycle-native.js';
 import { createNativeLifecycleServices } from '../platforms/lifecycle-native-services.js';
 import { grokProjectPermissionsAuthorized } from '../platforms/grok-permission-config.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
@@ -91,6 +92,7 @@ export function nativeInstallResources(plans: readonly FrozenDeploymentPlan[]): 
     const { binding, evidence } = plan;
     const { layout } = evidence;
     paths.add(layout.packageRoot);
+    for (const effect of plan.effects) if (effect.kind === 'trust-project') paths.add(effect.destination);
     for (const project of evidence.permissionBatch?.relatedProjects ?? []) paths.add(project.path);
     for (const { component } of evidence.ownership) {
       if ('path' in component) paths.add(component.path);
@@ -641,6 +643,7 @@ export class PlatformRebuildSession {
   private readonly published = new Map<string, Promise<{ mutation: 'none' | 'confirmed' | 'possible'; changed: boolean }>>();
   private readonly nativeEffects = new Map<string, Promise<MutationOutcome>>();
   private readonly piProjectRegisteredRoots = new Map<string, Set<string>>();
+  private readonly piProjectTrustWrites = new Map<string, PiProjectTrustWrite>();
   // A sibling target can update the same permission file. Only the exact pair
   // of host and sidecar bytes confirmed by our own write inherits its baseline.
   private readonly permissionWrites = new Map<string, { previous: string; current: string }>();
@@ -863,7 +866,7 @@ export class PlatformRebuildSession {
     if (this.staging) await fs.remove(await this.staging);
     this.staging = undefined;
     this.targets.clear(); this.resolutions.clear(); this.rawUnits.clear(); this.units.clear(); this.published.clear();
-    this.nativeEffects.clear(); this.piProjectRegisteredRoots.clear(); this.exclusions.clear();
+    this.nativeEffects.clear(); this.piProjectRegisteredRoots.clear(); this.piProjectTrustWrites.clear(); this.exclusions.clear();
     this.grokPublications.clear();
     this.grokProjectRetirements.clear();
     this.grokRemovals.clear();
@@ -1452,16 +1455,32 @@ export class PlatformRebuildSession {
       const piInventoryKey = piProjectInventoryKey(entry.binding, entry.layout.activationPath);
       const matchesMutable = (current: Awaited<ReturnType<typeof currentMutable>>): boolean => {
         const currentDigest = artifactValueDigest(current);
-        if (currentDigest === artifactValueDigest(mutableBaseline)) return true;
-        const registered = piInventoryKey && this.piProjectRegisteredRoots.get(piInventoryKey);
-        if (!registered || operation(input) !== 'ensure' || !piProjectEmptyDeliveryObserved(entry.binding, mutableBaseline.observation)
-          || current.observation.registration !== 'absent' || !piProjectListContainsOnly(current.observation, registered)) return false;
-        // The first successful register in an empty Project can expose its
-        // section. Compare every other fact with the original empty target.
-        const { observation: before, ...baseline } = mutableBaseline;
-        return currentDigest === artifactValueDigest({ ...baseline,
-          observation: { ...before, registration: 'absent',
-            diagnostics: before.diagnostics.filter(({ code }) => code !== 'piProjectRegistrationNotVisible') } });
+        const key = piInventoryKey && ['ensure', 'reinstall'].includes(operation(input)) ? piInventoryKey : undefined;
+        const registered = key ? this.piProjectRegisteredRoots.get(key) : undefined;
+        const trustWrite = key && this.piProjectTrustWrites.get(key);
+        if (!registered && !trustWrite) return currentDigest === artifactValueDigest(mutableBaseline);
+        const before = mutableBaseline.observation;
+        const after = current.observation;
+        const observation = { ...before };
+        if (trustWrite) {
+          if (!piProjectTrustTransitionMatches(before, after, trustWrite)) return false;
+          const { configurationEvidence } = after.prerequisites.agentConsumers;
+          if (!configurationEvidence) return false;
+          const consumers = before.prerequisites.agentConsumers;
+          observation.piProjectTrust = 'trusted';
+          observation.prerequisites = { ...before.prerequisites, agentConsumers: {
+            ...consumers, configurationEvidence, candidates: consumers.candidates.map((candidate) => ({
+              ...candidate, configurationEvidence,
+              trust: candidate.scope.kind === 'project' && candidate.trust === 'required' ? 'trusted' : candidate.trust,
+            })),
+          } };
+        }
+        // A confirmed grant also reveals local registrations already configured before the batch.
+        if (!(piProjectEmptyDeliveryObserved(entry.binding, before) || recoverablePiProjectPackage(entry.binding, before))) return false;
+        observation.registration = trustWrite && before.configuration?.activation === 'enabled' ? 'present' : 'absent';
+        if (after.registration !== observation.registration || !piProjectListContainsOnly(after, registered, trustWrite ? before : undefined)) return false;
+        observation.diagnostics = before.diagnostics.filter(({ code }) => code !== 'piProjectRegistrationNotVisible');
+        return currentDigest === artifactValueDigest({ ...mutableBaseline, observation });
       };
       const matchesAfterGrokPublications = async (current: Awaited<ReturnType<typeof currentMutable>>): Promise<boolean> => {
         const { binding } = entry;
@@ -1934,13 +1953,14 @@ export class PlatformRebuildSession {
       const hiddenEmptyPiProject = piProjectRegistrationHidden(plan.binding, driverState.before)
         && driverState.before.package === 'absent' && driverState.before.ownership === 'absent'
         && plan.evidence.sharedReferences === 'none' && plan.evidence.ownership.every((item) => item.state === 'absent')
-        && plan.effects.every((effect) => ['publish-package', 'register'].includes(effect.kind));
+        && plan.effects.every((effect) => ['trust-project', 'publish-package', 'register'].includes(effect.kind));
       const checkedBatch = this.context.batchInstallPlatform === plan.binding.platform && plan.binding.platform !== 'codex';
       return plan.operation === 'ensure' && (!lockedBatch() || plan.effects.length > 0) && (checkedBatch || ['copilot-marketplace', 'pi-package'].includes(plan.binding.route))
         && plan.binding.platform === target.identity.platform && plan.expected.components.length > 0 && plan.expected.unmet.every(isDeliveryCapabilityGap)
-        && driverState.before.package !== 'unknown' && (driverState.before.registration !== 'unknown' || hiddenEmptyPiProject)
+        && driverState.before.package !== 'unknown' && (driverState.before.registration !== 'unknown' || hiddenEmptyPiProject
+          || recoverablePiProjectPackage(plan.binding, driverState.before))
         && ['absent', 'aw', 'shared'].includes(driverState.before.ownership)
-        && plan.effects.every((effect) => ['publish-package', 'register', 'refresh', 'activate'].includes(effect.kind));
+        && plan.effects.every((effect) => ['trust-project', 'publish-package', 'register', 'refresh', 'activate'].includes(effect.kind));
     };
     let privateStaging: string | undefined;
     let stagedPackage: string | undefined;
@@ -2143,9 +2163,12 @@ export class PlatformRebuildSession {
           const onMutation = (scope: 'inspect' | 'all') => {
             this.context.nativeObservationBatch?.invalidatePlatform(input.platform, scope);
           };
+          const piInventoryKey = piProjectInventoryKey(prepared.plan.binding, prepared.plan.evidence.layout.activationPath);
           const nativeServices = () => createNativeLifecycleServices(executionRead(), prepared.plan.evidence, peers.length ? async () => {
             for (const peer of peers) await peer.assertStable();
-          } : undefined, () => onMutation('inspect'));
+          } : undefined, () => onMutation('inspect'), (write) => {
+            if (piInventoryKey) this.piProjectTrustWrites.set(piInventoryKey, write);
+          });
           const grokDisablePackage = prepared.plan.binding.route === 'grok-cli'
             && ['remove', 'cleanup'].includes(prepared.plan.operation)
             && prepared.plan.effects.some((effect) => effect.kind === 'deactivate')
@@ -2161,6 +2184,7 @@ export class PlatformRebuildSession {
           try { receipt = await adapter.lifecycle.execute({ ...ctx, onMutation, nativeEffects: this.nativeEffects,
             stopAfterFailedDeactivation: deactivatingForMigration,
             inspect: (binding) => adapter.inspect(executionRead(), binding), services: {
+            trustProject: (binding) => nativeServices().trustProject(binding),
             setActivation: async (binding, identity, enabled) => {
               const outcome = await nativeServices().setActivation(binding, identity, enabled);
               if (enabled || !deactivatingForMigration) return outcome;
@@ -2370,8 +2394,8 @@ export class PlatformRebuildSession {
           }
           this.recordGrokRemovals(prepared, receipt);
           if (receipt.effects.some((effect) => ['failed', 'unknown', 'blocked', 'skipped'].includes(effect.status))) continue;
-          const piInventoryKey = piProjectInventoryKey(prepared.plan.binding, prepared.plan.evidence.layout.activationPath);
-          if (piInventoryKey && piProjectEmptyDeliveryObserved(prepared.plan.binding, prepared.driverState.before)
+          if (piInventoryKey && (piProjectEmptyDeliveryObserved(prepared.plan.binding, prepared.driverState.before)
+            || recoverablePiProjectPackage(prepared.plan.binding, prepared.driverState.before))
             && receipt.after.registration === 'present' && receipt.after.ownership === 'aw' && receipt.after.configuration?.activation === 'enabled'
             && prepared.plan.effects.some((effect) => effect.kind === 'register' && receipt.effects.some((result) =>
               result.id === effect.id && result.status === 'applied' && result.mutation === 'confirmed'))) {
