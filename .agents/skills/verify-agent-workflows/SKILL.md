@@ -2,7 +2,7 @@
 name: verify-agent-workflows
 description: >-
   在 agent-workflows 仓库的真实运行表面（本地构建 CLI、宿主与独立命令插件隔离生命周期、项目输出一键撤销、generic 宿主托管命令与平台级运行快照、官方 agent-subagent 内建 ACP/Pi/Codex / generic 外部子代理与独立命令 Adapter v8 7 动词耐久运行面、官方 web-feedback 托管命令与回环批注运行面、aw dev eval 物化/同版透传与独立 aw-skill-eval CLI 运行面、本地 Web 控制台 aw ui 与 CLI 协议扩展、作者与打包交付链路，及按需真实宿主与 Chromium 资格）执行端到端验证并留证时使用，也是在本仓库运行 dev-verify 的项目验证入口。写单元测试改用 dev-tdd，代码审查改用 dev-review，性能基准改用 dev-benchmark，验证其它外部项目不使用。
-compatibility: Node.js >=22、pnpm 10.33.0；POSIX 下 `eval-surface` 与 `delivery` 的 Vitest/`perf-gate` 需 `ps` 进程表权限；`subagent-v8` Part A 零宿主覆盖 ACP/Pi/Codex 协议与 `generic` 7 动词，Part B 需 PATH 任一受支持原生宿主 CLI（缺报 `verified-unreachable`）；`eval-surface` 离线隔离验证（零模型调用）；`web-feedback` 真实 Chromium 烟测与 `web-console --browser` 需 `agent-browser` 与 Chromium（`web-console --browser` 缺报 `verified-unreachable`，加 `--require-browser` 退出 `3`）；原生资格与在线联调需精确客户端、凭据或 Windows 主机。
+compatibility: Node.js >=22.12.0、pnpm 10.33.0；POSIX 下 `eval-surface` 与 `delivery` 的 Vitest/`perf-gate` 需 `ps` 进程表权限；`subagent-v8` Part A 零宿主覆盖 ACP/Pi/Codex 协议与 `generic` 7 动词，Part B 需 PATH 任一受支持原生宿主 CLI（缺报 `verified-unreachable`）；`eval-surface` 离线隔离验证（零模型调用）；`web-feedback` 真实 Chromium 烟测与 `web-console --browser` 需 `agent-browser` 与 Chromium（`web-console --browser` 缺报 `verified-unreachable`，加 `--require-browser` 退出 `3`）；原生资格与在线联调需精确客户端、凭据或 Windows 主机。
 metadata:
   short-description: 在 agent-workflows 真实运行表面执行隔离构建、CLI、命令插件、子代理 v8、web-feedback、Eval CLI、Web 控制台与交付验证并留证
 ---
@@ -42,7 +42,7 @@ node scripts/verify-aw.mjs doctor --format text
 
 | 改动触及的用户能力 | 定向实跑命令（相对本 Skill 根） | 场景文件 / 小节（相对本 Skill 根） | 成本与前提 |
 | --- | --- | --- | --- |
-| 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | `references/feature-map.md#1-构建与身份自检` | 快；Node >=22、pnpm 10.33.0 |
+| 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | `references/feature-map.md#1-构建与身份自检` | 快；Node >=22.12.0、pnpm 10.33.0 |
 | 作者工具、离线开发指南、CI 脚手架、本地开发源与目录同步 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#2-作者工具与本地目录闭环` | 快；离线，独立沙箱 |
 | 宿主生命周期、Agent-First Help（含 `dev review --config` 自描述）、`plugin guide`、8 平台偏好重置、`generic` 宿主托管命令（`common` 端到端与 `scope: "platform"` 作者校验）、省略插件列表项目输出一键撤销（`aw plugin remove --only outputs --scope project`，含只读 `--dry-run`、`partial` 隔离与外来叶节点软链保护）、单平台非法配置根隔离（`platformConfigRootInvalid` 与显式 `--target` 范围隔离）、确认重试与 foreign 保护 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#3-隔离宿主生命周期偏好重置与所有权保护` | 快；离线 `generic` target |
 | 无宿主独立命令插件（`kind: "command"`）与 `aw command` 运行面/未知与空参 `fallback`/`--no-fallback`/`--contract` 与 `--revision` 钉选失配前检 | `node scripts/verify-aw.mjs command-plugin` | `references/feature-map.md#4-无宿主独立命令插件与托管命令运行面` | 快；离线，空 `targets` 可跑 |
@@ -67,7 +67,7 @@ node scripts/verify-aw.mjs doctor --format text
 ## Helpers
 
 - `scripts/verify-aw.mjs`：主验证执行器（可执行 Node ESM 脚本）。
-  - 常用调用：`node scripts/verify-aw.mjs <doctor|cli-lifecycle|command-plugin|subagent-v8|web-feedback|eval-surface|web-console|delivery|all> [--ensure-build|--build] [--format json|text] [--native-target <platform>] [--require-native-host] [--browser] [--require-browser] [--gates <csv>] [--cli-entry <path>] [--evidence-dir <dir>] [--keep-sandbox]`。
+  - 常用调用：`node scripts/verify-aw.mjs <doctor|cli-lifecycle|command-plugin|subagent-v8|web-feedback|eval-surface|web-console|delivery|all> [--ensure-build|--build] [--format json|text] [--native-target <platform>] [--require-native-host] [--browser] [--require-browser] [--gates <csv>] [--repo-root <dir>] [--allow-stale-build] [--cli-entry <path>] [--evidence-dir <dir>] [--keep-sandbox]`。
   - 帮助入口：`node scripts/verify-aw.mjs --help`。
   - 退出码契约：`0` 通过、`1` 断言/产品失败、`2` 参数错误、`3` 环境前提阻塞（缺失/陈旧构建、缺工具、显式 `--native-target`/`--require-native-host` 宿主缺失等）。
 - 编写独立临时 CLI/Catalog 探针脚本时，先读 `<repo>/docs/maintainers/testing.md#fixture-and-assertion-rules` 的独立临时探针避坑速查，优先复用 `<repo>/packages/cli/tests/helpers/catalog-source-fixture.ts` 或 `aw dev catalog create` / `aw dev plugin create`。

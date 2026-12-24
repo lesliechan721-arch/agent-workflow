@@ -9,7 +9,7 @@ aw target set codex claude
 aw plugin install aw-development-toolkit --scope user
 ```
 
-支持全部 8 个 AW 目标平台（Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build 与 `generic` 通用输出），纯静态交付，不含全局 `instruction` 或动态 `artifacts` 渲染器。需要 Node.js 22+ 及 PATH 中支持 `aw dev guide` 的兼容 `aw` CLI。
+支持全部 8 个 AW 目标平台（Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build 与 `generic` 通用输出），纯静态交付，不含全局 `instruction` 或动态 `artifacts` 渲染器。需要 Node.js 22.12.0 或更高版本，且 PATH 中需有支持 `aw dev guide` 的兼容 `aw` CLI。
 
 ## 包含的 Skill
 

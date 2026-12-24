@@ -9,6 +9,7 @@ import {
   removeCodexMarketplace,
 } from '../../src/utils/codex-config.js';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
+import { installNativeFixturePath } from './native-fixture-path.js';
 
 type CodexTestIsolation = { env: NodeJS.ProcessEnv; layout: { fixtureCwd: string } };
 
@@ -24,9 +25,7 @@ export async function installCodexTestExecutable(isolation: CodexTestIsolation):
   } else {
     await fs.outputFile(path.join(binRoot, 'codex'), '#!/usr/bin/env node\n', { mode: 0o755 });
   }
-  const inheritedPath = Object.entries(isolation.env).find(([key]) => key.toLowerCase() === 'path')?.[1];
-  for (const key of Object.keys(isolation.env)) if (key.toLowerCase() === 'path') delete isolation.env[key];
-  isolation.env.PATH = [binRoot, inheritedPath].filter(Boolean).join(path.delimiter);
+  await installNativeFixturePath(isolation.env, 'codex', binRoot);
 }
 
 /** Simulate the public Codex CLI while AW writes the real canonical payload. */

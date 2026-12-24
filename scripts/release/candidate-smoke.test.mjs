@@ -28,9 +28,9 @@ test('host evidence requires the actual native CPU and the exact minimum Node ve
   const options = parseCandidateSmokeArgs(['--bundle-root', '.', '--product', 'cli', '--os', 'win32', '--arch', 'arm64']);
   assert.throws(() => assertCandidateHost(options, { os: 'win32', arch: 'x64', node: '24.1.0' }), /native OS and CPU/u);
   assert.doesNotThrow(() => assertCandidateHost(options, { os: 'win32', arch: 'arm64', node: '24.1.0' }));
-  assert.throws(() => assertCandidateHost(options, { os: 'win32', arch: 'arm64', node: '22.0.0' }), /Node 24/u);
-  assert.throws(() => assertCandidateHost({ ...options, minimumNode: true }, { os: 'win32', arch: 'arm64', node: '22.22.0' }), /exactly Node 22.0.0/u);
-  assert.doesNotThrow(() => assertCandidateHost({ ...options, minimumNode: true }, { os: 'win32', arch: 'arm64', node: '22.0.0' }));
+  assert.throws(() => assertCandidateHost(options, { os: 'win32', arch: 'arm64', node: '22.12.0' }), /Node 24/u);
+  assert.throws(() => assertCandidateHost({ ...options, minimumNode: true }, { os: 'win32', arch: 'arm64', node: '22.22.0' }), /exactly Node 22\.12\.0/u);
+  assert.doesNotThrow(() => assertCandidateHost({ ...options, minimumNode: true }, { os: 'win32', arch: 'arm64', node: '22.12.0' }));
   assert.throws(() => parseCandidateSmokeArgs(['--bundle-root', '.', '--product', 'cli', '--os', 'linux', '--arch', 'x64', '--arch', 'arm64']));
 });
 

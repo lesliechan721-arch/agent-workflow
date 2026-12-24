@@ -25,6 +25,7 @@ import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } 
 import { createSyntheticEmbeddedRoot } from './embedded-root.js';
 import { prepareSubagentForNativeFixture } from './subagent-native-fixture.js';
 import { createCommandTestTiming } from './command-timing.js';
+import { installNativeFixturePath } from './native-fixture-path.js';
 import type { CommandEvent } from '../../src/output/model.js';
 import {
   readCatalogSourcesConfigSnapshot,
@@ -217,11 +218,7 @@ export async function createCodexNativeTestRuntime(
   // Observation and public CLI paths inspect PATH even when mutation uses a fake manager.
   const systemRoot = await fs.mkdtemp(path.join(isolation.layout.fixtureCwd, 'fake-codex-'));
   const binRoot = await writeStatusSystemCodexPackage(systemRoot, codexVersion);
-  const inheritedPath = Object.entries(isolation.env).find(([key]) => key.toLowerCase() === 'path')?.[1];
-  for (const key of Object.keys(isolation.env)) {
-    if (key.toLowerCase() === 'path') delete isolation.env[key];
-  }
-  isolation.env.PATH = [binRoot, inheritedPath].filter(Boolean).join(path.delimiter);
+  await installNativeFixturePath(isolation.env, 'codex', binRoot);
   const installed = new Set<string>();
   const installedVersions = new Map<string, string>();
   const marketplaceRoots = new Map<string, string>();

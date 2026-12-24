@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.33.0",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.12.0" },
   "scripts": {
     "test": "node --test ../scripts/tooling.test.mjs",
     "test:isolated": "node --test isolation.test.mjs"

@@ -3,7 +3,7 @@
 本教程引导第三方与仓内作者从零创建、验证、测试并构建一个合法的 AW 插件（Plugin Source）。
 
 > [!TIP]
-> **仓外作者无需检出本 monorepo**。您只需要机器上安装有 **Node.js 22+** 和全局 `@lesliechan721/aw` CLI 即可独立完成开发。
+> **仓外作者无需检出本 monorepo**。您只需要机器上安装有 **Node.js 22.12.0 或更高版本** 和全局 `@lesliechan721/aw` CLI 即可独立完成开发。
 
 ---
 

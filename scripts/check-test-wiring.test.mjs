@@ -594,7 +594,7 @@ runs:
             eval_unit: true
           - runner: ubuntu-24.04
             os: linux
-            node: '22.0.0'
+            node: '22.12.0'
             eval_unit: false
     runs-on: \${{ matrix.runner }}
     steps:
