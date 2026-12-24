@@ -2,7 +2,7 @@
 
 本目录是两个确定性工具的唯一实现位置。`src/init-skill.mjs` 创建标准起稿，`src/check-skill.mjs` 做静态包检查。
 
-使用 Node.js >=22 和锁定的 pnpm 版本准备本目录依赖：
+使用 Node.js >=22.12.0 和锁定的 pnpm 版本准备本目录依赖：
 
 ```sh
 pnpm --dir plugins/agent-skill-toolkit/tooling install --ignore-workspace --frozen-lockfile

@@ -4,7 +4,7 @@
 
 ## 开发环境与源码边界
 
-- 使用 `pnpm@10.33.0` 和 Node.js `>=22`；实际要求由[根 package.json](../../package.json)定义。
+- 使用 `pnpm@10.33.0` 和 Node.js `>=22.12.0`；实际要求由[根 package.json](../../package.json)定义。
 - `pnpm build` 编译 CLI，并生成本地 Catalog staging 和 runtime bundle；构建包含 TypeScript 类型检查。项目没有独立的 `typecheck` 命令。
 - CLI 源码在 [`packages/cli/src/`](../../packages/cli/src/)，公开 manifest/schema、确定性 Catalog 合同与确定性摘要归 [`packages/plugin-core/`](../../packages/plugin-core/)，独立 Eval 引擎归 [`packages/agent-skill-eval/`](../../packages/agent-skill-eval/)，本地 Web 控制台前端私包归 [`packages/web-ui/`](../../packages/web-ui/)（构建产物复制到 `packages/cli/dist/web/` 随 CLI 分发），构建期嵌入的进程与原生运行私包归 [`packages/process-runtime/`](../../packages/process-runtime/) 与 [`packages/native-runtime/`](../../packages/native-runtime/)。插件源码在 [`plugins/`](../../plugins/)，`plugins/<name>/.agents-plugin/plugin.json` 是该插件的源码 manifest 真值。
 - `packages/cli/dist/`、`packages/cli/plugins-dist/`、Catalog staging 和 runtime bundle 都是生成物。修改权威源码，由现有构建生成；不手工修改生成物。

@@ -372,9 +372,12 @@ async function runDoctor(ctx) {
   const gitHead = runCmd('git', ['rev-parse', '--short', 'HEAD'], { cwd: ctx.repoRoot });
   const gitStatus = runCmd('git', ['status', '--short'], { cwd: ctx.repoRoot });
   const pnpmVer = runCmd('pnpm', ['--version'], { cwd: ctx.repoRoot });
-  const nodeMajor = Number(process.versions.node.split('.')[0]);
-  if (nodeMajor < 22) {
-    throw new BlockedError(`Node.js >= 22 required, found ${process.version}`);
+  const [, major, minor, patch, prerelease] =
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$/u.exec(process.versions.node) ?? [];
+  if (!major || prerelease?.split('.').some((id) => !id || /^0\d+$/u.test(id))
+    || Number(major) < 22 || (major === '22' && Number(minor) < 12)
+    || (major === '22' && minor === '12' && patch === '0' && prerelease)) {
+    throw new BlockedError(`Node.js >=22.12.0 required, found ${process.version}`);
   }
 
   // Build artifact & freshness verification (when using default repo CLI entry)

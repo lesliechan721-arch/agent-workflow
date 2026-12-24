@@ -86,7 +86,7 @@ pnpm qualification:windows-job
   pnpm release:actions source --product cli --version 0.2.1 --source <main-sha>
   pnpm release:actions source --product catalog --version 0.5.1 --source <main-sha>
   ```
-- **单次构建与跨平台 Smoke**：每个候选只构建一次，六种 OS/CPU 的 Node 24 smoke 和精确 Node 22.0.0 最低版本 smoke 消费同一恢复包。Windows 两架构从本次平台包安装和运行 helper，不能只根据 npm 安装退出 0 判断可选依赖完整。任一门禁未通过就不准许发布。当显式恢复或重跑命中已保存的不可变恢复包，且受信任历史运行中已有单次已完成 attempt 全量通过 `prepare`、7 项候选 smoke 及（CLI 产品的）5 项 `plugins*` 或（在 5 项 `plugins*` 均未实际执行失败时）已核验的 `AW-CI` main CI 检查时，`release-candidate.yml` 在下载并重新校验归档 SHA-256 摘要后跳过重复验证矩阵；任一证据缺失或 API 查询失败即 fail-closed 回退完整矩阵。CLI 五包使用 npm Trusted Publisher；Catalog 消费原 snapshot/plan。原生 qualification 使用本次候选；Catalog 的 fake native runner 不表示真实 Codex/Claude 已通过 qualification。
+- **单次构建与跨平台 Smoke**：每个候选只构建一次，六种 OS/CPU 的 Node 24 smoke 和精确 Node 22.12.0 最低版本 smoke 消费同一恢复包。Windows 两架构从本次平台包安装和运行 helper，不能只根据 npm 安装退出 0 判断可选依赖完整。任一门禁未通过就不准许发布。当显式恢复或重跑命中已保存的不可变恢复包，且受信任历史运行中已有单次已完成 attempt 全量通过 `prepare`、7 项候选 smoke 及（CLI 产品的）5 项 `plugins*` 或（在 5 项 `plugins*` 均未实际执行失败时）已核验的 `AW-CI` main CI 检查时，`release-candidate.yml` 在下载并重新校验归档 SHA-256 摘要后跳过重复验证矩阵；任一证据缺失或 API 查询失败即 fail-closed 回退完整矩阵。CLI 五包使用 npm Trusted Publisher；Catalog 消费原 snapshot/plan。原生 qualification 使用本次候选；Catalog 的 fake native runner 不表示真实 Codex/Claude 已通过 qualification。
 
 ### 3.2 串行发布队列与候选 Commit 铁律
 

@@ -1771,7 +1771,7 @@ describe('pack smoke', () => {
     expect(unpackedPackageJson).toMatchObject({
       name: '@lesliechan721/aw',
       engines: {
-        node: '>=22',
+        node: '>=22.12.0',
       },
       files: ['dist/'],
     });

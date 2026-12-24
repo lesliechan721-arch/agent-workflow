@@ -8,7 +8,7 @@
 
 ### 环境要求
 
-- **Node.js**：`>= 22.0.0`
+- **Node.js**：`>=22.12.0`
 - **支持平台**：Codex、Claude Code、Antigravity、OpenCode、Pi、Copilot、Grok、Generic
 
 ### 全局安装 CLI

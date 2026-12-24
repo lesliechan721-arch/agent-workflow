@@ -102,7 +102,7 @@ export const REQUIRED_MAIN_CI_JOBS = [
   'Linux x64 / Node 24 / unit',
   'Linux x64 / Node 24 / release delivery',
   'Linux x64 / Node 24 / release native evidence',
-  'Linux x64 / Node 22.0.0 / plugins',
+  'Linux x64 / Node 22.12.0 / plugins',
   'Linux x64 / Node 24 / plugins',
   'macOS arm64 / Node 24 / plugins',
   'Windows x64 / Node 24 / plugins 1 of 3',
@@ -132,7 +132,7 @@ export const REQUIRED_CANDIDATE_SMOKE_JOBS = [
   'candidate / darwin arm64 / Node 24 candidate smoke',
   'candidate / win32 x64 / Node 24 candidate smoke',
   'candidate / win32 arm64 / Node 24 candidate smoke',
-  'candidate / Linux x64 / Node 22.0.0 minimum candidate smoke',
+  'candidate / Linux x64 / Node 22.12.0 minimum candidate smoke',
 ];
 export const REQUIRED_CANDIDATE_PLUGIN_JOBS = [
   'candidate / Linux x64 / Node 24 / plugins',

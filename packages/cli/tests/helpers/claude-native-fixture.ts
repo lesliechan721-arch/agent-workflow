@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { vi } from 'vitest';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
+import { installNativeFixturePath } from './native-fixture-path.js';
 import { getClaudeHome } from '../../src/utils/state-paths.js';
 import { renderNpmCmdShim } from '../../src/utils/windows-npm-shim.js';
 
@@ -32,9 +33,7 @@ export async function createClaudeNativeTestRuntime(
     || invocation.command === 'claude'
     || invocation.command === executablePath
     || launcherPath !== undefined && invocation.command === process.execPath && invocation.args[0] === launcherPath;
-  const inheritedPath = Object.entries(isolation.env).find(([key]) => key.toLowerCase() === 'path')?.[1];
-  for (const key of Object.keys(isolation.env)) if (key.toLowerCase() === 'path') delete isolation.env[key];
-  isolation.env.PATH = [binRoot, inheritedPath].filter(Boolean).join(path.delimiter);
+  await installNativeFixturePath(isolation.env, 'claude', binRoot);
 
   const nativeCliRunner = vi.fn(async (invocation: NativeCliInvocation) => {
     if (!isClaudeInvocation(invocation)) return { exitCode: 0, stdout: invocation.args.includes('--version')

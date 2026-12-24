@@ -80,7 +80,7 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 
 完成构建后，用 `pnpm plugin:check-skills --plugin decision-kit` 批量物化并检查 antigravity、codex、generic 的 Skill；除多平台运行包校验外，该入口亦对声明静态 `skills` 的插件执行静态源码运行时闭包校验（与 `packages/cli/tests/unit/bundle-layout.test.ts` 复用同一真值实现）。可重复指定 `--plugin`，或用 `--all` 检查全部声明 Skill 或动态组件的官方宿主插件。
 
-- **最低支持版本 `Node 22.0.0` 验证边界**：本机较新 `Node 22.x` 加 `NODE_OPTIONS=--no-experimental-detect-module` 仅能粗筛、不能替代精确 `Node 22.0.0` 验证；涉及最低版本兼容或 CI 矩阵改动时，按 [CI 最低 Node 22.0.0 与 PR CI 边界](ci.md#21-基础环境与普通测试-runner)在精确 `22.0.0` 环境验证或先经 PR Hosted CI 实跑变绿再合入 `main`。
+- 涉及最低版本兼容或 CI 矩阵改动时，使用精确的 `Node 22.12.0` 运行[最低版本作业](ci.md#21-基础环境与普通测试-runner)。若本机无法完整复跑，须先经 PR Hosted CI 验证通过再合入 `main`。
 
 - **全新 `git worktree` 依赖与构建**：`pnpm-workspace.yaml` 仅包含 `packages/*`；在未跑 `pnpm build` / `pnpm plugin:test` 的全新 worktree 中直接运行插件 `node --test` 前，先执行 `pnpm plugins:install -- --offline`（为各插件 manifest 声明的 `scripts.node.packageRoot` 执行 `--ignore-workspace --frozen-lockfile` 安装，避免被根 workspace 接管导致缺 `esbuild` 等依赖）；运行 `pnpm test:cli` 或 `scripts/release` 测试前同样须先运行 `pnpm build`（或 `pnpm build:ensure`）生成 `packages/process-runtime/dist/` 与 `packages/cli/dist/`。静态校验全部 `plugins/**/*.mjs`（及最近 `package.json` 声明 `"type": "module"` 的相对 `.js` 目标）语法与相对 ESM 命名导出可执行 `pnpm check:plugin-esm`。
 

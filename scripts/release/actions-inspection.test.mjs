@@ -763,8 +763,8 @@ test('main CI reuse requires exactly the workflow checks before beta', async () 
   assert.equal(native.with?.['qualification-max-parallel'], 1);
   assert.equal(windows.on.workflow_call.inputs['qualification-max-parallel'].default, 2);
   assert.equal(windows.jobs.qualification.strategy['max-parallel'], '${{ inputs.qualification-max-parallel || 2 }}');
-  const minimum = plugins.strategy.matrix.include.find((entry) => entry.name === 'Linux x64 / Node 22.0.0 / plugins');
-  assert.equal(minimum?.node, '22.0.0');
+  const minimum = plugins.strategy.matrix.include.find((entry) => entry.name === 'Linux x64 / Node 22.12.0 / plugins');
+  assert.equal(minimum?.node, '22.12.0');
   assert.equal(minimum?.node22_compat, true);
   assert.ok(plugins.steps.some((step) => step.if === 'matrix.node22_compat' && step.run === 'pnpm --filter @lesliechan721/aw-plugin-core test:dist'));
   assert.ok(plugins.steps.some((step) => step.if === 'matrix.node22_compat' && step.run === 'pnpm test:integration:node22-compat'));
@@ -839,6 +839,8 @@ test('candidate workflow gates the exact 13 checks and still downloads and verif
   const names = (id) => jobNames(id, jobs[id]).map((name) => `candidate / ${name}`);
   assert.deepEqual(names('prepare'), [REQUIRED_CANDIDATE_PREPARE_JOB]);
   const smoke = [...names('smoke'), ...names('minimum-node')];
+  const minimumSetup = jobs['minimum-node'].steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+  assert.equal(minimumSetup.with['node-version'], '22.12.0');
   assert.equal(smoke.length, 7);
   assert.deepEqual(smoke.sort(), [...REQUIRED_CANDIDATE_SMOKE_JOBS].sort());
   const plugins = names('plugin-tests');

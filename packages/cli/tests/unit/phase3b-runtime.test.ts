@@ -105,8 +105,9 @@ async function nativeFixtureRuntime(): Promise<RebuildCommandRuntime> {
   const env = { ...isolation.env };
   const bin = path.join(isolation.layout.fixtureCwd, 'phase-native-bin');
   for (const executable of ['codex', 'opencode']) await fs.outputFile(path.join(bin, `${executable}${process.platform === 'win32' ? '.exe' : ''}`), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  env.PATH = [bin, path.dirname(process.execPath), ...(process.platform === 'win32' ? [path.join(env.SystemRoot ?? 'C:\\Windows', 'System32')] : ['/usr/bin', '/bin'])].join(path.delimiter);
+  env.PATH = [path.dirname(process.execPath), ...(process.platform === 'win32' ? [path.join(env.SystemRoot ?? 'C:\\Windows', 'System32')] : ['/usr/bin', '/bin'])].join(path.delimiter);
   const claude = await createClaudeNativeTestRuntime({ env, layout: isolation.layout });
+  env.PATH = [bin, env.PATH].filter(Boolean).join(path.delimiter);
   const installed = new Map<string, string>();
   const marketplaces = new Map<string, string>();
   const nativeCliRunner = async (invocation: NativeCliInvocation) => {

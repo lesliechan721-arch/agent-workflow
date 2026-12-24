@@ -47,8 +47,8 @@ export function parseCandidateSmokeArgs(argv) {
 
 export function assertCandidateHost(options, actual = { os: process.platform, arch: process.arch, node: process.versions.node }) {
   if (options.os !== actual.os || options.arch !== actual.arch) throw new Error('Candidate smoke requires the selected native OS and CPU.');
-  if (options.minimumNode ? actual.node !== '22.0.0' : actual.node.split('.')[0] !== '24') {
-    throw new Error(options.minimumNode ? 'Minimum Node smoke requires exactly Node 22.0.0.' : 'Platform candidate smoke requires Node 24.');
+  if (options.minimumNode ? actual.node !== '22.12.0' : actual.node.split('.')[0] !== '24') {
+    throw new Error(options.minimumNode ? 'Minimum Node smoke requires exactly Node 22.12.0.' : 'Platform candidate smoke requires Node 24.');
   }
 }
 

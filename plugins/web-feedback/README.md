@@ -4,7 +4,7 @@
 
 ## 安装
 
-需要 **Node.js 22 或更高版本**：
+需要 **Node.js 22.12.0 或更高版本**。
 
 ```bash
 aw target set codex claude

@@ -192,8 +192,8 @@ jobs:
           - runner: ubuntu-24.04
             os: linux
             arch: x64
-            node: '22.0.0'
-            name: Linux x64 / Node 22.0.0 / plugins
+            node: '22.12.0'
+            name: Linux x64 / Node 22.12.0 / plugins
             shard: ''
             timeout: 30
             pack_smoke: false
@@ -265,24 +265,24 @@ jobs:
         if: matrix.shipped_catalog
         shell: bash
         run: node scripts/qualification/shipped-catalog-user.mjs
-      - name: Configure Node 22.0.0 test diagnostics
+      - name: Configure Node 22.12.0 test diagnostics
         if: matrix.node22_compat
         shell: bash
         run: printf 'AW_TEST_DIAGNOSTICS_DIR=%s/aw-test-diagnostics\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Run Node 22.0.0 plugin-core dist contracts
+      - name: Run Node 22.12.0 plugin-core dist contracts
         if: matrix.node22_compat
         shell: bash
         run: pnpm --filter @lesliechan721/aw-plugin-core test:dist
-      - name: Run Node 22.0.0 process-lifecycle tests
+      - name: Run Node 22.12.0 process-lifecycle tests
         if: matrix.node22_compat
         shell: bash
         working-directory: packages/cli
         run: node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/integration tests/unit/process-tree.test.ts tests/unit/process-lock.test.ts tests/unit/vitest-process-runtime-dependency.test.ts
-      - name: Run Node 22.0.0 core CLI integration smoke
+      - name: Run Node 22.12.0 core CLI integration smoke
         if: matrix.node22_compat
         shell: bash
         run: pnpm test:integration:node22-compat
-      - name: Save failed Node 22.0.0 test diagnostics
+      - name: Save failed Node 22.12.0 test diagnostics
         if: failure() && matrix.node22_compat
         uses: actions/upload-artifact@v7
         with:
