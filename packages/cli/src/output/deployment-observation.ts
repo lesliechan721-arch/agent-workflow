@@ -5,7 +5,7 @@ import { safePublicMessage } from './public-result.js';
 
 export type PublicDeploymentObservationFacts = Pick<DeploymentObservation, 'physicalKey' | 'package' | 'nativePackage'
   | 'registration' | 'scopeRegistration' | 'scopeActivation' | 'ownership' | 'consumers' | 'components' | 'nativeIdentity'
-  | 'configuration' | 'grokScopeAuthorization' | 'copilotRegistration' | 'antigravityLegacyProjectPackage'> & {
+  | 'configuration' | 'grokScopeAuthorization' | 'piProjectTrust' | 'copilotRegistration' | 'antigravityLegacyProjectPackage'> & {
   claudeRegistrations?: NonNullable<DeploymentObservation['retirement']>['claudeRegistrations'];
   prerequisites?: { nativeSources: {
     observation: 'complete' | 'unknown'; configurationEvidence: string;
@@ -31,6 +31,7 @@ export function projectDeploymentObservation(value: { bindingId: string; product
     after: { physicalKey: value.after.physicalKey, package: value.after.package, registration: value.after.registration,
       ...(value.after.nativePackage ? { nativePackage: value.after.nativePackage } : {}),
       ...(value.after.grokScopeAuthorization ? { grokScopeAuthorization: value.after.grokScopeAuthorization } : {}),
+      ...(value.after.piProjectTrust ? { piProjectTrust: value.after.piProjectTrust } : {}),
       ...(value.after.copilotRegistration ? { copilotRegistration: { ...value.after.copilotRegistration } } : {}),
       ...(value.after.antigravityLegacyProjectPackage ? { antigravityLegacyProjectPackage: { ...value.after.antigravityLegacyProjectPackage } } : {}),
       ...(value.after.retirement?.claudeRegistrations ? { claudeRegistrations: { ...value.after.retirement.claudeRegistrations } } : {}),

@@ -313,12 +313,17 @@ export async function qualifyPublicPlatformCases(ctx, { pluginId, ready, status 
     const file = path.join(ctx.env.PI_CODING_AGENT_DIR, 'trust.json');
     const before = await fs.readFile(file);
     try {
-      await fs.writeFile(file, JSON.stringify({ ...JSON.parse(before), [ctx.project]: false }) + '\n');
+      const decisions = JSON.parse(before);
+      await fs.writeFile(file, JSON.stringify({ ...decisions, [ctx.project]: false }) + '\n');
       const native = await readPiPublicInventory(ctx, ctx.project);
       assert(!native.scopes.includes('project'), 'The fixed Pi client must omit the hidden Project section.');
+      const denied = await status({ expected: { ...ready, summary: 'blocked', registration: 'unknown', blockerCodes: ['piProjectTrustDenied'] },
+        explicit: true, diagnostic: 'piProjectTrustDenied' });
+      delete decisions[ctx.project];
+      await fs.writeFile(file, JSON.stringify(decisions) + '\n');
       const query = await status({ expected: { ...ready, summary: 'unconfirmed', registration: 'unknown' },
         explicit: true, diagnostic: 'piProjectRegistrationNotVisible' });
-      return { native, query };
+      return { native, denied, query };
     } finally { await fs.writeFile(file, before); }
   });
   if (ctx.platform === 'grok' && ctx.scope === 'project') await ctx.check('grok-project-host-authorization', async () => {

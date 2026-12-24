@@ -109,6 +109,7 @@ function observationDetails(deployment: PublicDeploymentObservation | PublicDepl
   if (after.scopeRegistration) lines.push(`Native registration in requested scope: ${after.scopeRegistration}`);
   if (after.scopeActivation) lines.push(`Native activation in requested scope: ${after.scopeActivation}`);
   if (after.grokScopeAuthorization) lines.push(`Grok scope authorization: ${after.grokScopeAuthorization}`);
+  if (after.piProjectTrust) lines.push(`Pi project trust: ${after.piProjectTrust}`);
   if (after.copilotRegistration) lines.push(`Copilot registration · marketplace ${after.copilotRegistration.marketplace} · source ${after.copilotRegistration.source}`);
   if (after.antigravityLegacyProjectPackage) lines.push(`Antigravity legacy Project package: ${after.antigravityLegacyProjectPackage.state}`);
   if (after.claudeRegistrations?.managed) lines.push('Claude registration: managed');

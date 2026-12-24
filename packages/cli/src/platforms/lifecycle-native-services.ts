@@ -5,7 +5,8 @@ import { isCanonicalCodexMarketplaceRegistration } from '../utils/codex-shared-n
 import { applyCodexConfigTransaction, applyCodexConfigTransactionFile, readCodexConfigFile } from '../utils/codex-config.js';
 import { atomicReplaceSafeFile, assertSafeFileMutationPath } from '../utils/safe-fs.js';
 import { runNativeCliChecked } from '../utils/native-cli.js';
-import { installationInvocation, selectNativeProduct } from './discovery.js';
+import { installationInvocation, resolvePlatformConfigRoot, selectNativeProduct } from './discovery.js';
+import { grantPiProjectTrust, type PiProjectTrustWrite } from './pi-trust.js';
 import { getDeploymentLayout } from './layout.js';
 import { inspectClaudeMarketplaceSource, inspectCopilotMarketplaceSource } from './inspection-native.js';
 import { inspectRetirementMarketplace } from './retirement-native.js';
@@ -22,8 +23,9 @@ function fail(code: string): never { throw Object.assign(new Error(code), { code
 
 /** Fixed host operations for the existing lock-owning execution pipeline. */
 export function createNativeLifecycleServices(ctx: ReadContext, evidence: PreparationEvidence,
-  beforeCodexMarketplaceAdd?: () => Promise<void>, onMarketplaceWrite?: () => void):
-  Pick<MutationContext['services'], 'registerMarketplace' | 'setActivation'> {
+  beforeCodexMarketplaceAdd?: () => Promise<void>, onMarketplaceWrite?: () => void,
+  onPiProjectTrustWrite?: (write: PiProjectTrustWrite) => void):
+  Pick<MutationContext['services'], 'registerMarketplace' | 'setActivation' | 'trustProject'> {
   const run = async (binding: DeploymentBinding, args: string[]): Promise<void> => {
     const product = selectNativeProduct(binding.consumers);
     if (!product) fail('clientInstallEntryUnavailable');
@@ -32,6 +34,17 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
     finally { onMarketplaceWrite?.(); }
   };
   return {
+    async trustProject(binding) {
+      if (binding.route !== 'pi-package' || binding.scope.kind !== 'project') fail('nativeRouteUnsupported');
+      const entry = selectNativeProduct(binding.consumers)?.entry;
+      const agentRoot = entry?.kind === 'cli' ? entry.configRoot : resolvePlatformConfigRoot('pi', ctx);
+      const result = await grantPiProjectTrust({ agentRoot, projectRoot: binding.scope.projectRoot, platform: ctx.platform });
+      if (result.changed) {
+        const { trustFilePath, previousRawText, currentRawText } = result;
+        onPiProjectTrustWrite?.({ trustFilePath, previousRawText, currentRawText });
+      }
+      return { mutation: result.changed ? 'confirmed' : 'none', changed: result.changed };
+    },
     async registerMarketplace(binding, identity) {
       const layout = await getDeploymentLayout(ctx, binding);
       if (identity.route !== binding.route || identity.sourceLocation !== layout.packageRoot

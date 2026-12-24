@@ -91,7 +91,7 @@ generic 的受管 Skill 从安装证据读取组件和版本。仍在场的归�
 
 状态只运行固定有界 probe，不启动模型或 renderer，不安装工具、不更新来源、不修改信任。User 查询使用隔离 neutral cwd，Project 查询绑定精确项目。跨 scope 的入口发现仅在配置根相同时共享；Pi 的相对 `PI_CODING_AGENT_DIR` 在 Project 下指向不同配置根时，发现也绑定实际 Project cwd。Codex 使用 scoped plugin list；Claude 使用 plugin list 和 marketplace list；Copilot 使用对应原生清单的 enabled；Grok 使用 list/inspect 的各自字段。Pi list 仅提供可见包与 scope，activation 保持 unknown。缺少 Project 段时，该范围的登记保持未确认。所有清单均不提升为模型采用证据。Codex private cache 不进入删除授权。
 
-Pi 首次 ensure 只有在源位置、归属和物理 slot 均确认为不存在时，才可把新独占源交给原生 install。宿主命令自行执行信任门禁，AW 不授信；unknown 不允许替换或删除既有内容。成功后按原生 list 可报告的精确登记核验。普通包用登记及内容确认即可就绪。Agents 组件另核对实际消费者配置、访问、授权和能力。AW 在固定包位置核对归属、扩展声明和发布时记录的 `index.mjs` 摘要后，角色消费者检查跳过已证实由 AW 生成的 Hook、MCP 和 Instruction 扩展。缺少入口摘要或入口内容漂移时，按实际扩展继续观察。入口摘要仅供角色消费者检查。
+Pi 项目部署先按规范项目路径检查所选配置根的 `trust.json` 与用户 `defaultProjectTrust`：`denied` 直接阻断 `piProjectTrustDenied`，`unknown` 阻断 `nativeObservationUnknown`，`required` 且有效清单缺席或隐藏项目段时经统一确认（`trustHostProject`）先原子写入 `trust.json` 再执行后续动作。除源位置、归属与物理 slot 均为 absent 的新独占源外，当有效清单仅隐藏项目段且既有目录确认为 AW 独占完整/部分包、本地 `.pi/settings.json` 无对应登记（或处于待授信且已有本地条目）时，也允许补注册；`remove`/`cleanup` 对有效清单隐藏项目段且无本地登记的 AW 独占包允许直接清理。其余 unknown 仍不允许替换或删除既有内容。成功后按原生 list 可报告的精确登记核验。普通包用登记及内容确认即可就绪。Agents 组件另核对实际消费者配置、访问、授权和能力。AW 在固定包位置核对归属、扩展声明和发布时记录的 `index.mjs` 摘要后，角色消费者检查跳过已证实由 AW 生成的 Hook、MCP 和 Instruction 扩展。缺少入口摘要或入口内容漂移时，按实际扩展继续观察。入口摘要仅供角色消费者检查。
 
 Pi 的 Project 移除可按本次原生命令确认撤销：正式 runner 正常完成、退出 0、无 stderr，且明确回报移除精确来源。后续有效 list 仅缺少 Project 段时，这份动作回执允许继续既有 AW 专属、无共享引用的包清理，以及本次停用和有意空集合汇总；查询失败、无效输出或仍有登记均不接受。通用观察的 registration 仍为 unknown，不从 settings 或动作回执改写，也不把本次确认保存为后续状态真值。
 
@@ -103,9 +103,9 @@ Grok inspect.projectTrusted 仅表示当前目录与运行时信任，不是新�
 
 Copilot 与 Pi 在同一次证据检查内可并行读取独立的不可变输入与可变现场，两项都结束后再比较，常规检查逐次重新读取，并保留不可变输入失败与 stale 的优先级。新建单个 Pi ensure 目标时，若同 session 仅有该目标、单 binding/plan 且无阻断或缺项，紧邻返回前的检查可复用同 build 渲染后取得的 discovery；原生事实与完整本地副本、配置、owner 等 observation 仍重新读取。此复用只交给首次创建者，缓存命中、执行和写后检查保持 fresh；并入其他可写目标时回退完整检查。首次返回检查失败不污染已构建目标的缓存，恢复输入后同 key 再准备仍执行完整检查。
 
-已按平台核对的非 Codex 联合安装组，以及单独的 Copilot、Pi 原生路由，可以在紧邻执行时完成一次完整入口核验。它适用于一个已冻结的非空 ensure 部署，组件齐全、现有包和归属可确定，动作只涉及发布、登记、刷新或启用。带托管命令写入、阻断或补足删除的目标分别检查。Codex 使用自己的登记和启用复核。Pi 有效清单仅缺 Project 段时，还要求包及归属均为 absent、无共享引用、全部 owner 槽位为空，动作仅为发布与登记。此时 registration 保持 unknown，原生客户端仍可拒绝未信任项目。入口核验失败沿用 preflight 错误路径。成功结果仅供这次调用的首个生命周期检查使用，写后观察和最终状态都重新取证。
+已按平台核对的非 Codex 联合安装组，以及单独的 Copilot、Pi 原生路由，可以在紧邻执行时完成一次完整入口核验。它适用于一个已冻结的非空 ensure 部署，组件齐全、现有包和归属可确定，动作只涉及项目授信、发布、登记、刷新或启用。带托管命令写入、阻断或补足删除的目标分别检查。Codex 使用自己的登记和启用复核。Pi 有效清单仅缺 Project 段时，适用于包及归属均为 absent、无共享引用且全部 owner 槽位为空的新目标，或上述可恢复的 AW 独占未注册/待授信项目包；动作限于 `trust-project`、发布与登记，原生客户端仍可执行自定义扩展信任门禁。入口核验失败沿用 preflight 错误路径。成功结果仅供这次调用的首个生命周期检查使用，写后观察和最终状态都重新取证。
 
-Pi 的首包登记可能使原生清单显示此前不可见的 Project 段。同批后续 ensure 对原先没有目标包、归属和本地登记的目标，可以接受其登记由段不可见变成已确认缺席。新清单的全部 Project 来源必须精确匹配本批在同一项目配置和客户端中确认的登记，其他冻结证据继续逐项核对。
+Pi 同批前序目标写入 `trust.json` 或完成登记后，原生清单可能显示此前不可见的 Project 段。对原先为空或可恢复的 AW 独占项目包，后续 `ensure` 或 `reinstall` 要求清单中的 Project 来源精确匹配本批在同一项目配置和客户端中确认的登记。若本批已确认授信，还须并入准备时 `.pi/settings.json` 中已配置的全部本地包根路径。此时准备期已启用的目标必须显示为已登记，其他目标仍须确认缺席。配置来源无法解析为本地路径、清单多出、缺少或重复来源都会使计划失效。授信变化须逐字节匹配本批写入前后的 `trust.json`，且 `piProjectTrust` 从 `required` 转为 `trusted`。用户设置原文、非信任配置与扩展证据摘要、路径和引用等其余冻结证据仍须保持不变。
 
 联合安装按平台判断是否需要在返回 Review 前刷新预览。同一平台只有一个完整的 ensure 组、该组的目标均通过准备时，首轮预览已经封存全部候选。其它平台或独立的 Portable 组可以在同一批次中存在。一个平台有多个 scope 或共享来源候选时，在各组准备完成后再刷新并冻结。来源激活后的重准备、锁内复核与写后的真实读取继续各自执行。产品面与 scope 必须明确，unknown 保留覆盖缺口。适用的进程、路径和身份检查见[平台边界](platforms.md)。
 

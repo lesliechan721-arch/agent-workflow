@@ -27,6 +27,8 @@ const messages: Record<string, string> = {
   nativeActivationUnconfirmed: 'The native client did not confirm effective activation for the selected scope.',
   nativeActivationBlocked: 'The native client blocked activation in the selected scope.',
   grokProjectAuthorizationDenied: 'Grok denied authorization for the selected project. Review it in Grok before syncing.',
+  piProjectTrustDenied: 'Pi is configured not to trust the selected project. Open this project in Pi and review /trust (or defaultProjectTrust in ~/.pi/agent/settings.json) before syncing.',
+  piProjectTrustRequired: 'Pi has not trusted the selected project yet. Run aw plugin sync to review and confirm trusting this project, or run /trust in Pi.',
   deploymentOwnershipConflict: 'The native deployment conflicts with another owner or registration.',
   platformPackageMissing: 'The required AW source package is missing.',
   nativeRegistrationMissing: 'The native client reports no required registration.',

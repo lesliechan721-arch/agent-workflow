@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { preparePublicClientEntry, preparePublicClientPath, preparePublicClientPaths, qualifyPublicAw } from './native-platform-public-aw.mjs';
 import { qualifyRemainingPlugins, shippedDynamicPlugins } from './native-platform-public-catalog.mjs';
-import { verifyCodexSharedProviderRemoval } from './native-platform-public-cases.mjs';
+import { qualifyPublicPlatformCases, verifyCodexSharedProviderRemoval } from './native-platform-public-cases.mjs';
 import { assertPublicStatus, expectedOpenCodeObservation, readPublicRemovedNativeScope, readPublicNativeState, readDynamicConsumerContent } from './native-platform-public-state.mjs';
 import { componentReceiptEvidence, componentTraceMode, grokTrustTargets, recordComponentTrace, runComponentQualification, runComponentSuites } from './native-platform-public-components.mjs';
 import { confirmedSharedRetention, verifyBatchFixtureRemoval, verifyFixtureRemoval } from './native-platform-public-removal.mjs';
@@ -434,6 +434,38 @@ test('retains fixed retirement receipt codes and redacts unknown diagnostics', (
     targets: [{ ...subject, execution: 'partial', blockerCodes: codes,
       diagnostics: [{ code: codes[2], severity: 'error', subject }] }] });
   assert.doesNotMatch(JSON.stringify(evidence), /unknownPrivateCode|\/private\/retirement/u);
+});
+
+test('distinguishes denied and undecided Pi trust when the project inventory is hidden', async t => {
+  const project = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-pi-hidden-'));
+  t.after(() => fs.rm(project, { recursive: true, force: true }));
+  const file = path.join(project, 'trust.json');
+  const original = JSON.stringify({ [project]: true });
+  await fs.writeFile(file, original);
+  const queries = [];
+  await qualifyPublicPlatformCases({ platform: 'pi', scope: 'project', project, env: { PI_CODING_AGENT_DIR: project },
+    check: (_, run) => run(), command: async () => ({ stdout: 'No packages installed.' }) }, {
+    ready: { summary: 'ready', activation: 'unknown' },
+    status: async ({ expected, diagnostic }) => {
+      queries.push([JSON.parse(await fs.readFile(file, 'utf8'))[project], expected.summary, expected.registration,
+        expected.blockerCodes, diagnostic]);
+    },
+  });
+  assert.deepEqual(queries, [
+    [false, 'blocked', 'unknown', ['piProjectTrustDenied'], 'piProjectTrustDenied'],
+    [undefined, 'unconfirmed', 'unknown', undefined, 'piProjectRegistrationNotVisible'],
+  ]);
+  assert.equal(await fs.readFile(file, 'utf8'), original);
+});
+
+test('retains Pi trust denial in both blockers and diagnostics', () => {
+  const subject = { target: 'pi', scope: 'project', pluginId: 'team/roles' };
+  const code = 'piProjectTrustDenied';
+  const value = { schemaVersion: 2, command: 'plugin.install', status: 'blocked', diagnostics: [{ code, severity: 'error', subject }],
+    data: { nodeResults: [{ ...subject, execution: 'not-run', blockerCodes: [code] }] } };
+  const { awReceipt } = componentReceiptEvidence(value, { command: value.command, scope: subject.scope, pluginIds: [subject.pluginId] }, subject.target);
+  assert.deepEqual(awReceipt.targets[0].blockerCodes, [code]);
+  assert.deepEqual(awReceipt.diagnostics, value.diagnostics);
 });
 
 test('retains the fixed Pi configuration notice when another component failed', () => {

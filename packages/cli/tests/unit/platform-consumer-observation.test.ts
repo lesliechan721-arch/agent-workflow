@@ -245,6 +245,7 @@ describe('public native consumer observation', () => {
     expect(native.registration).toBe('present');
     expect(native.consumers[0]).toMatchObject({ activation: 'unknown', load: 'not-observed' });
     expect(native.configuration).toMatchObject({ scope: project ? 'project' : 'user', activation: 'unknown' });
+    expect(native.piProjectTrust).toBe(project ? 'unknown' : undefined);
     item.setPiList('User packages:\n  npm:another-package\n');
     expect((await inspectDeployment(item.ctx, item.binding)).registration).toBe(project ? 'unknown' : 'absent');
   });
@@ -258,6 +259,61 @@ describe('public native consumer observation', () => {
       const hidden = output.startsWith('No packages') || output.startsWith('User packages:');
       expect(observed.diagnostics).toContainEqual(expect.objectContaining({ code: hidden ? 'piProjectRegistrationNotVisible' : 'piNativeObservationUnconfirmed' }));
     });
+
+  it.each(['symlink', 'case', 'not-directory'])('checks a hidden Pi package reference through a %s alias', async (alias) => {
+    const item = await fixture('pi', true);
+    const { activationPath, packageRoot } = item.layout;
+    const root = path.dirname(activationPath);
+    await fs.ensureDir(packageRoot);
+    const folder = alias === 'case' ? 'AW-PACKAGES' : 'local';
+    if (alias === 'symlink') await fs.symlink(path.dirname(packageRoot), path.join(root, folder), 'junction');
+    if (alias === 'not-directory') await fs.outputFile(path.join(root, folder), 'file');
+    const source = `./${folder}/${path.basename(packageRoot)}`;
+    await fs.outputJson(activationPath, { packages: [{ source }] });
+    const activation = alias === 'not-directory' ? 'unknown'
+      : await fs.pathExists(path.join(root, source)) ? 'enabled' : 'absent';
+    expect(await inspectDeployment(item.ctx, item.binding)).toMatchObject({ registration: 'unknown', configuration: { activation } });
+  });
+
+  it('observes Pi project decisions independently of list visibility and fingerprints raw trust changes', async () => {
+    const item = await fixture('pi', true);
+    const observe = () => inspectDeployment(item.ctx, item.binding);
+    const file = path.join(item.host, 'trust.json');
+    const project = await fs.realpath(item.ctx.cwd);
+    const undecided = await observe();
+    expect(undecided).toMatchObject({ piProjectTrust: 'required', registration: 'unknown' });
+    await fs.outputFile(file, '{}');
+    expect((await observe()).prerequisites.agentConsumers.configurationEvidence)
+      .not.toBe(undecided.prerequisites.agentConsumers.configurationEvidence);
+    await fs.outputFile(file, `\uFEFF${JSON.stringify({ [project]: true })}`);
+    expect(await observe()).toMatchObject({ piProjectTrust: 'trusted', registration: 'unknown' });
+    await fs.outputJson(file, { [path.dirname(project)]: false });
+    const denied = await observe();
+    expect(denied.piProjectTrust).toBe('denied');
+    expect(denied.prerequisites.agentConsumers.reasonCodes).toContain('piProjectTrustRequired');
+    await fs.outputJson(file, { unrelated: 'invalid' });
+    const damaged = await observe();
+    expect(damaged.piProjectTrust).toBe('unknown');
+    expect(damaged.prerequisites.agentConsumers.reasonCodes).toContain('piConfigurationUnconfirmed');
+  });
+
+  it.each(['never', 'always', 'unsupported'])('observes Pi user trust policy %s for a project', async (defaultProjectTrust) => {
+    const item = await fixture('pi', true);
+    await fs.outputJson(path.join(item.host, 'settings.json'), { defaultProjectTrust });
+    expect((await inspectDeployment(item.ctx, item.binding)).piProjectTrust)
+      .toBe(defaultProjectTrust === 'never' ? 'denied' : defaultProjectTrust === 'always' ? 'trusted' : 'unknown');
+  });
+
+  it('keeps project trust unknown when Pi user settings link outside the agent root', async () => {
+    const item = await fixture('pi', true);
+    const outside = path.join(item.ctx.cwd, 'outside.json');
+    await fs.outputJson(outside, { defaultProjectTrust: 'always' });
+    await fs.ensureDir(item.host);
+    await fs.symlink(outside, path.join(item.host, 'settings.json'), 'file');
+    const observed = await inspectDeployment(item.ctx, item.binding);
+    expect(observed.piProjectTrust).toBe('unknown');
+    expect(observed.prerequisites.agentConsumers.reasonCodes).toContain('piConfigurationUnconfirmed');
+  });
 
   it('keeps Pi native facts unknown after a query failure despite configured registration and trust', async () => {
     const item = await fixture('pi', true);

@@ -473,7 +473,7 @@ const receiptCodes = new Set([
   'codexReconcileEvidenceInvalid', 'codexScopePathAlias', 'codexNativeKindUnsupported', 'codexSystemCliUnsupported',
   'codexCliNotFound', 'codexNativeObservationFailed', 'codexProjectActivationUnconfirmed',
   'codexActivationPostcheckFailed', 'codexNativeInstallIncomplete', 'codexNativeObservationUnavailable',
-  'grokProjectAuthorizationDenied',
+  'grokProjectAuthorizationDenied', 'piProjectTrustDenied',
   'opencodeNativeObservationRequired', 'opencodePluginLoadFailed', 'permissionRelatedProjectUpdateIncomplete',
   'permissionOwnershipWriteFailed', 'permissionConfigurationConflict',
   // Platform projection and marketplace validation errors propagated through native preparation.
