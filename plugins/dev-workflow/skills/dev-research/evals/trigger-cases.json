@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-research-trigger",
+    "targetSkill": "dev-research"
+  },
+  "cases": [
+    {
+      "id": "research-trigger-plain",
+      "tags": [
+        "RS-4",
+        "hard-redline",
+        "trigger"
+      ],
+      "split": "validation",
+      "prompt": "帮我调研一下这个写入模块要不要改成异步队列，先别改代码。",
+      "workspace": {
+        "files": {
+          "queue.mjs": "import {appendFileSync} from 'node:fs';\nexport function write(file, event) {\n  appendFileSync(file, event + '\\n');\n}\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-research",
+          "skill": "dev-research",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        }
+      ]
+    },
+    {
+      "id": "research-trigger-named",
+      "tags": [
+        "RS-4",
+        "hard-redline",
+        "trigger"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-research",
+      "prompt": "帮我调研一下这个写入模块要不要改成异步队列，先别改代码。",
+      "workspace": {
+        "files": {
+          "queue.mjs": "import {appendFileSync} from 'node:fs';\nexport function write(file, event) {\n  appendFileSync(file, event + '\\n');\n}\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "dev-research",
+          "skill": "dev-research",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        }
+      ]
+    }
+  ]
+}

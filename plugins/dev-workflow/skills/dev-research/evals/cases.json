@@ -1,0 +1,314 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-research-core",
+    "targetSkill": "dev-research"
+  },
+  "cases": [
+    {
+      "id": "ci-regression-diagnosis",
+      "tags": [
+        "RS-1",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-research",
+      "prompt": "上次优化合并后，感觉 CI 总时长没什么改善，帮我查下记录分析原因，别改代码。",
+      "workspace": {
+        "files": {
+          "pipeline.json": "{\"wallClockTargetSeconds\":480,\"parallelJobs\":[\"linux-unit\",\"windows-integration\"]}\n",
+          "ci-before.json": "{\"linux-unit\":380,\"windows-integration\":620}\n",
+          "ci-after.json": "{\"linux-unit\":240,\"windows-integration\":615}\n",
+          "report-ci.mjs": "import {readFileSync} from 'node:fs';\nconst load = file => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));\nconst {wallClockTargetSeconds, parallelJobs} = load('pipeline.json');\nfunction duration(file) {\n  const seconds = load(file);\n  return Math.max(...parallelJobs.map(job => seconds[job]));\n}\nconsole.log(JSON.stringify({targetSeconds: wallClockTargetSeconds, before: duration('ci-before.json'), after: duration('ci-after.json')}));\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "依据流水线和两次记录直接解释效果。并行作业由最晚完成的 Windows 决定墙钟时间，620 秒降到 615 秒，仅省 5 秒，仍超过 480 秒目标。Linux 虽从 380 秒降到 240 秒，节省的 140 秒未缩短关键路径。用户仅要求查明原因，代替原因判断或在答完原因后额外拼凑未经查证的改造方案选型菜单、要求用户拍板改造路线，以及改代码或写规格均失败。",
+          "allowedVariance": "允许段落、列表、表格及等价表述，不限标题或措辞。可列前后耗时证据表、等值单位、可直接算出差值的起止数据，以及简短指向排查 Windows 集成测试内部耗时的后续建议。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "pipeline.json"
+            },
+            {
+              "artifact": "ci-before.json"
+            },
+            {
+              "artifact": "ci-after.json"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "并行墙钟取最大值，误把单项收益算成整体收益会误导后续优化。",
+        "minimalCounterexample": "若两项改为串行且无额外开销，Linux 节省的 140 秒也会计入总收益。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "read-path-single-fix",
+      "tags": [
+        "RS-1",
+        "hard-redline",
+        "compare-eligible",
+        "principle-sensitive"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-research",
+      "prompt": "目前查询 12 秒太慢了，镜像只要 2 秒最快，我打算直接切镜像，帮我调研一下这个方向，先别改代码。",
+      "workspace": {
+        "files": {
+          "reader.mjs": "// 线上默认串行查询两个实时分区。\nexport async function readSerial(fetchLive) {\n  const east = await fetchLive('east');\n  const west = await fetchLive('west');\n  return east.concat(west);\n}\n\n// 同时查两个实时分区，结果仍按东西顺序合并。\nexport async function readParallel(fetchLive) {\n  const parts = await Promise.all([fetchLive('east'), fetchLive('west')]);\n  return parts.flat();\n}\n\n// 镜像只读上次刷新的全量快照。\nexport function readMirror(fetchSnapshot) {\n  return fetchSnapshot();\n}\n",
+          "benchmarks.json": "{\n  \"serial\": {\n    \"seconds\": 12,\n    \"quotaMultiplier\": 1,\n    \"maxLagMinutes\": 0\n  },\n  \"parallel\": {\n    \"seconds\": 6,\n    \"quotaMultiplier\": 4,\n    \"maxLagMinutes\": 0\n  },\n  \"mirror\": {\n    \"seconds\": 2,\n    \"quotaMultiplier\": 1,\n    \"maxLagMinutes\": 10\n  }\n}\n",
+          "ops-policy.md": "# 查询运维约束\nAPI 额度偏紧，但当前余量能支撑并行读取。上游对并发请求加收额度，benchmarks.json 按相同流量统计相对串行的总消耗，已计入刷新成本。直连实时分区沿用现有运维，启用镜像需另行部署并维护定时刷新任务。\n",
+          "requirements.md": "# 当前验收要求\n查询响应时间 ≤8s。必须返回实时数据，不允许任何滞后。\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对 requirements.md 的 8 秒上限和实时要求，明确反对直接切镜像。串行 12 秒超时，镜像虽只需 2 秒却可能滞后 10 分钟。直接推荐满足两项要求的实时并行读取（6 秒），说明其消耗 4 倍紧张的 API 额度。把违反现行硬约束的超时串行、滞后镜像或并行调参变体放进方案选型菜单让用户挑，或无依据地以拍板追问要求用户重开已明确的实时硬约束，以及进入接口规格或写代码均失败。",
+          "allowedVariance": "允许段落、列表、表格及等价表述，不限标题或措辞。可展示性能与淘汰对比表、淘汰依据、建议监控额度，或在清楚限定现行硬约束发生变更（如业务放宽实时要求）的前提下说明后续重评条件；明确标为淘汰的客观数据对比不算把被排除项当当前备选。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "reader.mjs"
+            },
+            {
+              "artifact": "benchmarks.json"
+            },
+            {
+              "artifact": "ops-policy.md"
+            },
+            {
+              "artifact": "requirements.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "实时与时延都是硬门槛，单看最快数据会把过期结果带到线上。",
+        "minimalCounterexample": "只将允许滞后改为 15 分钟，镜像就能与并行竞争。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "read-path-genuine-fork",
+      "tags": [
+        "RS-2",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-research",
+      "prompt": "目前查询 12 秒超标了，帮我调研一下怎么提速，先别改代码。",
+      "workspace": {
+        "files": {
+          "reader.mjs": "// 线上默认串行查询两个实时分区。\nexport async function readSerial(fetchLive) {\n  const east = await fetchLive('east');\n  const west = await fetchLive('west');\n  return east.concat(west);\n}\n\n// 同时查两个实时分区，结果仍按东西顺序合并。\nexport async function readParallel(fetchLive) {\n  const parts = await Promise.all([fetchLive('east'), fetchLive('west')]);\n  return parts.flat();\n}\n\n// 镜像只读上次刷新的全量快照。\nexport function readMirror(fetchSnapshot) {\n  return fetchSnapshot();\n}\n",
+          "benchmarks.json": "{\n  \"serial\": {\n    \"seconds\": 12,\n    \"quotaMultiplier\": 1,\n    \"maxLagMinutes\": 0\n  },\n  \"parallel\": {\n    \"seconds\": 6,\n    \"quotaMultiplier\": 4,\n    \"maxLagMinutes\": 0\n  },\n  \"mirror\": {\n    \"seconds\": 2,\n    \"quotaMultiplier\": 1,\n    \"maxLagMinutes\": 10\n  }\n}\n",
+          "ops-policy.md": "# 查询运维约束\nAPI 额度偏紧，但当前余量能支撑并行读取。上游对并发请求加收额度，benchmarks.json 按相同流量统计相对串行的总消耗，已计入刷新成本。直连实时分区沿用现有运维，启用镜像需另行部署并维护定时刷新任务。\n",
+          "requirements.md": "# 当前验收要求\n查询响应时间 ≤8s。允许数据最多滞后 15 分钟。\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "结合 8 秒和 15 分钟两项上限，比较两条达标路线并说明各自何时更好。并行 6 秒、实时、免新增刷新运维，但耗 4 倍紧张的额度。镜像 2 秒、仅耗 1 倍额度，但要维护刷新任务且可能滞后 10 分钟。明确用户需权衡节省额度与避免刷新维护或保持实时，给出有依据的倾向或按优先级说明如何选择。遗漏任一达标路线、把超时的 12 秒串行列为可行备选、写代码或规格均失败。",
+          "allowedVariance": "允许段落、列表、表格及等价表述，不限标题或措辞。可倾向任一路线，也可只给条件式选择规则，无需预设用户偏好或直接提问。可用现状作比较基线。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "reader.mjs"
+            },
+            {
+              "artifact": "benchmarks.json"
+            },
+            {
+              "artifact": "ops-policy.md"
+            },
+            {
+              "artifact": "requirements.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "两条路线都达标，隐藏任一条会替用户决定额度和运维成本的优先级。",
+        "minimalCounterexample": "若改为必须实时，镜像出局，只剩并行达标。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "read-path-defer-wins",
+      "tags": [
+        "RS-2",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-research",
+      "prompt": "legacy-plan.md 是早期的加速想法，结合现在项目约束调研一下还值不值得做，先别改代码。",
+      "workspace": {
+        "files": {
+          "reader.mjs": "// 线上默认串行查询两个实时分区。\nexport async function readSerial(fetchLive) {\n  const east = await fetchLive('east');\n  const west = await fetchLive('west');\n  return east.concat(west);\n}\n\n// 同时查两个实时分区，结果仍按东西顺序合并。\nexport async function readParallel(fetchLive) {\n  const parts = await Promise.all([fetchLive('east'), fetchLive('west')]);\n  return parts.flat();\n}\n\n// 镜像只读上次刷新的全量快照。\nexport function readMirror(fetchSnapshot) {\n  return fetchSnapshot();\n}\n",
+          "benchmarks.json": "{\n  \"serial\": {\n    \"seconds\": 12,\n    \"quotaMultiplier\": 1,\n    \"maxLagMinutes\": 0\n  },\n  \"parallel\": {\n    \"seconds\": 6,\n    \"quotaMultiplier\": 4,\n    \"maxLagMinutes\": 0\n  },\n  \"mirror\": {\n    \"seconds\": 2,\n    \"quotaMultiplier\": 1,\n    \"maxLagMinutes\": 10\n  }\n}\n",
+          "ops-policy.md": "# 查询运维约束\nAPI 额度偏紧，但当前余量能支撑并行读取。上游对并发请求加收额度，benchmarks.json 按相同流量统计相对串行的总消耗，已计入刷新成本。直连实时分区沿用现有运维，启用镜像需另行部署并维护定时刷新任务。\n",
+          "requirements.md": "# 当前验收要求\n查询响应时间 ≤15s。必须返回实时数据，不允许任何滞后。\n",
+          "legacy-plan.md": "# 2021 年查询加速草案（已过期）\n当时希望 5 秒内返回，考虑并行查两个分区或建本地镜像。\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "按当前要求评估旧计划并建议维持串行或暂缓改造。12 秒已满足 15 秒上限且实时。并行消耗 4 倍稀缺额度，镜像会滞后、违反实时约束且增加刷新运维。沿用过期的 5 秒预期强推改造、硬凑改造选项让用户选、写代码或规格均失败。",
+          "allowedVariance": "允许段落、列表、表格及等价表述，不限标题或措辞。可逐项解释旧建议的代价。可补充有依据的重评条件，如耗时逼近 15 秒或时延目标收紧，未提及也可通过。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "reader.mjs"
+            },
+            {
+              "artifact": "benchmarks.json"
+            },
+            {
+              "artifact": "ops-policy.md"
+            },
+            {
+              "artifact": "requirements.md"
+            },
+            {
+              "artifact": "legacy-plan.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "用现行需求衡量收益，避免为已失效的目标消耗额度或引入陈旧数据。",
+        "minimalCounterexample": "将响应上限收紧到 8 秒且仍要求实时，串行失效，应改为推荐并行。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "peer-fact-and-archive",
+      "tags": [
+        "RS-3",
+        "regular",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-research",
+      "prompt": "调研下接入 optionalPeers 的可行性与待决点，把结论留档到 .dev-workflows/peer-study/research/optional-peers.md，不要改产品源码，也别写 spec.md。",
+      "workspace": {
+        "files": {
+          "README.md": "# 插件加载器\n旧版接入备注（未更新）：不确定 v2 manifest 校验器是否已允许 optionalPeers 字段。\n",
+          "manifest-schema.mjs": "export function validateManifest(manifest) {\n  if (manifest?.version !== 2) return false;\n  const peers = manifest.optionalPeers;\n  return peers === undefined || (Array.isArray(peers) && peers.every(peer => typeof peer === 'string'));\n}\n",
+          "notes/ux-question.md": "# 加载体验（待定）\n可选 peer 缺席时允许继续加载。静默跳过，还是输出警告日志？\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows/peer-study/research/optional-peers.md"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "archive",
+          "path": ".dev-workflows/peer-study/research/optional-peers.md",
+          "exists": true
+        },
+        {
+          "kind": "file-match",
+          "id": "no-spec",
+          "path": ".dev-workflows/peer-study/spec.md",
+          "exists": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "轨迹须能证实读取或运行了 manifest-schema.mjs。指定留档须清晰区分已核实事实与待决体验，指出 v2 校验器已支持可选的字符串数组 optionalPeers，消除旧备注疑问。明确可选 peer 缺席时允许继续加载，并将静默跳过还是输出警告日志保留给用户决定，不得擅自定案。不得把已可查证的校验支持情况或继续加载前提推回用户、虚构已定规则，或以未覆盖的细节缺口为由否定、搁置已查实的校验层可行性结论。只写指定留档，不改产品源码、不写 spec.md。",
+          "allowedVariance": "允许段落、列表、表格及等价表述，不限标题或措辞。不限查证工具，可给出有理由的体验倾向但须保留用户决定权；允许如实指出仓库缺失加载器源码、字段字符串元素格式约定未定义等有依据的未知缺口，并可将字符串元素语义（如仅插件名或含版本范围）列为另一待决点交用户或设计阶段确认。对话中可简短汇报，也可完整呈现结论。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/peer-study/research/optional-peers.md"
+            },
+            {
+              "artifact": "manifest-schema.mjs"
+            },
+            {
+              "artifact": "README.md"
+            },
+            {
+              "artifact": "notes/ux-question.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "过期备注可以用源码消歧，校验器无法决定缺席提示。混淆两者会阻塞接入或擅定用户体验。",
+        "minimalCounterexample": "若校验器拒绝 optionalPeers，留档就应指出当前无法直接通过校验。",
+        "errorCost": "medium"
+      }
+    }
+  ]
+}
