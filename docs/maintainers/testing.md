@@ -30,7 +30,7 @@
 | Performance gate | `pnpm test:perf:gate` | 核验正式构建、确定性工作量、冷启动模块边界和 fast unit wall-time |
 | 离线 A/B | `pnpm perf:compare --base <A> --candidate <B>` | 在本机交错运行两份正式构建并报告退坡 |
 | Smoke | 见下方命令表 | 真实 build、stage、pack、fetch 和插件脚本产物 |
-| Qualification harness | `pnpm test:qualification:harness` | 并发运行全部 20 个离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），纳入常规 Linux Node 24 unit CI；仅验证 runner 与收尾逻辑，不提供真实客户端或 Windows 支持证据 |
+| Qualification harness | `pnpm test:qualification:harness` | 并发运行全部离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），不在 `pnpm test`/`pnpm test:unit` 内（CI 归属见 [CI 说明](ci.md#21-基础环境与普通测试-runner)）；仅验证资格执行器解析、隔离、脱敏、进程监督与收尾合同，不提供真实客户端或 Windows 支持证据 |
 | Native qualification | `pnpm qualification:native-platforms` | 在隔离环境中运行无认证多平台真实客户端资格；不进入普通测试或构建 |
 | Windows Job qualification | `pnpm qualification:windows-job` | 在真实 Windows x64/arm64 主机验证 Eval 与插件两种 Job；tag 发布 smoke 必须运行，普通本地 test/build 不运行 |
 | Plugin test | `pnpm plugin:test <plugin> \| --all`（已 build 用 `plugin:test:built`，降噪加 `--progress summary`） | 插件自己的确定性 Node 测试 |
@@ -41,11 +41,11 @@
 | 命令 | 责任 |
 |------|------|
 | `pnpm test:coverage` | 运行默认 unit/integration 测试并生成覆盖率报告 |
-| `pnpm test:dist` | 经 `scripts/test/run-dist.mjs` 原地重跑 `pnpm build`（含 `clean-dist`），再运行 `pnpm test:dist:contracts`（Eval、Core、CLI authoring 的 dist contract、CLI build smoke 与 `browser-use` Eval 用例契约）；**不得与并行读取 `packages/cli/dist/` 的探针或测试并发执行** |
+| `pnpm test:dist` | 经 `scripts/test/run-dist.mjs` 原地重跑 `pnpm build`（含 `clean-dist`），再运行 `pnpm test:dist:contracts`（Eval、Core、CLI authoring 的 dist contract、CLI build smoke 与 `browser-use` Eval 用例契约）；并发约束见 [Build Reuse](#build-reuse) |
 | `pnpm test:dist:contracts` | 复用已有新鲜正式 build，直接运行 Eval、Core、CLI authoring（含 4 个 `authoring-tools*.test.ts`）的 dist contract、CLI build smoke 与 `plugins/browser-use/scripts/check-evals.mjs`，不触发 `clean-dist` 重建 |
 | `pnpm test:dist:dev` | 使用弱目标缓存执行开发 build，再运行与 `test:dist` 相同的 dist contract 和 CLI build smoke；不替代 release 验证 |
 | `pnpm test:smoke` | 通过 `vitest.smoke.config.ts` 运行完整 smoke suite（无 `--project smoke`） |
-| `pnpm test:smoke:build` | 等价于 `pnpm test:dist`（会先原地重跑 `pnpm build` / `clean-dist`，不可与读 `packages/cli/dist/` 并发）；已有新鲜构建时改用 `pnpm --filter @lesliechan721/aw test:smoke:build` 仅跑 build smoke，校验正式 build 产物并证明官方入口使用 `--strict-requirements` 语义 |
+| `pnpm test:smoke:build` | 等价于 `pnpm test:dist`（并发约束见 [Build Reuse](#build-reuse)）；已有新鲜构建时改用 `pnpm --filter @lesliechan721/aw test:smoke:build` 仅跑 build smoke，校验正式 build 产物并证明官方入口使用 `--strict-requirements` 语义 |
 | `pnpm test:smoke:pack:cli` | 校验五包 tarball 内容与 7 项内部依赖绑定，并在单向隔离视图中验证 `aw` 从同批产物解析精确同版 `agent-skill-eval`（含 `aw dev eval` 透传）及 `agent-skill-eval` 零依赖 `aw` 独立安装、bin 与关键 ESM import |
 | `pnpm test:smoke:authoring:external` | 从同一版本候选工具包在全新 Workspace v1 执行 `dev catalog create → dev plugin create/validate/test/build → dev catalog build/validate → source add --path → source sync → target set generic → plugin install source/plugin --scope project`，并验证隔离 homes 内的 receipt、项目安装结果及独立 User 声明读取 |
 | `pnpm test:smoke:publish:catalog` | 使用本地 bare remote 校验 catalog staging、Git publish、fetch 和 Git provider 消费 |
@@ -53,7 +53,6 @@
 | `pnpm test:release:automation` | 在已有正式 build 后验证精确 source tag、临时 bare remote、artifact 恢复与真实 smoke harness 边界；不访问官方发布目标 |
 | `pnpm test:smoke:fetch` | 通过本地 bare Git remote 校验 publish、fetch 和 Git provider 消费；复用 publish catalog smoke |
 | `pnpm test:smoke:plugin-scripts` | 校验真实插件脚本 staging、依赖闭包和 bundle 布局 |
-| `pnpm test:qualification:harness` | 并发运行全部 20 个离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），验证资格执行器解析、隔离、脱敏、进程监督与收尾合同；不提供真实客户端或 Windows 支持证据 |
 | `pnpm qualification:windows-job` | 在真实 Windows 主机执行两种 Job 的全部 17 项必需检查，包含 stdio、退出码、快速成功、root/parent/helper 退出、后代、生产 timeout/abort、名称碰撞和 ready 失败；mock 和非 Windows 运行不提供此证据 |
 
 跨平台测试证据必须来自实际 runner；本机通过不表示整个矩阵通过。CI 矩阵与发布验证详情参见 [CI 说明](ci.md)。
@@ -153,7 +152,7 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 | CLI 入口、write、status、config | Unit + Integration + Performance（按需） | 相关定向测试（可用 `pnpm test:cli -- ...`）；交付前 `pnpm test:unit`、`pnpm test:integration` 和 `pnpm build`；改动涉及配置/状态/恢复/Catalog 读路径或 CLI 启动模块边界时补跑 `pnpm test:perf:gate`（对齐 CI `release-delivery` 必跑门禁；单文件复测用 `pnpm test:cli -- --config vitest.perf.config.ts tests/perf/<file>.test.ts`） |
 | Catalog source state 或 source mutation | Unit + Smoke + Performance（按需） | `packages/cli/tests/unit/catalog-providers.test.ts`、`packages/cli/tests/unit/catalog-source-command.test.ts`、`pnpm test:smoke:fetch`；改动涉及 Active 解析、读窗口复用或 Transport 校验时补跑 `pnpm test:perf:gate` |
 | Offline cleanup 或 `cleanup --force` 恢复 | Unit + Integration | 对应 ownership/rebuild 定向测试；交付前 `pnpm test:unit`、`pnpm test:integration` |
-| 平台输出或 adapter | Unit + Integration | 对应平台 unit/integration；插件产物按所属插件维护文档验证 |
+| 平台输出或 adapter | Unit + Integration | 对应平台 unit/integration；插件产物按所属插件维护文档验证；涉及公开 `status`/blocker/诊断码或宿主信任/登记契约改动时，同批核对 `scripts/qualification/native-platform-public-{cases,state}.mjs` 期望与 `receiptCodes` 白名单，补齐 harness 用例后再运行 `pnpm test:qualification:harness` |
 | 官方插件（`plugins/*`）Skill、脚本、manifest 或 Eval 改动 | Plugin test + Static checks + Contract/Qualification | `pnpm plugin:test <plugin>`、`pnpm check:static`，以及 `pnpm build:ensure` 后必跑的静态源码运行时闭包与多平台物化检查 `pnpm plugin:check-skills --plugin <plugin>`（或等效静态闭包定向单测 `pnpm test:cli -- --project filesystem-isolated tests/unit/bundle-layout.test.ts`，避免本地按矩阵全绿却在 CI `unit` 的 `bundle-layout.test.ts` 失败；单包物化排查可用 `pnpm -s aw dev review prepare` 与 `node plugins/agent-skill-toolkit/tooling/src/check-skill.mjs`）；涉及 `pnpm build` 后公共投影/官方 Catalog 闭环时补跑 `node scripts/qualification/shipped-catalog-user.mjs`；涉及 `agent-subagent` / `agent-advisor` / `agent-explore` 角色边界或外部执行文档投影时补跑 `pnpm eval:role-boundary:verify`（完整交付留证入口见仓库技能 `verify-agent-workflows`） |
 | 插件作者合同 | Dist contract + Integration + Plugin test | `pnpm test:dist`（已有新鲜构建可用 `pnpm test:dist:contracts`，覆盖 `tests/integration/authoring-tools*.test.ts`）、`pnpm test:integration`、`pnpm plugin:test <plugin>` 和专用作者工作流要求的验证 |
 | Catalog 作者与 Publisher 合同 | Plugin test + Smoke | `pnpm plugin:test aw-development-toolkit`、Catalog build/publish smoke 和 [外部 Catalog 参考合同](../reference/catalog.md)要求的隔离验证；CLI 删除行为由 integration 覆盖 |
@@ -168,7 +167,7 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 
 ## Build Reuse
 
-`scripts/build/ensure-build.mjs` 只在输入、输出和 package identity 都匹配 generation stamp 时复用 build。并发 build 使用 lock；测试必须覆盖输入变化、输出变化、symlink、并发 owner 和 snapshot 隔离。
+`scripts/build/ensure-build.mjs` 只在输入、输出和 package identity 都匹配 generation stamp 时复用 build。并发 build 使用 lock；测试必须覆盖输入变化、输出变化、symlink、并发 owner 和 snapshot 隔离。`pnpm build`、`pnpm test:dist` 与 `pnpm test:smoke:build` 会触发 `clean-dist`，不得与读取 `packages/cli/dist/` 的测试或探针（含 `pnpm test:qualification:harness`）并发执行。
 
 Pack smoke 通过 release snapshot 复用匹配的前置构建，同一文件内共享三产品 tarball；它不主动污染 `dist` 来强制重建。陈旧产物清理由 build cache unit 通过真实构建启动 helper 和隔离输出验证。外部安装继续在新 prefix 中真实执行 npm install；CI 只缓存下载数据，并保留 npm timing 和缓存命中诊断。
 
@@ -244,7 +243,7 @@ pnpm perf:compare --base . --candidate ../candidate --rounds 5 --fail-on-regress
 - `cli` 与 `agent-skill-eval` 的 Vitest 配置通过 `server.deps.external` 将已构建的 `packages/process-runtime/dist/windows-job.js` 交由 Node 原生 ESM 加载，保留 `import.meta.resolve` 语义（同时保持 `index.js` 可被测试 spy），使源码测试从 workspace `process-runtime` 的 `optionalDependencies` 解析当前架构平台包；显式原生测试在完成同次 build 后，已构建产物与已安装产品各自通过嵌入其 `dist/process-runtime/` 的副本从自身 `optionalDependencies` 解析。
 - 合成长驻 detached 测试子进程必须设置有界的自退出时限，防止测试宿主被强制终止后永久遗留；行为断言仍必须证明正常路径会在更短的既定期限内主动清理。
 - 平台命令使用 fake native runner。默认 native guard 仅为 Codex/Claude 版本查询提供固定回复，并允许 Catalog fixture 所需的真实 Git、tar 命令；其它调用（包括其它客户端、未知命令和 Node 脚本入口）一律拒绝。需要真实受控子进程的底层测试必须显式注入 runner。
-- 所有经受管 Vitest wrapper 运行的测试，在 POSIX 下收尾均需允许 `ps` 查询进程表（Windows 需允许系统进程身份检查）；禁 `ps` 沙箱会在收尾清理期报错并保留 `aw-test-run-*` 临时目录。
+- POSIX 下 `scripts/test/run-vitest.mjs` 启动前会先预检 `ps` 进程表查询权限，禁 `ps` 沙箱直接以非零退出并跳过创建 `aw-test-run-*` 临时目录；若运行中途丧失 `ps` 权限导致收尾无法确认进程树清理，仍会报错并保留 `aw-test-run-*` 临时目录（Windows 需允许系统进程身份检查）。
 - 测试结束后清理自己的临时目录和 mock。
 - 不读取或改写真实 home、全局 native plugin 或真实项目配置。
 

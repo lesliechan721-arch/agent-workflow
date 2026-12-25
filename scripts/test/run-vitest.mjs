@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -84,6 +85,28 @@ function parseRunVitestInvocation(rawArgs) {
   return { cwd, args };
 }
 
+function posixPsPreflightFailure() {
+  try {
+    // Match snapshotPosixRunProcesses, but discard the process table and its environment data.
+    const { error, signal, status, stderr } = spawnSync('ps', [
+      'eww', '-Ao', 'pid=,ppid=,pgid=,state=,lstart=,command=',
+    ], {
+      env: { ...process.env, LC_ALL: 'C' },
+      stdio: ['ignore', 'ignore', 'pipe'],
+      encoding: 'utf8',
+      timeout: 5_000,
+      killSignal: 'SIGKILL',
+    });
+    if (error) return error.code ?? error.message;
+    if (!signal && status === 0) return null;
+    const reason = signal ? `signal ${signal}` : `exit code ${status}`;
+    const detail = stderr?.slice(0, 512).replace(/\s+/gu, ' ').trim();
+    return detail ? `${reason} (${detail})` : reason;
+  } catch (error) {
+    return error?.code ? `${error.code}: ${error.message}` : String(error);
+  }
+}
+
 export async function runVitest(rawArgs = process.argv.slice(2)) {
   const parsed = parseRunVitestInvocation(rawArgs);
   if (parsed.error) {
@@ -112,6 +135,17 @@ export async function runVitest(rawArgs = process.argv.slice(2)) {
     return 2;
   }
   const workers = vitestWorkerInvocation(args);
+  if (process.platform !== 'win32') {
+    const failure = posixPsPreflightFailure();
+    if (failure !== null) {
+      process.stderr.write(
+        `POSIX ps preflight failed: ${failure}\n`
+        + 'The Vitest wrapper requires permission to query the POSIX process table via ps. '
+        + 'Rerun outside any sandbox that blocks ps.\n',
+      );
+      return 1;
+    }
+  }
   process.stderr.write(formatTestWorkers('vitest', workers));
   const nativeEnvironment = await prepareNativeTestEnvironment();
   const tempRoot = await fs.mkdtemp(path.join(resolvedTempDir, 'aw-test-run-'));

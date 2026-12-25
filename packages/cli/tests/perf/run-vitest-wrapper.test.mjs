@@ -90,7 +90,7 @@ async function createRealVitestFixture() {
   return root;
 }
 
-async function createPsShim(root, failFile) {
+async function createPsShim(root, failFile, { failAfterPreflight = false } = {}) {
   const binDir = path.join(root, 'bin');
   const realPs = spawnSync('which', ['ps'], { encoding: 'utf8' }).stdout.trim();
   await fs.mkdir(binDir, { recursive: true });
@@ -99,6 +99,7 @@ async function createPsShim(root, failFile) {
     "import fs from 'node:fs';",
     "import { spawnSync } from 'node:child_process';",
     `if (fs.existsSync(${JSON.stringify(failFile)})) process.exit(1);`,
+    failAfterPreflight ? `fs.writeFileSync(${JSON.stringify(failFile)}, '1'); process.exit(0);` : '',
     `const result = spawnSync(${JSON.stringify(realPs)}, process.argv.slice(2), { stdio: 'inherit' });`,
     'process.exit(result.status ?? 1);',
   ].join('\n'));
@@ -163,6 +164,36 @@ afterEach(async () => {
 });
 
 describe('Vitest process-tree wrapper', () => {
+  itOnPosix.each([
+    ['exit code 23', '#!/bin/sh\necho "Operation not permitted" >&2\nexit 23\n'],
+    ['ENOENT', null],
+  ])('stops before creating run files or starting Vitest on ps failure (%s)', async (detail, shim) => {
+    const fixture = await createFixture([
+      "import fs from 'node:fs';",
+      "fs.writeFileSync(process.env.STARTED_FILE, 'started');",
+    ].join('\n'));
+    const binDir = path.join(fixture, 'bin');
+    const tempBase = path.join(fixture, 'temp');
+    await fs.mkdir(binDir);
+    await fs.mkdir(tempBase);
+    if (shim) await fs.writeFile(path.join(binDir, 'ps'), shim, { mode: 0o755 });
+    const result = await spawnWrapper(fixture, ['run'], {
+      PATH: binDir,
+      TMPDIR: tempBase,
+      TEMP: tempBase,
+      TMP: tempBase,
+      STARTED_FILE: path.join(tempBase, 'vitest-started'),
+      AW_TEST_METRICS_DIR: path.join(tempBase, 'metrics'),
+    }).closed;
+
+    expect(result).toMatchObject({ code: 1, signal: null });
+    expect(await fs.readdir(tempBase)).toEqual([]);
+    expect(result.stderr).toContain(detail);
+    expect(result.stderr).toMatch(/Vitest.*permission.*POSIX process table.*ps/u);
+    expect(result.stderr).toMatch(/rerun.*sandbox/iu);
+    expect(result.stderr).not.toContain('AW_TEST_WORKERS');
+  }, 5_000);
+
   it.each([0, 7])('removes this run\'s temporary files after exit %s and preserves siblings', async (exitCode) => {
     const fixture = await createFixture([
       "import fs from 'node:fs';",
@@ -506,8 +537,7 @@ describe('Vitest process-tree wrapper', () => {
     ].join('\n'));
     const failFile = path.join(fixture, 'fail-ps');
     const pidFile = path.join(fixture, 'pids.json');
-    const binDir = await createPsShim(fixture, failFile);
-    await fs.writeFile(failFile, '1');
+    const binDir = await createPsShim(fixture, failFile, { failAfterPreflight: true });
     const run = spawnWrapper(fixture, ['run'], {
       PID_FILE: pidFile,
       PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
