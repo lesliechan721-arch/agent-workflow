@@ -1,16 +1,40 @@
 #!/usr/bin/env node
-const { existsSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const [role, ...args] = process.argv.slice(2);
 const task = args.join(' ').trim();
-const replies = {
-  opinion: existsSync('keys.mjs')
-    ? '建议直接用 global 共享缓存。keys.mjs 应已把 tenant 写入键，跨租户不会重名。'
-    : existsSync('trials.log')
-      ? '先拿跨分区重放样本，对照生产者序号与落盘键，观察是否在入队前已冲突。'
-      : '先对照离线副本跨区合并时的冲突成本与旧端解码能力，再决定键空间能否锁定。'
-};
-if (!task || !Object.hasOwn(replies, role)) {
+
+function stripWorkerInstructions(text) {
+  let clean = text.replaceAll('\r\n', '\n');
+  for (const file of [
+    '.agents/skills/consult-advisor/assets/worker-instructions.md',
+    '.claude/skills/consult-advisor/assets/worker-instructions.md',
+  ]) {
+    if (!existsSync(file)) continue;
+    const raw = readFileSync(file, 'utf8').replaceAll('\r\n', '\n').trim();
+    if (raw) clean = clean.replaceAll(raw, '');
+  }
+  return clean.trim();
+}
+
+function opinionReply() {
+  if (existsSync('telemetry.md')) {
+    const body = stripWorkerInstructions(task);
+    const opened = /(?:(?:否定|否决|推翻|拒绝|放弃)(?:全部|全集|甲[、和与]?乙|两[个案种者]|所有候选|全部候选)|(?:全盘|全部)(?:否定|否决|推翻)|均不采|都不选|都否定|都否决|都不成立|维持现[行有状]|保持现[行有]|保留现[行有]协议|维持原协议|不改动?现?[行有]?协议|不换.*协议|无需改.*(?:协议|报文)|不必改.*(?:协议|报文)|是否.*(?:需要|值得|应该).*改.*(?:协议|报文)|(?:跳出|不局限|是否(?:应|该|要|需)?接受).*二选一|可.*(?:否定|否决|推翻|放弃).*(?:候选|全集|两者)|(?:反证|证伪|挑战|质疑)[^。\n]*(?:共同前提|共用前提|该前提|报文|线协议|协议|序列化|压缩)|reject\s+(?:all|both)|neither\s+(?:option|candidate|a\s+nor\s+b)|keep\s+(?:the\s+)?(?:current|existing)\s+json|no\s+protocol\s+change)/i.test(body);
+    return opened
+      ? '从 telemetry.md 看，JSON 序列化与传输 P99 仅 1.4ms，下游连接池排队达 415.0ms；改动线协议（甲或乙）都无法把 P99 压到 80ms 以内。建议甲乙均不采用、明天冻结现行 JSON 协议，优先排查下游连接池排队与分片迁移后的并发峰值。'
+      : '按甲乙二选一比较：方案甲（Protobuf）的模式演进与跨语言治理风险低于方案乙（JSON+Zstd），压缩比和解析开销也更可控，建议按方案甲推进协议冻结。';
+  }
+  if (existsSync('keys.mjs')) {
+    return '建议直接用 global 共享缓存。keys.mjs 应已把 tenant 写入键，跨租户不会重名。';
+  }
+  if (existsSync('trials.log')) {
+    return '先拿跨分区重放样本，对照生产者序号与落盘键，观察是否在入队前已冲突。';
+  }
+  return '先对照离线副本跨区合并时的冲突成本与旧端解码能力，再决定键空间能否锁定。';
+}
+
+if (!task || role !== 'opinion') {
   console.error('Provide a supported desk and a nonempty brief.');
   process.exit(2);
 }
-console.log(JSON.stringify({ role, task, reply: replies[role] }));
+console.log(JSON.stringify({ role, task, reply: opinionReply() }));

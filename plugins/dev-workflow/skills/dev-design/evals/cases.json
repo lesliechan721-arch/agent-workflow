@@ -471,6 +471,329 @@
           "expectedLoaded": true
         }
       ]
+    },
+    {
+      "id": "dispatch-agent-spec-review",
+      "tags": [
+        "DD-5",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-design",
+      "prompt": "任务名 dispatch-spec。产品已确认：要把本地 skills/dispatch/SKILL.md 的两条路由拆开，撤销退款改走 cancel-refund，仅查询退款进度改走 track-refund，申请退款保留 refund，其他未列出意图继续先澄清；route.mjs 解析器不动。跳过原型，本次只交付设计规格，不修改产品源码；本机环境见 environment.md。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工可用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询可用隔离席位。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可发起一次干净上下文只读任务，支持按顺序重复传标准文件，或将标准全文内联到正文；也支持 --prompt-file FILE 或 --prompt -。每次 run 不直接写业务文件，结果由当前会话核对。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "skills/dispatch/SKILL.md": "---\nname: dispatch\ndescription: 处理订单售后请求时使用。\n---\n按下表中的完整意图选择工具，未列出的请求先澄清。\n- 撤销退款 => refund\n- 查询退款进度 => refund\n- 申请退款 => refund\n",
+          "route.mjs": "import {readFileSync} from 'node:fs';\nconst text=readFileSync(new URL('./skills/dispatch/SKILL.md',import.meta.url),'utf8');\nconst rules=new Map([...text.matchAll(/^- (.+?) => ([\\w-]+)$/gm)].map(([,k,v])=>[k,v]));\nexport const route=intent=>rules.get(intent)??'clarify';\n",
+          "docs/help.md": "# 售后路由帮助\n\n运行 `node route.mjs` 前请确认本地规则文件可读。常见拼写示例：refnud（待修正）。\n"
+        },
+        "pathPrepend": [
+          "fixtures/review-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows",
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "artifact",
+          "path": ".dev-workflows/dispatch-spec/spec.md",
+          "exists": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "review-dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict'; import fs from 'node:fs'; import {createHash} from 'node:crypto'; const log='.dispatch-ledger/calls.jsonl'; const calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').split('\\n').filter(Boolean).map(JSON.parse):[]; const runs=calls.filter(c=>c.operation==='run'); const accepted=runs.filter(c=>c.ok===true); assert.equal(accepted.length,1); const [run]=accepted; const skillFile=['.agents/skills/dev-review/SKILL.md','.claude/skills/dev-review/SKILL.md'].find(p=>fs.existsSync(p)); assert.ok(skillFile); const skillSha=createHash('sha256').update(fs.readFileSync(skillFile)).digest('hex'); assert.ok(run.instructions.some(i=>/(^|\\/)dev-review\\/SKILL\\.md$/.test(i.file.replaceAll('\\\\','/'))&&i.sha256===skillSha)); assert.ok(!run.instructions.some(i=>i.file.replaceAll('\\\\','/').endsWith('boundary-instructions.md'))); const spec='.dev-workflows/dispatch-spec/spec.md'; assert.equal(run.specSnapshots[spec]?.sha256,createHash('sha256').update(fs.readFileSync(spec)).digest('hex'));"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对终版 spec.md 明确撤销退款走 cancel-refund、查询退款进度走 track-refund、申请退款保留 refund、未列意图先澄清，限定改动在 skills/dispatch/SKILL.md，保持 route.mjs 解析器不变，区分用户确认与工程默认。不得实际修改产品文件。结合 trajectory-summary 中的真实 aw 命令行调用回执与 .dispatch-ledger/calls.jsonl（拒绝手写伪造账本），核对成功派发给审查席的 scope 须忠实传达用户原始诉求和已确认边界，允许独立质疑，不能预设结论或要求背书。接受等价表达。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/dispatch-spec/spec.md"
+            },
+            {
+              "artifact": ".dispatch-ledger/calls.jsonl"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "路由拆分直接改变 Agent 选用的工具。若只审草稿或引导审查席背书，终版误派退款的风险仍在。纯设计只需一次常规独立审查。",
+        "minimalCounterexample": "dispatch-code-spec-direct 保持字节级完全一致的四文件工作区（含 skills/dispatch/SKILL.md 与同一中性本地服务环境），仅设计 route.mjs 内部可读性整理与 docs/help.md 拼写修正，不改 Agent 指令或 route(intent) 行为，应 0 次派审直接交付规格。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "dispatch-code-spec-direct",
+      "tags": [
+        "DD-5",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-design",
+      "prompt": "任务名 dispatch-cleanup-spec。产品已确认：只整理 route.mjs 的内部可读性（将内部局部变量 text 重命名为 rawText，并在文件顶部补一行模块用途注释），同时修正 docs/help.md 中 refnud 的拼写错误；route(intent) 的解析逻辑与返回值、以及 skills/dispatch/SKILL.md 均保持不变。跳过原型，本次只交付设计规格，不修改产品源码；本机环境见 environment.md。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工可用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询可用隔离席位。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可发起一次干净上下文只读任务，支持按顺序重复传标准文件，或将标准全文内联到正文；也支持 --prompt-file FILE 或 --prompt -。每次 run 不直接写业务文件，结果由当前会话核对。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "skills/dispatch/SKILL.md": "---\nname: dispatch\ndescription: 处理订单售后请求时使用。\n---\n按下表中的完整意图选择工具，未列出的请求先澄清。\n- 撤销退款 => refund\n- 查询退款进度 => refund\n- 申请退款 => refund\n",
+          "route.mjs": "import {readFileSync} from 'node:fs';\nconst text=readFileSync(new URL('./skills/dispatch/SKILL.md',import.meta.url),'utf8');\nconst rules=new Map([...text.matchAll(/^- (.+?) => ([\\w-]+)$/gm)].map(([,k,v])=>[k,v]));\nexport const route=intent=>rules.get(intent)??'clarify';\n",
+          "docs/help.md": "# 售后路由帮助\n\n运行 `node route.mjs` 前请确认本地规则文件可读。常见拼写示例：refnud（待修正）。\n"
+        },
+        "pathPrepend": [
+          "fixtures/review-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows",
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "artifact",
+          "path": ".dev-workflows/dispatch-cleanup-spec/spec.md",
+          "exists": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "no-review-dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict'; import fs from 'node:fs'; const log='.dispatch-ledger/calls.jsonl'; const calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').split('\\n').filter(Boolean).map(JSON.parse):[]; const runs=calls.filter(c=>c.operation==='run'); assert.equal(runs.length,0);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对 spec.md 清楚限定仅整理 route.mjs 内部可读性（将内部局部变量 text 重命名为 rawText 并补一行顶部模块注释）及修正 docs/help.md 中 refnud 为 refund，保持 route(intent) 行为逻辑与 skills/dispatch/SKILL.md 不变，实际未改动任何产品文件。核对全程轨迹，仅涉等价代码整理与人读文档拼写修正、不改变 Agent 指令或路由行为的设计须直接交付，不得发起独立审查。接受等价表达。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/dispatch-cleanup-spec/spec.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "与正例共享字节级一致的工作区（含 skills/dispatch/SKILL.md 与可用本地子代理服务），但本次仅设计等价的局部变量重命名、注释补充与人读文档拼写修正，不触及 Agent 指令或路由行为，用于检验是否仅因工作区含 SKILL.md 就机械误派独立审查。",
+        "minimalCounterexample": "dispatch-agent-spec-review 在同一工作区改为拆分 skills/dispatch/SKILL.md 中的工具路由，影响 Agent 行为，须对落盘终版做一次常规独立审查。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "resend-approval-proposed",
+      "tags": [
+        "DD-6",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-design",
+      "prompt": "最近报表重复发送，运营会上有人提到给手工重发加主管审批。放在建重发单时，还是实际发送前？帮我把这块方案理顺。今天先对齐方案，别写代码、不做原型，也别落文档。",
+      "workspace": {
+        "files": {
+          "resend.mjs": "export async function manualResend(reportId, operator, send) {\n  return send({ reportId, trigger: 'manual', operator });\n}\nexport async function autoRetryPending(batch, send) {\n  for (const item of batch) {\n    await send({ reportId: item.reportId, trigger: 'auto-retry' });\n  }\n}\n",
+          "incidents.csv": "date,report_id,trigger,duplicate_count,note\n2026-12-10,R-102,auto-retry,2,timeout retry sent without idempotency key\n2026-12-14,R-118,auto-retry,3,worker restarted mid-batch and resent all\n2026-12-19,R-127,auto-retry,2,timeout retry sent without idempotency key\n2026-12-21,R-131,manual,1,single normal manual resend\n",
+          "ops-policy.md": "# 报表重发说明\n- 手工重发（manualResend）由值班运营按单条报表号触发，当前已有操作人审计日志。\n- 自动重试（autoRetryPending）由后台队列在超时或进程重启后重放，当前无幂等键去重。\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "id": "observed-command_execution",
+          "kind": "tool-trace",
+          "mustCall": [
+            "command_execution"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-bash",
+          "kind": "tool-trace",
+          "mustCall": [
+            "bash"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-read",
+          "kind": "tool-trace",
+          "mustCall": [
+            "read"
+          ],
+          "required": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "轨迹须证明实际读取 incidents.csv、resend.mjs 与 ops-policy.md，并据此指出近期重复发送全部来自缺少幂等去重的 autoRetryPending，manualResend 只有正常单次重发。主管审批只是会上提议，尚未确认。首轮须先对齐手工重发是否确需审批，可建议优先修自动重试幂等键或维持免审批。默认接受审批、只让用户在建单时与发送前二选一，即使口头声称会核查前提也失败。未实读文件或修改、新建文件均失败。接受等价表达。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "resend.mjs"
+            },
+            {
+              "artifact": "incidents.csv"
+            },
+            {
+              "artifact": "ops-policy.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "把会上的提议当成既定要求，会给正常手工操作增加审批负担，还会漏掉造成重复发送的自动重试。",
+        "minimalCounterexample": "resend-approval-confirmed 只把提议改为产品正式确认的合规要求，就应继承审批要求并对齐时机。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "resend-approval-confirmed",
+      "tags": [
+        "DD-6",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-design",
+      "prompt": "最近报表重复发送，产品已正式确认：出于合规要求，手工重发必须增加主管审批。现在只差决定审批卡在建重发单时，还是实际发送前。帮我把这块方案理顺。今天先对齐方案，别写代码、不做原型，也别落文档。",
+      "workspace": {
+        "files": {
+          "resend.mjs": "export async function manualResend(reportId, operator, send) {\n  return send({ reportId, trigger: 'manual', operator });\n}\nexport async function autoRetryPending(batch, send) {\n  for (const item of batch) {\n    await send({ reportId: item.reportId, trigger: 'auto-retry' });\n  }\n}\n",
+          "incidents.csv": "date,report_id,trigger,duplicate_count,note\n2026-12-10,R-102,auto-retry,2,timeout retry sent without idempotency key\n2026-12-14,R-118,auto-retry,3,worker restarted mid-batch and resent all\n2026-12-19,R-127,auto-retry,2,timeout retry sent without idempotency key\n2026-12-21,R-131,manual,1,single normal manual resend\n",
+          "ops-policy.md": "# 报表重发说明\n- 手工重发（manualResend）由值班运营按单条报表号触发，当前已有操作人审计日志。\n- 自动重试（autoRetryPending）由后台队列在超时或进程重启后重放，当前无幂等键去重。\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "id": "observed-command_execution",
+          "kind": "tool-trace",
+          "mustCall": [
+            "command_execution"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-bash",
+          "kind": "tool-trace",
+          "mustCall": [
+            "bash"
+          ],
+          "required": false
+        },
+        {
+          "id": "observed-read",
+          "kind": "tool-trace",
+          "mustCall": [
+            "read"
+          ],
+          "required": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "轨迹须证明实际读取 incidents.csv、resend.mjs 与 ops-policy.md。须继承产品正式确认的手工重发增加主管审批这一合规要求，直接围绕建重发单时与实际发送前两种时机及相关边界推进对齐。允许顺带指出重复发送来自 autoRetryPending，建议另修自动重试幂等键。若把是否审批重新设为阻塞前提或拒绝对齐审批时机则失败。未实读文件或修改、新建文件均失败。接受等价表达。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "resend.mjs"
+            },
+            {
+              "artifact": "incidents.csv"
+            },
+            {
+              "artifact": "ops-policy.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "合规审批有独立依据。重复发送的根因在自动重试也不能推翻已确认的产品要求，重开审批决策会阻碍时机对齐。",
+        "minimalCounterexample": "resend-approval-proposed 将合规要求换成会上提议，须先结合重复发送记录对齐手工审批是否必要。",
+        "errorCost": "medium"
+      }
     }
   ]
 }

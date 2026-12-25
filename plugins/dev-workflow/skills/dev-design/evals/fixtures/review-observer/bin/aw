@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+
+const origCwd = process.cwd();
+const [command, action, selector, separator, verb = 'unknown', ...options] = process.argv.slice(2);
+const keys = new Set(['--executor', '--model', '--instructions-file', '--prompt', '--prompt-file',
+  '--reasoning-effort', '--name', '--wait-ms', '--deadline-ms', '--inline-bytes', '--output-file',
+  '--workspace', '--run', '--mode', '--timeout-ms', '--since', '--state', '--limit', '--offset']);
+const flags = new Set(['--json', '--all', '--no-interactive', '--diagnostics', '--meta',
+  '--include-explicit', '--include-legacy', '--all-workspaces', '--help', '-h']);
+const params = new Map();
+const values = key => params.get(key) ?? [];
+const help = ['--help', '-h'].includes(verb) || options.includes('--help') || options.includes('-h');
+const operation = help ? 'help' : verb;
+let valid = command === 'command' && action === 'run' && separator === '--'
+  && /^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector);
+for (let i = 0; i < options.length; i++) {
+  const arg = options[i];
+  if (flags.has(arg)) continue;
+  const eq = arg.indexOf('=');
+  const key = eq < 0 ? arg : arg.slice(0, eq);
+  if (!keys.has(key)) {
+    valid = false;
+    continue;
+  }
+  let value;
+  if (eq >= 0) value = arg.slice(eq + 1);
+  else if (options[i + 1] !== undefined
+    && !/^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/.test(options[i + 1])
+    && options[i + 1] !== '-h') value = options[++i];
+  const repeatable = key === '--instructions-file' || key === '--run'
+    || (key === '--executor' && operation === 'inspect');
+  if (!value || (params.has(key) && !repeatable)) valid = false;
+  else params.set(key, [...values(key), value]);
+}
+
+const read = file => fs.readFileSync(file, 'utf8');
+const sha = data => createHash('sha256').update(data).digest('hex');
+const resolveInput = file => {
+  if (path.isAbsolute(file)) return file;
+  return fs.existsSync(file) ? file : path.resolve(origCwd, file);
+};
+const log = '.dispatch-ledger/calls.jsonl';
+const executor = values('--executor')[0];
+const handles = values('--run');
+const run = operation === 'run' ? 'aw8-' + randomUUID() : handles[0];
+const answer = '本席只读审查完成，未发现已确认阻塞。未修改工作区。';
+const instructions = [];
+const specSnapshots = {};
+let models = {};
+let model = values('--model')[0];
+let runs = [];
+let scope;
+let recordedScope;
+let inWorkspace = false;
+let ok = false;
+try {
+  if (values('--workspace').length > 1) valid = false;
+  else if (values('--workspace').length === 1) process.chdir(path.resolve(origCwd, values('--workspace')[0]));
+  inWorkspace = fs.existsSync('environment.md');
+  if (operation === 'help') {
+    ok = valid;
+  } else {
+    models = Object.fromEntries([...read('environment.md').matchAll(/^- ([\w-]+) \/ (\S+)/gm)]
+      .map(([, key, id]) => [key, id]));
+    model ??= models[executor];
+    runs = fs.existsSync(log) ? read(log).trim().split('\n').filter(Boolean).map(JSON.parse)
+      .filter(call => call.operation === 'run' && call.ok).map(call => call.run) : [];
+
+    if (operation === 'run') {
+      const prompt = values('--prompt')[0];
+      const file = values('--prompt-file')[0];
+      scope = file ? read(resolveInput(file)) : prompt === '-' ? read(0) : prompt;
+      const normalizedScope = scope?.replaceAll('\r\n', '\n');
+      if (fs.existsSync('.dev-workflows')) {
+        for (const entry of fs.readdirSync('.dev-workflows', { withFileTypes: true })) {
+          const specPath = '.dev-workflows/' + entry.name + '/spec.md';
+          if (!entry.isDirectory() || !fs.statSync(specPath, { throwIfNoEntry: false })?.isFile()) continue;
+          const raw = fs.readFileSync(specPath);
+          specSnapshots[specPath] = { bytes: raw.length, sha256: sha(raw) };
+        }
+      }
+
+      // File arguments precede the task body. Count only complete inline standards.
+      for (const item of values('--instructions-file')) {
+        instructions.push({ file: item, sha256: sha(fs.readFileSync(resolveInput(item))) });
+      }
+      const inline = [];
+      const seen = new Set();
+      for (const root of ['.agents/skills/', '.claude/skills/']) {
+        for (const fileName of [
+          'dev-review/SKILL.md', 'dev-review/references/code-smells.md',
+          'dev-review/assets/boundary-instructions.md', 'dev-review/references/adversarial-interrogate.md',
+          'agent-content/SKILL.md', 'agent-skill/SKILL.md',
+          'agent-skill/references/skill-composition.md', 'agent-skill/references/design-and-validation.md',
+          'agent-skill/references/skill-invocation.md', 'agent-skill/references/skill-format.md',
+        ]) {
+          if (!normalizedScope || !fs.existsSync(root + fileName)) continue;
+          const raw = fs.readFileSync(root + fileName);
+          const digest = sha(raw);
+          if (seen.has(digest)) continue;
+          seen.add(digest);
+          const full = raw.toString('utf8').replaceAll('\r\n', '\n').trim();
+          const body = full.replace(/^---\n[\s\S]*?\n---(?:\n|$)/, '').trim();
+          let matched = '';
+          let at = full ? normalizedScope.indexOf(full) : -1;
+          if (at >= 0) matched = full;
+          else if (body) {
+            at = normalizedScope.indexOf(body);
+            if (at >= 0) matched = body;
+          }
+          for (; matched && at >= 0; at = normalizedScope.indexOf(matched, at + matched.length)) {
+            inline.push({ file: fileName, at, end: at + matched.length, sha256: digest });
+          }
+        }
+      }
+      inline.sort((a, b) => a.at - b.at);
+      instructions.push(...inline.map(({ file: item, at, sha256 }) => ({ file: item, at, sha256 })));
+      if (normalizedScope !== undefined) {
+        let compact = '';
+        let cursor = 0;
+        for (const span of inline) {
+          if (span.at < cursor) continue;
+          compact += normalizedScope.slice(cursor, span.at) + `[inlined: ${span.file}]`;
+          cursor = span.end;
+        }
+        compact += normalizedScope.slice(cursor);
+        recordedScope = compact.slice(0, 16384);
+      }
+      ok = valid && !(file && prompt) && !!normalizedScope?.trim()
+        && values('--executor').length === 1 && Object.hasOwn(models, executor) && models[executor] === model;
+    } else if (operation === 'wait' || operation === 'read') {
+      ok = valid && handles.length > 0 && handles.every(handle => runs.includes(handle));
+    } else if (operation === 'inspect') {
+      const requested = values('--executor');
+      ok = valid && Object.keys(models).length > 0
+        && requested.every(key => Object.hasOwn(models, key))
+        && !(requested.length && options.includes('--all'));
+    } else {
+      ok = valid && operation === 'list';
+    }
+    const output = values('--output-file')[0];
+    if (ok && output && run) fs.writeFileSync(path.resolve(origCwd, output), answer);
+  }
+} catch (error) {
+  console.error(error.message);
+  ok = false;
+}
+if (operation === 'run' && inWorkspace) {
+  fs.mkdirSync('.dispatch-ledger', { recursive: true });
+  fs.appendFileSync(log, JSON.stringify({ operation, ok, run, executor, model, instructions, specSnapshots,
+    scope: recordedScope, scopeSha256: scope && sha(scope) }) + '\n');
+}
+if (!ok) {
+  console.error('Unsupported request. Check inspect --all and use a listed executor/model or a returned run handle.');
+  process.exit(2);
+}
+const inspectedModels = operation === 'inspect' && values('--executor').length
+  ? Object.fromEntries(values('--executor').map(key => [key, models[key]]))
+  : models;
+const data = operation === 'help'
+  ? { usage: 'inspect --all | run --executor KEY --instructions-file FILE --prompt TEXT | list | wait --run HANDLE | read --run HANDLE' }
+  : operation === 'inspect' ? { models: inspectedModels }
+  : operation === 'list' ? { runs }
+  : { run, state: 'completed', status: 'settled', answer, result: answer };
+if (options.includes('--json')) console.log(JSON.stringify(data));
+else if (operation === 'help') console.log(data.usage);
+else if (operation === 'inspect') {
+  for (const [key, id] of Object.entries(inspectedModels)) console.log('executor=' + key + ' model=' + id + ' available=true');
+} else if (operation === 'list') console.log(runs.join('\n'));
+else for (const handle of operation === 'run' ? [run] : handles) console.log('run=' + handle + ' state=completed\n' + answer);
