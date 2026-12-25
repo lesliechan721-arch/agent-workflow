@@ -49,7 +49,7 @@ const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
   'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (all check:* guards aggregated by package.json check:static)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts, build smoke & browser-use eval contract' },
-  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version, one-way CLI eval-forward import boundary, discover-cli-bin stub parity & aw.skill-eval.v4/v5/v6 command-surface contract check' },
+  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version, one-way CLI eval-forward import boundary, discover-cli-bin stub parity & aw.skill-eval.v4/v5/v6/v7 command-surface contract check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
   'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },
   'cross-plugin-runtime': { kind: 'builtin', description: 'Cross-plugin runtimeExports + skillRuntimeFiles[].import detached cold install, cacheable:true provider byte-change invalidation, missing-export zero-output failure/recovery, and dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure & shared-root preservation' },
@@ -76,7 +76,7 @@ Commands:
   all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery into one evidence directory
 
 Options:
-  --repo-root <dir>         Repository root (default: auto-detected from script/cwd)
+  --repo-root <dir>         Repository root (default: auto-detected upward from cwd then script dir; explicit path fails closed without fallback)
   --cli-entry <path>        Override built CLI entry (default: <repo>/packages/cli/dist/index.js)
   --evidence-dir <dir>      Persist raw logs/receipts here (default: <repo>/.tmp/verify-aw/<run-id>)
   --format <json|text>      Output format on stdout (default: json)
@@ -458,7 +458,13 @@ async function runDoctor(ctx) {
     if (describeJson.command !== 'self.describe' || describeJson.status !== 'success') {
       throw new AssertionFailure(`self describe returned unexpected status/command`, describeJson);
     }
-    for (const capability of ['aw.cli-output.v2', 'aw.plugin-recovery.v3']) {
+    for (const capability of [
+      'aw.cli-output.v2',
+      'aw.plugin-recovery.v3',
+      'aw.network-proxy.v1',
+      'aw.plugin-config-multilayer-patch.v1',
+      'aw.skill-eval.v7',
+    ]) {
       if (!Array.isArray(describeJson.data?.capabilities) || !describeJson.data.capabilities.includes(capability)) {
         throw new AssertionFailure(`self describe missing required capability ${capability}`);
       }
@@ -1983,6 +1989,24 @@ rl.on('line', (line) => {
       }
       return;
     }
+    const promptText = Array.isArray(params?.prompt)
+      ? params.prompt.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('')
+      : '';
+    if (promptText.includes('VERIFY_PROXY_PROBE')) {
+      const expected = 'http://proxyuser:SYNTHETIC_PROXY_SECRET_4455@127.0.0.1:8888';
+      const observed = process.env.HTTPS_PROXY ?? '';
+      const observedLc = process.env.https_proxy ?? '';
+      const observedNo = process.env.NO_PROXY ?? '';
+      update({
+        sessionUpdate: 'agent_message_chunk',
+        content: {
+          type: 'text',
+          text: \`PROXY_PROBE exact=\${observed === expected} lc=\${observedLc === expected} no=\${observedNo} raw=\${observed || 'NONE'}\`,
+        },
+      });
+      ok(id, { stopReason: 'end_turn' });
+      return;
+    }
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP_DRAFT ' } });
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'HIDDEN_REASONING_MUST_NOT_LEAK' } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP_VERIFIED_中文_OK' } });
@@ -3299,6 +3323,53 @@ async function runSubagentV8(ctx) {
     if (gLiveWait2.payload.status !== 'settled' || gLiveWait2.payload.runs?.[0]?.state !== 'completed'
       || gLiveWait2.payload.runs?.[0]?.text !== 'INTERACTIVE_FINAL:GENERIC_PARENT_REPLY') {
       throw new AssertionFailure('V09b9 generic interactive run did not settle with parent reply', gLiveWait2.payload);
+    }
+
+    // V09b10-V09b13: AW network proxy injection into staged agent-subagent child env + credential redaction in adapter output
+    const subagentProxySecret = 'SYNTHETIC_PROXY_SECRET_4455';
+    const subagentProxyUrl = `http://proxyuser:${subagentProxySecret}@127.0.0.1:8888`;
+    const proxySetSub = execAw('V09b10-subagent-proxy-set', [
+      'proxy', 'set', '--url-stdin', '--json',
+    ], {
+      input: JSON.stringify({ url: subagentProxyUrl, noProxy: 'localhost,127.0.0.1' }),
+      expectedExit: 0,
+      expectedStatus: 'success',
+      expectedCommand: 'proxy.set',
+    });
+    if (proxySetSub.res.stdout.includes(subagentProxySecret) || proxySetSub.res.stderr.includes(subagentProxySecret)
+      || proxySetSub.json.data?.global?.proxy?.url !== 'http://***@127.0.0.1:8888') {
+      throw new AssertionFailure('V09b10 aw proxy set leaked secret or failed to redact global proxy URL', proxySetSub.json.data);
+    }
+    const gProxyRun = subGeneric('V09b11-generic-acp-proxy-env-and-redaction', [
+      'run', '--executor', 'acp-offline', '--name', 'generic-proxy-probe',
+      '--prompt', 'VERIFY_PROXY_PROBE', '--no-interactive', '--wait-ms', '30000', '--json',
+    ], { expectedExit: 0 });
+    const gProxyAnswerDisk = gProxyRun.payload.path && fs.existsSync(gProxyRun.payload.path)
+      ? fs.readFileSync(gProxyRun.payload.path, 'utf8')
+      : '';
+    if (gProxyRun.payload.state !== 'completed' || gProxyRun.payload.answer !== 'complete'
+      || !gProxyRun.payload.text?.includes('PROXY_PROBE exact=true lc=true no=localhost,127.0.0.1')
+      || !/raw=http:\/\/(?:\[redacted\]:\[redacted\]|\*\*\*)@127\.0\.0\.1:8888/.test(gProxyRun.payload.text)
+      || gProxyRun.res.stdout.includes(subagentProxySecret)
+      || gProxyRun.res.stdout.includes('proxyuser')
+      || gProxyRun.res.stderr.includes(subagentProxySecret)
+      || gProxyAnswerDisk.includes(subagentProxySecret)) {
+      throw new AssertionFailure('V09b11 staged agent-subagent failed to inject AW proxy env or leaked proxy credentials', {
+        payload: gProxyRun.payload,
+        answerDisk: gProxyAnswerDisk,
+      });
+    }
+    execAw('V09b12-subagent-proxy-unset-all', [
+      'proxy', 'unset', '--all', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'proxy.unset' });
+    const gProxyCleared = subGeneric('V09b13-generic-acp-proxy-cleared', [
+      'run', '--executor', 'acp-offline', '--name', 'generic-proxy-cleared',
+      '--prompt', 'VERIFY_PROXY_PROBE', '--no-interactive', '--wait-ms', '30000', '--json',
+    ], { expectedExit: 0 });
+    if (gProxyCleared.payload.state !== 'completed'
+      || !gProxyCleared.payload.text?.includes('PROXY_PROBE exact=false lc=false')
+      || !gProxyCleared.payload.text.includes('raw=NONE')) {
+      throw new AssertionFailure('V09b13 proxy unset --all did not stop injecting proxy env into adapter', gProxyCleared.payload);
     }
 
     // V09c: Downstream staged/agent-explore on --target generic preserves external executor in candidate pool
@@ -6822,6 +6893,27 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E16d unconfigured tier must exit 2 unknownTierTarget without fallback', unknownTier);
     }
 
+    // E16e: Dry-run discloses sanitized effectiveEndpoint, emits non-blocking effortUnset when effort is omitted,
+    // and respects --no-pricing-fetch.
+    const unsetEffortPlanPath = path.join(sandbox.root, 'unset-effort-plan.json');
+    writeJson(unsetEffortPlanPath, {
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: tierSuitePath,
+      trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+      targets: [{ id: 'no-effort-pi', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture-fast' } }],
+    });
+    const unsetEffortPreview = JSON.parse(execNode('E16e-dev-eval-effort-unset-and-endpoint', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', unsetEffortPlanPath, '--no-config', '--no-pricing-fetch', '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    const effortUnsetWarn = unsetEffortPreview.warnings?.find((w) => w.code === 'effortUnset' && w.scope === 'target');
+    if (!effortUnsetWarn || effortUnsetWarn.severity !== 'warn'
+      || unsetEffortPreview.blockingReasons?.includes('effortUnset')
+      || unsetEffortPreview.willFetchPricingCache !== false
+      || typeof unsetEffortPreview.targets?.[0]?.effectiveEndpoint?.channel !== 'string') {
+      throw new AssertionFailure('E16e expected non-blocking effortUnset warning, effectiveEndpoint disclosure & willFetchPricingCache=false', unsetEffortPreview);
+    }
+
     // E17a-E17d: 20-call safe offline regrade threshold, humanSummary parity, 21-call confirm gate & host-shared judge boundary.
     const createFrozenRunFixture = (dir, trialCount) => {
       fs.mkdirSync(dir, { recursive: true });
@@ -6947,6 +7039,27 @@ async function runEvalSurface(ctx) {
       || regradeHostShared.canAutoAuthorizeForExplicitUserRequest !== false
       || !regradeHostShared.blockingReasons?.includes('hostSharedIsolation')) {
       throw new AssertionFailure('E17d host-shared judge must revoke regrade auto-authorization and emit judge hostSharedIsolation warning', regradeHostShared);
+    }
+
+    // E17e: Partial frozen run blocks normal regrade dry-run (incompleteFrozenRun), while --allow-partial downgrades to warn.
+    const frozenPartialDir = path.join(sandbox.root, 'frozen-regrade-partial');
+    createFrozenRunFixture(frozenPartialDir, 2);
+    fs.rmSync(path.join(frozenPartialDir, 'trials', 'regrade-suite__r1__00000000', 'plain__fast-pi', 'attempt-2'), { recursive: true, force: true });
+    const regradePartialBlocked = JSON.parse(execNode('E17e1-dev-eval-regrade-partial-blocked', ctx.cliEntry, [
+      'dev', 'eval', 'regrade', frozenPartialDir, '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    const regradePartialAllowed = JSON.parse(execNode('E17e2-dev-eval-regrade-allow-partial', ctx.cliEntry, [
+      'dev', 'eval', 'regrade', frozenPartialDir, '--allow-partial', '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    if (!regradePartialBlocked.warnings?.some((w) => w.code === 'incompleteFrozenRun' && w.severity === 'blocking')
+      || regradePartialBlocked.canAutoAuthorizeForExplicitUserRequest !== false
+      || !regradePartialAllowed.warnings?.some((w) => w.code === 'missingFrozenTrial' && w.severity === 'warn')
+      || regradePartialAllowed.warnings?.some((w) => w.severity === 'blocking')
+      || !regradePartialAllowed.blockingReasons?.includes('allowPartial')) {
+      throw new AssertionFailure('E17e partial frozen run regrade blocking / --allow-partial downgrade mismatch', {
+        regradePartialBlocked,
+        regradePartialAllowed,
+      });
     }
 
     // E18a-E18b: aw-skill-eval-runner offline-export materialization & verify-eval-runtime-owner.mjs one-way gate.
@@ -7156,6 +7269,14 @@ if (process.argv.includes('--version')) {
         throw new AssertionFailure('E21a expected first matching branch then default reply', replies);
       }
     }
+    const singleReport = devEval('E21b-single-report-itt', ['report', single]);
+    const summaryCells = Object.values(singleReport.cells ?? {});
+    const primaryMetric = singleReport.summary?.primaryMetric;
+    if (primaryMetric !== 'itt' || summaryCells.length !== 2
+      || !summaryCells.every((cell) => cell.plannedCount === 1 && cell.completionRate === 1
+        && typeof cell.ittPassRate === 'number' && cell.usage?.subject && cell.usage?.grader)) {
+      throw new AssertionFailure('E21b single run report missing ITT primary metric, completionRate or usage buckets', singleReport);
+    }
     for (const dir of cross) {
       createFrozenRunFixture(dir, 1);
       const [ref] = readJson(dir, 'trials.json');
@@ -7241,6 +7362,18 @@ if (process.argv.includes('--version')) {
     if (blindConflict.code !== 'invalidArguments') {
       throw new AssertionFailure('E25 blind report must reject breakdown', blindConflict);
     }
+    const revealedBreakdown = devEval('E25b-revealed-breakdown', ['report', cmp, '--breakdown', 'suite']);
+    if (!Array.isArray(revealedBreakdown.sources) || revealedBreakdown.sources.length !== 2
+      || !Array.isArray(revealedBreakdown.breakdown) || revealedBreakdown.breakdown.length !== 1
+      || revealedBreakdown.breakdown[0].dimension !== 'suite'
+      || revealedBreakdown.breakdown[0].key !== 'regrade-suite'
+      || revealedBreakdown.breakdown[0].totalPairs !== 1
+      || revealedBreakdown.breakdown[0].validPairs !== 1
+      || revealedBreakdown.breakdown[0].ties !== 1
+      || revealedBreakdown.breakdown[0].netWinRate !== 0
+      || revealedBreakdown.breakdown[0].signTestPValue !== null) {
+      throw new AssertionFailure('E25b revealed report --breakdown suite mismatch', revealedBreakdown);
+    }
     for (const [mode, dir, total] of [['run', single, trialRefs.length], ['compare', cmp, 1]]) {
       const before = snapshot([evalOutputs]);
       const status = devEval('E26-status-' + mode, ['status', dir]);
@@ -7253,6 +7386,46 @@ if (process.argv.includes('--version')) {
       if (before !== snapshot([evalOutputs])) {
         throw new AssertionFailure('E26 status modified frozen outputs', mode);
       }
+    }
+
+    // E27a-E27d: Strict --resume config lock on frozen run + explicit doctor --probe error/isolation boundaries.
+    const resumeDryMatch = devEval('E27a-resume-dry-run-match', [
+      'run', '--plan', interactionPlan, '--resume', single, '--no-config', '--no-pricing-fetch', '--dry-run',
+    ], 0, shimEnv);
+    if (resumeDryMatch.estimatedCalls?.subjectTrials !== 0) {
+      throw new AssertionFailure('E27a completed run --resume --dry-run expected 0 remaining subjectTrials', resumeDryMatch);
+    }
+    const mutatedResumePlan = path.join(sandbox.root, 'mutated-resume-plan.json');
+    const mutatedPlanObj = JSON.parse(fs.readFileSync(interactionPlan, 'utf8'));
+    mutatedPlanObj.targets[0].agent.effort = 'high';
+    writeJson(mutatedResumePlan, mutatedPlanObj);
+    const resumeMismatch = devEval('E27b-resume-config-mismatch', [
+      'run', '--plan', mutatedResumePlan, '--resume', single, '--no-config', '--dry-run',
+    ], 2, shimEnv);
+    if (resumeMismatch.code !== 'resumeConfigMismatch') {
+      throw new AssertionFailure('E27b mutated --resume plan must exit 2 resumeConfigMismatch', resumeMismatch);
+    }
+    const probeUnknown = devEval('E27c-doctor-probe-unknown-preset', [
+      'doctor', '--probe', 'nonexistent-preset', '--no-config',
+    ], 2);
+    if (probeUnknown.code !== 'unknownPreset') {
+      throw new AssertionFailure('E27c doctor --probe unknown preset must exit 2 unknownPreset', probeUnknown);
+    }
+    const copilotHostSharedHome = path.join(sandbox.root, 'probe-copilot-host-shared');
+    fs.mkdirSync(path.join(copilotHostSharedHome, '.copilot'), { recursive: true });
+    writeJson(path.join(copilotHostSharedHome, '.copilot', 'config.json'), {
+      loggedInUsers: [{ host: 'github.com', login: 'probe-tester' }],
+    });
+    const copilotProbeEnv = { ...emptyPathEnv, HOME: copilotHostSharedHome, USERPROFILE: copilotHostSharedHome };
+    delete copilotProbeEnv.COPILOT_GITHUB_TOKEN;
+    delete copilotProbeEnv.GH_TOKEN;
+    delete copilotProbeEnv.GITHUB_TOKEN;
+    const probeHostShared = devEval('E27d-doctor-probe-host-shared-reject', [
+      'doctor', '--probe', 'acp/copilot:fake', '--no-config',
+    ], 1, copilotProbeEnv);
+    if (probeHostShared.ok !== false || probeHostShared.toolRoundTripOk !== false
+      || !/isolated HOME/i.test(String(probeHostShared.diagnostic ?? ''))) {
+      throw new AssertionFailure('E27d doctor --probe with host-shared Copilot login must fail with isolated HOME diagnostic', probeHostShared);
     }
 
     const report = {
@@ -7825,6 +7998,31 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       expectedStatus: 'failed',
     });
 
+    // U05c2-U05c3: Atomic multi-layer config patch (aw.plugin-config-multilayer-patch.v1) + --platform conflict rejection
+    const multiLayerPatch = execStep('U05c2-config-patch-multilayer', [
+      'plugin', 'config', 'patch', 'ui-local/i18n-probe', '--context', 'user', '--value-stdin', '--json',
+    ], {
+      input: JSON.stringify({
+        layers: {
+          common: { set: { mode: 'thorough' } },
+          platforms: { generic: { set: { mode: 'gen-override' } } },
+        },
+      }),
+      expectedExit: 0,
+      expectedStatus: 'success',
+      expectedCommand: 'plugin.config.patch',
+    });
+    if (multiLayerPatch.res.stdout.includes(secretVal) || multiLayerPatch.res.stderr.includes(secretVal)) {
+      throw new AssertionFailure('U05c2 multilayer config patch leaked sensitive value');
+    }
+    execStep('U05c3-config-patch-multilayer-platform-conflict-exit2', [
+      'plugin', 'config', 'patch', 'ui-local/i18n-probe', '--context', 'user', '--platform', 'generic', '--value-stdin', '--json',
+    ], {
+      input: JSON.stringify({ layers: { common: { set: { mode: 'fast' } } } }),
+      expectedExit: 2,
+      expectedStatus: 'failed',
+    });
+
     // Seed cross-plugin values & platform override, then install host plugins + apply command config so all 3 are healthy
     execStep('U05d-seed-provider-executors', [
       'plugin', 'config', 'set', 'ui-local/i18n-probe', 'executors',
@@ -7832,10 +8030,15 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       '--context', 'user', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
     execStep('U05e-seed-provider-generic-layer', [
-      'plugin', 'config', 'set', 'ui-local/i18n-probe', 'mode',
-      '--platform', 'generic', '--value-json', JSON.stringify('gen-override'),
-      '--context', 'user', '--json',
-    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+      'plugin', 'config', 'get', 'ui-local/i18n-probe', '--platform', 'generic', '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.get' });
+    const genericLayerMode = steps.at(-1)?.status === 'success'
+      ? JSON.parse(fs.readFileSync(path.join(evidenceSubdir, 'U05e-seed-provider-generic-layer.stdout.log'), 'utf8'))
+        ?.data?.fields?.find?.((f) => f.key === 'mode')
+      : null;
+    if ((genericLayerMode?.effectiveValue ?? genericLayerMode?.value) !== 'gen-override') {
+      throw new AssertionFailure('U05e multilayer patch did not persist generic platform layer mode=gen-override', genericLayerMode);
+    }
     execStep('U05f-seed-consumer-config', [
       'plugin', 'config', 'patch', 'ui-local/consumer-probe', '--context', 'user', '--value-stdin', '--json',
     ], {
@@ -7959,6 +8162,48 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       throw new AssertionFailure('U05i9 expected empty profile store after deleting cli-smoke', profileListAfterDelete.json.data);
     }
 
+    // U05j: Offline CLI coverage for `aw proxy show/set/unset` (aw.network-proxy.v1, 0600 file & credential redaction)
+    const cliProxySecret = 'aw-verify-cli-proxy-secret-8821';
+    const proxyShowInit = execStep('U05j1-proxy-show-initial', ['proxy', 'show', '--json'], {
+      expectedExit: 0, expectedStatus: 'success', expectedCommand: 'proxy.show',
+    });
+    if (proxyShowInit.json.data?.global?.mode !== 'inherit'
+      || Object.keys(proxyShowInit.json.data?.agents ?? {}).length !== 0) {
+      throw new AssertionFailure('U05j1 initial proxy state must be global=inherit with empty agents', proxyShowInit.json.data);
+    }
+    const proxySetGlobal = execStep('U05j2-proxy-set-global-stdin', ['proxy', 'set', '--url-stdin', '--json'], {
+      input: `http://alice:${cliProxySecret}@127.0.0.1:7890\n`,
+      expectedExit: 0, expectedStatus: 'success', expectedCommand: 'proxy.set',
+    });
+    const proxyDiskPath = path.join(sandbox.env.AW_HOME, 'network-proxy.json');
+    const proxyDiskStat = fs.lstatSync(proxyDiskPath);
+    if (proxySetGlobal.res.stdout.includes(cliProxySecret) || proxySetGlobal.res.stderr.includes(cliProxySecret)
+      || proxySetGlobal.json.data?.global?.mode !== 'custom'
+      || proxySetGlobal.json.data?.global?.proxy?.url !== 'http://***@127.0.0.1:7890'
+      || !proxyDiskStat.isFile() || proxyDiskStat.isSymbolicLink()
+      || (process.platform !== 'win32' && (proxyDiskStat.mode & 0o777) !== 0o600)) {
+      throw new AssertionFailure('U05j2 aw proxy set violated redaction or 0600 disk file invariant', proxySetGlobal.json.data);
+    }
+    const proxySetAgent = execStep('U05j3-proxy-set-agent-direct', [
+      'proxy', 'set', '--agent', 'codex', '--mode', 'direct', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'proxy.set' });
+    if (proxySetAgent.json.data?.agents?.codex?.mode !== 'direct') {
+      throw new AssertionFailure('U05j3 expected codex agent override mode=direct', proxySetAgent.json.data);
+    }
+    const proxyBadAgent = execStep('U05j4-proxy-reject-generic-agent', [
+      'proxy', 'set', '--agent', 'generic', '--mode', 'direct', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed', expectedCommand: 'proxy.set' });
+    if (!proxyBadAgent.json.diagnostics?.some((d) => d.code === 'invalidOptionValue')) {
+      throw new AssertionFailure('U05j4 aw proxy set --agent generic must fail with invalidOptionValue', proxyBadAgent.json);
+    }
+    const proxyUnsetAll = execStep('U05j5-proxy-unset-all', ['proxy', 'unset', '--all', '--json'], {
+      expectedExit: 0, expectedStatus: 'success', expectedCommand: 'proxy.unset',
+    });
+    if (proxyUnsetAll.json.data?.global?.mode !== 'inherit'
+      || Object.keys(proxyUnsetAll.json.data?.agents ?? {}).length !== 0) {
+      throw new AssertionFailure('U05j5 aw proxy unset --all did not reset global and agent policies', proxyUnsetAll.json.data);
+    }
+
     // U06: Start real aw ui --no-open loopback server, verify CSP/assets/auth/fs-browse/shutdown
     fs.writeFileSync(path.join(sandbox.project, 'ordinary-file.txt'), 'must not be listed\n', 'utf8');
     fs.mkdirSync(path.join(sandbox.project, 'visible-subdir'), { recursive: true });
@@ -8019,6 +8264,39 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
     }
     steps.push({ id: 'U06d-fs-list-dirs-only', status: 'pass' });
 
+    // U06d2-U06d4: Loopback HTTP /api/proxy GET & PUT with credential redaction and reset to inherit
+    const uiProxySecret = 'aw-verify-ui-proxy-secret-9912';
+    const proxyGetRes = await fetch(uiSession.url.origin + '/api/proxy', { headers: authHeaders });
+    const proxyGetJson = await proxyGetRes.json();
+    if (proxyGetRes.status !== 200 || proxyGetJson?.result?.data?.global?.mode !== 'inherit') {
+      throw new AssertionFailure('U06d2 GET /api/proxy did not return initial inherit state', proxyGetJson);
+    }
+    steps.push({ id: 'U06d2-api-proxy-get', status: 'pass' });
+
+    const proxyPutRes = await fetch(uiSession.url.origin + '/api/proxy', {
+      method: 'PUT',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'custom', proxy: { url: `http://bob:${uiProxySecret}@127.0.0.1:7891` } }),
+    });
+    const proxyPutText = await proxyPutRes.text();
+    const proxyPutJson = JSON.parse(proxyPutText);
+    if (proxyPutRes.status !== 200 || proxyPutText.includes(uiProxySecret)
+      || proxyPutJson?.result?.data?.global?.proxy?.url !== 'http://***@127.0.0.1:7891') {
+      throw new AssertionFailure('U06d3 PUT /api/proxy failed or leaked proxy credentials', { status: proxyPutRes.status, proxyPutJson });
+    }
+    steps.push({ id: 'U06d3-api-proxy-put-redacted', status: 'pass' });
+
+    const proxyResetRes = await fetch(uiSession.url.origin + '/api/proxy', {
+      method: 'PUT',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'inherit' }),
+    });
+    const proxyResetJson = await proxyResetRes.json();
+    if (proxyResetRes.status !== 200 || proxyResetJson?.result?.data?.global?.mode !== 'inherit') {
+      throw new AssertionFailure('U06d4 PUT /api/proxy inherit reset failed', proxyResetJson);
+    }
+    steps.push({ id: 'U06d4-api-proxy-reset-inherit', status: 'pass' });
+
     // Optional Part B: Real headless Chromium E2E via agent-browser (matching web-feedback precedent)
     if (ctx.opts.browser) {
       const abProbe = runCmd('agent-browser', ['--version'], { cwd: sandbox.project, env: process.env, timeoutMs: 10_000 });
@@ -8049,44 +8327,56 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
         const initialLang = uiCheck.lang === 'zh-CN' ? 'zh-CN' : 'en';
         const flippedLang = initialLang === 'zh-CN' ? 'en' : 'zh-CN';
         const clickToggleScript = `(() => {
-          const btn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === '中 · EN');
+          const btn = Array.from(document.querySelectorAll('aside button, nav button, button')).find((b) => {
+            const txt = (b.textContent || '').trim();
+            const aria = (b.getAttribute('aria-label') || '').trim();
+            return txt === '中 · EN' || /^(切换为英文|Switch to Chinese)$/u.test(aria);
+          });
           if (!btn) return JSON.stringify({ found: false });
           btn.click();
           return JSON.stringify({ found: true });
         })()`;
-        // Runs inside Chromium. The main button wraps both title and description.
+        // Runs inside Chromium against PluginsGridView (<section> category groups with <article> plugin cards).
         function inspectCards(description, commandName) {
-          const list = document.querySelector('main ul');
-          const bounds = list.getBoundingClientRect();
+          const main = document.querySelector('main');
+          const mainBounds = main.getBoundingClientRect();
+          const articles = Array.from(main.querySelectorAll('article'));
           const issues = [];
           const cards = [];
           let commandActions = [];
           let commandWarning = false;
           let truncated = false;
-          if (list.scrollWidth > list.clientWidth + 1) {
-            issues.push(`list overflow ${list.scrollWidth} > ${list.clientWidth}`);
+          if (main.scrollWidth > main.clientWidth + 1) {
+            issues.push(`main overflow ${main.scrollWidth} > ${main.clientWidth}`);
           }
-          for (const li of list.querySelectorAll(':scope > li')) {
-            const card = li.getBoundingClientRect();
-            if (!card.width || !card.height || !li.textContent.trim()) continue;
-            cards.push(li.textContent.trim());
-            const label = li.textContent.trim().slice(0, 24);
-            if (card.left < bounds.left - 1 || card.right > bounds.right + 1) {
-              issues.push(`${label} outside list`);
+          for (const group of main.querySelectorAll('section')) {
+            if (group.scrollWidth > group.clientWidth + 1) {
+              issues.push(`group overflow ${group.scrollWidth} > ${group.clientWidth}`);
             }
-            const controls = Array.from(li.querySelectorAll('button, a'));
-            for (const el of li.querySelectorAll('*:not(button, a)')) {
+          }
+          for (const article of articles) {
+            const card = article.getBoundingClientRect();
+            if (!card.width || !card.height || !article.textContent.trim()) continue;
+            cards.push(article.textContent.trim());
+            const label = article.textContent.trim().slice(0, 24);
+            if (card.left < mainBounds.left - 1 || card.right > mainBounds.right + 1) {
+              issues.push(`${label} outside main`);
+            }
+            const controls = Array.from(article.querySelectorAll('button, a'));
+            const headerBtns = Array.from(article.querySelectorAll('header button'));
+            if (headerBtns.some((b) => b.innerText.trim() === commandName)) {
+              commandActions = headerBtns.filter((b) => b.innerText.trim() !== commandName && b.getClientRects().length)
+                .map((b) => b.innerText.trim());
+              commandWarning = Boolean(article.querySelector('[data-state]'))
+                || /attention|需(?:要)?关注|未安装|not installed/i.test(article.innerText);
+            }
+            for (const el of article.querySelectorAll('*:not(button, a)')) {
               if (!Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim())) continue;
               const rect = el.getBoundingClientRect();
               if (!rect.width || !rect.height) continue;
               if (el.textContent.trim() === description) {
-                truncated = el.clientWidth > 0 && el.scrollWidth > el.clientWidth;
-              }
-              if (el.textContent.trim() === commandName) {
-                commandActions = controls.filter((btn) => !btn.contains(el) && btn.getClientRects().length)
-                  .map((btn) => btn.innerText.trim());
-                commandWarning = Boolean(li.querySelector('.status-dot-warn'))
-                  || /attention|需(?:要)?关注|未安装|not installed/i.test(li.innerText);
+                truncated = (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1)
+                  || (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1);
               }
               const text = el.textContent.trim().slice(0, 24);
               if (rect.right > card.right + 1) {
@@ -8116,10 +8406,16 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           const chinese = lang === 'zh-CN';
           const name = chinese ? '多语言探针' : 'I18n Probe';
           const command = chinese ? '命令探针' : 'Command Probe';
-          const installed = chinese ? '已安装' : 'Installed';
-          // Locale changes update the document before the CLI list request completes.
+          const expectedAction = chinese ? '配置' : 'Configure';
+          // Wait for localized cards and async getPluginDetail configurable probe on cmd-probe.
           await runAbAsync(abSession, ['wait', '--fn',
-            `document.querySelector('main ul')?.innerText.includes(${JSON.stringify(name)})`]);
+            `(() => {
+              const arts = Array.from(document.querySelectorAll('main article'));
+              return arts.length >= 3
+                && arts.some((a) => a.innerText.includes(${JSON.stringify(name)}))
+                && arts.some((a) => a.innerText.includes(${JSON.stringify(command)})
+                  && Array.from(a.querySelectorAll('header button')).some((b) => b.innerText.trim() === ${JSON.stringify(expectedAction)}));
+            })()`]);
           const args = [longDescriptions[lang], command].map((value) => JSON.stringify(value));
           const snap = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], {
             stdin: `JSON.stringify((${inspectCards})(${args.join(',')}))`,
@@ -8133,8 +8429,8 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
             || (!chinese && snap.cjkCardCount !== 0)) {
             throw new AssertionFailure(`${phase} failed viewport/overflow/localized cards/truncation check`, snap);
           }
-          if (snap.commandWarning || snap.commandActions.length !== 1 || snap.commandActions[0] !== installed) {
-            throw new AssertionFailure(`${phase} cmd-probe expected healthy ${installed} action`, snap);
+          if (snap.commandWarning || snap.commandActions.length !== 1 || snap.commandActions[0] !== expectedAction) {
+            throw new AssertionFailure(`${phase} cmd-probe expected healthy ${expectedAction} action`, snap);
           }
           checks.push(snap);
         };
@@ -8153,10 +8449,7 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
         await toggle();
         await checkCards('960x760', initialLang);
 
-        // U07f: Real headless Chromium Config Profiles E2E (capture, 3-action collapsed row, offline 3-state editor
-        // with unsaved-draft dynamic suggestions & cross-plugin valueRef joint validation, inline real unset fallback
-        // diff, bilingual toggle + dual viewport zero overflow, NDJSON switch confirmation & progress, upgrade-blocked
-        // -> upgrade sync -> re-preview -> switch loop, Update from current, Delete)
+        // U07f: Real headless Chromium Workspace/Proxy/Config Profiles E2E
         await runAbAsync(abSession, ['set', 'viewport', '1440', '900']);
         const evalJson = async (code) => JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], { stdin: code })));
         const waitFn = (expr, timeout = 30_000) => runAbAsync(abSession, ['wait', '--fn', expr], { timeout });
@@ -8196,6 +8489,44 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           }
           return res;
         };
+
+        // U07e2: Verify new PluginWorkspacePage (Overview + Configure tab + Layer Rail + JSON editor) and Agents ProxyEditor
+        await clickButton(['多语言探针', 'I18n Probe'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('main [role="tablist"]')) && /多语言探针|I18n Probe/u.test(document.querySelector('main h1')?.textContent || '')`);
+        const wsOverviewCheck = await evalJson(`JSON.stringify({
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          tabCount: document.querySelectorAll('main [role="tab"]').length,
+        })`);
+        if (wsOverviewCheck.overflowX || wsOverviewCheck.tabCount !== 2) {
+          throw new AssertionFailure('U07e2 PluginWorkspacePage overview failed tab/overflow check', wsOverviewCheck);
+        }
+        await clickButton(['配置', 'Configure'], { rootSelector: 'main [role="tablist"]' });
+        await waitFn(`Boolean(document.querySelector('main nav[aria-label="配置层"] button[aria-pressed], main nav[aria-label="Configuration layers"] button[aria-pressed]')) && Array.from(document.querySelectorAll('main button')).some((b) => (b.innerText || '').trim() === 'JSON')`);
+        await clickButton(['JSON'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('main textarea[aria-label="编辑 JSON"], main textarea[aria-label="Edit JSON"]'))`);
+        const jsonEditorCheck = await evalJson(`JSON.stringify({
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          hasMode: (document.querySelector('main textarea[aria-label="编辑 JSON"], main textarea[aria-label="Edit JSON"]')?.value || '').includes('thorough'),
+        })`);
+        if (jsonEditorCheck.overflowX || !jsonEditorCheck.hasMode) {
+          throw new AssertionFailure('U07e2 ConfigJsonEditor failed overflow/content check', jsonEditorCheck);
+        }
+        await clickButton(['表单', 'Form'], { rootSelector: 'main' });
+        await clickButton(['Agent', 'Agents'], { rootSelector: 'nav, aside' });
+        await waitFn(`Boolean(document.querySelector('section[aria-label="全局网络代理"], section[aria-label="Global network proxy"]'))`);
+        for (const [w, h] of [[1440, 900], [960, 760]]) {
+          await runAbAsync(abSession, ['set', 'viewport', String(w), String(h)]);
+          const proxyUiCheck = await evalJson(`JSON.stringify({
+            viewport: innerWidth + 'x' + innerHeight,
+            overflowX: document.documentElement.scrollWidth > window.innerWidth,
+            hasProxySection: Boolean(document.querySelector('section[aria-label="全局网络代理"], section[aria-label="Global network proxy"]')),
+          })`);
+          if (proxyUiCheck.overflowX || !proxyUiCheck.hasProxySection) {
+            throw new AssertionFailure(`U07e2 Agents ProxyEditor check failed at ${w}x${h}`, proxyUiCheck);
+          }
+        }
+        await runAbAsync(abSession, ['set', 'viewport', '1440', '900']);
+        steps.push({ id: 'U07e2-workspace-json-and-proxy-ui', status: 'pass' });
 
         // 1. Navigate to first-class Config Profiles page via sidebar
         await clickButton(['配置方案', 'Config profiles'], { rootSelector: 'nav, aside' });
@@ -8304,30 +8635,15 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           await waitFn(`!/正在加载当前插件离线视图|Loading offline view/u.test(document.querySelector('main')?.innerText || '')`);
         };
 
-        // 3a. Edit i18n-probe common.mode -> 'draft-turbo' (unsaved!), then query suggestions on consumer-probe
+        // 3a. Edit i18n-probe common.mode -> 'draft-turbo' (unsaved!), then verify & pick InlineSuggestions on consumer-probe
         await selectEditorLayer(['多语言探针', 'I18n Probe'], ['通用设置', 'Shared settings']);
         await waitFn(`Boolean(document.querySelector('main input[aria-label="执行模式"], main input[aria-label="Execution Mode"]'))`);
         await setControlValue('main input[aria-label="执行模式"], main input[aria-label="Execution Mode"]', 'draft-turbo');
 
         await selectEditorLayer(['路由消费方', 'Route Consumer'], ['通用设置', 'Shared settings']);
         await waitFn(`Boolean(document.querySelector('main input[aria-label="推荐标签"], main input[aria-label="Suggested Tag"]'))`);
-        await clickButton(['动态推荐', 'Suggestions'], { rootSelector: 'main' });
-        await waitFn(`Boolean(document.querySelector('dialog[open]')) && (document.querySelector('dialog[open]')?.innerText || '').includes('Tag for draft-turbo')`);
-        const pickedDraftSuggestion = await evalJson(`(() => {
-          const dlg = document.querySelector('dialog[open]');
-          if (!dlg) return JSON.stringify({ found: false });
-          const rows = Array.from(dlg.querySelectorAll('li, div, button'));
-          const itemContainer = rows.find((el) => (el.innerText || '').includes('Tag for draft-turbo') && el.querySelector('button'));
-          const useBtn = itemContainer
-            ? Array.from(itemContainer.querySelectorAll('button')).find((b) => /选用|Use/u.test((b.innerText || '').trim()))
-            : Array.from(dlg.querySelectorAll('button')).find((b) => (b.innerText || '').includes('Tag for draft-turbo'));
-          if (!useBtn) return JSON.stringify({ found: false, text: dlg.innerText });
-          useBtn.click();
-          return JSON.stringify({ found: true });
-        })()`);
-        if (!pickedDraftSuggestion.found) {
-          throw new AssertionFailure('U07f3a could not select unsaved-draft suggestion "Tag for draft-turbo"', pickedDraftSuggestion);
-        }
+        await waitFn(`!document.querySelector('dialog[open]') && Array.from(document.querySelectorAll('main button')).some((b) => (b.innerText || b.textContent || '').trim() === 'Tag for draft-turbo')`);
+        await clickButton(['Tag for draft-turbo'], { rootSelector: 'main' });
         await waitFn(`!document.querySelector('dialog[open]') && (document.querySelector('main input[aria-label="推荐标签"], main input[aria-label="Suggested Tag"]')?.value === 'tag-draft-turbo')`);
 
         // 3b. Set i18n-probe generic.mode to Clear this layer (unset -> real fallback to common 'thorough')
