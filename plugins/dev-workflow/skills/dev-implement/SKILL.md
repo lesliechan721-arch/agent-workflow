@@ -25,6 +25,8 @@ metadata:
 
 ## 子代理委派
 
+{{aw.include:gate-a-policy}}
+
 {{aw.include:implementer-delegation}}
 
 ---

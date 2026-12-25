@@ -25,7 +25,7 @@ metadata:
 
 **前置设计分流**：按主目标读取对应 Playbook；`implement` / `compose` 发现需求模糊、含未定产品取舍或命中未定型原型校准时，先流内读取并执行 `playbooks/design.md`。
 
-**转入实施**。故障修复、重构、单次性能优化、仓内开发卡与复盘落地，先完成专用路线前置。跨模块、宽范围迁移、命中 Gate A 强制外派或 `playbooks/implement.md` Gate B 建计划条件时，携基线与硬门禁转入该实施流程。仅其余清晰单垂直切片可留在原路线直写并完成验证。
+**转入实施**。故障修复、重构、单次性能优化、仓内开发卡与复盘落地先走专用路线前置。复杂跨模块改动、宽范围迁移、Gate A 强制外派或 Gate B 需建计划时，携基线与硬门禁转 `playbooks/implement.md`。仅其余清晰单垂直切片可留原路线直写并验证。
 
 **流内暂停规则**（仅前置 `playbooks/design.md`）：仅存未确认新产品决定、非显然 `工程默认(可改)`（用户显式全自动委托除外）或用户要求先审时展示 Part I 暂停；否则直接实施。
 
@@ -41,6 +41,8 @@ metadata:
 - `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出一屏四桶提案，获批逐级硬化或改本仓一手 Skill（保留第 3 节硬门禁）
 
 ## 子代理委派、意图映射与纪律传递
+
+{{aw.include:gate-a-policy}}
 
 {{aw.include:implementer-delegation}}
 - **编排协作**：批量分片或同题竞速用 `orchestrate-swarm`；高代价多方案竞争与独立裁判用 `orchestrate-arena`。

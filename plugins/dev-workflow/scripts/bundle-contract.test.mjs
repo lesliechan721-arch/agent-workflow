@@ -283,7 +283,7 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
     },
   ]);
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
-    'core-rules', 'design-playbook', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
+    'core-rules', 'design-playbook', 'gate-a-policy', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
   ]);
   if (isBuiltBundle) {
     assert.equal(manifest.buildConfig?.skillIncludes, undefined);
@@ -367,6 +367,7 @@ function reportContextSize(outputs) {
 }
 
 if (isBuiltBundle) {
+  const sharedGateAPolicy = (await readFile(path.join(sourceRoot, 'shared/implement/gate-a-policy.md'), 'utf8')).trimEnd();
   for (const [label, skillsRoot, isGeneric] of [
     ['canonical', path.join(root, 'skills'), false],
     ['generic', path.join(root, 'generic/skills'), true],
@@ -401,6 +402,14 @@ if (isBuiltBundle) {
       assert.equal(executionPrincipleFiles.length, 5);
       assert.equal(allPrincipleFiles.length, 16);
       assert.ok(!Object.hasOwn(workflow, 'principles/subtract-before-adding.md'));
+
+      for (const name of ['dev-workflow', 'dev-implement', 'dev-retro']) {
+        const body = outputs[name]['SKILL.md'];
+        assert.equal(body.split(sharedGateAPolicy).length, 2, `${name} must inline shared gate-a-policy exactly once`);
+        if (name !== 'dev-retro') {
+          assert.ok(body.indexOf(sharedGateAPolicy) < body.indexOf(sharedImplementerDelegation), `${name} must place Gate A before delegation`);
+        }
+      }
 
       const researchBody = sharedResearch.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
       assert.ok(research['SKILL.md'].includes(researchBody), 'dev-research must inline shared research playbook');

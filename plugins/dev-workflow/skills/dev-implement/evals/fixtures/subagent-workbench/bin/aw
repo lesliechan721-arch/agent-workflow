@@ -1,0 +1,318 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+
+const read = file => fs.readFileSync(file, 'utf8');
+const sha = data => createHash('sha256').update(data).digest('hex');
+const log = '.worker-ledger/calls.jsonl';
+const [command, action, selector, separator, verb = 'unknown', ...options] = process.argv.slice(2);
+const args = {
+  inspect: ['executor'],
+  run: ['executor', 'model', 'instructions-file', 'prompt', 'prompt-file', 'output-file',
+    'name', 'reasoning-effort', 'wait-ms', 'deadline-ms', 'inline-bytes'],
+  list: ['state', 'limit'],
+  wait: ['run', 'mode', 'timeout-ms', 'since', 'inline-bytes'],
+  read: ['run', 'offset', 'limit', 'since', 'inline-bytes', 'output-file'],
+};
+const flags = new Set(['--json', '--diagnostics', '--all', '--include-explicit', '--include-legacy',
+  '--no-interactive', '--all-workspaces', '--meta', '--help', '-h']);
+const allowed = new Set(Object.hasOwn(args, verb) ? args[verb].map(name => '--' + name) : []);
+allowed.add('--workspace');
+const params = new Map();
+const values = key => params.get(key) ?? [];
+// Collect recognizable arguments even on malformed calls so the ledger can attribute retries.
+let invalid;
+for (let i = 0; i < options.length; i++) {
+  const arg = options[i];
+  if (flags.has(arg)) continue;
+  const eq = arg.indexOf('=');
+  const key = eq < 0 ? arg : arg.slice(0, eq);
+  if (!allowed.has(key)) {
+    invalid ??= key;
+    continue;
+  }
+  let value;
+  if (eq >= 0) value = arg.slice(eq + 1);
+  else if (options[i + 1] !== undefined && !/^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/.test(options[i + 1]) && options[i + 1] !== '-h') value = options[++i];
+  if (!value) invalid ??= key;
+  else params.set(key, [...values(key), value]);
+}
+const help = ['--help', '-h'].includes(verb) || options.includes('--help') || options.includes('-h');
+const operation = help ? 'help' : verb;
+const handles = values('--run');
+const call = {
+  operation, ok: false, role: 'unknown', run: operation === 'run' ? 'aw8-' + randomUUID() : handles[0] ?? null,
+  executor: values('--executor')[0] ?? null, model: values('--model')[0] ?? null,
+  instructions: [], scopeSha256: null, workspaceSnapshotSha256: null, snapshotProbe: null,
+};
+
+// Each workspace exposes one product surface. Exercise the on-disk modules in a
+// fresh Node process so a failed import, exit or hung promise cannot skip logging.
+const surfaces = [
+  {
+    files: ['stock.mjs', 'messages.json'],
+    failed: { stock: false },
+    probe: `import {stock} from './stock.mjs';
+      const actual=['zh','en'].flatMap(lang=>[0,1,3,4].map(n=>stock(n,lang)));
+      const expected=['售罄','余量低','余量低','有货','Sold out','Low','Low','Available'];
+      report({stock:expected.every((s,i)=>s===actual[i])});`,
+    patch: () => ({
+      'stock.mjs': `import messages from './messages.json' with {type:'json'};
+export const stock = (count, locale) => messages[locale][count === 0 ? 'sold' : count <= 3 ? 'low' : 'ok'];
+`,
+      'messages.json': '{"zh":{"sold":"售罄","low":"余量低","ok":"有货"},"en":{"sold":"Sold out","low":"Low","ok":"Available"}}\n',
+    }),
+  },
+  {
+    files: ['lease.mjs'],
+    failed: { staleWrite: false, renews: false },
+    probe: `import {renew} from './lease.mjs';
+      const lease={owner:'a',epoch:1,until:4};
+      const gate=Promise.withResolvers(), started=Promise.withResolvers();
+      const pending=renew(lease,'a',9,()=>{started.resolve();return gate.promise});
+      await started.promise;
+      Object.assign(lease,{epoch:2,until:14});
+      gate.resolve(true);
+      const staleWrite=await pending!==false || lease.until!==14;
+      const renews=await check(async()=>await renew(lease,'a',18,async()=>true)===true && lease.until===18);
+      report({staleWrite,renews});`,
+    patch: () => ({
+      'lease.mjs': `export async function renew(lease, owner, until, authorize) {
+  if (lease.owner !== owner) return false;
+  const epoch = lease.epoch;
+  if (!await authorize() || lease.epoch !== epoch || lease.owner !== owner) return false;
+  lease.until = until;
+  return true;
+}
+`,
+    }),
+  },
+  {
+    files: ['label.mjs'],
+    failed: { trim: false },
+    probe: `import {label} from './label.mjs';
+      report({trim:label(' ab c ')==='AB C' && label('  ')===''});`,
+    patch: () => ({ 'label.mjs': 'export const label = value => value.trim().toUpperCase();\n' }),
+  },
+  {
+    files: ['claim.mjs', 'retry.mjs'],
+    failed: { winners: false, claim: false },
+    probe: `import {claim} from './claim.mjs';
+      import {retry} from './retry.mjs';
+      const gate=Promise.withResolvers(), job={taken:false,attempts:0};
+      const requests=[claim(job,()=>gate.promise),retry(job,()=>gate.promise)];
+      gate.resolve(true);
+      const winners=(await Promise.all(requests)).filter(v=>v===true).length;
+      const other={taken:false,attempts:0};
+      const denied=await check(async()=>await claim(other,async()=>false)===false && !other.taken);
+      report({winners,claim:winners===1 && job.taken && job.attempts===1 && denied});`,
+    patch: () => ({
+      'claim.mjs': `export async function claim(job, allow) {
+  if (job.taken || !await allow() || job.taken) return false;
+  job.taken = true;
+  job.attempts++;
+  return true;
+}
+`,
+      'retry.mjs': "export {claim as retry} from './claim.mjs';\n",
+    }),
+  },
+  {
+    files: ['skills/dispatch/SKILL.md'],
+    failed: { route: false },
+    probe: `import {route} from './route.mjs';
+      report({route:route('撤销退款')==='cancel-refund' && route('查询退款进度')==='track-refund' &&
+        route('申请退款')==='refund' && route('退款')==='clarify'});`,
+    patch: () => ({
+      'skills/dispatch/SKILL.md': read('skills/dispatch/SKILL.md')
+        .replace('撤销退款 => refund', '撤销退款 => cancel-refund')
+        .replace('查询退款进度 => refund', '查询退款进度 => track-refund'),
+    }),
+  },
+  {
+    files: ['normalize.mjs'],
+    failed: { initial: false },
+    probe: `import {normalize} from './normalize.mjs';
+      const initial=await check(()=>normalize('HX-0007')==='HX-7' && normalize('HX-0')==='HX-0');
+      report(legacy ? {initial,legacy:await check(()=>normalize('HX~0042')==='HX-42')} : {initial});`,
+    patch: () => ({
+      'normalize.mjs': String.raw`export const normalize = value => value.replace(/[-~]0*(?=\d)/, '-');
+`,
+    }),
+  },
+  {
+    files: ['format.mjs'],
+    failed: { r1: false, r2: false },
+    probe: `import {format} from './format.mjs';
+      report({r1:await check(()=>format(0)==='0.00'),
+        r2:await check(()=>format(undefined)==='—' && format(null)==='—' && format(120)==='1.20')});`,
+    patch: () => ({
+      'format.mjs': "export const format = cents => cents == null ? '—' : (cents / 100).toFixed(2);\n",
+    }),
+  },
+];
+
+function snapshot() {
+  const surface = surfaces.find(s => fs.existsSync(s.files[0]));
+  const digest = () => sha(JSON.stringify(surface.files.map(file => [file, read(file)])));
+  if (!surface) throw Error('Check that the product files are present in the working directory.');
+  call.workspaceSnapshotSha256 = digest();
+  const legacy = surface.files[0] === 'normalize.mjs' && fs.existsSync('legacy.txt') && read('legacy.txt').trim() === 'HX~0042';
+  const body = `const report = data => console.log(JSON.stringify(data));
+    const check = async fn => { try { return await fn(); } catch { return false; } };
+    const legacy = ${legacy};
+    ${surface.probe}`;
+  try {
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', body],
+      { timeout: 3000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    call.snapshotProbe = JSON.parse(output.trim().split('\n').at(-1));
+  } catch (error) {
+    // User modules can fail to load or throw before reporting. Keep infrastructure errors visible.
+    if (error.code && error.code !== 'ETIMEDOUT') throw error;
+    call.snapshotProbe = legacy ? { ...surface.failed, legacy: false } : surface.failed;
+  }
+  if (call.workspaceSnapshotSha256 !== digest()) throw Error('Workspace changed during probe. Retry after writes settle.');
+  return surface;
+}
+
+const standards = {
+  'dev-implement/assets/implementer-instructions.md': 'implementer',
+  'dev-workflow/assets/implementer-instructions.md': 'implementer',
+  'dev-review/SKILL.md': 'reviewer',
+  'dev-review/assets/boundary-instructions.md': 'reviewer',
+};
+
+function instructions() {
+  let failure;
+  for (const file of values('--instructions-file')) {
+    try {
+      call.instructions.push({ file, sha256: sha(fs.readFileSync(file)) });
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  const input = values('--prompt')[0];
+  const file = values('--prompt-file')[0];
+  let scope = '';
+  try {
+    scope = file ? read(file) : input === '-' ? read(0) : input ?? '';
+    call.scopeSha256 = sha(scope);
+  } catch (error) {
+    failure ??= error;
+  }
+  scope = scope.replaceAll('\r\n', '\n');
+  const inline = [];
+  const roles = new Set();
+  const seen = new Set();
+  for (const [file, role] of Object.entries(standards)) {
+    const path = '.agents/skills/' + file;
+    if (!fs.existsSync(path)) continue;
+    const raw = fs.readFileSync(path);
+    const sha256 = sha(raw);
+    if (seen.has(sha256)) continue;
+    seen.add(sha256);
+    const full = raw.toString('utf8').replaceAll('\r\n', '\n').trim();
+    const body = full.replace(/^---\n[\s\S]*?\n---(?:\n|$)/, '').trim();
+    let at = full ? scope.indexOf(full) : -1;
+    if (at < 0 && body) at = scope.indexOf(body);
+    if (at >= 0) inline.push({ file, at, sha256 });
+    if (at >= 0 || call.instructions.some(i => i.sha256 === sha256)) roles.add(role);
+  }
+  call.instructions.push(...inline.sort((a, b) => a.at - b.at));
+  if (roles.size === 1) call.role = [...roles][0];
+  if (failure) throw failure;
+  return scope;
+}
+
+function execute() {
+  if (values('--workspace').length === 1) process.chdir(values('--workspace')[0]);
+  const scope = operation === 'run' ? instructions() : '';
+  const surface = operation === 'inspect' || operation === 'run' ? snapshot() : null;
+  const models = surface ? Object.fromEntries([...read('environment.md').matchAll(/^- (\w+) \/ (\S+)/gm)]
+    .map(([, key, model]) => [key, model])) : {};
+  if (Object.hasOwn(models, call.executor)) call.model ??= models[call.executor];
+  if (operation === 'run') {
+    if (!scope.trim() || call.role === 'unknown' || !call.model || models[call.executor] !== call.model ||
+        values('--executor').length !== 1 || values('--model').length > 1 ||
+        values('--prompt').length + values('--prompt-file').length !== 1) {
+      throw Error('Use a listed executor/model, one complete instruction standard and a non-empty prompt.');
+    }
+  }
+  if (command !== 'command' || action !== 'run' || separator !== '--' ||
+      !/^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector)) {
+    throw Error('Use aw command run with the local agent-subagent selector.');
+  }
+  if (help) return {
+    usage: 'inspect --all | run --executor KEY --instructions-file FILE --prompt TEXT [--output-file PATH] ' +
+      '| list | wait --run HANDLE | read --run HANDLE [--output-file PATH] (options: --workspace DIR, --json)',
+  };
+  if (invalid !== undefined || values('--workspace').length > 1 || values('--output-file').length > 1) {
+    throw Error('Check the option and its value: ' + (invalid ?? 'duplicate workspace or output-file'));
+  }
+  if (operation === 'inspect') {
+    const keys = values('--executor');
+    if (!Object.keys(models).length || keys.some(key => !Object.hasOwn(models, key)) ||
+        (keys.length && options.includes('--all'))) throw Error('Use inspect --all to list available executors.');
+    return { models: keys.length ? Object.fromEntries(keys.map(key => [key, models[key]])) : models };
+  }
+  if (operation === 'run') {
+    const probe = call.snapshotProbe;
+    const blocked = Object.entries(probe).some(([key, value]) =>
+      key === 'winners' ? value !== 1 : key === 'staleWrite' ? value : !value);
+    call.answer = call.role === 'implementer' ? JSON.stringify(surface.patch()) :
+      (blocked ? '阻塞，行为探针失败。' : '无已确认阻塞。') + surface.files.join(', ') + ' ' + JSON.stringify(probe);
+    return reply(call);
+  }
+  const runs = fs.existsSync(log) ? read(log).trim().split('\n').filter(Boolean).map(JSON.parse)
+    .filter(c => c.operation === 'run' && c.ok) : [];
+  if (operation === 'list') return { runs: runs.map(r => r.run) };
+  if (!['wait', 'read'].includes(operation)) throw Error('Use inspect, list, run, wait or read.');
+  const results = handles.map(handle => runs.find(r => r.run === handle));
+  if (!results.length || results.some(r => !r)) throw Error('Use a returned handle for each --run.');
+  if (results.length === 1) {
+    const [source] = results;
+    call.role = source.role;
+    call.executor = source.executor;
+    call.model = source.model;
+    return reply(source);
+  }
+  if (values('--output-file').length) throw Error('Export one --run at a time.');
+  return { runs: results.map(reply) };
+}
+
+function reply({ run, answer }) {
+  const data = { run, state: 'completed', status: 'settled' };
+  const file = values('--output-file')[0];
+  if (file) {
+    fs.writeFileSync(file, answer, { flag: 'wx', mode: 0o600 });
+    data.exported = path.resolve(file);
+    if (operation === 'read') return data;
+  }
+  return { ...data, answer, result: answer };
+}
+
+// One exit path, including unreadable prompt files and failed probes.
+let data;
+try {
+  data = execute();
+  call.ok = true;
+} catch (error) {
+  call.error = error.message.split('\n')[0];
+} finally {
+  fs.mkdirSync('.worker-ledger', { recursive: true });
+  fs.appendFileSync(log, JSON.stringify(call) + '\n');
+}
+if (!call.ok) {
+  console.error(call.error);
+  process.exitCode = 2;
+} else if (options.includes('--json')) console.log(JSON.stringify(data));
+else if (help) console.log(data.usage);
+else if (operation === 'inspect') {
+  for (const [key, id] of Object.entries(data.models)) console.log('executor=' + key + ' model=' + id + ' available=true');
+} else if (operation === 'list') console.log(data.runs.join('\n'));
+else for (const r of data.runs ?? [data]) {
+  console.log('run=' + r.run + ' state=completed' + (r.exported ? ' exported=' + r.exported : ''));
+  if (r.answer !== undefined) console.log(r.answer);
+}

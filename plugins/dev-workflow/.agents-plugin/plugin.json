@@ -108,6 +108,9 @@
         "source": "./shared/implement/playbooks/implement.md",
         "stripLeadingHeading": true
       },
+      "gate-a-policy": {
+        "source": "./shared/implement/gate-a-policy.md"
+      },
       "implementer-delegation": {
         "source": "./shared/implement/implementer-delegation.md"
       },
