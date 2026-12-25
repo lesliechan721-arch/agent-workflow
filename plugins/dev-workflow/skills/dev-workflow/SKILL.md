@@ -10,7 +10,7 @@ metadata:
 
 # Dev Workflow
 
-对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 10 条正交路线：仅评估方案走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；整理 backlog 或点名卡片 `ID` 走 `playbooks/backlog.md`（刚收口回执的顺手小修/删卡直接响应除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
+对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 10 条正交路线：仅调查问题、评估现状或权衡方向走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；整理 backlog 或点名卡片 `ID` 走 `playbooks/backlog.md`（刚收口回执的顺手小修/删卡直接响应除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
 
 {{aw.include:core-rules}}
 - **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义机械修正的 Agent-Facing 内容（指令、触发 `description`、工具/参数启用条件或示例、路由/门禁、跨 Skill 边界/引用，以及裁决用 Eval 用例/fixture/Oracle，如 `cases.json`）哪怕只有 1 行也不豁免。界内非阻塞微修按同文 Phase 4.3 判定并复验。
@@ -29,7 +29,7 @@ metadata:
 
 **流内暂停规则**（仅前置 `playbooks/design.md`）：仅存未确认新产品决定、非显然 `工程默认(可改)`（用户显式全自动委托除外）或用户要求先审时展示 Part I 暂停；否则直接实施。
 
-- `playbooks/research.md` — 评估方向与取舍的只读方案调研（默认对话直答）
+- `playbooks/research.md` — 查证问题、评估现状与方向取舍的只读调研（默认对话直答）
 - `playbooks/design.md` — 事实摸底、需求对齐、原型校准、架构定形与轻锚点 `spec.md`
 - `playbooks/implement.md` — 行为交付、按需切片轮次、动态多代理隔离执行、外部路线升级承接与独立验真审查
 - `playbooks/bug-fix.md` — 复现、二分定因、条件 TDD 与同表面复验（排错显著污染上下文也转 `playbooks/implement.md`）
