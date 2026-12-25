@@ -1,14 +1,21 @@
 import path from 'node:path';
-import { ensure, EvalError, publish, save, segment } from '../common.js';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import { needsPricingFetch, syncPricingCache } from '../pricing/index.js';
+import { errorCategory, optionalJson, trackProgress } from './progress.js';
+import { matching, verifySnapshot } from './resume.js';
+import { checkedPath, createOrdinaryTempDir, ensure, EvalError, isPathInside, publish, safePath, save, segment, walk } from '../common.js';
 import { getDriver, driverVersion, judgeCapabilities } from '../drivers/index.js';
-import { regrade, assertIndependentJudges, type Grade, type GradeOptions } from '../grader/index.js';
+import { sessionEndpoint } from '../drivers/auth.js';
+import { alignRegrade, judgeBindings, readRegradeTrial, sameExecution, regrade, assertIndependentJudges, type Grade, type GradeOptions } from '../grader/index.js';
 import { materialize } from '../materialize/index.js';
 import { preparePlan, type Plan, type PlanOptions } from '../plan/index.js';
 import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
+import { environmentRedactor } from './environment.js';
 import { freezeCases } from './files.js';
 import { checkIsolation, runTrial, type TrialRef } from './trial.js';
 import { judgeAdmission } from '../grader/structured-session.js';
-import type { EvalDryRunReportV1, EvalWarning, IsolationLevel } from '../types.js';
+import type { EvalDryRunReportV1, EvalWarning } from '../types.js';
 
 function targetSkills(plan: Plan, suites: ResolvedSuite[], selected: Set<ResolvedCase>, variants: Set<string>) {
   const skills = suites.flatMap((s) =>
@@ -58,6 +65,7 @@ async function inspectTargets(
     targets.push({
       id: target.id,
       agent: target.agent,
+      ...await sessionEndpoint(target.agent),
       materializationPlatform: target.materializationPlatform,
       isolation: { level, detectedUserSkills, conflictingSkills, strictRequested, blocked },
     });
@@ -112,7 +120,7 @@ async function inspectSimulator(
   return { agent, judgeSafety, isolation: level, blocked };
 }
 
-export type RunOptions = Omit<GradeOptions, 'suite' | 'concurrency'> & PlanOptions;
+export type RunOptions = Omit<GradeOptions, 'suite' | 'concurrency'> & PlanOptions & { noPricingFetch?: boolean; pricingSource?: string };
 
 export async function prepareRun(file: string, options: RunOptions) {
   const { plan, suites, cases, warnings } = await preparePlan(file, {
@@ -133,28 +141,35 @@ export async function prepareRun(file: string, options: RunOptions) {
   return { plan, suites, cases, cells, targets, strictCases, selected, warnings, userSimulator };
 }
 
-export async function runPlan(file: string, out: string, options: RunOptions = {}): Promise<Grade> {
-  const root = path.resolve(out);
-  const { plan, suites, cases, cells, targets, strictCases, selected, warnings } = await prepareRun(file, options);
-  ensure(cells.length, 'empty matrix');
-  const blocker = warnings.find((w) => w.scope === 'userSimulator' && w.severity === 'blocking');
-  if (blocker) throw new EvalError(blocker.code, blocker.message, blocker.code === 'missingUserSimulator' ? 2 : 1);
+type Prepared = Awaited<ReturnType<typeof prepareRun>>;
+
+async function fingerprint(file: string, work: Prepared, options: RunOptions) {
+  const { targets, plan, selected, userSimulator } = work;
+  return {
+    planFile: path.resolve(file), gradeId: options.gradeId ?? 'v1',
+    targets: targets.map(({ id, isolation, effectiveEndpoint, endpointDigest }) =>
+      ({ id, isolation: isolation.level, effectiveEndpoint, endpointDigest })),
+    judges: await judgeBindings([...selected], plan, plan.grader?.judgeOverride),
+    simulator: userSimulator?.agent && { isolation: userSimulator.isolation, ...await sessionEndpoint(userSimulator.agent) },
+    allowPartial: !!options.allowPartial, strictIsolation: !!options.strictIsolation,
+    allowUnrestrictedJudge: !!(options.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge),
+  };
+}
+
+export async function prepareTrials(file: string, root: string, work: Prepared, options: RunOptions) {
+  const { plan, suites, cases, cells, targets, selected } = work;
   const jobs: TrialRef[] = [];
-  const inspected = new Map<string, { level: IsolationLevel; version: string | null }>();
-  for (const target of targets) {
-    const { level, strictRequested, conflictingSkills } = target.isolation;
-    checkIsolation(level, strictRequested, conflictingSkills);
+  const config = await fingerprint(file, work, options);
+  if (options.resume) {
+    await verifySnapshot(root, 'plan.snapshot.json', plan);
+    await verifySnapshot(root, 'suites.snapshot.json', suites);
+    await verifySnapshot(root, 'run.fingerprint.json', config);
   }
-  for (const c of strictCases) await assertIndependentJudges(c, plan, plan.grader?.judgeOverride);
-  for (const target of targets) {
-    const version = await driverVersion(target.agent, root, process.env);
-    inspected.set(target.id, { level: target.isolation.level, version });
-  }
-  await publish(root, async (stage) => {
+  async function stageTrials(stage: string) {
     const subjects = await materialize(stage, root, { ...plan, cells }, options.signal);
     for (const cell of cells) {
       const target = plan.targets.find((t) => t.id === cell.target)!;
-      if (inspected.get(target.id)?.level !== 'host-shared') continue;
+      if (targets.find(t => t.id === target.id)?.isolation.level !== 'host-shared') continue;
       const names = subjects.get(cell.id)!.skills.map((name) => path.basename(name));
       const actual = await getDriver(target.agent.driver).inspectHostIsolation({
         env: process.env,
@@ -163,9 +178,6 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
       });
       checkIsolation(actual.level, target.isolation === 'strict', actual.conflictingSkills);
     }
-    await freezeCases(stage, plan.suite, suites, selected, options.signal);
-    await save(path.join(stage, 'plan.snapshot.json'), plan);
-    await save(path.join(stage, 'suites.snapshot.json'), suites);
     for (const c of cases)
       for (const cell of cells) {
         if (c.applicableVariants && !c.applicableVariants.includes(cell.variant)) continue;
@@ -179,32 +191,148 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
           });
       }
     // Keep host instructions and policy only in the template.
-    await save(path.join(stage, 'trials.json'), jobs.map(({ subject: { instructions, codexRules, ...subject }, ...ref }) =>
-      ({ ...ref, subject })));
-  });
-  let next = 0;
-  async function worker() {
-    while (next < jobs.length && !options.signal?.aborted) {
-      const job = jobs[next++];
-      const cell = plan.cells.find((c) => c.id === job.cellId)!;
-      const target = plan.targets.find((t) => t.id === cell.target)!;
-      const { level, version } = inspected.get(target.id)!;
-      await runTrial(
-        root,
-        cases.find((c) => c.caseKey === job.caseKey)!,
-        job,
-        target,
-        level,
-        version,
-        plan.userSimulator,
-        options.signal,
-      );
-    }
+    const refs = jobs.map(({ subject: { instructions, codexRules, ...subject }, ...ref }) => ({ ...ref, subject }));
+    if (options.resume) return verifySnapshot(root, 'trials.json', refs);
+    await freezeCases(stage, plan.suite, suites, selected, options.signal);
+    await save(path.join(stage, 'plan.snapshot.json'), plan);
+    await save(path.join(stage, 'suites.snapshot.json'), suites);
+    await save(path.join(stage, 'run.fingerprint.json'), config);
+    await save(path.join(stage, 'trials.json'), refs);
   }
-  const results = await Promise.allSettled(
-    Array.from({ length: Math.min(plan.concurrency!, jobs.length) }, worker),
-  );
-  for (const r of results) if (r.status === 'rejected') throw r.reason;
-  options.signal?.throwIfAborted();
-  return regrade(root, { ...options, judge: plan.grader?.judgeOverride, gradeId: options.gradeId ?? 'v1' });
+  if (options.resume) {
+    const temp = await createOrdinaryTempDir(await fs.realpath(os.tmpdir()), 'eval-resume-');
+    try {
+      await stageTrials(temp);
+    } finally {
+      await fs.rm(temp, { recursive: true, force: true });
+    }
+  } else await publish(root, stageTrials, options.signal);
+  return jobs;
+}
+
+const trialFiles = ['live-checks.json', 'trajectory.jsonl', 'final-output.md', 'workspace-diff.json', 'workspace-diff.patch'];
+
+async function trialDirectory(root: string, name: string) {
+  const dir = await safePath(root, name);
+  matching(isPathInside(path.join(root, 'trials'), dir, { allowEqual: false }));
+  const stat = await fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!stat) return;
+  matching(stat.isDirectory());
+  return dir;
+}
+
+export async function remainingTrials(
+  root: string, work: Prepared, options: RunOptions, jobs: TrialRef[], dry: boolean,
+) {
+  const { plan, cases } = work;
+  const gradeId = options.gradeId ?? 'v1';
+  const gradeOptions: GradeOptions = {
+    ...options, judge: plan.grader?.judgeOverride, gradeId,
+    resume: options.resume && await optionalJson(root, 'grades/' + gradeId + '/grade.snapshot.json') ? gradeId : undefined,
+  };
+  const grade = gradeOptions.resume ? await alignRegrade(root, gradeOptions) : undefined;
+  const scored = new Map(grade ? [...grade.saved.values()].map(row => [row.trialPath, row.meta]) : []);
+  const redact = environmentRedactor();
+  const ungraded = new Map<ResolvedCase, number>();
+  const pending: { job: TrialRef; c: ResolvedCase; retry: boolean }[] = [];
+  for (const job of jobs) {
+    const c = cases.find(c => c.caseKey === job.caseKey)!;
+    const trial = options.resume ? await trialDirectory(root, job.trialPath) : undefined;
+    const backup = { ...job, trialPath: job.trialPath + '.previous' };
+    const existing = trial ?? (options.resume ? await trialDirectory(root, backup.trialPath) : undefined);
+    if (!existing) {
+      pending.push({ job, c, retry: false });
+      continue;
+    }
+    const frozen = await readRegradeTrial(root, c, trial ? job : backup);
+    if (!trial) matching(!frozen || frozen.meta.status === 'error');
+    if (frozen) {
+      const { meta } = frozen;
+      const cell = work.cells.find(cell => cell.id === job.cellId)!;
+      const { agent, effectiveEndpoint } = work.targets.find(t => t.id === cell.target)!;
+      matching((meta.status === 'completed' || meta.status === 'error') &&
+        meta.driverId === agent.driver && meta.requestedModel === (agent.model ? redact(agent.model) : null) &&
+        (meta.requestedEffort ?? null) === (agent.effort ?? null) && meta.endpointChannel === effectiveEndpoint.channel);
+      for (const file of trialFiles)
+        matching((await fs.lstat(await safePath(existing, file)).catch(() => undefined))?.isFile());
+      if (meta.status === 'completed' && !sameExecution(scored.get(job.trialPath), meta))
+        ungraded.set(c, (ungraded.get(c) ?? 0) + 1);
+    }
+    const retry = !frozen || (frozen.meta.status === 'error' && options.retryErrors);
+    if (retry) {
+      if (trial) matching(!await trialDirectory(root, backup.trialPath));
+      // Only a runner-owned tree may be removed after publishing its replacement.
+      await walk(existing, async (name, directory) => {
+        if (name.startsWith('artifacts/')) return;
+        matching(directory ? name === 'artifacts' :
+          trialFiles.includes(name) || name === 'git-state.json' || name === 'trial-meta.json');
+      });
+    }
+    // Recover a swap interrupted between moving the old directory and installing its replacement.
+    if (!trial && !dry) await fs.rename(existing, await safePath(root, job.trialPath));
+    if (retry) pending.push({ job, c, retry: true });
+  }
+  return { pending, gradeOptions, ungraded };
+}
+
+export async function runPlan(file: string, out: string, options: RunOptions = {}): Promise<Grade> {
+  const root = await checkedPath(options.resume ?? out);
+  ensure(!options.retryErrors || options.resume, 'retryErrors requires resume');
+  const work = await prepareRun(file, options);
+  const { plan, cells, targets, strictCases, warnings } = work;
+  const jobs = options.resume ? await prepareTrials(file, root, work, options) : [];
+  ensure(cells.length, 'empty matrix');
+  const blocker = warnings.find((w) => w.scope === 'userSimulator' && w.severity === 'blocking');
+  if (blocker) throw new EvalError(blocker.code, blocker.message, blocker.code === 'missingUserSimulator' ? 2 : 1);
+  for (const target of targets) {
+    const { level, strictRequested, conflictingSkills } = target.isolation;
+    checkIsolation(level, strictRequested, conflictingSkills);
+  }
+  for (const c of strictCases) await assertIndependentJudges(c, plan, plan.grader?.judgeOverride);
+  if (!options.resume) jobs.push(...await prepareTrials(file, root, work, options));
+  const { pending, gradeOptions } = await remainingTrials(root, work, options, jobs, false);
+  return trackProgress(root, 'run', options.signal, async progress => {
+    const versions = new Map<string, string | null>();
+    for (const target of targets) {
+      if (pending.some(({ job }) => cells.some(cell => cell.id === job.cellId && cell.target === target.id)))
+        versions.set(target.id, await driverVersion(target.agent, root, process.env));
+    }
+    if (await needsPricingFetch(options)) {
+      try {
+        await syncPricingCache({ config: options.config, source: options.pricingSource });
+      } catch {
+        warnings.push({ code: 'pricingFetchFailed', scope: 'plan', severity: 'warn',
+          message: 'Pricing unavailable. Evaluation continued. Check your connection and retry pricing sync.' });
+      }
+    }
+    let next = 0;
+    let consecutive = 0;
+    let lastCode: string | undefined;
+    let stopDispatching = false;
+    const limit = plan.failFastConsecutiveErrors ?? 5;
+    async function worker() {
+      while (!stopDispatching && next < pending.length && !options.signal?.aborted) {
+        const { job, c, retry } = pending[next++];
+        const cell = cells.find(cell => cell.id === job.cellId)!;
+        const target = plan.targets.find(t => t.id === cell.target)!;
+        const info = targets.find(t => t.id === target.id)!;
+        const meta = await runTrial(root, c, job, target, info.isolation.level, versions.get(target.id)!,
+          plan.userSimulator, options.signal, info.effectiveEndpoint.channel, retry);
+        const code = meta.status === 'error' ? errorCategory(meta.diagnostics) : undefined;
+        consecutive = !code ? 0 : lastCode === code ? consecutive + 1 : 1;
+        lastCode = code;
+        if (limit && consecutive >= limit) stopDispatching = true;
+        await progress.append({ phase: 'trial', key: job.trialPath, status: meta.status, code, durationMs: meta.timing.durationMs });
+      }
+    }
+    const results = await Promise.allSettled(Array.from({ length: Math.min(plan.concurrency!, pending.length) }, worker));
+    for (const r of results) if (r.status === 'rejected') throw r.reason;
+    options.signal?.throwIfAborted();
+    if (stopDispatching) throw new EvalError('failFastTriggered',
+      'Repeated trial errors. Check the provider, then use --resume with --retry-errors.', 1);
+    const grade = await regrade(root, gradeOptions);
+    return warnings.length ? { ...grade, warnings } : grade;
+  }, options.resume ? pending.map(({ job }) => job.trialPath) : undefined);
 }

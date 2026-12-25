@@ -3236,7 +3236,7 @@ it('freezes the first matching scripted branch and fallback and stops normally o
       } }],
       variants: [{ id: 'v', subject: { kind: 'none' } }],
     }));
-    const { trials } = await runPlan(plan, out);
+    const { trials } = await runPlan(plan, out, { noPricingFetch: true });
     expect(trials[0].meta).toMatchObject({ status: 'completed', stopReason: 'completed' });
     const log = await readFile(path.join(out, trials[0].trialPath!, 'trajectory.jsonl'), 'utf8');
     const turns = log.trim().split('\n').map((line) => JSON.parse(line)).filter((e) => e.type === 'user_turn');

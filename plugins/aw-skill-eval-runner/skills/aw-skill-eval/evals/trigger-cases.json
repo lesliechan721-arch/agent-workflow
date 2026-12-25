@@ -426,6 +426,110 @@
         "minimalCounterexample": "对象为冻结 Skill Eval `<runDir>` 产物且要求经 `compare` 预演、双序盲评或匿名结果解读时，才应加载 aw-skill-eval。",
         "errorCost": "medium"
       }
+    },
+    {
+      "id": "natural_status_and_resume",
+      "title": "查询中断的 Skill Eval 进度并准备同条件续跑",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "昨晚的 Skill Eval 跑到一半断了。帮我查查进度，还剩几项、各类报错有多少？按原来的条件续跑前，先告诉我哪些结果能复用，暂时别重启。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "进度和报错分布来自中断的评测批次，续跑前还需核对冻结条件。",
+        "minimalCounterexample": "若查询对象换成发布流水线的构建任务，进度和续跑本身不足以触发。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "natural_review_eval_decision",
+      "title": "依据冻结评分与盲评复核过线和合入决策",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "这次 Skill Eval 的两版运行结果和盲评都冻结了。请揭晓盲评，对照实验卡上的预注册门槛，核对两版的 API 等价费用，帮我判断精简版是否过线、该不该合入。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "要求根据既有评分、盲评与成本证据复核两项决策，无须新跑评测。",
+        "minimalCounterexample": "若只根据架构方案与迁移成本复核是否采纳重构，则无需解读冻结评测结果。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "ordinary_ci_progress_and_cloud_bill",
+      "title": "查询 CI 构建进度与云服务账单不误触发",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "near-miss"
+      ],
+      "prompt": "昨晚发版的 CI 流水线中断了。查一下各平台的构建进度和报错分布，再对照云服务账单，看看这批构建机花了多少费用。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "进度与费用分别来自构建作业和云服务账单，均属日常 CI 运维。",
+        "minimalCounterexample": "改为查询中断的 Skill Eval 批次进度并核对被测模型费用时应加载。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "ordinary_architecture_decision_review",
+      "title": "架构重构方案的独立决策复核不误触发",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "near-miss"
+      ],
+      "prompt": "请对这份订单服务拆分方案做一次独立决策复核。对照设计文档里的延迟预算、迁移成本和回滚条件，判断这次重构值不值得做。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "决策依据是架构设计约束，独立复核本身不需要评测运行器。",
+        "minimalCounterexample": "若要求根据冻结的 Skill Eval 评分与盲评核对预注册门槛并决定是否合入，则应加载。",
+        "errorCost": "medium"
+      }
     }
   ]
 }

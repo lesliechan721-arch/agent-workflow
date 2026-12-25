@@ -1,15 +1,19 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { digest, ensure, EvalError, json, noLinks, publish, safePath, save, segment } from '../common.js';
-import { selectedCases, type Plan } from '../plan/index.js';
+import { checkedPath, digest, ensure, EvalError, json, publish, publishPrivateJson, safePath, save, segment } from '../common.js';
+import { selectedCases, type Plan, type PlanOptions } from '../plan/index.js';
+import type { ConfigOptions } from '../config/index.js';
+import { loadPricingCache, resolvePricingCachePath } from '../pricing/index.js';
 import { authIsolation } from '../drivers/auth.js';
 import { integer, resolveAcpPreset } from '../validate.js';
-import type { EvalAgentRef, EvalJudgeIdentity, EvalJudgingOptions, JudgeRubricCheck } from '../types.js';
+import type { EvalAgentRef, EvalJudgeIdentity, EvalJudgingOptions, EvalWarning, JudgeRubricCheck } from '../types.js';
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import type { TrialRef } from '../runner/trial.js';
 import { freezeExpected, restore, type Change } from '../runner/files.js';
 import { sandbox, environmentRedactor } from '../runner/environment.js';
 import { checkResult, commandCheck, eventCheck, fileCheck, gitStateCheck } from './mechanical.js';
+import { agentBindings, clearCheckpoints, matching, verifySnapshot } from '../runner/resume.js';
+import { errorCategory, optionalJson, trackProgress } from '../runner/progress.js';
 import { judgeJobs } from './workers.js';
 import { judge } from './judge.js';
 import {
@@ -20,9 +24,9 @@ import {
   type Outcome,
   type TrialMeta,
 } from './results.js';
-import { summarize, type Summary } from '../metrics/index.js';
+import { normalizeLegacyUsage, summarize, summarizeCells, type Summary } from '../metrics/index.js';
 
-export interface GradeOptions extends EvalJudgingOptions {
+export interface GradeOptions extends EvalJudgingOptions, Pick<PlanOptions, 'userConfig'>, Pick<ConfigOptions, 'config' | 'noConfig'> {
   suite?: string[];
   gradeId?: string;
 }
@@ -32,6 +36,7 @@ interface ResolvedJudge {
 }
 
 export interface Grade {
+  warnings?: EvalWarning[];
   judgeOverride?: EvalJudgeIdentity;
   resolvedJudges: readonly ResolvedJudge[];
   gradeId: string;
@@ -95,20 +100,38 @@ export async function readTrialMeta(root: string, c: ResolvedCase, ref: TrialRef
       meta.subjectMaterializationDigest === ref.subject.materializationDigest,
     'trial identity',
   );
+  const execution = normalizeLegacyUsage(meta.executionUsage);
+  meta.executionUsage = execution.usage;
+  meta.usageNormalized = meta.usageNormalized === true && execution.usageNormalized;
+  if (meta.usage) meta.usage.userSimulator = normalizeLegacyUsage(meta.usage.userSimulator).usage;
   return { trial, meta };
 }
+
+export const incompleteFrozenRunMessage =
+  'Frozen run is incomplete (missing trial-meta.json). Use --resume to finish it or --allow-partial to grade completed trials only.';
+
+export async function readRegradeTrial(root: string, c: ResolvedCase, ref: TrialRef) {
+  try {
+    return await readTrialMeta(root, c, ref);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+type FrozenTrial = Awaited<ReturnType<typeof readTrialMeta>>;
 
 async function gradeTrial(
   root: string,
   expected: string,
   c: ResolvedCase,
   ref: TrialRef,
+  { trial, meta }: FrozenTrial,
   plan: Plan,
   opts: GradeOptions,
   resolveJudge: (check: JudgeRubricCheck) => { agent?: EvalAgentRef; identity?: EvalJudgeIdentity },
 ): Promise<GradedTrial> {
   const { caseKey, cellId, attempt, trialPath } = ref;
-  const { trial, meta } = await readTrialMeta(root, c, ref);
   const checks: CheckResult[] = [];
   const base = { caseKey, cellId, attempt, trialPath, meta, checks, gradingDigest: c.gradingDigest };
   if (meta.status !== 'completed')
@@ -196,9 +219,8 @@ async function gradeTrial(
 }
 
 export async function alignRegrade(runDir: string, opts: GradeOptions) {
-  const root = path.resolve(runDir);
-  await noLinks(root);
-  const gradeId = segment(opts.gradeId ?? 'grade-' + Date.now());
+  const root = await checkedPath(runDir);
+  const gradeId = segment(opts.resume ?? opts.gradeId ?? 'grade-' + Date.now());
   const plan = await json<Plan>(await safePath(root, 'plan.snapshot.json'));
   if (opts.concurrency !== undefined) integer()(opts.concurrency);
   const original = await json<ResolvedSuite[]>(await safePath(root, 'suites.snapshot.json'));
@@ -225,71 +247,138 @@ export async function alignRegrade(runDir: string, opts: GradeOptions) {
     const missing = !old.has(c.caseKey) && !refs.length;
     return { c, applicable, refs, missing };
   });
-  return { root, gradeId, plan, suites, cases, modified, aligned };
-}
-
-export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<Grade> {
-  const { root, gradeId, plan, suites, cases, modified, aligned } = await alignRegrade(runDir, opts);
-  const concurrency = opts.concurrency ?? plan.concurrency ?? 1;
-  integer()(concurrency);
-  if (modified.size && !opts.allowPartial)
-    throw new EvalError('caseExecutionModified', [...modified].join(', '));
   const jobs = aligned.flatMap<{ c: ResolvedCase; cellId: string; ref?: TrialRef }>(({ c, refs, applicable, missing }) =>
     missing
       ? applicable.map(cell => ({ c, cellId: cell.id }))
       : refs.map(ref => ({ c, cellId: ref.cellId, ref })));
-  const rows = new Array<GradedTrial>(jobs.length);
-  const runnable: { index: number; c: ResolvedCase; ref: TrialRef; judges: ResolvedJudge[] }[] = [];
-  for (const [index, { c, cellId, ref }] of jobs.entries()) {
-    if (ref && !modified.has(c.caseKey)) {
-      runnable.push({ index, c, ref, judges: [] });
-    } else {
-      rows[index] = {
-        caseKey: c.caseKey, cellId, attempt: ref?.attempt ?? null,
-        ...(ref && { trialPath: ref.trialPath }),
-        gradingDigest: c.gradingDigest, status: 'unscored',
-        code: ref ? 'caseExecutionModified' : 'missingFrozenTrial', checks: [],
-      };
+  const dir = await safePath(root, 'grades/' + gradeId);
+  const saved = new Map<TrialRef | number, GradedTrial>();
+  const result = { root, gradeId, dir, plan, suites, cases, modified, aligned, jobs, saved };
+  if (opts.resume) {
+    await verifySnapshot(dir, 'grade.snapshot.json', await gradeSnapshot(result, opts));
+    const previous = await optionalJson<Grade>(dir, 'grade.json');
+    if (previous) matching(previous.gradeId === gradeId && previous.trials.length === jobs.length);
+    for (const [index, { c, cellId, ref }] of jobs.entries()) {
+      const old = await optionalJson<GradedTrial>(dir, '.items/' + index + '.json') ?? previous?.trials[index];
+      if (!old) continue;
+      matching(old.caseKey === c.caseKey && old.cellId === cellId && old.attempt === (ref?.attempt ?? null) &&
+        old.gradingDigest === c.gradingDigest && old.trialPath === ref?.trialPath &&
+        ['passed', 'failed', 'error', 'unscored'].includes(old.status) && Array.isArray(old.checks));
+      if (old.meta?.status === 'error') matching(old.status === 'error');
+      if (old.meta?.status === 'completed') matching(old.status === trialStatus(old.checks));
+      if (!opts.retryErrors || old.status !== 'error') saved.set(ref ?? index, old);
     }
   }
+  return result;
+}
+
+export async function judgeBindings(cases: ResolvedCase[], plan: Plan, override?: EvalAgentRef) {
+  const agents = override ? [override] : [];
+  for (const c of cases) for (const check of c.checks) {
+    if (check.kind !== 'judge-rubric') continue;
+    const { agent } = selectJudge(check, plan, override);
+    if (agent) agents.push(agent);
+  }
+  return agentBindings(agents);
+}
+
+async function gradeSnapshot(work: Awaited<ReturnType<typeof alignRegrade>>, opts: GradeOptions) {
+  const { plan, cases, jobs } = work;
+  return {
+    total: jobs.length, gradeId: work.gradeId, plan: digest(plan),
+    suite: digest(work.suites), override: !!opts.suite,
+    trials: digest(jobs.map(job => [job.c.caseKey, job.cellId, job.ref ?? null])),
+    judges: await judgeBindings(cases, plan, opts.judge),
+    allowPartial: !!opts.allowPartial, strictIsolation: !!opts.strictIsolation,
+    allowUnrestrictedJudge: !!(opts.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge),
+    concurrency: opts.concurrency ?? plan.concurrency ?? 1,
+  };
+}
+
+export function sameExecution(previous: TrialMeta | undefined, current: TrialMeta | undefined) {
+  return previous && current ? digest(previous) === digest(current) : previous === current;
+}
+
+export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<Grade> {
+  const work = await alignRegrade(runDir, opts);
+  const { root, gradeId, dir, plan, suites, cases, modified, jobs } = work;
+  const concurrency = opts.concurrency ?? plan.concurrency ?? 1;
+  integer()(concurrency);
+  if (modified.size && !opts.allowPartial)
+    throw new EvalError('caseExecutionModified', [...modified].join(', '));
+  const rows = new Array<GradedTrial>(jobs.length);
+  const pending: { index: number; frozen?: FrozenTrial }[] = [];
+  for (const [index, { c, cellId, ref }] of jobs.entries()) {
+    opts.signal?.throwIfAborted();
+    const changed = modified.has(c.caseKey);
+    const frozen = ref && !changed ? await readRegradeTrial(root, c, ref) : null;
+    if (ref && !changed && !frozen && !opts.allowPartial)
+      throw new EvalError('incompleteFrozenRun', incompleteFrozenRunMessage, 1);
+    const old = work.saved.get(ref ?? index);
+    // A resumed run may have filled a missing trial or replaced an execution error.
+    if (old && sameExecution(old.meta, frozen?.meta)) {
+      rows[index] = old;
+      continue;
+    }
+    if (!frozen) rows[index] = {
+      caseKey: c.caseKey, cellId, attempt: ref?.attempt ?? null,
+      ...(ref && { trialPath: ref.trialPath }),
+      gradingDigest: c.gradingDigest, status: 'unscored',
+      code: changed ? 'caseExecutionModified' : 'missingFrozenTrial', checks: [],
+    };
+    pending.push({ index, frozen: frozen ?? undefined });
+  }
+  const cache = await resolvePricingCachePath(opts).then(loadPricingCache).catch(() => null);
   const redact = environmentRedactor();
-  let grade: Grade;
-  await publish(path.join(root, 'grades', gradeId), async (stage) => {
+  if (!opts.resume) await publish(dir, async stage => {
+    await save(path.join(stage, 'grade.snapshot.json'), await gradeSnapshot(work, opts));
     if (opts.suite) {
       await save(path.join(stage, 'suites.snapshot.json'), suites);
       for (const [i, s] of suites.entries())
         for (const c of s.cases) await freezeExpected(stage, path.dirname(opts.suite[i]), c);
     }
-    await judgeJobs(runnable, concurrency, opts.signal, async (job, signal) => {
-      rows[job.index] = await gradeTrial(root, opts.suite ? stage : root, job.c, job.ref, plan, { ...opts, signal }, check => {
-        const { source, agent } = selectJudge(check, plan, opts.judge);
-        if (!agent) return {};
-        const identity = judgeIdentity(agent, redact);
-        job.judges.push({ source, agent: identity });
-        return { agent, identity };
+  }, opts.signal);
+  const items = await safePath(dir, '.items');
+  const grade = await trackProgress(dir, 'regrade', opts.signal, async progress => {
+    await judgeJobs(pending, concurrency, opts.signal, async ({ index, frozen }, signal) => {
+      const start = Date.now();
+      const { c, ref } = jobs[index];
+      if (frozen && ref) rows[index] = await gradeTrial(
+        root, opts.suite ? dir : root, c, ref, frozen, plan, { ...opts, signal }, check => {
+          const { agent } = selectJudge(check, plan, opts.judge);
+          return agent ? { agent, identity: judgeIdentity(agent, redact) } : {};
+        });
+      signal.throwIfAborted();
+      const row = rows[index];
+      await publishPrivateJson(await safePath(items, index + '.json'), row);
+      const code = row.code ?? row.checks.find(x => x.status === 'error')?.code;
+      await progress.append({
+        phase: 'grade', key: String(index), durationMs: Date.now() - start,
+        ...(row.status === 'error' ? { status: 'error', code: errorCategory([code ?? 'gradeFailed']) } :
+          { status: row.status === 'unscored' ? 'skipped' : 'completed', outcome: row.status, code }),
       });
     });
     const judges = new Map<string, ResolvedJudge>();
-    for (const job of runnable)
-      for (const resolved of job.judges) judges.set(JSON.stringify(resolved), resolved);
+    for (const [index, row] of rows.entries()) for (const result of row.checks) {
+      if (!result.resolvedJudge) continue;
+      const check = jobs[index].c.checks.find(x => x.id === result.id);
+      if (check?.kind !== 'judge-rubric') continue;
+      const { source } = selectJudge(check, plan, opts.judge);
+      if (source === 'missing') continue;
+      const resolved = { source, agent: result.resolvedJudge };
+      judges.set(JSON.stringify(resolved), resolved);
+    }
     const identities = {
       ...(opts.judge ? { judgeOverride: judgeIdentity(opts.judge, redact) } : {}),
       resolvedJudges: [...judges.values()],
     };
-    grade = {
+    const summary = summarize(rows, plan.trials, { plan, pricing: { cache, overrides: opts.userConfig?.pricingOverrides } });
+    const grade: Grade = {
       gradeId,
       ...identities,
       createdAt: new Date().toISOString(),
-      summary: summarize(rows, plan.trials),
-      cells: Object.fromEntries(
-        plan.cells.map((cell) => [
-          cell.id,
-          summarize(
-            rows.filter((r) => r.cellId === cell.id),
-            plan.trials,
-          ),
-        ]),
-      ),
+      summary,
+      cells: summarizeCells(rows, summary, plan.cells),
       trials: rows,
       cases: cases
         .filter((c) => rows.some((r) => r.caseKey === c.caseKey))
@@ -301,8 +390,11 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
           tags: c.tags,
         })),
     };
-    await save(path.join(stage, 'summary.json'), { gradeId, ...identities, ...grade.summary, cells: grade.cells });
-    await save(path.join(stage, 'grade.json'), grade);
-  }, opts.signal);
-  return grade!;
+    opts.signal?.throwIfAborted();
+    await publishPrivateJson(path.join(dir, 'summary.json'), { gradeId, ...identities, ...grade.summary, cells: grade.cells });
+    await publishPrivateJson(path.join(dir, 'grade.json'), grade);
+    return grade;
+  }, opts.resume ? pending.map(({ index }) => String(index)) : undefined);
+  await clearCheckpoints(items, jobs.map((_, index) => index + '.json'));
+  return grade;
 }

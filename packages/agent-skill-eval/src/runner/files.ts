@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,16 +48,21 @@ async function writeBinShim(dir: string, name: string, target: string) {
   }
 }
 
-async function resolveEvalBin(): Promise<string | undefined> {
-  if (process.env.AW_SKILL_EVAL_BIN) return path.resolve(process.env.AW_SKILL_EVAL_BIN);
-  const sibling = fileURLToPath(new URL('../bin.js', import.meta.url));
+export function createEvalBinResolver(sibling: string): () => string | undefined {
+  // A concurrent rebuild can temporarily remove dist/bin.js between trials.
+  let defaultBin: string | undefined;
   try {
-    if ((await fs.stat(sibling)).isFile()) return sibling;
+    if (statSync(sibling, { throwIfNoEntry: false })?.isFile()) defaultBin = sibling;
   } catch {
-    return undefined;
+    defaultBin = undefined;
   }
-  return undefined;
+  return () => {
+    const override = process.env.AW_SKILL_EVAL_BIN;
+    return override ? path.resolve(override) : defaultBin;
+  };
 }
+
+const resolveEvalBin = createEvalBinResolver(fileURLToPath(new URL('../bin.js', import.meta.url)));
 
 export async function prepareSetupCommand(
   tempRoot: string,
@@ -138,7 +144,7 @@ export async function instantiate(root: string, box: Sandbox, c: ResolvedCase, s
   if (c.workspace?.git) await excludeProjections(box.cwd);
   const binDir = path.join(box.root, 'bin');
   let hasShim = false;
-  const evalBin = await resolveEvalBin();
+  const evalBin = resolveEvalBin();
   if (evalBin) {
     await writeBinShim(binDir, 'aw-skill-eval', evalBin);
     hasShim = true;

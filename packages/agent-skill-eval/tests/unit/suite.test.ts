@@ -80,7 +80,7 @@ it('applies the ten-call ceiling and checks readonly, missing judges and inappli
     const preview = await dryRunPlan(file, { judgeOverride: 'codex:x' });
     expect(preview.canAutoAuthorizeForExplicitUserRequest).toBe(true);
     expect(preview.estimatedCalls.maxEngineInvocations).toBe(10);
-    expect(preview.warnings.map((w) => w.code)).toEqual(['applicableVariantsEmptyMatch']);
+    expect(preview.warnings.map((w) => w.code)).toEqual(['applicableVariantsEmptyMatch', 'effortUnset', 'effortUnset']);
     expect((await dryRunPlan(file)).blockingReasons).toContain('missingJudgeForRubric');
     expect(
       (await dryRunPlan(file, { judgeOverride: 'pi:x', allowUnrestrictedJudge: true })).blockingReasons,
@@ -163,7 +163,7 @@ it('resolves only filtered suite tiers and warns only about effective selections
       trials: 1,
       variants: [{ id: 'v', subject: { kind: 'none' } }],
     };
-    const target = { materializationPlatform: 'generic', agent: { driver: 'pi', model: 'test' } };
+    const target = { materializationPlatform: 'generic', agent: { driver: 'pi', model: 'test', effort: 'low' } };
     const userConfig = parseUserConfig({
       schemaVersion: 'aw.eval-config.v1',
       targets: {

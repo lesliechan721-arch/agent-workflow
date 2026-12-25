@@ -17,10 +17,10 @@ function pick(source: Row, fields: Record<string, Field>): Row {
   return result;
 }
 
-function dictionary(value: unknown, project: Field) {
+function dictionary(value: unknown, project: (value: unknown, key: string) => unknown) {
   return Object.fromEntries(Object.entries(object(value)).map(([key, item]) => {
     ensure(key.trim() && key !== '__proto__', 'Pi key');
-    return [key, project(item)];
+    return [key, project(item, key)];
   }));
 }
 
@@ -157,13 +157,27 @@ export function piModels(data: Uint8Array, host: NodeJS.ProcessEnv) {
   }
 
   const root = object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)));
-  const providers = dictionary(root.providers, provider => pick(object(provider), {
-    name: string, baseUrl: string, api: string, apiKey: secret, authHeader: bool, headers, compat,
-    models: models => list(models, model),
-    modelOverrides: overrides => dictionary(overrides, entry => model(entry, 'chat')),
-    imageModelOverrides: overrides => dictionary(overrides, entry => model(entry, 'image')),
-    classifierModelOverrides: overrides => dictionary(overrides, entry => model(entry, 'classifier')),
-  }));
-  if (!Object.keys(providers).length) return;
-  return { config: JSON.stringify({ providers }), env, secrets: [...secrets], credential };
+  const endpoints = new Map<string, {
+    baseUrl?: string; models: Map<string, string | undefined>; credential: boolean;
+  }>();
+  const providers = dictionary(root.providers, (provider, id) => {
+    credential = false;
+    const fields = pick(object(provider), {
+      name: string, baseUrl: string, api: string, apiKey: secret, authHeader: bool, headers, compat,
+      models: models => list(models, model),
+      modelOverrides: overrides => dictionary(overrides, entry => model(entry, 'chat')),
+      imageModelOverrides: overrides => dictionary(overrides, entry => model(entry, 'image')),
+      classifierModelOverrides: overrides => dictionary(overrides, entry => model(entry, 'classifier')),
+    });
+    const models = new Map<string, string | undefined>();
+    if (Array.isArray(fields.models))
+      for (const item of fields.models) models.set(item.id, item.baseUrl);
+    endpoints.set(id, { models, baseUrl: typeof fields.baseUrl === 'string' ? fields.baseUrl : undefined, credential });
+    return fields;
+  });
+  if (!endpoints.size) return;
+  return {
+    config: JSON.stringify({ providers }), env, secrets: [...secrets], endpoints,
+    credential: [...endpoints.values()].some(endpoint => endpoint.credential),
+  };
 }

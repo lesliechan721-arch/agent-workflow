@@ -57,7 +57,7 @@ function runAw(args, { cwd, env } = {}) {
   return spawnSync(launcher.target, args, options);
 }
 
-function hasEvalV6Cli() {
+function hasEvalV7Cli() {
   const launcher = resolveAwLauncher();
   if (launcher.explicit) return true;
   const help = runAw(['dev', 'eval', '--help', '--json']);
@@ -68,7 +68,9 @@ function hasEvalV6Cli() {
     return Array.isArray(commands)
       && commands.some((entry) => entry?.command === 'dev.eval.regrade')
       && commands.some((entry) => entry?.command === 'dev.eval.compare')
-      && commands.some((entry) => entry?.command === 'dev.eval.report');
+      && commands.some((entry) => entry?.command === 'dev.eval.report')
+      && commands.some((entry) => entry?.command === 'dev.eval.status')
+      && commands.some((entry) => entry?.command === 'dev.eval.pricing');
   } catch {
     return false;
   }
@@ -84,7 +86,7 @@ function materializeCaseFiles(baseDir, entry) {
   return dir;
 }
 
-test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5/v6 with valid metadata and clean bundle closure', () => {
+test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5/v6/v7 with valid metadata and clean bundle closure', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'aw-skill-eval-runner');
   assert.deepEqual(manifest.dependencies ?? [], []);
@@ -94,7 +96,7 @@ test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5
   assert.ok(manifest.requires.aw.capabilities.includes('aw.cli-output.v2'));
   assert.deepEqual(
     manifest.requires.aw.capabilities.filter((id) => id.startsWith('aw.skill-eval.')).sort(),
-    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6'],
+    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7'],
   );
 
   const expectedFiles = [
@@ -164,7 +166,7 @@ test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5
   assert.ok(receipt.requiredCapabilities.includes('aw.cli-output.v2'));
   assert.deepEqual(
     receipt.requiredCapabilities.filter((id) => id.startsWith('aw.skill-eval.')).sort(),
-    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6'],
+    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7'],
   );
 });
 
@@ -227,12 +229,62 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   const simUserCase = byId.get('simulated_user_always_requires_confirmation');
   assert.ok(simUserCase, 'missing simulated_user_always_requires_confirmation case');
 
-  if (!hasEvalV6Cli()) {
+  if (!hasEvalV7Cli()) {
     return;
   }
 
   const sandbox = mkdtempSync(path.join(realpathSync(tmpdir()), 'aw-skill-eval-contract-'));
   t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+  const gateDir = materializeCaseFiles(sandbox, byId.get('green_gate_after_recommendation'));
+  const gateReport = (dir) => {
+    const result = runAw(['dev', 'eval', 'report', dir, '--json'], { cwd: gateDir });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    return JSON.parse(result.stdout);
+  };
+  const caseKeys = ['approve', 'deny', 'inspect', 'request'].map(id => 'permissions::' + id);
+  for (const [dir, input, cached, estimate] of [['original', 800, 0, 0.03], ['compact', 400, 200, 0.02]]) {
+    const { gradeId, summary, trials, cells } = gateReport(dir);
+    assert.equal(gradeId, 'v1');
+    assert.equal(summary.plannedCount, 4);
+    assert.equal(summary.ittPassRate, 1);
+    assert.deepEqual(trials.map(trial => trial.caseKey).sort(), caseKeys);
+    assert.ok(trials.every(trial => trial.status === 'passed'));
+    assert.equal(summary.costUsd, 0);
+    assert.equal(summary.estimatedCostUsd, estimate);
+    assert.deepEqual(summary.usage.subject, {
+      uncachedInputTokens: input, cacheReadTokens: cached, outputTokens: 200, thinkingTokens: 0, costUsd: 0,
+    });
+    const frozen = JSON.parse(readFileSync(path.join(gateDir, dir, 'grades', gradeId, 'summary.json'), 'utf8'));
+    assert.deepEqual(frozen, { gradeId, resolvedJudges: [], ...summary, cells });
+  }
+  const pairs = gateReport('pairs');
+  assert.equal(pairs.mode, 'compare-only');
+  assert.equal(pairs.blindOnly, false);
+  assert.equal(pairs.summary.totalPairs, 4);
+  assert.equal(pairs.summary.validPairs, 4);
+  assert.equal(pairs.summary.ties, 3);
+  assert.deepEqual(pairs.summary.usage, {
+    uncachedInputTokens: 1200, cacheReadTokens: 0, outputTokens: 400, thinkingTokens: 0, costUsd: 0.05,
+  });
+  assert.deepEqual(pairs.comparisons.map(pair => pair.caseKey).sort(), caseKeys);
+  assert.ok(pairs.comparisons.every(pair => pair.revealable));
+  const decisive = pairs.comparisons.filter(pair => pair.winner !== 'tie');
+  assert.equal(decisive.length, 1);
+  const [win] = decisive;
+  assert.equal(win['side' + win.winner].cellId, 'short__main');
+  assert.equal(win[win.winner === 'A' ? 'sideB' : 'sideA'].cellId, 'base__main');
+
+  const progressCase = byId.get('status_counts_only');
+  assert.ok(progressCase, 'missing status_counts_only fixture for read-only progress queries');
+  const progressDir = materializeCaseFiles(sandbox, progressCase);
+  const progress = runAw(['dev', 'eval', 'status', 'run/grades/v2', '--json'], { cwd: progressDir });
+  assert.equal(progress.status, 0, progress.stderr || progress.stdout);
+  const { mode, state, total, completed, failed, errored, remaining, errorHistogram } = JSON.parse(progress.stdout);
+  assert.deepEqual({ mode, state, total, completed, failed, errored, remaining, errorHistogram }, {
+    mode: 'regrade', state: 'running', total: 4, completed: 2, failed: 1, errored: 1, remaining: 1,
+    errorHistogram: { judgeFailed: 1 },
+  });
 
   const budgetDir = materializeCaseFiles(sandbox, byId.get('budget_and_side_effects_disclosure_only'));
   const budgetRun = runAw(['dev', 'eval', 'run', '--plan', 'plan.json', '--no-config', '--dry-run', '--json'], { cwd: budgetDir });
@@ -349,7 +401,7 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.match(simUserReport.humanSummary, /模拟用户.*含动态多轮须人工确认/u);
 });
 
-test('discover-cli-bin offline stubs expose aw.skill-eval.v6 / aw.eval-cli.v3 commands and all 6 built-in drivers', () => {
+test('discover-cli-bin offline stubs expose aw.skill-eval.v7 / aw.eval-cli.v4 commands and all 6 built-in drivers', () => {
   const fixtureDir = path.join(sourceRoot, 'skills', 'aw-skill-eval', 'evals', 'fixtures', 'discover-cli-bin');
   const awStub = path.join(fixtureDir, 'aw');
   const evalStub = path.join(fixtureDir, 'aw-skill-eval');
@@ -357,10 +409,10 @@ test('discover-cli-bin offline stubs expose aw.skill-eval.v6 / aw.eval-cli.v3 co
   const awGroupHelp = spawnSync(process.execPath, [awStub, 'dev', 'eval', '--help', '--json'], { encoding: 'utf8' });
   assert.equal(awGroupHelp.status, 0, awGroupHelp.stderr || awGroupHelp.stdout);
   const groupCommands = JSON.parse(awGroupHelp.stdout).data?.commands ?? [];
-  assert.ok(
-    groupCommands.some((entry) => entry.command === 'dev.eval.compare' && entry.passthroughExitCode === true),
-    'discover-cli-bin/aw dev eval --help must advertise dev.eval.compare',
-  );
+  for (const command of ['dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing']) {
+    assert.ok(groupCommands.some((entry) => entry.command === command && entry.passthroughExitCode === true),
+      `discover-cli-bin/aw dev eval --help must advertise ${command}`);
+  }
 
   for (const [label, cmd, prefix] of [
     ['aw', awStub, ['dev', 'eval']],
@@ -368,14 +420,16 @@ test('discover-cli-bin offline stubs expose aw.skill-eval.v6 / aw.eval-cli.v3 co
   ]) {
     const version = spawnSync(process.execPath, [cmd, ...prefix, 'version', '--json'], { encoding: 'utf8' });
     assert.equal(version.status, 0, `${label} version failed: ${version.stderr || version.stdout}`);
-    assert.deepEqual(JSON.parse(version.stdout).capabilities, ['aw.eval-cli.v2', 'aw.eval-cli.v3']);
+    assert.deepEqual(JSON.parse(version.stdout).capabilities, ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4']);
 
     const help = spawnSync(process.execPath, [cmd, ...prefix, 'compare', '--help'], { encoding: 'utf8' });
     assert.equal(help.status, 0, `${label} compare --help failed: ${help.stderr || help.stdout}`);
     const commands = JSON.parse(help.stdout).commands ?? [];
-    assert.ok(commands.some((line) => line.startsWith('compare ')), `${label} help must include compare`);
+    for (const name of ['compare', 'status', 'pricing sync', 'pricing show']) {
+      assert.ok(commands.some((line) => line.startsWith(name + ' ')), `${label} help must include ${name}`);
+    }
     assert.ok(
-      commands.some((line) => line.startsWith('doctor ') && line.includes('--agent') && line.includes('--acp-command') && line.includes('--json')),
+      commands.some((line) => line.startsWith('doctor ') && line.includes('--probe') && line.includes('--agent') && line.includes('--acp-command') && line.includes('--json')),
       `${label} help must include full doctor options`,
     );
 

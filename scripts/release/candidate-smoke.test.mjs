@@ -156,7 +156,7 @@ test('installed entrypoints require a successful JSON version result matching th
     'const commands = ["cases validate","drivers inspect","doctor","run","report","regrade","compare"];',
     `if (process.argv.at(-2) === "compare" && !${supportsCompare}) commands.pop();`,
     `console.log(JSON.stringify(process.argv.includes('--help') ? { commands } : ${JSON.stringify({
-      name: names[1], version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'],
+      name: names[1], version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
     })}));`,
   ].join('\n'));
   await writeEngine(evalRoot, manifest.version);

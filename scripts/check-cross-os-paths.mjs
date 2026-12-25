@@ -153,13 +153,36 @@ function gitNullLines(tree) {
   return lines;
 }
 
+function hasSlashOnlyClass(pattern) {
+  let start = -1;
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern[i] === '\\') i++; // Skip escaped brackets and backslashes.
+    else if (pattern[i] === '[' && start < 0) start = i + 1;
+    else if (pattern[i] === ']' && start >= 0) {
+      if (/^(?:\\?\/)+$/u.test(pattern.slice(start, i))) return true;
+      start = -1;
+    }
+  }
+  return false;
+}
+
 function scanSource(source, fileRelative) {
   const waivers = new Map();
+  const slashOnlyLines = new Set();
   const tree = ts.createSourceFile(fileRelative, source, ts.ScriptTarget.Latest);
   // Let the parser resolve slash vs division and match each template substitution
   // to its closing brace. Only skip literal chunks, never the expressions inside.
   const literalEnds = new Map();
   function collectLiterals(node) {
+    if (ts.isRegularExpressionLiteral(node) && hasSlashOnlyClass(node.text)) {
+      slashOnlyLines.add(tree.getLineAndCharacterOfPosition(node.getStart(tree)).line);
+    } else if ((ts.isCallExpression(node) || ts.isNewExpression(node))
+      && ts.isIdentifier(node.expression) && node.expression.text === 'RegExp') {
+      const pattern = node.arguments?.[0];
+      if (pattern && ts.isStringLiteralLike(pattern) && hasSlashOnlyClass(pattern.text)) {
+        slashOnlyLines.add(tree.getLineAndCharacterOfPosition(pattern.getStart(tree)).line);
+      }
+    }
     if (ts.isRegularExpressionLiteral(node) || ts.isTemplateLiteralToken(node)
       || ts.isJsxText(node) || ts.isStringLiteral(node)) {
       const start = node.getStart(tree);
@@ -190,7 +213,7 @@ function scanSource(source, fileRelative) {
     cursor = scanner.getTextPos();
   }
   // Split only after scanning: U+2028 and U+2029 are legal inside quoted strings.
-  return { gitLines: gitNullLines(tree), codeLines: (output + source.slice(cursor)).split(/\r\n?|[\n\u2028\u2029]/u), waivers };
+  return { gitLines: gitNullLines(tree), slashOnlyLines, codeLines: (output + source.slice(cursor)).split(/\r\n?|[\n\u2028\u2029]/u), waivers };
 }
 
 function isCalendarDate(value) {
@@ -267,7 +290,7 @@ function tempDirSuggestion(fileRelative, tempScope) {
 }
 
 function inspectFile(fileRelative, source, today) {
-  const { gitLines, codeLines, waivers } = scanSource(source, fileRelative);
+  const { gitLines, slashOnlyLines, codeLines, waivers } = scanSource(source, fileRelative);
   const findings = [];
   const tempScope = tempDirScope(fileRelative);
   const waived = new Set();
@@ -284,6 +307,15 @@ function inspectFile(fileRelative, source, today) {
     const line = codeLines[index];
     const lineNumber = index + 1;
     if (waived.has(index)) continue;
+
+    if (slashOnlyLines.has(index)) {
+      findings.push({
+        file: fileRelative,
+        line: lineNumber,
+        rule: 'slash-only-char-class',
+        message: String.raw`This character class matches only '/'. Use [\\/] for cross-OS paths or \/ for a POSIX-only slash.`,
+      });
+    }
 
     if (tempScope) {
       for (const call of line.matchAll(/\bmkdtemp(?:Sync)?\s*\(/gu)) {

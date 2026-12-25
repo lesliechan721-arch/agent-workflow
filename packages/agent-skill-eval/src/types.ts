@@ -8,6 +8,12 @@ export type IsolationLevel = 'strict' | 'project-only' | 'host-shared';
 export type ObservabilityLevel = 'complete' | 'partial' | 'none';
 export type JudgeSafetyLevel = 'zero-tool-enforced' | 'os-readonly-enforced' | 'advisory' | 'none';
 
+export interface EffectiveEndpointSummary {
+  readonly provider: string | null;
+  readonly channel: 'api-key' | 'oauth' | 'local-proxy' | 'unknown';
+  readonly baseUrlHost: string | null;
+}
+
 export interface EvalJudgeIdentity {
   readonly driver: EvalDriverId;
   readonly acpPreset?: AcpPresetId;
@@ -75,7 +81,11 @@ export type EvalDriverEvent =
     }
   | {
       type: 'usage';
+      /** Read only from pre-normalization frozen usage. */
       inputTokens?: number;
+      uncachedInputTokens?: number;
+      estimatedCostUsd?: number | null;
+      pricingChannel?: 'billed' | 'quota-equivalent' | 'unpriced';
       outputTokens?: number;
       thinkingTokens?: number;
       cacheReadTokens?: number;
@@ -403,6 +413,8 @@ export type EvalTarget = {
 };
 
 export interface EvalJudgingOptions {
+  resume?: string;
+  retryErrors?: boolean;
   concurrency?: number;
   judge?: EvalAgentRef;
   allowPartial?: boolean;
@@ -413,6 +425,8 @@ export interface EvalJudgingOptions {
 
 export interface EvalRunPlanV1 {
   schemaVersion: 'aw.eval-plan.v1';
+  metrics?: { primary?: 'itt' | 'valid'; baselineVariant?: string };
+  failFastConsecutiveErrors?: number;
   suite: string | string[];
   filter?: { caseKeys?: readonly string[]; splits?: readonly string[]; tags?: readonly string[] };
   variants: Array<{ id: string; label?: string; subject: SubjectVariantSpec }>;
@@ -425,6 +439,30 @@ export interface EvalRunPlanV1 {
   userSimulator?: string | EvalAgentRef;
   grader?: { defaultJudge?: EvalAgentRef | string; allowUnrestrictedJudge?: boolean };
 }
+export interface CaseSummaryMetrics {
+  plannedCount: number;
+  completedCount: number;
+  completionRate: number | null;
+  ittPassRate: number | null;
+  validPassRate: number | null;
+  baselineIttDelta?: number | null;
+  dropGeTwoThirds?: boolean;
+}
+
+export type CompareBreakdownDimension = 'suite' | 'tag' | 'explicitSkill';
+export interface CompareBreakdownRow {
+  dimension: CompareBreakdownDimension;
+  key: string;
+  totalPairs: number;
+  validPairs: number;
+  winsA: number;
+  winsB: number;
+  ties: number;
+  errorPairs: number;
+  netWinRate: number | null;
+  signTestPValue: number | null;
+}
+
 export interface EvalConfiguredAgentRef {
   readonly driver: EvalDriverId;
   readonly acpPreset?: ConfiguredAcpPresetId; // 严禁 'custom' / acpCommand / extraArgs
@@ -432,7 +470,14 @@ export interface EvalConfiguredAgentRef {
   readonly effort?: string; // /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 }
 
+export interface EvalModelPricingRate {
+  readonly inputPerMillionUsd: number;
+  readonly cacheReadPerMillionUsd?: number;
+  readonly outputPerMillionUsd: number;
+  readonly thinkingPerMillionUsd?: number;
+}
 export interface EvalUserConfigV1 {
+  readonly pricingOverrides?: Readonly<Record<string, EvalModelPricingRate>>;
   readonly schemaVersion: 'aw.eval-config.v1';
   readonly defaultJudge?: string | EvalConfiguredAgentRef;
   readonly judges?: Readonly<Record<string, EvalConfiguredAgentRef & { readonly label?: string }>>;
@@ -451,6 +496,8 @@ export interface EvalUserConfigV1 {
 }
 export interface EvalWarning {
   readonly code:
+    | 'effortUnset'
+    | 'pricingFetchFailed'
     | 'targetTierMismatch'
     | 'stopPolicyMayCauseUnscored'
     | 'applicableVariantsEmptyMatch'
@@ -460,6 +507,7 @@ export interface EvalWarning {
     | 'readonlyAgentEnforcementRequired'
     | 'caseExecutionModified'
     | 'missingFrozenTrial'
+    | 'incompleteFrozenRun'
     | 'missingUserSimulator'
     | 'simulatorSafetyInsufficient'
     | 'hostIsolationConflict'
@@ -476,10 +524,12 @@ export interface EvalWarning {
 }
 
 export interface EvalDryRunReportV1 {
+  readonly willFetchPricingCache?: boolean;
   readonly schemaVersion: 'aw.eval-dry-run.v1';
   readonly mode: 'run' | 'regrade' | 'compare';
   readonly userSimulator?: {
     readonly agent?: EvalAgentRef;
+    readonly effectiveEndpoint?: EffectiveEndpointSummary;
     readonly judgeSafety: JudgeSafetyLevel | 'missing';
     readonly isolation?: IsolationLevel;
     readonly blocked: boolean;
@@ -535,6 +585,7 @@ export interface EvalDryRunReportV1 {
     readonly id: string;
     readonly materializationPlatform: PlatformTarget;
     readonly agent: EvalAgentRef;
+    readonly effectiveEndpoint?: EffectiveEndpointSummary;
     readonly isolation: {
       readonly level: IsolationLevel;
       readonly strictRequested: boolean;
@@ -547,6 +598,7 @@ export interface EvalDryRunReportV1 {
     readonly source: 'cli' | 'check' | 'plan' | 'config' | 'missing';
     readonly ref?: string;
     readonly agent?: EvalAgentRef;
+    readonly effectiveEndpoint?: EffectiveEndpointSummary;
     readonly judgeSafety: JudgeSafetyLevel | 'missing';
     readonly readonlyFsEnforced: 'enforced' | 'none';
     readonly requiresReadonlyAgent: boolean;
@@ -567,6 +619,7 @@ export interface BlindPairOrderResult {
 }
 
 export interface AnonymousComparisonPair {
+  readonly usage?: Usage;
   readonly pairId: string;
   readonly caseKey: string;
   readonly caseTitle?: string;

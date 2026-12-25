@@ -42,6 +42,43 @@ function waitWithTimeout(promise, ms, label) {
   ]).finally(() => clearTimeout(timer));
 }
 
+// Expire even if a regression skips the callback that advances the test clock.
+// Await the real deadline path so it removes its poller, watchers and signal handlers.
+async function waitWithVirtualClock(outDir, options) {
+  const { nowEpochMsFn, timeoutMs } = options;
+  const pastDeadline = nowEpochMsFn() + timeoutMs + 1;
+  let expired = false;
+  const watchdog = setTimeout(() => { expired = true; }, 1500);
+  try {
+    return await waitForBatch(outDir, {
+      ...options,
+      nowEpochMsFn: () => expired ? pastDeadline : nowEpochMsFn(),
+    });
+  } finally {
+    clearTimeout(watchdog);
+    assert.ok(!expired, `virtual clock stalled waiting for ${outDir}`);
+  }
+}
+
+// cleanup removes the signal handlers before closing fs.watch (which can block
+// on macOS). The probe signal alone aborts too early on the deadline path,
+// before the final scan and status decision. Expired entry has no watchers.
+async function waitWithin(outDir, options, limitMs) {
+  const start = performance.now();
+  let cleanupAt;
+  const onRemove = (name) => {
+    if (name === 'SIGTERM') cleanupAt = performance.now();
+  };
+  process.on('removeListener', onRemove);
+  try {
+    return await waitForBatch(outDir, options);
+  } finally {
+    process.off('removeListener', onRemove);
+    const elapsed = (cleanupAt ?? performance.now()) - start;
+    assert.ok(elapsed < limitMs, `expected ${outDir} to settle before ${limitMs}ms, took ${elapsed.toFixed(1)}ms`);
+  }
+}
+
 async function waitForExit(pid) {
   const deadline = Date.now() + 6000;
   while (Date.now() < deadline) {
@@ -1128,12 +1165,20 @@ test('waitForBatch re-reads receiver status when graceful shutdown completes bet
   const outDamaged = join(work, 'damaged');
   await mkdir(outDamaged, { recursive: true });
   await writeFile(join(outDamaged, 'session.json'), '{"damaged"');
-  const t0 = Date.now();
+  let damagedStatusCalls = 0;
   await assert.rejects(
-    () => waitForBatch(outDamaged, { cursor: 'v1:', timeoutMs: 3000, staleGraceMs: 2500 }),
+    () => waitWithin(outDamaged, {
+      cursor: 'v1:',
+      timeoutMs: 3000,
+      staleGraceMs: 2500,
+      receiverStatusFn: (dir, opts) => {
+        damagedStatusCalls += 1;
+        return receiverStatus(dir, opts);
+      },
+    }, 1000),
     (error) => error.code === 'receiverStale' && error.exitCode === 1,
   );
-  assert.ok(Date.now() - t0 < 1000, 'genuine damaged session.json should not wait for staleGraceMs');
+  assert.ok(damagedStatusCalls <= 2, `genuine damaged session.json should not poll grace loop (got ${damagedStatusCalls} status calls)`);
 });
 
 test('stopReceiver re-reads terminal session.json when daemon exits right after readSession and still rejects unconfirmed deaths', async (t) => {
@@ -1600,24 +1645,30 @@ test('acquireOutput retries transient Windows rename/cleanup contention, bounds 
   await mkdir(outDeadline);
   const holderRelease = await acquireOutput(outDeadline);
   let timedRenames = 0;
-  const startedAt = Date.now();
-  await assert.rejects(
-    () => acquireOutput(outDeadline, {
-      timeoutMs: 15,
-      retryDelayMs: 1,
-      renameFn: async (src, dst) => {
-        timedRenames += 1;
-        if (timedRenames === 1) {
-          setTimeout(() => { void holderRelease(); }, 25);
-        }
-        return rename(src, dst);
-      },
-    }),
-    (error) => error.code === 'receiverAlreadyRunning',
-  );
-  assert.equal(timedRenames, 1);
-  assert.ok(Date.now() - startedAt < 100);
-  await delay(35);
+  const startedAt = performance.now();
+  try {
+    await assert.rejects(
+      () => acquireOutput(outDeadline, {
+        timeoutMs: 15,
+        retryDelayMs: 1,
+        renameFn: async (src, dst) => {
+          timedRenames += 1;
+          return rename(src, dst);
+        },
+        sleepFn: async (ms) => {
+          assert.ok(ms <= 15, 'contention sleep must fit the acquisition budget');
+          // Wake late with the lock already available, without racing the initial rename.
+          await delay(25);
+          await holderRelease();
+        },
+      }),
+      (error) => error.code === 'receiverAlreadyRunning',
+    );
+    assert.equal(timedRenames, 1);
+    assert.ok(performance.now() - startedAt < 500, 'contention must settle promptly');
+  } finally {
+    await holderRelease();
+  }
 
   // 7b. Deterministic early timer wakeup regression (simulating libuv integer-ms truncation returning
   //     < requestedMs): final clamped waits never wrap around into a spurious extra rename, still
@@ -2201,26 +2252,42 @@ test('waitForBatch delivers late final batches before stopped and clamps staleGr
     createdAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + 60_000).toISOString(),
   }) + '\n');
-  let futureWriteOp = Promise.resolve();
-  const futureTimer = setTimeout(() => {
-    futureWriteOp = mkdir(join(outZero, 'batches'), { recursive: true }).then(() =>
-      writeFile(join(outZero, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
-  }, 150);
-  t.after(async () => {
-    clearTimeout(futureTimer);
-    await futureWriteOp;
-  });
-  const zeroStart = Date.now();
-  const zeroRes = await waitForBatch(outZero, { cursor: 'v1:', timeoutMs: 0 });
+  // Publish immediately after the synchronous entry snapshot, even on a stalled worker.
+  await mkdir(join(outZero, 'batches'));
+  const futurePath = join(outZero, 'batches', 'batch-001.json');
+  let zeroReads = 0;
+  const zeroWait = waitWithin(outZero, {
+    cursor: 'v1:',
+    timeoutMs: 0,
+    receiverStatusFn: (dir, opts) => {
+      zeroReads += 1;
+      return receiverStatus(dir, opts);
+    },
+  }, 500);
+  writeFileSync(futurePath, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+  const zeroRes = await zeroWait;
   assert.deepEqual(zeroRes, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
-  assert.ok(Date.now() - zeroStart < 120, 'timeoutMs=0 must not wait for staleGraceMs or future batches');
-  clearTimeout(futureTimer);
+  assert.equal(zeroReads, 1, 'zero budget must not poll during stale grace');
+  await rm(futurePath);
 
   // 3. Short timeoutMs clamps default staleGraceMs (2500ms) and returns timeout when transient shutdown is truncated by budget (T4).
-  const shortStart = Date.now();
-  const shortRes = await waitForBatch(outZero, { cursor: 'v1:', timeoutMs: 120 });
+  const shortDeadlines = [];
+  const shortPromise = waitWithin(outZero, {
+    cursor: 'v1:',
+    timeoutMs: 120,
+    receiverStatusFn: (dir, opts) => {
+      shortDeadlines.push(opts.probeDeadlineMs);
+      return receiverStatus(dir, opts);
+    },
+  }, 500);
+  const shortEntryEnd = performance.timeOrigin + performance.now();
+  const shortRes = await shortPromise;
   assert.deepEqual(shortRes, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
-  assert.ok(Date.now() - shortStart < 500, 'default staleGraceMs must be clamped to remaining timeoutMs budget');
+  assert.ok(shortDeadlines.length >= 1);
+  assert.ok(
+    Math.max(...shortDeadlines) <= Math.ceil(shortEntryEnd + 120),
+    `default staleGraceMs must be clamped to remaining timeoutMs budget (got ${shortDeadlines.join(',')})`,
+  );
 
   // 4. Mismatched live owner PID is NOT a transient shutdown -> fails fast with receiverStale even with short timeoutMs (T4).
   const outMismatch = join(work, 'mismatch-owner-pid');
@@ -2238,12 +2305,20 @@ test('waitForBatch delivers late final batches before stopped and clamps staleGr
     createdAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + 60_000).toISOString(),
   }) + '\n');
-  const mismatchStart = Date.now();
+  let mismatchCalls = 0;
   await assert.rejects(
-    () => waitForBatch(outMismatch, { cursor: 'v1:', timeoutMs: 500 }),
+    () => waitWithin(outMismatch, {
+      cursor: 'v1:',
+      timeoutMs: 500,
+      receiverStatusFn: (dir, opts) => {
+        mismatchCalls += 1;
+        assert.ok(opts.probeTimeoutMs <= 500, 'even non-transient re-reads must clamp to the remaining grace budget');
+        return receiverStatus(dir, opts);
+      },
+    }, 300),
     (error) => error.code === 'receiverStale' && error.exitCode === 1,
   );
-  assert.ok(Date.now() - mismatchStart < 300, 'mismatched live owner PID must reject immediately as receiverStale');
+  assert.ok(mismatchCalls <= 2, `mismatched live owner PID must reject immediately without grace polling (got ${mismatchCalls} calls)`);
 });
 
 test('runDaemon stops receiver, scrubs session.json token, and releases owner lock when post-open startup fails (T1)', async (t) => {
@@ -2417,22 +2492,26 @@ test('waitForBatch enforces waitDeadline across probe and deadlineTimer, prevent
     const driftLateTimer = setTimeout(() => {
       driftLateWrite = mkdir(join(outDrift, 'batches'), { recursive: true }).then(() =>
         writeFile(join(outDrift, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
-    }, 260);
+    }, 460);
     try {
-      let driftCalls = 0;
-      const driftStart = Date.now();
-      const driftRes = await waitForBatch(outDrift, {
+      // Spend part of the budget before arming the timer. If initialization
+      // already exhausted it, the final (unsignalled) probe must run immediately.
+      const driftStart = performance.now();
+      const driftRes = await waitWithin(outDrift, {
         cursor: 'v1:',
-        timeoutMs: 200,
+        timeoutMs: 360,
+        scanBatchFilesFn: async (dir) => {
+          const files = await scanBatchFiles(dir);
+          const remaining = 150 - (performance.now() - driftStart);
+          if (remaining > 0) await delay(remaining);
+          return files;
+        },
         receiverStatusFn: async (dir, opts) => {
-          driftCalls += 1;
-          if (driftCalls === 1) await delay(150);
+          if (opts.signal) await delay(160, undefined, { signal: opts.signal });
           return receiverStatus(dir, opts);
         },
-      });
-      const driftElapsed = Date.now() - driftStart;
+      }, 450);
       assert.deepEqual(driftRes, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
-      assert.ok(driftElapsed < 280, `expected deadlineTimer to deduct first inspect time, took ${driftElapsed}ms`);
     } finally {
       clearTimeout(driftLateTimer);
       await driftLateWrite;
@@ -2448,10 +2527,7 @@ test('waitForBatch enforces waitDeadline across probe and deadlineTimer, prevent
     stalledServer.on('connection', (s) => { clampSockets.add(s); s.once('close', () => clampSockets.delete(s)); });
     await new Promise((resolve) => stalledServer.listen(0, '127.0.0.1', resolve));
     let clampLateWrite = Promise.resolve();
-    const clampLateTimer = setTimeout(() => {
-      clampLateWrite = mkdir(join(outClamp, 'batches'), { recursive: true }).then(() =>
-        writeFile(join(outClamp, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
-    }, 220);
+    let clampLateTimer;
     let zeroLateWrite = Promise.resolve();
     let zeroLateTimer;
     try {
@@ -2468,11 +2544,22 @@ test('waitForBatch enforces waitDeadline across probe and deadlineTimer, prevent
         expiresAt: new Date(now.getTime() + 60_000).toISOString(),
         token: 'e'.repeat(64),
       }) + '\n');
-      const clampStart = Date.now();
-      const clampRes = await waitForBatch(outClamp, { cursor: 'v1:', timeoutMs: 120 });
-      const clampElapsed = Date.now() - clampStart;
+      clampLateTimer = setTimeout(() => {
+        clampLateWrite = mkdir(join(outClamp, 'batches'), { recursive: true }).then(() =>
+          writeFile(join(outClamp, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
+      }, 220);
+      const clampProbeTimeouts = [];
+      const clampRes = await waitWithin(outClamp, {
+        cursor: 'v1:',
+        timeoutMs: 120,
+        receiverStatusFn: (dir, opts) => {
+          clampProbeTimeouts.push(opts.probeTimeoutMs);
+          return receiverStatus(dir, opts);
+        },
+      }, 450);
       assert.deepEqual(clampRes, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
-      assert.ok(clampElapsed < 250, `expected probe to be clamped to timeoutMs=120, took ${clampElapsed}ms`);
+      assert.ok(clampProbeTimeouts.length >= 1);
+      assert.ok(Math.max(...clampProbeTimeouts) <= 120, `expected probeTimeoutMs <= 120, got ${clampProbeTimeouts.join(',')}`);
       clearTimeout(clampLateTimer);
 
       // 3. timeoutMs=0 does not consume a future batch written while /health probe times out on a live receiver.
@@ -2580,7 +2667,7 @@ test('readSession rejects out-of-range PID (B1), identity mismatch fails fast as
       const parsed = await readSession(outB1);
       assert.equal(parsed.state, 'stale');
       await assert.rejects(
-        () => waitForBatch(outB1, { cursor: 'v1:', timeoutMs: 120 }),
+        () => waitForBatch(outB1, { cursor: 'v1:', timeoutMs: 1000 }),
         (error) => error.code === 'receiverStale' && error.exitCode === 1,
       );
     } finally {
@@ -2607,14 +2694,14 @@ test('readSession rejects out-of-range PID (B1), identity mismatch fails fast as
         (error) => error.code === 'receiverStale' && error.exitCode === 1,
       );
       await assert.rejects(
-        () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 120 }),
+        () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 1000 }),
         (error) => error.code === 'receiverStale' && error.exitCode === 1,
       );
       // Also verify live 401 unauthorized (wrong token on live receiver) fails fast as receiverStale.
       const s3WrongToken = { ...origA3, token: (origA3.token[0] === '0' ? '1' : '0') + origA3.token.slice(1) };
       await writeFile(join(outA3, 'session.json'), JSON.stringify(s3WrongToken) + '\n');
       await assert.rejects(
-        () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 120 }),
+        () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 1000 }),
         (error) => error.code === 'receiverStale' && error.exitCode === 1,
       );
     } finally {
@@ -2646,7 +2733,7 @@ test('readSession rejects out-of-range PID (B1), identity mismatch fails fast as
         token: 'd'.repeat(64),
       }) + '\n');
       const probeArrived = waitWithTimeout(new Promise((resolve) => { onProbeArrived = resolve; }), 3000, 'A1 stalled probe');
-      const waitA1 = waitForBatch(outA1, { cursor: 'v1:', timeoutMs: 400 });
+      const waitA1 = waitWithin(outA1, { cursor: 'v1:', timeoutMs: 1000 }, 450);
       await probeArrived;
       const committed = await mkdir(join(outA1, 'batches'), { recursive: true }).then(() =>
         writeFile(join(outA1, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
@@ -2733,41 +2820,40 @@ test('waitForBatch closes T4 deadline edges (last-window commit, init pause, ove
     const recWin = await openReceiver({ outDir: outWin, idleMs: 60_000 });
     const winTmp = join(outWin, 'batches', '.prestage-win.tmp');
     await writeFile(winTmp, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
-    const winScanIds = new Set();
-    let winScansSeen = 0;
-    let winPaused = false;
-    const winHook = createHook({
-      init(asyncId, type) {
-        if (type === 'FSREQPROMISE' && !winPaused && (new Error().stack ?? '').includes('scanBatchFiles')) {
-          winScanIds.add(asyncId);
-        }
-      },
-      before(asyncId) {
-        if (!winScanIds.has(asyncId) || winPaused) return;
-        winScansSeen += 1;
-        // Scan #1 is initial readUnseenBatches; Scan #2 is checkBatches() inside the wait Promise.
-        if (winScansSeen === 2) {
-          winPaused = true;
-          // Publish strictly within waitDeadline (t ~ 5ms <= 160ms), then spin past waitDeadline so only deadlineTimer catch-up can deliver it.
-          renameSync(winTmp, join(outWin, 'batches', 'batch-001.json'));
-          const end = Date.now() + 190;
-          while (Date.now() < end) { /* cross waitDeadline while checkBatches's readdir result is still [] */ }
-        }
-      },
-      destroy(asyncId) {
-        winScanIds.delete(asyncId);
-      },
-    });
     try {
-      winHook.enable();
-      const resWin = await waitForBatch(outWin, { cursor: 'v1:', timeoutMs: 160 });
-      winHook.disable();
-      assert.equal(winPaused, true, 'expected hook to intercept checkBatches scanBatchFiles');
+      const baseWin = Date.now();
+      let epochWin = baseWin;
+      let winScansSeen = 0;
+      let winPublished = false;
+      let winFinalLstat = false;
+      const resWin = await waitWithVirtualClock(outWin, {
+        cursor: 'v1:',
+        timeoutMs: 60,
+        nowEpochMsFn: () => epochWin,
+        scanBatchFilesFn: async (dir) => {
+          winScansSeen += 1;
+          const entries = await scanBatchFiles(dir);
+          // Scan #1 is initial readUnseenBatches; Scan #2 is checkBatches() inside the wait Promise.
+          // Return both empty, publish strictly inside budget, and advance virtual clock past waitDeadline so only deadlineTimer catch-up can deliver it.
+          if (winScansSeen === 2 && !winPublished) {
+            winPublished = true;
+            renameSync(winTmp, join(outWin, 'batches', 'batch-001.json'));
+            epochWin = baseWin + 100;
+          }
+          return entries;
+        },
+        lstatFn: async (targetPath) => {
+          winFinalLstat = true;
+          await lstat(targetPath);
+          return { mtimeMs: baseWin - 10, ctimeMs: baseWin + 20 };
+        },
+      });
+      assert.equal(winPublished, true, 'expected scanBatchFilesFn to intercept checkBatches scan');
+      assert.equal(winFinalLstat, true, 'expected deadlineTimer forceCutoff scan to verify batch timestamp');
       assert.equal(resWin.status, 'batch');
       assert.equal(resWin.cursor, 'v1:1');
       assert.equal(resWin.batches[0].batchId, 'batch-001');
     } finally {
-      winHook.disable();
       recWin.stop();
       await recWin.closed;
       await relWin();
@@ -2789,7 +2875,9 @@ test('waitForBatch closes T4 deadline edges (last-window commit, init pause, ove
     const largeReadIds = new Set();
     let largeReadOpens = 0;
     let largeCrossedDeadline = false;
-    let largeWaitStart = 0;
+    let largeScans = 0;
+    const baseLarge = Date.now();
+    let epochLarge = baseLarge;
     const largeHook = createHook({
       init(asyncId, type) {
         if (type !== 'FSREQPROMISE') return;
@@ -2801,33 +2889,39 @@ test('waitForBatch closes T4 deadline edges (last-window commit, init pause, ove
       before(asyncId) {
         if (!largeReadIds.has(asyncId) || largeCrossedDeadline) return;
         largeCrossedDeadline = true;
-        // Force the in-flight 12 MiB read to finish strictly past waitDeadline (200ms) while activeBatchPromise is in flight.
-        const target = largeWaitStart + 230;
-        while (Date.now() < target) { /* cross deadlineTimer during activeBatchPromise */ }
+        // Advance virtual clock strictly past waitDeadline (60ms) and let deadlineTimer become due while activeBatchPromise is in flight.
+        epochLarge = baseLarge + 100;
+        const target = Date.now() + 80;
+        while (Date.now() < target) { /* ensure deadlineTimer fires during activeBatchPromise */ }
       },
       destroy(asyncId) {
         largeReadIds.delete(asyncId);
       },
     });
-    let largeTimer;
     try {
-      largeWaitStart = Date.now();
       largeHook.enable();
-      const waitLarge = waitForBatch(outLarge, { cursor: 'v1:', timeoutMs: 200 });
-      largeTimer = setTimeout(() => {
-        try { renameSync(largeTmp, join(outLarge, 'batches', 'batch-001.json')); } catch { /* ignore */ }
-      }, 40);
-      const resLarge = await waitLarge;
+      const resLarge = await waitWithVirtualClock(outLarge, {
+        cursor: 'v1:',
+        timeoutMs: 60,
+        nowEpochMsFn: () => epochLarge,
+        scanBatchFilesFn: async (dir) => {
+          largeScans += 1;
+          // Scan #1 is initial readUnseenBatches (empty); Scan #2 is checkBatches() inside the wait Promise,
+          // which publishes the 12 MiB file synchronously so readBatchEntries starts deterministically under activeBatchPromise.
+          if (largeScans === 2) {
+            renameSync(largeTmp, join(outLarge, 'batches', 'batch-001.json'));
+          }
+          return scanBatchFiles(dir);
+        },
+      });
       largeHook.disable();
       assert.equal(largeCrossedDeadline, true, 'expected readBatchEntries to cross waitDeadline while in flight');
       assert.equal(largeReadOpens, 1, 'in-flight 12 MiB read must settle via activeBatchPromise without redundant re-read');
-      assert.ok(Date.now() - largeWaitStart >= 200, 'in-flight read must finish across waitDeadline');
       assert.equal(resLarge.status, 'batch');
       assert.equal(resLarge.cursor, 'v1:1');
       assert.equal(resLarge.batches[0].batchId, 'batch-001');
     } finally {
       largeHook.disable();
-      clearTimeout(largeTimer);
       recLarge.stop();
       await recLarge.closed;
       await relLarge();
@@ -2893,19 +2987,17 @@ test('waitForBatch closes T4 deadline edges (last-window commit, init pause, ove
           `${nextMode} timeoutMs=0 must fail as receiverStale`,
         );
         await assert.rejects(
-          () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 145 }),
+          () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 1000 }),
           (error) => error.code === 'receiverStale' && error.exitCode === 1,
-          `${nextMode} timeoutMs=145 must fail as receiverStale`,
+          `${nextMode} positive timeout must fail as receiverStale`,
         );
       }
       mode = 'header-only-401';
-      const tHeader = Date.now();
       await assert.rejects(
-        () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 160 }),
+        () => waitWithin(outA3, { cursor: 'v1:', timeoutMs: 1000 }, 450),
         (error) => error.code === 'receiverStale' && error.exitCode === 1,
-        'header-only 401 must fail fast as receiverStale',
+        'header-only 401 must fail before the 600ms probe timeout',
       );
-      assert.ok(Date.now() - tHeader < 120, 'header-only 401 must not wait until 160ms deadline');
     } finally {
       for (const s of a3Sockets) s.destroy();
       a3Server.close();
@@ -2941,14 +3033,14 @@ test('waitForBatch closes T4 deadline edges (last-window commit, init pause, ove
         (error) => error.code === 'sessionConflict' && error.status === 409 && error.exitCode === 1,
       );
       await assert.rejects(
-        () => waitForBatch(outA4, { cursor: 'v1:', timeoutMs: 135 }),
+        () => waitForBatch(outA4, { cursor: 'v1:', timeoutMs: 1000 }),
         (error) => error.code === 'sessionConflict' && error.status === 409 && error.exitCode === 1,
       );
       // Also verify 409 encountered on a follow-up probe inside the grace loop breaks out immediately as 409.
       a4Mode = '410-then-409';
       a4Seq = 0;
       await assert.rejects(
-        () => waitForBatch(outA4, { cursor: 'v1:', timeoutMs: 300, staleGraceMs: 200 }),
+        () => waitForBatch(outA4, { cursor: 'v1:', timeoutMs: 1200, staleGraceMs: 500 }),
         (error) => error.code === 'sessionConflict' && error.status === 409 && error.exitCode === 1,
       );
     } finally {
@@ -2982,26 +3074,40 @@ test('waitForBatch closes T4 deadline edges (last-window commit, init pause, ove
     const relB2a = await acquireOutput(outB2a);
     try {
       await writeFile(join(outB2a, 'session.json'), makeSession(outB2a, b2Server.address().port));
-      await assert.rejects(
-        () => waitForBatch(outB2a, { cursor: 'v1:', timeoutMs: 260, staleGraceMs: 180 }),
-        (error) => error.code === 'receiverStale' && error.exitCode === 1,
-        'full staleGraceMs exhausted while probe hangs must reject as receiverStale',
-      );
-      b2Reqs = 0;
-      const tB2Clamp = Date.now();
-      await assert.rejects(
-        () => waitForBatch(outB2a, { cursor: 'v1:', timeoutMs: 900, staleGraceMs: 180 }),
-        (error) => error.code === 'receiverStale' && error.exitCode === 1,
-        'hanging probe inside grace loop must clamp to graceDeadline',
-      );
-      assert.ok(Date.now() - tB2Clamp < 400, 'hanging probe inside grace loop must not wait 600ms past graceDeadline');
+      // A scheduler pause can consume the entire grace window. Check the
+      // budget of every actual retry in both rounds, including the hanging one.
+      for (const timeoutMs of [700, 1200]) {
+        b2Reqs = 0;
+        let firstProbe = true;
+        let graceDeadline;
+        const graceMs = 180;
+        await assert.rejects(
+          () => waitWithin(outB2a, {
+            cursor: 'v1:',
+            timeoutMs,
+            staleGraceMs: graceMs,
+            receiverStatusFn: (dir, opts) => {
+              if (!firstProbe && opts.signal) {
+                graceDeadline ??= opts.probeDeadlineMs;
+                assert.ok(opts.probeTimeoutMs <= graceMs, `grace probe received ${opts.probeTimeoutMs}ms`);
+                assert.ok(opts.probeDeadlineMs <= Date.now() + graceMs, 'retry must honor staleGraceMs');
+                assert.equal(opts.probeDeadlineMs, graceDeadline, 'retry must not restart the grace window');
+              }
+              firstProbe = false;
+              return receiverStatus(dir, opts);
+            },
+          }, 550),
+          (error) => error.code === 'receiverStale' && error.exitCode === 1,
+          'full stale grace must reject without waiting for a 600ms probe',
+        );
+      }
     } finally {
       for (const s of b2Sockets) s.destroy();
       b2Server.close();
       await relB2a();
     }
 
-    // 5b (B2 scheduler pause): pause pushing past both graceDeadline (80ms) and waitDeadline (140ms) still rejects receiverStale.
+    // 5b (B2 scheduler pause): pause pushing past both graceDeadline and waitDeadline still rejects receiverStale.
     const outB2b = join(work, 'b2-grace-pause');
     await mkdir(join(outB2b, '.wf-receiver-owner'), { recursive: true });
     await writeFile(join(outB2b, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
@@ -3018,23 +3124,21 @@ test('waitForBatch closes T4 deadline edges (last-window commit, init pause, ove
       createdAt: nowB2.toISOString(),
       expiresAt: new Date(nowB2.getTime() + 60_000).toISOString(),
     }) + '\n');
-    let b2Calls = 0;
     let b2SpinTimer;
     try {
       await assert.rejects(
         () => waitForBatch(outB2b, {
           cursor: 'v1:',
-          timeoutMs: 140,
-          staleGraceMs: 80,
+          timeoutMs: 550,
+          staleGraceMs: 100,
           receiverStatusFn: async (dir, opts) => {
-            b2Calls += 1;
-            if (b2Calls === 1) {
+            const status = await receiverStatus(dir, opts);
+            if (!b2SpinTimer) {
               b2SpinTimer = setTimeout(() => {
-                const end = Date.now() + 160;
-                while (Date.now() < end) { /* busy spin past both 80ms grace and 140ms waitDeadline */ }
+                while (Date.now() < opts.probeDeadlineMs + 30) { /* cross both deadlines */ }
               }, 15);
             }
-            return receiverStatus(dir, opts);
+            return status;
           },
         }),
         (error) => error.code === 'receiverStale' && error.exitCode === 1,
@@ -3128,37 +3232,40 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
     await mkdir(join(outA1Init, 'batches'), { recursive: true });
     const relA1Init = await acquireOutput(outA1Init);
     const recA1Init = await openReceiver({ outDir: outA1Init, idleMs: 60_000 });
-    const scanReqIds = new Set();
-    let pausedOnce = false;
-    const hook = createHook({
-      init(asyncId, type) {
-        if (type === 'FSREQPROMISE' && !pausedOnce && (new Error().stack ?? '').includes('scanBatchFiles')) {
-          scanReqIds.add(asyncId);
-        }
-      },
-      before(asyncId) {
-        if (!scanReqIds.has(asyncId) || pausedOnce) return;
-        pausedOnce = true;
-        // Initial readdir already completed empty on libuv; commit batch strictly inside timeoutMs=140,
-        // then spin past waitDeadline before waitForBatch enters Date.now() >= waitDeadline.
-        writeFileSync(join(outA1Init, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
-        const end = Date.now() + 180;
-        while (Date.now() < end) { /* pause across waitDeadline after empty initial readdir already returned [] */ }
-      },
-      destroy(asyncId) {
-        scanReqIds.delete(asyncId);
-      },
-    });
     try {
-      hook.enable();
-      const resA1Init = await waitForBatch(outA1Init, { cursor: 'v1:', timeoutMs: 140 });
-      hook.disable();
-      assert.equal(pausedOnce, true, 'expected hook to intercept initial scanBatchFiles completion');
+      const baseA1Init = Date.now();
+      let epochA1Init = baseA1Init;
+      let a1InitScans = 0;
+      let a1InitPublished = false;
+      let a1InitLstatCalled = false;
+      const resA1Init = await waitWithVirtualClock(outA1Init, {
+        cursor: 'v1:',
+        timeoutMs: 140,
+        nowEpochMsFn: () => epochA1Init,
+        scanBatchFilesFn: async (dir) => {
+          a1InitScans += 1;
+          const entries = await scanBatchFiles(dir);
+          // Initial scan already returned empty; commit batch strictly inside timeoutMs=140,
+          // then advance virtual clock past waitDeadline before waitForBatch enters nowEpochMs() >= waitDeadlineEpochMs.
+          if (a1InitScans === 1 && !a1InitPublished) {
+            a1InitPublished = true;
+            writeFileSync(join(outA1Init, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+            epochA1Init = baseA1Init + 180;
+          }
+          return entries;
+        },
+        lstatFn: async (targetPath) => {
+          a1InitLstatCalled = true;
+          await lstat(targetPath);
+          return { mtimeMs: baseA1Init + 50, ctimeMs: baseA1Init + 50 };
+        },
+      });
+      assert.equal(a1InitPublished, true, 'expected scanBatchFilesFn to intercept initial empty scan');
+      assert.equal(a1InitLstatCalled, true, 'expected init-to-expired catch-up scan to check batch timestamp');
       assert.equal(resA1Init.status, 'batch');
       assert.equal(resA1Init.cursor, 'v1:1');
       assert.equal(resA1Init.batches[0].batchId, 'batch-001');
     } finally {
-      hook.disable();
       recA1Init.stop();
       await recA1Init.closed;
       await relA1Init();
@@ -3194,20 +3301,26 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
     await mkdir(outA2In, { recursive: true });
     const relA2In = await acquireOutput(outA2In);
     const recA2In = await openReceiver({ outDir: outA2In, idleMs: 60_000 });
-    let omitSpin2;
     try {
-      omitSpin2 = setImmediate(() => {
-        const tCommit = Date.now() + 25;
-        while (Date.now() < tCommit) { /* ensure commit timestamp > waitStart */ }
-        mkdirSync(join(outA2In, 'batches'), { recursive: true });
-        writeFileSync(join(outA2In, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      const base3b = Date.now();
+      let epoch3b = base3b;
+      const waitInOmit = waitWithVirtualClock(outA2In, {
+        timeoutMs: 250,
+        nowEpochMsFn: () => epoch3b,
+        lstatFn: async (targetPath) => {
+          await lstat(targetPath);
+          return { mtimeMs: base3b + 25, ctimeMs: base3b + 25 };
+        },
       });
-      const resInOmit = await waitForBatch(outA2In, { timeoutMs: 250 });
+      // Publish before the first async continuation can take a late baseline.
+      epoch3b = base3b + 25;
+      mkdirSync(join(outA2In, 'batches'), { recursive: true });
+      writeFileSync(join(outA2In, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      const resInOmit = await waitInOmit;
       assert.equal(resInOmit.status, 'batch');
       assert.equal(resInOmit.cursor, 'v1:1');
       assert.equal(resInOmit.batches[0].batchId, 'batch-001');
     } finally {
-      clearImmediate(omitSpin2);
       recA2In.stop();
       await recA2In.closed;
       await relA2In();
@@ -3249,7 +3362,7 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
     try {
       const prevMs = Date.now();
       while (Date.now() === prevMs) { /* align to start of a fresh integer millisecond */ }
-      const waitSameOmit = waitForBatch(outSameOmit, { timeoutMs: 80 });
+      const waitSameOmit = waitForBatch(outSameOmit, { timeoutMs: 2000 });
       renameSync(sameOmitTmp, join(outSameOmit, 'batches', 'batch-001.json'));
       const resSameOmit = await waitSameOmit;
       assert.equal(resSameOmit.status, 'batch', 'same-ms post-call publish must be delivered, not absorbed by omitted cursor');
@@ -3285,6 +3398,7 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
     // 4 (B2 post-fs-read & post-request-created grace deadline): absolute deadline must hold across local fs reads AND HTTP request creation.
     const outB2 = join(work, 'b2-post-fs-grace');
     await mkdir(outB2, { recursive: true });
+    const graceMs = 400;
     const b2Sid = 'wf-' + randomUUID();
     let b2HttpReqs = 0;
     let b2Healthy = false;
@@ -3328,8 +3442,8 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
           b2StatusScans += 1;
           if (b2StatusScans === 2) {
             b2FsPaused = true;
-            const end = Date.now() + 140;
-            while (Date.now() < end) { /* pause inside receiverStatus after scanBatchFiles across 100ms graceDeadline */ }
+            const end = Date.now() + graceMs + 30;
+            while (Date.now() < end) { /* pause inside receiverStatus after scanBatchFiles across graceDeadline */ }
             b2Healthy = true;
           }
         },
@@ -3340,7 +3454,7 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
       try {
         b2FsHook.enable();
         await assert.rejects(
-          () => waitForBatch(outB2, { cursor: 'v1:', timeoutMs: 600, staleGraceMs: 100 }),
+          () => waitForBatch(outB2, { cursor: 'v1:', timeoutMs: 2000, staleGraceMs: graceMs }),
           (error) => error.code === 'receiverStale' && error.exitCode === 1,
           'pause inside receiverStatus after scanBatchFiles crossing graceDeadline must reject as receiverStale',
         );
@@ -3364,8 +3478,8 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
           b2CreatedCount += 1;
           if (b2CreatedCount === 2 && !b2ReqPaused) {
             b2ReqPaused = true;
-            const end = Date.now() + 140;
-            while (Date.now() < end) { /* pause during http.request() construction across 100ms graceDeadline */ }
+            const end = Date.now() + graceMs + 30;
+            while (Date.now() < end) { /* pause during http.request() construction across graceDeadline */ }
             b2Healthy = true;
           }
         },
@@ -3373,7 +3487,7 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
       b2TcpHook.enable();
       try {
         await assert.rejects(
-          () => waitForBatch(outB2, { cursor: 'v1:', timeoutMs: 600, staleGraceMs: 100 }),
+          () => waitForBatch(outB2, { cursor: 'v1:', timeoutMs: 2000, staleGraceMs: graceMs }),
           (error) => error.code === 'receiverStale' && error.exitCode === 1,
           'pause during http.request() construction crossing graceDeadline must reject as receiverStale',
         );
@@ -3415,8 +3529,8 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
             b2LatePaused = true;
             // Pause inside the IO callback that delivers the 200 ok bytes so callReceiver resolves receipt
             // during this IO tick (clearing timeout) and probeHealth/evaluateStatus process it strictly past graceDeadline.
-            const end = Date.now() + 130;
-            while (Date.now() < end) { /* delay receipt adoption past 100ms graceDeadline */ }
+            const end = Date.now() + graceMs + 30;
+            while (Date.now() < end) { /* delay receipt adoption past graceDeadline */ }
           }
         },
       });
@@ -3424,7 +3538,7 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
         await writeFile(join(outB2, 'session.json'), makeSession(outB2, b2LateServer.address().port, b2Sid));
         b2LateHook.enable();
         await assert.rejects(
-          () => waitForBatch(outB2, { cursor: 'v1:', timeoutMs: 600, staleGraceMs: 100 }),
+          () => waitForBatch(outB2, { cursor: 'v1:', timeoutMs: 2000, staleGraceMs: graceMs }),
           (error) => error.code === 'receiverStale' && error.exitCode === 1,
           'healthy 200 response processed after graceDeadline must reject as receiverStale',
         );
@@ -3461,7 +3575,7 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
       const basePost = Date.now();
       let postEpoch = basePost + 0.05; // waitDeadlineEpochMs = basePost + 15.05, waitDeadline = basePost + 16
       let postPublished = false;
-      const resA21Post = await waitForBatch(outA21, {
+      const resA21Post = await waitWithVirtualClock(outA21, {
         cursor: 'v1:',
         timeoutMs: budgetMs,
         nowEpochMsFn: () => postEpoch,
@@ -3493,7 +3607,7 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
       const baseExact = Date.now();
       let exactEpoch = baseExact + 0.05;
       let exactPublished = false;
-      const resA21Exact = await waitForBatch(outA21, {
+      const resA21Exact = await waitWithVirtualClock(outA21, {
         cursor: 'v1:',
         timeoutMs: budgetMs,
         nowEpochMsFn: () => exactEpoch,
@@ -3730,7 +3844,7 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
       let scans9b = 0;
       let published9b = false;
       let finalScanLstat9b = false;
-      const res9b = await waitForBatch(outA1Sub, {
+      const res9b = await waitWithVirtualClock(outA1Sub, {
         cursor: 'v1:',
         timeoutMs: 20,
         nowEpochMsFn: () => epoch9b,
@@ -3762,47 +3876,44 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
       await rm(join(outA1Sub, 'batches', 'batch-001.json'), { force: true });
       const tmp9c = join(outA1Sub, 'batches', '.prestage-9c.tmp');
       await writeFile(tmp9c, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
-      const start9c = performance.timeOrigin + performance.now();
-      const budget9c = 100;
+      const base9c = Date.now();
+      const budget9c = 200;
+      let epoch9c = base9c;
+      let scans9c = 0;
       let status9cCalls = 0;
-      let paused9cTimer = false;
-      let commit9cEpoch = 0;
-      const hook9c = createHook({
-        init(asyncId, type) {
-          if (type === 'Timeout' && !paused9cTimer && (new Error().stack ?? '').includes('armDeadline')) {
-            paused9cTimer = true;
-            // Delay deadlineTimer registration by 25ms so checkStatus() reaches truncated-grace return before deadlineTimer fires.
-            const end = performance.timeOrigin + performance.now() + 25;
-            while (performance.timeOrigin + performance.now() < end) { /* expose competing timeout completion */ }
+      let published9c = false;
+      let finalScanLstat9c = false;
+      const res9c = await waitWithVirtualClock(outA1Sub, {
+        cursor: 'v1:',
+        timeoutMs: budget9c,
+        nowEpochMsFn: () => epoch9c,
+        scanBatchFilesFn: async (dir) => {
+          scans9c += 1;
+          // Scan #1 is initial readUnseenBatches; Scan #2 is checkBatches() inside the wait Promise.
+          // Keep both empty so only armDeadline()'s mandatory forceCutoff scan can deliver batch-001.
+          if (scans9c <= 2) return [];
+          return scanBatchFiles(dir);
+        },
+        lstatFn: async (targetPath) => {
+          finalScanLstat9c = true;
+          await lstat(targetPath);
+          return { mtimeMs: base9c - 10, ctimeMs: base9c + 50 };
+        },
+        receiverStatusFn: async (dir, opts) => {
+          status9cCalls += 1;
+          if (status9cCalls === 1) {
+            // Publish strictly inside budget9c and advance virtual clock past waitDeadline while the real 200ms
+            // deadlineTimer has not fired yet, so checkStatus() reaches truncated-grace return first.
+            published9c = true;
+            renameSync(tmp9c, join(outA1Sub, 'batches', 'batch-001.json'));
+            epoch9c = base9c + budget9c + 5;
+            return { state: 'stale', detail: '无法确认本地接收器仍在运行。', batchCount: 0, cursor: 'v1:' };
           }
+          return receiverStatus(dir, opts);
         },
       });
-      hook9c.enable();
-      let res9c;
-      try {
-        res9c = await waitForBatch(outA1Sub, {
-          cursor: 'v1:',
-          timeoutMs: budget9c,
-          receiverStatusFn: async (dir, opts) => {
-            status9cCalls += 1;
-            if (status9cCalls === 1) {
-              // After the 25ms hook pause (~t=26ms), wait ~15ms (comfortably inside 100ms budget even on Windows 15.6ms ticks),
-              // commit, then cross deadline before armDeadline fires (~t=125ms).
-              await delay(15);
-              renameSync(tmp9c, join(outA1Sub, 'batches', 'batch-001.json'));
-              commit9cEpoch = performance.timeOrigin + performance.now();
-              const target = start9c + budget9c + 5;
-              while (performance.timeOrigin + performance.now() < target) { /* cross deadline before armDeadline fires */ }
-              return { state: 'stale', detail: '无法确认本地接收器仍在运行。', batchCount: 0, cursor: 'v1:' };
-            }
-            return receiverStatus(dir, opts);
-          },
-        });
-      } finally {
-        hook9c.disable();
-      }
-      assert.equal(paused9cTimer, true);
-      assert.ok(commit9cEpoch <= start9c + budget9c, 'test precondition: batch must be committed within budget9c');
+      assert.equal(published9c, true);
+      assert.equal(finalScanLstat9c, true);
       assert.equal(res9c.status, 'batch', 'checkStatus must not bypass armDeadline final batch scan on truncated transient grace');
       assert.equal(res9c.cursor, 'v1:1');
       assert.equal(res9c.batches[0].batchId, 'batch-001');

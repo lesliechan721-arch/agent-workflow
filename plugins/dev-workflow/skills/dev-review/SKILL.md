@@ -33,18 +33,18 @@ metadata:
 | 日常改动/设计（未命中 3 类） | **1 席**常规双轴（`strong`，与作者异构） | **1 席**常规双轴（干净上下文，披露单家族） |
 | 核心高危代码（命中 3 类） | **2 席异构错位并行**：席 A（全量轴 A + 轴 B 静态与契约核查，`strong`）+ 席 B（`references/adversarial-interrogate.md`，承接冷启动/降级与契约接缝，`frontier`，与席 A 跨家族） | **1 席融合审查**（双轴 + 边界实测，**禁克隆双席**，披露单家族；超大 diff 排他分片 2 席） |
 | 显式快捷分流（只要对抗/边界压测） | 2 席异构边界实测（`frontier`） | 1 席边界实测（禁克隆；超大 diff 排他分片 2 席） |
-| R1 Agent-Facing（指令、触发 `description`、工具/参数启用条件或示例、路由/门禁、跨 Skill 边界/引用） | 同步一行也另拆 1 席，与代码席文件/评审面互斥，纯此类单席。仅人读文档或等义机械修正不拆，代码席顺查红线 #5 | 同左 |
+| R1 Agent-Facing（指令、触发 `description`、工具/参数启用条件或示例、路由/门禁、跨 Skill 边界/引用，以及裁决用 Eval 用例/fixture/Oracle，如 `cases.json`） | 同步一行也另拆 1 席，与代码席文件/评审面互斥，纯此类单席。仅人读文档或等义机械修正不拆，代码席顺查红线 #5 | 同左 |
 | 完整复审 R2（命中第 4.2 节门槛） | **1 席可执行增量复审**（`strong`，核 `R1..R2` diff、同族兄弟入口与 R1 回归；R1 零阻塞未改面**严禁重开**） | 同左（1 席，披露单家族） |
 
 - **直调、视觉与分片**：未参与编写/合入的会话可直接承接常规席或席 A（按需外派其余席）；外观保真签字归 `dev-verify` 对图，禁无看图能力席位冒充（未核对或争议时增开看图席，否则记限制）；分片须明跨片接缝归属。
-- **转发与统一提示**：纯边界实测席（显式压测、多家族高危席 B、定向争议实测）按 `references/adversarial-interrogate.md` 仅原样转发 `assets/boundary-instructions.md`，不附带 `dev-review/SKILL.md`、`references/adversarial-interrogate.md` 或 `references/code-smells.md`；其余双轴/单家族高危融合/Agent-Facing/R2 增量席均以以下权威文件清单为依据（必含 `dev-review/SKILL.md`；代码附 `references/code-smells.md`；Agent-Facing 附 `agent-content/SKILL.md`，重构加 `agent-content/references/refactoring-methods.md`；涉 Skill 附 `agent-skill/SKILL.md`，跨 Skill 加 `agent-skill/references/skill-composition.md` 及其他命中参考）——原生子代理按名加载对应 Skill 与参考，不可达时在提示中按序原样内联清单全文；外部执行器经 `spawn-subagent` 文件通道按序原样传入清单全文，缺项记覆盖限制。委派提示（禁喂作者私有推理）：
+- **转发与统一提示**：纯边界实测席（显式压测、多家族高危席 B、定向争议实测）按 `references/adversarial-interrogate.md` 仅原样转发 `assets/boundary-instructions.md`，不附带 `dev-review/SKILL.md`、`references/adversarial-interrogate.md` 或 `references/code-smells.md`；其余双轴/单家族高危融合/Agent-Facing/R2 增量席均以以下权威文件清单为依据（必含 `dev-review/SKILL.md`；代码附 `references/code-smells.md`；Agent-Facing 附 `agent-content/SKILL.md`，重构加 `agent-content/references/refactoring-methods.md`；涉 Skill 或 Eval 资产附 `agent-skill/SKILL.md` 及命中参考，跨 Skill 加 `agent-skill/references/skill-composition.md`，涉 Eval 加 `agent-skill/references/eval-design.md`）——原生子代理按名加载对应 Skill 与参考，不可达时在提示中按序原样内联清单全文；外部执行器经 `spawn-subagent` 文件通道按序原样传入清单全文，缺项记覆盖限制。委派提示（禁喂作者私有推理）：
 
 > 你是本次独立审查执行者，严守只读不改产品源码，不再委派。
 > - **本席职责与探针隔离**：`<日常双轴 | 高危席 A（仅静态与契约核查，不跑运行探针）| 单家族高危融合 | 排他 Agent-Facing | R2 增量（仅核 R1..R2 diff、同族兄弟入口与 R1 回归，严禁重开 R1 零阻塞未改评审面）>`；临时探针仅在系统临时目录运行并随手清理，严禁写入产品工作区或干扰并行实测实例。
 > - **方法来源**：按 `dev-review` 做第 2–3 节并按「交付」汇报（跳过第 1、4 节；随附/内联全文时按顺序适用；Agent-Facing/Skill 标准仅作轴 B 第 6 项准则，其写入/脚本与未附引用记限制不停工）。
-> - **输入依据**：`<被审对象与版本、可用历史基线与运行限制（Agent-Facing 附净增字数）、排他范围与跨片接缝、原始意图与 spec.md §4/Out of Scope（如有；未逐项确认方案可质疑）、UI 原型 verdict.md 与快照（如有）、前置实测 / dev-verify 回执、Delta/对图与盲区（如有；并行 dev-verify 在途时明示）；R2 增附 R1..R2 范围、R1 已采纳阻塞项/复现探针与已锁零阻塞面>`
+> - **输入依据**：`<被审对象与版本、可用历史基线与运行限制（Agent-Facing 附净增字数、最终交付物与同包关联路径）、排他范围与跨片接缝、原始意图与 spec.md §4/Out of Scope（如有；未逐项确认方案可质疑）、UI 原型 verdict.md 与快照（如有）、前置实测 / dev-verify 回执、Delta/对图与盲区（如有；并行 dev-verify 在途时明示）；R2 增附 R1..R2 范围、R1 已采纳阻塞项/复现探针与已锁零阻塞面>`
 
-主会话委派后直入第 4 节分诊，不在作者上下文复审；仅作者会话当前无法委派子代理时标明「作者自查覆盖」。
+主会话委派后直入第 4 节分诊，不在作者上下文复审。作者会话无法取得独立审查时标明「仅作者自检，未独立复审」。
 
 ## 2. 证据阶梯、三档严重度与基线隔离
 
@@ -82,7 +82,7 @@ metadata:
 4. **测试与 `verify-*` 质量抽查**：改动测试或 `verify-*` 时必查是否削弱/删除既有有效断言、自证式（tautological）预期或只测内部 mock。
 5. **非阻塞建议**：有廉价稳定测试先例的核心行为未补测且无跳过理由，或读者负担骤增/联动布尔等结构问题，标 **`非阻塞建议`**（注明「核心行为漏测」或「可权衡项」）；启发式对照读 `references/code-smells.md`（永作非阻塞）。
 6. **Agent-Facing、减法极性与热路径新规则实证准入**：
-   - 触及 `SKILL.md`/`AGENTS.md`/规则/Prompt/Playbook/Reference/Tool 描述时用 `agent-content`（涉 Skill 同步用 `agent-skill` 只读标准；内嵌命令/脚本仍实测）；严重度归第 2 节——致走错路、执行失败或破跨组件/独立安装契约按红线 #3/#5 判 `阻塞`，余记 `非阻塞建议` 或 `需求/Spec 疑点`。
+   - 触及非等义机械修正的 Agent-Facing 内容（指令、触发 `description`、工具/参数启用条件或示例、路由/门禁、跨 Skill 边界/引用，以及裁决用 Eval 用例/fixture/Oracle，如 `cases.json`）时用 `agent-content`，涉 Skill 或 Eval 资产同步用 `agent-skill` 只读标准，内嵌命令/脚本仍实测。严重度归第 2 节，致走错路、执行失败或破跨组件/独立安装契约按红线 #3/#5 判 `阻塞`，余记 `非阻塞建议` 或 `需求/Spec 疑点`。
    - 遇命令/边缘条款反例执行**减法极性**（删常识步骤改锁结果不变量，仅易踩坑参数留字面；源自 `spec.md` 按轴 A 疑点提减法）；缺标准按减法底线审并明示限制。
    - 审查意见若仅凭未经实证的模型行为推测，要求向常驻或高频提示词净增规则或例外，须附真实运行失败轨迹或可复现反例，否则归入 `非阻塞建议`（标注 `待确认假设`）。**绝不降级**已证明调用链、确定性失败、违背已确认 Spec 或明确安全/权限/恢复契约违约的阻塞定级。
 7. **机械下沉线索（永作非阻塞）**：新增可用类型/Lint/静态脚本/测试强制的文字规则标 `非阻塞建议` 并写建议层级；发现 CI 漏拦且具重复风险的机械违规，写范围内建议顺手补防线，越界标延后 `retro` 线索。
@@ -94,7 +94,7 @@ metadata:
    - **`附反证驳回`**：给出 `file:line`（含底层唯一定义）或运行输出，或驳回 1 档猜测；拟阻塞但外部未运行且可低成本实测的疑点由主控实测定案，禁运行时记限制。
    - **`升级裁决`**：高危边界争议、用户产品级 `需求/Spec 疑点`，或**拟判 `阻塞`（或阻塞边界存疑）的非安全/非不可逆项须越出写范围、升维机制（新建状态机/解析器/锁）或大幅扩写代码/测试时**，暂停交用户勾选修、回退 `dev-architect` 或记 backlog（已归 `非阻塞建议` 的越界加固一律不暂停、禁闷头扩写）。
 2. **分级复验、R2 单席增量复审与硬上限（≤ 2 轮，绝不开 R3）**：
-   - **R1 单点免 R2**：仅修 1–2 处局部单点、不改架构/状态机/并发且改动小时，重跑失效探针与定向回归绿灯直收。
+   - **R1 单点免 R2**：仅修 1–2 处局部单点、不改架构/状态机/并发且改动小时，重跑失效探针与定向回归绿灯直收。Agent-Facing 修复若新增规则或分支，转入 R2。
    - **R2 增量复审**：改写并发/状态机/异步取消/安全边界或跨多文件批量修核心阻塞时，按第 1 节启 **1 席可执行增量复审**（与修复作者异构）；仅 R1 修复触及未自动化表面时补跑定向 `dev-verify`。
    - **R2 收口与硬停**：R2 仍存阻塞默认即硬停交用户裁决；**唯一例外：仅 R1 原有阻塞全闭合、R2 仅余 1–2 处本轮新引入的单函数局部疏漏（零机制变更、约 ≤20 行）**时，交干净上下文做 **1 次**局部闭合，跑绿 R2/R1 失效探针与定向回归直收（再败或出新问题即硬停）。
 3. **延后留档（仅用户独立直调）**：有延后维护线索或实证（≥2–3 档/已复现）旧债/核心漏测时（无发现静默），末尾一句询问是否记入 `.dev-workflows/backlog.md` 卡片，确认后按 `references/feedback-backlog.md` 写入。

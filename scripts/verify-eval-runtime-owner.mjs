@@ -22,6 +22,8 @@ const EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS = [
   'dev.eval.run',
   'dev.eval.regrade',
   'dev.eval.compare',
+  'dev.eval.status',
+  'dev.eval.pricing',
   'dev.eval.report',
   'dev.eval.version',
 ]
@@ -29,6 +31,9 @@ const EXPECTED_EVAL_BIN_COMMANDS = [
   'version',
   'cases validate',
   'drivers inspect',
+  'status',
+  'pricing sync',
+  'pricing show',
   'doctor',
   'config show',
   'config set-target',
@@ -49,6 +54,7 @@ const EXPECTED_AW_SKILL_EVAL_CAPABILITIES = [
   'aw.skill-eval.v4',
   'aw.skill-eval.v5',
   'aw.skill-eval.v6',
+  'aw.skill-eval.v7',
 ]
 const runnerSkillFiles = new Set([
   'README.md',
@@ -64,38 +70,13 @@ const runnerSkillDirectories = new Set(['agents', 'references'])
 const inlineReferences = new Set([
   'aw command run',
   'aw dev eval',
-  'aw dev eval ...',
   'aw dev eval materialize',
-  'aw dev eval version',
-  'aw dev eval cases validate',
-  'aw dev eval config show',
-  'aw dev eval config set-target',
-  'aw dev eval config set-judge',
-  'aw dev eval config set-default-judge',
-  'aw dev eval config unset',
-  'aw dev eval drivers inspect',
-  'aw dev eval doctor',
-  'aw dev eval run',
-  'aw dev eval regrade',
-  'aw dev eval regrade <runDir>',
-  'aw dev eval compare',
-  'aw dev eval compare <runDir>',
-  'aw dev eval report',
-  'aw dev eval report --compare',
-  'aw dev eval report --no-reveal',
   'aw-skill-eval',
-  'aw-skill-eval ...',
-  'aw-skill-eval version',
-  'aw-skill-eval cases validate',
-  'aw-skill-eval config show',
-  'aw-skill-eval drivers inspect',
-  'aw-skill-eval doctor',
-  'aw-skill-eval run',
-  'aw-skill-eval regrade',
-  'aw-skill-eval regrade <runDir>',
-  'aw-skill-eval compare',
-  'aw-skill-eval compare <runDir>',
-  'aw-skill-eval report',
+  ...['aw dev eval', 'aw-skill-eval'].flatMap((prefix) => [
+    '...', ...EXPECTED_EVAL_BIN_COMMANDS, 'doctor --probe', 'run --resume',
+    'regrade <runDir>', 'regrade --resume', 'compare <runDir>', 'compare --resume',
+    'report --compare', 'report --no-reveal', 'report --breakdown',
+  ].map((suffix) => prefix + ' ' + suffix)),
 ])
 const evalSubcommandPatterns = [
   /^version --json$/u,
@@ -110,14 +91,20 @@ const evalSubcommandPatterns = [
   /^config unset default-judge(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
   /^drivers inspect(?: \[driver\[\/preset\](?:\[:model(?:\[@effort\])?\]|:model(?:\[@effort\])?)\])?(?: \[--agent <spec>\])?(?: \[--models\]| --models)?(?: \[--acp-command <arg>\.\.\.\])?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
   /^doctor(?: \[--models\]| --models)?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^run --plan <plan\.json>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-unrestricted-judge\])? --json$/u,
-  /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--compare-grade <base-id>\])? --json$/u,
-  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
-  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])?(?: \[--out <new-dir>\])?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])? --out <new-dir>(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
+  /^doctor --probe <spec-or-preset>(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
+  /^status <dir> --json$/u,
+  /^pricing sync(?: \[--source <url-or-preset>\])?(?: \[--config <file>\])? --json$/u,
+  /^pricing show(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
+  /^run(?: --plan <plan\.json>)? --resume <run-dir>(?: \[--retry-errors\]| --retry-errors)?(?: \[--no-pricing-fetch\]| --no-pricing-fetch)?(?: --dry-run)? --json$/u,
+  /^regrade <run-dir> --resume <grade-id>(?: \[--concurrency <n>\])?(?: \[--retry-errors\]| --retry-errors)?(?: --dry-run)? --json$/u,
+  /^compare(?: <run-dir> --resume <(?:cmp-dir-or-id|cmp-dir|id)>|(?: <run-dir-a> <run-dir-b>)? --resume <cmp-dir>)(?: \[--concurrency <n>\])?(?: \[--retry-errors\]| --retry-errors)?(?: \[--no-reveal\]| --no-reveal)?(?: --dry-run)? --json$/u,
+  /^report (?:<cmp-dir>|<run-dir>(?: \[--compare <id>\]| --compare <id>)?) --breakdown <dims>(?:\.\.\.)? --json$/u,
+  /^run --plan <plan\.json>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-pricing-fetch\]| --no-pricing-fetch)? --dry-run --json$/u,
+  /^run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-pricing-fetch\]| --no-pricing-fetch)?(?: \[--dry-run\]| --dry-run)? --json$/u,
+  /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--concurrency <n>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--compare-grade <base-id>\])?(?: \[--dry-run\]| --dry-run)? --json$/u,
+  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--concurrency <n>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-reveal\]| --no-reveal)?(?: \[--dry-run\]| --dry-run)? --json$/u,
+  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])?(?: \[--out <new-dir>\])?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--concurrency <n>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])? --out <new-dir>(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--concurrency <n>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-reveal\]| --no-reveal)?(?: \[--dry-run\]| --dry-run)? --json$/u,
   /^report <cmp-dir>(?: --no-reveal)? --json$/u,
   /^report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])?(?: \[--compare <id>\]| --compare <id>)?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
 ]
@@ -325,7 +312,7 @@ function markdownCommandCandidates(markdown) {
 
 function shellCommandSegments(candidate) {
   return candidate
-    .split(/\s*(?:&&|\|\||[;|])\s*/u)
+    .split(/&&|\|\||;/u)
     .map((segment) => segment.trim())
     .filter(Boolean)
 }
@@ -334,6 +321,7 @@ export function assertRunnerCommands(markdown, file = 'SKILL.md') {
   if (/["']\$schema["']\s*:/u.test(markdown)) fail(`Runner final ${file} contains an embedded schema.`)
   for (const candidate of markdownCommandCandidates(markdown)) {
     for (const command of shellCommandSegments(candidate)) {
+      if (command.includes('|')) fail(`Runner final ${file} contains an undocumented pipe: ${candidate}`)
       const executable = command.split(/\s+/u, 1)[0]
       if (executable === 'aw') {
         if (!allowedAwCommands.some((pattern) => pattern.test(command))) {
@@ -394,7 +382,7 @@ export async function assertRunnerSkillBundle(skillRoot) {
       if (!Array.isArray(capabilities)
         || required.some((id) => !capabilities.includes(id))
         || capabilities.some((id) => id.startsWith('aw.skill-eval.') && !allowedEvalCapabilities.has(id))) {
-        fail('Runner requires aw.skill-eval.v4, aw.skill-eval.v5, aw.skill-eval.v6, and aw.cli-output.v2.')
+        fail(`Runner requires ${required.join(', ')}.`)
       }
       if (containsSchemaMarker(value)) {
         fail(`Runner final Skill contains a machine schema marker: ${entry}`)
@@ -660,8 +648,7 @@ export async function verifyEvalRuntimeOwner() {
   const builtVersion = await runJsonProbe(evalBinPath, ['version', '--json'], 'built aw-skill-eval')
   if (
     builtVersion?.name !== EVAL_PACKAGE_NAME
-    || !Array.isArray(builtVersion?.capabilities)
-    || builtVersion.capabilities.length === 0
+    || JSON.stringify(builtVersion.capabilities) !== JSON.stringify(['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'])
   ) {
     fail(`Unexpected built aw-skill-eval version output: ${JSON.stringify(builtVersion)}`)
   }
@@ -673,7 +660,10 @@ export async function verifyEvalRuntimeOwner() {
   if (!Array.isArray(builtDrivers?.drivers) || builtDrivers.drivers.length === 0) {
     fail(`Unexpected built aw-skill-eval drivers inspect output: ${JSON.stringify(builtDrivers)}`)
   }
-  for (const name of ['loadSuites', 'runPlan', 'regrade', 'compareRuns', 'buildComparisonReport', 'loadGrade', 'terminalTable']) {
+  for (const name of [
+    'loadSuites', 'runPlan', 'regrade', 'compareRuns', 'buildComparisonReport', 'loadGrade', 'terminalTable',
+    'readEvalStatus', 'probeAgent', 'loadPricingCache', 'syncPricingCache', 'buildComparisonBreakdown',
+  ]) {
     if (typeof evalApi[name] !== 'function') fail('Missing Eval owner export ' + name)
   }
 

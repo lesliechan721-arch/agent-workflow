@@ -46,6 +46,25 @@ export const shape =
       if (key === name || Object.hasOwn(obj, name)) rule(obj[name]);
     }
   };
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function nonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+const price: Rule = value => ensure(nonNegativeNumber(value), 'price');
+const pricingRate = shape({
+  inputPerMillionUsd: price, outputPerMillionUsd: price,
+  'cacheReadPerMillionUsd?': price, 'thinkingPerMillionUsd?': price,
+});
+
+export function pricingRates(value: unknown): void {
+  dict(pricingRate)(value);
+  for (const key of Object.keys(value ?? {})) string(key);
+}
+
 export function unique(values: string[]): void {
   ensure(new Set(values).size === values.length, 'duplicate identifiers');
 }

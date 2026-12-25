@@ -12,6 +12,7 @@ import {
 import { scanJavaScriptImportSpecifiers } from '../../authoring/scripts/lib/javascript-import-scanner.mjs'
 
 const tempRoots: string[] = []
+const runnerCapabilities = ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7', 'aw.cli-output.v2']
 
 async function writeRunnerSkill(commands: string | string[]): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-eval-runtime-owner-'))
@@ -21,7 +22,7 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
     '---',
     'name: aw-skill-eval',
     'description: Validate, inspect, dry-run, execute, regrade, blind-compare, report, and triage AW Agent Skill Evals.',
-    'compatibility: Requires aw supporting aw.skill-eval.v6 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
+    'compatibility: Requires aw supporting aw.skill-eval.v7 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
     '---',
     '',
     '```sh',
@@ -36,7 +37,7 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
   )
   await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
     schemaVersion: 1,
-    requiredCapabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.cli-output.v2'],
+    requiredCapabilities: runnerCapabilities,
   })
   for (const name of ['triage', 'suite-and-plan', 'execution-and-safety']) {
     await fs.outputFile(path.join(root, 'references', name + '.md'), '# Reference\n')
@@ -58,12 +59,17 @@ const sampleExpectedDiscoverSurface = {
     { command: 'dev.eval.materialize', name: 'materialize', description: 'Materialize' },
     { command: 'dev.eval.doctor', name: 'doctor', passthroughExitCode: true },
     { command: 'dev.eval.compare', name: 'compare', passthroughExitCode: true },
+    { command: 'dev.eval.status', name: 'status', passthroughExitCode: true },
+    { command: 'dev.eval.pricing', name: 'pricing', passthroughExitCode: true },
   ],
   evalHelpCommands: [
-    'doctor [--agent SPEC] [--json]',
+    'doctor [--probe <spec-or-preset> | --agent SPEC] [--json]',
     'compare <run-dir> [--json]',
+    'status DIR [--json]',
+    'pricing sync [--json]',
+    'pricing show [--json]',
   ],
-  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'],
+  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
   drivers: [
     { driver: 'codex', judgeSafety: 'os-readonly-enforced', readonlyFsEnforced: 'enforced' },
     { driver: 'acp', acpPreset: 'copilot', judgeSafety: 'advisory', readonlyFsEnforced: 'none' },
@@ -87,7 +93,7 @@ async function writeDiscoverStubFixture(overrides: {
   const awHelpCommands = overrides.awHelpCommands ?? sampleExpectedDiscoverSurface.awHelpCommands.map(
     ({ command, name, passthroughExitCode }) => ({ command, name, ...(passthroughExitCode ? { passthroughExitCode: true } : {}) }),
   )
-  const awPassthrough = overrides.awPassthrough ?? ['doctor', 'compare']
+  const awPassthrough = overrides.awPassthrough ?? ['doctor', 'compare', 'status', 'pricing']
   const awEvalHelpCommands = overrides.awEvalHelpCommands ?? sampleExpectedDiscoverSurface.evalHelpCommands
   const awCapabilities = overrides.awCapabilities ?? sampleExpectedDiscoverSurface.evalCapabilities
   const awDrivers = overrides.awDrivers ?? sampleExpectedDiscoverSurface.drivers
@@ -170,6 +176,27 @@ describe('Eval runtime owner gate', () => {
     'aw dev eval drivers inspect --models --json',
     'aw dev eval drivers inspect [driver[/preset][:model[@effort]]] [--models] [--acp-command <arg>...] --json',
     'aw dev eval doctor --json',
+    'aw dev eval status <dir> --json',
+    'aw dev eval status <dir> --json || aw-skill-eval version --json',
+    'aw dev eval pricing sync [--source <url-or-preset>] [--config <file>] --json',
+    'aw-skill-eval pricing show [--config <file>] [--no-config] --json',
+    'aw dev eval doctor --probe <spec-or-preset> [--config <file>] [--no-config] --json',
+    'aw dev eval run --plan <plan.json> [--no-pricing-fetch] --dry-run --json',
+    'aw dev eval run --resume <run-dir> [--retry-errors] [--no-pricing-fetch] --dry-run --json',
+    'aw-skill-eval run --resume <run-dir> --retry-errors --json',
+    'aw dev eval regrade <run-dir> --resume <grade-id> [--retry-errors] --dry-run --json',
+    'aw dev eval regrade <run-dir> --resume <grade-id> [--concurrency <n>] [--retry-errors] --dry-run --json',
+    'aw dev eval compare --resume <cmp-dir> [--concurrency <n>] [--retry-errors] --json',
+    'aw dev eval compare <run-dir> --resume <cmp-dir-or-id> --json',
+    'aw dev eval compare <run-dir> --resume <cmp-dir> --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> --resume <cmp-dir> --json',
+    'aw dev eval compare <run-dir> --resume <id> [--concurrency <n>] --dry-run --json',
+    'aw dev eval run --plan <plan.json> --out <new-run-dir> [--allow-partial] [--dry-run] --json',
+    'aw dev eval regrade <run-dir> [--concurrency <n>] [--dry-run] --json',
+    'aw dev eval compare <run-dir> [--concurrency <n>] [--dry-run] --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> --out <new-dir> [--concurrency <n>] [--dry-run] --json',
+    'aw dev eval report <run-dir> --compare <id> --breakdown <dims> --json',
+    'aw-skill-eval report <cmp-dir> --breakdown <dims> --json',
     'aw dev eval doctor [--models] [--config <file>] [--no-config] --json',
     'aw dev eval run --plan <plan.json> --dry-run --json',
     'aw dev eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
@@ -218,7 +245,21 @@ describe('Eval runtime owner gate', () => {
     'aw-skill-eval config show [--config <file> | --no-config] --json',
     'aw dev eval compare <run-dir> [--cells <cellA,cellB> | --cell-a <id>] --json',
     'aw dev eval compare <run-dir-a> <run-dir-b> --json',
+    'aw dev eval compare --resume <id> --json',
+    'aw dev eval compare --resume <cmp-dir-or-id> --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> --resume <id> --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> --resume <cmp-dir-or-id> --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> [--dry-run] --json',
+    'aw dev eval run --plan <plan.json> [--dry-run] --json',
+    'aw dev eval regrade <run-dir> [--concurrency <n>] [--concurrency <n>] --dry-run --json',
+    'aw dev eval status <dir> --json | aw-skill-eval version --json',
+    'aw dev eval run --plan <plan.json> --out <new-run-dir> [--allow-partial] [--dry-run] --json |',
     'aw dev eval compare <run-dir> --unsafe --json',
+    'aw dev eval pricing clear --json',
+    'aw dev eval status <dir> --retry-errors --json',
+    'aw dev eval run --plan <plan.json> --retry-errors --json',
+    'aw dev eval doctor --probe --json',
+    'aw dev eval report <cmp-dir> --no-reveal --breakdown <dims> --json',
   ])('rejects an undocumented invocation %s', async (command) => {
     await expect(assertRunnerSkillBundle(await writeRunnerSkill(command))).rejects.toThrow(/undocumented/u)
   })
@@ -266,18 +307,20 @@ describe('Eval runtime owner gate', () => {
 
   it('rejects missing references and stale capabilities', async () => {
     const root = await writeRunnerSkill('aw dev eval doctor --json')
-    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
-      requiredCapabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.cli-output.v2'],
-    })
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v6')
+    for (const missing of runnerCapabilities) {
+      await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
+        requiredCapabilities: runnerCapabilities.filter(id => id !== missing),
+      })
+      await expect(assertRunnerSkillBundle(root)).rejects.toThrow(missing)
+    }
 
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
-      requiredCapabilities: ['aw.skill-eval.v3', 'aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.cli-output.v2'],
+      requiredCapabilities: ['aw.skill-eval.v3', ...runnerCapabilities],
     })
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v6')
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v7')
 
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
-      requiredCapabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.cli-output.v2'],
+      requiredCapabilities: runnerCapabilities,
     })
     await fs.remove(path.join(root, 'references', 'suite-and-plan.md'))
     await expect(assertRunnerSkillBundle(root)).rejects.toThrow('suite-and-plan.md')
@@ -386,7 +429,7 @@ describe('Eval runtime owner gate', () => {
       expected: sampleExpectedDiscoverSurface,
     })).resolves.toMatchObject({
       stubs: ['aw', 'aw-skill-eval'],
-      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'],
+      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
       driverKeys: ['codex', 'acp/copilot'],
       verified: true,
     })
@@ -394,11 +437,12 @@ describe('Eval runtime owner gate', () => {
 
   it.each([
     [
-      'stale aw dev eval --help --json missing compare',
+      'stale aw dev eval --help --json missing status and pricing',
       {
         awHelpCommands: [
           { command: 'dev.eval.materialize', name: 'materialize' },
           { command: 'dev.eval.doctor', name: 'doctor', passthroughExitCode: true },
+          { command: 'dev.eval.compare', name: 'compare', passthroughExitCode: true },
         ],
       },
       /discover-cli-bin\/aw .* dev eval --help --json drifted/u,
@@ -409,13 +453,18 @@ describe('Eval runtime owner gate', () => {
       /discover-cli-bin\/aw .* dev eval compare --help drifted/u,
     ],
     [
+      'aw stub missing forwarded pricing',
+      { awPassthrough: ['doctor', 'compare', 'status'] },
+      /discover-cli-bin\/aw .* dev eval pricing --help drifted/u,
+    ],
+    [
       'stale aw-skill-eval --help doctor flags',
-      { evalHelpCommands: ['doctor [--json]', 'compare <run-dir> [--json]'] },
+      { evalHelpCommands: ['doctor [--agent SPEC] [--json]', ...sampleExpectedDiscoverSurface.evalHelpCommands.slice(1)] },
       /discover-cli-bin\/aw-skill-eval .* --help drifted/u,
     ],
     [
       'stale version --json capabilities in aw stub',
-      { awCapabilities: ['aw.eval-cli.v2'] },
+      { awCapabilities: sampleExpectedDiscoverSurface.evalCapabilities.slice(0, -1) },
       /discover-cli-bin\/aw .* version --json drifted/u,
     ],
     [

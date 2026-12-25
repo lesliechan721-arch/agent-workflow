@@ -29,6 +29,8 @@ export function codexProvider(data: Uint8Array, host: NodeJS.ProcessEnv) {
   const secrets: string[] = [];
   const env = new Map<string, string>();
   let credential = false;
+  let id: string | undefined;
+  let baseUrl: string | undefined;
   function forward(key: string) {
     const value = providerEnv(host, key);
     if (value) {
@@ -38,7 +40,8 @@ export function codexProvider(data: Uint8Array, host: NodeJS.ProcessEnv) {
   }
   try {
     const root = parseToml(new TextDecoder('utf-8', { fatal: true }).decode(data));
-    const id = stringField(root, 'model_provider');
+    id = stringField(root, 'model_provider');
+    baseUrl = stringField(root, 'openai_base_url');
     if (id !== undefined && !id.trim()) invalid();
     for (const key of ['model_provider', 'forced_login_method', 'openai_base_url']) {
       const value = stringField(root, key);
@@ -54,6 +57,7 @@ export function codexProvider(data: Uint8Array, host: NodeJS.ProcessEnv) {
         const value = stringField(provider, key);
         if (value === undefined) continue;
         lines.push(key + ' = ' + quote(value));
+        if (key === 'base_url') baseUrl = value;
         if (key === 'env_key' || key === 'bearer_token_env_var') forward(value);
         if (key === 'experimental_bearer_token' && value) {
           secrets.push(value);
@@ -90,5 +94,5 @@ export function codexProvider(data: Uint8Array, host: NodeJS.ProcessEnv) {
   // Diagnostics can echo either the decoded value or the TOML string body.
   const literals = new Set(secrets);
   for (const value of secrets) literals.add(quote(value).slice(1, -1));
-  return { config: lines.length ? lines.join('\n') + '\n' : '', env, secrets: [...literals, ...env.values()], credential };
+  return { id, baseUrl, config: lines.length ? lines.join('\n') + '\n' : '', env, secrets: [...literals, ...env.values()], credential };
 }

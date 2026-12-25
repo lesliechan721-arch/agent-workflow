@@ -174,7 +174,7 @@ it.skipIf(process.platform === 'win32').each(['codex', 'pi', 'claude', 'acp'] as
           events.findIndex((e) => e.type === 'tool_result' && !e.isError),
         );
         expect(events).toContainEqual(
-          expect.objectContaining({ type: 'usage', inputTokens: 12, outputTokens: 4 }),
+          expect.objectContaining({ type: 'usage', uncachedInputTokens: 12, outputTokens: 4 }),
         );
         expect(events.at(-1)).toMatchObject({
           type: 'turn_end',
@@ -232,7 +232,7 @@ it.skipIf(process.platform === 'win32').each(['codex', 'pi', 'claude'] as const)
       expect(result).toMatchObject({
         status: 'pass',
         actualJudgeSafety: driver === 'codex' ? 'os-readonly-enforced' : 'zero-tool-enforced',
-        usage: { inputTokens: 12, outputTokens: 4 },
+        usage: { uncachedInputTokens: 12, outputTokens: 4 },
       });
       const request = JSON.parse(await fs.readFile(bin + '.request', 'utf8'));
       const flags = {

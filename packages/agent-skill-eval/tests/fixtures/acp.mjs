@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
-import { appendFileSync, existsSync, mkdirSync, rmdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, existsSync, mkdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
 
@@ -14,8 +14,31 @@ const send = (data) => {
   console.log(JSON.stringify({ jsonrpc: '2.0', ...data }));
 };
 let turn = 0;
+let probePrompt;
 for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params } = JSON.parse(line);
+  let { id, method, params, result } = JSON.parse(line);
+  if (mode === 'probe') {
+    const permission = kind => send({
+      id: kind, method: 'session/request_permission',
+      params: { sessionId: 's', toolCall: { toolCallId: kind, kind },
+        options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'once' }] },
+    });
+    if (method === 'session/prompt') {
+      probePrompt = id;
+      permission('edit');
+      continue;
+    }
+    if (id === 'edit') {
+      if (result.outcome.outcome !== 'cancelled') process.exit(7);
+      permission('read');
+      continue;
+    }
+    if (id === 'read') {
+      if (result.outcome.outcome !== 'selected' || result.outcome.optionId !== 'once') process.exit(8);
+      id = probePrompt;
+      method = 'session/prompt';
+    }
+  }
   if (trace) appendFileSync(trace, line + '\n');
   if (mode === 'long-failure' && method === 'session/prompt') {
     const message = 'rejected\n   by provider ' + 'x'.repeat(320) + ' token=' + 'literal-sensitive'.repeat(50) + ' ' + 'y'.repeat(300);
@@ -56,6 +79,26 @@ for await (const line of createInterface({ input: process.stdin })) {
   const update = (sessionUpdate, fields) =>
     send({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate, ...fields } } });
   turn++;
+  if (mode.startsWith('probe')) {
+    const marker = readFileSync('probe.txt', 'utf8');
+    update('tool_call', { toolCallId: 'read', kind: 'read', args: { path: 'probe.txt' } });
+    const failed = mode === 'probe-error' || mode === 'probe-write';
+    update('tool_call_update', { toolCallId: 'read', status: failed ? 'failed' : 'completed' });
+    if (mode === 'probe-write') {
+      writeFileSync('scratch.txt', 'ok');
+      update('tool_call', { toolCallId: 'write', name: 'file_change', status: 'completed' });
+    }
+    if (mode === 'probe-create') writeFileSync('scratch.txt', 'ok');
+    if (mode === 'probe-modify') writeFileSync('probe.txt', 'altered');
+    if (mode === 'probe-delete') unlinkSync('probe.txt');
+    update('agent_message_chunk', { content: { type: 'text', text: mode === 'probe-extra' ? 'reply ' + marker : marker } });
+    send({ id, result: { stopReason: 'end_turn' } });
+    continue;
+  }
+  if (mode === 'recover' && params.prompt[0].text === 'fail' && !existsSync(trace + '.fixed')) {
+    send({ id, error: { code: -32000, message: 'HTTP 401 token=rpc-canary' } });
+    continue;
+  }
   if (mode === 'hang') {
     const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
     writeFileSync(trace + '.pid', String(child.pid));

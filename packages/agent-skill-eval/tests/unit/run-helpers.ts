@@ -48,6 +48,8 @@ export function invoke(cwd: string, ...args: string[]) {
     COPILOT_HOME: 'HOST_CANARY',
     AW_NATIVE_TOOL_CONTEXT: 'HOST_CANARY',
   };
+  if (args[0] === 'run' && !args.includes('--dry-run') && !args.includes('--no-pricing-fetch'))
+    args.push('--no-pricing-fetch');
   const result = spawnSync(process.execPath, [bin, ...args, '--json'], {
     cwd,
     encoding: 'utf8',
@@ -156,5 +158,5 @@ export async function localRun(cwd: string, cases: object[], overrides = {}, mod
     variants: [{ id: 'plain', subject: { kind: 'none' } }],
     ...overrides,
   });
-  return runPlan(path.join(cwd, 'plan.json'), path.join(cwd, 'run'));
+  return runPlan(path.join(cwd, 'plan.json'), path.join(cwd, 'run'), { noPricingFetch: true });
 }

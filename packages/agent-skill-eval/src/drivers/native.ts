@@ -1,7 +1,7 @@
-import { fileURLToPath } from 'node:url';
+import { outputSchema } from '../schemas.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { ensure, EvalError, save, json, safePath } from '../common.js';
+import { ensure, EvalError, save, safePath } from '../common.js';
 import type { EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
 import { redactor } from '../runner/environment.js';
 import { sumUsage } from '../metrics/index.js';
@@ -9,13 +9,6 @@ import { validateModelOptions } from '../validate.js';
 import { connect, type Channel, type Closure } from './process.js';
 import { nativeSkill, pendingSkills, usage } from './events.js';
 import { openRollout } from './codex-rollout.js';
-
-export type SchemaName = 'judge' | 'compare' | 'simulated-user';
-
-export function outputSchema(name: SchemaName) {
-  const base = import.meta.url.endsWith('.ts') ? '../../schemas/' : '../schemas/';
-  return json<Record<string, unknown>>(fileURLToPath(new URL(base + name + '-output.schema.json', import.meta.url)));
-}
 
 type Native = 'codex' | 'claude' | 'pi';
 export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<EvalSession> {
@@ -133,6 +126,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         '--no-skills',
         ...(judge
           ? ['--no-tools']
+          : r.sandbox === 'read-only' ? ['--tools', 'read']
           : r.isolation?.disableSkills
             ? []
             : (r.isolation?.skillDirs ?? []).flatMap((d) => ['--skill', d])),
@@ -153,6 +147,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       ...(sessionId ? ['--resume', sessionId] : []),
       ...(judge
         ? ['--tools', '', '--disable-slash-commands']
+        : r.sandbox === 'read-only' ? ['--tools', 'Read', '--allowedTools', 'Read']
         : r.permissionMode === 'auto'
           ? ['--permission-mode', 'acceptEdits']
           : []),
@@ -165,7 +160,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
   // Zero-tool sessions start before admission. Bind the format before any stdin;
   // direct callers without a schema retain the original judge format.
   if (judge) {
-    initialized = await connect([id, ...(await args(r.outputSchema ?? await outputSchema('judge')))], r, r.scrub);
+    initialized = await connect([id, ...(await args(r.outputSchema ?? outputSchema('judge')))], r, r.scrub);
   }
   return {
     get sessionId() {
@@ -199,6 +194,8 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       let complete = true;
       let tokens = {};
       const calls = new Map<string, Extract<EvalDriverEvent, { type: 'tool_call' }>>();
+      const execCalls: typeof calls = new Map();
+      let hasCommand = false;
       const builtins = new Set<string>();
       // Keep stdout ordering while waiting for missing built-in arguments and results.
       let deferred: EvalDriverEvent[] | undefined;
@@ -231,13 +228,14 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
             input: unknown;
             output?: unknown;
             result?: boolean;
+            builtinExec?: boolean;
             isError?: boolean;
           }[] = [];
           if (id === 'codex') {
             if (type === 'thread.started') sessionId = event.thread_id;
             if (type === 'turn.completed') {
               done = true;
-              tokens = usage(event.usage);
+              tokens = usage(event.usage, id);
             }
             if (type === 'turn.failed' || type === 'error') {
               failed = true;
@@ -261,18 +259,21 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
             ) {
               const builtin = item.type === 'tool_call';
               if (builtin) builtins.add(item.tool);
+              const builtinExec = builtin && item.tool === 'exec';
+              if (item.type === 'command_execution') hasCommand = true;
               if (builtin || item.type === 'collab_tool_call') deferred ??= [];
               const args = item.type === 'collab_tool_call'
                 ? Object.fromEntries(['prompt', 'receiver_thread_ids', 'agents_states', 'arguments']
                   .filter(key => Object.hasOwn(item, key)).map(key => [key, item[key]]))
                 : item.arguments ?? (builtin ? {} : { command: item.command, changes: item.changes });
-              const started = calls.get(item.id);
+              const started = (builtinExec ? execCalls : calls).get(item.id);
               if (started && (builtin || item.type === 'collab_tool_call') &&
                   typeof args === 'object' && typeof started.input === 'object')
                 started.input = { ...started.input, ...args };
               const error = item.status === 'failed' || !!item.exit_code || !!item.isError || !!item.result?.isError;
               tools.push({
                 callId: item.id,
+                builtinExec,
                 name: item.tool ?? item.type,
                 input: args,
                 result: type === 'item.completed',
@@ -299,7 +300,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
                 .filter((v: { type: string }) => v.type === 'text')
                 .map((v: { text: string }) => v.text)
                 .join('');
-              tokens = sumUsage([tokens, usage(message.usage)]);
+              tokens = sumUsage([tokens, usage(message.usage, id)]);
               if (['error', 'aborted'].includes(message.stopReason)) {
                 failed = true;
                 yield diagnostic(message.stopReason, message.errorMessage ?? text);
@@ -351,27 +352,28 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
               }
               structuredOutput = event.structured_output;
               finalText = event.result ?? finalText;
-              tokens = usage({ ...event.usage, total_cost_usd: event.total_cost_usd });
+              tokens = usage({ ...event.usage, total_cost_usd: event.total_cost_usd }, id);
             }
           }
           if (text) {
             finalText = text;
             yield* emit({ type: 'text_delta', turnIndex, text });
           }
-          for (const { name, input: args, callId, result, output, isError } of tools) {
+          for (const { name, input: args, callId, result, output, isError, builtinExec } of tools) {
             if (!callId || !name) {
               complete = false;
               continue;
             }
-            if (!calls.has(callId)) {
+            const byId = builtinExec ? execCalls : calls;
+            if (!byId.has(callId)) {
               const call = { type: 'tool_call', callId, name, input: args, turnIndex } as const;
-              calls.set(callId, call);
+              byId.set(callId, call);
               yield* emit(call);
             }
-            skills.observe(callId, name, args);
+            if (!builtinExec) skills.observe(callId, name, args);
             if (result) {
-              yield* emit({ type: 'tool_result', callId, name, output, isError, turnIndex },
-                ...skills.finish(callId, isError, output, r.expectedSkillContent));
+              yield* emit({ type: 'tool_result', callId, name, output, isError, turnIndex });
+              if (!builtinExec) yield* emit(...skills.finish(callId, isError, output, r.expectedSkillContent));
             }
           }
         }
@@ -379,6 +381,14 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         signal.removeEventListener('abort', cancel);
         await finish(pipe);
         active = undefined;
+      }
+      // Inspect merged stdout arguments before rollout enrichment can fill an empty placeholder.
+      if (hasCommand && deferred && execCalls.size) {
+        deferred = deferred.filter(e => {
+          if ((e.type !== 'tool_call' && e.type !== 'tool_result') || e.name !== 'exec') return true;
+          const args = execCalls.get(e.callId)?.input;
+          return !args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length > 0;
+        });
       }
       if (rollout) {
         try {

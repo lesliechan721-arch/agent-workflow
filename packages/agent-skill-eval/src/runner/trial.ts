@@ -2,8 +2,9 @@ import { resolveAcpPreset } from '../validate.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
-import { EvalError, noLinks, publish, save } from '../common.js';
+import { createOrdinaryTempDir, EvalError, noLinks, publish, save } from '../common.js';
 import { getDriver } from '../drivers/index.js';
+import { extractFileReads } from '../drivers/events.js';
 import { prepareAuth } from '../drivers/auth.js';
 import { judgeIdentity } from '../grader/index.js';
 import { checkResult, commandCheck } from '../grader/mechanical.js';
@@ -143,6 +144,8 @@ export async function runTrial(
   version: string | null,
   userSimulator?: EvalAgentRef,
   outer?: AbortSignal,
+  endpointChannel?: TrialMeta['endpointChannel'],
+  retry = false,
 ) {
   const start = Date.now();
   const signal = AbortSignal.any([AbortSignal.timeout(c.timeoutMs), ...(outer ? [outer] : [])]);
@@ -266,6 +269,8 @@ export async function runTrial(
           }
         }
       }
+    if (status === 'error') for (const event of events)
+      if (event.type === 'diagnostic') diagnostics.push(event.code, event.message);
     // The first diagnostic is the primary error code consumed by the grader.
     if (level === 'host-shared') diagnostics.push('host-shared: host state can affect this result');
     const ends = events.filter((e): e is TurnEnd => e.type === 'turn_end');
@@ -281,11 +286,15 @@ export async function runTrial(
       requestedModel: agent.model ?? null,
       requestedEffort: agent.effort ?? null,
       observedModel: session?.runtimeCapabilities.model ?? null,
+      endpointChannel,
       isolation: level,
       stopPolicy: c.stopPolicy,
       stopReason: status === 'error' ? 'failed' : ends.at(-1)!.stopReason,
       ...aggregate(session?.runtimeCapabilities ?? { toolTrace: 'none', skillLoadObservability: 'none' }, ends),
       timing: { startedAt: new Date(start).toISOString(), durationMs: Date.now() - start },
+      usageNormalized: true,
+      toolCallCount: events.filter(e => e.type === 'tool_call').length,
+      fileReads: extractFileReads(events),
       executionUsage: sumUsage(events.flatMap((e) => (e.type === 'usage' ? [e] : []))),
       ...(simulatorAgent ? {
         userSimulator: judgeIdentity(simulatorAgent, environmentRedactor()),
@@ -296,7 +305,7 @@ export async function runTrial(
       diagnostics,
     };
     const trial = path.join(root, ref.trialPath);
-    await publish(trial, async (stage) => {
+    const fill = async (stage: string) => {
       await freezeDiff(stage, before, after ?? before, redact);
       if (gitState) await save(path.join(stage, 'git-state.json'), scrub(gitState, redact));
       await save(path.join(stage, 'trial-meta.json'), {
@@ -312,7 +321,28 @@ export async function runTrial(
         events.map((e) => JSON.stringify(scrub(e, redact)) + '\n').join(''),
       );
       await fs.writeFile(path.join(stage, 'final-output.md'), redact(finalText));
-    });
+    };
+    if (!retry) await publish(trial, fill);
+    else if (status === 'completed') {
+      const replacement = await createOrdinaryTempDir(path.dirname(trial), '.retry-');
+      const backup = trial + '.previous';
+      try {
+        const prepared = path.join(replacement, 'trial');
+        await publish(prepared, fill, outer);
+        await noLinks(backup);
+        await fs.rename(trial, backup);
+        try {
+          await fs.rename(prepared, trial);
+        } catch (error) {
+          await fs.rename(backup, trial);
+          throw error;
+        }
+        await fs.rm(backup, { recursive: true, force: true });
+      } finally {
+        await fs.rm(replacement, { recursive: true, force: true });
+      }
+    }
+    return meta;
   } finally {
     await box.dispose();
   }

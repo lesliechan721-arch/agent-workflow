@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as drivers from '../../src/drivers/index.js';
 import {
-  compareRuns, dryRunCompare, buildComparisonReport,
+  compareRuns, dryRunCompare, buildComparisonReport, buildComparisonBreakdown, parseBreakdownDims,
+  exactTwoSidedSignTestPValue,
   type EvalDriverEvent, type EvalSession, type EvalSessionRequest,
 } from '../../src/index.js';
 import { save } from '../../src/common.js';
@@ -14,7 +15,7 @@ import { save } from '../../src/common.js';
 let root: string, out: string;
 const judge = { driver: 'codex', model: 'reviewer' } as const;
 const invalid = { code: 'invalidArguments', exit: 2 };
-const forbidden = /"gradeId"|"compareGradeId"|"availableGrades"|"runName"|"columns"|"grades"|"evidence"|"revealMap"|"cellId"|"label"|"runLabel"|"runDir"|"variant"|"target"|"trialPath"|private-|shared-cell|origin-before|origin-after|side[AB]Wins/;
+const forbidden = /"sources"|"gradeId"|"compareGradeId"|"availableGrades"|"runName"|"columns"|"grades"|"evidence"|"revealMap"|"cellId"|"label"|"runLabel"|"runDir"|"variant"|"target"|"trialPath"|private-|shared-cell|origin-before|origin-after|side[AB]Wins/;
 beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'compare-')));
   out = path.join(root, 'out');
@@ -80,7 +81,7 @@ function provider(winners: string[] = [], onTurn?: (input: string) => Promise<vo
           prompts.push(input);
           await onTurn?.(input);
           const winner = winners.shift() ?? 'tie';
-          yield { type: 'usage', inputTokens: 7 };
+          yield { type: 'usage', uncachedInputTokens: 7 };
           closeFailure = winner === 'close';
           if (winner === 'throw') throw new Error('private-host');
           yield {
@@ -99,6 +100,68 @@ function provider(winners: string[] = [], onTurn?: (input: string) => Promise<vo
   }));
   return { requests, prompts };
 }
+
+it('computes the exact two-sided sign test using decisive pairs only', () => {
+  expect(exactTwoSidedSignTestPValue(0, 0)).toBeNull();
+  expect(exactTwoSidedSignTestPValue(0, 6)).toBeCloseTo(0.03125, 14);
+  expect(exactTwoSidedSignTestPValue(5, 5)).toBe(1);
+  expect(exactTwoSidedSignTestPValue(5, 1)).toBeCloseTo(0.21875, 14);
+  expect(exactTwoSidedSignTestPValue(245, 255)).toBeCloseTo(0.687368, 4);
+  expect(exactTwoSidedSignTestPValue(1000, 0)).toBeGreaterThan(0);
+});
+
+it('rejects blind breakdown before accessing files and parses a strict ordered set of dimensions', async () => {
+  await expect(buildComparisonBreakdown(out, ['suite'], { noReveal: true })).rejects.toMatchObject({
+    ...invalid, message: '--breakdown cannot be used with --no-reveal.',
+  });
+  expect(parseBreakdownDims(['suite, tag', 'tag,explicitSkill'])).toEqual(['suite', 'tag', 'explicitSkill']);
+  for (const raw of ['suite,', 'tag, ,suite', 'source', '', []])
+    expect(() => parseBreakdownDims(raw)).toThrow(expect.objectContaining(invalid));
+});
+
+it('attributes swapped blind pairs to original sources even for matching cross-run cell IDs', async () => {
+  const cases = ['left', 'right', 'tie', 'error'];
+  const a = await fixture('a', undefined, 1, cases);
+  const b = await fixture('b', undefined, 1, cases);
+  const suites = await read(a, 'suites.snapshot.json');
+  Object.assign(suites[0].cases[0], { tags: ['all', 'left'], explicitSkill: 'fix' });
+  Object.assign(suites[0].cases[1], { tags: ['all'] });
+  Object.assign(suites[0].cases[3], { tags: ['broken'] });
+  await save(path.join(a, 'suites.snapshot.json'), suites);
+  provider(['first', 'second', 'first', 'second', 'tie', 'tie', 'throw', 'tie']);
+  let i = 0;
+  const { comparison } = await compareRuns(a, { runDirB: b, out, chooseSide: () => i++ % 2 ? 1 : 0 });
+  expect(comparison.pairs.map(p => p.winner)).toEqual(['A', 'A', 'tie', 'error']);
+  const rows = await buildComparisonBreakdown(out, ['suite', 'tag', 'explicitSkill']);
+  expect(rows).toMatchObject([
+    { dimension: 'suite', key: 's', totalPairs: 4, validPairs: 3, winsA: 1, winsB: 1, ties: 1, errorPairs: 1,
+      netWinRate: 0, signTestPValue: 1 },
+    { dimension: 'tag', key: 'all', totalPairs: 2, winsA: 1, winsB: 1 },
+    { dimension: 'tag', key: 'left', winsA: 1, winsB: 0, netWinRate: -1 },
+    { dimension: 'tag', key: 'broken', errorPairs: 1, validPairs: 0, netWinRate: null, signTestPValue: null },
+    { dimension: 'explicitSkill', key: 'fix', winsA: 1 },
+    { dimension: 'explicitSkill', key: '(implicit)', winsB: 1, ties: 1, errorPairs: 1, netWinRate: 0.5 },
+  ]);
+  expect(JSON.stringify(await buildComparisonReport(out, true))).not.toContain('broken');
+});
+
+it('reads single-run frozen tags and validates both revealed sides before counting', async () => {
+  const run = await fixture('single', ['a', 'b'], 2);
+  const suites = await read(run, 'suites.snapshot.json');
+  suites[0].cases[0].tags = ['single'];
+  await save(path.join(run, 'suites.snapshot.json'), suites);
+  provider(['second', 'first', 'first', 'second']);
+  let i = 0;
+  const { outputDir } = await compareRuns(run, { chooseSide: () => i++ ? 1 : 0 });
+  expect(await buildComparisonBreakdown(outputDir, ['tag'], { runDir: run })).toMatchObject([
+    { key: 'single', winsA: 0, winsB: 2, signTestPValue: 0.5 },
+  ]);
+  const reveal = await read(outputDir, 'reveal-map.json');
+  reveal.pairs.p1.sideA = reveal.pairs.p1.sideB;
+  await fs.chmod(path.join(outputDir, 'reveal-map.json'), 0o644);
+  await save(path.join(outputDir, 'reveal-map.json'), reveal);
+  await expect(buildComparisonBreakdown(outputDir, ['suite'])).rejects.toMatchObject(invalid);
+});
 
 it('filters both frozen runs before digest checks, pairing and judge budgeting', async () => {
   const a = await fixture('a', undefined, 1, ['keep', 'wrong-case', 'wrong-tag', 'wrong-split']);
@@ -163,7 +226,7 @@ it('maps independent AB/BA sessions, folds contradictions, excludes failures and
   expect(prompts[0]).toMatch(/<untrusted_candidate_a_([^>]+)>.*blue.*<untrusted_candidate_b_\1>.*red/s);
   expect(prompts[1]).toMatch(/<untrusted_candidate_a_([^>]+)>.*red.*<untrusted_candidate_b_\1>.*blue/s);
   const dir = path.join(run, 'comparisons/c1');
-  expect((await fs.readdir(dir)).sort()).toEqual(['comparison.json', 'reveal-map.json', 'summary.json']);
+  expect((await fs.readdir(dir)).sort()).toEqual(['compare.snapshot.json', 'comparison.json', 'progress.jsonl', 'reveal-map.json', 'summary.json']);
   const data = await read(dir, 'comparison.json');
   const summary = await read(dir, 'summary.json');
   expect(JSON.stringify([data, summary])).not.toMatch(forbidden);
@@ -171,7 +234,7 @@ it('maps independent AB/BA sessions, folds contradictions, excludes failures and
   expect(data.pairs[0]).toMatchObject({ winner: 'A', positionBiasDetected: false, baOrder: { mappedWinner: 'A' } });
   expect(data.pairs[1]).toMatchObject({ winner: 'tie', positionBiasDetected: true });
   expect(data.pairs.slice(2).map((p: any) => p.status)).toEqual(['error', 'error']);
-  expect(summary).toMatchObject({ validPairs: 2, decisivePairs: 1, ties: 1, positionBiasCount: 1, errorPairs: 2, usage: { inputTokens: 56 } });
+  expect(summary).toMatchObject({ validPairs: 2, decisivePairs: 1, ties: 1, positionBiasCount: 1, errorPairs: 2, usage: { uncachedInputTokens: 56 } });
   const map = await read(dir, 'reveal-map.json');
   expect(map.schemaVersion).toBe('aw.eval-compare-reveal.v1');
   expect(map.pairs[data.pairs[0].pairId].sideA.cellId).toBe('right');
@@ -439,7 +502,7 @@ it('uses identical simulator identities independent of object order, and pairs e
   const refs = await read(runDirB, 'trials.json');
   await save(path.join(runDirB, 'trials.json'), [refs[2], refs[1]]);
   const preview = await dryRunCompare(a, { runDirB });
-  expect(preview).toMatchObject({ pairedCount: 1, skippedPairs: 2, warnings: [] });
+  expect(preview).toMatchObject({ pairedCount: 1, skippedPairs: 2, warnings: [{ code: 'effortUnset', severity: 'warn' }] });
   provider(['second', 'first']);
   const { comparison } = await compareRuns(a, { runDirB, out });
   expect(comparison.pairs[0]).toMatchObject({ attempt: 2, winner: 'B', positionBiasDetected: false });
@@ -486,7 +549,7 @@ it('limits concurrent pairs to the smaller plan and preserves side draws, reveal
   expect(Object.keys(reveal.pairs).map(id => reveal.pairs[id].sideA.runLabel)).toEqual([
     'b/private-run', 'a/private-run', 'b/private-run',
   ]);
-  expect(result.summary).toMatchObject({ totalPairs: 3, validPairs: 3, ties: 3, usage: { inputTokens: 42 } });
+  expect(result.summary).toMatchObject({ totalPairs: 3, validPairs: 3, ties: 3, usage: { uncachedInputTokens: 42 } });
   peak = draws = 0;
   const serial = await compareRuns(a, { runDirB: b, out: path.join(root, 'serial'), chooseSide, concurrency: 1 });
   expect(peak).toBe(1);
@@ -500,4 +563,151 @@ it('limits concurrent pairs to the smaller plan and preserves side draws, reveal
   })).rejects.toThrow('cancelled');
   expect(observed).toHaveLength(12);
   await expect(fs.stat(path.join(root, 'cancelled'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('accepts split usage in blind reports and rejects unexpected pricing metadata', async () => {
+  const run = await fixture('single', ['a', 'b']);
+  provider();
+  await compareRuns(run);
+  const published = path.join(run, 'comparisons/c1');
+  const dir = path.join(root, 'report');
+  await fs.mkdir(dir);
+  await fs.copyFile(path.join(published, 'comparison.json'), path.join(dir, 'comparison.json'));
+  const summary = await read(published, 'summary.json');
+  const usage = { uncachedInputTokens: 14, costUsd: 0, estimatedCostUsd: null, pricingChannel: 'unpriced' };
+  await save(path.join(dir, 'summary.json'), { ...summary, usage });
+  expect((await buildComparisonReport(dir, true)).summary.usage).toEqual(usage);
+  await save(path.join(dir, 'summary.json'), { ...summary, usage: { ...usage, pricingChannel: 'private-origin' } });
+  await expect(buildComparisonReport(dir, true)).rejects.toMatchObject(invalid);
+});
+
+it('checkpoints anonymous pairs, resumes the original draws, and retries only failed pairs', async () => {
+  const run = await fixture('single', ['a', 'b'], 3);
+  const dir = path.join(run, 'comparisons/c1');
+  const abort = new AbortController();
+  let calls = 0;
+  const { requests } = provider(['tie', 'tie', 'throw', 'tie'], async () => {
+    if (++calls === 5) abort.abort(new Error('stop'));
+  });
+  const options = { criteria: 'prefer accuracy', chooseSide: () => 1 as const };
+  await expect(compareRuns(run, { ...options, signal: abort.signal })).rejects.toThrow('stop');
+  expect(JSON.stringify(await read(dir, '.pairs/p1.json'))).not.toMatch(forbidden);
+  expect((await read(dir, '.pairs/p1.reveal.json')).sideA.cellId).toBe('b');
+  await expect(fs.stat(path.join(dir, 'comparison.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  const cli = (...args: string[]) => {
+    const res = spawnSync(process.execPath, ['dist/bin.js', ...args, '--json'], { encoding: 'utf8' });
+    return { exit: res.status, data: JSON.parse(res.stdout) };
+  };
+  expect(cli('status', dir).data).toMatchObject({ mode: 'compare', state: 'aborted', total: 3, remaining: 1 });
+  const resume = { resume: 'c1', criteria: options.criteria, chooseSide: () => 0 as const };
+  await expect(dryRunCompare(run, { ...resume, criteria: 'other' })).rejects.toMatchObject({ code: 'resumeConfigMismatch', exit: 2 });
+  expect((await dryRunCompare(run, resume)).estimatedCalls.maxJudgeCalls).toBe(2);
+  expect((await compareRuns(run, resume)).summary.errorPairs).toBe(1);
+  expect(requests).toHaveLength(7);
+  await expect(fs.stat(path.join(dir, '.pairs'))).rejects.toMatchObject({ code: 'ENOENT' });
+  const reveal = await read(dir, 'reveal-map.json');
+  expect(reveal.pairs.p3.sideA.cellId).toBe('b');
+  expect((await compareRuns(run, { ...resume, retryErrors: true })).summary.errorPairs).toBe(0);
+  expect(requests).toHaveLength(9);
+  expect(await read(dir, 'reveal-map.json')).toEqual(reveal);
+  expect(cli('status', dir).data).toMatchObject({ state: 'completed', errored: 0, completed: 3 });
+  for (const target of [run, dir]) {
+    const report = cli('report', target, '--breakdown', 'suite,tag,explicitSkill').data;
+    expect(report.breakdown[0]).toMatchObject({ dimension: 'suite', totalPairs: 3 });
+    expect.soft(report.sources).toEqual(reveal.sources);
+    expect(cli('report', target, '--no-reveal').data).not.toHaveProperty('sources');
+    const text = spawnSync(process.execPath, ['dist/bin.js', 'report', target, '--breakdown', 'suite'], { encoding: 'utf8' });
+    expect.soft(text.stdout).toMatch(/^A: private-a  \|  B: private-b\ndimension\t/);
+  }
+  expect(cli('compare', '--resume', dir, '--criteria', options.criteria, '--dry-run').exit).toBe(0);
+});
+
+it('rejects the blind CLI breakdown conflict before looking up a missing path', () => {
+  const res = spawnSync(process.execPath, ['dist/bin.js', 'report', out, '--breakdown', 'tag', '--no-reveal', '--json'],
+    { encoding: 'utf8' });
+  expect(res.status).toBe(2);
+  expect(JSON.parse(res.stdout)).toEqual({ code: 'invalidArguments', message: '--breakdown cannot be used with --no-reveal.' });
+});
+
+it('treats either separator in a relative resume path as a directory, never an ID', async () => {
+  const run = await fixture('single', ['a', 'b']);
+  for (const api of [path.posix, path.win32]) {
+    await expect(dryRunCompare(run, { resume: api.join('missing', 'comparison') }))
+      .rejects.toMatchObject({ exit: 2, code: 'resumeConfigMismatch' });
+  }
+});
+
+it('rejects verdicts inconsistent with the two orders before reusing a pair', async () => {
+  const run = await fixture('single', ['a', 'b']);
+  const { requests } = provider(['first', 'second']);
+  const { outputDir, comparison } = await compareRuns(run);
+  const pair = comparison.pairs[0];
+  expect(pair.winner).toBe('A');
+  const resume = { resume: 'c1' };
+  const mismatch = { exit: 2, code: 'resumeConfigMismatch' };
+  await save(path.join(outputDir, 'comparison.json'), { ...comparison, pairs: [{ ...pair, positionBiasDetected: true }] });
+  await expect(dryRunCompare(run, resume)).rejects.toMatchObject(mismatch);
+  const dir = path.join(outputDir, '.pairs');
+  await fs.mkdir(dir);
+  await save(path.join(dir, 'p1.reveal.json'), (await read(outputDir, 'reveal-map.json')).pairs.p1);
+  await save(path.join(dir, 'p1.json'), { ...pair, winner: 'B' });
+  await expect(compareRuns(run, resume)).rejects.toMatchObject(mismatch);
+  expect(requests).toHaveLength(2);
+});
+
+it('rejects judge path drift on the same host without exposing the URL in comparison snapshots', async () => {
+  const run = await fixture('single', ['a', 'b']);
+  const { requests } = provider();
+  const set = (suffix: string) => fs.writeFile(path.join(root, 'config.toml'),
+    'openai_base_url = "https://person:pass@gateway.invalid/' + suffix + '"');
+  await set('pool1/v1?private#token');
+  const { outputDir } = await compareRuns(run);
+  const resume = { resume: 'c1' };
+  await set('pool1/v1?rotated#new');
+  const dry = await dryRunCompare(run, resume);
+  expect(JSON.stringify([dry, await read(outputDir, 'compare.snapshot.json')])).not.toMatch(/pool1|person:pass|rotated/);
+  await set('pool2/v1');
+  for (const action of [dryRunCompare, compareRuns])
+    await expect(action(run, resume)).rejects.toMatchObject({ code: 'resumeConfigMismatch', exit: 2 });
+  expect(requests).toHaveLength(2);
+});
+
+it('excludes rotated credentials from a judge route while still binding the service path', async () => {
+  const run = await fixture('single', ['a', 'b']);
+  const set = async (key: string, pool: string) => {
+    vi.stubEnv('OPENAI_API_KEY', key);
+    await fs.writeFile(path.join(root, 'config.toml'),
+      'openai_base_url = "https://user:' + key + '@gateway.invalid/' + key + '/' + pool + '/v1"');
+  };
+  provider();
+  await set('private-key-one', 'pool1');
+  const { outputDir } = await compareRuns(run);
+  expect(await fs.readFile(path.join(outputDir, 'compare.snapshot.json'), 'utf8')).not.toMatch(/private-key-one|pool1/);
+  await set('private-key-two', 'pool1');
+  const options = { resume: 'c1' };
+  expect((await dryRunCompare(run, options)).estimatedCalls.maxJudgeCalls).toBe(0);
+  await set('private-key-two', 'pool2');
+  await expect(dryRunCompare(run, options)).rejects.toMatchObject({ code: 'resumeConfigMismatch', exit: 2 });
+});
+
+it('resumes a standalone cross-run comparison, preserves unrelated files and rejects changed evidence', async () => {
+  const a = await fixture('a');
+  const b = await fixture('b');
+  const { requests } = provider();
+  await compareRuns(a, { runDirB: b, out });
+  await fs.mkdir(path.join(out, '.pairs'));
+  const foreign = path.join(out, '.pairs/notes.txt');
+  await fs.writeFile(foreign, 'keep');
+  const cli = (...args: string[]) => {
+    const result = spawnSync(process.execPath, ['dist/bin.js', 'compare', ...args, '--resume', out, '--json'], {
+      encoding: 'utf8',
+    });
+    return { exit: result.status, data: JSON.parse(result.stdout) };
+  };
+  expect(cli()).toMatchObject({ exit: 0, data: { summary: { validPairs: 1 } } });
+  expect(await fs.readFile(foreign, 'utf8')).toBe('keep');
+  expect(cli(a, b, '--dry-run').data.estimatedCalls.maxJudgeCalls).toBe(0);
+  await fs.appendFile(path.join(a, 'trials/common/shared-cell/attempt-1/final-output.md'), 'changed');
+  expect(cli(a, b)).toMatchObject({ exit: 2, data: { code: 'resumeConfigMismatch' } });
+  expect(requests).toHaveLength(2);
 });
