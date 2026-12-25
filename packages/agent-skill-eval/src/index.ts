@@ -8,6 +8,7 @@ export { isolatedEnv } from './runner/environment.js';
 export * from './grader/results.js';
 export { normalizeLegacyUsage, passMetrics, summarize, sumUsage, type Summary, type SummaryOptions } from './metrics/index.js';
 export { parseMaterialization } from './materialize/index.js';
+export { getDriverCapabilities, type DriverCapabilityProfile } from './drivers/capabilities.js';
 export { getDriver } from './drivers/index.js';
 export { eventCheck } from './grader/mechanical.js';
 export { regrade, type Grade, type GradeOptions } from './grader/index.js';
@@ -23,3 +24,7 @@ export { resolveEffectiveEndpoint } from './drivers/auth.js';
 export * from './pricing/index.js';
 export { probeAgent } from './runner/probe.js';
 export { ProgressWriter, readEvalStatus, type ProgressEvent, type EvalStatus } from './runner/progress.js';
+export {
+  resolveDefaultEvalRunsRoot, allocateDefaultRunDir, cleanEvalRuns,
+  type EvalCacheOwnerV1, type RunsCleanOptions, type RunsCleanResult,
+} from './runner/cache-paths.js';

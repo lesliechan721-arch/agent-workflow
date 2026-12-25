@@ -540,7 +540,8 @@ it.skipIf(process.platform === 'win32').each(['codex', 'pi'])(
     }
     vi.stubEnv('AW_BIN', cli);
     vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
-    for (const key of ['CODEX_HOME', 'PI_CODING_AGENT_DIR', 'HOME', 'USERPROFILE']) vi.stubEnv(key, cwd);
+    const host = await temp();
+    for (const key of ['CODEX_HOME', 'PI_CODING_AGENT_DIR', 'HOME', 'USERPROFILE']) vi.stubEnv(key, host);
     try {
       const grade = await localRun(cwd, [{
         id: 'rules', prompt: 'go', workspace: { git: { commits: [{ message: 'init', files: { 'project.txt': 'ok' } }] } },
@@ -549,7 +550,7 @@ it.skipIf(process.platform === 'win32').each(['codex', 'pi'])(
           { id: 'judge', kind: 'judge-rubric', mode: 'readonly-agent', criterion: 'ok', evidence: ['final-output'] }],
       }], {
         targets: [{ id: 't', materializationPlatform: driver, agent: { driver, model: 'subject' } }],
-        variants: [{ id: 'v', subject: { kind: 'aw-plugins', workspaceRoot: cwd, plugins: { demo: {} } } }],
+        variants: [{ id: 'v', subject: { kind: 'aw-plugins', workspaceRoot: await temp(), plugins: { demo: {} } } }],
         userSimulator: 'pi:simulator', grader: { defaultJudge: { driver: 'codex', model: 'judge' } },
       });
       expect(grade.trials[0]).toMatchObject({ status: 'passed' });

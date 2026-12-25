@@ -5,7 +5,7 @@ import type { Grade } from '../grader/index.js';
 import type { ResolvedSuite } from '../suite/index.js';
 import { assertAnonymous, checkedPath, type Comparison, type RevealMap } from '../compare/index.js';
 import type {
-  AnonymousComparisonPair, AnonymousComparisonSummary, BlindComparisonReport, ComparisonItem,
+  GradeComparisonFlip, AnonymousComparisonPair, AnonymousComparisonSummary, BlindComparisonReport, ComparisonItem,
   CompareBreakdownDimension, CompareBreakdownRow, RevealedSide,
 } from '../types.js';
 import { bool, content, integer, list, nonNegativeNumber, one, shape, string, unique } from '../validate.js';
@@ -14,6 +14,26 @@ export async function loadGrade(root: string, id: string): Promise<Grade> {
   const grade = await json<Grade>(await safePath(root, 'grades/' + segment(id) + '/grade.json'));
   ensure(grade.gradeId === id, 'grade identity');
   return { ...grade, resolvedJudges: grade.resolvedJudges ?? [] };
+}
+
+export function gradeFlips(base: Grade, current: Grade): GradeComparisonFlip[] {
+  const key = ({ caseKey, cellId, attempt }: Grade['trials'][number]) => JSON.stringify([caseKey, cellId, attempt]);
+  const before = new Map(base.trials.map(row => [key(row), row]));
+  const flips: GradeComparisonFlip[] = [];
+  for (const row of current.trials) {
+    const old = before.get(key(row));
+    const { caseKey, cellId, attempt, trialPath } = row;
+    if (!old || attempt === null || row.status === old.status) continue;
+    const statuses = new Map(old.checks.map(check => [check.id, check.status]));
+    const changedCheckIds = [];
+    for (const { id, status } of row.checks) {
+      if (statuses.get(id) !== status) changedCheckIds.push(id);
+      statuses.delete(id);
+    }
+    changedCheckIds.push(...statuses.keys());
+    flips.push({ caseKey, cellId, attempt, trialPath, fromStatus: old.status, toStatus: row.status, changedCheckIds });
+  }
+  return flips;
 }
 
 type RevealableReport = Omit<BlindComparisonReport, 'blindOnly'> & { blindOnly: false };
@@ -33,7 +53,7 @@ const summaryShape = shape({
   skippedCases: list(shape({ caseKey: string, reason: one('caseExecutionModified') })),
   unmatchedCases: list(shape({ caseKey: string, presentIn: one('A', 'B') })),
   warnings: list(shape({
-    code: one('compareUnmatchedCases', 'compareSimulatorMismatch', 'compareTrajectoryLeakRisk',
+    code: one('compareMultiTurnFinalOnly', 'compareUnmatchedCases', 'compareSimulatorMismatch', 'compareTrajectoryLeakRisk',
       'caseExecutionModified', 'hostSharedIsolation', 'unrestrictedJudgeCredentialRisk'),
     scope: one('compare', 'judge'), severity: one('warn'), message: string,
   })),

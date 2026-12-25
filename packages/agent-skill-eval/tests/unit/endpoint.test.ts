@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { resolveEffectiveEndpoint } from '../../src/index.js';
+import { getDriver, resolveEffectiveEndpoint } from '../../src/index.js';
 import { temp, write } from './run-helpers.js';
 
 it('reports only the selected Codex provider and URL authority, with no login material', async () => {
@@ -90,4 +90,22 @@ it('does not echo provider IDs containing configured credentials and resolves un
     .toEqual({ provider: 'proxy', channel: 'api-key', baseUrlHost: 'https://gateway.invalid' });
   expect.soft(await resolveEffectiveEndpoint({ driver: 'pi', model: 'gpt' }, { OPENAI_API_KEY: 'private-key' }))
     .toMatchObject({ provider: 'openai', channel: 'api-key' });
+});
+
+it('inspects the isolated Codex endpoint and resolves Pi only for an explicit model', async () => {
+  const cwd = await temp();
+  const env = { CODEX_HOME: cwd, PI_CODING_AGENT_DIR: cwd, OPENAI_BASE_URL: 'https://unused.example' };
+  await write(cwd, 'models.json', { providers: {
+    vendor: { baseUrl: 'https://user:pwd@vendor.example/v1?key=secret', apiKey: 'test-key' },
+  } });
+  expect(await getDriver('codex').inspect({ cwd, env })).toMatchObject({
+    effectiveEndpoint: { provider: 'openai', channel: 'unknown', baseUrlHost: null },
+  });
+  expect(await getDriver('pi').inspect({ cwd, env })).not.toHaveProperty('effectiveEndpoint');
+  const info = await getDriver('pi').inspect({ cwd, env, model: 'vendor/id', effort: 'low' });
+  expect(info).toMatchObject({
+    requestedModel: 'vendor/id',
+    effectiveEndpoint: { provider: 'vendor', channel: 'api-key', baseUrlHost: 'https://vendor.example' },
+  });
+  await expect(getDriver('pi').inspect({ cwd, env, model: 'vendor/id', effort: '-unsafe' })).rejects.toThrow();
 });

@@ -61,6 +61,7 @@ export const AW_CAPABILITY_IDS = [
   'aw.skill-eval.v5',
   'aw.skill-eval.v6',
   'aw.skill-eval.v7',
+  'aw.skill-eval.v8',
   'aw.plugin-authoring.v2',
   'aw.catalog-authoring.v2',
   'aw.catalog-source.v3',

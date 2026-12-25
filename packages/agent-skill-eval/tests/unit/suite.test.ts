@@ -77,7 +77,8 @@ it('applies the ten-call ceiling and checks readonly, missing judges and inappli
       variants: [{ id: 'v', subject: { kind: 'none' } }],
     };
     await fs.writeFile(file, JSON.stringify(plan));
-    const preview = await dryRunPlan(file, { judgeOverride: 'codex:x' });
+    const userConfig = parseUserConfig({ schemaVersion: 'aw.eval-config.v1' });
+    const preview = await dryRunPlan(file, { judgeOverride: 'codex:x', userConfig });
     expect(preview.canAutoAuthorizeForExplicitUserRequest).toBe(true);
     expect(preview.estimatedCalls.maxEngineInvocations).toBe(10);
     expect(preview.warnings.map((w) => w.code)).toEqual(['applicableVariantsEmptyMatch', 'effortUnset', 'effortUnset']);
@@ -87,7 +88,7 @@ it('applies the ten-call ceiling and checks readonly, missing judges and inappli
     ).toContain('readonlyAgentEnforcementRequired');
     await fs.writeFile(file, JSON.stringify({ ...plan, trials: 6 }));
     expect(
-      (await dryRunPlan(file, { judgeOverride: 'codex:x' })).canAutoAuthorizeForExplicitUserRequest,
+      (await dryRunPlan(file, { judgeOverride: 'codex:x', userConfig })).canAutoAuthorizeForExplicitUserRequest,
     ).toBe(false);
     await fs.writeFile(path.join(root, 'plan.snapshot.json'), JSON.stringify(parsePlan(plan)));
     await fs.writeFile(path.join(root, 'suites.snapshot.json'), JSON.stringify(await loadSuites([s])));

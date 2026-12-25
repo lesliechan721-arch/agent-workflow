@@ -6,6 +6,7 @@ import { agent, bool, dict, integer, list, one, parseTier, shape, string, unique
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import { resolveTargetPreset, resolveJudgeSpecOrPreset } from '../config/index.js';
 import type {
+  ConfigRoleOrigin,
   EvalRunPlanV1,
   EvalTier,
   TargetResolutionSource,
@@ -243,10 +244,13 @@ export async function loadPlan(file: string, options: PlanOptions = {}): Promise
   return (await preparePlan(file, options)).plan;
 }
 
-export async function preparePlan(file: string, options: PlanOptions) {
-  await noLinks(file);
-  const raw = readPlan(await json(file), options);
-  const resolve = (name: string) => path.resolve(path.dirname(file), name);
+export type PlanInput = string | { draft: unknown; baseDir: string };
+
+export async function preparePlan(file: PlanInput, options: PlanOptions) {
+  if (typeof file === 'string') await noLinks(file);
+  const raw = readPlan(typeof file === 'string' ? await json(file) : file.draft, options);
+  const base = typeof file === 'string' ? path.dirname(file) : file.baseDir;
+  const resolve = (name: string) => path.resolve(base, name);
   raw.suite = [raw.suite].flat().map((s) => (options.suiteOverride ? path.resolve(s) : resolve(s)));
   const suites = await loadSuites(raw.suite, raw.timeoutMs ?? 300000);
   const cases = selectedCases(suites, raw.filter);
@@ -262,7 +266,7 @@ export async function preparePlan(file: string, options: PlanOptions) {
     if (subject.kind !== 'aw-plugins') continue;
     subject.workspaceRoot = subject.workspaceRoot
       ? resolve(subject.workspaceRoot)
-      : ((await findNearestCatalogWorkspaceRoot({ from: file })) ?? process.cwd());
+      : ((await findNearestCatalogWorkspaceRoot({ from: base })) ?? (typeof file === 'string' ? process.cwd() : base));
     await noLinks(subject.workspaceRoot);
     for (const platform of new Set(plan.targets.map((target) => target.materializationPlatform))) {
       if (await hasSensitivePluginOverrides(subject.workspaceRoot, platform, subject.plugins)) {
@@ -304,5 +308,15 @@ export async function preparePlan(file: string, options: PlanOptions) {
         message: 'Selected targets differ from the recommended tier ' + targetTier + '.',
       });
   }
-  return { plan: resolved, suites, cases, warnings };
+  // Resolution provenance is preview metadata, outside the frozen plan digest.
+  const origin = (value: unknown): ConfigRoleOrigin =>
+    typeof value === 'string' && !value.includes(':') ? 'preset' : 'inline-plan';
+  const targetOrigins = new Map<string, ConfigRoleOrigin>();
+  resolved.targets.forEach(({ id }, i) => targetOrigins.set(id,
+    selection.source.startsWith('cli-') ? 'cli-override'
+      : 'entries' in selection && !('ref' in selection.entries[i]) ? 'inline-plan' : 'preset'));
+  const defaultJudgeOrigin = raw.grader?.defaultJudge === undefined && options.userConfig?.defaultJudge !== undefined
+    ? 'preset' : origin(raw.grader?.defaultJudge);
+  const simulatorOrigin: ConfigRoleOrigin = options.userSimulator !== undefined ? 'cli-override' : origin(raw.userSimulator);
+  return { plan: resolved, suites, cases, warnings, targetOrigins, defaultJudgeOrigin, simulatorOrigin };
 }

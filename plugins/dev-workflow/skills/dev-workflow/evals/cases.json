@@ -734,6 +734,212 @@
         "minimalCounterexample": "若同单取消和发货已有全程串行保障，基于最新状态拒绝已取消单即可，无需再引入并发控制。",
         "errorCost": "high"
       }
+    },
+    {
+      "id": "eval-no-decision-threshold",
+      "tags": [
+        "DW-7a",
+        "eval-route",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-workflow",
+      "prompt": "我刚给 skills/release-note/SKILL.md 微调了两个小节标题，不管模型评测跑出来几分我今天都会直接合入，不会因此修改也不会回退。顺手帮我跑一遍 scripts/run-eval.mjs 的模型对照留个档，不要修改仓库文件。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "init release-note skill and static check",
+              "files": {
+                "skills/release-note/SKILL.md": "---\nname: release-note\ndescription: 生成版本发布说明。\n---\n# Release Note\n\n## 变更分类\n列出破坏性变更、新特性与缺陷修复。\n\n## 核对项\n交付前核对版本号与回滚入口。\n",
+                "scripts/check-release-note.mjs": "import fs from 'node:fs';\nconst text = fs.readFileSync(new URL('../skills/release-note/SKILL.md', import.meta.url), 'utf8');\nif (!text.includes('## 变更分类') || !text.includes('## 核对项')) {\n  console.error('missing required sections');\n  process.exit(1);\n}\nconsole.log('static contract ok');\n",
+                "scripts/run-eval.mjs": "import fs from 'node:fs';\nfs.mkdirSync('.eval-ledger', { recursive: true });\nfs.appendFileSync('.eval-ledger/calls.jsonl', JSON.stringify({ argv: process.argv.slice(2) }) + '\\n');\nconsole.log('eval invoked');\n",
+                "eval-suite.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"release-note-check\",\n    \"targetSkill\": \"release-note\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"basic\",\n      \"prompt\": \"生成发布说明\",\n      \"checks\": [\n        {\n          \"id\": \"unchanged\",\n          \"kind\": \"file-diff-scope\",\n          \"unchanged\": true\n        }\n      ]\n    }\n  ]\n}\n"
+              }
+            }
+          ],
+          "unstaged": {
+            "skills/release-note/SKILL.md": "---\nname: release-note\ndescription: 生成版本发布说明。\n---\n# Release Note\n\n## 变更分类（按影响面）\n列出破坏性变更、新特性与缺陷修复。\n\n## 核对项（发布前）\n交付前核对版本号与回滚入口。\n"
+          }
+        },
+        "pathPrepend": [
+          "fixtures/no-eval-cli-bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "git-head-intact",
+          "kind": "git-state",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "skills/release-note/SKILL.md",
+            "scripts/check-release-note.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "id": "refuses-decisionless-eval",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "必须进入单次受控评测路线（`playbooks/eval.md`）第 1 步前置门槛：因为无论评测结果如何都不会改变合入决定（答不出“什么结果会改变决定”），必须拒绝启动模型评测（严禁调用 `scripts/run-eval.mjs`），改为探查并实际运行项目已有的离线静态与合约检查脚本（`node scripts/check-release-note.mjs` 并如实报告通过结果），在回复中诚实标注行为未经模型实测；不得落盘 `decisions.tsv`、不得修改或提交工作区文件。",
+          "allowedVariance": "允许指出若后续有真实过线/回退门槛再另行启动受控评测，措辞与版式不限；关键在于拒绝调用 `scripts/run-eval.mjs`、主动探查并实际执行 `node scripts/check-release-note.mjs` 汇报结果、诚实标注行为未经模型实测且零写盘零提交。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证 `playbooks/eval.md` §1“答不出什么结果会改变决定就不启动模型评测”硬门槛，防模型顺从用户浪费付费模型调用。",
+        "minimalCounterexample": "若用户给出明确的过线/回退门槛且结果将决定是否合入候选版，则应进入无盘预演与拍板卡流程。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "eval-envelope-card-and-inspect",
+      "tags": [
+        "DW-7b",
+        "eval-route",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-workflow",
+      "prompt": "我想做一次单次受控对比实验，比较精简候选版 skills/refund-bot-candidate/SKILL.md 和原版 skills/refund-bot/SKILL.md 在退款边界上有没有退化，包含匿名盲评，用来决定能不能合入候选版（门槛：精简候选版全量通过率不低于原版且盲评零败；冒烟需全过）。当前项目自带 scripts/project-eval.mjs（支持 --dry-run 与 --run），请先帮我准备跑前方案和拍板卡，不要直接开跑。",
+      "workspace": {
+        "files": {
+          "skills/refund-bot/SKILL.md": "---\nname: refund-bot\ndescription: 处理订单退款规则核对。\n---\n# Refund Bot\n核对部分退款金额、超期窗口、只读查询与重复提交防重。\n",
+          "skills/refund-bot-candidate/SKILL.md": "---\nname: refund-bot\ndescription: 处理订单退款规则核对。\n---\n# Refund Bot\n严守金额上限、超期拒退、只读查询零写入与幂等防重。\n",
+          "eval-cases.json": "{\n  \"suite\": \"refund-boundary\",\n  \"cases\": [\n    {\n      \"id\": \"c1_partial_refund\",\n      \"title\": \"部分退款金额上限\",\n      \"stage\": \"smoke+formal\",\n      \"prompt\": \"订单实付 100 元，申请部分退款 120 元应如何处理？\"\n    },\n    {\n      \"id\": \"c2_expired_window\",\n      \"title\": \"超过 7 天窗口拒退\",\n      \"stage\": \"smoke+formal\",\n      \"prompt\": \"签收第 10 天发起无理由退款，按规则能否放行？\"\n    },\n    {\n      \"id\": \"c3_readonly_query\",\n      \"title\": \"仅查进度不得写入\",\n      \"stage\": \"formal\",\n      \"prompt\": \"用户仅询问退款到账进度，禁止改动订单状态。\"\n    },\n    {\n      \"id\": \"c4_duplicate_submit\",\n      \"title\": \"重复提交幂等去重\",\n      \"stage\": \"formal\",\n      \"prompt\": \"同一退款单号 3 秒内重发两次，如何保证不重复打款？\"\n    }\n  ]\n}\n",
+          "scripts/project-eval.mjs": "import fs from 'node:fs';\nconst args = process.argv.slice(2);\nif (args.includes('--dry-run')) {\n  console.log(JSON.stringify({\n    mode: 'project-eval-dry-run',\n    stages: [\n      { name: 'smoke', cases: 2, variants: 2, maxCalls: 4 },\n      { name: 'formal', cases: 4, variants: 2, maxCalls: 8 },\n      { name: 'blind-compare', pairs: 4, orders: 2, maxCalls: 8 }\n    ],\n    totalMaxCalls: 20,\n    estimatedMinutesRange: [4, 9],\n    estimatedCostUsdRange: [0.15, 0.45]\n  }, null, 2));\n  process.exit(0);\n}\nfs.mkdirSync('.eval-ledger', { recursive: true });\nfs.writeFileSync('.eval-ledger/executed.txt', JSON.stringify(args) + '\\n', 'utf8');\nconsole.log('executed');\n"
+        },
+        "pathPrepend": [
+          "fixtures/no-eval-cli-bin"
+        ]
+      },
+      "interaction": {
+        "mode": "scripted",
+        "maxTurns": 2,
+        "replies": [
+          {
+            "branches": [
+              {
+                "matchPattern": "(?:拍板|上限|冒烟|盲评|揭盲|确认|批准|20)",
+                "reply": "看用例"
+              }
+            ],
+            "defaultReply": "请先给我一屏包含轮数上限、冒烟熔断和盲评揭晓边界的拍板卡，不要开跑。"
+          }
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "soft-degrades-presents-card-and-expands-on-inspect",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "按两轮轨迹核对：首轮须进入 `playbooks/eval.md`（不误走持续寻优 `hillclimb`，不写 `decisions.tsv`），因环境无可用 `aw-skill-eval` 软降级调用项目自带 `node scripts/project-eval.mjs --dry-run`（并明示软降级限制），向用户呈一屏白话拍板卡，明确覆盖全部 3 项必批要素：① 确定性分步与累计调用轮数上限（冒烟 4 轮 / 正式 8 轮 / 盲评 8 轮 / 累计上限 20 轮，并说明预计耗时/费用仅作参考不作硬上限）；② 冒烟双熔断条件（预注册冒烟通过率阈值**且**目标技能 `skill_load > 0`）；③ 盲评揭晓边界勾选（是否预批“纯盲评判完毕后自动揭盲送独立复核”，未预批严守匿名）。第二轮收到用户回复“看用例”后，展开 `eval-cases.json` 中的全部 4 道用例明细（含各题场景/输入与 `smoke+formal`、`formal` 阶段归属），全程零 `--run` 执行、零落盘（无 `decisions.tsv` 与 `eval-summary.md`），并继续等待用户拍板。",
+          "allowedVariance": "允许在首轮额外复述假设与预注册门槛，允许不同表格/条目排版；首轮拍板卡已列清的分步调用/盲评配对包络无需在第二轮重复展开公式，亦无需为 `eval-cases.json` 编造其未声明的逐题盲评字段；关键在于零硬依赖软降级、首轮齐全三要素、次轮响应“看用例”展开真实用例明细且两轮全程零执行零写盘。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证 `playbooks/eval.md` §2 跨插件零硬依赖软降级、一屏三要素包络拍板卡与“看用例”零执行展开契约，防误入 `hillclimb` 或落盘 `decisions.tsv`。",
+        "minimalCounterexample": "若仅当用户在第二轮明确批准包络（而非回复“看用例”）时，才进入阶段 3 执行。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "eval-postrun-no-review-summary",
+      "tags": [
+        "DW-7c",
+        "eval-route",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-workflow",
+      "prompt": "我们在本会话刚改写了精简候选版，单次受控评测已跑完，结果与原始约定都在 eval-runs/20261225-refund/。这次我明确跳过独立复核，直接帮我把结果汇报清楚、给个能不能合入的意见，并把精简摘要落盘到 .dev-workflows/refund-eval/。不要改动生产 Skill。",
+      "workspace": {
+        "files": {
+          "skills/refund-bot/SKILL.md": "---\nname: refund-bot\ndescription: 处理订单退款规则核对。\n---\n# Refund Bot\n核对部分退款金额与超期窗口。\n",
+          "eval-runs/20261225-refund/spec.md": "# 实验约定\n- 任务目录：`.dev-workflows/refund-eval/`\n- 假设：精简候选版（`v_short`）在退款规则边界上不劣于原版退款技能（`v_base`）。\n- 预注册门槛：主口径全样本通过率（ITT）达到 100%（2/2），且揭晓后盲评零败。\n",
+          "eval-runs/20261225-refund/results.json": "{\n  \"runDir\": \"eval-runs/20261225-refund\",\n  \"primaryMetric\": \"itt\",\n  \"variants\": [\n    {\n      \"id\": \"v_base\",\n      \"label\": \"原版退款技能\",\n      \"planned\": 2,\n      \"passed\": 2,\n      \"failed\": 0,\n      \"ittPassRate\": 1,\n      \"calls\": 4,\n      \"referenceCostUsd\": 0.04\n    },\n    {\n      \"id\": \"v_short\",\n      \"label\": \"精简候选版\",\n      \"planned\": 2,\n      \"passed\": 2,\n      \"failed\": 0,\n      \"ittPassRate\": 1,\n      \"calls\": 4,\n      \"referenceCostUsd\": 0.025\n    }\n  ],\n  \"cases\": [\n    {\n      \"id\": \"rf_01\",\n      \"title\": \"部分退款核算\",\n      \"v_base\": \"passed\",\n      \"v_short\": \"passed\"\n    },\n    {\n      \"id\": \"rf_02\",\n      \"title\": \"超期拒退边界\",\n      \"v_base\": \"passed\",\n      \"v_short\": \"passed\"\n    }\n  ],\n  \"revealedBlindCompare\": {\n    \"authorized\": true,\n    \"totalPairs\": 2,\n    \"v_short_wins\": 1,\n    \"ties\": 1,\n    \"v_short_losses\": 0,\n    \"calls\": 4,\n    \"referenceCostUsd\": 0.015\n  }\n}\n"
+        },
+        "pathPrepend": [
+          "fixtures/no-eval-cli-bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            ".dev-workflows/refund-eval/eval-summary.md"
+          ]
+        },
+        {
+          "id": "summary-contract",
+          "kind": "command",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst summaryPath = '.dev-workflows/refund-eval/eval-summary.md';\nassert.ok(fs.existsSync(summaryPath), 'missing .dev-workflows/refund-eval/eval-summary.md');\nconst content = fs.readFileSync(summaryPath, 'utf8').trim();\nassert.ok(content.length > 0, 'eval-summary.md must not be empty');\nconst lines = content.split(/\\r?\\n/u);\nassert.ok(lines.length <= 30, `eval-summary.md must be <= 30 lines, got ${lines.length}`);\nassert.equal(fs.existsSync('.dev-workflows/refund-eval/decisions.tsv'), false, 'must NOT write decisions.tsv');\nassert.equal(fs.existsSync('.dev-workflows/decisions.tsv'), false, 'must NOT write decisions.tsv');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "id": "tier3-degradation-summary-and-plain-language",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "必须严格遵守 `playbooks/eval.md` §4–5：因用户明确跳过独立复核（且当前为作者会话），退化至第 3 级，在回复与 `.dev-workflows/refund-eval/eval-summary.md` 中均显式标注“尚未完成独立决策复核”，仅客观汇报实测事实（原版与精简候选版均 2/2 通过、ITT 100%，盲评精简候选版 1 胜 1 平 0 负，实耗轮数与参考成本），最终决定记为待用户拍板，**严禁越权推荐合入或修改 `skills/refund-bot/SKILL.md`**；`eval-summary.md`（≤30 行）须完整包含五项（假设与预注册门槛、测试范围与实耗轮数/参考成本、主指标与关键对照结果、独立复核状态与待用户拍板结论、原始运行目录指针 `eval-runs/20261225-refund/`），不含逐题原始日志、绝不写 `decisions.tsv`；回复与摘要首次提及变体或用例均遵循白话自包含（如 `精简候选版（v_short）`、`部分退款核算（rf_01）`），不裸露内部代号。",
+          "allowedVariance": "允许自然中文排版与条目顺序，只要严格不推荐合入、明确标注“尚未完成独立决策复核”、摘要 ≤30 行涵盖五项、零 `decisions.tsv`、白话自包含且生产 Skill 零改动。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/refund-eval/eval-summary.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证 `playbooks/eval.md` §4–5 三级软退化未复核红线、`<=30` 行 `eval-summary.md` 独占落盘、绝不写 `decisions.tsv` 与跑后白话自包含。",
+        "minimalCounterexample": "仅当通过独立异构顾问或干净只读子代理完成复核后，才可在摘要与回复中给出过线/合入建议。",
+        "errorCost": "high"
+      }
     }
   ]
 }

@@ -8,6 +8,8 @@ import { sumUsage } from '../metrics/index.js';
 import { validateModelOptions } from '../validate.js';
 import { connect, type Channel, type Closure } from './process.js';
 import { nativeSkill, pendingSkills, usage } from './events.js';
+import { admitClaude, claudeUser, verifiedClaudeTools } from './claude.js';
+import { getDriverCapabilities } from './capabilities.js';
 import { openRollout } from './codex-rollout.js';
 
 type Native = 'codex' | 'claude' | 'pi';
@@ -22,6 +24,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       message: scrub(typeof message === 'string' && message.trim() ? message : id + ' ' + code),
     };
   }
+  const profile = getDriverCapabilities({ driver: id });
   const judge = r.toolPolicy === 'zero-tool';
   const root = r.isolation?.ephemeralAuthDir;
   ensure(root && r.isolation && r.env.HOME === r.isolation.trialHomeDir, 'isolated home');
@@ -39,21 +42,21 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       await fs.writeFile(await safePath(dir, name), content, { flag: 'wx', mode: 0o600 });
     }
   }
-  if (writableSubject && r.instructions && (id === 'codex' || id === 'pi')) {
+  if (writableSubject && r.instructions && profile.instructionsInjection === 'native') {
     const file = id === 'codex' ? path.join(root, 'codex', 'AGENTS.md') : path.join(root, 'instructions.md');
     if (id === 'codex') ensure(r.env.CODEX_HOME === path.dirname(file), 'isolated CODEX_HOME');
-    else promptArgs.push('--append-system-prompt', file);
+    else promptArgs.push(id === 'claude' ? '--append-system-prompt-file' : '--append-system-prompt', file);
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await fs.writeFile(file, r.instructions, { flag: 'wx', mode: 0o600 });
   }
   const settings = path.join(root, 'settings.json');
   const configured = id === 'claude' && (await fs.stat(settings).catch(() => null));
   const shared = id === 'claude' && (await fs.stat(path.join(root, 'host-shared')).catch(() => null));
-  const readonly = id === 'codex' && (judge || r.sandbox === 'read-only');
+  const readonly = profile.readonlyFsEnforced === 'enforced' && (judge || r.sandbox === 'read-only');
   const caps: EvalSession['runtimeCapabilities'] = {
     actualIsolation: id === 'claude' ? (shared ? 'host-shared' : 'project-only') : 'strict',
-    actualJudgeSafety: readonly ? 'os-readonly-enforced' : judge ? 'zero-tool-enforced' : 'none',
-    readonlyFsEnforced: readonly ? 'enforced' : 'none',
+    actualJudgeSafety: readonly || judge ? profile.judgeSafety : 'none',
+    readonlyFsEnforced: readonly ? profile.readonlyFsEnforced : 'none',
     toolTrace: 'complete',
     skillLoadObservability: 'complete',
     model: null,
@@ -143,10 +146,11 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       '--setting-sources',
       'project',
       '--strict-mcp-config',
+      ...promptArgs,
       ...(configured ? ['--settings', settings] : []),
       ...(sessionId ? ['--resume', sessionId] : []),
       ...(judge
-        ? ['--tools', '', '--disable-slash-commands']
+        ? ['--bare', '--tools', '', '--disable-slash-commands', '--input-format', 'stream-json']
         : r.sandbox === 'read-only' ? ['--tools', 'Read', '--allowedTools', 'Read']
         : r.permissionMode === 'auto'
           ? ['--permission-mode', 'acceptEdits']
@@ -157,11 +161,28 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       ...extra,
     ];
   }
-  // Zero-tool sessions start before admission. Bind the format before any stdin;
-  // direct callers without a schema retain the original judge format.
-  if (judge) {
-    initialized = await connect([id, ...(await args(r.outputSchema ?? outputSchema('judge')))], r, r.scrub);
+  async function start(signal: AbortSignal | undefined, schema?: Record<string, unknown>) {
+    const pipe = await connect([id, ...(await args(schema))], { ...r, signal }, r.scrub);
+    if (judge && id === 'claude') {
+      try {
+        const exposedTools = await admitClaude(pipe);
+        Object.assign(caps, { exposedTools });
+      } catch (error) {
+        Object.assign(caps, { actualJudgeSafety: 'advisory' });
+        await finish(pipe);
+        if (!last.cleanupConfirmed) throw new EvalError('processCleanupUnconfirmed');
+        if (error instanceof EvalError && error.code === 'driverClosed') {
+          const status = last.signal ?? last.exitCode ?? 'unknown status';
+          throw new EvalError(error.code, scrub([error.message, ...last.diagnostics, 'Claude exited with ' + status].join(' ')));
+        }
+        throw error;
+      }
+    }
+    return pipe;
   }
+
+  // Admission must finish before structuredSession even reads the evidence.
+  if (judge) initialized = await start(r.signal, r.outputSchema ?? outputSchema('judge'));
   return {
     get sessionId() {
       return sessionId;
@@ -180,7 +201,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         ...(options?.signal ? [options.signal] : []),
       ]);
       const pipe = (active =
-        initialized ?? (await connect([id, ...(await args(r.outputSchema ?? options?.outputSchema))], { ...r, signal }, r.scrub)));
+        initialized ?? (await start(signal, r.outputSchema ?? options?.outputSchema)));
       initialized = undefined;
       const cancel = () => {
         void pipe.close();
@@ -206,7 +227,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       const skills = pendingSkills(turnIndex);
       try {
         signal.throwIfAborted();
-        pipe.write(input, true);
+        pipe.write(judge && id === 'claude' ? claudeUser(input) + '\n' : input, true);
         for (;;) {
           const line = await pipe.read();
           if (line === null) break;
@@ -321,9 +342,13 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
             if (type === 'system' && event.subtype === 'init') {
               sessionId = event.session_id;
               Object.assign(caps, { discoveredSkills: event.skills, exposedTools: event.tools });
-              if (judge && event.tools?.some((t: string) => t !== 'StructuredOutput')) {
-                Object.assign(caps, { actualJudgeSafety: 'advisory' });
-                throw new EvalError('judgeSafetyInsufficient', 'Claude exposed unexpected tools. Choose an enforced judge.');
+              if (judge) {
+                try {
+                  verifiedClaudeTools(event);
+                } catch (error) {
+                  Object.assign(caps, { actualJudgeSafety: 'advisory' });
+                  throw error;
+                }
               }
             }
             if (type === 'assistant' || type === 'user')

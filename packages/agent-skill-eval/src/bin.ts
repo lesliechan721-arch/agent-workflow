@@ -6,24 +6,36 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { type ConfigEdit, editUserConfig, loadUserConfig, resolveConfigPath, resolveJudgeSpecOrPreset } from './config/index.js';
 import { collectSuiteWarnings, loadSuites } from './suite/index.js';
-import { parseAgent, parseTier } from './validate.js';
+import { parseAgent, parseTier, resolveAcpPreset } from './validate.js';
 import { ensure, envValue, EvalError, isPathInside, noLinks } from './common.js';
+import type { EvalAgentRef } from './types.js';
 import { builtinDrivers, getDriver } from './drivers/index.js';
-import { canonicalizeExistingAncestor, checkedPath, compareRuns } from './compare/index.js';
+import { checkedPath, compareRuns } from './compare/index.js';
 import { dryRunCompare, dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
 import { readEvalStatus } from './runner/progress.js';
 import { probeAgent } from './runner/probe.js';
 import { snapshot } from './runner/resume.js';
 import { loadPricingCache, resolvePricingCachePath, syncPricingCache } from './pricing/index.js';
+import { canonicalizeExistingAncestor, cleanEvalRuns } from './runner/cache-paths.js';
 import { runPlan } from './runner/index.js';
 import { environmentRedactor, scrub } from './runner/environment.js';
 import { regrade, type Grade } from './grader/index.js';
-import { buildBreakdownReport, parseBreakdownDims, buildComparisonReport, loadGrade, readRunComparison, runComparisonDirectory, terminalTable } from './report/index.js';
+import { buildBreakdownReport, parseBreakdownDims, buildComparisonReport, gradeFlips, loadGrade, readRunComparison, runComparisonDirectory, terminalTable } from './report/index.js';
 
 const controller = new AbortController();
 const cancel = (signal: NodeJS.Signals) => controller.abort(signal);
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
+
+function inspectRef(value: string): EvalAgentRef {
+  if (value.includes(':')) return parseAgent(value);
+  if (value === 'acp') return { driver: 'acp', acpPreset: resolveAcpPreset({}) };
+  if (value === 'acp/custom') return { driver: 'acp', acpPreset: 'custom' };
+  const ref = builtinDrivers.find(({ driver, acpPreset }) =>
+    value === (acpPreset ? driver + '/' + acpPreset : driver));
+  ensure(ref, 'driver[/preset][:model[@effort]]');
+  return ref;
+}
 
 async function defaultGrade(root: string): Promise<Grade> {
   const dir = path.resolve(root, 'grades');
@@ -82,6 +94,8 @@ function pathKey(target: string): string {
 
 async function checkOutput(input: string, configPaths: ReadonlySet<string>) {
   const resolved = await checkedPath(input).catch((error: NodeJS.ErrnoException) => {
+    if (error instanceof EvalError && error.message.includes('link or special file'))
+      throw new EvalError('invalidArguments', '--out crosses a symlink or special file. Use a real directory path (e.g. /private/tmp).', 2);
     if (error.code !== 'ENOTDIR') throw error;
     throw new EvalError('invalidArguments', '--out has a non-directory parent. Choose another path.', 2);
   });
@@ -96,12 +110,35 @@ async function checkOutput(input: string, configPaths: ReadonlySet<string>) {
       config = path.resolve(configPath);
     }
     const reserved = pathKey(config);
-    ensure(!isPathInside(reserved, key) && !isPathInside(key, reserved),
-      '--out overlaps Eval config. Choose another path.');
+    if (isPathInside(reserved, key) || isPathInside(key, reserved)) return false;
+  }
+  return true;
+}
+
+async function readDraft(baseDir = process.cwd()) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    ensure(size <= 1024 * 1024, 'stdin plan. Limit UTF-8 JSON to 1 MiB.');
+    chunks.push(chunk);
+  }
+  try {
+    const draft: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    return { draft, baseDir: path.resolve(baseDir) };
+  } catch {
+    throw new EvalError('invalidArguments', 'Provide a non-empty UTF-8 JSON plan on stdin.', 2);
   }
 }
 
-async function main() {
+function retention(value: string = '14d') {
+  const match = /^(\d+)([dhms])$/.exec(value);
+  const factors: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+  ensure(match, '--older-than. Use a non-negative duration such as 14d, 24h, 30m or 0s.');
+  return Number(match[1]) * factors[match[2]];
+}
+
+async function main(onOutputDir: (dir: string) => void) {
   const flag = { type: 'boolean' } as const;
   const value = { type: 'string' } as const;
   const {
@@ -121,12 +158,15 @@ async function main() {
       config: value,
       'no-config': flag,
       plan: value,
+      'plan-base-dir': value,
       tier: { ...value, multiple: true },
       platform: value,
       label: value,
       default: flag,
       'no-default': flag,
       out: value,
+      root: value,
+      'older-than': value,
       target: { ...value, multiple: true },
       suite: { ...value, multiple: true },
       judge: value,
@@ -165,6 +205,7 @@ async function main() {
         'cases validate <suite...> [--suite FILE...] [--json]',
         'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
         'status DIR [--json]',
+        'runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] [--json]',
         'pricing sync [--source <url-or-preset>] [--config FILE] [--json]',
         'pricing show [--config FILE | --no-config] [--json]',
         'doctor [--probe <spec-or-preset> | --agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
@@ -173,16 +214,27 @@ async function main() {
         'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
         'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
         'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-        'run [--plan FILE] [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR | --resume DIR [--retry-errors]] [--no-pricing-fetch] [--dry-run] [--json]',
+        'run [--plan FILE|-] [--plan-base-dir DIR] [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR | --resume DIR [--retry-errors]] [--no-pricing-fetch] [--dry-run] [--json]',
         'regrade DIR [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade ID] [--dry-run] [--json]',
-        'compare [<run-dir>] [--resume <dir-or-id> [--retry-errors]] [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] (--out <new-dir> | --resume <dir> [--retry-errors] | --dry-run) [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
+        'compare [<run-dir>] [--resume <dir-or-id> [--retry-errors]] [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] [--out <new-dir> | --resume <dir> [--retry-errors]] [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
         'report DIR [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal | --breakdown <dims>...] [--json]',
       ],
+      caution: 'runs clean defaults to 14d. Do not run it while a cross-run compare uses an explicit --out outside the cache root.',
     };
+  if (v.plan === '-' || v['plan-base-dir'] !== undefined)
+    ensure(cmd === 'run' && v.plan === '-' && v['dry-run'] && !v.resume,
+      'stdin plan. Use run --plan - --dry-run [--plan-base-dir DIR] without --resume.');
   const configOptions = { config: v.config, noConfig: v['no-config'] };
   const only = (...keys: string[]) => Object.keys(v).every(key => key === 'json' || keys.includes(key));
   if (cmd === 'compare' || cmd === 'pricing' || v.probe !== undefined)
     ensure(v.config === undefined || !v['no-config'], '--config with --no-config');
+  if (cmd === 'runs') {
+    ensure(sub === 'clean' && !args.length && only('older-than', 'root', 'dry-run'), 'runs clean options. See runs clean --help.');
+    const result = await cleanEvalRuns({ root: v.root, olderThanMs: retention(v['older-than']), dryRun: v['dry-run'] });
+    if (result.failedCount) process.exitCode = 1;
+    return result;
+  }
+  ensure(v.root === undefined && v['older-than'] === undefined, '--root and --older-than require runs clean.');
   if (cmd === 'status') {
     ensure(sub && !args.length && only(), 'status DIR [--json]');
     const status = await readEvalStatus(sub);
@@ -241,7 +293,7 @@ async function main() {
   if (cmd === 'version' || v.version) {
     ensure(v.version ? cmd === undefined : sub === undefined, 'version arguments');
     const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
-    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'] } : version;
+    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'] } : version;
   }
   if (cmd === 'config') {
     const allowed = ['config', 'no-config', 'json'];
@@ -302,10 +354,7 @@ async function main() {
     }
     const arg = cmd === 'doctor' ? v.agent : (v.agent ?? args[0]);
     const command = v['acp-command'];
-    const list =
-      arg !== undefined
-        ? [parseAgent(arg.includes(':') ? arg : arg + ':default')]
-        : builtinDrivers;
+    const list = arg === undefined ? builtinDrivers : [inspectRef(arg)];
     ensure(
       !command || (list.length === 1 && list[0].driver === 'acp' && command.every((s) => s.trim())),
       '--acp-command',
@@ -319,6 +368,7 @@ async function main() {
         const result = await driver.inspect({
           ...options,
           cwd: process.cwd(),
+          ...(ref.model !== undefined && { model: ref.model, effort: ref.effort }),
           models: v.models,
           signal: controller.signal,
         });
@@ -338,13 +388,17 @@ async function main() {
     allowUnrestrictedJudge: v['allow-unrestricted-judge'],
   };
   const out = cmd === 'run' || cmd === 'compare' ? v.out : undefined;
-  if (out !== undefined) await checkOutput(out, protectedConfigPaths(v.config));
+  const safeOutput = out === undefined || await checkOutput(out, protectedConfigPaths(v.config));
+  const overlap = '--out overlaps Eval config. Choose another path.';
+  ensure(safeOutput || v['dry-run'], overlap);
   const offlineConfig = (cmd === 'compare' || cmd === 'regrade') &&
     (v.config !== undefined || (v.judge !== undefined && !v.judge.includes(':')))
-    ? (await loadUserConfig(configOptions)).config : undefined;
+    ? await loadUserConfig(configOptions) : undefined;
+  const offlineLoaded = offlineConfig && { source: offlineConfig.source, exists: offlineConfig.exists };
   if (cmd === 'compare') {
     const values = (args: string[]) => args.flatMap(arg => arg.split(',').map(item => item.trim()));
     const options = {
+      ...configOptions,
       filter: {
         ...(v.case && { caseKeys: values(v.case) }),
         ...(v.tag && { tags: values(v.tag) }),
@@ -353,14 +407,15 @@ async function main() {
       resume: v.resume, retryErrors: v['retry-errors'],
       concurrency, signal: opts.signal, strictIsolation: opts.strictIsolation, allowUnrestrictedJudge: opts.allowUnrestrictedJudge,
       runDirB: args[0], cells: v.cells?.split(','), cellA: v['cell-a'], cellB: v['cell-b'],
-      compareId: v['compare-id'], out: v.out, judge: v.judge === undefined ? undefined : resolveJudgeSpecOrPreset(v.judge, offlineConfig), criteria: v.criteria,
+      compareId: v['compare-id'], out: v.out, judge: v.judge === undefined ? undefined : resolveJudgeSpecOrPreset(v.judge, offlineConfig?.config), criteria: v.criteria,
       includeTrajectory: v['include-trajectory'], allowPartial: v['allow-partial'],
     };
     if (v['dry-run']) {
-      const report = await dryRunCompare(sub, options);
+      const report = await dryRunCompare(sub, { ...options, configLoaded: offlineLoaded, userConfig: offlineConfig?.config });
+      ensure(safeOutput || report.blockingReasons.includes('unsafeOutputDirectory'), overlap);
       return v.json ? report : report.humanSummary;
     }
-    const result = await compareRuns(sub, options);
+    const result = await compareRuns(sub, { ...options, onOutputDir });
     const s = result.summary;
     return v.json ? result : [
       '双盲对比 ' + s.totalPairs + ' 对，' + s.decisivePairs + ' 对分出胜负，' + s.ties + ' 平局，' +
@@ -394,15 +449,15 @@ async function main() {
         s.errorPairs + ' 出错';
     }
   }
-  let grade: Grade;
+  let grade: Grade & { outputDir?: string };
   let compareGrade: Grade | undefined;
   if (cmd === 'run') {
-    ensure(!sub && (v.resume || (v.plan && (v.out || v['dry-run']))), '--plan and --out, or --resume');
+    ensure(!sub && (v.resume || v.plan), '--plan or --resume');
     const planFile = v.plan ?? (await snapshot<{ planFile: string }>(await checkedPath(v.resume!), 'run.fingerprint.json')).planFile;
     ensure(typeof planFile === 'string' && planFile, 'plan path');
     ensure(!v.tier || (v.tier.length === 1 && !v.target), '--tier selection');
     const tier = v.tier ? parseTier(v.tier[0]) : undefined;
-    const { config } = await loadUserConfig(configOptions);
+    const { config, exists, source } = await loadUserConfig(configOptions);
     const runOptions = {
       ...opts, ...configOptions, noPricingFetch: v['no-pricing-fetch'],
       allowPartial: v['allow-partial'],
@@ -414,39 +469,45 @@ async function main() {
       userSimulator: v['user-simulator'],
     };
     if (v['dry-run']) {
-      const report = await dryRunPlan(planFile, { ...runOptions, outputDir: v.resume ?? v.out });
+      const input = planFile === '-' ? await readDraft(v['plan-base-dir']) : planFile;
+      const report = await dryRunPlan(input, { ...runOptions, configLoaded: { exists, source }, outputDir: v.resume ?? v.out });
+      ensure(safeOutput || report.blockingReasons.includes('unsafeOutputDirectory'), overlap);
       return v.json ? report : report.humanSummary;
     }
-    grade = await runPlan(planFile, v.resume ?? v.out!, runOptions);
+    grade = await runPlan(planFile, v.out, { ...runOptions, onOutputDir });
   } else if (cmd === 'regrade' || cmd === 'report') {
     ensure(sub, 'run directory');
     const root = sub;
     if (v['compare-grade'] !== undefined && !v['dry-run']) compareGrade = await loadGrade(root, v['compare-grade']);
     if (cmd === 'regrade') {
       ensure(!args.length || v.suite, '--suite');
-      const judge = v.judge === undefined ? undefined : resolveJudgeSpecOrPreset(v.judge, offlineConfig);
+      const judge = v.judge === undefined ? undefined : resolveJudgeSpecOrPreset(v.judge, offlineConfig?.config);
       const gradeOptions = {
         ...opts, ...configOptions, concurrency, judge, suite: v.suite?.concat(args), allowPartial: v['allow-partial'],
-        userConfig: v.config ? offlineConfig : undefined,
+        userConfig: v.config ? offlineConfig?.config : undefined,
       };
       if (v['dry-run']) {
-        const report = await dryRunRegrade(root, gradeOptions);
+        const report = await dryRunRegrade(root, { ...gradeOptions, configLoaded: offlineLoaded, userConfig: offlineConfig?.config });
         return v.json ? report : report.humanSummary;
       }
       grade = await regrade(root, gradeOptions);
     } else grade = v.grade === undefined ? await defaultGrade(root) : await loadGrade(root, v.grade);
   } else throw new EvalError('invalidArguments', 'Use --help to list commands.', 2);
+  const comparison = compareGrade ? { compareGrade, flips: gradeFlips(compareGrade, grade) } : {};
   if (v.compare !== undefined) {
     const { comparisons } = await readRunComparison(sub, v.compare, false);
-    if (v.json) return { ...grade, compareGrade, comparisons };
+    if (v.json) return { ...grade, ...comparison, comparisons };
   }
-  if (compareGrade) return v.json ? { ...grade, compareGrade } : [grade, compareGrade]
-    .map((item) => item.gradeId + '\n' + terminalTable(item)).join('\n');
-  return v.json ? grade : [terminalTable(grade), ...(grade.warnings ?? []).map(w => w.message)].join('\n');
+  if (v.json) return { ...grade, ...comparison };
+  return (compareGrade ? [grade, compareGrade] : [grade]).flatMap(item => [
+    ...(compareGrade ? [item.gradeId] : []), terminalTable(item), ...(item.warnings ?? []).map(w => w.message),
+    ...(grade.outputDir ? [grade.outputDir] : []),
+  ]).join('\n');
 }
 const redact = environmentRedactor();
+let outputDir: string | undefined;
 try {
-  const result = await main();
+  const result = await main(dir => { outputDir = dir; });
   const output = typeof result === 'string' ? redact(result) : scrub(result, redact);
   console.log(
     typeof output === 'string'
@@ -469,7 +530,7 @@ try {
             error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
           );
   process.exitCode = e.exit;
-  console.log(JSON.stringify({ code: e.code, message: redact(e.message) }));
+  console.log(JSON.stringify({ code: e.code, message: redact(e.message), outputDir: outputDir && redact(outputDir) }));
 } finally {
   if (controller.signal.aborted) process.exitCode = controller.signal.reason === 'SIGINT' ? 130 : 143;
   process.off('SIGINT', cancel);

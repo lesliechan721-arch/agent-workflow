@@ -181,10 +181,15 @@ it('counts only applicable simulated trials, including suite defaults and per-ca
   expect(preview.userSimulator).toMatchObject({ judgeSafety: 'zero-tool-enforced', isolation: 'strict', blocked: false });
   expect(preview.canAutoAuthorizeForExplicitUserRequest).toBe(false);
   await fixture([{ ...example, applicableVariants: ['other'] }, { ...example, id: 'once', interaction: undefined }],
-    { userSimulator: undefined });
-  expect((await dryRunPlan(file)).canAutoAuthorizeForExplicitUserRequest).toBe(true);
+    { userSimulator: undefined, targets: [{ ref: 't' }] });
+  const userConfig = { schemaVersion: 'aw.eval-config.v1', targets: {
+    t: { materializationPlatform: 'generic', agent: { driver: 'codex', model: 'subject' } },
+  } } as const;
+  const single = await dryRunPlan(file, { userConfig, outputDir: out });
+  expect(single.targets[0].configOrigin).toBe('preset');
+  expect(single.canAutoAuthorizeForExplicitUserRequest).toBe(true);
   providers();
-  expect((await runPlan(file, out, { noPricingFetch: true })).trials).toHaveLength(1);
+  expect((await runPlan(file, out, { noPricingFetch: true, userConfig })).trials).toHaveLength(1);
 });
 
 it('sends only sanitized messages to fresh enforced sessions, freezes replies, stop and three usage accounts', async () => {
@@ -273,4 +278,29 @@ it.each([
   expect(driver.requests).toHaveLength(downgraded ? 1 : 2);
   expect(driver.prompts).toHaveLength(downgraded ? 0 : 2);
   expect(trials[1].status).toBe('passed');
+});
+
+it('samples only completed new turns, simulator and judge calls across run, resume and regrade', async () => {
+  const check = { id: 'j', kind: 'judge-rubric', criterion: 'ok', evidence: ['final-output'],
+    judge: { driver: 'codex', model: 'judge' } } as const;
+  await fixture([{ ...example, checks: [check] }, { ...example, id: 'skip', interaction: undefined, checks: [
+    { kind: 'trigger-loaded', id: 'missing', skill: 'missing' }, check,
+  ] }]);
+  providers([reply, stop]);
+  const options = { config: path.join(root, 'prefs.json'), noPricingFetch: true };
+  await runPlan(file, out, options);
+  const counts = async () => {
+    const data = JSON.parse(await fs.readFile(path.join(root, 'usage-cache.json'), 'utf8'));
+    return Object.fromEntries(data.buckets.map((bucket: import('../../src/types.js').UsageBucket) =>
+      [bucket.role, bucket.samples.map(s => s.uncachedInputTokens)]));
+  };
+  const expected = { subject: [2, 2, 2], userSimulator: [5, 5], grader: [11] };
+  expect(await counts()).toEqual(expected);
+  await runPlan(file, out, { ...options, resume: out });
+  expect(await counts()).toEqual(expected);
+  await regrade(out, { ...options, gradeId: 'fresh' });
+  expect(await counts()).toEqual({ ...expected, grader: [11, 11] });
+  const preview = await dryRunPlan(file, options);
+  expect(preview.estimate?.basis).toBe('partial-history');
+  expect(preview.userSimulator?.configOrigin).toBe('inline-plan');
 });

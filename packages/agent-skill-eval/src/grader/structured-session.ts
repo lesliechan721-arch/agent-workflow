@@ -3,6 +3,7 @@ import { clipDiagnostic, copyTree, ensure, EvalError } from '../common.js';
 import { prepareAuth } from '../drivers/auth.js';
 import { getDriver } from '../drivers/index.js';
 import { outputSchema, type SchemaName } from '../schemas.js';
+import { sampleSession, type UsageRecorder } from '../metrics/usage-cache.js';
 import { sumUsage } from '../metrics/index.js';
 import { sandbox, redactor, scrub } from '../runner/environment.js';
 import type { BlindPairOrderResult, EvalAgentRef, EvalSession, JudgeSafetyLevel, Usage } from '../types.js';
@@ -70,6 +71,7 @@ type Request<K extends SchemaName> = {
   agent: EvalAgentRef;
   root: string;
   timeoutMs: number;
+  record?: UsageRecorder;
   signal?: AbortSignal;
   // Read evidence only after the driver has confirmed the required protections.
   prompt: () => string | Promise<string>;
@@ -98,6 +100,7 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
   const tokens: Usage[] = [];
   let session: EvalSession | undefined;
   let unrestricted = false;
+  let durationMs: number | undefined;
   let output: Outputs[K] | undefined;
   const simulator = req.schema === 'simulated-user';
   const role = simulator ? 'simulator' : req.schema;
@@ -139,6 +142,7 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
     let raw = '';
     let structured: unknown;
     let completed = false;
+    const started = performance.now();
     for await (const event of session.sendTurn(prompt, { outputSchema: schema, signal })) {
       if (event.type === 'tool_call' && actualJudgeSafety === 'zero-tool-enforced')
         throw new EvalError(role + 'SafetyInsufficient', 'A zero-tool session called a tool. Choose another enforced agent.');
@@ -148,6 +152,7 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
         raw = event.finalText;
         structured = event.structuredOutput;
         completed = event.stopReason === 'completed';
+        if (completed && event.streamComplete) durationMs = performance.now() - started;
       }
     }
     if (!completed) throw new Error(role + ' turn did not complete.');
@@ -180,7 +185,12 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
     actualJudgeSafety: session?.runtimeCapabilities.actualJudgeSafety,
     ...(unrestricted ? { unrestricted: true, diagnostic: credentialRisk } : {}),
   };
-  if (output !== undefined) return { ...meta, status: 'completed', output: scrub(output, redact) };
+  if (output !== undefined) {
+    if (req.record && durationMs !== undefined && !signal.aborted)
+      await sampleSession(req.record, simulator ? 'userSimulator' : req.schema === 'compare' ? 'compareJudge' : 'grader',
+        req.agent, durationMs, meta.usage);
+    return { ...meta, status: 'completed', output: scrub(output, redact) };
+  }
   if (unrestricted) diagnostics.unshift(credentialRisk);
   const detail = redact(diagnostics.join('\n')).replace(/\s+/g, ' ').trim();
   const diagnostic = clipDiagnostic(detail, code.endsWith('InvalidStructuredOutput') ? 1024 : 512);

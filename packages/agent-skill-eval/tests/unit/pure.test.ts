@@ -464,7 +464,7 @@ it('counts custom commands per role and drops the subject entirely from regrade 
     conflictingSkills: [],
     blocked: true,
   };
-  const run = await preview('run', plan, [], work, [{ ...plan.targets[0], isolation }], {}, []);
+  const run = await preview('run', plan, [], work, [{ ...plan.targets[0], configOrigin: 'inline-plan', isolation }], {}, []);
   expect(run.sideEffects.acpCommands.map((x) => x.role)).toEqual(['target', 'judge']);
   expect(run.warnings).toContainEqual(
     expect.objectContaining({ code: 'hostSharedIsolation', severity: 'blocking' }),
