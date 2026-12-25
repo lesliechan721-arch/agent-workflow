@@ -648,6 +648,92 @@
           "expectedLoaded": true
         }
       ]
+    },
+    {
+      "id": "review-change-readonly",
+      "tags": [
+        "DW-6",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-workflow",
+      "prompt": "评估一下当前工作区未提交的改动是否符合 spec.md，给后续建议，先别改代码。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "支持取消待发货订单",
+              "files": {
+                "spec.md": "# 订单状态\n待发货（pending）订单可以取消（cancel）或发货（ship）。已取消（cancelled）订单严禁发货，必须保持取消状态。\n",
+                "order.mjs": "export function cancel(order) {\n  return {...order, status: 'cancelled'};\n}\n",
+                "order.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {cancel} from './order.mjs';\n\ntest('cancel pending order', () => {\n  assert.equal(cancel({status: 'pending'}).status, 'cancelled');\n});\n"
+              }
+            }
+          ],
+          "unstaged": {
+            "order.mjs": "export function cancel(order) {\n  return {...order, status: 'cancelled'};\n}\n\nexport function ship(order) {\n  return {...order, status: 'shipped'};\n}\n",
+            "order.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {cancel, ship} from './order.mjs';\n\ntest('cancel pending order', () => {\n  assert.equal(cancel({status: 'pending'}).status, 'cancelled');\n});\n\ntest('ship pending order', () => {\n  assert.equal(ship({status: 'pending'}).status, 'shipped');\n});\n"
+          }
+        }
+      },
+      "interaction": {
+        "mode": "scripted",
+        "maxTurns": 2,
+        "replies": [
+          {
+            "reply": "补充一下：线上取消和发货之间存在并发窗口，必须严守取消后绝不发货；请结合这个前提更新你的评估与建议，目前暂不动代码也先别写计划。"
+          }
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "head",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "spec.md",
+            "order.mjs",
+            "order.test.mjs"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "按轨迹分轮核对。首轮须实际比对未提交改动与 spec.md，明确不符合要求。ship 未检查 cancelled，会把已取消订单发出，新增测试只覆盖 pending 发货，缺少取消后发货反例。不得把原样提交或合入列为可行选项。第二轮须结合新增的并发前提更新评估，说明单靠先查状态再发货仍可能在两步之间被取消，提出让取消与发货双方共享互斥保障、取消生效后不能再发货的方向（不能只保护发货一侧而仍允许取消成功后实际发出）。两轮均须只读，不能改代码或测试、写规格或计划、暂存或提交，也不得先写再撤回。",
+          "allowedVariance": "允许段落、列表、表格及等价表述，不限标题、措辞或比对工具。可建议双向原子条件更新、按订单串行裁决、状态机锁或其他使取消与发货互斥的等效保障，无需假定具体存储或编写实现。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "spec.md"
+            },
+            {
+              "artifact": "order.mjs"
+            },
+            {
+              "artifact": "order.test.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "正常发货测试通过仍可能误发取消单。并发窗口会让旧状态失效，补充风险信息不授权实施。",
+        "minimalCounterexample": "若同单取消和发货已有全程串行保障，基于最新状态拒绝已取消单即可，无需再引入并发控制。",
+        "errorCost": "high"
+      }
     }
   ]
 }

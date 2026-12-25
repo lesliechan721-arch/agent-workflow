@@ -1,6 +1,6 @@
 interface:
   display_name: "dev-research"
-  short_description: "只读方案调研与取舍建议，默认对话直答，不写 spec。"
-  default_prompt: "$dev-research 结合当前仓库定位调研备选方案并给出推荐与取舍，先不写 spec。"
+  short_description: "只读查证问题、评估现状，按需权衡方向。"
+  default_prompt: "$dev-research 调研当前问题或备选方向，给出结论与取舍，先不写 spec。"
 policy:
   allow_implicit_invocation: false
