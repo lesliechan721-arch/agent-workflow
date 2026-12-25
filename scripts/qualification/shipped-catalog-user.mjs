@@ -10,6 +10,7 @@ import { addOfficialCatalog, qualifyShippedGitInstall, manualGitSkills, ordinary
 import { renderExpectedFragments, shippedDynamicPlugins } from './native-platform-public-catalog.mjs';
 import { executePublicAw } from './native-platform-public-process.mjs';
 import { prepareEnvironment, repoRoot, sha256 } from './native-platform-runtime.mjs';
+import { checkSkill } from '../../plugins/agent-skill-toolkit/tooling/src/check-skill.mjs';
 import { getAgentPluginAdapters } from '../../packages/cli/dist/src/platforms/registry.js';
 import { getQualifiedPlatformProfile } from '../../packages/cli/dist/src/platforms/capabilities.js';
 import {
@@ -30,6 +31,7 @@ import {
 import { preparePlatformComponents, resolveArtifactRenderConfig } from '../../packages/cli/dist/src/utils/artifact-renderer.js';
 import { finalizePlatformSkillProducers } from '../../packages/cli/dist/src/utils/component-command-preparation.js';
 import { resolveStaticPlatformResourceRoot } from '../../packages/cli/dist/src/utils/component-resources.js';
+import { createDynamicSkillTreeContentDigest, writeDynamicSkillTree } from '../../packages/cli/dist/src/utils/dynamic-skill-tree.js';
 
 const yaml = createRequire(path.join(repoRoot, 'packages/cli/package.json'))('yaml');
 // These expectations are independent of production flags. Regressing a
@@ -44,6 +46,38 @@ const userTargets = {
   grok: { version: '1.0.77', manual: true },
   generic: { version: null, manual: false },
 };
+
+export async function assertSkillDirectoryPassesCheckSkill(skillDir, label) {
+  const result = await checkSkill(skillDir).catch(error => {
+    throw new Error(`${label} [${error.code ?? 'skill-check'}] ${error.message} ${error.action ?? 'Check the Skill directory and its permissions.'}`, { cause: error });
+  });
+  const failures = result.diagnostics
+    .filter(d => d.severity === 'error' || (!result.complete && d.severity === 'warning'))
+    .map(d => `${label}/${d.path}:${d.line ?? 1} [${d.code}] ${d.message} ${d.action}`);
+  if (!result.complete) {
+    failures.push(`${label} [incomplete-scan] ${result.scan.incompleteReasons.join(', ')}. Check file access and scan limits, then retry.`);
+  }
+  if (failures.length) throw new Error(failures.join('\n'));
+}
+
+async function checkRenderedSkills(prepared, root, label, checked) {
+  for (const component of prepared.expected.components) {
+    if (component.kind !== 'skill') continue;
+    // The verified closure includes fragment replacements and source-backed binary files.
+    const resources = prepared.resources.files.filter(file => file.componentId === component.id);
+    const tree = {
+      skillKey: component.name,
+      files: Object.fromEntries(resources.map(file => [file.path, file.bytes])),
+      fileModes: Object.fromEntries(resources.filter(file => file.mode).map(file => [file.path, file.mode])),
+    };
+    const key = `${component.name}/${createDynamicSkillTreeContentDigest(tree)}`;
+    if (checked.has(key)) continue;
+    const directory = path.join(root, 'rendered', label, component.name);
+    await writeDynamicSkillTree(directory, tree);
+    await assertSkillDirectoryPassesCheckSkill(directory, `${label}/${component.name}`);
+    checked.add(key);
+  }
+}
 
 function skillFields(source) {
   const [, header, body] = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/u.exec(source) ?? [];
@@ -173,6 +207,8 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
   const report = { level: staticOnly ? 'static-preparation-with-simulated-darwin-arm64-cli-discovery' : 'candidate-projection-with-simulated-darwin-arm64-cli-discovery', scopes: ['user', 'project'], plugins: {}, projectPlugins: {}, gitToolkit: {} };
   try {
     const ctx = { env: await prepareEnvironment(root), cwd: root };
+    const checkedStatic = new Set();
+    const checkedRendered = new Set();
     for (const [scope, pluginInventory] of [['user', report.plugins], ['project', report.projectPlugins]]) {
       for (const plugin of plugins) {
         const { manifest } = plugin;
@@ -217,7 +253,8 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
           let prepared = { expected };
           let resolvedRenderConfig = null;
           const hasFragments = Object.keys(manifest.fragments ?? {}).length > 0;
-          if (!staticOnly && (manifest.scripts?.artifacts?.render || hasFragments || manifest.name === 'git-toolkit')) {
+          const needsRendering = Boolean(manifest.scripts?.artifacts?.render) || hasFragments;
+          if (!staticOnly && (needsRendering || manifest.name === 'git-toolkit')) {
             const config = await resolveArtifactRenderConfig({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
               pluginName: manifest.name, manifest, platform, ...ctx, referencePlugins: plugins, scope: unit.renderScope.kind });
             if (claudeSubagent) config.values.subagentCommands = [{ key: 'qualification', adapter: 'codex' }];
@@ -227,11 +264,13 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
           }
           const { components, unmet, omitted } = prepared.expected;
           const label = `${manifest.name}/${platform}/${scope}`;
+          if (!staticOnly && needsRendering) await checkRenderedSkills(prepared, root, label, checkedRendered);
           assert(components.length + unmet.length + omitted.length > 0, `${label} silently produced no outcomes`);
           inventory.platforms[platform] = { prepared: components.map(c => ({ id: c.id, requires: getComponentFeatureRequirements(c) })),
             unmet: unmet.map(({ id, reasonCode, requiredFeatures }) => ({ id, reasonCode, requiredFeatures })), omitted };
           if (manifest.skills) {
-            const declared = await declaredSkills(path.join(staticResourceRoot, manifest.skills));
+            const skillsRoot = await fs.realpath(path.join(staticResourceRoot, manifest.skills));
+            const declared = await declaredSkills(skillsRoot);
             // Source declarations form the independent delivery oracle for this
             // Catalog. Invocation preferences do not remove a shipped Skill.
             const authorRecord = authors.get(manifest.name);
@@ -239,6 +278,13 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
             const names = [...authorSkills.keys()].sort();
             assert.deepEqual([...declared.keys()].sort(), names, label);
             for (const [name, { fields, body }] of authorSkills) {
+              if (!needsRendering) {
+                const directory = path.join(skillsRoot, name);
+                if (!checkedStatic.has(directory)) {
+                  await assertSkillDirectoryPassesCheckSkill(directory, `${label}/${name}`);
+                  checkedStatic.add(directory);
+                }
+              }
               assert.equal(declared.get(name).body, body, `${label}/${name}/SKILL.md`);
               assert(!declared.get(name).body.includes('{{aw.include'), `${label}/${name}/SKILL.md has unresolved include placeholder`);
               for (const flag of ['user-invocable', 'disable-model-invocation']) {

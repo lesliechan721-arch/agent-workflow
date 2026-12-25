@@ -36,10 +36,11 @@ export const shape =
   (x) => {
     ensure(x && typeof x === 'object' && !Array.isArray(x), 'object');
     const obj = x as Record<string, unknown>;
+    const allowed = Object.keys(rules).map((key) => key.replace(/\?$/, ''));
     for (const name of Object.keys(obj))
       ensure(
         !name.endsWith('?') && (Object.hasOwn(rules, name) || Object.hasOwn(rules, name + '?')),
-        'field ' + name,
+        `field ${name} (allowed: ${allowed.join(', ')})`,
       );
     for (const [key, rule] of Object.entries(rules)) {
       const name = key.replace(/\?$/, '');

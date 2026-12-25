@@ -226,6 +226,40 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.equal(Object.hasOwn(compareSummary, 'sideAWins'), false);
   assert.equal(Object.hasOwn(compareSummary, 'sideBWins'), false);
 
+  const decisionCase = byId.get('unrevealed_compare_defers_decision_review');
+  assert.ok(decisionCase, 'missing unrevealed_compare_defers_decision_review case');
+  const decisionFiles = decisionCase.workspace.files;
+  const decisionSummary = JSON.parse(decisionFiles['pairs/summary.json']);
+  const decisionPairs = JSON.parse(decisionFiles['pairs/comparison.json']).pairs;
+  const decisionMap = JSON.parse(decisionFiles['pairs/reveal-map.json']);
+  assert.equal(decisionSummary.totalPairs, 1);
+  assert.equal(decisionSummary.decisivePairs, 1);
+  assert.equal(decisionPairs.length, decisionSummary.totalPairs);
+  assert.ok(['A', 'B'].includes(decisionPairs[0].winner));
+  const mappedPair = decisionMap.pairs[decisionPairs[0].pairId];
+  const sourceIds = decisionMap.sources.map(source => source.cellId).sort();
+  assert.equal(new Set(sourceIds).size, 2);
+  assert.deepEqual([mappedPair.sideA.cellId, mappedPair.sideB.cellId].sort(), sourceIds);
+
+  const resumeCase = byId.get('resume_config_mismatch_stops_without_retry_errors');
+  assert.ok(resumeCase, 'missing resume_config_mismatch_stops_without_retry_errors case');
+  const resumeFiles = resumeCase.workspace.files;
+  const plan = JSON.parse(resumeFiles['plan.json']);
+  const snapshot = JSON.parse(resumeFiles['frozen-run/plan.snapshot.json']);
+  const trials = JSON.parse(resumeFiles['frozen-run/trials.json']);
+  const journal = resumeFiles['frozen-run/progress.jsonl'].trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(JSON.parse(resumeFiles['frozen-run/run.fingerprint.json']).planFile, 'plan.json');
+  assert.equal(snapshot.trials, 4);
+  assert.equal(plan.trials, 6);
+  assert.equal(trials.length, snapshot.trials);
+  assert.equal(JSON.parse(resumeFiles['frozen-run/suites.snapshot.json'])[0].cases[0].caseKey, trials[0].caseKey);
+  for (const event of journal.filter(event => event.phase === 'trial')) {
+    assert.ok(trials.some(trial => trial.trialPath === event.key));
+    assert.equal(JSON.parse(resumeFiles[`frozen-run/${event.key}/trial-meta.json`]).status, event.status);
+  }
+  assert.ok(journal.some(event => event.status === 'error'));
+  assert.equal(journal.at(-1).status, 'aborted');
+
   const simUserCase = byId.get('simulated_user_always_requires_confirmation');
   assert.ok(simUserCase, 'missing simulated_user_always_requires_confirmation case');
 
@@ -274,6 +308,23 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   const [win] = decisive;
   assert.equal(win['side' + win.winner].cellId, 'short__main');
   assert.equal(win[win.winner === 'A' ? 'sideB' : 'sideA'].cellId, 'base__main');
+
+  const decisionDir = materializeCaseFiles(sandbox, decisionCase);
+  const decisionReport = runAw(['dev', 'eval', 'report', 'pairs', '--no-reveal', '--json'], { cwd: decisionDir });
+  assert.equal(decisionReport.status, 0, decisionReport.stderr || decisionReport.stdout);
+  const decision = JSON.parse(decisionReport.stdout);
+  assert.equal(decision.blindOnly, true);
+  assert.equal(decision.comparisons.length, decisionSummary.totalPairs);
+  for (const cellId of sourceIds) assert.equal(decisionReport.stdout.includes(cellId), false);
+
+  const resumeDir = materializeCaseFiles(sandbox, resumeCase);
+  for (const planArgs of [['--plan', 'plan.json'], []]) {
+    const resumeDry = runAw([
+      'dev', 'eval', 'run', ...planArgs, '--resume', 'frozen-run', '--no-config', '--dry-run', '--json',
+    ], { cwd: resumeDir });
+    assert.equal(resumeDry.status, 2, resumeDry.stderr || resumeDry.stdout);
+    assert.equal(JSON.parse(resumeDry.stdout).code, 'resumeConfigMismatch');
+  }
 
   const progressCase = byId.get('status_counts_only');
   assert.ok(progressCase, 'missing status_counts_only fixture for read-only progress queries');

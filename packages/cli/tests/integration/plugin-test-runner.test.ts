@@ -753,6 +753,7 @@ describe('plugin script test runner', () => {
       ['--all', '--test-shard-profile', 'windows-ci'],
       ['--all', '--test-shard', '1/2', '--test-shard-profile', 'windows-ci'],
       ['git-commit', '--test-shard', '1/3', '--test-shard-profile', 'windows-ci'],
+      ['git-commit', 'another', '--test-shard', '1/3', '--test-shard-profile', 'windows-ci'],
     ]) {
       const output = captureOutput();
       expect(await runPluginScriptTests(args, {
@@ -923,6 +924,94 @@ describe('plugin script test runner', () => {
     expect(exitCode, `${output.readStdout()}\n${output.readStderr()}`).toBe(0);
     expect(output.readStdout()).toContain('git-commit / codex: passed');
     expect(output.readStderr()).not.toContain('bad-neighbor');
+  });
+
+  it('runs named plugins once in first-seen order and filters each plugin before sharding', async () => {
+    const repoRoot = await makeTempRepo();
+    await configureTestManifest({ repoRoot, platforms: ['codex'], testEntries: ['./scripts/*.test.mjs'] });
+    await writeNodeTestFile(repoRoot, 'a.test.mjs', 'throw new Error("excluded file ran");');
+    await writeNodeTestFile(repoRoot, 'b.test.mjs', 'throw new Error("wrong shard ran");');
+    await writePlatformProbeTest(repoRoot, 'c.test.mjs');
+    await clonePlugin(repoRoot, 'git-commit', 'another');
+    await addInvalidNeighborPlugin(repoRoot);
+
+    const output = captureOutput();
+    const code = await runPluginScriptTests([
+      '--', 'git-commit', 'another', 'git-commit', '--platform', 'codex',
+      '--exclude-test-file', 'scripts/a.test.mjs', '--test-shard', '2/2',
+    ], { repoRoot, ...output });
+    expect(code, output.readStdout() + output.readStderr()).toBe(0);
+    const starts = output.readStdout().split('\n')
+      .filter((line) => line.startsWith('AW_PLUGIN_TEST '))
+      .map((line) => JSON.parse(line.slice('AW_PLUGIN_TEST '.length)))
+      .filter((event) => event.event === 'start');
+    expect(starts.map(({ plugin, files }) => [plugin, files])).toEqual([
+      ['git-commit', ['scripts/c.test.mjs']],
+      ['another', ['scripts/c.test.mjs']],
+    ]);
+  });
+
+  it.each(['missing-plugin', 'bad-neighbor'])('checks the later manifest for %s before testing any plugin', async (name) => {
+    const repoRoot = await makeTempRepo();
+    await configureTestManifest({ repoRoot, testEntries: ['./scripts/marker.test.mjs'] });
+    await writeMarkerTest(repoRoot, 'git-commit', 'marker.test.mjs');
+    await addInvalidNeighborPlugin(repoRoot);
+    const output = captureOutput();
+    expect(await runPluginScriptTests(['git-commit', name], { repoRoot, ...output })).toBe(1);
+    expect(output.readStderr()).toContain(name);
+    expect(output.readStdout()).toBe('');
+    expect(await fs.pathExists(path.join(pluginRoot(repoRoot), 'test-ran.marker'))).toBe(false);
+  });
+
+  // The build adds a reference absent from the source dependency closure.
+  // A shared provider list would make the consumer pass only when run alongside its provider.
+  it('isolates named plugin config providers and preserves a failure while running the next plugin', async () => {
+    const repoRoot = await makeTempRepo();
+    await configureTestManifest({ repoRoot, platforms: ['codex'], testEntries: ['./scripts/probe.test.mjs'] });
+    await writePlatformProbeTest(repoRoot, 'probe.test.mjs');
+    await clonePlugin(repoRoot, 'git-commit', 'provider');
+    const providerPath = path.join(repoRoot, 'plugins', 'provider', '.agents-plugin', 'plugin.json');
+    const provider = await fs.readJson(providerPath);
+    provider.config = {
+      schemaVersion: 5,
+      fields: { registry: { type: 'array', default: [{ key: 'valid' }], validation: { uniqueBy: 'key' }, items: {
+        type: 'object', properties: { key: { type: 'string', required: true } }, additionalProperties: false,
+      } } },
+    };
+    await fs.writeJson(providerPath, provider);
+    await configureTestManifest({
+      repoRoot, testEntries: ['./scripts/probe.test.mjs'], buildPath: './scripts/build.mjs',
+    });
+    await writeNodeTestFile(repoRoot, 'build.mjs', `
+      import { readFile, writeFile } from 'node:fs/promises';
+      const url = new URL('../.agents-plugin/plugin.json', import.meta.url);
+      const manifest = JSON.parse(await readFile(url, 'utf8'));
+      manifest.dependencies = ['provider'];
+      manifest.requires = { aw: { capabilities: ['aw.plugin-config-cross-plugin-value-ref.v1'] } };
+      manifest.config = { schemaVersion: 5, fields: {
+        mode: { type: 'string', default: 'valid', valueRef: { plugin: 'provider', field: 'registry', key: 'key' } },
+      } };
+      await writeFile(url, JSON.stringify(manifest));
+    `);
+    await writeNodeTestFile(repoRoot, 'probe.test.mjs', `
+      import test from 'node:test';
+      import { readFile } from 'node:fs/promises';
+      test('requires provider', async () => {
+        const { config } = JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+        if (config.values.mode !== 'valid') throw new Error(JSON.stringify(config.issues));
+      });
+    `);
+    const output = captureOutput();
+    const code = await runPluginScriptTests(['git-commit', 'provider'], { repoRoot, ...output });
+    expect(code, output.readStdout() + output.readStderr()).toBe(1);
+    expect(output.readStdout()).toContain('valueRefContext');
+    expect(output.readStderr()).toContain('git-commit / codex: failed');
+    expect(output.readStdout()).toContain('provider / codex: passed');
+
+    await writeManifest(repoRoot, { ...await readManifest(repoRoot), dependencies: ['provider'] });
+    const declared = captureOutput();
+    expect(await runPluginScriptTests(['git-commit'], { repoRoot, ...declared }),
+      declared.readStdout() + declared.readStderr()).toBe(0);
   });
 
   // Test Value Gate: one user store must survive project context, while both
@@ -1298,7 +1387,7 @@ describe('plugin script test runner', () => {
     await expect(readManifest(repoRoot)).resolves.toMatchObject({ platforms: ['claude'] });
   });
 
-  it('fails before running any tests when --all --platform codex selects an unsupported plugin', async () => {
+  it.each([['--all'], ['git-commit', 'claude-only']])('checks all selected platforms before running tests for %s', async (...plugins) => {
     const repoRoot = await makeTempRepo();
     await clonePlugin(repoRoot, 'git-commit', 'claude-only');
     await configureTestManifest({
@@ -1328,7 +1417,7 @@ describe('plugin script test runner', () => {
     await writeMarkerTest(repoRoot, 'claude-only', 'claude-only-marker.test.mjs');
 
     const output = captureOutput();
-    const exitCode = await runPluginScriptTests(['--all', '--platform', 'codex'], {
+    const exitCode = await runPluginScriptTests([...plugins, '--platform', 'codex'], {
       repoRoot,
       stdout: output.stdout,
       stderr: output.stderr,
@@ -1940,36 +2029,27 @@ describe('plugin test native preparation', () => {
 
   // Test Value Gate: pnpm plugin:test must reject missing or invalid CLI arguments
   // before spending seconds compiling TypeScript and embedding native runtime assets.
-  it('fails fast on invalid plugin:test arguments before running compile steps', async () => {
+  it.each([
+    { args: ['--'], error: 'Usage: pnpm plugin:test <plugin...> | --all' },
+    { args: ['--all', 'dev-workflow'], error: 'Use either <plugin...> or --all, not both.' },
+    { args: ['dev-workflow', '--progress', 'quiet'], error: '--progress must be one of: verbose, summary.' },
+    { args: ['first', 'second', '--test-file', 'scripts/a.test.mjs'], error: '--test-file requires one plugin' },
+    { args: ['first', 'second', '--test-file', './'], error: '--test-file requires a plugin-relative test file path.' },
+  ])('rejects $args before compiling or preparing plugins', async ({ args, error }) => {
+    const runStep = vi.fn(() => 0);
+    for (const run of [runPluginScriptTests, runPluginTestCli]) {
+      const output = captureOutput();
+      const options = { ...output, runStep };
+      expect(await run(args, options)).toBe(1);
+      expect(output.readStderr()).toContain(error);
+    }
+    expect(runStep).not.toHaveBeenCalled();
+  });
+
+  it('forwards --all and named plugin arguments unchanged after compilation', async () => {
     const steps: string[][] = [];
-    const errors: string[] = [];
-
-    expect(await runPluginTestCli(['--'], {
-      runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
-      stderr: (text: string) => { errors.push(text); },
-    })).toBe(1);
-    expect(steps).toEqual([]);
-    expect(errors.join('\n')).toContain('Usage: pnpm plugin:test <plugin> | --all');
-
-    errors.length = 0;
-    expect(await runPluginTestCli(['--all', 'dev-workflow'], {
-      runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
-      stderr: (text: string) => { errors.push(text); },
-    })).toBe(1);
-    expect(steps).toEqual([]);
-    expect(errors.join('\n')).toContain('Use either <plugin> or --all, not both.');
-
-    errors.length = 0;
-    expect(await runPluginTestCli(['dev-workflow', '--progress', 'quiet'], {
-      runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
-      stderr: (text: string) => { errors.push(text); },
-    })).toBe(1);
-    expect(steps).toEqual([]);
-    expect(errors.join('\n')).toContain('--progress must be one of: verbose, summary.');
-
     expect(await runPluginTestCli(['--all', '--progress', 'summary'], {
       runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
-      stderr: (text: string) => { errors.push(text); },
     })).toBe(0);
     expect(steps).toHaveLength(6);
     expect(steps[0]?.[0]).toContain('tsc');
@@ -1980,5 +2060,11 @@ describe('plugin test native preparation', () => {
     expect(steps[4]?.[0]).toContain(path.join('process-runtime', 'scripts', 'embed.mjs'));
     expect(steps[5]?.[0]).toMatch(/test-plugin-scripts\.js$/u);
     expect(steps[5]?.slice(1)).toEqual(['--all', '--progress', 'summary']);
+
+    const args = ['--', 'first', 'second', 'first', '--progress', 'summary'];
+    expect(await runPluginTestCli(args, {
+      runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
+    })).toBe(0);
+    expect(steps.at(-1)?.slice(1)).toEqual(args);
   });
 });

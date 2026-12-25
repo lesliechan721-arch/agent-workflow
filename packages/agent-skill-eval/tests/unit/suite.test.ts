@@ -387,3 +387,47 @@ it('validates Git fixtures before execution and binds initialization separately 
   await fs.symlink(root, path.join(root, 'data/link'), 'junction');
   await expect(loadSuites([source])).rejects.toMatchObject({ exit: 2 });
 });
+
+it('lists allowed fields on unknown shape keys and validates union discriminators first', () => {
+  const basePlan = {
+    schemaVersion: 'aw.eval-plan.v1',
+    suite: 's',
+    trials: 1,
+    targets: [{ id: 't', agent: { driver: 'pi' }, materializationPlatform: 'generic' }],
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+  };
+  expect(() => parsePlan({ ...basePlan, suites: ['s'] })).toThrow(
+    expect.objectContaining({
+      code: 'invalidArguments',
+      exit: 2,
+      message: expect.stringMatching(/^Invalid field suites \(allowed: [^?]*\bsuite\b[^?]*\)$/u),
+    }),
+  );
+  expect(() => parsePlan({ ...basePlan, filter: { cases: ['s::a'] } })).toThrow(
+    expect.objectContaining({
+      code: 'invalidArguments',
+      exit: 2,
+      message: 'Invalid field cases (allowed: caseKeys, tags, splits)',
+    }),
+  );
+
+  const makeSuite = (extraCase: Record<string, unknown>) => ({
+    schemaVersion: 'aw.eval-suite.v1',
+    suite: { id: 's' },
+    cases: [{ id: 'a', prompt: 'go', checks: [{ id: 'c', kind: 'file-diff-scope', unchanged: true }], ...extraCase }],
+  });
+  expect(() => parseSuite(makeSuite({ interaction: { replies: ['hi'] } }))).toThrow(
+    expect.objectContaining({
+      code: 'invalidArguments',
+      exit: 2,
+      message: 'Invalid single-turn/scripted/simulated-user',
+    }),
+  );
+  expect(() => parseSuite(makeSuite({ stopPolicy: { maxSeconds: 10 } }))).toThrow(
+    expect.objectContaining({
+      code: 'invalidArguments',
+      exit: 2,
+      message: 'Invalid turn-complete/after-first-skill-load',
+    }),
+  );
+});

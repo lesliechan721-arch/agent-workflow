@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
 import { digest, ensure, json, noLinks, relative, safePath, sha, walk } from '../common.js';
-import { agent, bool, content, dict, integer, list, one, parseTier, shape, string, unique } from '../validate.js';
+import { agent, bool, content, dict, integer, isRecord, list, one, parseTier, shape, string, unique } from '../validate.js';
 import type { EvalCaseV1, EvalSuiteV1, EvalWarning } from '../types.js';
 
 export type ResolvedCase = EvalCaseV1 & {
@@ -170,8 +170,9 @@ function scriptedStep(step: unknown) {
 }
 
 function interactionSpec(value: unknown) {
-  const mode = value && typeof value === 'object' && 'mode' in value && value.mode;
-  switch (mode) {
+  ensure(isRecord(value), 'object');
+  one('single-turn', 'scripted', 'simulated-user')(value.mode);
+  switch (value.mode) {
     case 'scripted':
       return shape({ mode: string, replies: list(scriptedStep, 1), 'maxTurns?': integer() })(value);
     case 'simulated-user':
@@ -181,6 +182,14 @@ function interactionSpec(value: unknown) {
     default:
       return shape({ mode: one('single-turn') })(value);
   }
+}
+
+function stopPolicySpec(value: unknown) {
+  ensure(isRecord(value), 'object');
+  one('turn-complete', 'after-first-skill-load')(value.kind);
+  return value.kind === 'turn-complete'
+    ? shape({ kind: one('turn-complete') })(value)
+    : shape({ kind: one('after-first-skill-load'), 'maxSeconds?': integer() })(value);
 }
 
 export function parseSuite(input: unknown): EvalSuiteV1 {
@@ -221,10 +230,7 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
           'pathPrepend?': list(file),
         }),
         'interaction?': interactionSpec,
-        'stopPolicy?': (x) =>
-          (x as { kind: string })?.kind === 'turn-complete'
-            ? shape({ kind: one('turn-complete') })(x)
-            : shape({ kind: one('after-first-skill-load'), 'maxSeconds?': integer() })(x),
+        'stopPolicy?': stopPolicySpec,
         'gradingPolicy?': shape({ 'shortCircuitOnRequiredMechanicalFailure?': bool }),
         'auditNotes?': shape({
           'rationale?': string,

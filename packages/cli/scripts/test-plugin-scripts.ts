@@ -76,7 +76,7 @@ export interface PluginTestRunnerOptions {
 
 interface ParsedArgs {
   help: boolean;
-  pluginName?: string;
+  pluginNames: string[];
   all: boolean;
   scope: Scope;
   platform: PluginTestPlatformSelection;
@@ -872,102 +872,64 @@ export async function runPluginScriptTests(
   const configuredRepoRoot = options.repoRoot ?? env[REPO_ROOT_ENV];
   const repoRoot = configuredRepoRoot ? path.resolve(configuredRepoRoot) : resolveRepoRoot();
 
-  if (parsed.all) {
-    const plugins = await discoverPlugins(repoRoot);
-    const runtimeResolver = createCatalogRuntimeImportResolver(plugins);
-    if (isExplicitSinglePlatformSelection(parsed.platform)) {
-      const preparedSelections: PreparedPluginTestSelection[] = [];
-      const failures: string[] = [];
-      for (const plugin of plugins) {
-        try {
-          preparedSelections.push(await preparePluginSelection({ plugin, parsed, runtimeResolver }));
-        } catch (error) {
-          failures.push(
-            `${plugin.manifest.name}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      }
-
-      if (failures.length > 0) {
-        await Promise.all(preparedSelections.map(async (selection) => selection.cleanup()));
-        failures.forEach((failure) => print(stderr, failure));
-        return 1;
-      }
-
-      let exitCode = 0;
-      for (const selection of preparedSelections) {
-        try {
-          const pluginExitCode = await runPreparedPluginSelection({
-            referencePlugins: plugins,
-            selection,
-            nativePlatform: options.nativePlatform,
-            nativePrepare: options.nativePrepare,
-            parsed,
-            env,
-            testConfigValues: options.testConfigValues,
-            stdout,
-            stderr,
-          });
-          if (pluginExitCode !== 0) {
-            exitCode = pluginExitCode;
-          }
-        } catch (error) {
-          print(
-            stderr,
-            `${selection.plugin.manifest.name}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-          exitCode = 1;
-        }
-      }
-      return exitCode;
+  const plugins: PluginMeta[] = parsed.all ? await discoverPlugins(repoRoot) : [];
+  for (const name of parsed.pluginNames) {
+    try {
+      plugins.push(await readPluginManifest(path.join(repoRoot, 'plugins', name)));
+    } catch (error) {
+      print(stderr, `${name}: ${error instanceof Error ? error.message : String(error)}`);
+      return 1;
     }
+  }
 
-    let exitCode = 0;
+  const catalogResolver = parsed.all ? createCatalogRuntimeImportResolver(plugins) : undefined;
+  const prepare = async (plugin: PluginMeta) => {
+    // Selecting a sibling must never supply a missing dependency to a named plugin.
+    const sourceSet = parsed.all ? plugins : await resolvePluginRuntimeSourceSet(repoRoot, [plugin]);
+    const runtimeResolver = catalogResolver ?? createCatalogRuntimeImportResolver(sourceSet);
+    const selection = await preparePluginSelection({ plugin, parsed, runtimeResolver });
+    return { selection, referencePlugins: sourceSet };
+  };
+
+  const prepared = new Map<PluginMeta, Awaited<ReturnType<typeof prepare>>>();
+  if (isExplicitSinglePlatformSelection(parsed.platform)) {
+    const failures: string[] = [];
     for (const plugin of plugins) {
       try {
-        const selection = await preparePluginSelection({ plugin, parsed, runtimeResolver });
-        const pluginExitCode = await runPreparedPluginSelection({
-          referencePlugins: plugins,
-          selection,
-          nativePlatform: options.nativePlatform,
-          nativePrepare: options.nativePrepare,
-          parsed,
-          env,
-          testConfigValues: options.testConfigValues,
-          stdout,
-          stderr,
-        });
-        if (pluginExitCode !== 0) {
-          exitCode = pluginExitCode;
-        }
+        prepared.set(plugin, await prepare(plugin));
       } catch (error) {
-        print(stderr, `${plugin.manifest.name}: ${error instanceof Error ? error.message : String(error)}`);
-        exitCode = 1;
+        failures.push(`${plugin.manifest.name}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    return exitCode;
+    if (failures.length > 0) {
+      await Promise.all([...prepared.values()].map(({ selection }) => selection.cleanup()));
+      failures.forEach((failure) => print(stderr, failure));
+      return 1;
+    }
   }
 
-  try {
-    const plugin = await readPluginManifest(path.join(repoRoot, 'plugins', parsed.pluginName!));
-    const sourceSet = await resolvePluginRuntimeSourceSet(repoRoot, [plugin]);
-    const runtimeResolver = createCatalogRuntimeImportResolver(sourceSet);
-    const selection = await preparePluginSelection({ plugin, parsed, runtimeResolver });
-    return await runPreparedPluginSelection({
-      referencePlugins: sourceSet,
-      selection,
-      nativePlatform: options.nativePlatform,
-      nativePrepare: options.nativePrepare,
-      parsed,
-      env,
-      testConfigValues: options.testConfigValues,
-      stdout,
-      stderr,
-    });
-  } catch (error) {
-    print(stderr, error instanceof Error ? error.message : String(error));
-    return 1;
+  let exitCode = 0;
+  for (const plugin of plugins) {
+    try {
+      const { selection, referencePlugins } = prepared.get(plugin) ?? await prepare(plugin);
+      const pluginExitCode = await runPreparedPluginSelection({
+        referencePlugins,
+        selection,
+        nativePlatform: options.nativePlatform,
+        nativePrepare: options.nativePrepare,
+        parsed,
+        env,
+        testConfigValues: options.testConfigValues,
+        stdout,
+        stderr,
+      });
+      if (pluginExitCode !== 0) exitCode = pluginExitCode;
+    } catch (error) {
+      print(stderr, `${plugin.manifest.name}: ${error instanceof Error ? error.message : String(error)}`);
+      exitCode = 1;
+    }
   }
+  return exitCode;
 }
 
 const currentEntryPath = fileURLToPath(import.meta.url);

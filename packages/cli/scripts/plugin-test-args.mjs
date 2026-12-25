@@ -5,12 +5,13 @@ function stripDotSlash(value) {
 }
 
 export const PLUGIN_TEST_USAGE =
-  'Usage: pnpm plugin:test <plugin> | --all [--scope user|project] [--platform <target>|both] [--progress verbose|summary] [--test-name <pattern>] [--test-concurrency <workers>] [--test-shard <index/total>] [--test-shard-profile windows-ci] [--test-file <path> | --exclude-test-file <path>].';
+  'Usage: pnpm plugin:test <plugin...> | --all [--scope user|project] [--platform <target>|both] [--progress verbose|summary] [--test-name <pattern>] [--test-concurrency <workers>] [--test-shard <index/total>] [--test-shard-profile windows-ci] [--test-file <path> | --exclude-test-file <path>].';
 
 export function parsePluginTestArgs(args, { platformTargets } = {}) {
   const parsed = {
     help: false,
     all: false,
+    pluginNames: [],
     scope: 'user',
     platform: 'both',
     nativeMode: 'fixture',
@@ -66,11 +67,12 @@ export function parsePluginTestArgs(args, { platformTargets } = {}) {
       }
     } else if (arg === '--test-file' || arg === '--exclude-test-file') {
       const value = args[++index];
-      if (!value || value.startsWith('-') || path.isAbsolute(value) || value.split(/[\\/]/).includes('..')) {
+      const file = value && stripDotSlash(value.replaceAll('\\', '/'));
+      if (!file || value.startsWith('-') || path.isAbsolute(value) || file.split('/').includes('..')) {
         throw new Error(`${arg} requires a plugin-relative test file path.`);
       }
-      if (arg === '--test-file') parsed.testFile = stripDotSlash(value).replaceAll('\\', '/');
-      else parsed.excludeTestFile = stripDotSlash(value).replaceAll('\\', '/');
+      if (arg === '--test-file') parsed.testFile = file;
+      else parsed.excludeTestFile = file;
     } else if (arg === '--test-shard-profile' || arg.startsWith('--test-shard-profile=')) {
       const value = arg === '--test-shard-profile' ? args[++index] : arg.slice('--test-shard-profile='.length);
       if (value !== 'windows-ci') {
@@ -100,12 +102,13 @@ export function parsePluginTestArgs(args, { platformTargets } = {}) {
   }
 
   if (parsed.all && positional.length > 0) {
-    throw new Error('Use either <plugin> or --all, not both.');
+    throw new Error('Use either <plugin...> or --all, not both.');
   }
-  if (!parsed.all && positional.length !== 1) {
+  if (!parsed.all && positional.length === 0) {
     throw new Error(PLUGIN_TEST_USAGE);
   }
-  if (parsed.testFile && (parsed.all || parsed.excludeTestFile)) {
+  parsed.pluginNames = [...new Set(positional)];
+  if (parsed.testFile && (parsed.all || parsed.pluginNames.length !== 1 || parsed.excludeTestFile)) {
     throw new Error('--test-file requires one plugin and cannot be combined with --exclude-test-file.');
   }
   if (parsed.testShardProfile && (!parsed.all || !parsed.testShard?.endsWith('/3'))) {
@@ -114,6 +117,5 @@ export function parsePluginTestArgs(args, { platformTargets } = {}) {
   if (parsed.nativeContext && parsed.nativeMode === 'installed') {
     throw new Error('--native-context requires fixture or source-candidate mode.');
   }
-  parsed.pluginName = positional[0];
   return parsed;
 }

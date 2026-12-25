@@ -33,7 +33,7 @@
 | Qualification harness | `pnpm test:qualification:harness` | 并发运行全部离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），不在 `pnpm test`/`pnpm test:unit` 内（CI 归属见 [CI 说明](ci.md#21-基础环境与普通测试-runner)）；仅验证资格执行器解析、隔离、脱敏、进程监督与收尾合同，不提供真实客户端或 Windows 支持证据 |
 | Native qualification | `pnpm qualification:native-platforms` | 在隔离环境中运行无认证多平台真实客户端资格；不进入普通测试或构建 |
 | Windows Job qualification | `pnpm qualification:windows-job` | 在真实 Windows x64/arm64 主机验证 Eval 与插件两种 Job；tag 发布 smoke 必须运行，普通本地 test/build 不运行 |
-| Plugin test | `pnpm plugin:test <plugin> \| --all`（已 build 用 `plugin:test:built`，降噪加 `--progress summary`） | 插件自己的确定性 Node 测试 |
+| Plugin test | `pnpm plugin:test <plugin...> \| --all`（已 build 用 `pnpm plugin:test:built <plugin...> \| --all`，降噪加 `--progress summary`） | 插件自己的确定性 Node 测试 |
 | Model eval | 见所属插件与 [Review 与 Eval 架构说明](architecture/review-eval.md) | 需要模型理解、判断、路由或完成任务的语义合同；不进入普通 CI |
 
 ### Coverage and Smoke Commands
@@ -75,7 +75,9 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 
 ## 插件测试与 Native Mode
 
-通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。本仓维护官方插件时优先使用 `pnpm plugin:test <plugin>` / `pnpm plugin:test:built <plugin>`：不要用全局 `PATH` 中的 `aw` 验证本仓改动，也不要对含 `scripts.node.build` 构建生成物的插件绕过 `plugin:test` 裸跑源码 `node --test`。需执行 `dev plugin validate/build`、`dev review prepare`（如 `aw-materialize` 流程）等 CLI 作者命令或单 Skill 静态包检查时，先用 `pnpm build:ensure`（或 `pnpm build`）确保 `packages/cli/dist/` 新鲜（`pnpm aw` 不自动重建），再改用本仓 `pnpm aw dev …`（需要纯 JSON stdout 时用 `pnpm -s aw dev …`，不额外加 `--`）与 `node plugins/agent-skill-toolkit/tooling/src/check-skill.mjs <skill-dir> --format json`，不调用全局 `PATH` `aw` 或用户已安装缓存目录下的脚本。仓库级免构建静态门禁统一入口为 `pnpm check:static`（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills`、`check:secret-literals`、`check:test-wiring`；`scripts/check-test-wiring.test.mjs` 同步保留在 `pnpm test:workers` 中对当前真实仓库执行独立接线断言以防守门自失效）。
+用 `pnpm plugin:test <plugin...>` 测试一个或多个插件，或用 `pnpm plugin:test --all` 测试全部插件。日常入口先编译，已有新鲜正式构建时可用 `pnpm plugin:test:built <plugin...>` 或 `pnpm plugin:test:built --all` 复用产物。指定多个插件时按名称首次出现的顺序去重，分别解析依赖并依次运行。与 `--all` 一样，`--exclude-test-file` 和 `--test-shard` 对每个插件分别生效。
+
+本仓维护官方插件时优先使用上述入口。不要用全局 `PATH` 中的 `aw` 验证本仓改动，也不要对含 `scripts.node.build` 构建生成物的插件绕过 `plugin:test` 裸跑源码 `node --test`。需执行 `dev plugin validate/build`、`dev review prepare`（如 `aw-materialize` 流程）等 CLI 作者命令或单 Skill 静态包检查时，先用 `pnpm build:ensure`（或 `pnpm build`）确保 `packages/cli/dist/` 新鲜（`pnpm aw` 不自动重建），再改用本仓 `pnpm aw dev …`（需要纯 JSON stdout 时用 `pnpm -s aw dev …`，不额外加 `--`）与 `node plugins/agent-skill-toolkit/tooling/src/check-skill.mjs <skill-dir> --format json`，不调用全局 `PATH` `aw` 或用户已安装缓存目录下的脚本。仓库级免构建静态门禁统一入口为 `pnpm check:static`（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills`、`check:secret-literals`、`check:test-wiring`；`scripts/check-test-wiring.test.mjs` 同步保留在 `pnpm test:workers` 中对当前真实仓库执行独立接线断言以防守门自失效）。
 
 完成构建后，用 `pnpm plugin:check-skills --plugin decision-kit` 批量物化并检查 antigravity、codex、generic 的 Skill；除多平台运行包校验外，该入口亦对声明静态 `skills` 的插件执行静态源码运行时闭包校验（与 `packages/cli/tests/unit/bundle-layout.test.ts` 复用同一真值实现）。可重复指定 `--plugin`，或用 `--all` 检查全部声明 Skill 或动态组件的官方宿主插件。
 
