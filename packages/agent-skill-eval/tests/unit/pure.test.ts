@@ -553,6 +553,162 @@ it('protects the same credential names in presets, fields, assignments and comma
   expect(redactor()('password="' + 'a'.repeat(20_000))).toBe('password="[REDACTED]');
 });
 
+it('preserves unquoted code expressions while keeping quoted, prefixed and key=value credentials redacted', () => {
+  const codeLines = [
+    'const authorization = Promise.withResolvers();',
+    'let token = await fetchToken(ctx);',
+    'var secret = req.headers.authorization;',
+    'export const apiKey = loadConfig();',
+    'authorization = Promise.withResolvers();',
+    'authorization = createGate(a, b);',
+    'if (token === null || password == undefined) return;',
+    'const check = authorization => authorization();',
+    'const state = { authorization: true, token: null, secret: false, password: undefined };',
+    'const bag = { token: [1, 2], secret: { ok: true }, authorization: (a + b) };',
+    'interface Lease { authorization: Promise<boolean>; token: string; }',
+  ];
+  for (const line of codeLines) {
+    expect(redactor()(line)).toBe(line);
+  }
+  // Real credential patterns inside or alongside code must still be redacted.
+  expect(redactor()('const password = "my secret value";')).toBe('const password = "[REDACTED]";');
+  expect(redactor()("let authorization = 'Bearer my-secret';")).toBe("let authorization = 'Bearer [REDACTED]';");
+  expect(redactor()('const token = sk-abc123;')).toBe('const token = [REDACTED];');
+  expect(redactor()('export API_KEY=my-secret-value')).toBe('export API_KEY=[REDACTED]');
+  expect(redactor()('password=abc(123)def')).toBe('password=[REDACTED]');
+  expect(redactor()('password=abc(123')).toBe('password=[REDACTED]');
+  expect(redactor()('password=abc(123; other(456)')).toBe('password=[REDACTED] other(456)');
+  expect(redactor()('const authorization = { token: "my-secret", ok: true };')).toBe(
+    'const authorization = { token: "[REDACTED]", ok: true };',
+  );
+  expect(redactor()('Authorization: canary')).toBe('Authorization: [REDACTED]');
+  expect(redactor()('token: eyJhbGciOi.eyJzdWIiOi.sig_123')).toBe('token: [REDACTED]');
+  expect(redactor(['actual-host-secret'])('const authorization = get("actual-host-secret");')).toBe(
+    'const authorization = get("[REDACTED]");',
+  );
+});
+
+it('redacts whole values after prefix and host substitution, including leading delimiters', () => {
+  const cases = [
+    ['api_key=sk-abc123.secret_part_2', 'api_key=[REDACTED]'],
+    ['password=hostSecret123_extra_tail', 'password=[REDACTED]'],
+    ['const token = (sk-abc123.secret_part_2);', 'const token = [REDACTED];'],
+    ['const password = (hostSecret123_extra_tail);', 'const password = [REDACTED];'],
+    ['{ token: (sk-abc123.secret_part_2) }', '{ token: [REDACTED] }'],
+    ['{ password: (hostSecret123_extra_tail) }', '{ password: [REDACTED] }'],
+    ['const token = fn(sk-abc123.secret_part_2);', 'const token = [REDACTED];'],
+    ['const password = fn(hostSecret123_extra_tail);', 'const password = [REDACTED];'],
+    ['const token = (canary);', 'const token = [REDACTED];'],
+    ['{ password: (canary) }', '{ password: [REDACTED] }'],
+    ['export API_KEY=[canary]-32', 'export API_KEY=[REDACTED]'],
+    ['password={mySecret123}', 'password=[REDACTED]'],
+    ['Authorization: {raw-secret-token}', 'Authorization: [REDACTED]'],
+    ['token: [eyJhbGciOi...]', 'token: [REDACTED]'],
+    ['password=(canary)', 'password=[REDACTED]'],
+    ['password=<canary>', 'password=[REDACTED]'],
+    ['Bearer [canary]-32', 'Bearer [REDACTED]'],
+  ];
+  const redact = redactor(['hostSecret123']);
+  for (const [input, expected] of cases) expect.soft(redact(input), input).toBe(expected);
+});
+
+it('redacts literal credentials even next to declaration keywords', () => {
+  const cases = [
+    ["don't let password=my-secret-value leak", "don't let password=[REDACTED] leak"],
+    ['env var api_key=my_live_secret_999', 'env var api_key=[REDACTED]'],
+    ['const token = `canary-42`;', 'const token = `[REDACTED]`;'],
+    ['const secret = `my secret value`;', 'const secret = `[REDACTED]`;'],
+    ['const password = 987654321;', 'const password = [REDACTED];'],
+  ];
+  const redact = redactor();
+  for (const [input, expected] of cases) expect.soft(redact(input), input).toBe(expected);
+});
+
+it('keeps CLI, environment and bare credentials private even when they resemble code', () => {
+  const cases = [
+    ['--password=abc(123)', '--password=[REDACTED]'],
+    ['password=abc(123)def (from env)', 'password=[REDACTED] (from env)'],
+    ['password=abc(123 other(456)', 'password=[REDACTED] other(456)'],
+    ['password=abc(123)!xyz', 'password=[REDACTED]'],
+    ['password=unknown', 'password=[REDACTED]'],
+    ['export API_KEY==canary', 'export API_KEY=[REDACTED]'],
+    ['export API_KEY=>canary', 'export API_KEY=[REDACTED]'],
+    ['--token=true', '--token=[REDACTED]'],
+    ['export TOKEN=false', 'export TOKEN=[REDACTED]'],
+    ['password=abc(123)', 'password=[REDACTED]'],
+    ['token=fn<string>()', 'token=[REDACTED]'],
+  ];
+  const redact = redactor();
+  for (const [input, expected] of cases) expect.soft(redact(input), input).toBe(expected);
+});
+
+it('redacts complete CLI and shell values, and rejects ambiguous containers even after punctuation', () => {
+  const cases = [
+    ['--password Bearer canary', '--password Bearer [REDACTED]'],
+    ['--password=abc,def', '--password=[REDACTED]'],
+    ['export API_KEY=abc}def', 'export API_KEY=[REDACTED]'],
+    ['export token = true', 'export token = [REDACTED]'],
+    ['note, password: [canary]-32', 'note, password: [REDACTED]'],
+    ['note, password: (my-live-secret)', 'note, password: [REDACTED]'],
+    ['user=alice, password: (canary)', 'user=alice, password: [REDACTED]'],
+    ['note, password: abc(123)', 'note, password: [REDACTED]'],
+    ['user=alice, password: abc(123)', 'user=alice, password: [REDACTED]'],
+    ['const token = [canary]-32;', 'const token = [REDACTED];'],
+    ['const token = {canary};', 'const token = [REDACTED];'],
+    ['const token = sk-abc123.secret_part_2;', 'const token = [REDACTED];'],
+    ['const authorization = {token:"canary", ok:true};', 'const authorization = {token:"[REDACTED]", ok:true};'],
+  ];
+  const redact = redactor();
+  for (const [input, expected] of cases) expect.soft(redact(input), input).toBe(expected);
+});
+
+it('keeps checking quoted secrets after embedded assignments and inside compact objects', () => {
+  const cases = [
+    ['{"note":"token=abc","password":"raw value"}', '{"note":"token=[REDACTED]","password":"[REDACTED]"}'],
+    ['token=abc,password = "a b"', 'token=[REDACTED],password = "[REDACTED]"'],
+    ['password=abc;password="my real secret"', 'password=[REDACTED];password="[REDACTED]"'],
+    ['authorization: {token:"private data",ok:1}', 'authorization: {token:"[REDACTED]",ok:1}'],
+  ];
+  const redact = redactor();
+  for (const [input, expected] of cases) expect.soft(redact(input), input).toBe(expected);
+});
+
+it('does not pair an unfinished call with a distant closing parenthesis on a long line', () => {
+  const tail = 'a'.repeat(1_000_000) + ')';
+  const output = redactor()('token=fn(x '.repeat(500) + tail);
+  expect(output.startsWith('token=[REDACTED] '.repeat(500))).toBe(true);
+  expect(output.endsWith(tail)).toBe(true);
+});
+
+it('preserves source calls, generic types, operators and non-secret literals', () => {
+  const lines = [
+    'const authorization = Promise.withResolvers<boolean>();',
+    'authorization = Promise.withResolvers<boolean>();',
+    'interface Lease { authorization: Map<string, number>; }',
+    'interface Lease { authorization: Record<string, unknown>; }',
+    'interface Lease { authorization: Promise<string | null>; }',
+    'const token = createToken(a, b);',
+    'const token = createToken(getA(), b);',
+    'const token = get("[REDACTED]")',
+    'const token = (a + b);',
+    '{ ok: true, token: createToken(a, b) }',
+    'let secret = obj.get();',
+    'authorization: () => true',
+    'password === expected',
+    'password == expected',
+    'password == null',
+    'password => password.length',
+    'token: boolean',
+    'token = true',
+    'token = false',
+    'token = null',
+    'token = undefined',
+    'const secret = { a: 1 };',
+    'const secret = [1, 2];',
+  ];
+  expect(lines.map(redactor())).toEqual(lines);
+});
+
 it('scrubs opaque keys and preserves distinct groups and their evidence references', () => {
   const secret = 'opaque-canary-98765';
   const value = {

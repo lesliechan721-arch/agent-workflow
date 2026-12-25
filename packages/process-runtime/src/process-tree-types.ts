@@ -23,6 +23,10 @@ export const PROCESS_TREE_IDENTITY_INTERVAL_MS = 250;
 export const PROCESS_TREE_MARKER_INTERVAL_MS = 1_000;
 export const PROCESS_TREE_TERMINATION_GRACE_MS = 250;
 export const PROCESS_TREE_SETTLE_MS = 50;
+// TERM, KILL and verification each take a fresh snapshot. Allow another
+// 500ms for timer dispatch so the final inspection can report its own failure.
+export const DARWIN_PROCESS_TREE_CLEANUP_TIMEOUT_MS =
+  3 * posixInspectionTimeout('darwin') + PROCESS_TREE_TERMINATION_GRACE_MS + PROCESS_TREE_SETTLE_MS + 500;
 export const PROCESS_TREE_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 export const LINUX_PS_INVALID_PGID = 0xffff_ffff;
 export const MARKER_SCAN_COLLECTION_MS = 2;
