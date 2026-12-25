@@ -22,7 +22,7 @@ metadata:
 - **停止与累计预算**：优先按真实信号停止（目标达成、触发 `Attack the Premise` 前提被推翻、连续无新信息或遇真实权限/产品缺口）；同时继承调用方预算或默认设立明确上限（失败、重试与复跑均计入，换会话或换子代理不重置）。
 - **所有写入路线**。只在获准范围内做最小修复，禁静默改界外文件、公开旧债或收口后补改。在 Git 仓动笔前核对 `git status` 与暂存区，非 Git 目录核对目标文件现状。拟改文件含无关脏改动时零写入，先请用户确认隔离方式。用户要求先审或续跑时，先只读核对审批状态、已有产物和副作用。
 - **共享集成工作区**严禁自动 `git commit`。回滚仅精确撤回本轮自有改动，禁广域 `git restore`、`git reset`、`git checkout` 或 `git stash` 覆盖或移走无关改动。
-- **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义的 Agent-Facing 改动哪怕只有 1 行也不豁免。界内非阻塞微修按同文 Phase 4.3 判定并复验。
+- **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义机械修正的 Agent-Facing 内容（指令、触发 `description`、工具/参数启用条件或示例、路由/门禁、跨 Skill 边界/引用，以及裁决用 Eval 用例/fixture/Oracle，如 `cases.json`）哪怕只有 1 行也不豁免。界内非阻塞微修按同文 Phase 4.3 判定并复验。
 - **延后线索与旧债**：常规**开发**启动零读取 `.dev-workflows/backlog.md`。仅在写入型收口发现实证跨范围/延后线索（本入口启用免确认直记，无发现静默）或点名卡片 `ID` 时，按 `references/feedback-backlog.md` 处理（需仓库复盘切 `playbooks/retro.md`）。
 
 ## 跨阶段工程判据（0 跳速查 + 按需单文件展开）

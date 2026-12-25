@@ -1,1 +1,1 @@
-{"schemaVersion":1,"plugin":{"displayName":"AW Skill Eval Runner","shortDescription":"校验套件、管理预设、预演与授权执行跨 Agent Skill Eval、离线重评、匿名盲评对比及异常归因","description":"校验 aw.eval-suite.v1 套件、查看/管理用户预设与排查驱动，经 --dry-run 预演与授权执行跨 Agent Skill 评测、分档消融对照、离线重评、匿名盲评对比与报告，并对冻结异常归因。"}}
+{"schemaVersion":1,"plugin":{"displayName":"AW Skill Eval Runner","shortDescription":"预演、执行与续跑 Skill Eval，查进度与费用，离线重评、匿名盲评、异常归因与决策复核","description":"校验 aw.eval-suite.v1 套件、管理预设、排查驱动，预演并在授权后执行或续跑跨 Agent Skill 评测与分档消融。可查询进度、核对实报现金与等价估算、离线重评、匿名盲评，并基于冻结结果归因异常、独立复核评测决策。"}}

@@ -24,12 +24,12 @@
   - `git-state` 须同时声明 `workspace.git`，并至少指定 `headUnchanged`、`branch`、`clean`、非空 `preservePaths` 或正整数 `maxWorktrees` 之一。受保护文件逐项比较存在性、工作树内容摘要、暂存区对象与模式、两位状态码。重评读取冻结 `git-state.json` 的前后快照，证据缺失、快照畸形、比较提交时 SHA 为空或新增未采集路径记 `unscored`（`missingGitStateEvidence`）。冻结命令仅恢复初始 Git 仓与终态文件差异，终态 Git 断言用 `git-state` 或活命令。
   - 1 类语义检查：`judge-rubric`（默认 `mode: "zero-tool"`，仅在 `required: true` 机械检查未短路时运行；需探索大工作区再显式声明 `mode: "readonly-agent"`）。
   - **观测、早停与确定性 `warnings[]`**：`stopPolicy`（`turn-complete` 或 `after-first-skill-load`）与 `checks` 正交。`cases validate` 与 `--dry-run` 确定性检出 `stopPolicyMayCauseUnscored`（`after-first-skill-load` 与 `expectedLoaded: false` / `expectedLoadedSkills` / `forbidCall` / `maxCalls` 等缺席或全程尾部断言同题）。这类断言须满足 `effectiveObservability === "complete"`、`streamComplete === true` 且 `!truncatedByStopPolicy`，否则记 `unscored`（`observabilityGap` 或 `truncatedByStopPolicy`），绝不靠输出文本倒推。
-- **唯一 Trial 终态优先级（仅看 `required: true` 检查）**：执行异常或任一必选检查 `error` → `error`；否则任一必选 `fail` → `failed`；否则任一必选 `unscored` 或必选集为空 → `unscored`（绝不空真判 `passed`）；否则 `passed`。`error` 与 `unscored` 均不计入通过率分母；有效样本 `n < k` 时 `pass@k` / `pass^k` 记为 `null`（报告显示 `—` / `样本不足`）。
+- **唯一 Trial 终态优先级（仅看 `required: true` 检查）**：执行异常或任一必选检查 `error` → `error`；否则任一必选 `fail` → `failed`；否则任一必选 `unscored` 或必选集为空 → `unscored`（绝不空真判 `passed`）；否则 `passed`。分母按第 3 节的计划口径解释。
 
 ## 2. 用户预设（`aw.eval-config.v1`）、写预设命令与代理语法
 
 - **统一代理参数语法**：`driver[/preset]:model[@effort]`。`driver` 限 `codex` / `pi` / `claude` / `acp`；`preset` 限 `agy` / `opencode` / `copilot` / `custom`（裸 `acp` 等价 `acp/agy`）；`model` 非空且不以 `-` 开头；`effort` 按最后一个 `@` 拆分且须匹配 `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`（解析期拒绝 `-x` 等非法值；模型 ID 本身含 `@` 时在 JSON 中使用结构化 `{ model, effort }`）。
-- **预设白名单与分档字段（`aw.eval-config.v1`）**：仅允许顶层键 `schemaVersion: "aw.eval-config.v1"`、`defaultJudge?`（引用 `judges` 具名 key 或内联配置代理）、`judges?` 与 `targets?`（含 `materializationPlatform`、`agent`、`label?`、`default?`、`tiers?`）。
+- **预设白名单与分档字段（`aw.eval-config.v1`）**：仅允许顶层键 `schemaVersion: "aw.eval-config.v1"`、`defaultJudge?`（引用 `judges` 具名 key 或内联配置代理）、`judges?`、`pricingOverrides?`（按模型覆写每百万 Token 的美元单价）与 `targets?`（含 `materializationPlatform`、`agent`、`label?`、`default?`、`tiers?`）。
   - `materializationPlatform` / `--platform`（封闭 8 平台枚举）：`codex` / `claude` / `antigravity` / `opencode` / `pi` / `copilot` / `grok` / `generic`（其中 `acp/agy` 代理通常对应 `antigravity` 或 `generic`）。
   - `targets.<name>.tiers?`：可选非空无重复分档数组（元素取自 `"fast"` / `"standard"` / `"strong"` / `"frontier"`）；**`judges` 严禁增加 `tiers`**，评判器与被测档位彻底解耦。
   - `targets.<name>.default?`：单档展开时，若该档命中预设中存在 `default: true`，则仅展开全部 `default: true` 项；否则展开该档全部命中项（保持配置顺序）。跨档允许并存 `default: true`。
@@ -51,11 +51,37 @@ aw dev eval config unset default-judge [--config <file>] [--json]
 
 ## 3. 实验计划（`aw.eval-plan.v1`）、5 级确定性分档展开与冻结
 
+### 登记实验卡
+
+按 `SKILL.md` 第 3 节获准后，由主会话或用户在专属实验根目录登记 `EXPERIMENT.md`，与各批输出目录分开，供人和续接会话查阅，不塞进计划 JSON。
+
+仅当 `--out` 父目录是仓外或 Git 已忽略的专属实验目录时才就地写卡。若该父目录位于被测工作树未忽略的路径或是共享根目录（如 `/tmp`、`$HOME` 顶层），另选仓外或已忽略的专属实验目录。不得改动被测 Git 跟踪文件或写脏工作树。
+
+- 一句话说明假设。附白话名称与内部 ID 对照表，覆盖变体、目标和批次。有上游评审或工作流轮次时，与评测批次区分登记。
+- 引用规格或计划路径，摘录预注册门槛、主口径和基线。没有约定门槛就明记缺失，不能看完结果再补作预注册。
+- 每批一行运行条件表，列计划与套件路径、筛选、变体、各角色模型与档位、脱敏端点、重复次数、并发和超时。按预演核对生效条件，登记对应运行、评分与盲评输出目录，收尾核对实际路径。
+- 运行过的计划冻结。条件变化另存计划，在卡上新增批次与目录指针，保留原记录。续接先读卡，盲评未揭晓时隔离含来源的卡片与目录信息。
+
+### 主口径与逐题对照
+
+按 `plan.metrics.primary`（`itt` 或 `valid`）核对评分摘要、各组合与逐题的 `primaryMetric`。计划缺省主口径为全样本通过率（`itt`）。主口径先报，另两项并列。直接取报告值，分母为零的 `null` 报样本不足，历史记录缺字段标未采集。
+
+| 报告字段 | 含义 |
+| --- | --- |
+| `ittPassRate` | 全样本通过率，`passed / plannedCount`。当前评分集的全部计划项都在分母内，含出错、超时和未评分 |
+| `completionRate` | 评分完成率，`completedCount / plannedCount`。完成数为通过与失败之和 |
+| `validPassRate` | 有效通过率，`passed / completedCount`。此通过率排除出错和未评分，便于排障 |
+
+有效样本 `n < k` 时 `pass@k` 与 `pass^k` 为 `null`。至少两个变体时，按相同目标和用例核对 `baselineIttDelta`（当前 ITT 减基线 ITT，缺可比值为 `null`）。基线取 `plan.metrics.baselineVariant`，缺省取首变体。仅两侧各计划至少 3 次且下降至少 2/3 时 `dropGeTwoThirds` 为真。
+
+### 计划与目标展开
+
 `aw.eval-plan.v1` 严格分离 **物化平台** 与 **执行驱动**，并支持计划模板复用（未知字段会直接拒收）：
 
 - **闭合顶层字段**：
   - 必填：`schemaVersion: "aw.eval-plan.v1"`、`suite`（单路径或路径数组，相对计划文件解析）、正整数 `trials` 与非空 `variants[]`（每项 `{ id, label?, subject }`）；
   - 目标来源：可选 `targets[]`、可选 `targetTier`（`"fast"` / `"standard"` / `"strong"` / `"frontier"`），或由 CLI `--target` / `--tier` 与活跃套件 `suite.targetTier` 提供；
+  - 可选 `metrics`（上文的 `primary` 与 `baselineVariant`）与 `failFastConsecutiveErrors`（连续同类执行错误快停阈值，非负整数，默认 5，0 关闭）。
   - 其余可选字段：`filter`（`{ caseKeys?, splits?, tags? }`）、`cells[]`（`{ id, label?, variant, target }`，省略时取笛卡尔积）、`concurrency`（默认 `1`）、`timeoutMs`（默认 `300000`）、`userSimulator?`（内联 `EvalAgentRef`、具名评判预设名或 `driver[/preset]:model[@effort]`）与 `grader`（`{ defaultJudge?, allowUnrestrictedJudge? }`）。
 - **死配置与冲突硬拒（`invalidArguments`，退出 `2`）**：
   - 同份 `plan.json` 同时声明 `targets` 与 `targetTier` → 拒绝；
@@ -82,8 +108,9 @@ aw dev eval config unset default-judge [--config <file>] [--json]
 
 ## 4. 离线重评（`regrade`）对齐与零隐式读取
 
-`<runDir>` 已冻结 `plan.snapshot.json`、`suites.snapshot.json`、`expected-files/`、`case-workspaces/`、`case-path-fixtures/` 与 `subjects/`；每次 Trial 冻结于 `trials/<caseDir>/<cellId>/attempt-<n>/` 且永不改写。每次评判独占落盘至 `grades/<gradeId>/`（`grade.json` + `summary.json`）。
+`<runDir>` 已冻结 `plan.snapshot.json`、`suites.snapshot.json`、`expected-files/`、`case-workspaces/`、`case-path-fixtures/` 与 `subjects/`；每次 Trial 冻结于 `trials/<caseDir>/<cellId>/attempt-<n>/` 。重评只读这些产物，每个新评分版本独占落盘至 `grades/<gradeId>/`（`grade.json` + `summary.json`）。
 
+- 若 `trials.json` 已登记但缺 `trial-meta.json`，预演阻断，正式重评报 `incompleteFrozenRun`（退出 1）。可按原条件续跑补齐，或经明确授权对 `regrade <run-dir> --allow-partial` 重新预演后只评已有项。缺项记 `unscored`（`missingFrozenTrial`），保留在 ITT 分母。
 - **零隐式配置读取不变量**：`aw dev eval regrade <runDir>` **严禁隐式读取本机当前 `config.defaultJudge`**。评判优先级固定为：显式 `--judge`（含 `:` 走解析，不含 `:` 时显式查 `config.judges[name]`）> `check.judge` > 冻结 `plan.snapshot.json` 中的 `grader.defaultJudge`；均缺失时直接报 `judgeMissing`，确保同一 `<runDir>` 永不因本机用户配置变化而漂移。
 - 省略 `--suite` 时完全自包含地基于冻结快照重评；传入 `--suite` 更新判据时，严格按 `suiteId::caseId` 对齐：
   1. `caseExecutionDigest` 变动 → 默认报 `caseExecutionModified` 拒评；仅显式传 `--allow-partial` 时跳过该题记 `unscored`。
@@ -96,8 +123,17 @@ aw dev eval config unset default-judge [--config <file>] [--json]
 `aw dev eval compare` 对冻结 `<runDir>` 执行零被测重跑的双盲成对评判，支持两种互斥形态（非法混用参数退出 `2`）：
 
 - **单 `<runDir>` 模式**（`--cells <cellA,cellB>`、`--compare-id <id>`）：`<runDir>` 恰含 2 个 cell 时可省略 `--cells`，否则须显式指定；禁止传 `--cell-a` / `--cell-b` / `--out`；产物独占写入 `<runDir>/comparisons/<compareId>/`（默认 `c1`，已有目录绝不覆写）。
-- **跨两个 `<runDir>` 模式**（`--cell-a <id>`、`--cell-b <id>`、`--out <new-dir>`）：某侧恰含 1 个 cell 时可省略对应选项，多 cell 时须显式指定；非 `--dry-run` 必传全新且位于两源 `<runDir>` 之外的安全目录 `--out <new-dir>`，严禁修改源目录；禁止传 `--cells` / `--compare-id`。
+- **跨两个 `<runDir>` 模式**（`--cell-a <id>`、`--cell-b <id>`、`--out <new-dir>`）：某侧恰含 1 个 cell 时可省略对应选项，多 cell 时须显式指定；首次正式执行必传全新且位于两源 `<runDir>` 之外的安全目录 `--out <new-dir>`，严禁修改源目录；禁止传 `--cells` / `--compare-id`。
 - 限定盲评预算时，预演和正式命令使用相同的 `--case <suiteId::caseId>`、`--tag <tag>`、`--split <split>`。每项可重复或逗号分隔，值不能为空，同项取并集、不同项取交集。在两侧已选用例中过滤后配对。使用前先核对套件实际标签定义（例如已按可比性标注的套件可用 `--tag compare-eligible` 筛出单轮有产物子集、按 `--tag principle-sensitive` 单独对比原则敏感子集）。空结果会以 `emptyMatrix` 阻断。
 - **冻结对齐与可比性告警**：逐对核验冻结 Trial 身份摘要与无符号链接路径，按 `caseKey` 与同 `attempt` 的 `completed` 试验配对；同题 `caseExecutionDigest` 变更默认拒评 `caseExecutionModified`（`--allow-partial` 跳过并记入 `skippedCases`）；单侧缺失用例取交集并发 `compareUnmatchedCases`；交集含 `simulated-user` 且两侧模拟用户身份不同并发 `compareSimulatorMismatch`；有效可配对总数为 0 时报 `emptyMatrix`。
 - **匿名取证、双序去偏与评判器边界**：每对独立随机映射到匿名 `sideA`/`sideB`，并强制跑正反双序（`AB` + `BA`），两序胜者矛盾自动折叠为 `tie` 并标记 `positionBiasDetected: true`。默认仅发送原始 `prompt`、可选 `--criteria <text-or-file>`、匿名 `final-output.md` 与 `workspace-diff.patch`（剥离全部结构来源元数据且默认排除 `trajectory.jsonl`；仅显式传 `--include-trajectory` 时附脱敏动作序列并报 `compareTrajectoryLeakRisk` 取消免确认）。离线评判器优先级为 `--judge` > 冻结一致的 `plan.snapshot.json` `grader.defaultJudge`（**严禁隐式读取 `config.defaultJudge`**；非受限评判不继承规则见 执行与安全（`references/execution-and-safety.md`））。
 - **物理分盘与纯盲导出（`--no-reveal`）**：输出目录原子发布 3 份文件——`comparison.json`（`aw.eval-compare.v1`，零来源键）、`reveal-map.json`（`aw.eval-compare-reveal.v1`，跨运行同名目录自动上溯父目录生成唯一 `runLabel`）与 `summary.json`（仅报匿名汇总 `totalPairs`/`validPairs`/`decisivePairs`/`ties`/`positionBiasCount`/`errorPairs`/`skippedPairs` 与匿名告警，**不含误导性 `sideAWins`/`sideBWins`**）。未获明确揭晓要求时，查盲评报告必带 `--no-reveal`，返回的 JSON 只含 `mode`、`blindOnly`、`compareTitle`、`summary`、`comparisons`。单运行可用 `--compare <id>` 选定对比，省略时按 ID 降序寻找首个有效对比。跨运行直接传对比目录。省略 `--no-reveal` 时，指定 `--compare` 或直接查询跨运行目录都会读取来源映射。
+
+**揭晓后按维度查看差异**。用户明确要求揭晓后，按真实来源汇总。维度可选 `suite`、`tag`、`explicitSkill`，逗号分隔或重复传参。与 `--no-reveal` 同传会报 `invalidArguments`（退出 2）。
+
+```bash
+aw dev eval report <run-dir> --compare <id> --breakdown <dims> --json
+aw dev eval report <cmp-dir> --breakdown <dims> --json
+```
+
+逐组报双方胜场、平局与出错。净胜率（`netWinRate`）为来源 B 比 A 多赢的场次占有效对的比例，含平局、排除错误。精确双侧符号检验（`signTestPValue`）只计分出胜负的对局。缺相应样本时报告值为 `null`。
