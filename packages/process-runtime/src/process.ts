@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import process from 'node:process'
+import { DARWIN_PROCESS_TREE_CLEANUP_TIMEOUT_MS } from './process-tree-types.js'
 import {
   acquireProcessTreeInspectionLease,
   observeProcessTree,
@@ -19,6 +20,8 @@ import type {
   ProcessResult,
   ProcessTerminationReason,
 } from './types.js'
+
+export { DARWIN_PROCESS_TREE_CLEANUP_TIMEOUT_MS }
 
 const PROVIDER_PROCESS_MARKER_ENV = 'AW_AGENT_SKILL_EVAL_PROCESS_MARKER'
 const REDACTED_PROCESS_MARKER = '[redacted provider process marker]'
@@ -102,6 +105,9 @@ export async function runProviderProcess(
 ): Promise<ProcessResult> {
   const platform = dependencies.processTree?.platform ?? process.platform
   const containment = dependencies.containment ?? 'managed'
+  const hookTimeoutMs = containment === 'observed' || containment === 'verified-observed'
+    ? platform === 'darwin' ? DARWIN_PROCESS_TREE_CLEANUP_TIMEOUT_MS : OBSERVED_HOOK_CONFIRMATION_TIMEOUT_MS
+    : platform === 'win32' ? WINDOWS_HOOK_CONFIRMATION_TIMEOUT_MS : WINDOWS_CLEANUP_DEADLINE_MS
   const createWindowsJobInvocationImpl = dependencies.createWindowsJobInvocation ??
     (process.platform === 'win32' && dependencies.processTree?.windowsJobHelperPath
       ? (executable, args) => createWindowsJobInvocation(executable, args, {
@@ -210,11 +216,6 @@ export async function runProviderProcess(
         return
       }
       try {
-        const timeoutMs = containment === 'observed' || containment === 'verified-observed'
-          ? OBSERVED_HOOK_CONFIRMATION_TIMEOUT_MS
-          : platform === 'win32'
-            ? WINDOWS_HOOK_CONFIRMATION_TIMEOUT_MS
-            : WINDOWS_CLEANUP_DEADLINE_MS
         const confirmation = await withDeadline(
           containment === 'verified-observed'
             ? terminateProcessTree(
@@ -234,7 +235,7 @@ export async function runProviderProcess(
                 },
               ).then(() => ({ confirmed: true as const }))
             : hooks.terminateProcessTree!(handle, reason),
-          timeoutMs,
+          hookTimeoutMs,
         )
         if (confirmation?.confirmed !== true) {
           throw new Error('the external containment hook did not return confirmed cleanup evidence')
@@ -258,11 +259,6 @@ export async function runProviderProcess(
           cleanupFailure = error
         })
         if (!settled) {
-          const hookTimeoutMs = containment === 'observed' || containment === 'verified-observed'
-            ? OBSERVED_HOOK_CONFIRMATION_TIMEOUT_MS
-            : platform === 'win32'
-              ? WINDOWS_HOOK_CONFIRMATION_TIMEOUT_MS
-              : WINDOWS_CLEANUP_DEADLINE_MS
           cleanupCloseTimer = setTimeout(() => {
             if (settled) return
             killDirectChild()

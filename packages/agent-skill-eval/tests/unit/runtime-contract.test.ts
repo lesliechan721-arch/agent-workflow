@@ -593,6 +593,53 @@ describe('shared provider process behavior', () => {
     }
   })
 
+  it('stops Darwin termination at the exact marker deadline even if the next scan would recover', async () => {
+    vi.useFakeTimers()
+    const marker = 'darwin-cleanup-marker'
+    const marked = `100 1 100 S root-start pi ${PROVIDER_PROCESS_MARKER_ENV}=${marker}`
+    const signals = vi.fn()
+    let closing = false
+    let scans = 0
+    let confirmations = 0
+    const dependencies = {
+      platform: 'darwin' as const,
+      markerEnvironmentVariable: PROVIDER_PROCESS_MARKER_ENV,
+      kill: signals,
+      execFile(command: string, args: string[], _options: { timeout: number },
+        callback: (error: Error | null, stdout: string) => void): void {
+        if (command === '/usr/bin/osascript') { confirmations += 1; return }
+        if (!args.includes('eww')) { callback(null, '100 1 100 S root-start'); return }
+        if (!closing) { callback(null, marked); return }
+        scans += 1
+        const row = scans === 1 ? '100 1 100 S root-start pi' : marked
+        setTimeout(() => callback(null, row), 500)
+      },
+    }
+    const observation = observeProcessTree(100, marker, dependencies)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      closing = true
+      const start = Date.now()
+      const outcome = terminateProcessTree(100, () => undefined, dependencies, {
+        observation, requireConfirmedCleanup: true,
+      }).catch((error: Error) => ({ error, elapsed: Date.now() - start }))
+      await vi.runAllTimersAsync()
+      expect(await outcome).toMatchObject({
+        error: expect.objectContaining({ message: expect.stringContaining('POSIX process marker lookup failed') }),
+        elapsed: 2_500,
+      })
+      expect({ scans, confirmations }).toEqual({ scans: 1, confirmations: 1 })
+      expect(signals).not.toHaveBeenCalled()
+      expect(observation.diagnostics[0]).toMatchObject({
+        stage: 'termination-start', reason: 'marker-lookup-failed', markerLookupSucceeded: false,
+        lookupFailure: { reason: 'deadline-exceeded' },
+      })
+    } finally {
+      observation.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('retains the explicit Darwin termination deadline during a full marker recheck', async () => {
     vi.useFakeTimers()
     let closing = false
@@ -605,19 +652,19 @@ describe('shared provider process behavior', () => {
         if (!closing || !args.includes('eww')) { callback(null, ''); return }
         cleanupScans += 1
         const output = cleanupScans === 1 ? '100 1 100 R root-start (node)' : ''
-        setTimeout(() => callback(null, output), 1_100)
+        setTimeout(() => callback(null, output), 3_600)
       },
       kill: signals,
     }
     const observation = observeProcessTree(100, 'darwin-cleanup-marker', dependencies)
     try {
       await vi.advanceTimersByTimeAsync(0)
-      const deadline = Date.now() + 2_000
+      const deadline = Date.now() + 7_000
       closing = true
       const outcome = terminateProcessTree(100, () => undefined, dependencies, {
         observation, requireConfirmedCleanup: true,
       }).catch((error: unknown) => error)
-      await vi.advanceTimersByTimeAsync(2_000)
+      await vi.advanceTimersByTimeAsync(7_000)
       expect(await outcome).toBeInstanceOf(Error)
       expect(cleanupScans).toBe(2)
       expect(observation.diagnostics[0]).toMatchObject({
@@ -1238,7 +1285,7 @@ describe('shared provider process behavior', () => {
         callback: (error: Error | null, stdout: string) => void,
       ): void => {
         const markerScan = args.some(arg => arg.includes('command='))
-        if (markerScan && options.timeout < 2000) {
+        if (markerScan && options.timeout < 5000) {
           confirmationTimeouts.push(options.timeout)
           return
         }
@@ -1268,13 +1315,13 @@ describe('shared provider process behavior', () => {
       const completion = terminateProcessTree(100, () => undefined, dependencies, {
         observation: first, requireConfirmedCleanup: true, requireDescendantsExitedBeforeCompletion: true,
       }).then(() => null, (error: Error) => error)
-      setTimeout(() => deliverOld!(), 1500)
-      await vi.advanceTimersByTimeAsync(2000)
+      setTimeout(() => deliverOld!(), 4500)
+      await vi.advanceTimersByTimeAsync(7000)
       expect(await completion).toBeInstanceOf(Error)
-      expect(Date.now() - startedAt).toBe(2000)
+      expect(Date.now() - startedAt).toBe(7000)
       expect(confirmationTimeouts).toHaveLength(1)
       expect(confirmationTimeouts[0]).toBeGreaterThan(0)
-      expect(confirmationTimeouts[0]).toBeLessThanOrEqual(500)
+      expect(confirmationTimeouts[0]).toBeLessThanOrEqual(2500)
       expect(first.diagnostics[0]?.reason).toBe('marker-lookup-failed')
       expect(secondFailure).not.toHaveBeenCalled()
       expect(second.diagnostics).toEqual([])

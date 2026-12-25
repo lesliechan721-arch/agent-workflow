@@ -1,5 +1,4 @@
 import {
-  POSIX_PROCESS_TREE_COMMAND_TIMEOUT_MS,
   PROCESS_TREE_COMMAND_TIMEOUT_MS,
   PROCESS_TREE_SETTLE_MS,
   PROCESS_TREE_TERMINATION_GRACE_MS,
@@ -9,7 +8,9 @@ import {
   commandFailure,
   defaultExecFile,
   identityMatches,
+  posixCommandTimeout,
   posixIdentityMatches,
+  posixInspectionTimeout,
   readWindowsProcessTable,
   refreshObservedProcesses,
   type KillSignal,
@@ -56,7 +57,7 @@ export async function readImmediatePosixSnapshot(
   } = {},
 ): Promise<PosixProcessSnapshot | undefined> {
   const startedAt = Date.now();
-  const deadline = options.deadline ?? startedAt + POSIX_PROCESS_TREE_COMMAND_TIMEOUT_MS;
+  const deadline = options.deadline ?? startedAt + posixInspectionTimeout(state.platform);
   const execFileImpl = state.dependencies.execFile ?? defaultExecFile;
   // A sampler query may have captured processes before this termination stage.
   // Take a new atomic read, eligible to share only with requests waiting to launch.
@@ -67,9 +68,10 @@ export async function readImmediatePosixSnapshot(
     });
     return undefined;
   }
+  const lookupBudget = Math.max(1, Math.min(remaining, posixCommandTimeout(state.platform)));
   const lookup = state.marker === undefined
-    ? readPosixIdentityTable(execFileImpl, Math.max(1, remaining))
-    : readObservationMarkerOutput(state, Math.max(1, remaining));
+    ? readPosixIdentityTable(execFileImpl, lookupBudget)
+    : readObservationMarkerOutput(state, lookupBudget);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let result: ProcessCommandResult<MarkerOutput>;
   try {
@@ -112,6 +114,9 @@ export async function readImmediatePosixSnapshot(
   const previousCleanupDiagnostic = state.diagnostics[1];
   const accepted = await acceptPosixSnapshot(state, snapshot, stage, deadline, options.requireDescendantsExitedBeforeCompletion);
   if (!accepted && usesLinuxProcfs(state)) throw state.failure ?? cleanupUnconfirmed('Linux process inspection failed.');
+  // A failed lookup invalidates this stage. A latched observation failure alone
+  // still allows best-effort signals based on a fresh, successful lookup.
+  if (!accepted && !snapshot.markerLookupSucceeded) return undefined;
   if (Date.now() >= deadline) {
     const diagnostic = {
       ...posixDiagnostic(state, snapshot, stage, 'inspection-deadline-exceeded'),
@@ -323,7 +328,7 @@ async function terminatePosixProcessTree(
     ...(identityQuery ? [waitForSamplerDelivery(state, sampler?.identityDeliveries, identityQuery)] : []),
     ...(markerQuery ? [waitForSamplerDelivery(state, sampler?.markerDeliveries, markerQuery)] : []),
   ];
-  const deadline = Date.now() + POSIX_PROCESS_TREE_COMMAND_TIMEOUT_MS;
+  const deadline = Date.now() + posixInspectionTimeout(state.platform);
   const overlappingProcfsQuery = Boolean(sampler?.linuxMarker && (sampler.identityInFlight || sampler.markerInFlight
     || state.initialFreshMarkerRead || state.deferredSamplerDelivery));
   if (sampler) {
@@ -369,7 +374,6 @@ async function terminatePosixProcessTree(
           !current.table.get(pid)?.state?.startsWith('Z')
         );
   const signalOwned = (current: PosixProcessSnapshot, signal: KillSignal): void => {
-    if (state.marker !== undefined && !current.markerLookupSucceeded) return;
     signalProcessGroup(safelyOwnedProcessGroup(state, current), signal, kill);
     for (const identity of liveIdentities(current).reverse()) {
       if (usesLinuxProcfs(state) && (!current.markerPids.has(identity.pid) || current.replacementPids?.has(identity.pid))) continue;

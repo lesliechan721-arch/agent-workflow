@@ -817,6 +817,56 @@ describe('native-cli', () => {
     },
   );
 
+  it.each(['slow-4600', 'hang'] as const)(
+    'waits for the Darwin marker audit before settling a clean exit (%s)',
+    async (scenario) => {
+      vi.useFakeTimers();
+      try {
+        const child = Object.assign(new EventEmitter(), { pid: 321, exitCode: 0, signalCode: null, kill: vi.fn() });
+        const ps = vi.fn<NonNullable<ProcessTreeDependencies['execFile']>>((_command, _args, _options, callback) => {
+          if (scenario === 'slow-4600') setTimeout(() => callback(null, ''), 4_600);
+        });
+        let audit: unknown;
+        const runner = createExecFileNativeCliRunner({
+          platform: 'darwin',
+          execFile: (_command, _args, _options, callback) => {
+            callback(null, 'ok', '');
+            return child;
+          },
+          killProcess: () => { throw Object.assign(new Error('missing process group'), { code: 'ESRCH' }); },
+          observeProcessTree: (pid, marker, dependencies) => observeProcessTree(pid, marker, {
+            ...dependencies, platform: 'darwin', execFile: ps, kill: vi.fn(),
+          }),
+          terminateProcessTree: async (pid, kill, dependencies, options) => {
+            try {
+              await processOperations.terminateProcessTree(pid, kill, { ...dependencies, platform: 'darwin' }, options);
+              audit = 'confirmed';
+            } catch (error) {
+              audit = error;
+              throw error;
+            }
+          },
+        });
+        const settled = vi.fn();
+        const running = runner({ command: 'git', args: [] }).then(settled, settled);
+        await vi.advanceTimersByTimeAsync(4_500);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(700);
+        await running;
+        expect(settled).toHaveBeenCalledWith(result('ok'));
+        expect(ps).toHaveBeenCalledOnce();
+        if (scenario === 'hang') {
+          expect(audit).toMatchObject({ message: expect.stringContaining('POSIX process marker lookup failed') });
+        } else {
+          expect(audit).toBe('confirmed');
+        }
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   // Count physical process-table queries, not observeProcessTree calls: the
   // latter used to launch a second scan before the termination audit.
   it.skipIf(process.platform === 'win32').each([

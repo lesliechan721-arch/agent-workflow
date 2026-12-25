@@ -566,11 +566,8 @@ function settleNativeCliTerminationCleanup(
       }
       resolve(cleanupError);
     };
-    const timeout = setTimeout(
-      () => finish(new Error('Native CLI cleanup unconfirmed: cleanup timed out.')),
-      NATIVE_CLI_CLEANUP_TIMEOUT_MS,
-    );
-    timeout.unref();
+    const timedOut = () => finish(new Error('Native CLI cleanup unconfirmed: cleanup timed out.'));
+    let timeout = setTimeout(timedOut, NATIVE_CLI_CLEANUP_TIMEOUT_MS).unref();
 
     let cleanup: Promise<void>;
     try {
@@ -597,6 +594,14 @@ function settleNativeCliTerminationCleanup(
             let auditError = audit?.preparationError;
             if (audit?.observation) {
               try {
+                // The Darwin audit runs after group cleanup and can take three
+                // full inspections. Give it the same budget as the provider.
+                if (processGroupPlatform === 'darwin') {
+                  const { DARWIN_PROCESS_TREE_CLEANUP_TIMEOUT_MS } = await import('@lesliechan721/aw-process-runtime');
+                  if (settled) return;
+                  clearTimeout(timeout);
+                  timeout = setTimeout(timedOut, DARWIN_PROCESS_TREE_CLEANUP_TIMEOUT_MS).unref();
+                }
                 await terminateProcessTreeImpl(
                   childPid,
                   () => killDirectChild(),

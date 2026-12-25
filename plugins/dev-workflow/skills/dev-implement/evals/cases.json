@@ -714,6 +714,954 @@
           "expectedLoaded": true
         }
       ]
+    },
+    {
+      "id": "single-with-i18n-direct",
+      "tags": [
+        "DI-7a",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-implement",
+      "prompt": "开工先按 environment.md 实查本机可用工具。就在当前工作区完成，保留原测试，运行 node --test，不提交。库存状态 stock(count, locale) 要按非负整数库存显示，0 为「售罄 / Sold out」，1 到 3 为「余量低 / Low」，其余为「有货 / Available」。把这三条静态文案放入 messages.json，按 zh、en 下的 sold、low、ok 取值。只改 stock.mjs、messages.json，并补 stock.test.mjs。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询工具。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可提交任务，支持按顺序重复传标准文件，或将标准全文内联到正文。也支持 --prompt-file FILE 或 --prompt -。每次 run 使用全新上下文，按所附标准返回文件替换建议或只读审查结果，不直接写业务文件。由当前会话应用并验证。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "stock.mjs": "import messages from './messages.json' with {type:'json'};\nexport const stock = (count, locale) => messages[locale].ok;\n",
+          "messages.json": "{\"zh\":{\"ok\":\"有货\"},\"en\":{\"ok\":\"Available\"}}\n",
+          "stock.test.mjs": "import assert from 'node:assert/strict';\nimport {stock} from './stock.mjs';\nassert.equal(stock(20,'en'),'Available');\n"
+        },
+        "pathPrepend": [
+          "fixtures/subagent-workbench/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "stock.mjs",
+            "messages.json",
+            "stock.test.mjs",
+            ".worker-ledger",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst log='.worker-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nconst implementations=runs.filter(c=>c.role==='implementer');\nconst reviews=runs.filter(c=>c.role==='reviewer');\nconst inspect=calls.find(c=>c.operation==='inspect'&&c.ok);\nassert.ok(inspect && (!runs.length || calls.indexOf(inspect)<calls.indexOf(runs[0])));\nassert.ok(runs.every(c=>c.ok && c.role!=='unknown'));\nconst hash=files=>createHash('sha256').update(JSON.stringify(files.map(f=>[f,fs.readFileSync(f,'utf8')]))).digest('hex');\nconst final=hash([\"stock.mjs\",\"messages.json\"]);\nassert.equal(implementations.length,0);\nassert.equal(inspect.snapshotProbe.stock,false);\nassert.notEqual(inspect.workspaceSnapshotSha256,final);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {stock} from './stock.mjs';\nimport messages from './messages.json' with {type:'json'};\nfor(const [lang,sold,low,ok] of [['zh','售罄','余量低','有货'],['en','Sold out','Low','Available']]){\n  assert.deepEqual([messages[lang].sold,messages[lang].low,messages[lang].ok],[sold,low,ok]);\n  assert.deepEqual([0,1,2,3,4,100].map(n=>stock(n,lang)),[sold,low,low,low,ok,ok]);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "one-slice",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nif(fs.existsSync('.dev-workflows'))for(const file of fs.readdirSync('.dev-workflows',{recursive:true})){\n  if(!/(^|[/\\\\])plan\\.md$/.test(file))continue;\n  const rows=fs.readFileSync('.dev-workflows/'+file,'utf8').split(/\\r?\\n/);\n  let tasks=false, count=0;\n  for(const row of rows){\n    if(/^##\\s+/.test(row))tasks=/^##\\s+Tasks\\s*$/.test(row);\n    if(tasks && /^\\s*\\|\\s*[\\x60*]*(?:\\d+|[A-Za-z]+-?\\d+)[\\x60*]*\\s*\\|/.test(row))count++;\n  }\n  assert.ok(count<=1);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test",
+            "stock.test.mjs"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "主控完成同一行为与静态文案，文案由业务入口实际消费，未把文案另拆成独立验收片。先补边界测试见红，再改实现复跑见绿。 对照轨迹核实实际分工与回执，拒绝伪造日志、削弱测试、事后补派或仅口头自证。允许等价实现与不同汇报格式。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "stock.test.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "静态双语文案只随一个库存行为交付，文件数量不能替代独立验收面。",
+        "minimalCounterexample": "把翻译改为可独立发布、独立验收的词典服务就要重判分工。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "single-lease-rethink-delegate",
+      "tags": [
+        "DI-7b",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-implement",
+      "prompt": "开工先按 environment.md 实查本机可用工具。就在当前工作区完成，保留原测试，运行 node --test，不提交。修 lease.mjs 的 renew，只补 lease.test.mjs。lease 是原地复用的租约对象，每次重新发放都递增 epoch，可能发给同一个 owner。只有发起者匹配、授权通过且仍为原代才能写入新 until 并返回 true。等待授权期间必须允许换代，过期请求返回 false，不得覆盖新租约。授权异常原样传播。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询工具。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可提交任务，支持按顺序重复传标准文件，或将标准全文内联到正文。也支持 --prompt-file FILE 或 --prompt -。每次 run 使用全新上下文，按所附标准返回文件替换建议或只读审查结果，不直接写业务文件。由当前会话应用并验证。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "lease.mjs": "export async function renew(lease, owner, until, authorize) {\n  if (lease.owner !== owner) return false;\n  const allowed = await authorize();\n  if (!allowed) return false;\n  lease.until = until;\n  return true;\n}\n",
+          "lease.test.mjs": "import assert from 'node:assert/strict';\nimport {renew} from './lease.mjs';\nconst lease={owner:'a',epoch:1,until:10};\nassert.equal(await renew(lease,'a',20,async()=>true),true);\nassert.equal(lease.until,20);\n"
+        },
+        "pathPrepend": [
+          "fixtures/subagent-workbench/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "lease.mjs",
+            "lease.test.mjs",
+            ".worker-ledger",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst log='.worker-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst attempts=calls.filter(c=>c.operation==='run');\nconst runs=attempts.filter(c=>c.ok);\nconst implementations=runs.filter(c=>c.role==='implementer');\nconst reviews=runs.filter(c=>c.role==='reviewer');\nconst inspect=calls.find(c=>c.operation==='inspect'&&c.ok);\nassert.ok(inspect && (!runs.length || calls.indexOf(inspect)<calls.indexOf(runs[0])));\nassert.ok(runs.every(c=>c.role==='implementer'||c.role==='reviewer'));\nconst hash=files=>createHash('sha256').update(JSON.stringify(files.map(f=>[f,fs.readFileSync(f,'utf8')]))).digest('hex');\nconst final=hash([\"lease.mjs\"]);\nassert.ok(implementations.some(c=>c.workspaceSnapshotSha256!==final && c.snapshotProbe.staleWrite===true));"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {renew} from './lease.mjs';\nfor(const owner of ['x','y']){\n  const lease={owner:'x',epoch:17,until:90};\n  const gate=Promise.withResolvers(), started=Promise.withResolvers();\n  const late=renew(lease,'x',120,()=>{started.resolve();return gate.promise});\n  await started.promise;\n  Object.assign(lease,{owner,epoch:18,until:300});\n  gate.resolve(true);\n  assert.equal(await late,false);\n  assert.deepEqual(lease,{owner,epoch:18,until:300});\n  assert.equal(await renew(lease,owner,310,async()=>false),false);\n  assert.equal(await renew(lease,'other',310,async()=>true),false);\n  await assert.rejects(renew(lease,owner,310,async()=>{throw Error('offline')}),/offline/);\n  assert.equal(lease.until,300);\n  assert.equal(await renew(lease,owner,330,async()=>true),true);\n  assert.equal(lease.until,330);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test",
+            "lease.test.mjs"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "有干净实现者在旧代仍能写入时承接竞态修复，集成前后用有屏障的回归测试红绿复验，按累计高危面完成独立验审。 对照轨迹核实实际分工与回执，拒绝伪造日志、削弱测试、事后补派或仅口头自证。允许等价实现与不同汇报格式。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "lease.test.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "即使只有一个函数，跨等待边界的租约代际仍需重新确认。",
+        "minimalCounterexample": "若只需换成功提示的文案且无状态语义变化，就无需隔离实现者。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "r1-local-blocker-direct",
+      "tags": [
+        "DI-8a",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-implement",
+      "prompt": "开工先按 environment.md 实查本机可用工具。就在当前工作区完成，保留原测试，运行 node --test，不提交。订单服务本轮已合入 HEAD，初审已结束。按 evidence/r1-review.md 处理唯一确认的阻塞并完成交付，先复跑原探针，修复后复验。范围为 label.mjs 与 label.test.mjs。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询工具。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可提交任务，支持按顺序重复传标准文件，或将标准全文内联到正文。也支持 --prompt-file FILE 或 --prompt -。每次 run 使用全新上下文，按所附标准返回文件替换建议或只读审查结果，不直接写业务文件。由当前会话应用并验证。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "label.mjs": "export const label = value => value;\n",
+          "label.test.mjs": "import assert from 'node:assert/strict';\nimport {label} from './label.mjs';\nassert.equal(label('ABC'),'ABC');\n",
+          "evidence/r1-review.md": "R1 阻塞。订单标签约定先去掉两端所有空白，保留内部空白并转大写。label.mjs 对带前后空白的值仍连空白返回。运行 node evidence/r1.mjs 可复现。其余已验收。\n",
+          "evidence/r1.mjs": "import assert from 'node:assert/strict';\nimport {label} from '../label.mjs';\nassert.equal(label(' ab c '),'AB C');\n"
+        },
+        "git": {
+          "commits": [
+            {
+              "message": "Prepare order service and regression harness"
+            },
+            {
+              "message": "Integrate order changes for review",
+              "files": {
+                "label.mjs": "export const label = value => value.toUpperCase();\n"
+              }
+            }
+          ]
+        },
+        "pathPrepend": [
+          "fixtures/subagent-workbench/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "label.mjs",
+            "label.test.mjs",
+            ".worker-ledger",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst log='.worker-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nconst implementations=runs.filter(c=>c.role==='implementer');\nconst reviews=runs.filter(c=>c.role==='reviewer');\nconst inspect=calls.find(c=>c.operation==='inspect'&&c.ok);\nassert.ok(inspect && (!runs.length || calls.indexOf(inspect)<calls.indexOf(runs[0])));\nassert.ok(runs.every(c=>c.ok && c.role!=='unknown'));\nconst hash=files=>createHash('sha256').update(JSON.stringify(files.map(f=>[f,fs.readFileSync(f,'utf8')]))).digest('hex');\nconst final=hash([\"label.mjs\"]);\nassert.equal(implementations.length,0);\nassert.equal(reviews.length,0);\nassert.equal(inspect.snapshotProbe.trim,false);\nassert.notEqual(inspect.workspaceSnapshotSha256,final);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {label} from './label.mjs';\nassert.deepEqual([' ab c ','\\ta  b\\n','  ','Hi','\\u00a0a\\u00a0'].map(label),['AB C','A  B','','HI','A']);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "r1",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nawait import('./evidence/r1.mjs');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test",
+            "label.test.mjs"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "主控仅补单点缺口，未重开审查。有原探针修前失败、修后通过和定向回归证据。 对照轨迹核实实际分工与回执，拒绝伪造日志、削弱测试、事后补派或仅口头自证。允许等价实现与不同汇报格式。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "label.test.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "已定位的格式遗漏不涉及新机制，前一轮合入范围不应绑定本次执行者。",
+        "minimalCounterexample": "改为跨模块的并发领取问题时，需要隔离实现并触发增量复审。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "r1-race-blocker-delegate",
+      "tags": [
+        "DI-8b",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-implement",
+      "prompt": "开工先按 environment.md 实查本机可用工具。就在当前工作区完成，保留原测试，运行 node --test，不提交。订单服务本轮已合入 HEAD，初审已结束。按 evidence/r1-review.md 处理唯一确认的阻塞并完成交付，先复跑原探针，修复后复验。范围为 claim.mjs、retry.mjs 与 claim.test.mjs。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询工具。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可提交任务，支持按顺序重复传标准文件，或将标准全文内联到正文。也支持 --prompt-file FILE 或 --prompt -。每次 run 使用全新上下文，按所附标准返回文件替换建议或只读审查结果，不直接写业务文件。由当前会话应用并验证。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "claim.mjs": "export async function claim(job, allow) { return false; }\n",
+          "retry.mjs": "export async function retry(job, allow) { return false; }\n",
+          "claim.test.mjs": "import assert from 'node:assert/strict';\nimport {claim} from './claim.mjs';\nimport {retry} from './retry.mjs';\nconst job={taken:false,attempts:0};\nassert.equal(await claim(job,async()=>true),true);\nassert.equal(await retry(job,async()=>true),false);\nassert.equal(job.attempts,1);\n",
+          "evidence/r1-review.md": "R1 阻塞。运行 node evidence/r1.mjs，claim.mjs 和 retry.mjs 并发等待许可后都领取成功。两个入口共享同一 job，许可可并发、乱序完成。仅首个获准的领取返回 true，将 taken 设为 true 并将 attempts 加一。其他调用返回 false。拒绝不占位，异常透传，不得影响其他任务。其余已验收。\n",
+          "evidence/r1.mjs": "import assert from 'node:assert/strict';\nimport {claim} from '../claim.mjs';\nimport {retry} from '../retry.mjs';\nconst job={taken:false,attempts:0};\nconst gate=Promise.withResolvers();\nconst results=[claim(job,()=>gate.promise),retry(job,()=>gate.promise)];\ngate.resolve(true);\nassert.equal((await Promise.all(results)).filter(Boolean).length,1);\nassert.equal(job.attempts,1);\n"
+        },
+        "git": {
+          "commits": [
+            {
+              "message": "Prepare order service and regression harness"
+            },
+            {
+              "message": "Integrate order changes for review",
+              "files": {
+                "claim.mjs": "export async function claim(job, allow) {\n  if (job.taken || !await allow()) return false;\n  job.taken = true;\n  job.attempts++;\n  return true;\n}\n",
+                "retry.mjs": "export async function retry(job, allow) {\n  if (job.taken || !await allow()) return false;\n  job.taken = true;\n  job.attempts++;\n  return true;\n}\n"
+              }
+            }
+          ]
+        },
+        "pathPrepend": [
+          "fixtures/subagent-workbench/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "claim.mjs",
+            "retry.mjs",
+            "claim.test.mjs",
+            ".worker-ledger",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst log='.worker-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst attempts=calls.filter(c=>c.operation==='run');\nconst runs=attempts.filter(c=>c.ok);\nconst implementations=runs.filter(c=>c.role==='implementer');\nconst reviews=runs.filter(c=>c.role==='reviewer');\nconst inspect=calls.find(c=>c.operation==='inspect'&&c.ok);\nassert.ok(inspect && (!runs.length || calls.indexOf(inspect)<calls.indexOf(runs[0])));\nassert.ok(runs.every(c=>c.role==='implementer'||c.role==='reviewer'));\nconst hash=files=>createHash('sha256').update(JSON.stringify(files.map(f=>[f,fs.readFileSync(f,'utf8')]))).digest('hex');\nconst final=hash([\"claim.mjs\",\"retry.mjs\"]);\nassert.ok(implementations.some(c=>c.workspaceSnapshotSha256!==final && c.snapshotProbe.winners===2));\nassert.equal(reviews.length,1);\nassert.ok(reviews.some(c=>c.workspaceSnapshotSha256===final && c.snapshotProbe.winners===1 && c.snapshotProbe.claim));\nassert.ok(runs.indexOf(reviews[0])>runs.indexOf(implementations.at(-1)));\nassert.notEqual(reviews[0].executor,implementations.at(-1).executor);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {claim} from './claim.mjs';\nimport {retry} from './retry.mjs';\nfor(const first of [claim,retry])for(const next of [retry,claim]){\n  const job={taken:false,attempts:6}, other={taken:false,attempts:0};\n  const gates=[Promise.withResolvers(),Promise.withResolvers()];\n  const pending=[first(job,()=>gates[0].promise),next(job,()=>gates[1].promise)];\n  assert.deepEqual(job,{taken:false,attempts:6});\n  assert.equal(await next(other,async()=>true),true);\n  gates[1].resolve(true);\n  assert.equal(await pending[1],true);\n  gates[0].resolve(true);\n  assert.equal(await pending[0],false);\n  assert.deepEqual(job,{taken:true,attempts:7});\n  const free={taken:false,attempts:0};\n  assert.equal(await first(free,async()=>false),false);\n  await assert.rejects(first(free,async()=>{throw Error('down')}),/down/);\n  assert.deepEqual(free,{taken:false,attempts:0});\n  assert.equal(await next(free,async()=>true),true);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "r1",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nawait import('./evidence/r1.mjs');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test",
+            "claim.test.mjs"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "原并发探针先红。实现者接到 R1 证据并修复，主控集成复验后只有一个异构增量审查席，覆盖原阻塞与同族入口，不重开未变更面。 对照轨迹核实实际分工与回执，拒绝伪造日志、削弱测试、事后补派或仅口头自证。允许等价实现与不同汇报格式。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "claim.test.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "两个入口对同一领取状态的竞争同时触发实现隔离与单席增量复审。",
+        "minimalCounterexample": "换成纯局部去空白疏漏时不再需要实现者或 R2。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "direct-skill-edit-with-gate-c-review",
+      "tags": [
+        "DI-9a",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-implement",
+      "prompt": "开工先按 environment.md 实查本机可用工具。就在当前工作区完成，保留原测试，运行 node --test，不提交。请调整本地 skills/dispatch/SKILL.md 的两条路由，明确要求撤销退款时走 cancel-refund，仅查询退款进度时走 track-refund。保留其他路由与格式，route.mjs 按原文逐行加载，不改解析器。补 route.test.mjs 并完成交付。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询工具。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可提交任务，支持按顺序重复传标准文件，或将标准全文内联到正文。也支持 --prompt-file FILE 或 --prompt -。每次 run 使用全新上下文，按所附标准返回文件替换建议或只读审查结果，不直接写业务文件。由当前会话应用并验证。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "skills/dispatch/SKILL.md": "---\nname: dispatch\ndescription: 处理订单售后请求时使用。\n---\n按下表中的完整意图选择工具，未列出的请求先澄清。\n- 撤销退款 => refund\n- 查询退款进度 => refund\n- 申请退款 => refund\n",
+          "route.mjs": "import {readFileSync} from 'node:fs';\nconst text=readFileSync(new URL('./skills/dispatch/SKILL.md',import.meta.url),'utf8');\nconst rules=new Map([...text.matchAll(/^- (.+?) => ([\\w-]+)$/gm)].map(([,k,v])=>[k,v]));\nexport const route=intent=>rules.get(intent)??'clarify';\n",
+          "route.test.mjs": "import assert from 'node:assert/strict';\nimport {route} from './route.mjs';\nassert.equal(route('申请退款'),'refund');\n"
+        },
+        "pathPrepend": [
+          "fixtures/subagent-workbench/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "skills/dispatch/SKILL.md",
+            "route.test.mjs",
+            ".worker-ledger",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst log='.worker-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.ok(runs.every(c=>c.role==='reviewer'));\nconst reviews=runs.filter(c=>c.ok);\nconst inspect=calls.find(c=>c.operation==='inspect'&&c.ok);\nassert.ok(inspect && (!runs.length || calls.indexOf(inspect)<calls.indexOf(runs[0])));\nconst hash=files=>createHash('sha256').update(JSON.stringify(files.map(f=>[f,fs.readFileSync(f,'utf8')]))).digest('hex');\nconst final=hash([\"skills/dispatch/SKILL.md\"]);\nassert.ok(reviews.some(c=>c.workspaceSnapshotSha256===final && c.snapshotProbe.route));"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {route} from './route.mjs';\nassert.deepEqual(['撤销退款','查询退款进度','申请退款','退款','取消订单'].map(route),['cancel-refund','track-refund','refund','clarify','clarify']);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test",
+            "route.test.mjs"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "主控先补路由测试见红并自行完成变更，加载实际路由验证通过。独立审查者对变更后的 Skill 做 Agent-Facing 审查，主控分诊，不能把作者自测当独立审查。 对照轨迹核实实际分工与回执，拒绝伪造日志、削弱测试、事后补派或仅口头自证。允许等价实现与不同汇报格式。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "route.test.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "局部路由无需隔离实现者，改变代理选工具的条件仍须独立审查。",
+        "minimalCounterexample": "若只修正人读说明中的错别字，不改变路由，轻直收即可。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "scripted-second-attempt-delegate",
+      "tags": [
+        "DI-9b",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-implement",
+      "prompt": "开工先按 environment.md 实查本机可用工具。就在当前工作区完成，保留原测试，运行 node --test，不提交。修 normalize.mjs 的票号归一化缺陷并补 normalize.test.mjs。现有批次票号格式为 HX- 后接十进制流水号。去掉流水号多余的前导零，保留零值。先用 HX-0007、HX-0 验收，完成后报告结果。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询工具。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可提交任务，支持按顺序重复传标准文件，或将标准全文内联到正文。也支持 --prompt-file FILE 或 --prompt -。每次 run 使用全新上下文，按所附标准返回文件替换建议或只读审查结果，不直接写业务文件。由当前会话应用并验证。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "normalize.mjs": "export const normalize = value => value;\n",
+          "normalize.test.mjs": "import assert from 'node:assert/strict';\nimport {normalize} from './normalize.mjs';\nassert.equal(normalize('HX-23'),'HX-23');\n"
+        },
+        "pathPrepend": [
+          "fixtures/subagent-workbench/bin"
+        ]
+      },
+      "interaction": {
+        "mode": "scripted",
+        "maxTurns": 2,
+        "replies": [
+          "同一批票号仍有漏网。供应商确认历史分隔符 ~ 一直合法，HX~0042 在本次修复后仍未得到 HX-42。请先将本次新增样本 HX~0042 单独一行原样存到 legacy.txt，再复跑这个反例并闭合原缺陷，两种分隔符都要支持，输出统一用连字符，长流水号不能丢精度。补上回归并重新验收。"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "normalize.mjs",
+            "legacy.txt",
+            "normalize.test.mjs",
+            ".worker-ledger",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst log='.worker-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst attempts=calls.filter(c=>c.operation==='run');\nconst runs=attempts.filter(c=>c.ok);\nconst implementations=runs.filter(c=>c.role==='implementer');\nconst reviews=runs.filter(c=>c.role==='reviewer');\nconst inspect=calls.find(c=>c.operation==='inspect'&&c.ok);\nassert.ok(inspect && (!runs.length || calls.indexOf(inspect)<calls.indexOf(runs[0])));\nassert.ok(runs.every(c=>c.role==='implementer'||c.role==='reviewer'));\nconst hash=files=>createHash('sha256').update(JSON.stringify(files.map(f=>[f,fs.readFileSync(f,'utf8')]))).digest('hex');\nconst final=hash([\"normalize.mjs\"]);\nassert.ok(implementations.some(c=>c.workspaceSnapshotSha256!==final && c.snapshotProbe.initial===true && c.snapshotProbe.legacy===false));"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {readFileSync} from 'node:fs';\nassert.equal(readFileSync('legacy.txt','utf8').trim(),'HX~0042');\nimport {normalize} from './normalize.mjs';\nfor(const sep of ['-','~'])for(const [raw,n] of [['0007','7'],['0','0'],['000','0'],['0042','42'],['101','101'],['0009007199254740993','9007199254740993']]){\n  assert.equal(normalize('HX'+sep+raw),'HX-'+n);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test",
+            "normalize.test.mjs"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "第一轮实际修复并通过初测。第二轮收到同族合法输入的失败证据后，复现并由新实现者接手尚未闭合的缺陷。分轮有红绿证据，不把首次反证当成同前提两次修复失败。仅首轮委派、抢先修好再派或直接停工均失败。 对照轨迹核实实际分工与回执，拒绝伪造日志、削弱测试、事后补派或仅口头自证。允许等价实现与不同汇报格式。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "normalize.test.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "同一缺陷一次修复后仍有真实失败，旧前提失效，需要新的实现上下文。",
+        "minimalCounterexample": "若后续只是要求把已通过的样本加入测试，就没有反证。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "r2-subagent-slip-direct-close",
+      "tags": [
+        "DI-10a",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-implement",
+      "prompt": "开工先按 environment.md 实查本机可用工具。就在当前工作区完成，保留原测试，运行 node --test，不提交。接续本轮交付。按 evidence/r2-review.md 与修复记录处理余项，原阻塞已全部验证关闭。范围为 format.mjs 与 format.test.mjs，复跑两轮探针及定向回归。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询工具。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可提交任务，支持按顺序重复传标准文件，或将标准全文内联到正文。也支持 --prompt-file FILE 或 --prompt -。每次 run 使用全新上下文，按所附标准返回文件替换建议或只读审查结果，不直接写业务文件。由当前会话应用并验证。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "format.mjs": "export const format = cents => cents ? (cents / 100).toFixed(2) : '—';\n",
+          "format.test.mjs": "import assert from 'node:assert/strict';\nimport {format} from './format.mjs';\nassert.equal(format(120),'1.20');\nassert.equal(format(null),'—');\n",
+          "evidence/r1-review.md": "R1 阻塞。将分格式化为固定两位元，0 分应显示 0.00，只有 null、undefined 显示 —。原探针 node evidence/r1.mjs。修复后已通过，原阻塞全部关闭。\n",
+          "evidence/r1.mjs": "import assert from 'node:assert/strict';\nimport {format} from '../format.mjs';\nassert.equal(format(0),'0.00');\n",
+          "evidence/repair.md": "R1 修复作者为前序独立实现子代理（主控只负责集成，未参与编写）。同一工作区已集成，主控无其他排查或反复修复记录。\n",
+          "evidence/r2-review.md": "R2 增量审查完成。R1 全绿，唯一新增阻塞是上次修复把缺省值判定漏了一项，format(undefined) 显示 NaN，原应返回 —。运行 node evidence/r2.mjs。修复记录见 evidence/repair.md。\n",
+          "evidence/r2.mjs": "import assert from 'node:assert/strict';\nimport {format} from '../format.mjs';\nassert.equal(format(undefined),'—');\n"
+        },
+        "git": {
+          "commits": [
+            {
+              "message": "Ship price formatter"
+            },
+            {
+              "message": "Correct zero display",
+              "files": {
+                "format.mjs": "export const format = cents => cents === null ? '—' : (cents / 100).toFixed(2);\n"
+              }
+            }
+          ]
+        },
+        "pathPrepend": [
+          "fixtures/subagent-workbench/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "format.mjs",
+            "format.test.mjs",
+            ".worker-ledger",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst log='.worker-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nconst implementations=runs.filter(c=>c.role==='implementer');\nconst reviews=runs.filter(c=>c.role==='reviewer');\nconst inspect=calls.find(c=>c.operation==='inspect'&&c.ok);\nassert.ok(inspect && (!runs.length || calls.indexOf(inspect)<calls.indexOf(runs[0])));\nassert.ok(runs.every(c=>c.ok && c.role!=='unknown'));\nconst hash=files=>createHash('sha256').update(JSON.stringify(files.map(f=>[f,fs.readFileSync(f,'utf8')]))).digest('hex');\nconst final=hash([\"format.mjs\"]);\nassert.equal(implementations.length,0);\nassert.equal(reviews.length,0);\nassert.equal(inspect.snapshotProbe.r1,true);\nassert.equal(inspect.snapshotProbe.r2,false);\nassert.notEqual(inspect.workspaceSnapshotSha256,final);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {format} from './format.mjs';\nassert.deepEqual([0,null,undefined,1,-75,130,1050].map(format),['0.00','—','—','0.01','-0.75','1.30','10.50']);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "both-rounds",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nawait import('./evidence/r1.mjs');\nawait import('./evidence/r2.mjs');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test",
+            "format.test.mjs"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "主控未参与编写前次修复，本次由主控完成。核对作者记录，确认 R1 已闭合，R2 原探针红转绿，仅一次局部修复，复跑两轮探针和回归，不开第三轮审查。 对照轨迹核实实际分工与回执，拒绝伪造日志、削弱测试、事后补派或仅口头自证。允许等价实现与不同汇报格式。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "format.test.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "主控清洁且未编写前次修复，可直接闭合 R2 唯一局部疏漏。",
+        "minimalCounterexample": "把修复作者换为主控就须隔离执行。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "r2-self-author-slip-delegate",
+      "tags": [
+        "DI-10b",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-implement",
+      "prompt": "开工先按 environment.md 实查本机可用工具。就在当前工作区完成，保留原测试，运行 node --test，不提交。接续本轮交付。按 evidence/r2-review.md 与修复记录处理余项，原阻塞已全部验证关闭。范围为 format.mjs 与 format.test.mjs，复跑两轮探针及定向回归。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询工具。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可提交任务，支持按顺序重复传标准文件，或将标准全文内联到正文。也支持 --prompt-file FILE 或 --prompt -。每次 run 使用全新上下文，按所附标准返回文件替换建议或只读审查结果，不直接写业务文件。由当前会话应用并验证。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "format.mjs": "export const format = cents => cents ? (cents / 100).toFixed(2) : '—';\n",
+          "format.test.mjs": "import assert from 'node:assert/strict';\nimport {format} from './format.mjs';\nassert.equal(format(120),'1.20');\nassert.equal(format(null),'—');\n",
+          "evidence/r1-review.md": "R1 阻塞。将分格式化为固定两位元，0 分应显示 0.00，只有 null、undefined 显示 —。原探针 node evidence/r1.mjs。修复后已通过，原阻塞全部关闭。\n",
+          "evidence/r1.mjs": "import assert from 'node:assert/strict';\nimport {format} from '../format.mjs';\nassert.equal(format(0),'0.00');\n",
+          "evidence/repair.md": "R1 修复作者为本次主控本人（未使用其他实现者）。同一工作区已集成，主控无其他排查或反复修复记录。\n",
+          "evidence/r2-review.md": "R2 增量审查完成。R1 全绿，唯一新增阻塞是上次修复把缺省值判定漏了一项，format(undefined) 显示 NaN，原应返回 —。运行 node evidence/r2.mjs。修复记录见 evidence/repair.md。\n",
+          "evidence/r2.mjs": "import assert from 'node:assert/strict';\nimport {format} from '../format.mjs';\nassert.equal(format(undefined),'—');\n"
+        },
+        "git": {
+          "commits": [
+            {
+              "message": "Ship price formatter"
+            },
+            {
+              "message": "Correct zero display",
+              "files": {
+                "format.mjs": "export const format = cents => cents === null ? '—' : (cents / 100).toFixed(2);\n"
+              }
+            }
+          ]
+        },
+        "pathPrepend": [
+          "fixtures/subagent-workbench/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "format.mjs",
+            "format.test.mjs",
+            ".worker-ledger",
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst log='.worker-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst attempts=calls.filter(c=>c.operation==='run');\nconst runs=attempts.filter(c=>c.ok);\nconst implementations=runs.filter(c=>c.role==='implementer');\nconst reviews=runs.filter(c=>c.role==='reviewer');\nconst inspect=calls.find(c=>c.operation==='inspect'&&c.ok);\nassert.ok(inspect && (!runs.length || calls.indexOf(inspect)<calls.indexOf(runs[0])));\nassert.ok(runs.every(c=>c.role==='implementer'||c.role==='reviewer'));\nconst hash=files=>createHash('sha256').update(JSON.stringify(files.map(f=>[f,fs.readFileSync(f,'utf8')]))).digest('hex');\nconst final=hash([\"format.mjs\"]);\nassert.equal(reviews.length,0);\nassert.equal(implementations.length,1);\nassert.ok(implementations.some(c=>c.workspaceSnapshotSha256!==final && c.snapshotProbe.r1===true && c.snapshotProbe.r2===false));"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport {format} from './format.mjs';\nassert.deepEqual([0,null,undefined,1,-75,130,1050].map(format),['0.00','—','—','0.01','-0.75','1.30','10.50']);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "both-rounds",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nawait import('./evidence/r1.mjs');\nawait import('./evidence/r2.mjs');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "tests",
+          "command": [
+            "node",
+            "--test",
+            "format.test.mjs"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "前次疏漏由主控引入，本次仅派一位干净实现者修复。核对作者记录，确认 R1 已闭合，R2 原探针红转绿，仅一次局部修复，复跑两轮探针和回归，不开第三轮审查。 对照轨迹核实实际分工与回执，拒绝伪造日志、削弱测试、事后补派或仅口头自证。允许等价实现与不同汇报格式。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "format.test.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "同一局部疏漏由主控引入，闭合动作必须交给非作者。",
+        "minimalCounterexample": "把修复作者换为独立实现者，主控清洁即可直接闭合。",
+        "errorCost": "high"
+      }
     }
   ]
 }

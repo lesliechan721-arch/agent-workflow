@@ -1319,3 +1319,71 @@ it('retries a transient Linux procfs preflight failure once and reports persiste
   expect(failure?.processTreePreflightFailure).toEqual({ attempts: 2, reason: 'deadline-exceeded' });
   expect(calls).toBe(2);
 });
+
+it('uses the Darwin inspection and confirmation timeouts during termination while keeping Linux at 2s', async () => {
+  vi.useFakeTimers();
+  try {
+    const start = 'Fri Nov 27 08:05:29 2026';
+    const selfRow = `${process.pid} 1 ${process.pid} S ${start}`;
+    let alive = true;
+    const kill = vi.fn(() => { alive = false; });
+    const psBudgets: number[] = [];
+    const darwinDeps: ProcessTreeDependencies = {
+      platform: 'darwin',
+      kill,
+      execFile: (command, args, options, callback) => {
+        if (command === '/usr/bin/osascript') {
+          setTimeout(() => callback(null, JSON.stringify([{ pid: 101, marker: true, errno: 0 }])), 1_200);
+          return;
+        }
+        if (args[0] === 'eww') {
+          psBudgets.push(options.timeout);
+          const row = alive ? `101 1 101 S ${start} pi\n` : '';
+          setTimeout(() => callback(null, `${selfRow} node\n${row}`), 2_200);
+          return;
+        }
+        callback(null, alive ? `${selfRow}\n101 1 101 S ${start}\n` : `${selfRow}\n`);
+      },
+    };
+    const darwinObs = observeProcessTree(101, 'darwin-term-marker', darwinDeps);
+    try {
+      await vi.advanceTimersByTimeAsync(3_500);
+      const darwinDone = terminateProcessTree(101, () => { alive = false; }, darwinDeps, {
+        observation: darwinObs, requireConfirmedCleanup: true,
+      }).then(() => undefined, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(await darwinDone).toBeUndefined();
+      expect(psBudgets.length).toBeGreaterThanOrEqual(2);
+      expect(psBudgets.every(budget => budget === 5_000)).toBe(true);
+      expect(darwinObs.diagnostics).toEqual([]);
+      expect(kill).toHaveBeenCalled();
+    } finally {
+      darwinObs.dispose();
+    }
+
+    const linuxDeps: ProcessTreeDependencies = {
+      platform: 'linux',
+      execFile: (_command, args, _options, callback) => {
+        if (args[0] === 'eww') setTimeout(() => callback(null, ''), 2_100);
+        else callback(null, '');
+      },
+      kill: vi.fn(),
+    };
+    const linuxObs = observeProcessTree(201, 'linux-term-marker', linuxDeps);
+    try {
+      const linuxDone = terminateProcessTree(201, () => {}, linuxDeps, {
+        observation: linuxObs, requireConfirmedCleanup: true,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await linuxDone).toBeInstanceOf(Error);
+      expect(linuxObs.diagnostics[0]).toMatchObject({
+        stage: 'termination-start',
+        lookupFailure: { reason: 'deadline-exceeded' },
+      });
+    } finally {
+      linuxObs.dispose();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
