@@ -460,6 +460,7 @@ async function runDoctor(ctx) {
     }
     for (const capability of [
       'aw.cli-output.v2',
+      'aw.cli-progress.v1',
       'aw.plugin-recovery.v3',
       'aw.network-proxy.v1',
       'aw.plugin-config-multilayer-patch.v1',
@@ -1560,6 +1561,211 @@ async function runCliLifecycle(ctx) {
       'plugin', 'remove', 'verify-local/probe-plugin', '--scope', 'project', '--only', 'requirements', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
 
+    // S23: Dependency-selector sync, plain sync damaged auto-repair (without --rebuild),
+    // and partial hard-blocked sync --dry-run (exit 4 / proceedable / skippedBlockedTargets)
+    // + --progress-jsonl initial pending & skipped(reasonCode) frame stream.
+    const syncWs = path.join(sandbox.root, 'sync-gap-workspace');
+    fs.mkdirSync(syncWs, { recursive: true });
+    execStep('S23a1-sync-gap-catalog-create', [
+      'dev', 'catalog', 'create', '--workspace-root', syncWs,
+      '--owner-name', 'AW Verify Sync', '--display-name', 'AW Verify Sync Catalog', '--json',
+    ], { cwd: syncWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create' });
+    const seedSimpleSkillPlugin = (pluginName, skillName, extraManifest = {}) => {
+      const dir = path.join(syncWs, 'plugins', pluginName);
+      fs.mkdirSync(path.join(dir, '.agents-plugin'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'skills', skillName, 'agents'), { recursive: true });
+      writeJson(path.join(dir, '.agents-plugin', 'plugin.json'), {
+        schemaVersion: 4,
+        kind: 'host',
+        name: pluginName,
+        version: '0.1.0',
+        description: `Isolated sync verification plugin ${pluginName}`,
+        platforms: ['codex', 'generic'],
+        skills: './skills',
+        marketplace: { category: 'workflow', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+        ...extraManifest,
+      });
+      fs.writeFileSync(
+        path.join(dir, 'skills', skillName, 'agents', 'openai.yaml'),
+        `interface:\n  display_name: "${skillName}"\n  short_description: "Sync verification skill for ${pluginName}"\npolicy:\n  allow_implicit_invocation: true\n`,
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(dir, 'skills', skillName, 'README.md'),
+        `# ${skillName}\n`,
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(dir, 'skills', skillName, 'SKILL.md'),
+        `---\nname: ${skillName}\ndescription: Sync verification skill for ${pluginName}\n---\n\n# ${skillName}\n\nVerified payload for ${pluginName}.\n`,
+        'utf8',
+      );
+      fs.writeFileSync(path.join(dir, 'README.md'), `# ${pluginName}\n`, 'utf8');
+    };
+    seedSimpleSkillPlugin('dep-base', 'dep-base-skill');
+    seedSimpleSkillPlugin('dep-parent', 'dep-parent-skill', { dependencies: ['dep-base'] });
+    seedSimpleSkillPlugin('indep-peer', 'indep-peer-skill');
+
+    const syncCatBuild = execStep('S23a2-sync-gap-catalog-build', [
+      'dev', 'catalog', 'build', '--workspace-root', syncWs, '--json',
+    ], { cwd: syncWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    const syncSnapDir = syncCatBuild.json.data?.outputRoot;
+    execStep('S23a3-sync-gap-source-add', [
+      'source', 'add', 'sync-gap-local', '--path', syncSnapDir, '--no-auto-check', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    execStep('S23a4-sync-gap-source-sync', [
+      'source', 'sync', 'sync-gap-local', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+
+    const depBaseId = 'sync-gap-local/dep-base';
+    const depParentId = 'sync-gap-local/dep-parent';
+    const indepPeerId = 'sync-gap-local/indep-peer';
+    const depBaseSkillDir = path.join(sandbox.project, '.agents', 'skills', 'dep-base-skill');
+    const depBaseSkillPath = path.join(depBaseSkillDir, 'SKILL.md');
+    const depParentSkillPath = path.join(sandbox.project, '.agents', 'skills', 'dep-parent-skill', 'SKILL.md');
+    const indepPeerSkillPath = path.join(sandbox.project, '.agents', 'skills', 'indep-peer-skill', 'SKILL.md');
+
+    execStep('S23b-install-dep-parent-with-dependency', [
+      'plugin', 'install', depParentId, '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    const intentRootIds = (obj) => (obj?.roots ?? []).map((r) => (typeof r === 'string' ? r : r?.pluginId));
+    const intentsAfterParent = JSON.parse(fs.readFileSync(intentsPath, 'utf8'));
+    if (!fs.existsSync(depBaseSkillPath) || !fs.existsSync(depParentSkillPath)
+      || JSON.stringify(intentRootIds(intentsAfterParent)) !== JSON.stringify([depParentId])) {
+      throw new AssertionFailure('S23b expected dep-parent install to deploy dep-base while keeping only dep-parent in Intent roots', {
+        roots: intentsAfterParent.roots,
+        depBaseExists: fs.existsSync(depBaseSkillPath),
+        depParentExists: fs.existsSync(depParentSkillPath),
+      });
+    }
+
+    // S23c: Dependency selector `plugin sync <dep>` succeeds without syncPluginNotDesired and does not promote dep to Intent root
+    const depSync = execStep('S23c-dep-selector-sync-no-root-promotion', [
+      'plugin', 'sync', depBaseId, '--context', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.sync' });
+    const intentsAfterDepSync = JSON.parse(fs.readFileSync(intentsPath, 'utf8'));
+    if (depSync.json.diagnostics.some((d) => d.code === 'syncPluginNotDesired')
+      || !depSync.json.data?.nodeResults?.some((n) => n.pluginId === depBaseId)
+      || JSON.stringify(intentRootIds(intentsAfterDepSync)) !== JSON.stringify([depParentId])) {
+      throw new AssertionFailure('S23c dependency selector sync failed or promoted dep-base into Intent roots', {
+        diagnostics: depSync.json.diagnostics,
+        rootsAfter: intentsAfterDepSync.roots,
+        nodeResults: depSync.json.data?.nodeResults,
+      });
+    }
+
+    // S23d-S23e2: Damaged target auto-repairs via plain `plugin sync` without `--rebuild`
+    const depBaseOriginalBytes = fs.readFileSync(depBaseSkillPath, 'utf8');
+    fs.writeFileSync(depBaseSkillPath, depBaseOriginalBytes + '\n<!-- TAMPERED -->\n', 'utf8');
+    const damagedStatus = execStep('S23d-damaged-status-observed', [
+      'plugin', 'status', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.status' });
+    const damagedText = JSON.stringify(damagedStatus.json.data ?? {});
+    if (damagedStatus.json.data?.allSatisfied !== false || !damagedText.includes('"damaged"')) {
+      throw new AssertionFailure('S23d expected tampered dep-base skill to surface damaged status', damagedStatus.json.data);
+    }
+    const plainRepairSync = execStep('S23e-plain-sync-auto-repairs-damaged', [
+      'plugin', 'sync', '--context', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.sync' });
+    const depBaseNode = plainRepairSync.json.data?.nodeResults?.find((n) => n.pluginId === depBaseId);
+    if (depBaseNode?.execution !== 'applied'
+      || fs.readFileSync(depBaseSkillPath, 'utf8') !== depBaseOriginalBytes) {
+      throw new AssertionFailure('S23e plain plugin sync (without --rebuild) did not auto-repair damaged dep-base skill byte-for-byte', {
+        depBaseNode,
+        repairedExact: fs.readFileSync(depBaseSkillPath, 'utf8') === depBaseOriginalBytes,
+      });
+    }
+    const repairedStatus = execStep('S23e2-status-clean-after-plain-sync-repair', [
+      'plugin', 'status', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.status' });
+    const repairedSummaryCounts = repairedStatus.json.data?.summary?.counts;
+    if (repairedStatus.json.data?.allSatisfied !== true
+      || (repairedSummaryCounts && repairedSummaryCounts.damaged !== 0)) {
+      throw new AssertionFailure('S23e2 expected allSatisfied=true and damaged=0 after plain sync repair', repairedStatus.json.data);
+    }
+
+    // S23f-S23g: Partial hard-blocked sync --dry-run (exit 4 / proceedable / skippedBlockedTargets)
+    // and --progress-jsonl initial pending + skipped(reasonCode) + healthy target completion
+    execStep('S23f0-install-indep-peer', [
+      'plugin', 'install', indepPeerId, '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    const indepPeerOriginalBytes = fs.readFileSync(indepPeerSkillPath, 'utf8');
+    fs.writeFileSync(indepPeerSkillPath, indepPeerOriginalBytes + '\n<!-- TAMPERED PEER -->\n', 'utf8');
+    const foreignBlockedBytes = '---\nname: dep-base-skill\ndescription: Foreign unowned blocker\n---\nFOREIGN_KEEP_UNTOUCHED\n';
+    fs.rmSync(depBaseSkillDir, { recursive: true, force: true });
+    fs.mkdirSync(depBaseSkillDir, { recursive: true });
+    fs.writeFileSync(depBaseSkillPath, foreignBlockedBytes, 'utf8');
+
+    const partialDryRun = execStep('S23f-partial-sync-dry-run', [
+      'plugin', 'sync', '--context', 'project', '--target', 'generic', '--dry-run', '--json',
+    ], { expectedExit: 4, expectedStatus: 'partial', expectedCommand: 'plugin.sync' });
+    const skippedBlocked = partialDryRun.json.data?.skippedBlockedTargets ?? [];
+    if (partialDryRun.json.data?.dryRun !== true
+      || partialDryRun.json.data?.proceedable !== true
+      || !skippedBlocked.some((t) => t.pluginId === depBaseId && t.target === 'generic' && t.blockerCode === 'portableOutputConflict')
+      || !skippedBlocked.some((t) => t.pluginId === depParentId && t.target === 'generic' && t.blockerCode === 'portableOutputConflict')
+      || fs.readFileSync(indepPeerSkillPath, 'utf8') === indepPeerOriginalBytes) {
+      throw new AssertionFailure('S23f partial blocked sync --dry-run violated exit 4 / proceedable / skippedBlockedTargets / zero-write contract', {
+        data: partialDryRun.json.data,
+      });
+    }
+
+    const partialProgressSync = execStep('S23g-partial-sync-progress-jsonl', [
+      'plugin', 'sync', '--context', 'project', '--target', 'generic', '--yes', '--json', '--progress-jsonl',
+    ], { expectedExit: 4, expectedStatus: 'partial', expectedCommand: 'plugin.sync' });
+    const progressLines = partialProgressSync.res.stderr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    let progressFrames;
+    try {
+      progressFrames = progressLines.map((line) => JSON.parse(line));
+    } catch (err) {
+      throw new AssertionFailure(`S23g --progress-jsonl stderr contained non-JSON line (${err.message})`, {
+        stderr: partialProgressSync.res.stderr.slice(0, 800),
+      });
+    }
+    const isTargetFrame = (f, pluginId, status, reasonCode) =>
+      f.protocol === 'aw.progress.v1'
+      && f.event === 'progress'
+      && f.operationKind === 'lifecycle'
+      && f.stage === 'deliver'
+      && f.pluginId === pluginId
+      && f.target === 'generic'
+      && f.status === status
+      && (reasonCode === undefined || f.reasonCode === reasonCode);
+    const depBasePendingIdx = progressFrames.findIndex((f) => isTargetFrame(f, depBaseId, 'pending') && f.total === 3);
+    const depParentPendingIdx = progressFrames.findIndex((f) => isTargetFrame(f, depParentId, 'pending') && f.total === 3);
+    const indepPeerPendingIdx = progressFrames.findIndex((f) => isTargetFrame(f, indepPeerId, 'pending') && f.total === 3);
+    const depBaseSkippedIdx = progressFrames.findIndex((f) => isTargetFrame(f, depBaseId, 'skipped', 'portableOutputConflict'));
+    const depParentSkippedIdx = progressFrames.findIndex((f) => isTargetFrame(f, depParentId, 'skipped', 'portableOutputConflict'));
+    const indepPeerRunningIdx = progressFrames.findIndex((f) => isTargetFrame(f, indepPeerId, 'running'));
+    const indepPeerDoneIdx = progressFrames.findIndex((f) => isTargetFrame(f, indepPeerId, 'done') && f.current === 3 && f.total === 3);
+    const verifyPartialFrame = progressFrames.at(-1);
+    const partialNodes = partialProgressSync.json.data?.nodeResults ?? [];
+    const nodeBase = partialNodes.find((n) => n.pluginId === depBaseId);
+    const nodeParent = partialNodes.find((n) => n.pluginId === depParentId);
+    const nodePeer = partialNodes.find((n) => n.pluginId === indepPeerId);
+    if (depBasePendingIdx < 0 || depParentPendingIdx < 0 || indepPeerPendingIdx < 0
+      || depBaseSkippedIdx <= depBasePendingIdx
+      || depParentSkippedIdx <= depParentPendingIdx
+      || indepPeerRunningIdx <= indepPeerPendingIdx
+      || indepPeerDoneIdx <= indepPeerRunningIdx
+      || verifyPartialFrame?.stage !== 'verify' || verifyPartialFrame?.detailKey !== 'partial'
+      || nodeBase?.execution !== 'not-run' || !nodeBase.blockerCodes?.includes('portableOutputConflict')
+      || nodeParent?.execution !== 'not-run' || !nodeParent.blockerCodes?.includes('dependencyApplyFailed')
+      || nodePeer?.execution !== 'applied'
+      || fs.readFileSync(depBaseSkillPath, 'utf8') !== foreignBlockedBytes
+      || fs.readFileSync(indepPeerSkillPath, 'utf8') !== indepPeerOriginalBytes) {
+      throw new AssertionFailure('S23g partial sync --progress-jsonl frames or partial execution/foreign preservation failed', {
+        progressFrames,
+        partialNodes,
+      });
+    }
+
+    // S23h: Clean up sync-gap fixtures and project requirements
+    fs.rmSync(depBaseSkillDir, { recursive: true, force: true });
+    execStep('S23h-cleanup-sync-gap-requirements', [
+      'plugin', 'remove', depParentId, indepPeerId, '--scope', 'project', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+
     cleanupResult = cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
     const report = {
       status: 'pass',
@@ -1569,6 +1775,7 @@ async function runCliLifecycle(ctx) {
       foreignLeafSymlinkPreserved: true,
       omittedProjectOutputCleanupVerified: true,
       genericHostManagedCommandVerified: true,
+      syncGapContractsVerified: true,
       sandboxCleanup: cleanupResult,
     };
     writeJson(path.join(evidenceSubdir, 'cli-lifecycle.json'), report);
@@ -6418,8 +6625,8 @@ async function runEvalSurface(ctx) {
   const sandbox = createIsolatedSandbox('aw-verify-eval-', ctx.runId, ctx.repoRoot);
   const steps = [];
 
-  const execNode = (id, entry, args, { cwd = sandbox.project, env = sandbox.env, expectedExit, expectedStatus, expectedCommand, parseAwEnvelope = false } = {}) => {
-    const res = runCmd(process.execPath, [entry, ...args], { cwd, env, timeoutMs: 60_000 });
+  const execNode = (id, entry, args, { cwd = sandbox.project, env = sandbox.env, input, expectedExit, expectedStatus, expectedCommand, parseAwEnvelope = false } = {}) => {
+    const res = runCmd(process.execPath, [entry, ...args], { cwd, env, input, timeoutMs: 60_000 });
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
     const json = parseAwEnvelope ? parseStrictJsonEnvelope(id, res) : null;
@@ -6721,6 +6928,22 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E09 invalid suite did not return structured JSON error', invalidSuiteJson);
     }
 
+    // E09b: Unknown suite key surfaces legal-key hint (`allowed: ...`).
+    const unknownKeySuitePath = path.join(sandbox.root, 'unknown-key-suite.json');
+    writeJson(unknownKeySuitePath, {
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'bad-key' },
+      bogusKey: true,
+      cases: [{ id: 'c1', prompt: 'Hello', checks: [{ id: 'ok', kind: 'file-diff-scope', unchanged: true }] }],
+    });
+    const unknownKeySuite = JSON.parse(execNode('E09b-eval-cases-unknown-key-hint', evalBinEntry, [
+      'cases', 'validate', unknownKeySuitePath, '--json',
+    ], { expectedExit: 2 }).res.stdout);
+    if (unknownKeySuite.code !== 'invalidArguments'
+      || !String(unknownKeySuite.message ?? '').includes('field bogusKey (allowed:')) {
+      throw new AssertionFailure('E09b unknown suite key did not return legal-key allowed hint', unknownKeySuite);
+    }
+
     // E10a-E10b: aw-skill-eval doctor & drivers inspect in empty-PATH isolated sandbox.
     const emptyBin = path.join(sandbox.root, 'empty-bin');
     fs.mkdirSync(emptyBin, { recursive: true });
@@ -6913,6 +7136,31 @@ async function runEvalSurface(ctx) {
       || unsetEffortPreview.willFetchPricingCache !== false
       || typeof unsetEffortPreview.targets?.[0]?.effectiveEndpoint?.channel !== 'string') {
       throw new AssertionFailure('E16e expected non-blocking effortUnset warning, effectiveEndpoint disclosure & willFetchPricingCache=false', unsetEffortPreview);
+    }
+
+    // E16f-E16g: Diskless `--plan -` stdin dry-run preview (resolving relative suite via --plan-base-dir)
+    // and non-dry-run rejection (exit 2 invalidArguments).
+    const stdinPlanPayload = JSON.stringify({
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: path.basename(tierSuitePath),
+      trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+      targets: [{ id: 'stdin-pi', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture-fast', effort: 'low' } }],
+    });
+    const stdinPlanDry = JSON.parse(execNode('E16f-dev-eval-stdin-plan-dry-run', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', '-', '--plan-base-dir', sandbox.root,
+      '--no-config', '--no-pricing-fetch', '--dry-run', '--json',
+    ], { env: emptyPathEnv, input: stdinPlanPayload, expectedExit: 0 }).res.stdout);
+    if (stdinPlanDry.estimatedCalls?.subjectTrials !== 1
+      || typeof stdinPlanDry.humanSummary !== 'string'
+      || !stdinPlanDry.humanSummary.trim()) {
+      throw new AssertionFailure('E16f diskless --plan - --dry-run did not produce expected preview', stdinPlanDry);
+    }
+    const stdinPlanNoDry = JSON.parse(execNode('E16g-dev-eval-stdin-plan-non-dry-run-reject', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', '-', '--no-config', '--json',
+    ], { env: emptyPathEnv, input: stdinPlanPayload, expectedExit: 2 }).res.stdout);
+    if (stdinPlanNoDry.code !== 'invalidArguments') {
+      throw new AssertionFailure('E16g --plan - without --dry-run must exit 2 invalidArguments', stdinPlanNoDry);
     }
 
     // E17a-E17d: 20-call safe offline regrade threshold, humanSummary parity, 21-call confirm gate & host-shared judge boundary.
@@ -7348,8 +7596,16 @@ if (process.argv.includes('--version')) {
       throw new AssertionFailure('E23-default-out-cache compare without --out did not write cache owner marker', defaultCrossCmp);
     }
     const cleanDry = devEval('E23-runs-clean-dry-run', ['runs', 'clean', '--older-than', '0s', '--dry-run'], 0, shimEnv);
-    if (!Array.isArray(cleanDry.plannedDelete) || !cleanDry.plannedDelete.includes(defaultCrossCmp.outputDir)) {
-      throw new AssertionFailure('E23-runs-clean-dry-run did not plan to delete expired owned compare cache dir', cleanDry);
+    if (!Array.isArray(cleanDry.plannedDelete) || !cleanDry.plannedDelete.includes(defaultCrossCmp.outputDir)
+      || !fs.existsSync(defaultCrossCmp.outputDir)) {
+      throw new AssertionFailure('E23-runs-clean-dry-run did not plan to delete expired owned compare cache dir without mutating disk', cleanDry);
+    }
+    const cleanExec = devEval('E23b-runs-clean-execute', ['runs', 'clean', '--older-than', '0s'], 0, shimEnv);
+    if (cleanExec.schemaVersion !== 'aw.eval-runs-clean.v1' || cleanExec.dryRun !== false
+      || cleanExec.failedCount !== 0
+      || !Array.isArray(cleanExec.deleted) || !cleanExec.deleted.includes(defaultCrossCmp.outputDir)
+      || fs.existsSync(defaultCrossCmp.outputDir)) {
+      throw new AssertionFailure('E23b-runs-clean-execute did not delete expired owned compare cache dir on disk', cleanExec);
     }
     for (const [id, args] of [
       ['duplicate-id', [single, '--compare-id', 'c1']],
@@ -7456,8 +7712,8 @@ async function runWebConsole(ctx) {
   const sandbox = createIsolatedSandbox('aw-verify-ui-', ctx.runId, ctx.repoRoot);
   const steps = [];
 
-  const execStep = (id, args, { cwd = sandbox.project, input, expectedExit, expectedStatus, expectedCommand } = {}) => {
-    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env: sandbox.env, input });
+  const execStep = (id, args, { cwd = sandbox.project, env = sandbox.env, input, expectedExit, expectedStatus, expectedCommand } = {}) => {
+    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env, input });
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
     let json = null;
@@ -8210,6 +8466,87 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       || profileListAfterDelete.json.data?.profiles?.length !== 1
       || profileListAfterDelete.json.data?.profiles?.[0]?.id !== 'default') {
       throw new AssertionFailure('U05i9 expected only active default profile after deleting temporary profiles', profileListAfterDelete.json.data);
+    }
+
+    // U05i10a-U05i10f: Fail-closed handling for v1/corrupt profile files and corrupt `_state.json`
+    // (preserving exact disk bytes), plus `plugin config reset` recovery succeeding with `profileAutoSyncSkipped`.
+    // Executed against a cloned isolated AW_HOME so sandbox.env.AW_HOME stays clean for U06/U07.
+    const corruptAwHome = path.join(sandbox.root, 'aw-corrupt-profiles');
+    fs.cpSync(sandbox.env.AW_HOME, corruptAwHome, { recursive: true });
+    const corruptEnv = { ...sandbox.env, AW_HOME: corruptAwHome };
+    const corruptProfilesDir = path.join(corruptAwHome, 'config-profiles');
+    const v1ProfilePath = path.join(corruptProfilesDir, 'old-v1.json');
+    const brokenProfilePath = path.join(corruptProfilesDir, 'broken.json');
+    const v1ProfileBytes = JSON.stringify({ schemaVersion: 1, id: 'old-v1', name: 'Old V1', plugins: {} }) + '\n';
+    const brokenProfileBytes = '{corrupt-profile-json\n';
+    fs.writeFileSync(v1ProfilePath, v1ProfileBytes, 'utf8');
+    fs.writeFileSync(brokenProfilePath, brokenProfileBytes, 'utf8');
+
+    const v1CorruptList = execStep('U05i10a-v1-and-corrupt-profile-list', [
+      'config', 'profile', 'list', '--json',
+    ], { env: corruptEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.list' });
+    const v1Summary = v1CorruptList.json.data?.profiles?.find((p) => p.id === 'old-v1');
+    const brokenSummary = v1CorruptList.json.data?.profiles?.find((p) => p.id === 'broken');
+    if (v1Summary?.status !== 'invalid' || v1Summary.invalidCode !== 'profileVersionUnsupported'
+      || brokenSummary?.status !== 'invalid' || brokenSummary.invalidCode !== 'profileInvalid'
+      || fs.readFileSync(v1ProfilePath, 'utf8') !== v1ProfileBytes
+      || fs.readFileSync(brokenProfilePath, 'utf8') !== brokenProfileBytes) {
+      throw new AssertionFailure('U05i10a v1/corrupt profiles were not flagged invalid or were modified on disk', {
+        v1Summary,
+        brokenSummary,
+      });
+    }
+
+    const updateV1Refused = execStep('U05i10b-update-v1-refused-no-overwrite', [
+      'config', 'profile', 'update', 'old-v1', '--from', 'current', '--yes', '--json',
+    ], { env: corruptEnv, expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'config.profile.update' });
+    if (!updateV1Refused.json.diagnostics?.some((d) => d.code === 'profileVersionUnsupported')
+      || fs.readFileSync(v1ProfilePath, 'utf8') !== v1ProfileBytes) {
+      throw new AssertionFailure('U05i10b updating v1 profile must block with profileVersionUnsupported without overwriting file', updateV1Refused.json);
+    }
+
+    const corruptStatePath = path.join(corruptProfilesDir, '_state.json');
+    const corruptStateBytes = '{corrupt-state-json\n';
+    fs.writeFileSync(corruptStatePath, corruptStateBytes, 'utf8');
+
+    const corruptStateList = execStep('U05i10c-corrupt-state-list-fail-closed', [
+      'config', 'profile', 'list', '--json',
+    ], { env: corruptEnv, expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'config.profile.list' });
+    if (!corruptStateList.json.diagnostics?.some((d) => d.code === 'profileStateInvalid')
+      || fs.readFileSync(corruptStatePath, 'utf8') !== corruptStateBytes) {
+      throw new AssertionFailure('U05i10c corrupt _state.json list must block with profileStateInvalid without overwriting state', corruptStateList.json);
+    }
+
+    const corruptStatePatch = execStep('U05i10d-corrupt-state-patch-fail-closed', [
+      'plugin', 'config', 'patch', 'ui-local/i18n-probe', '--context', 'user', '--value-stdin', '--json',
+    ], {
+      env: corruptEnv,
+      input: JSON.stringify({ set: { mode: 'fast' } }),
+      expectedExit: 3,
+      expectedStatus: 'blocked',
+      expectedCommand: 'plugin.config.patch',
+    });
+    if (!corruptStatePatch.json.diagnostics?.some((d) => d.code === 'profileStateInvalid')
+      || fs.readFileSync(corruptStatePath, 'utf8') !== corruptStateBytes) {
+      throw new AssertionFailure('U05i10d corrupt _state.json patch must fail closed with profileStateInvalid without overwriting state', corruptStatePatch.json);
+    }
+
+    const resetUnderCorruptState = execStep('U05i10e-reset-succeeds-under-corrupt-state', [
+      'plugin', 'config', 'reset', 'ui-local/i18n-probe', '--context', 'user', '--yes', '--json',
+    ], { env: corruptEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.reset' });
+    if (!resetUnderCorruptState.json.diagnostics?.some((d) => d.code === 'profileAutoSyncSkipped' && d.severity === 'warning')
+      || fs.readFileSync(corruptStatePath, 'utf8') !== corruptStateBytes) {
+      throw new AssertionFailure('U05i10e plugin config reset under corrupt _state.json must exit 0 with profileAutoSyncSkipped warning and preserve state bytes', resetUnderCorruptState.json);
+    }
+
+    const afterResetGet = execStep('U05i10f-verify-local-config-cleared-after-reset', [
+      'plugin', 'config', 'get', 'ui-local/i18n-probe', '--context', 'user', '--json',
+    ], { env: corruptEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.get' });
+    const resetModeField = afterResetGet.json.data?.fields?.find?.((f) => f.key === 'mode');
+    const resetSecretField = afterResetGet.json.data?.fields?.find?.((f) => f.key === 'secretToken');
+    if (resetModeField?.valueState !== 'default' || resetModeField?.effectiveValue !== 'fast'
+      || resetSecretField?.effectiveValue !== null) {
+      throw new AssertionFailure('U05i10f local config was not cleared after reset under corrupt _state.json', afterResetGet.json.data);
     }
 
     // U05j: Offline CLI coverage for `aw proxy show/set/unset` (aw.network-proxy.v1, 0600 file & credential redaction)
