@@ -1,7 +1,7 @@
 interface:
   display_name: "Reflect Agent Skill"
-  short_description: "按三项持久性门槛复盘会话、前置复核后一屏分桶提案并迭代 Skill"
-  default_prompt: "使用 $reflect-agent-skill 基于当前会话复盘相关 Skill，先输出一屏只读三桶提案待我确认。"
+  short_description: "按三项持久性门槛复盘会话、前置复核后分桶白话提案并迭代 Skill"
+  default_prompt: "使用 $reflect-agent-skill 基于当前会话复盘相关 Skill，先输出只读三桶白话提案待我确认。"
 
 policy:
   allow_implicit_invocation: false

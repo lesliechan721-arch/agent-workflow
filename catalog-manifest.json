@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.173",
+  "catalogVersion": "0.1.0-beta.174",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "4f593f07671d21558bc51d21ffe178a86e917930"
+    "sourceHead": "13390dd7565f97dbcfa51c51a3e935325d1cd690"
   },
   "entries": [
     {
@@ -297,7 +297,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.50",
+      "version": "0.1.0-beta.51",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -313,9 +313,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:e143e665c22cddbabd98ee6af22ab46580775a20428c7117b009847f41dd930a",
-      "manifestDigest": "sha256:5eec1475f38dcf59dd6dd49b457946eeecf717e5d437d0af5d9f558695e4097f",
-      "contentDigest": "sha256:be53c571387a3fbcbf51c1968cd1429fbd17b7b2bb6ef626a8c04dd194d766a0"
+      "artifactDigest": "sha256:8fe8b3fb35ee38855da5a7bab73f17cd132824b6508b8239cbf183a73cea8f99",
+      "manifestDigest": "sha256:3116e0c0afc2b6ae14d1a1873b0d87d967126f12a56453387e4dbd579776b668",
+      "contentDigest": "sha256:416fffb710d3dcee0df7b107f1c046123a097698a5666c161f45c03b3e733f1d"
     },
     {
       "name": "agent-subagent",
