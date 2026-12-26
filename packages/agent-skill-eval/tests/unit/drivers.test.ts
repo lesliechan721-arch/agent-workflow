@@ -6,9 +6,9 @@ import { pendingSkills } from '../../src/drivers/events.js';
 import { eventCheck } from '../../src/grader/mechanical.js';
 import { aggregate } from '../../src/grader/results.js';
 import type { EvalDriverEvent } from '../../src/types.js';
-import { fixture, localRun } from './run-helpers.js';
-import { getDriver, getDriverCapabilities } from '../../src/index.js';
-import { redactor, sandbox } from '../../src/runner/environment.js';
+import { fake, fixture, localRun } from './run-helpers.js';
+import { getDriver, getDriverCapabilities, probeAgent } from '../../src/index.js';
+import { redactor, sandbox, type Sandbox } from '../../src/runner/environment.js';
 
 it.skipIf(process.platform === 'win32').each(['codex', 'pi'] as const)(
   'grades only verified native %s expansions without a second read or replaying previous turns', async (driver) => {
@@ -504,6 +504,191 @@ it.skipIf(process.platform === 'win32')(
   },
 );
 
+async function installAcp(box: Sandbox, name: string) {
+  const bin = path.join(box.root, name);
+  await fs.copyFile(fake, bin);
+  await fs.chmod(bin, 0o755);
+  box.env.PATH = box.root + path.delimiter + process.env.PATH;
+  return bin;
+}
+
+const agyArgs = ['acp', '--include-default-customizations=false', '--disable-telemetry'];
+const agySettings = '.gemini/antigravity-cli/settings.json';
+const agyAgent = '.gemini/config/agents/aw-eval-judge.md';
+
+it.skipIf(process.platform === 'win32').each(['judge', 'judge-tool', 'judge-blank', 'judge-noid', 'probe'])(
+  'isolates AGY judge restrictions from the read-only probe (%s)', async mode => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const bin = await installAcp(box, 'agy');
+      vi.stubEnv('PATH', box.env.PATH);
+      vi.stubEnv('HOME', box.home);
+      vi.stubEnv('USERPROFILE', box.home);
+      await fs.writeFile(bin + '.mode', mode);
+      const token = path.join(box.home, '.gemini/antigravity-cli/antigravity-oauth-token');
+      await fs.mkdir(path.dirname(token), { recursive: true });
+      await fs.writeFile(token, 'fixture-oauth-token');
+      if (mode === 'probe') {
+        expect(await probeAgent('acp/agy:fake')).toMatchObject({ ok: true, toolRoundTripOk: true });
+      } else {
+        const result = await judge(
+          { id: 'j', kind: 'judge-rubric', mode: 'zero-tool', criterion: 'grade', evidence: ['mechanical-results'] },
+          { driver: 'acp', acpPreset: 'agy' },
+          { root: box.root, trial: box.cwd, work: box.cwd, checks: [], events: [], allow: true, timeoutMs: 5000 },
+        );
+        expect(result).toMatchObject({
+          actualJudgeSafety: 'advisory', unrestricted: true,
+          ...(mode === 'judge' ? { status: 'pass' } : {
+            status: 'error', code: 'judgeSafetyInsufficient',
+            ...(mode !== 'judge-noid' && { diagnostic: expect.stringContaining('A zero-tool session called a tool.') }),
+          }),
+        });
+      }
+      const request = JSON.parse(await fs.readFile(bin + '.request', 'utf8'));
+      expect(request.home).not.toBe(box.home);
+      expect(request.tokenIntact).toBe(true);
+      expect(() => process.kill(request.pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
+      await expect(fs.stat(request.home)).rejects.toMatchObject({ code: 'ENOENT' });
+      if (mode === 'probe') {
+        expect(request).toMatchObject({ args: agyArgs, settings: null, agent: null });
+      } else {
+        expect(request.args).toEqual([...agyArgs, '--agent', 'aw-eval-judge']);
+        expect(JSON.parse(request.settings)).toEqual({
+          agentMode: '', toolPermission: 'strict', allowNonWorkspaceAccess: false,
+          permissions: { allow: [], ask: [], deny: [
+            'read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)',
+          ] },
+        });
+        expect(request.agent.trimEnd()).toBe(`---
+name: aw-eval-judge
+description: Restricted zero-tool evaluation judge
+tools: []
+excludeDefaultComponents: true
+mainAgent: true
+subagent: false
+---
+Evaluate the provided input strictly according to the user prompt. Do not call any tools.`);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await box.dispose();
+    }
+  },
+);
+
+it.each([
+  'missing', 'HOME', 'USERPROFILE', 'Home', 'UserProfile', 'empty', 'relative',
+  ...(process.platform === 'win32' ? ['no-profile', 'drive-relative', 'root-relative'] : []),
+])('rejects unbound AGY homes before writing or launching (%s)', async mismatch => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const bin = await installAcp(box, 'agy');
+    for (const toolPolicy of ['acp-deny-all', 'zero-tool', 'default'] as const) {
+      const env: NodeJS.ProcessEnv = { ...box.env, PATH: box.root + path.delimiter + path.dirname(process.execPath) };
+      let home = box.home;
+      if (mismatch.endsWith('relative')) {
+        home = path.relative(process.cwd(), box.home);
+        if (path.isAbsolute(home)) continue; // Windows temporary directory on another drive.
+        if (mismatch === 'drive-relative') home = box.home.slice(0, 2) + home;
+        if (mismatch === 'root-relative') home = box.home.slice(2);
+        env.HOME = env.USERPROFILE = home;
+      } else if (mismatch === 'empty') env.USERPROFILE = '';
+      else if (mismatch === 'no-profile') delete env.USERPROFILE;
+      else if (mismatch !== 'missing') env[mismatch] = box.cwd;
+      await expect(getDriver('acp').openSession({
+        cwd: box.cwd, env, acpPreset: 'agy', permissionMode: 'auto', toolPolicy,
+        instructions: 'test', isolation: mismatch === 'missing' ? undefined : { trialHomeDir: home },
+        signal: AbortSignal.timeout(5000),
+      }).then(session => session.close()), toolPolicy).rejects.toMatchObject({
+        code: 'invalidArguments', message: 'Invalid isolated AGY home',
+      });
+      expect(await fs.readdir(box.home)).toEqual([]);
+      expect(await fs.readdir(box.cwd)).toEqual([]);
+      await expect(fs.stat(bin + '.request')).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.skipIf(process.platform === 'win32')('binds a mixed-case Home to the AGY process when USERPROFILE is absent', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const bin = await installAcp(box, 'agy');
+    const env: NodeJS.ProcessEnv = { ...box.env, Home: box.home };
+    delete env.HOME;
+    delete env.USERPROFILE;
+    const session = await getDriver('acp').openSession({
+      cwd: box.cwd, env, isolation: box.isolation, acpPreset: 'agy', permissionMode: 'default',
+      toolPolicy: 'zero-tool', signal: AbortSignal.timeout(5000),
+    });
+    await session.close();
+    expect(JSON.parse(await fs.readFile(bin + '.request', 'utf8'))).toMatchObject({
+      home: box.home, settings: expect.any(String), agent: expect.any(String),
+    });
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.each([agySettings, agyAgent])('never replaces a pre-existing AGY judge file %s', async name => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const bin = await installAcp(box, 'agy');
+    const file = path.join(box.home, name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, 'existing');
+    await expect(getDriver('acp').openSession({
+      cwd: box.cwd, env: box.env, isolation: box.isolation, acpPreset: 'agy', permissionMode: 'default',
+      toolPolicy: 'zero-tool', signal: AbortSignal.timeout(5000),
+    }).then(session => session.close())).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(await fs.readFile(file, 'utf8')).toBe('existing');
+    if (name === agyAgent) await expect(fs.stat(path.join(box.home, agySettings))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.stat(bin + '.request')).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.skipIf(process.platform === 'win32').each(['opencode', 'copilot', 'custom'] as const)(
+  'does not pass AGY restrictions to %s under acp-deny-all', async acpPreset => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const bin = await installAcp(box, acpPreset === 'custom' ? 'custom.mjs' : acpPreset);
+      const session = await getDriver('acp').openSession({
+        cwd: box.cwd, env: box.env, isolation: box.isolation, permissionMode: 'default', acpPreset,
+        acpCommand: acpPreset === 'custom' ? [process.execPath, bin, 'judge'] : undefined,
+        toolPolicy: 'acp-deny-all', signal: AbortSignal.timeout(5000),
+      });
+      expect((await session.close()).cleanupConfirmed).toBe(true);
+      expect(JSON.parse(await fs.readFile(bin + '.request', 'utf8')).args).not.toContain('--agent');
+      await expect(fs.stat(path.join(box.home, '.gemini'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it.each(['zero-tool', 'acp-deny-all'] as const)('cancels even read permissions under %s', async toolPolicy => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const trace = path.join(box.root, 'trace');
+    const session = await getDriver('acp').openSession({
+      cwd: box.cwd, env: box.env, permissionMode: 'auto', sandbox: 'read-only', toolPolicy,
+      acpCommand: [process.execPath, fake, 'deny', trace], signal: AbortSignal.timeout(5000),
+    });
+    try {
+      await Array.fromAsync(session.sendTurn('go'));
+      const reply = JSON.parse((await fs.readFile(trace, 'utf8')).trim().split('\n').at(-1)!);
+      expect(reply).toMatchObject({ id: 'read', result: { outcome: { outcome: 'cancelled' } } });
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
 it('discloses advisory credential risk and never bypasses readonly enforcement', async () => {
   const box = await sandbox(path.resolve('evidence'));
   try {
@@ -988,7 +1173,7 @@ it.each(['switch', 'variants'])('handles ACP %s frames across model, skill and c
         for await (const event of session.sendTurn(JSON.stringify(cost))) events.push(event);
         expect.soft(events.find((e) => e.type === 'usage')?.costUsd).toBe(expected);
         expect.soft(events.flatMap((e) => e.type === 'skill_load' ? [e.skillName] : []))
-          .toEqual(['unnamed', 'by-id', 'by-name', 'by-path']);
+          .toEqual(['unnamed', 'by-id', 'by-name', 'by-path', 'by-kind']);
       }
     } finally {
       await session.close();
@@ -1461,8 +1646,8 @@ it.skipIf(process.platform === 'win32').each(['acp', 'claude'] as const)(
         await Array.fromAsync(session.sendTurn('go'));
         expect(await fs.readdir(box.cwd)).toEqual([]);
         if (driver === 'acp') {
-          expect(JSON.parse(await fs.readFile(bin + '.args', 'utf8')))
-            .toEqual(['acp', '--include-default-customizations=false', '--disable-telemetry']);
+          expect(JSON.parse(await fs.readFile(bin + '.request', 'utf8')))
+            .toMatchObject({ args: agyArgs, settings: null, agent: null });
           expect(await fs.readFile(path.join(box.home, '.gemini/AGENTS.md'), 'utf8')).toBe('subject instructions');
         } else {
           const { args } = JSON.parse(await fs.readFile(bin + '.request', 'utf8'));

@@ -8,19 +8,34 @@ if (process.argv.includes('--version')) {
   console.log('fake-1');
   process.exit(0);
 }
-const [mode, trace] = process.argv[2] === '--acp' ? ['copilot']
-  : path.basename(process.argv[1]) === 'agy' ? ['acp'] : process.argv.slice(2);
+const bin = process.argv[1];
+const name = path.basename(bin);
+const [mode, trace] = name === 'agy' ? [existsSync(bin + '.mode') ? readFileSync(bin + '.mode', 'utf8') : 'acp']
+  : process.argv[2] === '--acp' ? ['copilot'] : process.argv.slice(2);
+if (['agy', 'opencode', 'copilot', 'custom.mjs'].includes(name)) {
+  const home = process.env.HOME;
+  const read = file => existsSync(file) ? readFileSync(file, 'utf8') : null;
+  const gemini = path.join(home, '.gemini');
+  writeFileSync(bin + '.request', JSON.stringify({
+    args: process.argv.slice(2), home, pid: process.pid,
+    ...(name === 'agy' && {
+      settings: read(path.join(gemini, 'antigravity-cli/settings.json')),
+      agent: read(path.join(gemini, 'config/agents/aw-eval-judge.md')),
+      tokenIntact: read(path.join(gemini, 'antigravity-cli/antigravity-oauth-token')) === 'fixture-oauth-token',
+    }),
+  }));
+}
 const send = (data) => {
-  if (path.basename(process.argv[1]) === 'agy')
-    writeFileSync(process.argv[1] + '.args', JSON.stringify(process.argv.slice(2)));
   if (mode === 'acp') process.stdout.write('  \r\n');
   console.log(JSON.stringify({ jsonrpc: '2.0', ...data }));
 };
+const update = (sessionUpdate, fields, sessionId = 's') =>
+  send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } });
 let turn = 0;
 let probePrompt;
 for await (const line of createInterface({ input: process.stdin })) {
   let { id, method, params, result } = JSON.parse(line);
-  if (mode === 'probe') {
+  if (mode === 'probe' || mode === 'deny') {
     const permission = kind => send({
       id: kind, method: 'session/request_permission',
       params: { sessionId: 's', toolCall: { toolCallId: kind, kind },
@@ -37,6 +52,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     if (id === 'read') {
+      if (mode === 'deny') {
+        appendFileSync(trace, line + '\n');
+        send({ id: probePrompt, result: { stopReason: 'end_turn' } });
+        continue;
+      }
       if (result.outcome.outcome !== 'selected' || result.outcome.optionId !== 'once') process.exit(8);
       id = probePrompt;
       method = 'session/prompt';
@@ -53,6 +73,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (mode === 'early-exit') process.exit(5);
     send({ id, error: { code: -32000, message: 'RPC denied password=rpc-canary' } });
     continue;
+  }
+  if (mode === 'compare-foreign' && method === 'session/set_model') {
+    update('tool_call', { toolCallId: 'foreign', kind: 'read' }, 'other');
+  }
+  if (mode === 'tool-' + method) {
+    if (method === 'session/set_model') update('tool_call_update', {}, null);
+    else update('tool_call', { toolCallId: 'early', kind: 'read' });
   }
   if (method === 'initialize') send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
   if (method === 'session/new') {
@@ -79,8 +106,6 @@ for await (const line of createInterface({ input: process.stdin })) {
           { id: 'effort', category: 'thought_level', currentValue: params.configId === 'effort' ? params.value : 'low' },
         ] } : {} });
   if (method !== 'session/prompt') continue;
-  const update = (sessionUpdate, fields) =>
-    send({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate, ...fields } } });
   turn++;
   if (mode === 'acp' && params.prompt[0].text !== 'go' && params.prompt[0].text !== 'again') {
     const text = params.prompt[0].text;
@@ -161,12 +186,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     );
   }
   const call = { toolCallId: 'r', name: 'read_file', args: { Path: '/x/demo/SKILL.md' } };
-  if (mode === 'variants') {
+  if (mode.endsWith('-blank')) {
+    update('tool_call', { toolCallId: 'r', kind: 'read', title: 'Read', rawInput: { name: '' }, status: 'completed' });
+  } else if (mode.endsWith('-noid')) {
+    update('tool_call', { kind: 'read', title: 'Read', status: 'completed' });
+  } else if (mode === 'variants') {
     for (const [toolCallId, fields] of Object.entries([
       { rawInput: { skill: 'org:unnamed' }, title: 'Load skill' },
       { name: 'skill', rawInput: { id: 'by-id' } },
       { name: 'skill', rawInput: { name: 'by-name' } },
       { name: 'read', rawInput: { filePath: '/x/by-path/SKILL.md' } },
+      { name: '', rawInput: { name: '', filePath: '/x/by-kind/SKILL.md' }, kind: 'read' },
     ])) update('tool_call', { toolCallId, ...fields, status: 'completed' });
     update('usage_update', { cost: JSON.parse(params.prompt[0].text) });
   } else if (mode === 'compound') {
@@ -187,7 +217,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     update('tool_call', { ...call, toolCallId: 'bad', args: { Path: '/x/missing/SKILL.md' } });
     update('tool_call_update', { toolCallId: 'bad', status: 'failed' });
     update('tool_call_update', { toolCallId: 'r', status: 'completed' });
-  } else if (mode !== 'judge') {
+  } else if (mode !== 'judge' && mode !== 'compare' && mode !== 'compare-foreign' && !mode.startsWith('tool-')) {
     if (turn === 1) update('tool_call', call);
     update('tool_call_update', { ...call, status: 'completed', rawOutput: 'done' });
   }
@@ -198,9 +228,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       text:
         mode === 'acp'
           ? '中文\u2028one\u2029two'
-          : mode === 'judge'
+          : mode.startsWith('judge')
             ? '{"verdict":"pass","score":1,"evidence":"ok"}'
-            : 'next? Bearer secret-long-abcdef',
+            : mode.startsWith('compare')
+              ? '{"winner":"tie","rationale":"equal","keyDifferences":[]}'
+              : 'next? Bearer secret-long-abcdef',
     },
   });
   send({

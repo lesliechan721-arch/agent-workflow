@@ -18,6 +18,42 @@ export const acpCommands = {
 export type AcpSelect = (configId: string, value: string) => Promise<unknown>;
 type ConfigOption = { category?: string; id?: string; currentValue?: unknown };
 
+async function prepareAgyHome(request: EvalSessionRequest, files: Record<string, string>) {
+  const home = request.isolation?.trialHomeDir;
+  const windows = process.platform === 'win32';
+  const env = { ...request.env };
+  const matches = (key: RegExp, required: boolean) => {
+    const aliases = Object.keys(env).filter(name => key.test(name));
+    return (!required || aliases.length > 0) && aliases.every(name => env[name] === home);
+  };
+  ensure(home && path.isAbsolute(home) && (!windows || /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(home)) &&
+    matches(/^home$/i, true) && matches(/^userprofile$/i, windows), 'isolated AGY home');
+
+  const created: string[] = [];
+  try {
+    for (const [name, content] of Object.entries(files)) {
+      const file = await safePath(home, name);
+      await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      const handle = await fs.open(file, 'wx', 0o600);
+      created.push(file);
+      try {
+        await handle.writeFile(content);
+      } finally {
+        await handle.close();
+      }
+    }
+  } catch (error) {
+    await Promise.allSettled(created.map(file => fs.unlink(file)));
+    throw error;
+  }
+  env.HOME = home;
+  return env;
+}
+
+function isToolUpdate(type: unknown) {
+  return type === 'tool_call' || type === 'tool_call_update';
+}
+
 function confirmedModel(reply: {
   configOptions?: ConfigOption[];
   models?: { currentModelId?: unknown };
@@ -40,23 +76,45 @@ export async function acpSession(
   const scrub = request.scrub ?? redactor();
   const preset = resolveAcpPreset(request);
   const profile = getDriverCapabilities({ driver: 'acp', acpPreset: preset });
-  if (profile.instructionsInjection === 'native' && request.instructions && request.sandbox !== 'read-only' &&
-      (!request.toolPolicy || request.toolPolicy === 'default')) {
-    const home = request.isolation?.trialHomeDir;
-    ensure(home && home === request.env.HOME, 'isolated AGY home');
-    const file = await safePath(home, '.gemini/AGENTS.md');
-    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    await fs.writeFile(file, request.instructions, { flag: 'wx', mode: 0o600 });
-  }
+  const denyTools = request.toolPolicy === 'acp-deny-all' || request.toolPolicy === 'zero-tool';
   const command = preset === 'custom' ? request.acpCommand : acpCommands[preset];
   ensure(command?.length, 'custom ACP command');
+  const args = [...command];
+  let env = request.env;
+  if (preset === 'agy' && denyTools) {
+    const settings = JSON.stringify({
+      agentMode: '',
+      toolPermission: 'strict',
+      allowNonWorkspaceAccess: false,
+      permissions: {
+        allow: [],
+        ask: [],
+        deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'],
+      },
+    });
+    const agent = `---
+name: aw-eval-judge
+description: Restricted zero-tool evaluation judge
+tools: []
+excludeDefaultComponents: true
+mainAgent: true
+subagent: false
+---
+Evaluate the provided input strictly according to the user prompt. Do not call any tools.
+`;
+    env = await prepareAgyHome(request, {
+      '.gemini/antigravity-cli/settings.json': settings,
+      '.gemini/config/agents/aw-eval-judge.md': agent,
+    });
+    args.push('--agent', 'aw-eval-judge');
+  } else if (profile.instructionsInjection === 'native' && request.instructions && request.sandbox !== 'read-only' &&
+      (!request.toolPolicy || request.toolPolicy === 'default')) {
+    env = await prepareAgyHome(request, { '.gemini/AGENTS.md': request.instructions });
+  }
+  args.push(...(request.extraArgs ?? []));
   const shared = preset === 'custom' ||
     (preset === 'copilot' && request.env.HOME !== request.isolation?.trialHomeDir);
-  const channel = await connect(
-    [...command, ...(request.extraArgs ?? [])],
-    request,
-    request.scrub,
-  );
+  const channel = await connect(args, { ...request, env }, request.scrub);
   async function failed(error: unknown): Promise<EvalError> {
     const closed = await channel.close();
     const code = !closed.cleanupConfirmed ? 'processCleanupUnconfirmed'
@@ -79,7 +137,7 @@ export async function acpSession(
       ensure(msg?.jsonrpc === '2.0', 'ACP envelope');
       if (msg.method && msg.id !== undefined) {
         if (msg.method === 'session/request_permission') {
-          const allowed = request.toolPolicy !== 'acp-deny-all' && (request.sandbox === 'read-only'
+          const allowed = !denyTools && (request.sandbox === 'read-only'
             ? msg.params?.toolCall?.kind === 'read'
             : request.permissionMode === 'auto');
           const option = allowed && Array.isArray(msg.params?.options) &&
@@ -104,8 +162,13 @@ export async function acpSession(
       }
     }
   }
-  async function rpc(method: string, params: object) {
-    for await (const msg of exchange(method, params)) if (msg.result) return msg.result;
+  async function rpc(method: string, params: Record<string, unknown>) {
+    for await (const msg of exchange(method, params)) {
+      if (msg.result) return msg.result;
+      if (denyTools && isToolUpdate(msg.update?.sessionUpdate) &&
+          (!params.sessionId || !msg.session || msg.session === params.sessionId))
+        throw new EvalError('judgeSafetyInsufficient', 'ACP reported tool use during setup. Choose an enforced agent.');
+    }
   }
   try {
     const init = await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} });
@@ -200,15 +263,14 @@ export async function acpSession(
               yield { type: thinking ? 'thinking_delta' : 'text_delta', text, turnIndex };
             } else if (u.sessionUpdate === 'usage_update') {
               tokens = { ...tokens, ...usage(u.usage ?? u, 'acp') };
-            } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+            } else if (isToolUpdate(u.sessionUpdate)) {
               const callId = u.toolCallId;
-              const name =
-                u.name ??
-                (typeof u.rawInput?.skill === 'string' ? 'skill' : u.rawInput?.name) ??
-                calls.get(callId) ??
-                (u.kind === 'read' ? 'read_file' : (u.title ?? u.kind));
+              const name = [
+                u.name, typeof u.rawInput?.skill === 'string' ? 'skill' : u.rawInput?.name,
+                calls.get(callId), u.kind === 'read' ? 'read_file' : u.title, u.kind,
+              ].find(value => typeof value === 'string' && value.trim());
               const args = u.args ?? u.rawInput?.args ?? u.rawInput ?? { path: u.locations?.[0]?.path };
-              if (!name || !callId) {
+              if (!name || typeof callId !== 'string' || !callId.trim()) {
                 complete = false;
                 continue;
               }
