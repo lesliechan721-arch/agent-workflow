@@ -1,12 +1,14 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useAnchoredPopup } from '../../components/CustomSelect.tsx';
+import { getMessages } from '../../i18n/messages.ts';
 import { Icon } from '../../components/Icons.tsx';
 import type { UiLocale } from '../../types.ts';
 import { deepEqual, isRecord, resolveObjectProperties, validateSchemaValue } from './configEngine.ts';
 import { getConfigMessages } from './configMessages.ts';
 import type { ConfigLayerSelection, ConfigObject, ConfigSchemaField } from './configTypes.ts';
+import { MASK, redact } from './structuredDiff.ts';
 import styles from './ConfigWorkspace.module.css';
-
-export const MASK = '[redacted]';
 
 export interface JsonLayer {
   id: ConfigLayerSelection;
@@ -23,7 +25,9 @@ export interface JsonChange {
 interface Props {
   locale: UiLocale;
   current: JsonLayer;
-  layers?: JsonLayer[];
+  layers: JsonLayer[];
+  complete: boolean;
+  onOpenJson?: () => void;
   profile?: boolean;
   disabled: boolean;
   onEdit: (changes: JsonChange[]) => void;
@@ -59,43 +63,111 @@ function matchesShape(field: ConfigSchemaField, value: unknown, shared: boolean)
 
 function display(layer: JsonLayer): ConfigObject {
   return Object.fromEntries(Object.entries(layer.values).map(([key, value]) =>
-    [key, layer.fields[key]?.sensitive && value != null ? MASK : value]));
+    [key, layer.fields[key] ? redact(value, layer.fields[key]) : MASK]));
 }
 
-export function ConfigJsonEditor({ locale, current, layers, profile, disabled, onEdit, onInvalid, children, actions }: Props) {
+function displayAll(layers: JsonLayer[]) {
+  return Object.fromEntries(layers.map(layer => [layer.title, display(layer)]));
+}
+
+function JsonCopyActions({ locale, current, layers, complete, disabled }: Pick<Props,
+  'locale' | 'current' | 'layers' | 'complete' | 'disabled'>) {
+  const m = getConfigMessages(locale);
+  const { trigger, panel, host, id, open, close } = useAnchoredPopup(220);
+  const [feedback, setFeedback] = useState('');
+  const attempt = useRef(0);
+  const timer = useRef<number>(undefined);
+  const last = useRef(false);
+
+  useEffect(() => () => {
+    attempt.current++;
+    window.clearTimeout(timer.current);
+  }, []);
+  useLayoutEffect(() => {
+    const items = panel.current?.querySelectorAll<HTMLButtonElement>('button:enabled');
+    if (host && items) items[last.current ? items.length - 1 : 0]?.focus();
+  }, [host, panel]);
+
+  async function copy(value: ConfigObject) {
+    const request = ++attempt.current;
+    window.clearTimeout(timer.current);
+    let message: string;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(value, null, 2));
+      message = getMessages(locale).copied;
+    } catch {
+      message = m.copyError;
+    }
+    if (request !== attempt.current) return;
+    setFeedback(message);
+    timer.current = window.setTimeout(() => setFeedback(''), 2000);
+  }
+
+  return <>
+    <button type="button" className="btn btn-quiet" disabled={disabled} onClick={() => void copy(display(current))}>
+      <Icon name="copy" size="xs" />{m.copyCurrent}
+    </button>
+    <button type="button" className="btn btn-quiet" ref={trigger} disabled={disabled}
+      aria-haspopup="menu" aria-expanded={!!host} aria-controls={host ? id : undefined}
+      onClick={() => { last.current = false; if (host) close(); else open(); }}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        event.preventDefault();
+        last.current = event.key === 'ArrowUp';
+        open();
+      }}>
+      {m.copyByLayer}<Icon name="chevronDown" size="xs" />
+    </button>
+    {feedback && <span role="status" className="field-hint">{feedback}</span>}
+    {host && createPortal(
+      <div className={styles.copyMenu} popover="manual" ref={panel} id={id} role="menu" aria-label={m.copyByLayer}
+        onKeyDown={event => {
+          if (event.key === 'Tab') return close(false);
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'));
+          const index = items.findIndex(item => item === event.target);
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+            : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+          items[next]?.focus();
+        }}>
+        {layers.map(layer => <button role="menuitem" type="button" key={layer.id} tabIndex={-1}
+          onClick={() => { close(); void copy(display(layer)); }}>{layer.title}</button>)}
+        <button role="menuitem" type="button" tabIndex={-1} disabled={!complete}
+          onClick={() => { close(); void copy(displayAll(layers)); }}>{m.allLayers}</button>
+        {!complete && <small>{m.copyIncomplete}</small>}
+      </div>, host)}
+  </>;
+}
+
+export function ConfigJsonEditor({ locale, current, layers, complete, profile, onOpenJson, disabled, onEdit, onInvalid, children, actions }: Props) {
   const m = getConfigMessages(locale);
   const [mode, setMode] = useState<'form' | 'current' | 'all'>('form');
-  const [feedback, setFeedback] = useState('');
   const [buffer, setBuffer] = useState<{ text: string; valid: ConfigObject; error?: string }>();
-  const all = mode === 'all' && !!layers;
+  const all = mode === 'all' && complete;
   const visible = all ? layers : [current];
-  const document = all ? Object.fromEntries(visible.map(l => [l.title, display(l)])) : display(current);
-  const formatted = JSON.stringify(document, null, 2);
+  const document = mode === 'form' ? {} : all ? displayAll(layers) : display(current);
   useEffect(() => () => onInvalid(false), [onInvalid]);
 
   function select(next: typeof mode) {
     setBuffer(undefined);
     onInvalid(false);
+    if (next === 'current') onOpenJson?.();
     setMode(next);
-    setFeedback('');
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(formatted);
-      setFeedback(m.copiedJson);
-    } catch {
-      setFeedback(m.copyError);
-    }
   }
 
   function edit(text: string) {
     if (disabled) return;
-    setFeedback('');
     const valid = buffer?.valid ?? document;
     function reject(error: string) {
       onInvalid(true);
-      setBuffer({ text, valid, error });
+      // Malformed pastes have no parsed record. Hide even an unterminated secret string.
+      const safe = text.replace(/("(?:[^"\\]|\\.)*")(\s*:\s*)"(?:[^"\\]|\\.)*"?/g, (pair, name, separator) => {
+        let key: string;
+        try { key = JSON.parse(name); } catch { return pair; }
+        return visible.some(layer => layer.fields[key]?.sensitive) ? name + separator + JSON.stringify(MASK) : pair;
+      });
+      setBuffer({ text: safe, valid, error });
     }
     let parsed: unknown;
     try {
@@ -160,22 +232,20 @@ export function ConfigJsonEditor({ locale, current, layers, profile, disabled, o
           <button type="button" className="seg-btn" aria-pressed={mode !== 'form'} disabled={disabled}
             onClick={() => select('current')}>JSON</button>
         </div>
-        <button type="button" className="btn btn-quiet" disabled={!!buffer?.error} onClick={() => void copy()}>
-          <Icon name="copy" size="xs" />{m.copyJson}
-        </button>
+        {mode !== 'form' && <JsonCopyActions locale={locale} current={current} layers={layers}
+          complete={complete} disabled={!!buffer?.error} />}
         {actions}
       </div>
     </div>
-    {feedback && <p role="status" className="field-hint">{feedback}</p>}
     {mode === 'form' ? children : <div className={styles.json}>
       {!profile && <div className="segmented">
         <button type="button" className="seg-btn" aria-pressed={!all} disabled={disabled}
           onClick={() => select('current')}>{m.currentLayer}</button>
-        <button type="button" className="seg-btn" aria-pressed={all} disabled={disabled || !layers}
+        <button type="button" className="seg-btn" aria-pressed={all} disabled={disabled || !complete}
           onClick={() => select('all')}>{m.allLayers}</button>
       </div>}
       <textarea aria-label={m.editJson} autoComplete="off" spellCheck={false} disabled={disabled}
-        aria-invalid={!!buffer?.error} value={buffer?.text ?? formatted} onChange={e => edit(e.target.value)} />
+        aria-invalid={!!buffer?.error} value={buffer?.text ?? JSON.stringify(document, null, 2)} onChange={e => edit(e.target.value)} />
       <small className="field-hint">{profile ? m.profileHint : m.jsonHint}</small>
       {buffer?.error && <div role="alert" className={styles.fieldError}>{buffer.error}
         <button type="button" className={styles.textAction} onClick={() => select(mode)}>{m.jsonRecover}</button>

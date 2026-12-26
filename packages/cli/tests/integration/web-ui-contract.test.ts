@@ -126,3 +126,20 @@ it('preflights target and config changes without acquiring the AW_HOME mutation 
     expect(await fs.pathExists(path.join(layout.awHomeDir, name))).toBe(false);
   }
 });
+
+it('previews the implicit active profile without a mutation lock or profile files', async () => {
+  const { layout } = getCurrentSourceTestIsolation();
+  const locked: string[] = [];
+  setProcessLockTestHooksForTests({ afterStagePrepared(dir) { locked.push(dir); } });
+  try {
+    const profile = ['config', 'profile'];
+    expect((await json([...profile, 'list'])).data).toMatchObject({ activeProfileId: 'default',
+      profiles: [{ id: 'default', active: true, isImplicitDefault: true, changedFieldCount: 0 }] });
+    expect((await json([...profile, 'show', 'default'])).data).toMatchObject({ document: { schemaVersion: 2, plugins: {} } });
+    expect((await json([...profile, 'diff', 'default', '--from', 'current'])).data).toMatchObject({ isActiveTarget: true, diffs: [] });
+    expect((await json([...profile, 'update', 'default', '--from', 'current', '--dry-run'])).data)
+      .toMatchObject({ isActiveTarget: true, dryRun: true, confirmation: { required: true, provided: false } });
+  } finally { setProcessLockTestHooksForTests(undefined); }
+  expect(locked.filter(dir => dir.includes('aw-home-mutation.lock'))).toEqual([]);
+  expect(await fs.pathExists(path.join(layout.awHomeDir, 'config-profiles'))).toBe(false);
+});

@@ -2,7 +2,7 @@ import { assertCommandPackageMaintenance, assertNoHostOutputs } from '../lifecyc
 import { installedPackage } from './lifecycle-command-package.js';
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges, MANAGED_COMMAND_RECOVERY_HINT } from '../output/managed-command-review-text.js';
 import { projectManagedCommandRecovery, type CommandResult, type Confirmation, type NextAction } from '../output/public-result.js';
-import { reportCliPhase } from '../output/model.js';
+import { reportPackageProgress, reportCliPhase } from '../output/model.js';
 
 import { canonicalizeIdentityValue, getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
 
@@ -202,16 +202,22 @@ async function syncPackage(options: {
             if (canonicalizeIdentityValue(await inspectManagedCommandRouteChanges(reviewInput)) !== canonicalizeIdentityValue(routeReview)) {
               throw new ManagedCommandError('operationReviewStale', 'The visible permission impact changed. Review the package again.');
             }
+            reportPackageProgress(context.reporter, selector, 'pending');
+            reportPackageProgress(context.reporter, selector, 'start');
             try {
-              void Promise.resolve(context.reporter.event({ type: 'package:publish', data: { pluginId: currentPlugin.pluginId } }))
-                .catch(() => undefined);
-            } catch { /* Progress is observational. */ }
-            const synced = await publishPreparedManagedCommandPackage({ ...prepare, plugin: currentPlugin, candidate });
-            const { id } = synced;
-            receipt.errors.push(...synced.errors);
-            receipt.recoveryActions.push(...synced.recoveryActions);
-            receipt.changes.push({ kind: 'package', id, action: candidate.expectedPackage ? 'updated' : 'created' });
-            receipt.packages.push(await readManagedCommandPackageView(id, context.env));
+              const synced = await publishPreparedManagedCommandPackage({ ...prepare, plugin: currentPlugin, candidate });
+              const { id } = synced;
+              receipt.errors.push(...synced.errors);
+              receipt.recoveryActions.push(...synced.recoveryActions);
+              receipt.changes.push({ kind: 'package', id, action: candidate.expectedPackage ? 'updated' : 'created' });
+              const view = await readManagedCommandPackageView(id, context.env);
+              receipt.packages.push(view);
+              const problem = synced.errors[0] ?? view.errors[0];
+              reportPackageProgress(context.reporter, selector, problem ? 'failure' : 'success', problem?.code);
+            } catch (error) {
+              reportPackageProgress(context.reporter, selector, 'failure', 'commandPackageApplyFailed');
+              throw error;
+            }
           } });
         } catch (error) {
           if (found || context.signal?.aborted) throw error;

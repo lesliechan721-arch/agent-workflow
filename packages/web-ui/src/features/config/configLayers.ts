@@ -1,8 +1,8 @@
 import { TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
-import type { ConfigProfileLayerPatchDto, MultiLayerConfigPatchPayload, UiLocale } from '../../types.ts';
+import type { MultiLayerConfigPatchPayload, UiLocale } from '../../types.ts';
 import { buildConfigPatch, isStoredInCurrentLayer, validateDraftFields } from './configEngine.ts';
 import { clearRecordPrefix, collectActiveKvPaths, pruneRecordToActivePaths } from './ConfigFormBody.tsx';
-import { MASK } from './ConfigJsonEditor.tsx';
+import { MASK, redact } from './structuredDiff.ts';
 import { getConfigMessages } from './configMessages.ts';
 import type { ConfigFieldEntry, ConfigLayerSelection, ConfigObject, ConfigSchemaData, ConfigSchemaField, SensitiveDraftState } from './configTypes.ts';
 import type { KvFieldErrorKind, KvRowItem } from './FieldRenderers.tsx';
@@ -119,10 +119,10 @@ export type Layer = ReturnType<typeof projectLayer>;
 export function redactedLayers(changed: Layer[]): MultiLayerConfigPatchPayload['layers'] {
   const layers: MultiLayerConfigPatchPayload['layers'] = {};
   for (const { id, fields, patch } of changed) {
-    const part: ConfigProfileLayerPatchDto = {};
+    const part: NonNullable<MultiLayerConfigPatchPayload['layers']['common']> = {};
     if (Object.keys(patch.set).length) {
       part.set = Object.fromEntries(Object.entries(patch.set).map(([key, v]) =>
-        [key, fields[key]?.sensitive ? MASK : v]));
+        [key, redact(v, fields[key])]));
     }
     if (patch.unset.length) part.unset = patch.unset;
     if (id === 'all') layers.common = part;

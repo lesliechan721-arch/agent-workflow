@@ -17,7 +17,8 @@ import { AgentsView } from './features/agents/AgentsView.tsx';
 import { TokenGate } from './features/auth/TokenGate.tsx';
 import { getConfigMessages } from './features/config/configMessages.ts';
 import { Diagnostics, TechnicalDetails } from './features/lifecycle/OperationFeedback.tsx';
-import { UpdateWizardModal, upgradable, updateSummary } from './features/lifecycle/UpdateWizardModal.tsx';
+import { StartupAttentionModal } from './features/lifecycle/StartupAttentionModal.tsx';
+import { attentionSummary, updateSummary } from './features/lifecycle/attention.ts';
 import { useStartupUpdates } from './features/lifecycle/useStartupUpdates.ts';
 import { OperationProgressModal, type PendingOperationSpec } from './features/lifecycle/OperationProgressModal.tsx';
 import { OnboardingFlow } from './features/onboarding/OnboardingFlow.tsx';
@@ -176,6 +177,24 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   const activeContextProjectRoot = bootstrap?.activeProjectRoot ?? null;
   const activeContext = useMemo(() => workContext(activeContextProjectRoot), [activeContextProjectRoot]);
+  const [profileRevision, refreshProfile] = useState(0);
+  const [activeProfileName, setActiveProfileName] = useState<string>();
+  useEffect(() => {
+    setActiveProfileName(undefined);
+    if (!route || sessionState !== 'active') return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const { result } = await apiClient.listProfiles(contextRefToQuery(activeContext), locale, controller.signal);
+        if (controller.signal.aborted || result.status !== 'success') return;
+        const profile = result.data.profiles.find(item => item.active);
+        if (profile && profile.status !== 'invalid') setActiveProfileName(profile.name);
+      } catch {
+        // An unavailable profile must never prevent local configuration recovery.
+      }
+    })();
+    return () => controller.abort();
+  }, [route, sessionState, apiClient, activeContext, locale, profileRevision]);
   const latestActiveContextRef = useRef<ActiveWorkContextRef>(activeContext);
   latestActiveContextRef.current = activeContext;
 
@@ -318,6 +337,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, [apiClient]);
 
   const loadSources = useCallback(async (signal?: AbortSignal) => {
+    let fresh: SourceStatusEntry[] | undefined;
     await controllers.current?.sources.run((requestSignal) => {
       setSourcesLoading(true);
       setSourcesKey(previous => previous === catalogKey ? previous : undefined);
@@ -326,7 +346,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       signal,
       onSuccess: (res) => {
         setCommands(res.commands ?? []);
-        setSources(res.result.data.sources ?? []);
+        fresh = res.result.data.sources ?? [];
+        setSources(fresh);
         setPrimarySourceId(res.result.data.primarySourceId);
         setSourcesStatusMeta({
           status: res.result.status,
@@ -352,6 +373,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         setSourcesLoading(false);
       },
     });
+    return fresh;
   }, [apiClient, catalogKey]);
 
   useEffect(() => {
@@ -387,29 +409,53 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     [effectivePluginItems, effectivePluginStatus, activeScope, effectivePluginStatusMeta],
   );
 
-  const { epoch, updates, invalidate, activated, checkAll, incomplete } = useStartupUpdates(apiClient, sources, Boolean(
+  const pluginDisplayNames = useMemo(
+    () => new Map(pluginSummaries.map(p => [p.item.pluginId, p.displayName])),
+    [pluginSummaries],
+  );
+
+  const { epoch, updates, matchingUpdates, invalidate, activated, checkAll, incomplete } = useStartupUpdates(apiClient, sources, Boolean(
     token && bootstrap && sourcesCurrent && sourcesStatusMeta && sessionState === 'active',
-  ));
-  const available = upgradable(pluginSummaries);
-  const canPresent = Boolean(bootstrap && targetsLoaded && updates && (!pluginsContextStale || currentLoadError)
-    && (updates.length || available.length) && !pendingOp && !pendingAppNav && !addProjectOpen
+  ), activeContextProjectRoot);
+  const attention = attentionSummary(pluginSummaries, pluginStatusUnreadable);
+  const hasAttention = !!(updates?.length || attention.upgrades || attention.issues);
+  const canPresent = Boolean(bootstrap && targetsLoaded && sourcesCurrent && updates && !pluginsLoading && (!pluginsContextStale || currentLoadError)
+    && hasAttention && !pendingOp && !pendingAppNav && !addProjectOpen
     && !route && !syncOpen && !checking && !quitOpen && !selectedUnavailable && activeNav === 'plugins');
   useEffect(() => {
-    if (wizard === 'auto' && canPresent) setWizard('open');
-  }, [wizard, canPresent]);
+    setWizard('auto');
+    setChecking(false);
+  }, [activeContextProjectRoot]);
 
   useEffect(() => {
     if (!checking || !updates || pluginsLoading || pluginsContextStale && !currentLoadError) return;
     setChecking(false);
-    if (updates.length || available.length) setWizard('auto');
-    else showToast(incomplete || currentLoadError || pluginStatusUnreadable ? m.checkIncomplete : m.upToDate);
-  }, [checking, updates, pluginsLoading, pluginsContextStale, currentLoadError, available.length, incomplete, pluginStatusUnreadable, m, showToast]);
+    if (hasAttention) setWizard('auto');
+    else showToast(incomplete || currentLoadError ? m.checkIncomplete : m.upToDate);
+  }, [checking, updates, pluginsLoading, pluginsContextStale, currentLoadError, hasAttention, incomplete, m, showToast]);
 
   async function refreshUpdates() {
-    const [fresh] = await Promise.all([loadPlugins(), loadSources()]);
-    if (!fresh?.list.result.data.items || !fresh.status.result.data.inventory || fresh.list.result.status !== 'success' ||
-      isPluginStatusUnreadable(fresh.status.result.data, fresh.status.result)) return;
-    return buildPluginSummaries(fresh.list.result.data.items ?? [], fresh.status.result.data, activeScope, fresh.status.result);
+    const [fresh, entries] = await Promise.all([loadPlugins(), loadSources()]);
+    if (!fresh?.list.result.data.items || fresh.list.result.status !== 'success' || !entries) return;
+    const summaries = buildPluginSummaries(fresh.list.result.data.items, fresh.status.result.data, activeScope, fresh.status.result);
+    return {
+      attention: attentionSummary(summaries, isPluginStatusUnreadable(fresh.status.result.data, fresh.status.result)),
+      updates: matchingUpdates(entries) ?? [],
+    };
+  }
+
+  function resolveIssue(pluginId: string, code?: string) {
+    setWizard('later');
+    setSyncOpen(false);
+    setPendingOp(null);
+    const plugin = pluginSummaries.find(p => p.item.pluginId === pluginId);
+    if (!plugin || ['targetsNotConfigured', 'localTargetsRequired', 'noTargetsEnabled', 'targetUnavailable'].includes(code ?? '')) {
+      guardConfigLeave({ kind: 'nav', nav: 'agents' });
+    } else openPlugin(plugin);
+  }
+
+  async function refreshOperation() {
+    await Promise.all([loadPlugins(), loadSources(), loadTargets()]);
   }
 
   const applySnapshot = useCallback((snapshot: UiStateSnapshot): void => {
@@ -823,7 +869,11 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                 if (route.destination === 'install') setRoute({ ...route, destination: 'overview' });
                 setPendingOp(operation);
               }}
-              onSaved={() => showToast(getMessages(latestLocaleRef.current).outcomeSuccess)}
+              activeProfileName={activeProfileName}
+              onSaved={() => {
+                refreshProfile(n => n + 1);
+                showToast(getMessages(latestLocaleRef.current).outcomeSuccess);
+              }}
               onRefreshPlugins={async () => { await loadPlugins(); }}
               onDirtyChange={setConfigDirty} onBusyChange={handleConfigBusy} resetSignal={configResetKey}
             />
@@ -840,7 +890,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               }}
               updates={wizard === 'later' && canPresent && (
                 <div className="notice-line">
-                  <span className="notice-line-main"><Icon name="refresh" size="sm" />{updateSummary(locale, updates?.length ?? 0, available.length)}</span>
+                  <span className="notice-line-main"><Icon name="refresh" size="sm" />{updateSummary(locale, updates?.length ?? 0, attention)}</span>
                   <button type="button" className="notice-action" onClick={() => setWizard('open')}>{m.viewUpdates}</button>
                 </div>
               )}
@@ -901,7 +951,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         </main>
       </div>
 
-      {syncOpen && <SyncAllModal summaries={pluginSummaries} activeContext={activeContext} project={activeProject?.label}
+      {syncOpen && <SyncAllModal pluginDisplayNames={pluginDisplayNames}
+        onResolve={resolveIssue} onRefresh={refreshOperation} updates={updates ?? []} summaries={pluginSummaries} activeContext={activeContext} project={activeProject?.label}
         apiClient={apiClient} locale={locale} onClose={() => setSyncOpen(false)} onExecutingChange={handleOperationBusy}
         onCompleted={async () => { await loadPlugins(); }} />}
 
@@ -918,14 +969,17 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         }}
       />
 
-      {wizard === 'open' && (
-        <UpdateWizardModal locale={locale} apiClient={apiClient} activeContext={activeContext}
-          updates={updates ?? []} plugins={available} onBusyChange={handleOperationBusy}
+      {(wizard === 'open' || (wizard === 'auto' && canPresent)) && (
+        <StartupAttentionModal pluginDisplayNames={pluginDisplayNames}
+          key={activeContextKey} locale={locale} apiClient={apiClient} activeContext={activeContext}
+          automatic={wizard === 'auto'} onPresent={() => setWizard('open')} onResolve={resolveIssue}
+          updates={updates ?? []} attention={attention} onBusyChange={handleOperationBusy}
           onActivated={activated} onRefresh={refreshUpdates} onClose={() => setWizard('later')} />
       )}
 
       <OperationProgressModal
-        operation={pendingOp}
+        pluginDisplayNames={pluginDisplayNames}
+        operation={pendingOp} onResolve={resolveIssue} onRefresh={refreshOperation}
         onStart={pendingOp?.kind === 'source' || (pendingOp?.kind === 'lifecycle' && pendingOp.request.refresh) ? invalidate : undefined}
         locale={locale}
         apiClient={apiClient}

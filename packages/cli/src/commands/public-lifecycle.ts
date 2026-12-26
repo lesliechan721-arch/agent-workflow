@@ -12,7 +12,7 @@ import type { PublicResultCommandId } from '../output/public-command-ids.js';
 import { createCommandExecutionContext } from './runtime.js';
 import { commandResult, type CommandResult, type PublicCommandProducerResult } from '../output/public-result.js';
 import { buildConfirmationRetryAction } from '../output/confirmation-retry.js';
-import { createLifecycleData, emptyLifecycleChanges, type LifecycleData, publicDiagnostic, receiptResult, mergeProducerResults, projectLifecycleNode } from './public-lifecycle-result.js';
+import { projectPlanReadiness, createLifecycleData, emptyLifecycleChanges, type LifecycleData, publicDiagnostic, receiptResult, mergeProducerResults, projectLifecycleNode } from './public-lifecycle-result.js';
 import { projectRootTarget } from '../lifecycle/status-evaluator.js';
 import { deriveReceiptRecoveryFrontier, deriveRecoveryFrontier, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
 import { addRequirements, intentRemove, intentReceipt, selectsCatalogPluginKind } from './intent-command.js';
@@ -38,7 +38,7 @@ import { deletePluginConfigStore } from '../utils/plugin-config.js';
 import { parseScriptTimeoutMs } from './options.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
 import type { RecoveryReceipt, RecoveryTarget } from '../recovery/receipt.js';
-import { readJointDemand, deriveJointDemand } from '../recovery/joint-demand.js';
+import { readJointDemand, deriveJointDemand, type JointRootTarget } from '../recovery/joint-demand.js';
 import { deriveConfirmation, type ConfirmationPlan } from '../lifecycle/confirmation.js';
 import { planSourceActivation, type SourceActivationEvidence, type SourceActivationNode } from '../lifecycle/action-planner.js';
 import { isInstallConfigBlocked } from '../utils/plugin-config-diagnostics.js';
@@ -52,6 +52,7 @@ export interface PublicLifecycleOptions {
   only?: string; yes?: boolean; force?: boolean; keepDependencies?: boolean; deleteConfig?: boolean;
   refresh?: boolean; rebuild?: boolean; all?: boolean; scriptTimeout?: number | string; scriptTimeoutMs?: number;
   explicitJson?: boolean; dryRun?: boolean;
+  onInstallPlan?: RebuildCommandRuntime['onInstallPlan'];
 }
 
 export function lifecycleArgumentError(command: PublicResultCommandId, code: string, message: string, field?: string): CommandResult<LifecycleData> {
@@ -94,7 +95,9 @@ async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[
   for (const plugin of plugins) {
     const parsed = parsePluginId(plugin);
     if (parsed.sourceId) selected.add(parsed.sourceId);
-    else {
+    // Without a source operation the desired provider graph resolves short
+    // names. An unrelated inactive Catalog cannot make that binding ambiguous.
+    else if (refresh || fetchMissing) {
       const matches = catalog.catalog.sources.filter((source) => source.resolution?.manifest.entries.some((entry) => entry.name === parsed.pluginName));
       if (matches.length === 1 && catalog.catalog.sources.every((source) => source.resolution)) selected.add(matches[0]!.sourceId);
       else if (config.config.sources.length === 1) selected.add(config.config.sources[0]!.id);
@@ -260,7 +263,7 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   const context = createCommandExecutionContext({ ...input, env: options.env ?? input.env, interactive: false });
   const env = options.dryRun ? { ...context.env } : context.env;
   const earlyBlocked = (code: string) => commandResult<LifecycleResponse>(id,
-    options.dryRun ? { schemaVersion: 3, dryRun: true, changes: emptyLifecycleChanges(), confirmation: null } : {},
+    options.dryRun ? { schemaVersion: 3, dryRun: true, proceedable: false, changes: emptyLifecycleChanges(), confirmation: null } : {},
     { status: 'blocked', diagnostics: [publicDiagnostic(code)] });
   let hasUnresolvedSourceForProjectInstall = false;
   if (options.scope === 'project' && plugins.length) {
@@ -296,7 +299,7 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
       const packages: ReturnType<typeof previewPackages> = { commandResults: [], nativeToolChanges: [] };
       const result = await executePublicLifecycle(command, plugins, options, { ...context, env }, { work, selected, timeout, packages, catalogGenerationRuntime: input.catalogGenerationRuntime });
       if (result.status === 'failed') return result;
-      return { ...result, data: { ...result.data, ...packages, dryRun: true, changes: emptyLifecycleChanges() } };
+      return { ...result, data: { ...result.data, ...packages, dryRun: true, proceedable: result.data.proceedable ?? result.status === 'success', changes: emptyLifecycleChanges() } };
     } catch (error) { return earlyBlocked(codeOf(error)); }
   }
   // Never hold AW_HOME write lock across remote source fetch/refresh or unconfirmed previews.
@@ -360,7 +363,7 @@ async function executePublicLifecycle(
   const addConfirmationRetry = (result: CommandResult<LifecycleData>, canRetry: boolean, previews: readonly RecoveryReceipt[]): void => {
     const hasOtherError = result.diagnostics.some(({ severity }) => severity === 'error');
     result.diagnostics.push(publicDiagnostic('confirmationRequired'));
-    if (!canRetry || hasOtherError) {
+    if (!canRetry || hasOtherError && !data.proceedable) {
       if (hasOtherError && !result.nextActions.length) result.nextActions.push({
         kind: 'manual', message: 'Resolve the reported diagnostics before retrying the operation.',
       });
@@ -395,10 +398,11 @@ async function executePublicLifecycle(
   };
   // The existing install scheduler knows when each actual target starts and
   // settles. Keep timing in the invocation's observer, never in the receipt.
-  const targetTiming = new Map<string, { started: number; elapsed?: number }>();
-  const timingKey = (pluginId: string, target: string, scope: Scope): string => JSON.stringify([pluginId, target, scope]);
+  const targetTiming = new Map<string, number>();
+  const settled = new Set<string>();
+  const targetKey = (pluginId: string, target: string | null, scope: Scope): string => JSON.stringify([pluginId, target, scope]);
   const reportTargetPhase = (pluginId: string, target: RecoveryReceipt['targetResults'][number]['agent'], scope: Scope,
-    phase: 'start' | 'success' | 'failure', details: { durationMs?: number; unchanged?: boolean } = {}): void => {
+    phase: 'start' | 'verifying' | 'success' | 'failure' | 'skipped', details: { durationMs?: number; unchanged?: boolean; reasonCode?: string } = {}): void => {
     try {
       const plugin = parsePluginId(pluginId);
       void Promise.resolve(context.reporter.event({ type: 'rebuild:target',
@@ -408,16 +412,29 @@ async function executePublicLifecycle(
     } catch { /* progress observers cannot fail the command */ }
   };
   const runtime: RebuildCommandRuntime & { reporter: CommandReporter } = { ...context, scriptTimeoutMs: timeout, directCli: true, invocationCwd: options.cwd,
+    onInstallPlan: options.onInstallPlan,
     awHomeMutationToken: token, prepareLockedExecution: token !== undefined && options.yes === true && command !== 'remove' && !options.only,
-    onInstallTargetState: (identity, state) => {
+    onInstallTargetState: (identity, state, reasonCode) => {
       if (!identity.pluginId) return;
-      const key = timingKey(identity.pluginId, identity.platform, identity.scope);
-      const timing = targetTiming.get(key);
-      if (state === 'running' && (!timing || timing.elapsed !== undefined)) {
-        targetTiming.set(key, { started: performance.now() });
+      const key = targetKey(identity.pluginId, identity.platform, identity.scope);
+      const start = targetTiming.get(key);
+      if (state === 'running') {
+        if (start !== undefined) return;
+        settled.delete(key);
+        targetTiming.set(key, performance.now());
         reportTargetPhase(identity.pluginId, identity.platform, identity.scope, 'start');
+      } else if (state === 'verifying') {
+        reportTargetPhase(identity.pluginId, identity.platform, identity.scope, state);
+      } else {
+        targetTiming.delete(key);
+        settled.add(key);
+        reportTargetPhase(identity.pluginId, identity.platform, identity.scope,
+          state === 'failed' ? 'failure' : state === 'skipped' ? 'skipped' : 'success', {
+            ...(start !== undefined ? { durationMs: performance.now() - start } : {}),
+            ...(state === 'unchanged' ? { unchanged: true } : {}),
+            ...(reasonCode ? { reasonCode } : {}),
+          });
       }
-      if (state === 'completed' && timing && timing.elapsed === undefined) timing.elapsed = performance.now() - timing.started;
     },
     onInstallProgress: (progress) => {
       try { void Promise.resolve(context.reporter.event({ type: 'install:progress', data: progress })).catch(() => undefined); }
@@ -425,11 +442,11 @@ async function executePublicLifecycle(
     },
   };
   runtime.catalogGenerationRuntime = { debugLogger: context.debugLogger, ...prepared.catalogGenerationRuntime, onContention };
-  // Final recovery receipts include deferred native postchecks. Subaction
-  // success on its own does not prove a target finished successfully.
+  // Interrupted and cleanup paths can settle without a scheduler callback.
   const reportFinishedTargets = (receipt: RecoveryReceipt): void => {
     for (const target of receipt.targetResults) {
-      const key = timingKey(target.pluginId, target.agent, target.scope);
+      const key = targetKey(target.pluginId, target.agent, target.scope);
+      if (settled.has(key)) continue;
       const timing = targetTiming.get(key);
       targetTiming.delete(key);
       const executed = ['applied', 'failed', 'partial'].includes(target.execution);
@@ -437,7 +454,8 @@ async function executePublicLifecycle(
       const unchanged = !executed && !target.blockers.length;
       const phase = (target.execution === 'applied' || unchanged) && !target.blockers.length ? 'success' : 'failure';
       reportTargetPhase(target.pluginId, target.agent, target.scope, phase, {
-        ...(timing ? { durationMs: timing.elapsed ?? performance.now() - timing.started } : {}),
+        ...(timing !== undefined ? { durationMs: performance.now() - timing } : {}),
+        ...(phase === 'failure' ? { reasonCode: target.blockers[0]?.code ?? 'targetApplyFailed' } : {}),
         ...(unchanged ? { unchanged: true } : {}),
       });
     }
@@ -455,8 +473,9 @@ async function executePublicLifecycle(
     }
     if (options.only !== 'outputs' && options.only !== 'requirements' && preferences.state !== 'valid' && preferences.state !== 'absent') return blocked('deploymentPreferencesInvalid');
     const previewResult = (result: CommandResult<LifecycleData>, invalid: boolean): CommandResult<LifecycleData> => {
-      // A prepared receipt has not executed its pending targets. Only actual blockers prevent a preview.
-      result.status = invalid || result.diagnostics.some(entry => entry.severity === 'error') ? 'blocked' : 'success';
+      const blocked = invalid || result.diagnostics.some(entry => entry.severity === 'error');
+      result.status = data.proceedable === undefined ? blocked ? 'blocked' : 'success'
+        : !data.proceedable ? 'blocked' : data.skippedBlockedTargets?.length ? 'partial' : 'success';
       return result;
     };
     const applyPlan = async (
@@ -464,6 +483,7 @@ async function executePublicLifecycle(
       sourceActivation?: SourceActivationNode,
       executionRuntime: RebuildCommandRuntime & { reporter: CommandReporter } = runtime,
     ): Promise<CommandResult<LifecycleData>> => {
+      if (command !== 'remove') Object.assign(data, projectPlanReadiness(plan));
       if (options.dryRun) {
         try {
           confirm({ plans: [plan], sourceActivation });
@@ -473,7 +493,7 @@ async function executePublicLifecycle(
       }
       if (!confirm({ plans: [plan], sourceActivation })) {
         const result = confirmationRequired(plan.receipt,
-          !plan.blockExecution && !plan.receipt.targetResults.some(({ blockers }) => blockers.length));
+          data.proceedable ?? (!plan.blockExecution && !plan.receipt.targetResults.some(({ blockers }) => blockers.length)));
         await plan.context.dispose();
         return result;
       }
@@ -776,43 +796,58 @@ async function executePublicLifecycle(
           sourceActivation?: SourceActivationNode;
           sourceActivatedInCurrentCommand: boolean;
           failures: SourceFailure[];
-          reviewedRoots?: ReturnType<typeof deriveJointDemand>['roots'];
+          reviewedRoots?: JointRootTarget[];
         }
       | { kind: 'add-requirements' };
-    const formatWithSourceFailures = async (
-      result: CommandResult<LifecycleData>,
+    const runWithSourceFailures = async (
+      run: () => CommandResult<LifecycleData> | Promise<CommandResult<LifecycleData>>,
       failures: readonly SourceFailure[],
-      reviewedRoots?: ReturnType<typeof deriveJointDemand>['roots'],
+      reviewedRoots?: JointRootTarget[],
     ): Promise<CommandResult<LifecycleData>> => {
-      if (!failures.length) return result;
-      const validResults = !options.dryRun && result.status !== 'blocked' && data.nodeResults.some((target) => !failures.some((failure) => failure.sourceId === parsePluginId(target.pluginId).sourceId)
-        && ['applied', 'no-op'].includes(target.execution));
+      if (!failures.length) return run();
       const roots = reviewedRoots ?? deriveJointDemand(await readJointDemand(recovery)).roots;
+      const failedSources = new Map(failures.map(({ sourceId, code }) => [sourceId, code]));
+      const failedTargets = new Map<string, { root: JointRootTarget; diagnostic: ReturnType<typeof publicDiagnostic> }>();
+      for (const root of roots) {
+        const { pluginId, target, scope } = root;
+        const { sourceId, pluginName } = parsePluginId(pluginId);
+        const code = sourceId && failedSources.get(sourceId);
+        if (!code || !targets.includes(target) || !(selectedPlugins.includes(pluginId) || selectedPlugins.includes(pluginName))) continue;
+        const diagnostic = publicDiagnostic(code, { pluginId, sourceId, target, scope });
+        failedTargets.set(targetKey(pluginId, target, scope), { root, diagnostic });
+      }
+      // The scheduler only sees healthy selectors. Announce the other roots before its plan starts.
+      if (!options.dryRun) {
+        for (const { root } of failedTargets.values()) {
+          reportTargetPhase(root.pluginId, root.target, root.scope, 'skipped', { reasonCode: 'sourceRefreshFailed' });
+        }
+      }
+      const result = await run();
+      const validResults = !options.dryRun && result.status !== 'blocked' && data.nodeResults.some((target) =>
+        !failedSources.has(parsePluginId(target.pluginId).sourceId!) && ['applied', 'no-op'].includes(target.execution));
       const sourceDiagnostics = failures.map(({ code, sourceId }) => publicDiagnostic({ code, message: 'The Catalog source could not be refreshed.',
         detail: { reasonCode: 'sourceRefreshFailed' }, subject: { sourceId } }));
       result.diagnostics.push(...sourceDiagnostics);
-      for (const failure of failures) {
-        for (const root of roots.filter((root) => parsePluginId(root.pluginId).sourceId === failure.sourceId
-          && targets.includes(root.target) && selectedPlugins.some((selector) => selector === root.pluginId
-            || !selector.includes('/') && parsePluginId(root.pluginId).pluginName === selector))) {
-          const subject = { pluginId: root.pluginId, sourceId: failure.sourceId, target: root.target, scope: root.scope };
-          const diagnostic = publicDiagnostic(failure.code, subject);
-          const unobserved: RecoveryTarget = { pluginId: root.pluginId, agent: root.target, scope: root.scope, delivery: null,
-            execution: 'not-run', observation: 'unknown', requiredBy: [root.pluginId], blockers: [diagnostic], relation: 'root',
-            requirementScope: root.scope, satisfaction: 'unknown' };
-          data.nodeResults.push(projectLifecycleNode(unobserved));
-          data.rootResults.push(projectRootTarget(unobserved));
-          data.remainingTargets.push({ pluginId: root.pluginId, target: root.target, scope: root.scope });
-          result.diagnostics.push(diagnostic);
-        }
+      const skipped = new Map(data.skippedBlockedTargets?.map(item => [targetKey(item.pluginId, item.target, item.scope), item]));
+      for (const [key, { root: { pluginId, target, scope }, diagnostic }] of failedTargets) {
+        const failed: RecoveryTarget = { pluginId, agent: target, scope, delivery: null,
+          execution: 'not-run', observation: 'unknown', requiredBy: [pluginId], blockers: [diagnostic], relation: 'root',
+          requirementScope: scope, satisfaction: 'unknown' };
+        data.nodeResults.push(projectLifecycleNode(failed));
+        data.rootResults.push(projectRootTarget(failed));
+        data.remainingTargets.push({ pluginId, target, scope });
+        result.diagnostics.push(diagnostic);
+        skipped.set(key, { pluginId, target, scope, blockerCode: diagnostic.code, recoveryHintKey: 'sourceRefreshFailed' });
       }
+      data.skippedBlockedTargets = [...skipped.values()];
       const sourceActions = projectPublicNextAction(deriveRecoveryFrontier({ diagnostics: sourceDiagnostics }));
       const sourceCommands = new Set(sourceActions.flatMap((action) => action.kind === 'command' ? [JSON.stringify(action.argv)] : []));
       result.nextActions = [...sourceActions, ...result.nextActions.filter((action) =>
         action.kind !== 'command' || !sourceCommands.has(JSON.stringify(action.argv)))];
       data.request.plugins = [...selectedPlugins];
       data.allSatisfied = null; data.inSync = null;
-      result.status = validResults || Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
+      if (options.dryRun) data.proceedable ??= false;
+      result.status = options.dryRun && data.proceedable || validResults || Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
       return result;
     };
     const outcome = await withPreparedSources<PreparedSourcesOutcome>(recovery, selectedPlugins, command === 'sync' && options.refresh === true, command === 'install', runtime, async (catalog, candidates, failures, catalogReadScope, preparedCandidates) => {
@@ -823,8 +858,8 @@ async function executePublicLifecycle(
         return sources.length === 1 && failures.some((failure) => failure.sourceId === sources[0]!.sourceId);
       };
       const healthySelectors = () => selectedPlugins.filter((selector) => !belongsToFailedSource(selector));
-      let reviewedRoots: ReturnType<typeof deriveJointDemand>['roots'] | undefined;
-      const withSourceFailures = (result: CommandResult<LifecycleData>) => formatWithSourceFailures(result, failures, reviewedRoots);
+      let reviewedRoots: JointRootTarget[] | undefined;
+      const withSourceFailures = (run: Parameters<typeof runWithSourceFailures>[0]) => runWithSourceFailures(run, failures, reviewedRoots);
       if (scope === 'project' && selectsCatalogPluginKind(catalog, healthySelectors(), 'command')) return { kind: 'done', result: blocked('commandPluginUserScopeOnly') };
       if (command === 'install' && !options.only && !targets.length && selectsCatalogPluginKind(catalog, healthySelectors(), 'host')) return { kind: 'done', result: blocked('noTargetsEnabled') };
       const candidatePreviewMode = candidates.length ? { catalogContextMode: 'pinned' as const } : {};
@@ -837,7 +872,7 @@ async function executePublicLifecycle(
       let preview: RecoveryPlan | undefined;
       if (failures.length && !healthySelectors().length) {
         confirm();
-        return { kind: 'done', result: await withSourceFailures(commandResult(id, data)) };
+        return { kind: 'done', result: await withSourceFailures(() => commandResult(id, data)) };
       }
       if (!candidates.length && token === undefined && options.yes === true && !options.dryRun && options.only !== 'requirements') {
         return {
@@ -848,7 +883,7 @@ async function executePublicLifecycle(
         };
       }
       if (sourceStageOnly && !options.dryRun) {
-        if (!confirm({ sourceActivation })) return { kind: 'done', result: await withSourceFailures(confirmationRequired(undefined, failures.length === 0)) };
+        if (!confirm({ sourceActivation })) return { kind: 'done', result: await withSourceFailures(() => confirmationRequired(undefined, failures.length === 0)) };
       } else if (options.only === 'requirements') {
         const proposed = await addRequirements({ ...location, selectors: plugins, installSelectors: true, dryRun: true, catalogOperationContext: catalog, ...candidatePreviewMode, catalogReadScope });
         if (options.dryRun) {
@@ -856,13 +891,14 @@ async function executePublicLifecycle(
           return { kind: 'done', result: receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false })) };
         }
         if (proposed.errors.length) return { kind: 'done', result: receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false })) };
-        if (!confirm({ sourceActivation })) return { kind: 'done', result: await withSourceFailures(confirmationRequired(undefined, failures.length === 0)) };
+        if (!confirm({ sourceActivation })) return { kind: 'done', result: await withSourceFailures(() => confirmationRequired(undefined, failures.length === 0)) };
       } else {
         preview = await preparePlan(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(), preparedOptions, { ...runtime, catalogReadScope,
           // A temporary source candidate is not Active yet. Prepare its review first,
           // then use a new locked preparation after its confirmed activation.
           prepareLockedExecution: runtime.prepareLockedExecution && candidates.length === 0 });
         reviewedRoots = preview.joint?.demand.roots;
+        Object.assign(data, projectPlanReadiness(preview));
         if (preview.blockExecution || options.dryRun) {
           const result = options.dryRun ? await applyPlan(preview, sourceActivation) : receiptResult(id, data, preview.receipt);
           if (preview.blockExecution && isInstallConfigBlocked(preview.receipt)) for (const candidate of candidates) {
@@ -871,13 +907,13 @@ async function executePublicLifecycle(
               reason: 'Activate the source explicitly before configuring the plugin.', requiresConfirmation: true });
           }
           if (!options.dryRun) await preview.context.dispose();
-          return { kind: 'done', result: await withSourceFailures(result) };
+          return { kind: 'done', result: await withSourceFailures(() => result) };
         }
         if (!confirm({ plans: [preview], sourceActivation })) {
           const result = confirmationRequired(preview.receipt,
-            failures.length === 0 && !preview.receipt.targetResults.some(({ blockers }) => blockers.length));
+            failures.length === 0 && data.proceedable === true);
           await preview.context.dispose();
-          return { kind: 'done', result: await withSourceFailures(result) };
+          return { kind: 'done', result: await withSourceFailures(() => result) };
         }
         receiptResult(id, data, preview.receipt);
       }
@@ -898,11 +934,11 @@ async function executePublicLifecycle(
           }
         }
         if (options.only === 'requirements') return { kind: 'add-requirements' };
-        if (!candidates.length) return { kind: 'done', result: await withSourceFailures(await applyPlan(preview!)) };
+        if (!candidates.length) return { kind: 'done', result: await withSourceFailures(() => applyPlan(preview!)) };
         await preview?.context.dispose(); preview = undefined;
         data.nodeResults = []; data.rootResults = []; data.remainingTargets = [];
         const remainingSelectors = healthySelectors();
-        if (!remainingSelectors.length) return { kind: 'done', result: await withSourceFailures(commandResult(id, data)) };
+        if (!remainingSelectors.length) return { kind: 'done', result: await withSourceFailures(() => commandResult(id, data)) };
         return {
           kind: 'execute-locked',
           selectors: remainingSelectors,
@@ -934,8 +970,8 @@ async function executePublicLifecycle(
         lockedRecovery,
         lockedRuntime,
       );
-      return formatWithSourceFailures(
-        await applyPlan(plan, outcome.sourceActivation, lockedRuntime),
+      return runWithSourceFailures(
+        () => applyPlan(plan, outcome.sourceActivation, lockedRuntime),
         outcome.failures,
         plan.joint?.demand.roots ?? outcome.reviewedRoots,
       );

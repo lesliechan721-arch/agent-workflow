@@ -417,7 +417,17 @@ export interface LifecycleNodeResult {
   partialDelivery?: boolean;
 }
 
+export interface SkippedBlockedTargetDto {
+  pluginId: string;
+  target: PlatformTarget | null;
+  scope: 'user' | 'project';
+  blockerCode: string;
+  recoveryHintKey: string;
+}
+
 export interface LifecycleData {
+  proceedable?: boolean;
+  skippedBlockedTargets?: SkippedBlockedTargetDto[];
   dryRun?: true;
   confirmation?: Confirmation | null;
   changes?: Record<'requirements' | 'preferences' | 'config' | 'sources' | 'outputs', LifecycleChangeState>;
@@ -554,24 +564,18 @@ export interface SourceMutationRequest extends ContextQuery {
 
 export type ConfigProfileLayer = 'common' | PlatformTarget;
 
-export interface ConfigProfileLayerPatchDto {
+export interface PluginConfigLayerPatchDto {
   set?: Record<string, unknown>;
   unset?: string[];
 }
 
-export interface ConfigProfilePluginEntryDto {
-  binding: { kind: 'source'; sourceIdentity: string };
-  common?: ConfigProfileLayerPatchDto;
-  platforms?: Partial<Record<PlatformTarget, ConfigProfileLayerPatchDto>>;
-}
-
 export type MultiLayerConfigPatchPayload = {
-  layers: Pick<ConfigProfilePluginEntryDto, 'common' | 'platforms'>;
+  layers: { common?: PluginConfigLayerPatchDto; platforms?: Partial<Record<PlatformTarget, PluginConfigLayerPatchDto>> };
 };
 
 export type PluginConfigPatchRequest = ContextQuery & { apply?: boolean; yes?: boolean; scriptTimeoutMs?: number } & (
   | (MultiLayerConfigPatchPayload & { platform?: never; set?: never; unset?: never })
-  | (ConfigProfileLayerPatchDto & { platform?: PlatformTarget; layers?: never })
+  | (PluginConfigLayerPatchDto & { platform?: PlatformTarget; layers?: never })
 );
 
 export interface TargetExclusionRequest extends ContextQuery {
@@ -581,27 +585,22 @@ export interface TargetExclusionRequest extends ContextQuery {
   yes?: boolean;
 }
 
-export interface ConfigProfileDocumentDto {
-  schemaVersion: 1;
-  id: string;
-  name: string;
-  description?: string;
-  plugins: Record<string, ConfigProfilePluginEntryDto>;
+export interface ConfigProfileLayerSnapshotDto {
+  set: Record<string, unknown>;
 }
 
-export interface ConfigProfileCaptureSpecDto {
+export interface ConfigProfilePluginSnapshotDto {
+  binding: { kind: 'source'; sourceIdentity: string };
+  common?: ConfigProfileLayerSnapshotDto;
+  platforms?: Partial<Record<PlatformTarget, ConfigProfileLayerSnapshotDto>>;
+}
+
+export interface ConfigProfileDocumentDto {
+  schemaVersion: 2;
   id: string;
   name: string;
   description?: string;
-  overwrite?: boolean;
-  selections: Array<{
-    pluginId: string;
-    layers: Array<{
-      layer: ConfigProfileLayer;
-      includeFields?: string[];
-      excludeFields?: string[];
-    }>;
-  }>;
+  plugins: Record<string, ConfigProfilePluginSnapshotDto>;
 }
 
 export interface ConfigProfileIssueDto {
@@ -636,14 +635,18 @@ export interface ConfigProfileSummaryDto {
   name: string;
   description?: string;
   status: ConfigProfileStatus;
+  active: boolean;
+  isDefault: boolean;
+  isImplicitDefault?: boolean;
+  pluginCount: number;
+  changedFieldCount: number;
   invalidCode?: string;
-  diffCount: number;
-  code?: string;
-  message?: string;
+  invalidReason?: string;
 }
 
 export interface ConfigProfileListData {
-  profiles?: ConfigProfileSummaryDto[];
+  activeProfileId: string;
+  profiles: ConfigProfileSummaryDto[];
 }
 
 export interface ConfigProfileShowData extends ConfigProfileSummaryDto {
@@ -658,11 +661,28 @@ export interface ConfigProfileSaveData {
   confirmation?: Confirmation | null;
 }
 
-export interface ConfigProfileEditData {
+export interface ConfigProfileDiffData {
+  targetId: string;
+  from: string;
+  isActiveTarget: boolean;
+  diffs: ConfigProfileFieldDiffDto[];
+}
+
+export interface ConfigProfileCopyData {
+  sourceId: string;
+  document: ConfigProfileDocumentDto;
+  confirmation: Confirmation | null;
+}
+
+export interface ConfigProfileUpdateData extends ConfigProfileApplyData, Partial<ConfigProfileDiffData> {
+  document?: ConfigProfileDocumentDto;
+}
+
+export interface ConfigProfileEditData extends ConfigProfileApplyData {
   document?: ConfigProfileDocumentDto;
   created?: boolean;
-  dryRun?: boolean;
-  confirmation?: Confirmation | null;
+  isActiveTarget?: boolean;
+  diffs?: ConfigProfileFieldDiffDto[];
 }
 
 export interface ConfigProfileDeleteData {
@@ -739,7 +759,8 @@ export interface OperationProgressFrame {
   stage: 'preflight' | 'source-sync' | 'config-write' | 'deliver' | 'cleanup' | 'verify';
   pluginId?: string;
   target?: PlatformTarget;
-  status: 'pending' | 'running' | 'done' | 'failed' | 'blocked';
+  status: 'pending' | 'running' | 'verifying' | 'done' | 'failed' | 'blocked' | 'skipped';
+  reasonCode?: string;
   current?: number;
   total?: number;
   detailKey?: string;
@@ -762,17 +783,26 @@ export interface CommandPackageSyncData {
 }
 
 export interface ConfigProfileSaveRequest extends ContextQuery {
-  spec?: ConfigProfileCaptureSpecDto;
-  id?: string;
-  name?: string;
+  id: string;
+  name: string;
   description?: string;
-  overwrite?: boolean;
-  reuseExistingScope?: boolean;
+}
+
+export interface ConfigProfileCopyRequest extends ContextQuery {
+  newId: string;
+  name: string;
+  description?: string;
+}
+
+export interface ConfigProfileUpdateRequest extends ConfigProfileApplyRequest {
+  from: 'current' | { profileId: string };
 }
 
 export interface ConfigProfileEditRequest extends ContextQuery {
   document: ConfigProfileDocumentDto;
   create?: boolean;
+  noApply?: boolean;
+  yes?: boolean;
 }
 
 export interface ConfigProfileViewRequest extends ContextQuery {

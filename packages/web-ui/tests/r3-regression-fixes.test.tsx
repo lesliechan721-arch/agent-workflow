@@ -235,7 +235,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
     render(<App apiClient={apiClient} initialToken="test-token" />);
 
     // Step 1 in English: select Generic and click Next (keep /api/targets write in flight)
-    fireEvent.click(await screen.findByRole('button', { name: /Generic output/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Shared skills and commands/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await waitFor(() => expect(apiClient.setTargets).toHaveBeenCalledTimes(1));
 

@@ -4,10 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { isPathInside, readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   PLATFORM_TARGETS, canonicalizePluginConfigValueForSchema, hasConfigProfileIdCollision,
-  normalizeConfigProfileCaptureSpec, normalizeConfigProfileDocument, selectPluginConfigLayer,
-  stablePluginConfigStringify, validateConfigProfileId, validatePluginConfigValue,
-  type ConfigProfileCaptureSpecV1, type ConfigProfileDocumentV1, type ConfigProfileFieldDiff,
-  type ConfigProfileLayerPatch, type ConfigProfilePluginEntry, type PlatformTarget,
+  diffConfigProfileSnapshots, normalizeConfigProfileState, normalizeConfigProfileDocument, selectPluginConfigLayer,
+  validateConfigProfileId, validatePluginConfigValue,
+  type ConfigProfileStateV1, type ConfigProfileDocumentV2, type ConfigProfileFieldDiff,
+  type ConfigProfileLayerSnapshotV2, type ConfigProfilePluginSnapshotV2, type PlatformTarget,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
@@ -15,15 +15,17 @@ import { observePreferences } from '../intent/deployment-preferences.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import type { PluginMeta } from '../types.js';
 import { withAwHomeMutationLock, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
-import { CatalogPreparationReadScope, type CatalogOperationContext } from './catalog-operation-context.js';
+import { isCatalogMetadataInvalidError } from './catalog-generation-error.js';
+import { CatalogPreparationReadScope, type CatalogOperationContext, type ConfigCatalogSource } from './catalog-operation-context.js';
 import { rethrowFatalError } from './codex-executable-discovery.js';
 import type { MultiLayerConfigPatchPayload } from './plugin-config-write.js';
 import { assertConfigLayerWritable, ConfigLayerError, resolveConfigurableLayers, type ConfigLayer } from './config-platforms.js';
 import { checkAwCapabilitySupport } from './manifest.js';
 import {
-  coercePluginConfigUpdates, assertNoConfigSymlink, atomicRemoveConfigFile, atomicReplaceConfigFile, pluginConfigStoreForLayer,
+  isPluginConfigValue, coercePluginConfigUpdates, assertNoConfigSymlink, atomicRemoveConfigFile, atomicReplaceConfigFile,
+  listNamespacedPluginConfigStoreIdentities, pluginConfigStoreForLayer,
   projectUnsetEffectiveValue, readPluginConfigStore, replacePluginConfigStoreLayer, resolveEffectivePluginConfig,
-  withProposedPluginConfigStores, withoutProposedPluginConfigStores, type PluginConfigStore, type ResolvedEffectivePluginConfig,
+  withProposedPluginConfigStores, withoutProposedPluginConfigStores, type PluginConfigStore,
 } from './plugin-config.js';
 import { analyzePluginConfigReferenceMutation, configValidationLayers } from './plugin-config-references.js';
 import { assertSafeFileMutationPath } from './safe-fs.js';
@@ -44,7 +46,8 @@ interface WriteOptions extends ProfileOptions {
 
 type ProfileErrorCode = 'profileSourceMissing' | 'profileSourceIdentityMismatch' | 'profilePluginUnavailable'
   | 'profileSchemaInvalid' | 'profileSensitiveFieldDenied' | 'profileInvalid' | 'profileNotFound'
-  | 'profileVersionUnsupported' | 'profileAlreadyExists' | 'profileIdCollision' | 'configReferenceInUse' | 'profileDrifted';
+  | 'profileStateInvalid' | 'profileDefaultProtected' | 'profileActiveProtected' | 'profileVersionUnsupported'
+  | 'profileAlreadyExists' | 'profileIdCollision' | 'configReferenceInUse' | 'profileDrifted';
 
 export class ConfigProfileError extends Error {
   constructor(readonly code: ProfileErrorCode, message: string) {
@@ -74,72 +77,78 @@ async function profileFiles(env?: NodeJS.ProcessEnv): Promise<string[]> {
   });
 }
 
-function profileTarget(id: string, env?: NodeJS.ProcessEnv) {
+function target(name: string, env?: NodeJS.ProcessEnv) {
   const dir = resolveConfigProfilesDir(env);
-  const filePath = path.join(dir, `${validateConfigProfileId(id)}.json`);
+  const filePath = path.join(dir, name);
   if (!isPathInside(dir, filePath, { allowEqual: false })) throw new ConfigProfileError('profileInvalid', 'Choose a valid profile ID.');
   return { filePath, allowedRoot: resolveAwHome(env) };
 }
 
-/** Only a missing file permits creation. Never interpret an unreadable document as absent. */
-async function loadProfile(id: string, env?: NodeJS.ProcessEnv, files?: string[]): Promise<ConfigProfileDocumentV1 | undefined> {
-  const target = profileTarget(id, env);
-  const names = files ?? await profileFiles(env);
-  if (hasConfigProfileIdCollision(path.basename(target.filePath), names)) {
+async function readJson(name: string, files: string[], env?: NodeJS.ProcessEnv) {
+  if (hasConfigProfileIdCollision(name, files)) {
     throw new ConfigProfileError('profileIdCollision', 'Profile filename collision. Choose a distinct lowercase ID.');
   }
-  await assertSafeFileMutationPath({ ...target, label: 'Configuration profile' });
-  const bytes = await readFile(target.filePath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined;
-    throw error;
-  });
-  if (bytes === undefined) return undefined;
-  try {
-    const input = parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    if (input && typeof input === 'object' && 'schemaVersion' in input
-      && typeof input.schemaVersion === 'number' && input.schemaVersion > 1) {
-      throw new ConfigProfileError('profileVersionUnsupported', 'Use a newer version of aw to read this profile.');
-    }
-    const document = normalizeConfigProfileDocument(input);
-    if (document.id === id && names.includes(`${id}.json`)) return document;
-  } catch (error) {
-    if (error instanceof ConfigProfileError) throw error;
-    // A JSON parser error may contain raw bytes from a credential.
-  }
-  throw new ConfigProfileError('profileInvalid', `Check ${id}.json for a valid version 1 profile with the same ID.`);
+  const location = target(name, env);
+  await assertSafeFileMutationPath({ ...location, label: 'Configuration profile' });
+  if (!files.includes(name)) return;
+  const bytes = await readFile(location.filePath);
+  return parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 }
 
-async function requireProfile(id: string, env?: NodeJS.ProcessEnv, files?: string[]) {
-  const document = await loadProfile(id, env, files);
-  if (!document) throw new ConfigProfileError('profileNotFound', `No profile "${id}". Check the profile list.`);
-  return document;
+async function readState(env?: NodeJS.ProcessEnv) {
+  try {
+    const files = await profileFiles(env);
+    const input = await readJson('_state.json', files, env);
+    const state = input === undefined ? undefined : normalizeConfigProfileState(input);
+    return { files, state, activeProfileId: state?.activeProfileId ?? 'default' };
+  } catch {
+    throw new ConfigProfileError('profileStateInvalid',
+      'Check config-profiles for a symbolic link or damaged _state.json. Restore the original state file or move it aside to use default.');
+  }
+}
+
+type ProfileState = Awaited<ReturnType<typeof readState>>;
+
+async function loadProfile(id: string, state: ProfileState, env?: NodeJS.ProcessEnv): Promise<ConfigProfileDocumentV2 | undefined> {
+  try {
+    const input = await readJson(validateConfigProfileId(id) + '.json', state.files, env);
+    if (input === undefined) return;
+    if (input && typeof input === 'object' && 'schemaVersion' in input && input.schemaVersion !== 2) {
+      throw new ConfigProfileError('profileVersionUnsupported', `Back up ${id}.json and restore a version 2 profile.`);
+    }
+    const document = normalizeConfigProfileDocument(input);
+    if (document.id === id) return document;
+  } catch (error) {
+    if (error instanceof ConfigProfileError) throw error;
+    // Parser diagnostics can contain raw credential bytes.
+  }
+  throw new ConfigProfileError('profileInvalid', `Check ${id}.json for a regular version 2 profile with the same ID. Restore it from backup.`);
 }
 
 function mutateProfile<T>(options: WriteOptions, action: () => Promise<T>): Promise<T> {
   if (!options.awHomeMutationToken) throw new Error('An AW_HOME mutation token is required.');
-  return withAwHomeMutationLock({ env: options.env, token: options.awHomeMutationToken, action });
+  // Profile metadata does not change the reviewed renderer inputs or invalidate a prepared Store handoff.
+  return withAwHomeMutationLock({ env: options.env, token: options.awHomeMutationToken, tracksWrites: true, action });
 }
 
-async function persistProfile(document: ConfigProfileDocumentV1, env?: NodeJS.ProcessEnv) {
-  await atomicReplaceConfigFile({ ...profileTarget(document.id, env), mode: 0o600, content: `${JSON.stringify(document, null, 2)}\n` });
+async function persist(options: WriteOptions, value: ConfigProfileDocumentV2 | ConfigProfileStateV1) {
+  const name = value.schemaVersion === 1 ? '_state.json' : validateConfigProfileId(value.id) + '.json';
+  await mutateProfile(options, () => atomicReplaceConfigFile({ ...target(name, options.env), mode: 0o600, flush: true,
+    content: JSON.stringify(value, null, 2) + '\n' }));
 }
 
 function platformOf(layer: ConfigLayer): PlatformTarget | undefined {
   return layer === 'common' ? undefined : layer;
 }
 
-function patches(entry: ConfigProfilePluginEntry): Array<[ConfigLayer, ConfigProfileLayerPatch]> {
-  const result: Array<[ConfigLayer, ConfigProfileLayerPatch]> = [];
+function snapshots(entry: ConfigProfilePluginSnapshotV2): Array<[ConfigLayer, ConfigProfileLayerSnapshotV2]> {
+  const result: Array<[ConfigLayer, ConfigProfileLayerSnapshotV2]> = [];
   if (entry.common) result.push(['common', entry.common]);
   for (const target of PLATFORM_TARGETS) {
     const patch = entry.platforms?.[target];
     if (patch) result.push([target, patch]);
   }
   return result;
-}
-
-function fieldKeys(patch: ConfigProfileLayerPatch): string[] {
-  return [...Object.keys(patch.set ?? {}), ...(patch.unset ?? [])];
 }
 
 function rethrowSharedFailure(error: unknown, signal?: AbortSignal) {
@@ -181,7 +190,7 @@ async function currentCatalog(options: ProfileOptions, pluginIds?: string[], mod
 
 type ProfileCatalog = Awaited<ReturnType<typeof currentCatalog>>;
 
-function activePlugin(catalog: ProfileCatalog, pluginId: string, binding?: ConfigProfilePluginEntry['binding']) {
+function activePlugin(catalog: ProfileCatalog, pluginId: string, binding?: ConfigProfilePluginSnapshotV2['binding']) {
   const sourceId = pluginId.split('/')[0]!;
   const sourceIdentity = catalog.sources.get(sourceId);
   if (!sourceIdentity) throw new ConfigProfileError('profileSourceMissing', `Restore or sync the Active source for ${pluginId}.`);
@@ -194,25 +203,25 @@ function activePlugin(catalog: ProfileCatalog, pluginId: string, binding?: Confi
   return plugin;
 }
 
-function checkSensitiveFields(document: ConfigProfileDocumentV1, catalog: ProfileCatalog): void {
+function checkSensitiveFields(document: ConfigProfileDocumentV2, catalog: ProfileCatalog): void {
   for (const [id, entry] of Object.entries(document.plugins)) {
     const config = catalog.plugins.get(id)?.manifest.config;
     if (!config) continue;
-    for (const [layer, patch] of patches(entry)) {
+    for (const [layer, patch] of snapshots(entry)) {
       const fields = selectPluginConfigLayer(config, platformOf(layer)).fields;
-      for (const key of fieldKeys(patch)) {
+      for (const key of Object.keys(patch.set)) {
         if (fields[key]?.sensitive) denySensitive(id, layer, key);
       }
     }
   }
 }
 
-function normalizeForCatalog(document: ConfigProfileDocumentV1, catalog: ProfileCatalog): ConfigProfileDocumentV1 {
+function normalizeForCatalog(document: ConfigProfileDocumentV2, catalog: ProfileCatalog): ConfigProfileDocumentV2 {
   checkSensitiveFields(document, catalog);
   for (const [id, entry] of Object.entries(document.plugins)) {
     const plugin = activePlugin(catalog, id, entry.binding);
     const allowed = resolveConfigurableLayers(id, plugin.manifest, catalog.preferences);
-    for (const [layer] of patches(entry)) {
+    for (const [layer] of snapshots(entry)) {
       if (!allowed.includes(layer)) throw invalidSchema(id, `Enable or remove the ${layer} layer.`);
     }
   }
@@ -223,19 +232,6 @@ function normalizeForCatalog(document: ConfigProfileDocumentV1, catalog: Profile
     // Validation paths can include private, user-supplied object keys.
     throw invalidSchema(document.id, 'Remove unknown fields and correct invalid values.');
   }
-}
-
-export async function readConfigProfile(options: ProfileOptions & { id: string }): Promise<ConfigProfileDocumentV1> {
-  const document = await requireProfile(options.id, options.env);
-  return normalizeForCatalog(document, await currentCatalog(options, Object.keys(document.plugins)));
-}
-
-export async function deleteConfigProfile(options: WriteOptions & { id: string }) {
-  return mutateProfile(options, async () => {
-    const document = await requireProfile(options.id, options.env);
-    const deleted = await atomicRemoveConfigFile(profileTarget(document.id, options.env));
-    return { id: document.id, deleted };
-  });
 }
 
 interface BoundStore {
@@ -259,38 +255,101 @@ async function readBaseline(options: ProfileOptions, plugins: Iterable<PluginMet
   });
 }
 
-export function buildJointProposedStores(beforeStores: ReadonlyMap<string, BoundStore>, profileEntries: ConfigProfileDocumentV1['plugins']) {
-  const afterStores = new Map(beforeStores);
-  const byId = new Map([...beforeStores.values()].map((entry) => [entry.pluginId, entry]));
-  for (const [id, entry] of Object.entries(profileEntries)) {
-    const baseline = byId.get(id);
-    if (!baseline || baseline.sourceIdentity !== entry.binding.sourceIdentity || baseline.store.invalidCode === 'identityMismatch') {
-      throw new ConfigProfileError('profileSourceIdentityMismatch', `Check the saved source binding for ${id}.`);
-    }
-    let { store } = baseline;
-    if (store.state === 'invalid') throw invalidSchema(id, 'Repair the saved configuration.');
-    for (const [layer, patch] of patches(entry)) {
+type FieldLocation = Pick<ConfigProfileFieldDiff, 'pluginId' | 'layer' | 'fieldKey'>;
+type Snapshot = ConfigProfileDocumentV2['plugins'];
+
+/** Only declared, valid fields on active layers can leave the local store. */
+function capture(catalog: ProfileCatalog, stores: Iterable<BoundStore>) {
+  const plugins: Snapshot = {};
+  const excludedSensitiveFields: FieldLocation[] = [];
+  const invalidFields: FieldLocation[] = [];
+  for (const { pluginId, sourceIdentity, store } of stores) {
+    const { manifest } = catalog.plugins.get(pluginId)!;
+    for (const layer of resolveConfigurableLayers(pluginId, manifest, catalog.preferences)) {
       const platform = platformOf(layer);
-      const values = { ...pluginConfigStoreForLayer(store, platform).values, ...patch.set };
-      for (const key of patch.unset ?? []) delete values[key];
-      store = replacePluginConfigStoreLayer(store, values, platform);
+      const fields = selectPluginConfigLayer(manifest.config!, platform).fields;
+      const set: ConfigProfileLayerSnapshotV2['set'] = {};
+      for (const [fieldKey, value] of Object.entries(pluginConfigStoreForLayer(store, platform).values)) {
+        if (!Object.hasOwn(fields, fieldKey)) continue;
+        const field = fields[fieldKey]!;
+        if (field.sensitive) excludedSensitiveFields.push({ pluginId, layer, fieldKey });
+        else if (validatePluginConfigValue(field, value, fieldKey).length) invalidFields.push({ pluginId, layer, fieldKey });
+        else set[fieldKey] = canonicalizePluginConfigValueForSchema(field, value);
+      }
+      if (!Object.keys(set).length) continue;
+      const entry: ConfigProfilePluginSnapshotV2 = plugins[pluginId] ??= { binding: { kind: 'source', sourceIdentity } };
+      if (platform) (entry.platforms ??= {})[platform] = { set };
+      else entry.common = { set };
     }
-    afterStores.set(store.path, { ...baseline, store: pluginConfigStoreForLayer(store) });
   }
-  return afterStores;
+  return { plugins, excludedSensitiveFields, invalidFields };
 }
 
-function jointView(raw: ConfigProfileDocumentV1, catalog: ProfileCatalog) {
-  return proposeChanges(normalizeForCatalog(raw, catalog), catalog);
+async function workspace(options: ProfileOptions, mode: 'strict' | 'list' = 'strict') {
+  const state = await readState(options.env);
+  const catalog = await currentCatalog(options, undefined, mode);
+  const current = capture(catalog, (await catalog.baseline()).values());
+  const implicit = !state.state && !state.files.includes('default.json')
+    && !hasConfigProfileIdCollision('default.json', state.files);
+  const initial: ConfigProfileDocumentV2 = { schemaVersion: 2, id: 'default', name: 'Default', plugins: current.plugins };
+  const find = (id: string) => id === 'default' && implicit ? Promise.resolve(initial) : loadProfile(id, state, options.env);
+  const requireDocument = async (id: string) => {
+    const document = await find(id);
+    if (!document) throw new ConfigProfileError('profileNotFound', `Restore "${id}" or check the profile list.`);
+    return document;
+  };
+  return { ...state, catalog, current, implicit, initial, find, requireDocument };
 }
 
-async function proposeChanges<T extends Pick<ConfigProfileDocumentV1, 'plugins'>>(document: T, catalog: ProfileCatalog) {
+type Workspace = Awaited<ReturnType<typeof workspace>>;
+
+async function materialize(options: WriteOptions, ws: Workspace, document?: ConfigProfileDocumentV2, activate?: string) {
+  if (ws.implicit && document?.id !== 'default') await persist(options, ws.initial);
+  if (document) await persist(options, document);
+  const activeProfileId = activate ?? ws.activeProfileId;
+  if (ws.state?.activeProfileId !== activeProfileId) await persist(options, { schemaVersion: 1, activeProfileId });
+}
+
+async function jointView(raw: ConfigProfileDocumentV2, catalog: ProfileCatalog) {
+  const document = normalizeForCatalog(raw, catalog);
   const beforeStores = await catalog.baseline();
-  const afterStores = buildJointProposedStores(beforeStores, document.plugins);
-  return { document, plugins: catalog.plugins, sourceContentDigests: catalog.sourceContentDigests, beforeStores, afterStores };
+  const afterStores = new Map(beforeStores);
+  const layers = new Map<string, ConfigLayer[]>();
+  for (const baseline of beforeStores.values()) {
+    const { pluginId } = baseline;
+    const entry = document.plugins[pluginId];
+    let { store } = baseline;
+    if (store.state === 'invalid') {
+      if (entry) throw invalidSchema(pluginId, 'Repair the saved configuration.');
+      continue;
+    }
+    const { manifest } = catalog.plugins.get(pluginId)!;
+    for (const layer of resolveConfigurableLayers(pluginId, manifest, catalog.preferences)) {
+      const platform = platformOf(layer);
+      const fields = selectPluginConfigLayer(manifest.config!, platform).fields;
+      const next = (platform ? entry?.platforms?.[platform] : entry?.common)?.set;
+      const values = { ...pluginConfigStoreForLayer(store, platform).values };
+      // Preserve secrets and historical keys whose sensitivity cannot be established.
+      let managed = Boolean(next);
+      for (const key of Object.keys(values)) {
+        if (!Object.hasOwn(fields, key) || fields[key]!.sensitive) continue;
+        managed = true;
+        delete values[key];
+      }
+      if (!managed) continue;
+      for (const [key, value] of Object.entries(next ?? {})) {
+        if (!isPluginConfigValue(value)) throw invalidSchema(pluginId, 'Check field values.');
+        values[key] = value;
+      }
+      store = replacePluginConfigStoreLayer(store, values, platform);
+      layers.set(pluginId, [...layers.get(pluginId) ?? [], layer]);
+    }
+    if (store !== baseline.store) afterStores.set(store.path, { ...baseline, store: pluginConfigStoreForLayer(store) });
+  }
+  return { document, layers, plugins: catalog.plugins, sourceContentDigests: catalog.sourceContentDigests, beforeStores, afterStores };
 }
 
-type JointView = Awaited<ReturnType<typeof proposeChanges>>;
+type JointView = Omit<Awaited<ReturnType<typeof jointView>>, 'document'>;
 
 /** A stdin patch can contain credentials. Keep it out of persisted profiles and their public diff views. */
 export async function validateMultiLayerPatch(options: ProfileOptions & MultiLayerConfigPatchPayload & {
@@ -298,9 +357,12 @@ export async function validateMultiLayerPatch(options: ProfileOptions & MultiLay
 }) {
   const { pluginId, sourceIdentity, layers } = options;
   const catalog = await currentCatalog(options, [pluginId]);
-  const entry: ConfigProfilePluginEntry = { binding: { kind: 'source', sourceIdentity } };
-  const plugin = activePlugin(catalog, pluginId, entry.binding);
-  const before = [...(await catalog.baseline()).values()].find(item => item.pluginId === pluginId)!;
+  const plugin = activePlugin(catalog, pluginId, { kind: 'source', sourceIdentity });
+  const beforeStores = await catalog.baseline();
+  const before = [...beforeStores.values()].find(item => item.pluginId === pluginId)!;
+  let { store } = before;
+  if (store.state === 'invalid') throw invalidSchema(pluginId, 'Repair the saved configuration.');
+  const touched: ConfigLayer[] = [];
   for (const layer of ['common', ...PLATFORM_TARGETS] as const) {
     const patch = layer === 'common' ? layers.common : layers.platforms?.[layer];
     if (!patch) continue;
@@ -314,11 +376,15 @@ export async function validateMultiLayerPatch(options: ProfileOptions & MultiLay
     }
     const set = await coercePluginConfigUpdates({ schema: fields, cwd: options.cwd, updates: patch.set ?? {} })
       .catch(() => { throw invalidSchema(pluginId, 'Check the values in each layer.'); });
-    const normalized = { set, unset: patch.unset };
-    if (platform) (entry.platforms ??= {})[platform] = normalized;
-    else entry.common = normalized;
+    const values = { ...saved, ...set };
+    for (const key of patch.unset ?? []) delete values[key];
+    store = replacePluginConfigStoreLayer(store, values, platform);
+    touched.push(layer);
   }
-  const joint = await proposeChanges({ plugins: { [pluginId]: entry } }, catalog);
+  const afterStores = new Map(beforeStores);
+  afterStores.set(store.path, { ...before, store: pluginConfigStoreForLayer(store) });
+  const joint = { layers: new Map([[pluginId, touched]]), beforeStores, afterStores,
+    plugins: catalog.plugins, sourceContentDigests: catalog.sourceContentDigests };
   await validateJoint(options, joint, catalog);
   return joint;
 }
@@ -332,7 +398,7 @@ function effectiveLayer(options: ProfileOptions, joint: JointView, plugin: Plugi
 }
 
 async function validateJoint(options: ProfileOptions, joint: JointView, catalog: ProfileCatalog): Promise<void> {
-  const ids = Object.keys(joint.document.plugins);
+  const ids = [...joint.layers.keys()];
   const plugins = [...joint.plugins.values()];
   // A managed consumer may precede its provider. Report broken references consistently in either order.
   for (const id of ids) {
@@ -357,27 +423,10 @@ async function validateJoint(options: ProfileOptions, joint: JointView, catalog:
 
 export async function validateConfigProfileDocument(options: ProfileOptions & { document: unknown }): Promise<JointView> {
   const document = normalizeConfigProfileDocument(options.document);
-  const catalog = await currentCatalog(options, Object.keys(document.plugins));
+  const catalog = await currentCatalog(options);
   const joint = await jointView(document, catalog);
   await validateJoint(options, joint, catalog);
   return joint;
-}
-
-export async function editConfigProfile(options: ProfileOptions & {
-  id: string; document: unknown; create?: boolean;
-} & ({ dryRun: true } | { dryRun?: false; awHomeMutationToken: AwHomeMutationToken })) {
-  const edit = async () => {
-    const existing = await loadProfile(options.id, options.env);
-    if (!existing && !options.create) throw new ConfigProfileError('profileNotFound', 'Use --create to create this profile.');
-    const input = normalizeConfigProfileDocument(options.document);
-    if (input.id !== options.id) throw new ConfigProfileError('profileInvalid', 'The profile ID must match the requested ID.');
-    const catalog = await currentCatalog(options, Object.keys(input.plugins));
-    const joint = await jointView(input, catalog);
-    await validateJoint(options, joint, catalog);
-    if (!options.dryRun) await persistProfile(joint.document, options.env);
-    return { document: joint.document, created: !existing, dryRun: Boolean(options.dryRun) };
-  };
-  return options.dryRun ? edit() : mutateProfile(options, edit);
 }
 
 export interface ConfigProfileReadOptions {
@@ -391,17 +440,18 @@ export async function withConfigProfileView<T>(options: ProfileOptions & ConfigP
   if (options.profileId !== undefined && options.profileDraft !== undefined) {
     throw new ConfigProfileError('profileInvalid', 'Choose a saved profile or a draft.');
   }
-  let document: ConfigProfileDocumentV1;
+  const ws = await workspace(options);
+  let document: ConfigProfileDocumentV2;
   if (options.profileId === undefined) {
     try {
       document = normalizeConfigProfileDocument(options.profileDraft);
     } catch {
-      throw new ConfigProfileError('profileInvalid', 'Supply a valid version 1 draft with at least one plugin.');
+      throw new ConfigProfileError('profileInvalid', 'Supply a valid version 2 draft.');
     }
   } else {
-    document = await requireProfile(options.profileId, options.env);
+    document = await ws.requireDocument(options.profileId);
   }
-  const catalog = await currentCatalog(options, Object.keys(document.plugins));
+  const { catalog } = ws;
   let joint: JointView;
   try {
     joint = await jointView(document, catalog);
@@ -412,272 +462,384 @@ export async function withConfigProfileView<T>(options: ProfileOptions & ConfigP
   return withProposedPluginConfigStores(joint.afterStores, read);
 }
 
-type Selection = ConfigProfileCaptureSpecV1['selections'][number];
-type CaptureOptions = WriteOptions & {
-  id?: string; name?: string; description?: string; overwrite?: boolean; spec?: unknown;
-  pluginIds?: string[]; layers?: ConfigLayer[]; includeFields?: string[]; excludeFields?: string[];
-};
-
-function captureSelections(options: CaptureOptions, existing: ConfigProfileDocumentV1 | undefined,
-  catalog: ProfileCatalog, stored: ReadonlyMap<string, PluginConfigStore>): Selection[] {
-  const { pluginIds, layers, includeFields, excludeFields } = options;
-  if (existing) {
-    return Object.entries(existing.plugins).map(([pluginId, entry]) => ({
-      pluginId, layers: patches(entry).map(([layer, patch]) => ({ layer, includeFields: fieldKeys(patch) })),
-    }));
-  }
-  const selections: Selection[] = [];
-  for (const pluginId of pluginIds ?? stored.keys()) {
-    const store = stored.get(pluginId);
-    if (!pluginIds && !store?.exists) continue;
-    const plugin = activePlugin(catalog, pluginId);
-    const configurable = resolveConfigurableLayers(pluginId, plugin.manifest, catalog.preferences);
-    const selected = pluginIds ? layers ?? configurable : configurable.filter((layer) =>
-      (!layers || layers.includes(layer)) && Object.keys(pluginConfigStoreForLayer(store!, platformOf(layer)).values).length);
-    if (selected.length) selections.push({ pluginId, layers: selected.map((layer) => ({
-      layer, ...(includeFields && { includeFields }), ...(excludeFields && { excludeFields }),
-    })) });
-  }
-  return selections;
-}
-
-export async function captureConfigProfile(options: CaptureOptions) {
-  return mutateProfile(options, async () => {
-    const spec = options.spec === undefined ? undefined : normalizeConfigProfileCaptureSpec(options.spec);
-    const id = validateConfigProfileId(spec?.id ?? options.id);
-    if (options.id !== undefined && options.id !== id) throw new ConfigProfileError('profileInvalid', 'Check the requested profile ID.');
-    const existing = await loadProfile(id, options.env);
-    if (existing && !(spec?.overwrite ?? options.overwrite)) {
-      throw new ConfigProfileError('profileAlreadyExists', 'Use --overwrite to update this profile.');
-    }
-    const selectedIds = spec?.selections.map(({ pluginId }) => pluginId) ?? options.pluginIds;
-    const reuse = options.overwrite && !selectedIds && !options.layers && !options.includeFields && !options.excludeFields;
-    if (reuse && !existing) throw new ConfigProfileError('profileNotFound', 'Select a new scope to create this profile.');
-    const catalog = await currentCatalog(options, reuse ? Object.keys(existing!.plugins) : selectedIds);
-    const baseline = await catalog.baseline();
-    const stores = new Map([...baseline.values()].map(({ pluginId, store }) => [pluginId, store]));
-    const raw = spec?.selections ?? captureSelections(options, reuse ? existing : undefined, catalog, stores);
-    if (!raw.length) throw new ConfigProfileError('profileInvalid', 'No saved active configuration. Select a plugin explicitly.');
-    const name = spec?.name ?? options.name ?? existing?.name ?? id;
-    const description = spec?.description ?? options.description ?? existing?.description;
-    const { selections } = spec ?? normalizeConfigProfileCaptureSpec({ id, name, description, selections: raw });
-    const plugins: ConfigProfileDocumentV1['plugins'] = {};
-    const excludedSensitiveFields: Pick<ConfigProfileFieldDiff, 'pluginId' | 'layer' | 'fieldKey'>[] = [];
-    for (const { pluginId, layers } of selections) {
-      const plugin = activePlugin(catalog, pluginId);
-      const store = stores.get(pluginId)!;
-      if (store.state === 'invalid') throw invalidSchema(pluginId, 'Repair the saved configuration before capture.');
-      const entry: ConfigProfilePluginEntry = plugins[pluginId] ?? { binding: { kind: 'source', sourceIdentity: plugin.sourceIdentity! } };
-      const allowed = resolveConfigurableLayers(pluginId, plugin.manifest, catalog.preferences);
-      for (const { layer, includeFields, excludeFields } of layers) {
-        if (!allowed.includes(layer)) {
-          throw invalidSchema(pluginId, `Enable the ${layer} layer.`);
-        }
-        const platform = platformOf(layer);
-        const fields = selectPluginConfigLayer(plugin.manifest.config!, platform).fields;
-        const values = pluginConfigStoreForLayer(store, platform).values;
-        const patch: ConfigProfileLayerPatch = {};
-        for (const fieldKey of includeFields ?? Object.keys(fields)) {
-          if (excludeFields?.includes(fieldKey)) continue;
-          if (!Object.hasOwn(fields, fieldKey)) throw invalidSchema(pluginId, `Unknown field ${layer}/${fieldKey}.`);
-          if (fields[fieldKey]!.sensitive) {
-            if (includeFields && !reuse) denySensitive(pluginId, layer, fieldKey);
-            excludedSensitiveFields.push({ pluginId, layer, fieldKey });
-            continue;
-          }
-          if (Object.hasOwn(values, fieldKey)) (patch.set ??= {})[fieldKey] = values[fieldKey]!;
-          else (patch.unset ??= []).push(fieldKey);
-        }
-        if (!patch.set && !patch.unset) continue;
-        if (platform ? entry.platforms?.[platform] : entry.common) throw invalidSchema(pluginId, `Duplicate layer ${layer}.`);
-        if (platform) (entry.platforms ??= {})[platform] = patch;
-        else entry.common = patch;
-        plugins[pluginId] = entry;
-      }
-    }
-    if (!Object.keys(plugins).length) throw new ConfigProfileError('profileInvalid', 'Select a non-sensitive plugin field.');
-    const document = normalizeForCatalog({ schemaVersion: 1, id, name, description, plugins }, catalog);
-    await persistProfile(document, options.env);
-    return { document, excludedSensitiveFields };
-  });
-}
-
 interface ProfileSummary {
   id: string;
   name: string;
   description?: string;
+  active: boolean;
+  isDefault: boolean;
+  isImplicitDefault?: boolean;
   status: 'matched' | 'drifted' | 'invalid';
-  diffCount: number;
-  code?: ProfileErrorCode;
+  pluginCount: number;
+  changedFieldCount: number;
   invalidCode?: ProfileErrorCode;
-  message?: string;
+  invalidReason?: string;
 }
 
 export interface ConfigProfileInspection extends ProfileSummary {
-  redactedFields?: Pick<ConfigProfileFieldDiff, 'pluginId' | 'layer' | 'fieldKey'>[];
-  document: ConfigProfileDocumentV1;
+  redactedFields: FieldLocation[];
+  document: ConfigProfileDocumentV2;
   diffs: ConfigProfileFieldDiff[];
 }
 
-function unavailableDiffs(document: ConfigProfileDocumentV1): ConfigProfileFieldDiff[] {
+function unavailableDiffs(document: ConfigProfileDocumentV2): ConfigProfileFieldDiff[] {
   const diffs: ConfigProfileFieldDiff[] = [];
   for (const [pluginId, entry] of Object.entries(document.plugins)) {
-    for (const [layer, patch] of patches(entry)) {
-      for (const fieldKey of fieldKeys(patch)) {
+    for (const [layer, patch] of snapshots(entry)) {
+      for (const fieldKey of Object.keys(patch.set)) {
         diffs.push({ pluginId, layer, fieldKey, currentValue: '[redacted]',
-          ...(Object.hasOwn(patch.set ?? {}, fieldKey)
-            ? { kind: 'change', targetValue: '[redacted]' } : { kind: 'unset' }) });
+          kind: 'change', targetValue: '[redacted]' });
       }
     }
   }
   return diffs;
 }
 
-function compareField(field: ReturnType<typeof selectPluginConfigLayer>['fields'][string],
-  saved: PluginConfigStore['values'], patch: ConfigProfileLayerPatch, fieldKey: string): Pick<ConfigProfileFieldDiff,
-  'kind' | 'currentValue' | 'targetValue'> {
-  const raw = Object.hasOwn(saved, fieldKey) ? saved[fieldKey] : undefined;
-  const invalid = raw !== undefined && validatePluginConfigValue(field, raw, fieldKey).length > 0;
-  const currentValue = raw === undefined ? undefined : invalid ? '[redacted]' : canonicalizePluginConfigValueForSchema(field, raw);
-  const targetValue = patch.set && Object.hasOwn(patch.set, fieldKey) ? patch.set[fieldKey] : undefined;
-  const kind = currentValue === undefined ? targetValue === undefined ? 'unchanged' : 'add'
-    : targetValue === undefined ? 'unset'
-    : !invalid && stablePluginConfigStringify(currentValue) === stablePluginConfigStringify(targetValue) ? 'unchanged' : 'change';
-  return { kind, ...(currentValue !== undefined && { currentValue }), ...(targetValue !== undefined && { targetValue }) };
+function flags(id: string, ws: Workspace) {
+  const isDefault = id === 'default';
+  return { id, active: id === ws.activeProfileId, isDefault, ...(isDefault && ws.implicit && { isImplicitDefault: true }) };
 }
 
-async function inspectInvalidFields(options: ProfileOptions, document: ConfigProfileDocumentV1, catalog: ProfileCatalog) {
-  const beforeStores = await catalog.baseline();
-  const stores = new Map([...beforeStores.values()].map(({ pluginId, store }) => [pluginId, store]));
-  const verified: ConfigProfileDocumentV1['plugins'] = {};
-  const redactedFields: NonNullable<ConfigProfileInspection['redactedFields']> = [];
-  const diffs: ConfigProfileFieldDiff[] = [];
+async function differences(options: ProfileOptions, from: Snapshot, target: Awaited<ReturnType<typeof jointView>>,
+  invalidFields: FieldLocation[] = []) {
+  const diffs = diffConfigProfileSnapshots(from, target.document.plugins);
+  // Invalid values are excluded from captures but must still appear when a switch replaces or clears them.
+  for (const location of invalidFields) {
+    const added = diffs.find(d => d.pluginId === location.pluginId && d.layer === location.layer && d.fieldKey === location.fieldKey);
+    if (added) Object.assign(added, { kind: 'change', currentValue: '[redacted]' });
+    else diffs.unshift({ ...location, kind: 'unset', currentValue: '[redacted]' });
+  }
+  const effective = new Map<string, ReturnType<typeof effectiveLayer>>();
+  for (const diff of diffs) {
+    if (diff.kind !== 'unset') continue;
+    const { pluginId, layer, fieldKey } = diff;
+    const key = pluginId + '/' + layer;
+    if (!effective.has(key)) effective.set(key, effectiveLayer(options, target, target.plugins.get(pluginId)!, platformOf(layer)));
+    try {
+      diff.effectiveAfterUnset = projectUnsetEffectiveValue(await effective.get(key)!, fieldKey);
+    } catch (error) {
+      rethrowSharedFailure(error, options.signal);
+      // A broken provider may prevent verifying the fallback. Keep the stored difference.
+    }
+  }
+  return diffs;
+}
+
+/** Keep readable fields available for explicit repair, never disclose values without a trusted schema. */
+function redactInvalid(document: ConfigProfileDocumentV2, catalog: ProfileCatalog) {
+  const redactedFields: FieldLocation[] = [];
+  const verified: Snapshot = {};
   for (const [pluginId, entry] of Object.entries(document.plugins)) {
     const plugin = catalog.plugins.get(pluginId);
-    const trusted = plugin?.sourceIdentity === entry.binding.sourceIdentity ? plugin.manifest.config : undefined;
-    const allowed = plugin && trusted ? resolveConfigurableLayers(pluginId, plugin.manifest, catalog.preferences) : [];
-    const store = stores.get(pluginId);
-    for (const [layer, patch] of patches(entry)) {
-      const platform = platformOf(layer);
-      const fields = trusted && allowed.includes(layer) ? selectPluginConfigLayer(trusted, platform).fields : undefined;
-      const known: ConfigProfileLayerPatch = {};
-      for (const fieldKey of fieldKeys(patch)) {
-        const location = { pluginId, layer, fieldKey };
+    const manifest = plugin?.sourceIdentity === entry.binding.sourceIdentity ? plugin.manifest : undefined;
+    const allowed = manifest ? resolveConfigurableLayers(pluginId, manifest, catalog.preferences) : [];
+    for (const [layer, snapshot] of snapshots(entry)) {
+      const fields = manifest?.config && allowed.includes(layer)
+        ? selectPluginConfigLayer(manifest.config, platformOf(layer)).fields : undefined;
+      const set: Record<string, unknown> = {};
+      for (const [fieldKey, value] of Object.entries(snapshot.set)) {
         const field = fields && Object.hasOwn(fields, fieldKey) ? fields[fieldKey] : undefined;
-        const set = patch.set && Object.hasOwn(patch.set, fieldKey);
-        if (field && !field.sensitive) {
-          if (!store || store.state === 'invalid') diffs.push({ ...location, ...compareField(field, {}, patch, fieldKey) });
-          else if (set) (known.set ??= {})[fieldKey] = patch.set![fieldKey]!;
-          else (known.unset ??= []).push(fieldKey);
-          continue;
+        if (field && !field.sensitive && !validatePluginConfigValue(field, value, fieldKey).length) set[fieldKey] = value;
+        else {
+          snapshot.set[fieldKey] = '[redacted]';
+          redactedFields.push({ pluginId, layer, fieldKey });
         }
-        if (set) {
-          patch.set![fieldKey] = '[redacted]';
-          redactedFields.push(location);
-        }
-        diffs.push({ ...location, currentValue: '[redacted]', ...(set
-          ? { kind: 'change', targetValue: '[redacted]' } : { kind: 'unset' }) });
       }
-      if (!known.set && !known.unset) continue;
-      const target: ConfigProfilePluginEntry = verified[pluginId] ??= { binding: entry.binding };
-      if (platform) (target.platforms ??= {})[platform] = known;
-      else target.common = known;
+      if (!Object.keys(set).length) continue;
+      const trusted: ConfigProfilePluginSnapshotV2 = verified[pluginId] ??= { binding: entry.binding };
+      if (layer === 'common') trusted.common = { set };
+      else (trusted.platforms ??= {})[layer] = { set };
     }
   }
-  // Resolve all trusted edits together so an unset sees proposed common values and reference providers.
-  const afterStores = buildJointProposedStores(beforeStores, verified);
-  diffs.push(...await compareFields(options, { document: { ...document, plugins: verified },
-    beforeStores, afterStores, plugins: catalog.plugins, sourceContentDigests: catalog.sourceContentDigests }));
-  return { diffs, redactedFields };
+  return { redactedFields, verified };
 }
 
-export async function compareFields(options: ProfileOptions, joint: JointView): Promise<ConfigProfileFieldDiff[]> {
-  const diffs: ConfigProfileFieldDiff[] = [];
-  for (const { pluginId, store } of joint.beforeStores.values()) {
-    const entry = joint.document.plugins[pluginId];
-    if (!entry) continue;
-    const plugin = joint.plugins.get(pluginId)!;
-    for (const [layer, patch] of patches(entry)) {
-      const platform = platformOf(layer);
-      const schema = selectPluginConfigLayer(plugin.manifest.config!, platform).fields;
-      const saved = pluginConfigStoreForLayer(store, platform).values;
-      let effective: ResolvedEffectivePluginConfig | undefined;
-      if (patch.unset?.some((key) => Object.hasOwn(saved, key))) {
-        try {
-          effective = await effectiveLayer(options, joint, plugin, platform);
-        } catch (error) {
-          if (recoveryInterruptionCode(error)) throw error;
-          // Keep the saved diff even when a provider prevents verifying the fallback.
-        }
-      }
-      for (const fieldKey of fieldKeys(patch)) {
-        const diff = compareField(schema[fieldKey]!, saved, patch, fieldKey);
-        diffs.push({ pluginId, layer, fieldKey, ...diff,
-          ...(diff.kind === 'unset' && effective && { effectiveAfterUnset: projectUnsetEffectiveValue(effective, fieldKey) }) });
-      }
-    }
-  }
-  return diffs;
-}
-
-async function inspectDocument(options: ProfileOptions, document: ConfigProfileDocumentV1,
-  catalog: ProfileCatalog): Promise<ConfigProfileInspection> {
-  const { id, name, description } = document;
-  let diffs: ConfigProfileFieldDiff[] | undefined;
-  let redactedFields: ConfigProfileInspection['redactedFields'];
+async function inspect(options: ProfileOptions, ws: Workspace, id: string): Promise<ConfigProfileInspection> {
+  let document = await ws.requireDocument(id);
+  const { catalog } = ws;
   let problem: ConfigProfileError | undefined;
+  let diffs: ConfigProfileFieldDiff[] | undefined;
+  let redactedFields: FieldLocation[] = [];
   try {
     const joint = await jointView(document, catalog);
     document = joint.document;
-    diffs = await compareFields(options, joint);
-    await validateJoint(options, joint, catalog);
+    diffs = await differences(options, ws.current.plugins, joint,
+      ws.implicit && id === 'default' ? [] : ws.current.invalidFields);
+    if (!(ws.implicit && id === 'default')) await validateJoint(options, joint, catalog);
   } catch (error) {
     if (!(error instanceof ConfigProfileError) || error.code === 'profileSensitiveFieldDenied') throw error;
-    problem = error.code === 'configReferenceInUse' ? invalidSchema(document.id, error.message) : error;
+    problem = error.code === 'configReferenceInUse' ? invalidSchema(id, error.message) : error;
     if (!diffs) {
       document = structuredClone(document);
-      ({ diffs, redactedFields } = await inspectInvalidFields(options, document, catalog));
-    }
-  }
-  const diffCount = diffs.filter(({ kind }) => kind !== 'unchanged').length;
-  return { id, name, description, document, diffs, diffCount,
-    ...(redactedFields?.length && { redactedFields }),
-    status: problem ? 'invalid' : diffCount ? 'drifted' : 'matched',
-    ...(problem && { code: problem.code, message: problem.message }) };
-}
-
-export async function inspectConfigProfile(options: ProfileOptions & { id: string }): Promise<ConfigProfileInspection> {
-  const document = await requireProfile(options.id, options.env);
-  return inspectDocument(options, document, await currentCatalog(options, Object.keys(document.plugins)));
-}
-
-export async function listConfigProfiles(options: ProfileOptions): Promise<ProfileSummary[]> {
-  const files = await profileFiles(options.env);
-  const documents: ConfigProfileDocumentV1[] = [];
-  const result: ProfileSummary[] = [];
-  function invalid(id: string, error: unknown) {
-    rethrowSharedFailure(error, options.signal);
-    const code = error instanceof ConfigProfileError ? error.code : 'profileInvalid';
-    result.push({ id, name: id, status: 'invalid', diffCount: 0, code, invalidCode: code });
-  }
-  const ids = new Set(files.filter((name) => /\.json$/iu.test(name)).map((file) => file.slice(0, -5)));
-  for (const id of ids) {
-    try {
-      documents.push(await requireProfile(id, options.env, files));
-    } catch (error) {
-      invalid(id, error);
-    }
-  }
-  if (documents.length) {
-    const catalog = await currentCatalog(options, documents.flatMap((doc) => Object.keys(doc.plugins)), 'list');
-    for (const document of documents) {
-      try {
-        const { diffs: _, document: _document, redactedFields: _fields, ...summary } = await inspectDocument(options, document, catalog);
-        result.push({ ...summary, ...(summary.code && { invalidCode: summary.code }) });
-      } catch (error) {
-        invalid(document.id, error);
+      const safe = redactInvalid(document, catalog);
+      redactedFields = safe.redactedFields;
+      const verified = await jointView({ ...document, plugins: safe.verified }, catalog);
+      diffs = await differences(options, ws.current.plugins, verified, ws.current.invalidFields);
+      for (const field of redactedFields) {
+        diffs.push({ ...field, kind: 'change', currentValue: '[redacted]', targetValue: '[redacted]' });
       }
     }
   }
-  return result.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const changedFieldCount = diffs.filter(({ kind }) => kind !== 'unchanged').length;
+  return { ...flags(id, ws), name: document.name, description: document.description, document, diffs, redactedFields,
+    pluginCount: Object.keys(document.plugins).length, changedFieldCount,
+    status: problem ? 'invalid' : changedFieldCount ? 'drifted' : 'matched',
+    ...(problem && { invalidCode: problem.code, invalidReason: problem.message }) };
+}
+
+export async function inspectConfigProfile(options: ProfileOptions & { id: string }) {
+  return inspect(options, await workspace(options, 'list'), options.id);
+}
+
+export async function listConfigProfiles(options: ProfileOptions) {
+  const ws = await workspace(options, 'list');
+  const profiles: ProfileSummary[] = [];
+  const ids = new Set(['default', ws.activeProfileId, ...ws.files.filter(name => name !== '_state.json' && /\.json$/iu.test(name))
+    .map(file => file.slice(0, -5))]);
+  for (const id of [...ids].sort()) {
+    try {
+      const { document: _, diffs: _diffs, redactedFields: _fields, ...summary } = await inspect(options, ws, id);
+      profiles.push(summary);
+    } catch (error) {
+      rethrowSharedFailure(error, options.signal);
+      profiles.push({ ...flags(id, ws), name: id, status: 'invalid', pluginCount: 0, changedFieldCount: 0,
+        invalidCode: error instanceof ConfigProfileError ? error.code : 'profileInvalid',
+        invalidReason: error instanceof ConfigProfileError ? error.message : 'Restore a valid version 2 profile from backup.' });
+    }
+  }
+  return { activeProfileId: ws.activeProfileId, profiles };
+}
+
+async function validated(options: ProfileOptions, ws: Workspace, document: ConfigProfileDocumentV2) {
+  const joint = await jointView(document, ws.catalog);
+  await validateJoint(options, joint, ws.catalog);
+  return joint;
+}
+
+export type ProfileSourceRef = { kind: 'current' } | { kind: 'profile'; profileId: string };
+
+export function parseProfileSourceRef(raw: string): ProfileSourceRef {
+  if (raw === 'current') return { kind: 'current' };
+  const id = raw.startsWith('profile:') ? raw.slice('profile:'.length) : raw;
+  return { kind: 'profile', profileId: validateConfigProfileId(id) };
+}
+
+function formatProfileSourceRef(ref: ProfileSourceRef): string {
+  if (ref.kind === 'current') return 'current';
+  return ref.profileId === 'current' ? 'profile:current' : ref.profileId;
+}
+
+async function sourceSnapshot(options: ProfileOptions, ws: Workspace, from: ProfileSourceRef) {
+  if (from.kind === 'current') return ws.current.plugins;
+  return (await validated(options, ws, await ws.requireDocument(from.profileId))).document.plugins;
+}
+
+export async function diffConfigProfile(options: ProfileOptions & { id: string; from: ProfileSourceRef | string }) {
+  const { details: { targetId, from, isActiveTarget, diffs } } = await prepareProfileMutation(
+    options, options.id, { kind: 'update', from: options.from },
+  );
+  return { targetId, from, isActiveTarget, diffs };
+}
+
+type CreateOptions = WriteOptions & Pick<ConfigProfileDocumentV2, 'id' | 'name' | 'description'>;
+
+export async function captureConfigProfile(options: CreateOptions & { sourceId?: string }) {
+  return mutateProfile(options, async () => {
+    const { id, name, description, sourceId } = options;
+    const ws = await workspace(options);
+    if (await ws.find(id)) throw new ConfigProfileError('profileAlreadyExists', 'Choose another ID or use update.');
+    const plugins = sourceId ? (await validated(options, ws, await ws.requireDocument(sourceId))).document.plugins : ws.current.plugins;
+    const document = normalizeForCatalog(normalizeConfigProfileDocument({ schemaVersion: 2, id, name, description, plugins }), ws.catalog);
+    await materialize(options, ws, document);
+    return { document, ...(sourceId ? { sourceId } : { excludedSensitiveFields: ws.current.excludedSensitiveFields }) };
+  });
+}
+
+export async function deleteConfigProfile(options: WriteOptions & { id: string }) {
+  return mutateProfile(options, async () => {
+    const { id } = options;
+    if (id === 'default') throw new ConfigProfileError('profileDefaultProtected', 'Keep the default profile. Delete a different profile.');
+    const ws = await workspace(options);
+    if (id === ws.activeProfileId) throw new ConfigProfileError('profileActiveProtected', 'Switch to another profile before deleting this one.');
+    checkSensitiveFields(await ws.requireDocument(id), ws.catalog);
+    await materialize(options, ws);
+    return { id, deleted: await atomicRemoveConfigFile(target(id + '.json', options.env)) };
+  });
+}
+
+export type ProfileMutation = { kind: 'apply' } | { kind: 'edit'; document: unknown; create?: boolean }
+  | { kind: 'update'; from: ProfileSourceRef | string };
+
+export async function prepareProfileMutation(options: ProfileOptions, id: string, mutation: ProfileMutation, applyOnly = false) {
+  const updateSource = mutation.kind === 'update'
+    ? (typeof mutation.from === 'string' ? parseProfileSourceRef(mutation.from) : mutation.from)
+    : undefined;
+  const ws = await workspace(options);
+  const isActiveTarget = id === ws.activeProfileId;
+  const existing = await ws.find(id);
+  const create = mutation.kind === 'edit' && mutation.create;
+  if (create && existing) throw new ConfigProfileError('profileAlreadyExists', 'Choose another ID or edit the existing profile.');
+  if (!create && !existing) throw new ConfigProfileError('profileNotFound', 'Check the profile list or use edit --create.');
+  if (existing) checkSensitiveFields(existing, ws.catalog);
+  let input: ConfigProfileDocumentV2;
+  if (mutation.kind === 'edit') {
+    try { input = normalizeConfigProfileDocument(mutation.document); }
+    catch { throw new ConfigProfileError('profileInvalid', 'Supply a complete version 2 profile document.'); }
+    if (input.id !== id) throw new ConfigProfileError('profileInvalid', 'The profile ID must match the requested ID.');
+  } else if (mutation.kind === 'update') {
+    input = { ...existing!, plugins: await sourceSnapshot(options, ws, updateSource!) };
+  } else input = existing!;
+  const joint = await validated(options, ws, input);
+  const { document } = joint;
+  if (applyOnly) {
+    if (mutation.kind === 'update' && (!isActiveTarget || updateSource!.kind === 'current' ||
+      diffConfigProfileSnapshots(normalizeForCatalog(existing!, ws.catalog).plugins, document.plugins).some(d => d.kind !== 'unchanged'))) {
+      throw new ConfigProfileError('profileDrifted', 'Check the active profile and repeat the full update before retrying refresh.');
+    }
+    // A successful clear removes the last key from both Store and profile. With no journal,
+    // refresh-only recovery must also check existing deliveries whose settings now use defaults.
+    for (const { pluginId, store } of joint.beforeStores.values()) {
+      if (store.state === 'invalid') continue;
+      const layers = resolveConfigurableLayers(pluginId, ws.catalog.plugins.get(pluginId)!.manifest, ws.catalog.preferences);
+      if (layers.length) joint.layers.set(pluginId, layers);
+    }
+  }
+  const writesStores = mutation.kind === 'apply' || (isActiveTarget && !create && !(mutation.kind === 'update' && updateSource!.kind === 'current'));
+  const before = !writesStores && existing
+    ? redactInvalid(structuredClone(existing), ws.catalog).verified : ws.current.plugins;
+  const diffs = await differences(options, before, joint, writesStores ? ws.current.invalidFields : []);
+  return { joint, writesStores, details: { document, isActiveTarget, diffs, targetId: id,
+    ...(mutation.kind === 'edit' && { created: !existing }),
+    ...(mutation.kind === 'update' && { from: formatProfileSourceRef(updateSource!) }) },
+    commit: (awHomeMutationToken: AwHomeMutationToken) => materialize({ ...options, awHomeMutationToken }, ws,
+      mutation.kind === 'apply' ? undefined : document, mutation.kind === 'apply' ? id : undefined) };
+}
+
+export interface AutoSyncProfileOptions extends ProfileOptions {
+  plugin?: PluginMeta;
+  referencePlugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+}
+
+async function scopedCatalogForAutoSync(
+  options: AutoSyncProfileOptions,
+  neededPluginIds: ReadonlySet<string>,
+  pluginId: string,
+): Promise<ProfileCatalog> {
+  const sources = new Map<string, string>();
+  const plugins = new Map<string, PluginMeta>();
+  const sourceContentDigests = new Map<string, string>();
+  const knownSources = new Map<string, ConfigCatalogSource>();
+
+  const registerSource = (source: ConfigCatalogSource | undefined) => {
+    if (!source) return;
+    knownSources.set(source.sourceId, source);
+    sources.set(source.sourceId, source.sourceIdentity);
+    for (const { name, contentDigest } of source.manifest.entries) {
+      sourceContentDigests.set(`${source.sourceId}/${name}`, contentDigest);
+    }
+  };
+
+  registerSource(options.catalogSource);
+  for (const { resolution } of options.operationContext?.catalog.sources ?? []) {
+    registerSource(resolution);
+  }
+
+  const registerPlugin = (plugin: PluginMeta | undefined) => {
+    if (!plugin?.sourceId || !plugin.sourceIdentity) return;
+    const resolvedId = plugin.pluginId ?? `${plugin.sourceId}/${plugin.manifest.name}`;
+    const normalizedPlugin = plugin.pluginId ? plugin : { ...plugin, pluginId: resolvedId };
+    if (!sources.has(plugin.sourceId)) sources.set(plugin.sourceId, plugin.sourceIdentity);
+    if (checkAwCapabilitySupport(normalizedPlugin.manifest.requires?.aw.capabilities ?? [], IMPLEMENTED_AW_CAPABILITIES).supported) {
+      plugins.set(resolvedId, normalizedPlugin);
+    }
+  };
+
+  for (const ref of options.referencePlugins ?? []) registerPlugin(ref);
+  registerPlugin(options.plugin);
+
+  const missingPluginIds = [...neededPluginIds].filter((id) => !plugins.has(id));
+  if (missingPluginIds.length) {
+    const scope = options.catalogReadScope ?? new CatalogPreparationReadScope({ env: options.env, signal: options.signal });
+    const needManifestResolve = missingPluginIds.some((id) => !knownSources.has(id.split('/')[0]!));
+    if (needManifestResolve) {
+      const resolved = await scope.resolveManifestOnly({ env: options.env });
+      for (const { resolution } of resolved.sources) {
+        if (resolution && !knownSources.has(resolution.sourceId)) registerSource(resolution);
+      }
+    }
+    for (const id of missingPluginIds) {
+      const [sourceId, pluginName] = id.split('/');
+      if (!sourceId || !pluginName) continue;
+      const source = knownSources.get(sourceId);
+      if (!source?.manifest.entries.some(entry => entry.name === pluginName)) continue;
+      try {
+        registerPlugin(await CatalogPreparationReadScope.readConfigPluginManifest(scope, source, pluginName));
+      } catch (error) {
+        // Keep unrelated entries verbatim. The edited source must still validate its reference closure.
+        rethrowSharedFailure(error, options.signal);
+        if (sourceId === pluginId.split('/')[0] || !isCatalogMetadataInvalidError(error)) throw error;
+      }
+    }
+  }
+
+  const preferences = await observePreferences({ scope: 'user', cwd: options.cwd, env: options.env });
+  let baseline: Promise<Map<string, BoundStore>> | undefined;
+  return { sources, plugins, sourceContentDigests, preferences, baseline: () => baseline ??= readBaseline(options, plugins.values()) };
+}
+
+/** Validate before a normal save. Re-read the committed plugin, preserving unrelated drift in the active profile. */
+export async function prepareProfileAutoSync(options: AutoSyncProfileOptions, pluginId: string) {
+  const state = await readState(options.env);
+  const implicit = !state.state && !state.files.includes('default.json')
+    && !hasConfigProfileIdCollision('default.json', state.files);
+  const existing = implicit ? undefined : await loadProfile(state.activeProfileId, state, options.env);
+  if (!implicit && !existing) {
+    throw new ConfigProfileError('profileNotFound', `Restore "${state.activeProfileId}" or check the profile list.`);
+  }
+  const neededPluginIds = new Set<string>([pluginId]);
+  if (implicit) {
+    const saved = await listNamespacedPluginConfigStoreIdentities({ cwd: options.cwd, env: options.env, scope: 'user' });
+    for (const item of saved) neededPluginIds.add(item.pluginId);
+  } else {
+    for (const id of Object.keys(existing!.plugins)) neededPluginIds.add(id);
+  }
+  const catalog = await scopedCatalogForAutoSync(options, neededPluginIds, pluginId);
+  const active: ConfigProfileDocumentV2 = implicit
+    ? {
+        schemaVersion: 2,
+        id: 'default',
+        name: 'Default',
+        plugins: capture(catalog, (await catalog.baseline()).values()).plugins,
+      }
+    : structuredClone(existing!);
+  if (!catalog.plugins.has(pluginId) && Object.hasOwn(active.plugins, pluginId)) {
+    throw new ConfigProfileError('profilePluginUnavailable', `Restore ${pluginId} or remove it from this profile.`);
+  }
+  checkSensitiveFields(active, catalog);
+  return async (awHomeMutationToken: AwHomeMutationToken) => {
+    const plugin = catalog.plugins.get(pluginId);
+    const updated = plugin?.manifest.config
+      ? capture(catalog, (await readBaseline(options, [plugin])).values()).plugins[pluginId]
+      : undefined;
+    if (updated) active.plugins[pluginId] = updated;
+    else delete active.plugins[pluginId];
+    const next = normalizeConfigProfileDocument(active);
+    checkSensitiveFields(next, catalog);
+    const writeOpts: WriteOptions = { ...options, awHomeMutationToken };
+    await persist(writeOpts, next);
+    if (state.state?.activeProfileId !== state.activeProfileId) {
+      await persist(writeOpts, { schemaVersion: 1, activeProfileId: state.activeProfileId });
+    }
+  };
+}
+
+export async function syncAfterRecovery(options: AutoSyncProfileOptions & WriteOptions, pluginId: string) {
+  try {
+    const sync = await prepareProfileAutoSync(options, pluginId);
+    await sync(options.awHomeMutationToken);
+  } catch {
+    return { code: 'profileAutoSyncSkipped',
+      message: 'Local configuration was cleared. Check _state.json and the active profile, then update the profile from current settings.' };
+  }
 }

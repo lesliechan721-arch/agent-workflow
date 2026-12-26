@@ -9,7 +9,7 @@ export interface SourceUpdate {
   remote: SourceRemoteEntry;
 }
 
-export function useStartupUpdates(apiClient: ApiClient, sources: SourceStatusEntry[], ready: boolean) {
+export function useStartupUpdates(apiClient: ApiClient, sources: SourceStatusEntry[], ready: boolean, project: string | null) {
   const [checked, setChecked] = useState<SourceUpdate[]>();
   const [manual, setManual] = useState(false);
   const [incomplete, setIncomplete] = useState(false);
@@ -22,6 +22,13 @@ export function useStartupUpdates(apiClient: ApiClient, sources: SourceStatusEnt
     setManual(false);
     setChecked([]);
   }, []);
+
+  useEffect(() => {
+    request.current?.abort();
+    setManual(false);
+    setIncomplete(false);
+    setChecked(undefined);
+  }, [project]);
 
   useEffect(() => {
     if (!ready || checked !== undefined) return;
@@ -42,8 +49,8 @@ export function useStartupUpdates(apiClient: ApiClient, sources: SourceStatusEnt
     return () => controller.abort();
   }, [apiClient, sources, ready, checked, manual, epoch]);
 
-  const updates = checked?.filter(({ source }) => {
-    const latest = sources.find(s => s.sourceId === source.sourceId);
+  const matchingUpdates = (entries: SourceStatusEntry[]) => checked?.filter(({ source }) => {
+    const latest = entries.find(s => s.sourceId === source.sourceId);
     return getSourceActiveIdentity(latest) === getSourceActiveIdentity(source);
   });
   function activated(sourceId: string) {
@@ -54,5 +61,5 @@ export function useStartupUpdates(apiClient: ApiClient, sources: SourceStatusEnt
     setManual(true);
     setChecked(undefined);
   }
-  return { epoch, updates, invalidate, activated, checkAll, incomplete };
+  return { epoch, updates: matchingUpdates(sources), matchingUpdates, invalidate, activated, checkAll, incomplete };
 }

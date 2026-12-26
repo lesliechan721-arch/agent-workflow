@@ -87,7 +87,7 @@ it('limits automatic checks to two, skips opted-out sources and aborts stale che
   await waitFor(() => expect(apiClient.executeSourceMutation).toHaveBeenCalledTimes(1));
   expect(apiClient.checkSource.mock.calls[0]?.[1]?.aborted).toBe(true);
   await act(async () => { pending.resolve(remote('origin')); });
-  expect(screen.queryByText('发现可用更新')).toBeNull();
+  expect(screen.queryByText('更新与异常提醒')).toBeNull();
 });
 
 it.each([true, false])('defers then activates and rechecks in one dialog, available upgrades = %s', async (upgrade) => {
@@ -97,11 +97,11 @@ it.each([true, false])('defers then activates and rechecks in one dialog, availa
   render(<App initialToken="token" apiClient={apiClient}/>);
   await waitFor(() => expect(apiClient.checkSource).toHaveBeenCalledTimes(2));
   await act(async () => hold.resolve());
-  await screen.findByRole('dialog', { name: '发现可用更新' });
+  await screen.findByRole('dialog', { name: '更新与异常提醒' });
   expect(apiClient.executeSourceMutation).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '稍后提醒' }));
+  fireEvent.click(screen.getByRole('button', { name: '稍后处理' }));
   expect(screen.queryByRole('dialog')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '查看更新' }));
+  fireEvent.click(screen.getByRole('button', { name: '查看更新与异常' }));
   const dialog = screen.getByRole('dialog');
   apiClient.getPlugins.mockResolvedValue(overview(upgrade));
   fireEvent.click(await screen.findByRole('button', { name: '启用新版插件源' }));
@@ -117,7 +117,7 @@ it.each([true, false])('defers then activates and rechecks in one dialog, availa
   }
   expect(await screen.findByRole('dialog', { name: '更新完成' })).toBe(dialog);
   fireEvent.click(within(dialog).getByText('关闭'));
-  expect(screen.queryByRole('button', { name: '查看更新' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '查看更新与异常' })).toBeNull();
 });
 
 it('uses native folder selection, keeps a cancelled value, reports conflicts and falls back without a desktop', async () => {
@@ -181,7 +181,7 @@ it.each(['L0', 'L1', 'L2'] as const)('runs %s with translated preflight and live
     }
     fireEvent.click(button);
   }
-  expect(await screen.findByRole('progressbar', { name: /origin\/demo.*Codex/ })).toBeTruthy();
+  expect(await screen.findByText(/正在更新 origin\/demo.*Codex/)).toBeTruthy();
   await act(async () => hold.resolve());
   expect(screen.getByRole('dialog')).toBe(dialog);
   expect(executeLifecycle).toHaveBeenCalledTimes(1);
@@ -223,20 +223,20 @@ it('shows plugin-only updates without syncing sources, previews selection and ke
     return receipt(safe);
   });
   render(<App initialToken="token" apiClient={{ ...apiClient, executeLifecycle: execute }} />);
-  const dialog = await screen.findByRole('dialog', { name: '发现可用更新' });
+  const dialog = await screen.findByRole('dialog', { name: '更新与异常提醒' });
   const plugin = await screen.findByRole('checkbox', { name: /Demo Plugin/ });
   fireEvent.click(plugin);
   expect((await screen.findByRole('button', { name: /升级所选插件/ }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(plugin);
   fireEvent.click(await screen.findByRole('button', { name: /升级所选插件/ }));
-  expect(await screen.findByRole('progressbar', { name: /origin\/demo.*Codex/ })).toBeTruthy();
+  expect(await screen.findByText(/正在更新 origin\/demo.*Codex/)).toBeTruthy();
   expect(apiClient.executeSourceMutation).not.toHaveBeenCalled();
   expect(execute.mock.calls[0]?.[0]).toEqual({ action: 'sync', context: 'project', projectRoot: '/demo', plugins: ['origin/demo'] });
   apiClient.getPlugins.mockResolvedValue(overview(false));
   await act(async () => hold.resolve());
   expect(await screen.findByRole('dialog', { name: '更新完成' })).toBe(dialog);
   fireEvent.click(within(dialog).getByText('关闭'));
-  expect(screen.queryByRole('button', { name: '查看更新' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '查看更新与异常' })).toBeNull();
 });
 
 it('sends the exact preview and write routes with approval confined to writes', async () => {
@@ -275,7 +275,7 @@ it('checks sources on demand even when startup checks are disabled, without trig
   await waitFor(() => expect(apiClient.checkSource).toHaveBeenCalledTimes(3));
   apiClient.checkSource.mockImplementation(async id => remote(id));
   fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
-  await screen.findByRole('dialog', { name: '发现可用更新' });
+  await screen.findByRole('dialog', { name: '更新与异常提醒' });
   expect(apiClient.checkSource.mock.calls.map(([id]) => id)).toContain('off');
   expect(apiClient.executeSourceMutation).not.toHaveBeenCalled();
 });
@@ -304,7 +304,7 @@ it('commits the startup check switch via preview and discards late source checks
   expect(screen.queryByText(/发现新版本/)).toBeNull();
   fireEvent.click(within(screen.getByRole('dialog')).getByText('关闭'));
   fireEvent.click(screen.getByRole('button', { name: '插件' }));
-  expect(screen.queryByText('发现可用更新')).toBeNull();
+  expect(screen.queryByText('更新与异常提醒')).toBeNull();
 });
 
 it('hides old Agent, proxy and source data while the new project is loading', async () => {
@@ -352,4 +352,152 @@ it('aborts the previous locale and ignores its late proxy response on the Agent 
   await act(async () => first.resolve());
   expect(screen.queryByDisplayValue('http://old')).toBeNull();
   expect(screen.getByDisplayValue('http://new')).toBeTruthy();
+});
+
+it('waits for the startup preview and checks selection changes in the open dialog', async () => {
+  const client = shell();
+  client.checkSource.mockImplementation(async () => remote('a'));
+  client.getPlugins.mockResolvedValue(overview(true));
+  const first = deferred<ReturnType<typeof receipt<typeof safe>>>();
+  const next = deferred<ReturnType<typeof receipt<typeof safe>>>();
+  client.previewLifecycle.mockImplementation(() => first.promise);
+  render(<App apiClient={client} initialToken="token" />);
+  await waitFor(() => expect(client.previewLifecycle).toHaveBeenCalled());
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await act(async () => first.resolve(receipt(safe)));
+  const modal = within(await screen.findByRole('dialog', { name: '更新与异常提醒' }));
+  expect(modal.getByRole('button', { name: /升级所选插件/ }).matches(':enabled')).toBe(true);
+  client.previewLifecycle.mockImplementation(() => next.promise);
+  const toggle = modal.getByRole('checkbox', { name: /Demo Plugin/ });
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(modal.getByRole('progressbar', { name: '正在检查…' })).toBeTruthy();
+  expect(modal.getByRole('button', { name: '正在检查…' }).matches(':disabled')).toBe(true);
+  await act(async () => next.resolve(receipt(safe)));
+  expect(modal.getByRole('button', { name: /升级所选插件/ }).matches(':enabled')).toBe(true);
+});
+
+it('merges source changes, dependency upgrades and repairs without excluded or unsupported deliveries', async () => {
+  const api = shell();
+  const data = overview(false);
+  const names = ['broken', 'excluded', 'unsupported', 'helper', 'blocked-child', 'repair-child'];
+  const getSources: ApiClient['getSources'] = async () => ({
+    ...receipt({ sources: [{ ...sources[0]!, catalogVersion: '1.0' }] }), commands: [],
+  });
+  const checkSource: ApiClient['checkSource'] = async sourceId => receipt({
+    remote: [{ sourceId, checked: true, candidate: { snapshotDigest: 'new', catalogVersion: '1.0' } }],
+  });
+  const getPlugins: ApiClient['getPlugins'] = async () => ({
+    list: receipt({ items: [...data.list.result.data.items, ...names.map(name => ({
+      pluginId: 'origin/' + name, sourceId: 'origin', name, version: '3',
+    }))] }),
+    status: receipt({
+      requirements: { state: 'valid', declarations: [{ scope: 'user', state: 'valid',
+        roots: ['origin/demo', ...names.slice(0, 3).map(name => 'origin/' + name)] }] },
+      inventory: [...data.status.result.data.inventory, ...(['damaged', 'excluded', 'unsupported'] as const).map((summary, i) => ({
+        pluginId: 'origin/' + names[i], sourceId: 'origin', sourceState: 'ready', blockerCodes: [],
+        targetResults: [{ pluginId: 'origin/' + names[i], target: 'codex' as const, requirementScope: 'user' as const, summary, blockerCodes: [] }],
+      }))],
+      dependencyInstallations: (['update-available', 'blocked', 'damaged'] as const).map((summary, i) => ({
+        pluginId: 'origin/' + names[i + 3], requiredBy: ['origin/demo'], targetResults: [{
+          physicalScope: 'user', target: 'codex', summary, installedVersion: '3', expectedVersion: '3',
+          deliveryPath: null, blockerCodes: [],
+        }],
+      })),
+    }),
+  });
+  render(<App apiClient={{ ...api, getPlugins, getSources, checkSource }} initialToken="token" />);
+  const dialog = await screen.findByRole('dialog', { name: '更新与异常提醒' });
+  const modal = within(dialog);
+  expect(modal.getByText('origin')).toBeTruthy();
+  expect(modal.getByText('Demo Plugin')).toBeTruthy();
+  expect(modal.getByText('helper')).toBeTruthy();
+  expect.soft(modal.queryByText('1.0 → 1.0')).toBeNull();
+  expect.soft(modal.queryByText('v3 → v3')).toBeNull();
+  expect.soft(modal.getByText('blocked-child').parentElement?.textContent).toContain('受阻');
+  expect.soft(modal.getByText('repair-child').parentElement?.textContent).toContain('恢复受损文件');
+  expect(modal.getByText('随主插件一并更新')).toBeTruthy();
+  expect(modal.getByText('broken')).toBeTruthy();
+  expect(modal.queryByText(/^(excluded|unsupported)$/)).toBeNull();
+  fireEvent.click(modal.getByRole('button', { name: '稍后处理' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('button', { name: '查看更新与异常' })).toBeTruthy();
+});
+
+it('groups progress on demand, collapses completed groups and refreshes after disconnect without replay', async () => {
+  const hold = deferred<void>();
+  let emit!: (progress: OperationProgressFrame) => void;
+  const executeLifecycle = vi.fn<ApiClient['executeLifecycle']>(async (_, _signal, progress) => {
+    emit = progress!;
+    emit({ ...frame, status: 'pending', current: 0 });
+    emit({ ...frame, pluginId: 'origin/helper', status: 'verifying', current: 0 });
+    emit({ ...frame, current: 0 });
+    await hold.promise;
+    throw new ApiClientError(0, 'streamDisconnected');
+  });
+  const onRefresh = vi.fn(async () => {});
+  render(<OperationProgressModal operation={{ kind: 'lifecycle', request: { action: 'sync' }, title: 'Sync', summary: 'Demo' }}
+    locale="en" apiClient={{ ...shell(), executeLifecycle }} onClose={vi.fn()} onCompleted={vi.fn()} onRefresh={onRefresh} />);
+  expect(await screen.findByText(/Updating origin\/demo.*Codex/)).toBeTruthy();
+  expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+  const more = screen.getByRole('button', { name: /View detailed progress \(2 items\)/ });
+  expect(more.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(more);
+  expect(screen.getByRole('button', { name: /origin\/demo/, expanded: true })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /origin\/helper/, expanded: true })).toBeTruthy();
+  act(() => emit({ ...frame, status: 'done', current: 1 }));
+  expect(screen.getByText(/50%.*1 \/ 2 processed/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: /origin\/demo/, expanded: false })).toBeTruthy();
+  act(() => emit({ ...frame, pluginId: 'origin/helper', status: 'skipped', reasonCode: 'configInvalid', current: 2 }));
+  expect(screen.getByText(/1 skipped/)).toBeTruthy();
+  expect(screen.getByText(/Invalid settings/)).toBeTruthy();
+  await act(async () => hold.resolve());
+  fireEvent.click(await screen.findByRole('button', { name: 'Refresh & check status' }));
+  expect(onRefresh).toHaveBeenCalledOnce();
+  expect(executeLifecycle).toHaveBeenCalledOnce();
+});
+
+it('replaces the startup selection after partial execution and retries just the failed plugin and Agent', async () => {
+  const api = shell();
+  api.getPlugins.mockResolvedValue(overview(true));
+  api.checkSource.mockImplementation(async () => remote('a'));
+  const previewLifecycle = vi.fn<ApiClient['previewLifecycle']>(async () => receipt(safe));
+  const executeLifecycle = vi.fn<ApiClient['executeLifecycle']>(async () => {
+    const base = receipt({ nodeResults: [
+      { pluginId: 'origin/demo', scope: 'user' as const, target: 'claude' as const, execution: 'applied' as const },
+      { pluginId: 'origin/demo', scope: 'user' as const, target: 'codex' as const, execution: 'failed' as const },
+    ] });
+    return { ...base, result: { ...base.result, status: 'partial' as const } };
+  });
+  render(<App apiClient={{ ...api, previewLifecycle, executeLifecycle }} initialToken="token" />);
+  fireEvent.click(await screen.findByRole('button', { name: /升级所选插件/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '重试失败目标' }));
+  await waitFor(() => expect(previewLifecycle).toHaveBeenLastCalledWith(expect.objectContaining({
+    plugins: ['origin/demo'], targets: ['codex'],
+  }), expect.any(AbortSignal)));
+  api.getPlugins.mockResolvedValue(overview(false));
+  fireEvent.click(await screen.findByRole('button', { name: /升级所选插件/ }));
+  await waitFor(() => expect(executeLifecycle).toHaveBeenCalledTimes(2));
+  expect(executeLifecycle.mock.calls[1][0]).toMatchObject({ plugins: ['origin/demo'], targets: ['codex'] });
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: /Demo Plugin/ })).toBeNull());
+});
+
+it('checks again when switching projects, keeps a deferred reminder and never replays a disconnected sync', async () => {
+  const api = shell();
+  api.checkSource.mockImplementation(async () => remote('a'));
+  api.getPlugins.mockResolvedValue(overview(true));
+  api.executeLifecycle.mockRejectedValue(new ApiClientError(0, 'streamDisconnected'));
+  render(<App apiClient={api} initialToken="token" />);
+  fireEvent.click(await screen.findByRole('button', { name: '稍后处理' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Agent' }));
+  fireEvent.click(screen.getByRole('button', { name: '插件' }));
+  expect(screen.getByRole('button', { name: '查看更新与异常' })).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'demo', pressed: true }));
+  fireEvent.click(await screen.findByRole('button', { name: /升级所选插件/ }));
+  expect(await screen.findByText(/连接中断/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '刷新核对状态' }));
+  expect(await screen.findByRole('button', { name: /升级所选插件/ })).toBeTruthy();
+  expect(api.executeLifecycle).toHaveBeenCalledOnce();
+  expect(api.checkSource).toHaveBeenCalledTimes(6);
 });

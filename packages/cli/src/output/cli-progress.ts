@@ -124,7 +124,7 @@ function actionEvent(event: CommandEvent, data: Record<string, unknown>): Activi
   const command = event.source?.action === 'remove' ? 'uninstall' : event.source?.action;
   if (!plugin || !isPlatformTarget(platform) || (scope !== 'user' && scope !== 'project')
     || typeof command !== 'string' || !Object.hasOwn(TARGET_LABELS, command)) return;
-  const status = outcomeStatus(data.phase);
+  const status = outcomeStatus(data.phase === 'skipped' ? 'failure' : data.phase);
   if (!status) return;
   const pluginId = qualifiedPluginId(data.pluginId, plugin) ?? plugin;
   const targetKey = `${event.type === 'rebuild:target' ? pluginId : plugin}:${platform}:${scope}:${command}`;

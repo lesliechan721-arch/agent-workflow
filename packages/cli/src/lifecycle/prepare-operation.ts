@@ -3,7 +3,7 @@ import path from 'node:path';
 import { disposeCommandCandidates, kindConflict, listCommandPluginPackages, prepareCommandPlugins } from './command-plugins.js';
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 import { indexProviderSteps, projectRecoveryActionGraph } from './action-planner.js';
-import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, providerKey } from './bound-graph.js';
+import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, providerKey, selectedProviderKeys } from './bound-graph.js';
 import { hasProjectSupplementRenderer, platformPlacementPolicy } from './platform-policy.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
@@ -622,9 +622,11 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   const rootIds = [...new Set([...(snapshot.user.roots ?? []), ...(snapshot.project?.roots ?? [])]
     .map((root) => root.pluginId))];
   if (command !== 'install' && command !== 'uninstall') {
+    const selectable = new Set(rootIds);
+    for (const key of selectedProviderKeys(graph, undefined, options.targets)) selectable.add(graph.providers.get(key)!.pluginId);
     requested = selectors.length ? selectors.flatMap((selector) => {
       const parsed = parsePluginId(selector);
-      const matches = (options.existingOnly || options.allowDependencySelectors ? [...new Set([...rootIds, ...demand.placements.map((item) => item.pluginId)])] : rootIds).filter((id) => parsed.sourceId ? id === selector : parsePluginId(id).pluginName === parsed.pluginName);
+      const matches = [...selectable].filter((id) => parsed.sourceId ? id === selector : parsePluginId(id).pluginName === parsed.pluginName);
       if (matches.length !== 1 && !options.existingOnly) errors.push(diagnostic('syncPluginNotDesired', `${selector} 未声明或名称不唯一。`));
       return matches.length === 1 ? matches : [];
     }) : rootIds;
@@ -678,6 +680,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     && runtime.awHomeMutationToken && isActiveAwHomeMutationToken(runtime.awHomeMutationToken) && observedStatus
     ? selectPublishedConfigTargets(demand, observedStatus, requested, targets, dependencyGraph) : undefined);
   const requestedIds = new Set(requested);
+  const selectedProviders = command === 'sync' || command === 'reinstall'
+    ? selectedProviderKeys(graph, requested, targets) : undefined;
   const selectedContributions = new Map<JointPlacement, DemandContribution[]>();
   const selected = demand.placements.filter((placement) => {
     if (!targets.includes(placement.target)) return false;
@@ -702,7 +706,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         matchesExactContribution(placement, item, exact, reaches)
         && (reaches(pluginId, exact.pluginId) || reaches(exact.pluginId, pluginId)));
       if (requestedIds.has(item.root) || options.existingOnly && requestedIds.has(placement.pluginId)) return selects(item.root);
-      return (options.allowDependencySelectors || command !== 'install' && exactContributions !== undefined)
+      return selectedProviders?.has(providerKey(placement.target, placement.scope, placement.pluginId))
         && requested.some((id) => reaches(item.root, id) && reaches(id, placement.pluginId) && selects(id));
     });
     if (!contributions.length) return false;
@@ -2106,31 +2110,23 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         }
       }
     }
-    const preparedNativeTargets = children.flatMap((child) => child.receipt.targetResults)
-      .filter((target) => target.delivery?.kind === 'native');
-    const failedProviders = new Map(preparedNativeTargets.filter((target) => target.blockers.length > 0)
-      .map((target) => [targetKey(target), target]));
+    const nonCleanupTargets = children.filter(child => child.command !== 'cleanup').flatMap(child => child.receipt.targetResults);
+    const targetsByKey = new Map(nonCleanupTargets.map(target => [targetKey(target), target]));
     const prerequisitesFor = indexProviderSteps(graph, activationOnlyTargets);
-    if (failedProviders.size) for (const target of preparedNativeTargets) {
+    function* blockedProviders(target: RecoveryTarget) {
       const prerequisites = new Set(prerequisitesFor(providerKey(target.agent, target.scope, target.pluginId)));
-      for (const dependency of prerequisites) {
-        for (const step of prerequisitesFor(dependency.key)) prerequisites.add(step);
-        const provider = failedProviders.get(targetKey({ pluginId: dependency.pluginId, agent: dependency.target, scope: dependency.physicalScope }));
-        if (!provider) continue;
-        for (const blocker of provider.blockers) {
-          const subject = { pluginId: blocker.pluginId ?? provider.pluginId, target: provider.agent, scope: provider.scope, ...blocker.subject };
-          if (!target.blockers.some((entry) => entry.code === blocker.code
-            && entry.subject?.pluginId === subject.pluginId && entry.subject.target === subject.target && entry.subject.scope === subject.scope
-            && entry.subject.field === subject.field && entry.detail?.path === blocker.detail?.path)) {
-            target.blockers.push({ ...blocker, pluginId: subject.pluginId, subject });
-          }
-        }
+      for (const step of prerequisites) {
+        for (const next of prerequisitesFor(step.key)) prerequisites.add(next);
+        const provider = targetsByKey.get(targetKey({ pluginId: step.pluginId, agent: step.target, scope: step.physicalScope }));
+        if (provider?.blockers.length) yield provider;
       }
     }
+    const isTransitivelyUnblocked = (target: RecoveryTarget) =>
+      !target.blockers.length && blockedProviders(target).next().done === true;
     if ((batch || command === 'reinstall') && !options.existingOnly) {
       const eligible = children.filter((child) => child.command !== 'cleanup').flatMap((child) =>
         child.receipt.targetResults.filter((target) => target.agent === 'generic' && target.delivery?.kind === 'agent-skills'
-          && !target.blockers.length));
+          && isTransitivelyUnblocked(target)));
       const eligiblePositions = new Set(eligible.map(targetKey));
       const candidates = [...new Map(preparedPlacements.filter((item) => item.target === 'generic'
         && !item.plugin.manifest.command && eligiblePositions.has(targetKey({ ...item, agent: item.target })))
@@ -2154,19 +2150,6 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         const code = genericPreparationErrors.get(target.pluginId);
         if (code && !target.blockers.some((entry) => entry.code === code)) target.blockers.push(diagnostic(code));
       }
-      const nonCleanupTargets = children.filter((child) => child.command !== 'cleanup')
-        .flatMap((child) => child.receipt.targetResults);
-      const targetsByKey = new Map(nonCleanupTargets.map((target) => [targetKey(target), target]));
-      const isTransitivelyUnblocked = (target: RecoveryTarget): boolean => {
-        if (target.blockers.length > 0) return false;
-        const prerequisites = new Set(prerequisitesFor(providerKey(target.agent, target.scope, target.pluginId)));
-        for (const step of prerequisites) {
-          for (const next of prerequisitesFor(step.key)) prerequisites.add(next);
-          const dep = targetsByKey.get(targetKey({ pluginId: step.pluginId, agent: step.target, scope: step.physicalScope }));
-          if (dep && dep.blockers.length > 0) return false;
-        }
-        return true;
-      };
       const shrunkPluginIds = new Set<string>();
       const scheduledRepreparePlugins: Array<{
         plugin: typeof preparedPlacements[number]['plugin'];
@@ -2278,6 +2261,19 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           plan.genericCommandPublications = genericPublications
             .filter(({ action, platforms }) => isScheduledReady(action.pluginId, platforms?.length ? platforms : ['generic']))
             .map(({ action }) => action);
+        }
+      }
+    }
+    // Package preparation can add blockers even after native previews are ready.
+    for (const target of nonCleanupTargets) {
+      for (const provider of blockedProviders(target)) {
+        for (const blocker of provider.blockers) {
+          const subject = { pluginId: blocker.pluginId ?? provider.pluginId, target: provider.agent, scope: provider.scope, ...blocker.subject };
+          if (!target.blockers.some((entry) => entry.code === blocker.code
+            && entry.subject?.pluginId === subject.pluginId && entry.subject.target === subject.target && entry.subject.scope === subject.scope
+            && entry.subject.field === subject.field && entry.detail?.path === blocker.detail?.path)) {
+            target.blockers.push({ ...blocker, pluginId: subject.pluginId, subject });
+          }
         }
       }
     }

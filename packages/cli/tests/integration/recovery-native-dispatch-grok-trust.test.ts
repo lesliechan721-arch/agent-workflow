@@ -297,7 +297,7 @@ describe('Grok native recovery and trust', () => {
     const install = await aw(['aw', 'plugin', 'install', 'local/base', '--scope', 'user', '--target', 'grok']);
     expect(await fs.readFile(file, 'utf8')).toBe(manual);
     const result = await trustAndRetry(install, 'base', 'base');
-    expect(result.status).toBe('success');
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe('success');
     const written = await fs.readFile(file, 'utf8');
     expect(getStaticTOMLValue(parseTOML(written)).permission).toEqual({ rules: [
       { action: 'ask', tool: 'read', pattern: 'notes/**' },
@@ -440,8 +440,8 @@ describe('Grok native recovery and trust', () => {
       }
     });
 
-  // Test Value Gate: host trust applies to the retained dependency bytes, but only the
-  // declared root can be synced. The completed generic location is outside both retries.
+  // A dependency selector must reach the same trust gate as the declared root.
+  // Neither retry may change the completed generic location or the saved roots.
   it('trusts the retained Grok dependency source and recovers through the declared root', async () => {
     const { aw, env, trustAndRetry } = await grokTrustFixture();
     const first = await aw(['aw', 'plugin', 'install', 'local/bundle', '--scope', 'user']);
@@ -454,8 +454,9 @@ describe('Grok native recovery and trust', () => {
     const sibling = path.join(env.HOME!, '.agents', 'skills', 'bundle', 'SKILL.md');
     const before = await fs.readFile(sibling);
     const stamp = (await fs.stat(sibling)).mtimeMs;
-    const undeclared = await aw(['aw', 'plugin', 'sync', 'local/base', '--context', 'user', '--target', 'grok']);
-    expect(undeclared.diagnostics).toContainEqual(expect.objectContaining({ code: 'syncPluginNotDesired' }));
+    const dependency = await aw(['aw', 'plugin', 'sync', 'local/base', '--context', 'user', '--target', 'grok']);
+    expect(dependency.data).toMatchObject({ requirements: { roots: ['local/bundle'] },
+      nodeResults: [{ pluginId: 'local/base', target: 'grok', blockerCodes: expect.arrayContaining(['nativeTrustRequired']) }] });
     const root = await trustAndRetry(first, 'base', 'bundle');
     expect(root.status, JSON.stringify(root.diagnostics)).toBe('partial');
     const completed = await trustAndRetry(root, 'bundle', 'bundle');

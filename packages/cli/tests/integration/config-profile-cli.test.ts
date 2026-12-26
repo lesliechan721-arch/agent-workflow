@@ -50,6 +50,13 @@ async function activateCatalog(root: string) {
   return { run, profile };
 }
 
+async function profileEntry(id: string, set: Record<string, unknown>) {
+  const { env } = getCurrentSourceTestIsolation();
+  const sourceIdentity = await withResolvedCatalogPlugin({ selector: id, cliVersion: '1.0.0', env,
+    consume: ({ plugin }) => plugin.sourceIdentity! });
+  return { binding: { kind: 'source', sourceIdentity }, common: { set } };
+}
+
 async function hostPackageFixture() {
   const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
   const root = path.join(cwd, 'catalog');
@@ -81,8 +88,88 @@ async function hostPackageFixture() {
 }
 
 describe('public configuration profiles', () => {
-  it('isolates a damaged secondary Active manifest when listing profiles', async () => {
-    const { profile, root, env, cwd } = await fixture();
+  it('materializes a virtual default, switches the whole workspace, and isolates broken state during recovery', async () => {
+    const { run, profile, home, file } = await fixture();
+    const dir = path.join(home, 'config-profiles');
+    const state = path.join(dir, '_state.json');
+    const active = path.join(dir, 'work.json');
+    const patch = ['plugin', 'config', 'patch', pluginId, '--value-stdin'];
+    const token = 'private-fixture';
+    expect(await profile(['list'])).toMatchObject({ data: { activeProfileId: 'default', profiles: [
+      { id: 'default', active: true, isDefault: true, isImplicitDefault: true, status: 'matched', pluginCount: 0 },
+    ] } });
+    expect(await profile(['show', 'default'])).toMatchObject({ data: { document: { schemaVersion: 2, plugins: {} } } });
+    expect(await profile(['diff', 'default', '--from', 'current'])).toMatchObject({ data: { isActiveTarget: true, diffs: [] } });
+    expect(await fs.pathExists(dir)).toBe(false);
+    expect(await run(patch, { set: { token } })).toMatchObject({ exitCode: 0 });
+    expect(await fs.readJson(state)).toEqual({ schemaVersion: 1, activeProfileId: 'default' });
+    expect((await fs.readJson(path.join(dir, 'default.json'))).plugins).toEqual({});
+    expect(await profile(['copy', 'default', 'work', '--name', 'Work'])).toMatchObject({ exitCode: 0 });
+    expect(await run(patch, { set: { mode: 'live' } })).toMatchObject({ exitCode: 0 });
+    for (const [target, source, change] of [
+      ['work', 'default', { kind: 'add', targetValue: 'live' }],
+      ['default', 'work', { kind: 'unset', currentValue: 'live', effectiveAfterUnset: { value: 'standard' } }],
+    ] as const) {
+      const args = [target, '--from', source];
+      const diff = await profile(['diff', ...args]);
+      expect(diff).toMatchObject({ exitCode: 0, data: { from: source, isActiveTarget: target === 'default', diffs: [change] } });
+      expect((await profile(['update', ...args, '--dry-run'])).data.diffs).toEqual(diff.data.diffs);
+    }
+    expect(await profile(['apply', 'work', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect((await fs.readJson(file)).common).toEqual({ token });
+    expect((await fs.readJson(state)).activeProfileId).toBe('work');
+    expect(await profile(['update', 'work', '--from', 'default', '--yes', '--progress-jsonl'])).toMatchObject({
+      exitCode: 0, data: { configWrite: 'succeeded', isActiveTarget: true },
+    });
+    expect((await fs.readJson(file)).common).toEqual({ mode: 'live', token });
+    const document = await fs.readJson(active);
+    expect(JSON.stringify(document)).not.toContain(token);
+    document.plugins[pluginId].common.set.mode = 'edited';
+    expect(await profile(['edit', 'work', '--yes', '--value-stdin', '--no-apply'], document)).toMatchObject({ exitCode: 0 });
+    expect((await fs.readJson(file)).common).toEqual({ mode: 'edited', token });
+    await fs.writeJson(file, { ...await fs.readJson(file), common: { mode: 'drift', token } });
+    expect((await profile(['show', 'work'])).data.status).toBe('drifted');
+    expect(await profile(['update', 'work', '--from', 'current', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect((await fs.readJson(active)).plugins[pluginId].common.set).toEqual({ mode: 'drift' });
+    for (const [id, code] of [['work', 'profileActiveProtected'], ['default', 'profileDefaultProtected']]) {
+      expect(await profile(['delete', id!, '--yes'])).toMatchObject({ exitCode: 3, diagnostics: [{ code }] });
+    }
+    await fs.writeFile(active, '{');
+    expect((await run(patch, { set: { mode: 'blocked' } })).exitCode).toBe(3);
+    expect((await fs.readJson(file)).common).toEqual({ mode: 'drift', token });
+    expect(await run(['plugin', 'config', 'reset', pluginId, '--yes'])).toMatchObject({
+      exitCode: 0, diagnostics: expect.arrayContaining([expect.objectContaining({ severity: 'warning', code: 'profileAutoSyncSkipped' })]),
+    });
+    expect(await fs.readFile(active, 'utf8')).toBe('{');
+    await fs.writeFile(state, '{"schemaVersion":99}');
+    expect((await profile(['list'])).exitCode).toBe(3);
+    expect(await run(['plugin', 'config', 'purge', pluginId, '--yes'])).toMatchObject({
+      exitCode: 0, diagnostics: expect.arrayContaining([expect.objectContaining({ severity: 'warning', code: 'profileAutoSyncSkipped' })]),
+    });
+    expect(await fs.readFile(state, 'utf8')).toBe('{"schemaVersion":99}');
+  });
+
+  it('round-trips a saved profile named current through diff, update preview and execution', async () => {
+    const { profile, run } = await fixture();
+    const set = (mode: string) => run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { set: { mode } });
+    expect((await set('saved')).exitCode).toBe(0);
+    expect((await profile(['copy', 'default', 'current', '--name', 'Saved'])).exitCode).toBe(0);
+    expect((await set('live')).exitCode).toBe(0);
+    const args = ['default', '--from', 'profile:current'];
+    const preview = await profile(['update', ...args, '--dry-run']);
+    expect.soft(preview).toMatchObject({ exitCode: 0, data: { from: 'profile:current',
+      diffs: [{ kind: 'change', currentValue: 'live', targetValue: 'saved' }] } });
+    const diff = await profile(['diff', ...args]);
+    expect.soft(diff.data.from).toBe('profile:current');
+    expect.soft(diff.data.diffs).toEqual(preview.data.diffs);
+    expect.soft((await profile(['update', 'default', '--from', preview.data.from, '--dry-run'])).data.diffs).toEqual(preview.data.diffs);
+    expect(await profile(['update', ...args, '--yes'])).toMatchObject({ exitCode: 0, data: { from: 'profile:current',
+      document: { plugins: { [pluginId]: { common: { set: { mode: 'saved' } } } } } } });
+  });
+
+  it('isolates a damaged secondary Active manifest when listing profiles and saving unrelated config', async () => {
+    const { profile, run, root, env, cwd, home } = await fixture();
+    expect((await run(['target', 'set', 'codex', '--force', '--yes'])).exitCode).toBe(0);
     const second = path.join(cwd, 'secondary');
     await createCatalogSnapshotFixture(second, 'extra', [], 'extra', (manifest) => {
       manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string' } } };
@@ -91,18 +178,39 @@ describe('public configuration profiles', () => {
       config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: root, primary: true },
         { id: 'second', type: 'path', path: second, primary: false }] } });
     await syncCatalogSourceGeneration({ sourceId: 'second', cliVersion: '1.0.0', env });
-    expect(await profile(['save', 'healthy', '--plugin', pluginId])).toMatchObject({ exitCode: 0 });
-    expect(await profile(['save', 'mixed', '--plugin', pluginId, '--plugin', 'second/extra'])).toMatchObject({ exitCode: 0 });
+    const saveMode = (id: string) => run(['plugin', 'config', 'patch', id, '--value-stdin'], { set: { mode: 'saved' } });
+    expect(await saveMode(pluginId)).toMatchObject({ exitCode: 0 });
+    expect(await profile(['save', 'healthy', '--name', 'Healthy'])).toMatchObject({ exitCode: 0 });
+    expect(await saveMode('second/extra')).toMatchObject({ exitCode: 0 });
+    expect(await profile(['save', 'mixed', '--name', 'Mixed'])).toMatchObject({ exitCode: 0 });
+    const active = path.join(home, 'config-profiles/default.json');
+    const peer = (await fs.readJson(active)).plugins['second/extra'];
     await withResolvedCatalogPlugin({ selector: 'second/extra', cliVersion: '1.0.0', env,
       consume: ({ plugin }) => fs.writeFile(plugin.manifestPath, '{') });
     expect(await profile(['list'])).toMatchObject({ exitCode: 0, data: { profiles: [
-      { id: 'healthy', status: 'matched' }, { id: 'mixed', status: 'invalid' },
+      { id: 'default', status: 'invalid' }, { id: 'healthy', status: 'matched' }, { id: 'mixed', status: 'invalid' },
     ] } });
+    expect((await saveMode('second/extra')).exitCode).not.toBe(0);
+    for (const [args, patch, expected] of [
+      [['set', pluginId, 'mode', '--value-json', '"new"'], undefined, 'new'],
+      [['unset', pluginId, 'mode'], undefined, undefined],
+      [['patch', pluginId, '--value-stdin'], { set: { mode: 'patched' } }, 'patched'],
+      [['patch', pluginId, '--value-stdin'], { layers: { common: { set: { mode: 'multi' } },
+        platforms: { codex: { set: { mode: 'override' } } } } }, 'multi'],
+    ] as const) {
+      const result = await run(['plugin', 'config', ...args], patch);
+      expect.soft(result.exitCode, result.stderr).toBe(0);
+      const { plugins } = await fs.readJson(active);
+      expect.soft(plugins['second/extra']).toEqual(peer);
+      if (expected === undefined) expect.soft(plugins[pluginId]).toBeUndefined();
+      else expect.soft(plugins[pluginId]?.common.set.mode).toBe(expected);
+    }
+    expect((await fs.readJson(active)).plugins[pluginId].platforms?.codex.set.mode).toBe('override');
   });
 
   it('preserves deployment preference recovery instructions for profile reads and preflight', async () => {
     const { profile, home } = await fixture();
-    expect(await profile(['save', 'work', '--plugin', pluginId])).toMatchObject({ exitCode: 0 });
+    expect(await profile(['save', 'work', '--name', 'work'])).toMatchObject({ exitCode: 0 });
     await fs.writeFile(path.join(home, 'deployment-preferences.json'), '{');
     for (const args of [['list'], ['show', 'work'], ['apply', 'work', '--dry-run'], ['apply', 'work']]) {
       expect.soft(await profile(args), args.join(' ')).toMatchObject({ exitCode: 3, status: 'blocked',
@@ -115,9 +223,9 @@ describe('public configuration profiles', () => {
 
   it('blocks invalid offline profiles consistently on get and suggestions without exposing values', async () => {
     const { run, profile } = await fixture();
-    const { document } = (await profile(['save', 'work', '--plugin', pluginId])).data;
-    document.plugins[pluginId].common = { set: { token: 'private-fixture' } };
-    for (const [code, draft] of [['profileInvalid', { ...document, plugins: {} }], ['profileNotFound', undefined],
+    const { document } = (await profile(['save', 'work', '--name', 'work'])).data;
+    document.plugins[pluginId] = await profileEntry(pluginId, { token: 'private-fixture' });
+    for (const [code, draft] of [['profileInvalid', { ...document, schemaVersion: 1 }], ['profileNotFound', undefined],
       ['profileSensitiveFieldDenied', document]] as const) {
       const args = draft ? ['--profile-draft-stdin'] : ['--profile', 'absent'];
       for (const read of [['get', pluginId], ['suggestions', pluginId, 'mode']]) {
@@ -128,10 +236,21 @@ describe('public configuration profiles', () => {
     }
   });
 
+  it('honors an external abort before deleting a profile', async () => {
+    const { profile, cwd, env, home } = await fixture();
+    expect((await profile(['save', 'work', '--name', 'work'])).exitCode).toBe(0);
+    const io = createCapturedCliIo();
+    const exit = await runCli(['config', 'profile', 'delete', 'work', '--yes', '--json'],
+      { cwd, env, io: io.io, interactive: false, signal: AbortSignal.abort() });
+    expect(exit).toBe(1);
+    expect(JSON.parse(io.readStdout())).toMatchObject({ status: 'failed', diagnostics: [{ code: 'operationInterrupted' }] });
+    expect(await fs.pathExists(path.join(home, 'config-profiles/work.json'))).toBe(true);
+  });
+
   it('honors an external abort before profile apply can write', async () => {
     const { profile, cwd, env, file } = await fixture();
-    const { document } = (await profile(['save', 'work', '--plugin', pluginId])).data;
-    document.plugins[pluginId].common = { set: { mode: 'new' } };
+    const { document } = (await profile(['save', 'work', '--name', 'work'])).data;
+    document.plugins[pluginId] = await profileEntry(pluginId, { mode: 'new' });
     expect(await profile(['edit', 'work', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
     const io = createCapturedCliIo();
     const exit = await runCli(['config', 'profile', 'apply', 'work', '--no-apply', '--json'],
@@ -146,7 +265,7 @@ describe('public configuration profiles', () => {
   it.skipIf(process.platform === 'win32').each([['SIGINT', 130], ['SIGTERM', 143]] as const)(
     'reports an unstarted profile when %s interrupts lock contention', async (signal, exitCode) => {
       const { profile, env } = await fixture();
-      expect(await profile(['save', 'work', '--plugin', pluginId])).toMatchObject({ exitCode: 0 });
+      expect(await profile(['save', 'work', '--name', 'work'])).toMatchObject({ exitCode: 0 });
       await withAwHomeMutationLock({ env, action: async () => {
         setProcessLockTestHooksForTests({ onContention() { process.emit(signal, signal); } });
         try {
@@ -185,8 +304,8 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     const { run, profile } = await activateCatalog(root);
     expect(await run(['target', 'set', 'generic', '--yes'])).toMatchObject({ exitCode: 0 });
     expect(await run(['plugin', 'install', pluginId, '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
-    const { document } = (await profile(['save', 'work', '--plugin', pluginId, '--layer', 'common'])).data;
-    document.plugins[pluginId].common = { set: { mode: 'slow' } };
+    const { document } = (await profile(['save', 'work', '--name', 'work'])).data;
+    document.plugins[pluginId] = await profileEntry(pluginId, { mode: 'slow' });
     expect(await profile(['edit', 'work', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
     const io = createCapturedCliIo();
     const controller = new AbortController();
@@ -215,8 +334,8 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     expect(await run(['target', 'set', '--none', '--yes'])).toMatchObject({ exitCode: 0 });
     if (mixed) expect(await run(['command', 'package', 'sync', pluginId, '--yes'])).toMatchObject({ exitCode: 0 });
     const ids = mixed ? ['team/uninstalled', pluginId] : ['team/uninstalled'];
-    const { document } = (await profile(['save', 'work', ...ids.flatMap((id) => ['--plugin', id])])).data;
-    for (const id of ids) document.plugins[id].common = { set: { mode: 'new' } };
+    const { document } = (await profile(['save', 'work', '--name', 'Work'])).data;
+    for (const id of ids) document.plugins[id] = await profileEntry(id, { mode: 'new' });
     expect(await profile(['edit', 'work', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
     if (mixed) await upgrade();
     const args = ['apply', 'work', ...(mixed ? ['--sync'] : [])];
@@ -235,7 +354,8 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     const { run, profile, upgrade } = await hostPackageFixture();
     expect(await run(['target', 'set', 'generic', '--yes'])).toMatchObject({ exitCode: 0 });
     expect(await run(['plugin', 'install', pluginId, '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
-    expect(await profile(['save', 'work', '--plugin', pluginId, '--layer', 'common'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { set: { mode: 'current' } })).toMatchObject({ exitCode: 0 });
+    expect(await profile(['save', 'work', '--name', 'work'])).toMatchObject({ exitCode: 0 });
     await upgrade();
     const result = await profile(['apply', 'work', '--dry-run']);
     expect(result.data.previewTargets, JSON.stringify(result.diagnostics)).toMatchObject([{ pluginId, blockerCodes: ['configApplyVersionMismatch'] }]);
@@ -264,8 +384,8 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
       consume: ({ plugin }) => plugin.catalogLogicalIdentity! });
     await addRoot({ scope: 'user', cwd, env }, 'team/other', identity);
     expect(await run(['command', 'package', 'sync', pluginId, '--yes'])).toMatchObject({ exitCode: 0 });
-    const { document } = (await profile(['save', 'work', '--plugin', pluginId])).data;
-    document.plugins[pluginId].common = { set: { mode: 'upgraded' } };
+    const { document } = (await profile(['save', 'work', '--name', 'work'])).data;
+    document.plugins[pluginId] = await profileEntry(pluginId, { mode: 'upgraded' });
     expect(await profile(['edit', 'work', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
     await snapshot('2.0.0');
     await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
@@ -286,11 +406,12 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
       .toMatchObject({ pluginVersion: '2.0.0', effectiveValues: { mode: 'upgraded' } });
   });
 
-  it('rejects invalid layers and mixing a spec with overwrite, and marks dry runs', async () => {
+  it('rejects retired partial capture arguments, and marks dry runs', async () => {
     const { profile } = await fixture();
     const spec = { id: 'work', name: 'Work', selections: [{ pluginId, layers: [{ layer: 'common' }] }] };
     expect.soft(await profile(['save', 'work', '--layer', 'bogus'])).toMatchObject({ exitCode: 2, diagnostics: [{ code: 'invalidArguments' }] });
-    expect(await profile(['save', '--spec-stdin'], spec)).toMatchObject({ exitCode: 0 });
+    expect(await profile(['save', '--spec-stdin'], spec)).toMatchObject({ exitCode: 2 });
+    expect(await profile(['save', 'work', '--name', 'Work'])).toMatchObject({ exitCode: 0 });
     expect.soft(await profile(['save', '--spec-stdin', '--overwrite'], { ...spec, overwrite: true })).toMatchObject({ exitCode: 2 });
     expect.soft(await profile(['apply', 'work', '--dry-run'])).toMatchObject({ data: { dryRun: true } });
     expect.soft(await profile(['delete', 'work'])).toMatchObject({ nextActions: expect.arrayContaining([
@@ -332,12 +453,12 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     const { run, profile } = await activateCatalog(root);
     expect(await run(['target', 'set', 'opencode', '--force', '--yes'])).toMatchObject({ exitCode: 0 });
     expect(await run(['plugin', 'install', 'team/host', 'team/tool', '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
-    const saved = await profile(['save', 'base', '--plugin', 'team/host', '--plugin', 'team/tool', '--layer', 'common']);
+    const saved = await profile(['save', 'base', '--name', 'base']);
     expect(saved).toMatchObject({ exitCode: 0 });
     const { document } = saved.data;
     document.id = 'fast';
-    document.plugins['team/host'].common = { set: { mode: 'fast' } };
-    document.plugins['team/tool'].common = { set: { format: 'json' } };
+    document.plugins['team/host'] = await profileEntry('team/host', { mode: 'fast' });
+    document.plugins['team/tool'] = await profileEntry('team/tool', { format: 'json' });
     expect(await profile(['edit', 'fast', '--create', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
     const args = ['apply', 'fast'];
     if (mode === 'apply --sync') {
@@ -368,7 +489,8 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
   it('keeps recovery warnings in diagnostics and verbose stderr exclusively in the progress protocol', async () => {
     const { env, root, run, profile, snapshot, cwd } = await fixture();
     expect(await run(['command', 'package', 'sync', pluginId, '--yes'])).toMatchObject({ exitCode: 0 });
-    expect(await profile(['save', 'review', '--plugin', pluginId, '--layer', 'common'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { set: { mode: 'review' } })).toMatchObject({ exitCode: 0 });
+    expect(await profile(['save', 'review', '--name', 'review'])).toMatchObject({ exitCode: 0 });
     await fs.outputFile(path.join(root, 'plugins/demo/tools/run.mjs'), 'console.log(2);');
     await snapshot();
     await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
@@ -398,7 +520,7 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     const pathToProfile = path.join(home, 'config-profiles/stale.json');
     const unknown = 'private-unknown-fixture';
     const binding = { kind: 'source', sourceIdentity: 'sha256:' + 'a'.repeat(64) };
-    await fs.outputJson(pathToProfile, { schemaVersion: 1, id: 'stale', name: 'Stale',
+    await fs.outputJson(pathToProfile, { schemaVersion: 2, id: 'stale', name: 'Stale',
       plugins: { [pluginId]: { binding, common: { set: { mode: unknown } } } } });
     const show = await profile(['show', 'stale']);
     expect(show.data).toMatchObject({ status: 'invalid', redactedFields: [{ pluginId, layer: 'common', fieldKey: 'mode' }], document: { plugins: {
@@ -417,18 +539,19 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
   it('captures, edits and previews offline, gates publication, then emits a single public receipt with isolated progress', async () => {
     const { run, profile, file, home } = await fixture();
     expect(await run(['command', 'package', 'sync', pluginId, '--yes'])).toMatchObject({ exitCode: 0 });
-    const saved = await profile(['save', 'base', '--plugin', pluginId, '--layer', 'common']);
+    expect(await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { set: { token: 'private' } })).toMatchObject({ exitCode: 0 });
+    const saved = await profile(['save', 'base', '--name', 'base']);
     expect(saved, JSON.stringify(saved)).toMatchObject({ exitCode: 0, data: { excludedSensitiveFields: [{ fieldKey: 'token' }], confirmation: null } });
     const document = (await profile(['show', 'base'])).data.document;
-    expect(document.plugins[pluginId].common.unset).toEqual(['mode']);
+    expect(document.plugins).toEqual({});
     document.id = 'fast';
-    document.plugins[pluginId].common = { set: { mode: 'speed' } };
+    document.plugins[pluginId] = await profileEntry(pluginId, { mode: 'speed' });
     const edit = ['edit', 'fast', '--create', '--value-stdin'];
     expect(await profile([...edit, '--dry-run'], document)).toMatchObject({ exitCode: 0 });
     expect(await fs.pathExists(path.join(home, 'config-profiles/fast.json'))).toBe(false);
     expect(await profile(edit, document)).toMatchObject({ exitCode: 0 });
-    expect(await profile(['show', 'fast'])).toMatchObject({ data: { status: 'drifted', document, diffCount: 1, diffs: [{ kind: 'add' }] } });
-    expect(await profile(['list'])).toMatchObject({ data: { profiles: [{ id: 'base' }, { id: 'fast' }] } });
+    expect(await profile(['show', 'fast'])).toMatchObject({ data: { status: 'drifted', document, changedFieldCount: 1, diffs: [{ kind: 'add' }] } });
+    expect(await profile(['list'])).toMatchObject({ data: { profiles: [{ id: 'base' }, { id: 'default', active: true }, { id: 'fast' }] } });
     const apply = ['apply', 'fast', '--context', 'user', '--progress-jsonl'];
     const preview = await profile([...apply, '--dry-run']);
     expect(preview).toMatchObject({ exitCode: 0, data: { confirmation: { required: true }, previewTargets: [],
@@ -436,27 +559,32 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     const blocked = await profile(apply);
     expect(blocked).toMatchObject({ exitCode: 3, status: 'blocked', diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
       data: { configWrite: 'notStarted', previewCommandPackages: preview.data.previewCommandPackages } });
-    expect(await fs.pathExists(file)).toBe(false);
+    expect((await fs.readJson(file)).common).toEqual({ token: 'private' });
     const result = await profile([...apply, '-y']);
     expect(result).toMatchObject({ exitCode: 0, schemaVersion: 2, command: 'config.profile.apply', status: 'success', data: {
       profileId: 'fast', mode: 'apply', configWrite: 'succeeded', configWriteDetails: { writtenPlugins: [pluginId] },
       apply: { schemaVersion: 3, nodeResults: [], rootResults: [], commandResults: [{ state: 'completed', action: 'updated' }] },
     } });
+    const steps = result.stderr.trim().split('\n').map((line: string) => JSON.parse(line)).filter((frame: { pluginId?: string }) => frame.pluginId === pluginId);
+    for (const stage of ['config-write', 'deliver']) {
+      expect(steps.filter((frame: { stage: string }) => frame.stage === stage)).toMatchObject([
+        { status: 'pending', total: expect.any(Number) }, { status: 'running' }, { status: 'done', total: expect.any(Number) },
+      ]);
+    }
     for (const receipt of [blocked, result]) {
       const frames = receipt.stderr.trim().split('\n').map((line: string) => JSON.parse(line));
       for (const frame of frames) expect(frame).toMatchObject({ event: 'progress', operationId: receipt.data.operationId, protocol: 'aw.progress.v1' });
     }
     expect(await profile([...apply, '--apply-only', '--sync', '--no-progress'])).toMatchObject({ exitCode: 0, stderr: '', data: { configWrite: 'notStarted' } });
-    expect(await profile(['save', 'base', '--overwrite'])).toMatchObject({ data: { document: { plugins: { [pluginId]: { common: { set: { mode: 'speed' } } } } } } });
-    expect(await profile(['save', '--spec-stdin'], { id: 'subset', name: 'Subset', selections: [
-      { pluginId, layers: [{ layer: 'common', includeFields: ['mode'] }] },
-    ] })).toMatchObject({ exitCode: 0 });
+    expect(await profile(['update', 'base', '--from', 'current', '--yes'])).toMatchObject({ data: {
+      document: { plugins: { [pluginId]: { common: { set: { mode: 'speed' } } } } },
+    } });
     expect(await profile(['apply', 'base', '--no-apply'])).toMatchObject({ exitCode: 0, data: {
       configWrite: 'succeeded', confirmation: null, apply: { schemaVersion: 3, state: 'skipped', skipReason: 'saveOnly', nodeResults: [], rootResults: [], commandResults: [] },
     } });
     expect(await profile(['delete', 'fast'])).toMatchObject({ exitCode: 3 });
     expect(await profile(['delete', 'fast', '--yes'])).toMatchObject({ exitCode: 0 });
-    expect((await fs.readJson(file)).common).toEqual({ mode: 'speed' });
+    expect((await fs.readJson(file)).common).toEqual({ mode: 'speed', token: 'private' });
   }, 30_000);
 });
 
@@ -480,7 +608,7 @@ describe('plugin configuration and streaming write commands', () => {
   });
 
   it('reviews all layers before a single commit and shared package refresh, without disclosing credentials', async () => {
-    const { run, file } = await fixture();
+    const { run, file, home } = await fixture();
     expect(await run(['target', 'set', 'codex', '--force', '--yes'])).toMatchObject({ exitCode: 0 });
     expect(await run(['command', 'package', 'sync', pluginId, '--yes'])).toMatchObject({ exitCode: 0 });
     const args = [...patch, '--apply', '--progress-jsonl', '--json'];
@@ -499,11 +627,22 @@ describe('plugin configuration and streaming write commands', () => {
       expect(saved).toMatchObject({ exitCode: 0, data: { configWrite: 'succeeded', apply: { state: 'succeeded',
         commandResults: [{ state: 'completed', action: 'updated' }] } } });
       expect(commits).toBe(1);
+      const snapshot = await fs.readJson(path.join(home, 'config-profiles/default.json'));
+      expect(snapshot.plugins[pluginId]).toMatchObject({ common: { set: { mode: 'fast' } }, platforms: { codex: { set: { mode: 'slow' } } } });
+      expect(JSON.stringify(snapshot)).not.toContain(secret);
       expect(await fs.readJson(file)).toMatchObject({ common: payload.layers.common.set, platforms: { codex: { mode: 'slow' } } });
     } finally { setAtomicConfigAfterRenameHookForTests(undefined); }
     const status = await run(['plugin', 'status', pluginId]);
     expect(JSON.stringify(status)).not.toContain(secret);
     expect(status.data.residualConfigs).toMatchObject([{ pluginId, configState: 'valid', layers: ['common', 'codex'], hasSensitive: true }]);
+    const refresh = await run([...args, '--yes'], { set: { mode: 'custom' } });
+    expect(refresh).toMatchObject({ exitCode: 0, data: { apply: { commandResults: [{ state: 'completed' }] } } });
+    expect(refresh.stderr.trim().split('\n').map((line: string) => JSON.parse(line))
+      .filter((frame: { pluginId?: string }) => frame.pluginId === pluginId)).toMatchObject([
+      { stage: 'config-write', status: 'pending', total: 2 }, { detailKey: 'command-package', status: 'pending', total: 2 },
+      { stage: 'config-write', status: 'running' }, { stage: 'config-write', status: 'done' },
+      { detailKey: 'command-package', status: 'running' }, { detailKey: 'command-package', status: 'done', current: 2 },
+    ]);
     expect(await run(patch, { set: { mode: 'legacy' } })).toMatchObject({ exitCode: 0 });
     expect((await fs.readJson(file)).common.token).toBe(secret);
   });
@@ -582,12 +721,80 @@ describe('plugin configuration and streaming write commands', () => {
     expect(delivery.at(-1)).toMatchObject({ stage: 'deliver', status: 'done' });
     await stream('lifecycle', ['plugin', 'sync', pluginId]);
     const publication = await stream('command-package', ['command', 'package', 'sync', pluginId]);
-    expect(publication).toContainEqual(expect.objectContaining({ stage: 'deliver', pluginId, status: 'running' }));
-    await stream('config', patch, { set: { mode: 'custom' } });
-    await stream('config', ['plugin', 'config', 'apply', pluginId]);
+    expect(publication.filter((frame: { pluginId?: string }) => frame.pluginId === pluginId)).toMatchObject([
+      { stage: 'deliver', status: 'pending', total: 1 }, { stage: 'deliver', status: 'running' }, { stage: 'deliver', status: 'done' },
+    ]);
+    const saved = await stream('config', patch, { set: { mode: 'custom' } });
+    expect(saved.filter((frame: { pluginId?: string }) => frame.pluginId === pluginId)).toMatchObject([
+      { stage: 'config-write', status: 'pending', total: 1 }, { status: 'running' }, { status: 'done', current: 1 },
+    ]);
+    const applied = await stream('config', ['plugin', 'config', 'apply', pluginId]);
+    expect(applied.filter((frame: { detailKey?: string }) => frame.detailKey === 'command-package')).toMatchObject([
+      { status: 'pending' }, { status: 'running' }, { status: 'done' },
+    ]);
     await stream('config', ['plugin', 'config', 'reset', pluginId]);
     await stream('config', ['plugin', 'config', 'purge', 'gone/tool']);
-    for (const verb of ['exclude', 'include']) await stream('target', ['target', verb, pluginId, '--target', 'generic', '--apply']);
+    for (const verb of ['exclude', 'include']) {
+      const changed = await stream('target', ['target', verb, pluginId, '--target', 'generic', '--apply']);
+      expect(changed.filter((frame: { target?: string }) => frame.target === 'generic')).toMatchObject([
+        { status: 'pending', total: expect.any(Number) }, { status: 'running' }, { status: 'done' },
+      ]);
+    }
     await stream('lifecycle', ['plugin', 'remove', pluginId, '--scope', 'user']);
   });
+});
+
+it('synchronizes only the written plugin and blocks invalid sources before overwriting a profile', async () => {
+  const { profile, run, home, file } = await fixture();
+  const dir = path.join(home, 'config-profiles');
+  const active = path.join(dir, 'default.json');
+  expect(await profile(['copy', 'default', 'other', '--name', 'Other'])).toMatchObject({ exitCode: 0 });
+  const other = path.join(dir, 'other.json');
+  for (const version of [1, 3]) {
+    const bytes = JSON.stringify({ schemaVersion: version });
+    await fs.writeFile(other, bytes);
+    const before = await fs.readFile(active);
+    for (const args of [['update', 'default', '--from', 'other', '--yes'], ['diff', 'default', '--from', 'other'],
+      ['copy', 'other', 'bad', '--name', 'Bad'], ['delete', 'other', '--yes']]) {
+      expect(await profile(args)).toMatchObject({ exitCode: 3, diagnostics: [{ code: 'profileVersionUnsupported' }] });
+    }
+    expect(await fs.readFile(other, 'utf8')).toBe(bytes);
+    expect(await fs.readFile(active)).toEqual(before);
+  }
+  const set = ['plugin', 'config', 'set', pluginId, 'mode', '--value-json', '"live"'];
+  for (const clear of [['unset', pluginId, 'mode'], ['reset', pluginId, '--yes'], ['purge', pluginId, '--yes']]) {
+    expect((await run(set)).exitCode).toBe(0);
+    expect((await fs.readJson(active)).plugins[pluginId].common.set).toEqual({ mode: 'live' });
+    expect((await run(['plugin', 'config', ...clear])).exitCode).toBe(0);
+    expect((await fs.readJson(active)).plugins).toEqual({});
+  }
+  const state = path.join(dir, '_state.json');
+  for (const bytes of ['{"schemaVersion":1,"activeProfileId":"default","activeProfileId":"other"}', '{"schemaVersion":2}']) {
+    await fs.writeFile(state, bytes);
+    expect(await run(set)).toMatchObject({ exitCode: 3, diagnostics: [{ code: 'profileStateInvalid' }] });
+    expect(await fs.pathExists(file)).toBe(false);
+    expect(await fs.readFile(state, 'utf8')).toBe(bytes);
+  }
+  if (process.platform !== 'win32') {
+    await fs.unlink(state);
+    await fs.symlink(other, state);
+    expect((await run(set)).exitCode).toBe(3);
+    expect((await fs.lstat(state)).isSymbolicLink()).toBe(true);
+  }
+});
+
+it('retries a cleared command package after the last saved value disappeared', async () => {
+  const { run, profile, file } = await fixture();
+  expect((await profile(['save', 'empty', '--name', 'Empty'])).exitCode).toBe(0);
+  expect((await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { set: { mode: 'custom' } })).exitCode).toBe(0);
+  expect((await run(['command', 'package', 'sync', pluginId, '--yes'])).exitCode).toBe(0);
+  const args = ['update', 'default', '--from', 'empty', '--yes'];
+  expect(await profile([...args, '--no-apply'])).toMatchObject({ exitCode: 0, data: { configWrite: 'succeeded' } });
+  expect(await fs.pathExists(file)).toBe(false);
+  expect(await profile([...args, '--apply-only'])).toMatchObject({ exitCode: 0, data: {
+    configWrite: 'notStarted', apply: { state: 'succeeded', commandResults: [{ selector: pluginId, action: 'updated' }] },
+  } });
+  const command = (await run(['command', 'show', pluginId])).data.commands[0];
+  expect(await fs.readJson(path.join(command.resourceRoot, '.aw/runtime-config/common.json')))
+    .toMatchObject({ effectiveValues: { mode: 'standard' } });
 });

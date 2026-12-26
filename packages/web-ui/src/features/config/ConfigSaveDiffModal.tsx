@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiClientError, contextRefToQuery } from '../../api/apiClient.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type { CliReceipt, Confirmation, OperationProgressFrame, PlatformTarget, UiLocale } from '../../types.ts';
-import { Diagnostics, recordProgress, TechnicalDetails } from '../lifecycle/OperationFeedback.tsx';
+import { recordProgress } from '../lifecycle/OperationProgressView.tsx';
+import { Diagnostics, TechnicalDetails } from '../lifecycle/OperationFeedback.tsx';
 import { OperationProgressDialog } from '../lifecycle/OperationProgressModal.tsx';
 import op from '../lifecycle/OperationProgressModal.module.css';
+import { buildStructuredDiffNodes, ConfigDiffView } from './ConfigDiffView.tsx';
+import { displayScalar, type ConfigDiffChange } from './structuredDiff.ts';
 import { buildReceiptBanner, needsConfirmation } from './configEngine.ts';
 import { layerTitle, redactedLayers, type Layer, type LayerId } from './configLayers.ts';
 import { getConfigMessages } from './configMessages.ts';
@@ -12,34 +15,42 @@ import type { ConfigMutationData, ConfigReceiptBanner } from './configTypes.ts';
 import type { ConfigWorkspaceProps } from './ConfigWorkspace.tsx';
 import styles from './ConfigWorkspace.module.css';
 
-function describe(layer: Layer, key: string, locale: UiLocale) {
+function reviewLayer(layer: Layer, locale: UiLocale) {
   const m = getConfigMessages(locale);
-  const field = layer.fields[key];
-  const secret = field.sensitive;
-  const unset = layer.patch.unset.includes(key);
-  const fallback = layer.fallbacks[key];
-  const value = (v: unknown) => v == null ? m.originUnset : typeof v === 'string' && v ? v : JSON.stringify(v);
-  const configured = layer.original[key] != null;
-  const old = secret ? configured ? m.originStored : m.originUnset : value(layer.original[key]);
-  const next = secret ? unset ? m.clearSecret : configured ? m.replaceSecret : m.addSecret
-    : value(unset ? fallback?.effectiveValue : layer.patch.set[key]);
-  const source = fallback?.sourceLayer === 'common' ? m.fromShared : m.fromDefault;
-  const note = !unset ? !layer.stored.has(key) && layer.id !== 'all' ? m.added : ''
-    : fallback?.state === 'invalid' ? m.fallbackInvalid
-      : fallback?.state === 'missing' ? m.originUnset
-        : fallback?.state === 'valid' ? secret ? source : source + ': ' + next
-          : m.unknownFallback;
-  return { key, title: field.title ?? key, old, next: unset && !secret ? m.removed : next,
-    note, clear: secret && unset, replace: secret && !unset };
+  const notes: string[] = [];
+  const changes = layer.patch.dirtyKeys.map((key): ConfigDiffChange => {
+    const field = layer.fields[key];
+    const oldValue = layer.original[key];
+    const unset = layer.patch.unset.includes(key);
+    const fallback = layer.fallbacks[key];
+    const newValue = unset ? fallback?.effectiveValue : layer.patch.set[key];
+    const op = unset ? 'unset' : oldValue == null ? 'add' : 'change';
+    let fallbackNote: string | undefined;
+    if (unset) {
+      const source = fallback?.sourceLayer === 'common' ? m.fromShared : m.fromDefault;
+      switch (fallback?.state) {
+        case 'invalid': fallbackNote = m.fallbackInvalid; break;
+        case 'missing': fallbackNote = m.originUnset; break;
+        case 'valid':
+          fallbackNote = field.sensitive || typeof newValue === 'object' ? source
+            : source + ': ' + displayScalar(newValue, field, locale);
+          break;
+        default: fallbackNote = m.unknownFallback;
+      }
+    } else if (!layer.stored.has(key) && layer.id !== 'all') fallbackNote = m.added;
+    if (fallbackNote && (field.type === 'object' || field.type === 'array' || field.type === 'set')) {
+      notes.push((field.title ?? key) + ' · ' + fallbackNote);
+    }
+    return { key, field, op, oldValue, newValue, fallbackNote };
+  });
+  return { id: layer.id, nodes: buildStructuredDiffNodes(changes, locale), notes };
 }
 
 // Keep only the redacted review after submission, including when CLI requests a fresh confirmation.
 export function reviewChanges(changed: Layer[], apply: boolean, locale: UiLocale) {
   return {
     kind: 'save' as const, apply, layers: redactedLayers(changed),
-    groups: changed.map(layer => ({
-      id: layer.id, rows: layer.patch.dirtyKeys.map(key => describe(layer, key, locale)),
-    })),
+    groups: changed.map(layer => reviewLayer(layer, locale)),
   };
 }
 export type ConfigAction = ReturnType<typeof reviewChanges>
@@ -67,6 +78,8 @@ export function ConfigReceipt({ banner, locale, onApply, onDismiss }: {
   const statuses = { applied: m.agentStateApplied, unconfirmed: m.agentStateUnconfirmed, partial: m.agentStatePartial,
     blocked: m.agentStateBlocked, skipped: m.agentStateSkipped, failed: m.agentStateFailed };
   const retry = banner.kind === 'saved-partial';
+  const failed = banner.agents.filter(a => a.status === 'failed' || a.status === 'partial').length;
+  const g = getMessages(locale);
   const canApply = retry || banner.kind === 'saved-only';
   return <div role="status">
     <div className={op.impact + (retry ? ' ' + styles.warn : banner.kind === 'error' ? ' ' + op.error : '')}>
@@ -75,11 +88,12 @@ export function ConfigReceipt({ banner, locale, onApply, onDismiss }: {
       {banner.kind === 'saved-skipped' && <p>{banner.applyReason === 'notRequested' ? m.receiptSkipNotRequested
         : ['noEffectiveConfigChange', 'noConfigChange'].includes(banner.applyReason ?? '') ? m.receiptSkipNoChange
           : m.receiptSkipNoVisibleTarget}</p>}
+      {retry && failed > 0 && <strong>{g.progressFailed.replace('{n}', String(failed))}</strong>}
       {retry && <p>{m.receiptSavedRetainedNote}</p>}
       {banner.otherProjectsMayRequireSync && <p>{m.receiptOtherProjectsNote}</p>}
       {(canApply || onDismiss) && <div className={styles.receiptActions}>
         {canApply && <button type="button" className="btn btn-primary"
-          onClick={() => onApply(banner.retryableTargets)}>{retry ? m.btnRetryApply : m.btnApplyNow}</button>}
+          onClick={() => onApply(banner.retryableTargets)}>{retry ? failed ? g.outcomeRetryFailed : m.btnRetryApply : m.btnApplyNow}</button>}
         {onDismiss && <button type="button" className={styles.textAction} onClick={onDismiss}>{m.btnDismiss}</button>}
       </div>}
     </div>
@@ -91,7 +105,7 @@ export function ConfigReceipt({ banner, locale, onApply, onDismiss }: {
   </div>;
 }
 
-type Props = Pick<ConfigWorkspaceProps, 'apiClient' | 'locale' | 'sourceId' | 'pluginName' | 'activeContext' | 'pluginDisplayName'> & {
+type Props = Pick<ConfigWorkspaceProps, 'apiClient' | 'locale' | 'sourceId' | 'pluginName' | 'activeContext' | 'pluginDisplayName' | 'onRefreshPlugins'> & {
   action: ConfigAction;
   secrets: Map<string, string>;
   onStart: () => void;
@@ -100,7 +114,7 @@ type Props = Pick<ConfigWorkspaceProps, 'apiClient' | 'locale' | 'sourceId' | 'p
 };
 
 export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, pluginName, activeContext, pluginDisplayName,
-  locale, onStart, onComplete, onClose }: Props) {
+  locale, onStart, onComplete, onClose, onRefreshPlugins }: Props) {
   const m = getConfigMessages(locale);
   const g = getMessages(locale);
   const [operation, setOperation] = useState(action);
@@ -109,7 +123,8 @@ export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, plug
   const controller = useRef<AbortController | null>(null);
   const context = contextRefToQuery(activeContext);
   const save = operation.kind === 'save' ? operation : null;
-  const credentials = save?.groups.flatMap(group => group.rows.filter(row => row.replace)
+  const credentials = save?.groups.flatMap(group => group.nodes.filter(row =>
+    row.kind === 'scalar' && (row.sensitive === 'replace' || row.sensitive === 'add'))
     .map(row => ({ ...row, layer: group.id, id: group.id + '.' + row.key }))) ?? [];
   const retry = phase.kind === 'review' && phase.retry;
   const payload = (inputs: Map<string, string>) => {
@@ -205,9 +220,12 @@ export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, plug
   const reviewing = phase.kind === 'review' || phase.kind === 'preview';
   return <OperationProgressDialog locale={locale} title={title} onClose={close}
     effects={phase.kind === 'review' ? phase.confirmation?.effects : undefined} disclosed={[]}
+    checking={phase.kind === 'preview'}
     progress={phase.kind === 'running' ? phase.rows : undefined} progressTitle={pluginDisplayName}
     footer={<>
       <button type="button" className="btn btn-quiet" onClick={close}>{result ? g.outcomeClose : g.cancel}</button>
+      {phase.kind === 'error' && phase.code === 'streamDisconnected' &&
+        <button type="button" className="btn btn-primary" onClick={() => void onRefreshPlugins().then(close)}>{g.refreshCheck}</button>}
       {phase.kind === 'review' && (operation.kind !== 'apply' || retry) &&
         <button type="button" className={operation.kind === 'reset' ? 'btn btn-danger' : 'btn btn-primary'}
           disabled={!!retry && credentials.some(c => !reentered.get(c.id))}
@@ -215,14 +233,10 @@ export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, plug
     </>}>
     {reviewing && save && <>
       <div className={op.impact}><strong>{save.apply ? m.btnSaveAndApply : m.btnSaveOnly}</strong><p>{pluginDisplayName}</p></div>
-      {save.groups.some(group => group.rows.some(row => row.clear)) && <p className={op.risk} role="alert">{m.clearRisk}</p>}
       {save.groups.map(group => <section className={styles.reviewGroup} key={group.id}>
         <h2>{layerTitle(group.id, locale)}</h2>
-        {group.rows.map(row => <div className={styles.reviewItem} key={row.key}>
-          <span>{row.title}</span>
-          <span className={styles.difference}><span>{row.old}</span><span>→</span>
-            <span>{row.next}{row.note && <small>{row.note}</small>}</span></span>
-        </div>)}
+        <ConfigDiffView nodes={group.nodes} locale={locale} />
+        {group.notes.map((note, index) => <p className="field-hint" key={index}>{note}</p>)}
       </section>)}
       {retry && credentials.length > 0 && <>
         <p className={op.note}>{m.confirmSensitiveReenterNotice}</p>
@@ -231,12 +245,10 @@ export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, plug
             onChange={event => setReentered(new Map(reentered).set(c.id, event.target.value))} />
         </label>)}
       </>}
-      <details className={op.details}><summary>{m.technicalPatch}</summary>
-        <pre>{JSON.stringify({ ...context, layers: save.layers, apply: save.apply }, null, 2)}</pre>
-      </details>
+      <TechnicalDetails locale={locale} summary={m.technicalPatch}
+        value={{ ...context, layers: save.layers, apply: save.apply }} />
     </>}
     {reviewing && operation.kind === 'reset' && <p>{m.resetLayerConfirmDesc}</p>}
-    {phase.kind === 'preview' && <p className={op.note}>{g.previewLoading}</p>}
     {phase.kind === 'review' && phase.confirmation?.effects.length
       ? <TechnicalDetails locale={locale} value={phase.confirmation} /> : null}
     {phase.kind === 'blocked' && <>

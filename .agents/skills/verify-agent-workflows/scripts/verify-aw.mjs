@@ -7971,6 +7971,16 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       'plugin', 'list', '--locale', 'BAD', '--json',
     ], { expectedExit: 2, expectedStatus: 'failed' });
 
+    // U05a0: Zero-write implicit default profile before any config or profile write
+    const profileListInitial = execStep('U05a0-profile-list-implicit-default', [
+      'config', 'profile', 'list', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.list' });
+    if (profileListInitial.json.data?.activeProfileId !== 'default'
+      || !profileListInitial.json.data?.profiles?.some((p) => p.id === 'default' && p.active === true && p.isDefault === true && p.isImplicitDefault === true)
+      || fs.existsSync(path.join(sandbox.env.AW_HOME, 'config-profiles'))) {
+      throw new AssertionFailure('U05a0 expected zero-write implicit active default profile before any config/profile write', profileListInitial.json.data);
+    }
+
     // U05: plugin config patch --value-stdin (atomic multi-key + sensitive zero plaintext echo)
     const secretVal = 'aw-verify-patch-secret-0x7711';
     const patchRes = execStep('U05a-config-patch-stdin', [
@@ -8054,26 +8064,45 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       '--scope', 'user', '--target', 'generic', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
 
-    // U05i: Direct offline CLI coverage for all 6 `aw config profile` verbs (save/list/show/edit/apply/delete)
-    // Leaves live values & empty profile store identical for U06/U07/U07f.
+    // U05i: Direct offline CLI coverage for stateful v2 `aw config profile` verbs
+    // (list/save/copy/show/diff/edit/apply/update/delete + default/active protection).
+    // Leaves live values & materialized default profile aligned for U06/U07/U07f.
+    const profileListMaterialized = execStep('U05i0-profile-list-materialized-default', [
+      'config', 'profile', 'list', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.list' });
+    if (profileListMaterialized.json.data?.activeProfileId !== 'default'
+      || !profileListMaterialized.json.data?.profiles?.some((p) => p.id === 'default' && p.active === true && p.isDefault === true && !p.isImplicitDefault && p.status === 'matched')
+      || !fs.existsSync(path.join(sandbox.env.AW_HOME, 'config-profiles', '_state.json'))
+      || !fs.existsSync(path.join(sandbox.env.AW_HOME, 'config-profiles', 'default.json'))) {
+      throw new AssertionFailure('U05i0 expected config writes to auto-materialize active default profile on disk', profileListMaterialized.json.data);
+    }
     const profileSave = execStep('U05i1-profile-save', [
       'config', 'profile', 'save', 'cli-smoke',
       '--name', 'CLI Smoke',
-      '--plugin', 'ui-local/i18n-probe',
       '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.save' });
     const savedDoc = profileSave.json.data?.document;
     const savedCommonSet = savedDoc?.plugins?.['ui-local/i18n-probe']?.common?.set;
     if (profileSave.res.stdout.includes(secretVal) || profileSave.res.stderr.includes(secretVal)
+      || savedDoc?.schemaVersion !== 2
       || savedCommonSet?.mode !== 'thorough'
       || Object.hasOwn(savedCommonSet ?? {}, 'secretToken')) {
       throw new AssertionFailure('U05i1 config profile save leaked sensitive field or missed mode=thorough', profileSave.json.data);
     }
+    const profileCopy = execStep('U05i1b-profile-copy', [
+      'config', 'profile', 'copy', 'cli-smoke', 'cli-smoke-copy',
+      '--name', 'CLI Smoke Copy',
+      '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.copy' });
+    if (profileCopy.json.data?.document?.id !== 'cli-smoke-copy') {
+      throw new AssertionFailure('U05i1b config profile copy failed to create cli-smoke-copy', profileCopy.json.data);
+    }
     const profileList = execStep('U05i2-profile-list', [
       'config', 'profile', 'list', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.list' });
-    if (!profileList.json.data?.profiles?.some((p) => p.id === 'cli-smoke' && p.status === 'matched')) {
-      throw new AssertionFailure('U05i2 config profile list did not report cli-smoke as matched', profileList.json.data);
+    if (profileList.json.data?.activeProfileId !== 'default'
+      || !profileList.json.data?.profiles?.some((p) => p.id === 'cli-smoke' && p.status === 'matched' && p.active === false)) {
+      throw new AssertionFailure('U05i2 config profile list did not report cli-smoke as matched non-active while default stays active', profileList.json.data);
     }
     const profileShow = execStep('U05i3-profile-show', [
       'config', 'profile', 'show', 'cli-smoke', '--json',
@@ -8135,16 +8164,23 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       || (secretFieldAfter?.valueState ?? secretFieldAfter?.source) === 'unset') {
       throw new AssertionFailure('U05i7b config profile apply did not update mode=fast or disturbed sensitive secretToken', liveAfterApply.json.data);
     }
-    execStep('U05i7c-profile-edit-restore-baseline', [
-      'config', 'profile', 'edit', 'cli-smoke', '--value-stdin', '--json',
-    ], {
-      input: JSON.stringify(savedDoc),
-      expectedExit: 0,
-      expectedStatus: 'success',
-      expectedCommand: 'config.profile.edit',
-    });
-    execStep('U05i7d-profile-apply-restore-baseline', [
-      'config', 'profile', 'apply', 'cli-smoke', '--context', 'user', '--yes', '--json',
+    const deleteDefaultProtected = execStep('U05i7c-delete-default-protected', [
+      'config', 'profile', 'delete', 'default', '--yes', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'config.profile.delete' });
+    if (!deleteDefaultProtected.json.diagnostics?.some((d) => d.code === 'profileDefaultProtected')) {
+      throw new AssertionFailure('U05i7c deleting default profile must block with profileDefaultProtected', deleteDefaultProtected.json);
+    }
+    const deleteActiveProtected = execStep('U05i7d-delete-active-protected', [
+      'config', 'profile', 'delete', 'cli-smoke', '--yes', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'config.profile.delete' });
+    if (!deleteActiveProtected.json.diagnostics?.some((d) => d.code === 'profileActiveProtected')) {
+      throw new AssertionFailure('U05i7d deleting active profile must block with profileActiveProtected', deleteActiveProtected.json);
+    }
+    execStep('U05i7e-profile-update-copy-from-smoke', [
+      'config', 'profile', 'update', 'cli-smoke-copy', '--from', 'cli-smoke', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.update' });
+    execStep('U05i7f-profile-apply-restore-default', [
+      'config', 'profile', 'apply', 'default', '--context', 'user', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.apply' });
     const profileDeleteUnconfirmed = execStep('U05i8a-profile-delete-unconfirmed', [
       'config', 'profile', 'delete', 'cli-smoke', '--json',
@@ -8155,11 +8191,16 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
     execStep('U05i8b-profile-delete-confirmed', [
       'config', 'profile', 'delete', 'cli-smoke', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.delete' });
-    const profileListAfterDelete = execStep('U05i9-profile-list-empty', [
+    execStep('U05i8c-profile-delete-copy', [
+      'config', 'profile', 'delete', 'cli-smoke-copy', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.delete' });
+    const profileListAfterDelete = execStep('U05i9-profile-list-default-only', [
       'config', 'profile', 'list', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.list' });
-    if ((profileListAfterDelete.json.data?.profiles?.length ?? -1) !== 0) {
-      throw new AssertionFailure('U05i9 expected empty profile store after deleting cli-smoke', profileListAfterDelete.json.data);
+    if (profileListAfterDelete.json.data?.activeProfileId !== 'default'
+      || profileListAfterDelete.json.data?.profiles?.length !== 1
+      || profileListAfterDelete.json.data?.profiles?.[0]?.id !== 'default') {
+      throw new AssertionFailure('U05i9 expected only active default profile after deleting temporary profiles', profileListAfterDelete.json.data);
     }
 
     // U05j: Offline CLI coverage for `aw proxy show/set/unset` (aw.network-proxy.v1, 0600 file & credential redaction)
@@ -8501,15 +8542,16 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           throw new AssertionFailure('U07e2 PluginWorkspacePage overview failed tab/overflow check', wsOverviewCheck);
         }
         await clickButton(['配置', 'Configure'], { rootSelector: 'main [role="tablist"]' });
-        await waitFn(`Boolean(document.querySelector('main nav[aria-label="配置层"] button[aria-pressed], main nav[aria-label="Configuration layers"] button[aria-pressed]')) && Array.from(document.querySelectorAll('main button')).some((b) => (b.innerText || '').trim() === 'JSON')`);
+        await waitFn(`Boolean(document.querySelector('main nav[aria-label="生效范围"] button[aria-pressed], main nav[aria-label="Applies to"] button[aria-pressed]')) && Array.from(document.querySelectorAll('main button')).some((b) => (b.innerText || '').trim() === 'JSON')`);
         await clickButton(['JSON'], { rootSelector: 'main' });
         await waitFn(`Boolean(document.querySelector('main textarea[aria-label="编辑 JSON"], main textarea[aria-label="Edit JSON"]'))`);
         const jsonEditorCheck = await evalJson(`JSON.stringify({
           overflowX: document.documentElement.scrollWidth > window.innerWidth,
           hasMode: (document.querySelector('main textarea[aria-label="编辑 JSON"], main textarea[aria-label="Edit JSON"]')?.value || '').includes('thorough'),
+          nativeSelectCount: document.querySelectorAll('select').length,
         })`);
-        if (jsonEditorCheck.overflowX || !jsonEditorCheck.hasMode) {
-          throw new AssertionFailure('U07e2 ConfigJsonEditor failed overflow/content check', jsonEditorCheck);
+        if (jsonEditorCheck.overflowX || !jsonEditorCheck.hasMode || jsonEditorCheck.nativeSelectCount !== 0) {
+          throw new AssertionFailure('U07e2 ConfigJsonEditor failed overflow/content/zero-native-select check', jsonEditorCheck);
         }
         await clickButton(['表单', 'Form'], { rootSelector: 'main' });
         await clickButton(['Agent', 'Agents'], { rootSelector: 'nav, aside' });
@@ -8539,54 +8581,48 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           throw new AssertionFailure('U07f1 profiles empty view overflowed horizontally at 1440x900', profilesEmptyCheck);
         }
 
-        // 2. Capture 'Baseline' and 'Alt Mode' profiles via ProfileCaptureModal
+        // 2. Create 'Baseline' and 'Alt Mode' profiles via ProfileCreateModal (stateful v2)
         const captureProfileViaUi = async (displayName, expectedId) => {
-          await clickButton(['保存当前为方案', 'Save current as profile'], { rootSelector: 'main' });
-          await waitFn(`Boolean(document.querySelector('dialog[open] #capture-profile-name')) && !/正在读取|Reading currently/u.test(document.querySelector('dialog[open]')?.innerText || '')`);
-          const modalText = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
-          if (!/敏感凭据已自动排除|Sensitive credentials automatically excluded/u.test(modalText)) {
-            throw new AssertionFailure('U07f2 capture modal did not show sensitive credential exclusion notice', { modalText });
-          }
+          await clickButton(['新建方案', 'New profile'], { rootSelector: 'main' });
+          await waitFn(`Boolean(document.querySelector('dialog[open] #capture-profile-name'))`);
           await setControlValue('dialog[open] #capture-profile-name', displayName);
           await waitFn(`document.querySelector('dialog[open] #capture-profile-id')?.value === ${JSON.stringify(expectedId)}`);
-          await clickButton(['保存方案（', 'Save profile ('], { rootSelector: 'dialog[open]', exact: false });
+          await clickButton(['保存方案', 'Save profile'], { rootSelector: 'dialog[open]' });
           await waitFn(`!document.querySelector('dialog[open]') && (document.querySelector('main')?.innerText || '').includes(${JSON.stringify(displayName)})`);
         };
         await captureProfileViaUi('Baseline', 'baseline');
         await captureProfileViaUi('Alt Mode', 'alt-mode');
 
-        // Verify disk storage invariants for captured profile (0600, zero sensitive keys, zero extra plugin-config files)
+        // Verify disk storage invariants for created profile (0600, v2 schema, zero sensitive keys)
         const baselineFile = path.join(sandbox.env.AW_HOME, 'config-profiles', 'baseline.json');
         const baselineStat = fs.lstatSync(baselineFile);
         const baselineRaw = fs.readFileSync(baselineFile, 'utf8');
         if (!baselineStat.isFile() || baselineStat.isSymbolicLink()
           || (process.platform !== 'win32' && (baselineStat.mode & 0o777) !== 0o600)
+          || !baselineRaw.includes('"schemaVersion": 2')
           || baselineRaw.includes('secretToken') || baselineRaw.includes(secretVal)) {
-          throw new AssertionFailure('U07f2 captured baseline.json violated file mode or sensitive-field isolation', {
+          throw new AssertionFailure('U07f2 captured baseline.json violated file mode, v2 schema, or sensitive-field isolation', {
             mode: (baselineStat.mode & 0o777).toString(8),
             hasSecret: baselineRaw.includes('secretToken') || baselineRaw.includes(secretVal),
           });
         }
 
-        // Verify collapsed row ('Baseline', while newly captured 'Alt Mode' auto-expanded) has strictly 3 action buttons
-        const collapsedActionsCheck = await evalJson(`(() => {
-          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Baseline'));
+        // Verify default profile is active & protected and non-active rows expose switch/edit/copy/update/delete actions
+        const defaultRowCheck = await evalJson(`(() => {
+          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => /默认方案|Default profile/u.test(li.innerText || ''));
           if (!item) return JSON.stringify({ found: false });
-          const trigger = item.querySelector('button[aria-expanded]');
-          const rowActionBtns = Array.from(item.querySelectorAll('button')).filter((b) => b !== trigger);
+          const delBtn = Array.from(item.querySelectorAll('button')).find((b) => /^(删除|Delete)$/u.test((b.innerText || '').trim()));
           return JSON.stringify({
             found: true,
-            expanded: trigger?.getAttribute('aria-expanded'),
-            actionCount: rowActionBtns.length,
-            actions: rowActionBtns.map((b) => ({ text: (b.innerText || '').trim(), disabled: b.disabled })),
+            isActive: /当前使用|In use/u.test(item.innerText || ''),
+            deleteProtected: !delBtn || delBtn.disabled,
           });
         })()`);
-        if (!collapsedActionsCheck.found || collapsedActionsCheck.expanded !== 'false'
-          || collapsedActionsCheck.actionCount !== 3 || !collapsedActionsCheck.actions[0]?.disabled) {
-          throw new AssertionFailure('U07f2 collapsed profile row must expose strictly 3 actions with disabled Current match', collapsedActionsCheck);
+        if (!defaultRowCheck.found || !defaultRowCheck.isActive || !defaultRowCheck.deleteProtected) {
+          throw new AssertionFailure('U07f2 expected active default profile with delete protection', defaultRowCheck);
         }
 
-        // 3. Offline multi-plugin 3-state editor: unsaved draft dynamic suggestions + cross-plugin valueRef joint validation
+        // 3. Offline multi-plugin snapshot editor: unsaved draft dynamic suggestions + cross-plugin valueRef joint validation
         const liveProviderStorePath = path.join(sandbox.env.AW_HOME, 'plugin-config', 'ui-local', 'i18n-probe', 'config.json');
         const liveConsumerStorePath = path.join(sandbox.env.AW_HOME, 'plugin-config', 'ui-local', 'consumer-probe', 'config.json');
         const liveProviderBefore = fs.readFileSync(liveProviderStorePath, 'utf8');
@@ -8594,7 +8630,7 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
 
         const openAltEditor = await evalJson(`(() => {
           const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
-          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /编辑配置|Edit settings/u.test((b.innerText || '').trim()));
+          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /编辑方案|Edit profile/u.test((b.innerText || '').trim()));
           if (!btn) return JSON.stringify({ found: false });
           btn.click();
           return JSON.stringify({ found: true });
@@ -8642,20 +8678,30 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
 
         await selectEditorLayer(['路由消费方', 'Route Consumer'], ['通用设置', 'Shared settings']);
         await waitFn(`Boolean(document.querySelector('main input[aria-label="推荐标签"], main input[aria-label="Suggested Tag"]'))`);
-        await waitFn(`!document.querySelector('dialog[open]') && Array.from(document.querySelectorAll('main button')).some((b) => (b.innerText || b.textContent || '').trim() === 'Tag for draft-turbo')`);
-        await clickButton(['Tag for draft-turbo'], { rootSelector: 'main' });
+        await waitFn(`!document.querySelector('dialog[open]') && Boolean(document.querySelector('main [role="combobox"][aria-label^="推荐标签"], main [role="combobox"][aria-label^="Suggested Tag"]'))`);
+        await evalJson(`(() => {
+          const combo = document.querySelector('main [role="combobox"][aria-label^="推荐标签"], main [role="combobox"][aria-label^="Suggested Tag"]');
+          combo?.click();
+          return JSON.stringify({ clicked: Boolean(combo) });
+        })()`);
+        await waitFn(`Array.from(document.querySelectorAll('[role="option"]')).some((o) => (o.textContent || '').includes('Tag for draft-turbo'))`);
+        await evalJson(`(() => {
+          const opt = Array.from(document.querySelectorAll('[role="option"]')).find((o) => (o.textContent || '').includes('Tag for draft-turbo'));
+          opt?.click();
+          return JSON.stringify({ clicked: Boolean(opt) });
+        })()`);
         await waitFn(`!document.querySelector('dialog[open]') && (document.querySelector('main input[aria-label="推荐标签"], main input[aria-label="Suggested Tag"]')?.value === 'tag-draft-turbo')`);
 
-        // 3b. Set i18n-probe generic.mode to Clear this layer (unset -> real fallback to common 'thorough')
-        await selectEditorLayer(['多语言探针', 'I18n Probe'], ['通用输出', 'Generic']);
+        // 3b. Set i18n-probe generic.mode to Clear this setting (unset -> real fallback to common 'draft-turbo')
+        await selectEditorLayer(['多语言探针', 'I18n Probe'], ['通用技能与命令', 'Shared skills and commands']);
         await waitFn(`Boolean(document.querySelector('main [role="group"]'))`);
-        await clickButton(['清除此层设置', 'Clear this layer'], { rootSelector: 'main [role="group"]' });
+        await clickButton(['清除此项设置', 'Clear this setting'], { rootSelector: 'main [role="group"]' });
 
         // 3c. Clear i18n-probe common.executors -> triggers live cross-plugin valueRef joint validation failure!
         await selectEditorLayer(['多语言探针', 'I18n Probe'], ['通用设置', 'Shared settings']);
         await clickButton(['执行器', 'Executors'], { rootSelector: 'main [role="tablist"]', exact: false });
         await waitFn(`Boolean(document.querySelector('main [role="group"]'))`);
-        await clickButton(['清除此层设置', 'Clear this layer'], { rootSelector: 'main [role="group"]' });
+        await clickButton(['清除此项设置', 'Clear this setting'], { rootSelector: 'main [role="group"]' });
         await waitFn(`Boolean(document.querySelector('main [role="alert"]')) && /跨插件联合校验未通过|Cross-plugin validation failed/u.test(document.querySelector('main [role="alert"]')?.innerText || '')`);
         const saveDisabledOnConflict = await evalJson(`(() => {
           const btn = Array.from(document.querySelectorAll('main button')).find((b) => /保存方案修改|Save profile changes/u.test((b.innerText || '').trim()));
@@ -8665,15 +8711,25 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           throw new AssertionFailure('U07f3c save button must be disabled while cross-plugin valueRef validation fails', saveDisabledOnConflict);
         }
 
-        // Fix consumer-probe.common.preferredExecutor -> 'beta' and cmd-probe.common.format -> 'yaml'
+        // Fix consumer-probe.common.preferredExecutor -> 'beta' via CustomSelect combobox and cmd-probe.common.format -> 'yaml'
         await selectEditorLayer(['路由消费方', 'Route Consumer'], ['通用设置', 'Shared settings']);
-        await waitFn(`Boolean(document.querySelector('main select[aria-label="首选执行器"] option[value="beta"], main select[aria-label="Preferred Executor"] option[value="beta"]'))`);
-        await setControlValue('main select[aria-label="首选执行器"], main select[aria-label="Preferred Executor"]', 'beta');
+        await waitFn(`Boolean(document.querySelector('main [role="combobox"][aria-label="首选执行器"], main [role="combobox"][aria-label="Preferred Executor"]'))`);
+        await evalJson(`(() => {
+          const combo = document.querySelector('main [role="combobox"][aria-label="首选执行器"], main [role="combobox"][aria-label="Preferred Executor"]');
+          combo?.click();
+          return JSON.stringify({ clicked: Boolean(combo) });
+        })()`);
+        await waitFn(`Array.from(document.querySelectorAll('[role="option"]')).some((o) => (o.textContent || '').includes('beta'))`);
+        await evalJson(`(() => {
+          const opt = Array.from(document.querySelectorAll('[role="option"]')).find((o) => (o.textContent || '').includes('beta'));
+          opt?.click();
+          return JSON.stringify({ clicked: Boolean(opt) });
+        })()`);
         try {
           await waitFn(`!document.querySelector('main [role="alert"]')`, 15_000);
         } catch (err) {
           const alertDiag = await evalJson(`JSON.stringify({
-            selectVal: document.querySelector('main select[aria-label="首选执行器"], main select[aria-label="Preferred Executor"]')?.value,
+            comboText: document.querySelector('main [role="combobox"][aria-label="首选执行器"], main [role="combobox"][aria-label="Preferred Executor"]')?.textContent || null,
             alertText: document.querySelector('main [role="alert"]')?.innerText || null,
           })`);
           throw new AssertionFailure('U07f3c validation alert did not clear after setting preferredExecutor=beta', alertDiag);
@@ -8696,7 +8752,7 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
         await clickButton(['返回方案列表', 'Back to profiles'], { rootSelector: 'main' });
         await waitFn(`Boolean(document.querySelector('main ul')) && (document.querySelector('main ul')?.innerText || '').includes('Alt Mode')`);
 
-        // 4. Inline expanded live diff (real unset fallback + Update from current) + bilingual toggle & dual-viewport check
+        // 4. Inline expanded live diff (real unset fallback + Update this profile) + bilingual toggle & dual-viewport check
         const expandAlt = await evalJson(`(() => {
           const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
           const trigger = item?.querySelector('button[aria-expanded]');
@@ -8705,18 +8761,18 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           return JSON.stringify({ found: true });
         })()`);
         if (!expandAlt.found) throw new AssertionFailure('U07f4 could not expand Alt Mode row', expandAlt);
-        await waitFn(`/清除此层设置 → 沿用通用设置（draft-turbo）|Clear this layer → inherits shared setting \\(draft-turbo\\)/u.test(document.querySelector('main')?.innerText || '')`);
+        await waitFn(`/清除此项设置 → 跟随通用设置（draft-turbo）|Clear this setting → uses shared settings \\(draft-turbo\\)/u.test(document.querySelector('main')?.innerText || '')`);
 
         const checkProfilesViewportAndGlossary = async (viewport, lang) => {
           await runAbAsync(abSession, ['set', 'viewport', String(viewport[0]), String(viewport[1])]);
           const expectedUnset = lang === 'zh-CN'
-            ? '清除此层设置 → 沿用通用设置（draft-turbo）'
-            : 'Clear this layer → inherits shared setting (draft-turbo)';
-          const expectedUpdate = lang === 'zh-CN' ? '用当前配置更新' : 'Update from current';
+            ? '清除此项设置 → 跟随通用设置（draft-turbo）'
+            : 'Clear this setting → uses shared settings (draft-turbo)';
+          const expectedUpdate = lang === 'zh-CN' ? '更新此方案' : 'Update this profile';
           await waitFn(`document.documentElement.lang === ${JSON.stringify(lang)} && (document.querySelector('main')?.innerText || '').includes(${JSON.stringify(expectedUpdate)})`);
           const snap = await evalJson(`(() => {
             const text = document.querySelector('main')?.innerText || '';
-            const forbidden = ['Config v5', 'Config Store v6', 'platformOnly', 'subagentCommands', '插件目录'].filter((w) => text.includes(w));
+            const forbidden = ['Config v5', 'Config Store v6', 'platformOnly', 'subagentCommands', '插件目录', '配置层', '沿用', '回退值', '只读预检'].filter((w) => text.includes(w));
             return JSON.stringify({
               lang: document.documentElement.lang,
               viewport: innerWidth + 'x' + innerHeight,
@@ -8724,9 +8780,10 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
               hasUnsetFallback: text.includes(${JSON.stringify(expectedUnset)}),
               hasUpdateBtn: text.includes(${JSON.stringify(expectedUpdate)}),
               forbidden,
+              nativeSelectCount: document.querySelectorAll('select').length,
             });
           })()`);
-          if (snap.overflowX || !snap.hasUnsetFallback || !snap.hasUpdateBtn || snap.forbidden.length > 0) {
+          if (snap.overflowX || !snap.hasUnsetFallback || !snap.hasUpdateBtn || snap.forbidden.length > 0 || snap.nativeSelectCount !== 0) {
             throw new AssertionFailure(`U07f4 profiles page check failed (${viewport.join('x')} ${lang})`, snap);
           }
         };
@@ -8743,7 +8800,7 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
         // 5. Switch Confirmation Modal (previewTargets + previewCommandPackages + NDJSON live progress)
         const clickSwitchAlt = await evalJson(`(() => {
           const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
-          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /^(切换|Switch)$/u.test((b.innerText || '').trim()) && !b.disabled);
+          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /^(切换使用|Switch)$/u.test((b.innerText || '').trim()) && !b.disabled);
           if (!btn) return JSON.stringify({ found: false });
           btn.click();
           return JSON.stringify({ found: true });
@@ -8751,7 +8808,7 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
         if (!clickSwitchAlt.found) throw new AssertionFailure('U07f5 Switch button for Alt Mode not found/enabled', clickSwitchAlt);
         await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /确认切换并生效|Confirm switch & apply/u.test((b.innerText || '').trim()) && !b.disabled)`);
         const switchPreviewText = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
-        if (!/通用输出|Generic/u.test(switchPreviewText) || !switchPreviewText.includes('ui-local/cmd-probe')) {
+        if (!/通用技能与命令|Shared skills and commands/u.test(switchPreviewText) || !switchPreviewText.includes('ui-local/cmd-probe')) {
           throw new AssertionFailure('U07f5 switch modal preview missing previewTargets (generic) or previewCommandPackages (ui-local/cmd-probe)', { switchPreviewText });
         }
         await clickButton(['确认切换并生效', 'Confirm switch & apply'], { rootSelector: 'dialog[open]' });
@@ -8795,7 +8852,7 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
 
         const clickSwitchBaseline = await evalJson(`(() => {
           const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Baseline'));
-          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /^(切换|Switch)$/u.test((b.innerText || '').trim()) && !b.disabled);
+          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /^(切换使用|Switch)$/u.test((b.innerText || '').trim()) && !b.disabled);
           if (!btn) return JSON.stringify({ found: false });
           btn.click();
           return JSON.stringify({ found: true });
@@ -8805,13 +8862,13 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
         await clickButton(['升级并同步后再切换', 'Upgrade & sync, then continue'], { rootSelector: 'dialog[open]' });
         await waitFn(`Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /确认升级并继续|Confirm upgrade & continue/u.test((b.innerText || '').trim()) && !b.disabled)`, 30_000);
         await clickButton(['确认升级并继续', 'Confirm upgrade & continue'], { rootSelector: 'dialog[open]' });
-        await waitFn(`/已完成升级同步，预检已通过|Upgrades completed and preview passed/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);
+        await waitFn(`/已完成升级同步，检查已通过|Upgrades completed and preview passed/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);
         await clickButton(['确认切换并生效', 'Confirm switch & apply'], { rootSelector: 'dialog[open]' });
         await waitFn(`/已切换并全部生效|Switched and applied/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);
         await clickButton(['完成', 'Done'], { rootSelector: 'dialog[open]' });
         await waitFn(`!document.querySelector('dialog[open]') && Boolean(document.querySelector('main ul')) && (document.querySelector('main ul')?.innerText || '').includes('Alt Mode')`);
 
-        // 7. Update from current & Delete profile via UI
+        // 7. Update this profile & Delete non-active profile via UI
         const expandAltForUpdate = await evalJson(`(() => {
           const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
           const trigger = item?.querySelector('button[aria-expanded]');
@@ -8820,14 +8877,14 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           return JSON.stringify({ found: true });
         })()`);
         if (!expandAltForUpdate.found) throw new AssertionFailure('U07f7 could not expand Alt Mode for update', expandAltForUpdate);
-        await waitFn(`Array.from(document.querySelectorAll('main button')).some((b) => /^(用当前配置更新|Update from current)$/u.test((b.innerText || '').trim()))`);
-        await clickButton(['用当前配置更新', 'Update from current'], { rootSelector: 'main' });
-        await waitFn(`Boolean(document.querySelector('dialog[open]'))`);
+        await waitFn(`Array.from(document.querySelectorAll('main button')).some((b) => /^(更新此方案|Update this profile)$/u.test((b.innerText || '').trim()))`);
+        await clickButton(['更新此方案', 'Update this profile'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /^(确认更新|Update profile)$/u.test((b.innerText || '').trim()) && !b.disabled)`);
         await clickButton(['确认更新', 'Update profile'], { rootSelector: 'dialog[open]' });
         await waitFn(`!document.querySelector('dialog[open]')`);
         await waitFn(`(() => {
           const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
-          return Boolean(item) && /已匹配|Matched/u.test(item.innerText || '');
+          return Boolean(item) && /已对齐|Matches settings/u.test(item.innerText || '');
         })()`);
 
         const clickDeleteAlt = await evalJson(`(() => {

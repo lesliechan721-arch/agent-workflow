@@ -26,8 +26,8 @@ export function installationStatus(target: TargetAvailabilityEntry, locale: UiLo
   // A desktop installation can be detected independently of the CLI version check.
   const version = tryParseStrictSemVer(installation?.version);
   const minimum = tryParseStrictSemVer(target.minimumVersion);
-  if (minimum && version && compareStrictSemVer(version, minimum) < 0) {
-    return { status: 'unsupported', label: m.agentVersionLow, hint: m.agentUpgrade.replace('{version}', minimum.raw) };
+  if (minimum && (version ? compareStrictSemVer(version, minimum) < 0 : reasons.includes('clientVersionUnsupported'))) {
+    return { status: 'unsupported', minimum: minimum.raw, label: m.agentVersionLow, hint: m.agentUpgrade.replace('{version}', minimum.raw) };
   }
   if (state === 'missing') return { status: state, label, hint: m.agentMissingHint };
   if (state === 'unknown') return { status: state, label, hint: m.agentUnknownHint };

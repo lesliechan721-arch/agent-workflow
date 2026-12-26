@@ -422,12 +422,19 @@ export async function atomicReplaceConfigFile(options: {
   allowedRoot: string;
   content: string;
   mode?: number;
+  flush?: boolean;
 }): Promise<void> {
   await atomicReplaceSafeFile({
     ...options,
     label: 'Config path',
     temporaryTag: 'tmp',
-    beforeRename: atomicConfigBeforeRenameHookForTests,
+    beforeRename: async (target, temporary) => {
+      if (options.flush) {
+        const handle = await nodeFs.open(temporary, 'r+');
+        try { await handle.sync(); } finally { await handle.close(); }
+      }
+      await atomicConfigBeforeRenameHookForTests?.(target, temporary);
+    },
     afterRename: async (targetPath) => {
       await atomicConfigAfterRenameHookForTests?.(targetPath).catch(() => undefined);
     },
@@ -595,7 +602,7 @@ function isPluginConfigArray(value: unknown[], objectArrayLevels: number): boole
     && (isPluginConfigScalar(item) || (objectArrayLevels > 0 && isPluginConfigObject(item, objectArrayLevels - 1))));
 }
 
-function isPluginConfigValue(value: unknown): value is PluginConfigValue {
+export function isPluginConfigValue(value: unknown): value is PluginConfigValue {
   return isPluginConfigScalar(value) || (Array.isArray(value)
     ? isPluginConfigArray(value, 2)
     : isPluginConfigObject(value, 1));

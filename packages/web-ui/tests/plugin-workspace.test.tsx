@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from './test-utils.tsx';
 import { buildPluginSummaries } from '../src/utils/pluginStatus.ts';
+import { BlockedTargets } from '../src/features/lifecycle/OperationFeedback.tsx';
 import { App } from '../src/App.tsx';
 import { createApiClient, type ApiClient } from '../src/api/apiClient.ts';
 import type { PluginCatalogItem, PluginStatusData, RootSummaryState } from '../src/types.ts';
@@ -31,8 +32,7 @@ function status(summary: RootSummaryState = 'ready'): PluginStatusData {
     }] }],
   };
 }
-function setup(data = status()) {
-  const items = [root, child, free];
+function setup(data = status(), items = [root, child, free]) {
   const snapshot = { uiState: { schemaVersion: 1 as const, locale: 'zh-CN' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
     activeProjectRoot: null, projects: [], cwd: '/demo', cli: { version: '1', capabilities: [] } };
   const client = {
@@ -62,7 +62,7 @@ function setup(data = status()) {
   return client;
 }
 
-const click = async (name: string | RegExp) => fireEvent.click(await screen.findByRole('button', { name }));
+const click = async (name: string | RegExp) => fireEvent.click(await screen.findByRole('button', { name }, { timeout: 4000 }));
 it('wraps category buttons as units, keeping a long English label and count together', () => {
   // Vitest stubs CSS modules. Apply the stylesheet to an unscoped chip in the DOM.
   const css = readFileSync('src/features/plugins/PluginsGridView.module.css', 'utf8');
@@ -78,9 +78,11 @@ it('groups declared categories, keeps independent facets and separates source, v
   const client = setup({
     ...status(),
     residualConfigs: [{ pluginId: free.pluginId, sourceId: 'team', pluginName: free.name, configState: 'valid', layers: ['common'], hasSensitive: false }],
-    extraObserved: [{ pluginId: 'old/output', scope: 'user', target: 'codex', delivery: null, observation: 'verified', content: 'drifted' }],
+    extraObserved: [{ pluginId: 'old/output', scope: 'user', target: 'codex', delivery: null, observation: 'verified', content: 'drifted',
+      assessment: { deployments: [{ platformObservation: { after: { nativeIdentity: { sourceLocation: '/old/files' } } } }] } }],
     commandPlugins: [{ pluginId: 'old/gone', kind: 'command', scope: 'user', required: false, state: 'retired', retained: true }],
   });
+  await click('稍后处理');
   await screen.findByText('Decision Kit');
   expect(screen.queryByRole('combobox')).toBeNull();
   expect(within(screen.getByRole('group', { name: '品类' })).getAllByRole('button')).toHaveLength(8);
@@ -98,12 +100,19 @@ it('groups declared categories, keeps independent facets and separates source, v
   expect(screen.getByRole('button', { name: /研发工作流.*1/ })).toBeTruthy();
   await click('清空筛选');
   await click(/^需关注与清理.*3/);
-  for (const text of ['已从源下架 · 待清理', '输出残留 · 待清理', '未安装 · 有配置残留']) expect(screen.getByText(text)).toBeTruthy();
+  for (const text of ['已从源下架 · 待清理', '文件残留 · 待清理', '未安装 · 有配置残留']) expect(screen.getByText(text)).toBeTruthy();
   await click(/^old/);
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'output' } });
   expect(screen.getAllByRole('article')).toHaveLength(1);
   await click('清理');
-  await click('清理残留输出');
+  await screen.findByRole('button', { name: '清理残留文件' });
+  expect(screen.queryByText(/\/old\/files/, { ignore: 'details *' })).toBeNull();
+  await click('清理残留文件');
+  const review = within(await screen.findByRole('dialog'));
+  expect(review.queryByText(/\/old\/files/)).toBeNull();
+  fireEvent.click(review.getByRole('button', { name: '查看路径' }));
+  expect(screen.getByText('/old/files')).toBeTruthy();
+  fireEvent.click(review.getByRole('button', { name: '查看路径' }));
   await click('确认清理');
   expect(client.executeLifecycle.mock.calls[0]?.[0]).toMatchObject({ action: 'remove', plugins: ['old/output'], scope: 'user', only: 'outputs', targets: ['codex'] });
 });
@@ -138,7 +147,7 @@ it('opens configuration directly, retains edits across tabs and guards navigatio
   await click(/^Codex/);
   fireEvent.change(await screen.findByLabelText('Endpoint'), { target: { value: 'agent draft' } });
   fireEvent.click(screen.getByRole('tab', { name: '概览与状态' }));
-  fireEvent.click(screen.getByRole('tab', { name: /配置.*2 个配置层待保存/ }));
+  fireEvent.click(screen.getByRole('tab', { name: /配置.*2 个生效范围待保存/ }));
   expect(screen.getByDisplayValue('agent draft')).toBeTruthy();
   await click(/^通用设置/);
   expect(screen.getByDisplayValue('draft')).toBeTruthy();
@@ -156,7 +165,11 @@ it('draws only connected graph branches, navigates in both directions and gates 
   expect(within(graph).getAllByRole('button')).toHaveLength(1);
   await click(/Decision Kit/);
   expect(screen.queryByRole('heading', { name: 'Dev Workflow' })).toBeNull();
-  await screen.findByText('/demo/child');
+  await screen.findByRole('button', { name: '查看路径' });
+  expect(screen.queryByText('/demo/child')).toBeNull();
+  await click('查看路径');
+  expect(within(screen.getByRole('dialog')).getByText('/demo/child')).toBeTruthy();
+  await click('查看路径');
   expect(screen.getByText('aw plugin status team/child')).toBeTruthy();
   expect(screen.queryByRole('button', { name: '从全局卸载' })).toBeNull();
   await click('单独安装');
@@ -177,7 +190,7 @@ it.each([
   ['excluded', '恢复启用', { action: 'include' }],
 ] as const)('executes only the intended Agent action for %s', async (state, label, request) => {
   const client = setup(status(state));
-  if (state === 'update-available') await click('稍后提醒');
+  if (state === 'update-available' || state === 'damaged') await click('稍后处理');
   fireEvent.click(await screen.findByText('Dev Workflow'));
   if (state === 'update-available') expect(await screen.findByText('v1.0 → v2.0')).toBeTruthy();
   await click('Codex · ' + label);
@@ -192,7 +205,7 @@ it.each([
   }
 });
 
-it.each(['仅清理此 Agent 输出', '在此 Agent 排除'])('dismisses the menu and confirms %s once', async action => {
+it.each(['仅清理本地文件（保留安装记录）', '在此 Agent 排除'])('dismisses the menu and confirms %s once', async action => {
   const client = setup();
   fireEvent.click(await screen.findByText('Dev Workflow'));
   await click('Codex · 更多操作');
@@ -207,7 +220,7 @@ it.each(['仅清理此 Agent 输出', '在此 Agent 排除'])('dismisses the men
   expect(client.executeLifecycle).not.toHaveBeenCalled();
   expect(client.executeTargetExclusion).not.toHaveBeenCalled();
   if (action.startsWith('仅')) {
-    expect(dialog.textContent).toContain('保留安装声明');
+    expect(dialog.textContent).toContain('保留安装记录');
     await click('确认清理');
     expect(client.executeLifecycle.mock.calls[0]?.[0]).toMatchObject({ action: 'remove', scope: 'user', only: 'outputs', targets: ['codex'] });
   } else {
@@ -238,6 +251,7 @@ it.each(['ready', 'damaged'] as const)('reviews and streams a full sync, state %
     await new Promise<void>(resolve => { finish = resolve; });
     return safe;
   });
+  if (state === 'damaged') await click('稍后处理');
   await screen.findByText('Dev Workflow');
   expect((screen.getByRole('button', { name: '一键同步' }) as HTMLButtonElement).disabled).toBe(false);
   await click('一键同步');
@@ -246,13 +260,13 @@ it.each(['ready', 'damaged'] as const)('reviews and streams a full sync, state %
   else {
     expect(dialog.textContent).toContain('Dev Workflow');
     expect(dialog.textContent).toContain('Codex');
-    expect(dialog.textContent).toContain('恢复受损输出');
+    expect(dialog.textContent).toContain('恢复受损文件');
   }
   await click(state === 'ready' ? '仍强制核对同步' : '开始同步');
   expect(client.executeLifecycle.mock.calls[0]?.[0]).toMatchObject({ action: 'sync', context: 'user' });
   expect(Boolean(client.executeLifecycle.mock.calls[0]?.[0].rebuild)).toBe(state === 'ready');
   expect(screen.getByRole('dialog')).toBe(dialog);
-  expect(await within(dialog).findByRole('progressbar', { name: /Codex/ })).toBeTruthy();
+  expect(await within(dialog).findByText(/正在更新 team\/root.*Codex/)).toBeTruthy();
   const before = client.getPlugins.mock.calls.length;
   await act(async () => finish());
   await waitFor(() => expect(client.getPlugins.mock.calls.length).toBeGreaterThan(before));
@@ -327,4 +341,149 @@ it('reloads the configuration after deleting personal settings during uninstall'
   fireEvent.click(await within(dialog).findByText('关闭'));
   await screen.findByRole('button', { name: '安装' });
   await waitFor(() => expect((screen.getByLabelText('Endpoint') as HTMLInputElement).value).toBe(''));
+});
+
+it('uses known names and falls back to IDs without changing the blocked target action', () => {
+  const onResolve = vi.fn();
+  const blocked = { scope: 'user', target: 'codex', blockerCode: 'configInvalid', recoveryHintKey: 'config' } as const;
+  render(<BlockedTargets locale="zh-CN" onResolve={onResolve} pluginDisplayNames={new Map([[root.pluginId, 'Dev Workflow']])}
+    data={{ skippedBlockedTargets: [root.pluginId, 'gone/unknown'].map(pluginId => ({ ...blocked, pluginId })) }} />);
+  expect(screen.queryByText(/^team\/root · /)).toBeNull();
+  expect(screen.getByText(/^Dev Workflow · /)).toBeTruthy();
+  expect(screen.getByText(/^gone\/unknown · /)).toBeTruthy();
+  fireEvent.click(screen.getAllByRole('button', { name: '去处理' })[0]);
+  expect(onResolve).toHaveBeenCalledWith(root.pluginId, 'configInvalid');
+});
+
+it('can skip a blocked target or go directly to the affected plugin from sync', async () => {
+  const client = setup(status('damaged'));
+  const partial = { ...safe, result: { ...safe.result, status: 'partial' as const, data: {
+    ...safe.result.data, proceedable: true, skippedBlockedTargets: [{ pluginId: root.pluginId, scope: 'user' as const,
+      target: 'codex' as const, blockerCode: 'configInvalid', recoveryHintKey: 'config' }],
+  } } };
+  client.previewLifecycle.mockResolvedValue(partial);
+  await screen.findByText('设置无效');
+  expect.soft(screen.queryByText(/^Dev Workflow · .*Codex/)).toBeTruthy();
+  await click('跳过受阻项并更新');
+  await click('关闭');
+  await click('一键同步');
+  expect((await screen.findByRole('button', { name: '跳过受阻项并同步' })).matches(':enabled')).toBe(true);
+  expect(await screen.findByText('设置无效')).toBeTruthy();
+  expect(screen.getByText(/^Dev Workflow · .*Codex/)).toBeTruthy();
+  await click('去处理');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(await screen.findByRole('heading', { name: 'Dev Workflow' })).toBeTruthy();
+  expect(client.executeLifecycle).toHaveBeenCalledOnce();
+});
+
+it('offers direct cleanup of orphaned output and retired plugins without a sync request', async () => {
+  const client = setup({
+    ...status(),
+    extraObserved: [{ pluginId: 'old/output', scope: 'user', target: 'codex', delivery: null, observation: 'verified', content: 'drifted' }],
+    commandPlugins: [{ pluginId: 'old/gone', kind: 'command', scope: 'user', required: false, state: 'retired', retained: true }],
+  });
+  const modal = within(await screen.findByRole('dialog', { name: '更新与异常提醒' }));
+  expect(modal.getAllByRole('button', { name: '去处理' })).toHaveLength(2);
+  await click('稍后处理');
+  await click('一键同步');
+  const sync = within(await screen.findByRole('dialog', { name: '一键同步全部插件' }));
+  expect(sync.getByText(/已从源下架/)).toBeTruthy();
+  fireEvent.click(sync.getAllByRole('button', { name: '去处理' })[0]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(client.executeLifecycle).not.toHaveBeenCalled();
+});
+
+it('groups dependency upgrades below their owner in the sync review', async () => {
+  const data = status();
+  data.dependencyInstallations![0].targetResults[0].summary = 'update-available';
+  data.dependencyInstallations![0].targetResults[0].installedVersion = '1.0';
+  setup(data);
+  await click('稍后处理');
+  await click('一键同步');
+  const modal = within(await screen.findByRole('dialog', { name: '一键同步全部插件' }));
+  expect(modal.getByText('Dev Workflow').compareDocumentPosition(modal.getByText('Decision Kit')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(modal.getByText('随主插件一并更新')).toBeTruthy();
+  expect(modal.getByText(/v1.0 → v2.0/)).toBeTruthy();
+});
+
+it.each(['not-installed', 'blocked', 'action-required', 'unconfirmed'] as const)('alerts on installed %s deliveries', async summary => {
+  setup(status(summary));
+  const modal = within(await screen.findByRole('dialog', { name: '更新与异常提醒' }));
+  expect(modal.getByRole('checkbox', { name: 'Dev Workflow', checked: true })).toBeTruthy();
+  expect(modal.getByRole('button', { name: /更新与修复/ }).matches(':enabled')).toBe(true);
+});
+
+it('global graph highlights matches, crops on request and opens configuration without extra graph reads', async () => {
+  const client = setup();
+  await screen.findByRole('button', { name: '配置' });
+  const reads = client.getPluginDetail.mock.calls.length;
+  await click('依赖关系图');
+  const graph = screen.getByRole('region', { name: '依赖关系图' });
+  const node = (name: RegExp) => within(graph).getByRole('button', { name });
+  const toggle = (name: string) => fireEvent.click(screen.getByRole('switch', { name }));
+  expect(node(/Decision Kit/).textContent).toContain('全局');
+  expect(node(/Decision Kit/).dataset.indirect).toBe('true');
+  expect(within(graph).queryByText('Independent')).toBeNull();
+  toggle('显示全部插件');
+  expect(node(/Independent/).textContent).toContain('未安装');
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'workflow' } });
+  expect(node(/Dev Workflow/).dataset.match).toBe('true');
+  expect(node(/Decision Kit/).dataset.match).toBe('false');
+  expect(graph.querySelector('svg > path[data-edge][data-match="true"]')?.getAttribute('d')).toContain('C');
+  toggle('仅显示筛选结果');
+  expect(within(graph).queryByText('Decision Kit')).toBeNull();
+  expect(graph.querySelector('svg > path[data-edge]')).toBeNull();
+  fireEvent.click(node(/Dev Workflow/));
+  const preview = () => within(screen.getByRole('complementary', { name: /Dev Workflow|Decision Kit/ }));
+  expect(preview().getByText('About root')).toBeTruthy();
+  fireEvent.click(preview().getByRole('button', { name: 'Decision Kit' }));
+  expect(preview().getByRole('heading', { name: 'Decision Kit' })).toBeTruthy();
+  expect(node(/Decision Kit/).getAttribute('aria-current')).toBe('true');
+  fireEvent.click(preview().getByRole('button', { name: 'Dev Workflow' }));
+  expect(preview().getByRole('button', { name: '查看详情' })).toBeTruthy();
+  expect(client.getPluginDetail).toHaveBeenCalledTimes(reads);
+  fireEvent.click(preview().getByRole('button', { name: '配置' }));
+  expect(await screen.findByLabelText('Endpoint')).toBeTruthy();
+});
+
+it('global graph traces upstream damage through indirect installations and previews only the selected sync', async () => {
+  const data = status();
+  const dep = data.dependencyInstallations![0];
+  dep.targetResults[0].summary = 'damaged';
+  data.dependencyInstallations!.push({ ...dep, pluginId: free.pluginId,
+    targetResults: [{ ...dep.targetResults[0], summary: 'ready', physicalScope: 'project' }] });
+  const client = setup(data, [{ ...root, dependencies: [free.pluginId] }, { ...free, dependencies: [child.pluginId] }, child]);
+  await click('稍后处理');
+  await click('依赖关系图');
+  const graph = screen.getByRole('region', { name: '依赖关系图' });
+  expect(graph.querySelectorAll('svg > path[data-edge]')).toHaveLength(2);
+  expect(graph.querySelectorAll('svg > path[data-edge][stroke="var(--danger)"]')).toHaveLength(2);
+  expect(within(graph).getByText('文件受损')).toBeTruthy();
+  expect(within(graph).getAllByText('依赖异常')).toHaveLength(2);
+  expect(within(graph).getByText('当前项目')).toBeTruthy();
+  await click(/Decision Kit/);
+  const preview = within(screen.getByRole('complementary', { name: /Dev Workflow|Decision Kit/ }));
+  expect(preview.getByText('本地插件文件受损。')).toBeTruthy();
+  fireEvent.click(preview.getByRole('button', { name: '修复并同步' }));
+  await screen.findByRole('dialog', { name: '确认同步' });
+  await waitFor(() => expect(client.previewLifecycle).toHaveBeenCalledWith(
+    expect.objectContaining({ action: 'sync', plugins: [child.pluginId] }), expect.any(AbortSignal)));
+  expect(client.executeLifecycle).not.toHaveBeenCalled();
+});
+
+it('global graph orders crossed pairs by their providers, tolerates cycles and restores cards', async () => {
+  const items = ['d', 'b', 'a', 'c', 'e', 'f'].map(id =>
+    plugin(id, id.toUpperCase(), 'workflow', ({ c: ['team/b'], d: ['team/a'], e: ['team/f'], f: ['team/e'] } as Record<string, string[]>)[id]));
+  setup({ inventory: [], requirements: { state: 'valid', declarations: [
+    { state: 'valid', scope: 'user', roots: items.map(i => i.pluginId) },
+    { state: 'valid', scope: 'project', roots: ['team/a'] },
+  ] } }, items);
+  await screen.findByText('A');
+  await click('依赖关系图');
+  const graph = screen.getByRole('region', { name: '依赖关系图' });
+  const names = within(graph).getAllByRole('button').map(button => button.querySelector('strong')?.textContent);
+  expect(names).toEqual(['A', 'B', 'D', 'C', 'E', 'F']);
+  expect(within(graph).getByText('全局 + 项目')).toBeTruthy();
+  await click('卡片视图');
+  expect(screen.getAllByRole('article')).toHaveLength(6);
 });

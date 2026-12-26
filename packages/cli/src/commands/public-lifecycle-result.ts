@@ -1,4 +1,5 @@
 import type { LifecycleData as WireLifecycleData, LifecycleNodeResult as WireLifecycleNodeResult } from '../ui/ui-contract.js';
+export type { SkippedBlockedTargetDto } from '../ui/ui-contract.js';
 import type { Scope } from '../types.js';
 import { providerKey, type ProviderKey } from '../lifecycle/bound-graph.js';
 import type { CrossScopeActionLevel } from '../lifecycle/action-planner.js';
@@ -66,6 +67,20 @@ export interface LifecycleData extends WireLifecycleData {
   coverage: { scopes: Scope[]; currentProject: boolean; otherProjects: 'unobserved' };
   commandResults?: PublicCommandProducerResult[];
   nativeToolChanges?: NativeToolChange[];
+}
+
+export function projectPlanReadiness(plan: import('../lifecycle/operation-types.js').RecoveryPlan): Pick<LifecycleData,
+  'proceedable' | 'skippedBlockedTargets'> {
+  const targets = plan.receipt.targetResults.filter(target =>
+    target.satisfaction !== 'excluded' && target.satisfaction !== 'unsupported');
+  const skippedBlockedTargets = targets.flatMap(({ pluginId, agent, scope, blockers }) => {
+    const blocker = blockers.find(item => !isDeliveryNoticeCode(item.code));
+    return blocker ? [{ pluginId, target: agent, scope, blockerCode: blocker.code, recoveryHintKey: blocker.code }] : [];
+  });
+  const commandTarget = plan.standaloneCommands?.entries.some(({ action }) =>
+    plan.receipt.requestedRoots.includes(action.pluginId));
+  const proceedable = !plan.blockExecution && (targets.length > skippedBlockedTargets.length || Boolean(commandTarget));
+  return { proceedable, skippedBlockedTargets };
 }
 
 export function emptyLifecycleChanges(): LifecycleData['changes'] {

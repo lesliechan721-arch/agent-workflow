@@ -1,0 +1,14 @@
+.changes { margin: 12px 0 6px; }
+.changes section + section { border-top: 1px solid var(--line); }
+.version { font: var(--text-meta)/1.4 var(--font-mono); }
+.changes label { min-width: 0; overflow-wrap: anywhere; }
+.dependency {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 0 12px 8px;
+  padding: 4px 0 4px 16px;
+  border-left: 2px solid var(--control-border);
+  color: var(--muted);
+}

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 
 import { ConfigPatternMemoryError, testConfigPattern } from './config-pattern.js'
-import { isPlatformTarget } from './platform-support.js'
+import { isPlatformTarget, PLATFORM_TARGETS } from './platform-support.js'
 import { getConfigSourceFacts, mergeConfigSourceSchemaFacts, scanConfigSource, setConfigSourceFacts } from './plugin-config-source-facts.js'
 
 import type {
@@ -2889,38 +2889,31 @@ export function compilePluginConfigDefinition(
   return selectConfigLayer(normalizePluginConfigDefinition(value, path, owner), platform)
 }
 
-export interface ConfigProfileLayerPatch {
-  set?: Record<string, PluginConfigValue>
-  unset?: string[]
-}
-
-export interface ConfigProfilePluginEntry {
-  binding: { kind: 'source'; sourceIdentity: string }
-  common?: ConfigProfileLayerPatch
-  platforms?: Partial<Record<PlatformTarget, ConfigProfileLayerPatch>>
-}
-
-export interface ConfigProfileDocumentV1 {
+export interface ConfigProfileStateV1 {
   schemaVersion: 1
+  activeProfileId: string
+}
+
+export interface ConfigProfileLayerSnapshotV2 {
+  set: Record<string, unknown>
+}
+
+export interface ConfigProfilePluginSnapshotV2 {
+  binding: { kind: 'source'; sourceIdentity: string }
+  common?: ConfigProfileLayerSnapshotV2
+  platforms?: Partial<Record<PlatformTarget, ConfigProfileLayerSnapshotV2>>
+}
+
+export interface ConfigProfileDocumentV2 {
+  schemaVersion: 2
   id: string
   name: string
   description?: string
-  plugins: Record<string, ConfigProfilePluginEntry>
+  plugins: Record<string, ConfigProfilePluginSnapshotV2>
 }
 
-type ConfigProfileMetadata = Pick<ConfigProfileDocumentV1, 'id' | 'name' | 'description'>
+type ConfigProfileMetadata = Pick<ConfigProfileDocumentV2, 'id' | 'name' | 'description'>
 type ProfileLayer = 'common' | PlatformTarget
-
-interface CaptureLayerSelection {
-  layer: ProfileLayer
-  includeFields?: string[]
-  excludeFields?: string[]
-}
-
-export interface ConfigProfileCaptureSpecV1 extends ConfigProfileMetadata {
-  overwrite?: boolean
-  selections: Array<{ pluginId: string; layers: CaptureLayerSelection[] }>
-}
 
 export interface PluginConfigIssue {
   type: 'missing-required' | 'invalid-config'
@@ -2994,24 +2987,11 @@ function profilePluginId(value: unknown): string {
   return id
 }
 
-function profileArray(value: unknown, path: string, allowEmpty = false): unknown[] {
-  if (!Array.isArray(value) || !isDenseDataArray(value) || (!allowEmpty && !value.length)) {
-    throw new Error(`Invalid ${path}: expected a ${allowEmpty ? '' : 'non-empty '}JSON array.`)
-  }
-  return value
-}
-
 function profileFieldKey(value: unknown, path: string): string {
   if (typeof value !== 'string' || !CONFIG_KEY_PATTERN.test(value) || isDangerousConfigKey(value)) {
     throw new Error(`Invalid ${path}: expected a safe configuration field name.`)
   }
   return value
-}
-
-function profileFieldList(value: unknown, path: string): string[] {
-  const fields = profileArray(value, path, true).map(field => profileFieldKey(field, path))
-  if (new Set(fields).size !== fields.length) throw new Error(`Invalid ${path}: duplicate field.`)
-  return fields
 }
 
 // Match PluginConfigValue even when the plugin is unavailable. Object arrays can nest twice.
@@ -3032,9 +3012,8 @@ function isProfileValue(value: unknown): value is PluginConfigValue {
   return scalar(value) || (Array.isArray(value) ? array(value, 2) : object(value, 1))
 }
 
-function normalizeProfilePatch(value: unknown, path: string, schema?: PluginConfigCompiledDefinition): ConfigProfileLayerPatch {
-  const input = profileRecord(value, path, ['set', 'unset'])
-  const patch: ConfigProfileLayerPatch = {}
+function normalizeProfileLayer(value: unknown, path: string, schema?: PluginConfigCompiledDefinition): ConfigProfileLayerSnapshotV2 {
+  const input = profileRecord(value, path, ['set'])
   const field = (key: string): PluginConfigSchemaField | undefined => {
     if (!schema) return undefined
     const definition = ownProperty<PluginConfigSchemaField>(schema.fields, key)
@@ -3044,29 +3023,17 @@ function normalizeProfilePatch(value: unknown, path: string, schema?: PluginConf
     }
     return definition
   }
-  if (input.set !== undefined) {
-    const values = profileRecord(input.set, `${path}.set`)
-    patch.set = Object.fromEntries(Object.keys(values).sort().map(key => {
-      const definition = field(profileFieldKey(key, `${path}.set`))
-      const raw = values[key]
-      if (!isProfileValue(raw)) throw new Error(`Invalid ${path}.set.${key}: expected a configuration value.`)
-      if (!definition) return [key, canonicalizePluginConfigValue(raw)]
-      const [issue] = validatePluginConfigValue(definition, raw, key)
-      if (issue) throw new Error(`profileSchemaInvalid: ${path}.${formatPluginConfigIssue(issue)}`)
-      return [key, canonicalizePluginConfigValueForSchema(definition, raw)]
-    }))
-  }
-  if (input.unset !== undefined) {
-    patch.unset = profileFieldList(input.unset, `${path}.unset`)
-    for (const key of patch.unset) {
-      if (patch.set && Object.hasOwn(patch.set, key)) throw new Error(`Invalid ${path}: cannot set and unset "${key}".`)
-      field(key)
-    }
-  }
-  if (!Object.keys(patch.set ?? {}).length && !patch.unset?.length) {
-    throw new Error(`Invalid ${path}: select at least one field to set or unset.`)
-  }
-  return patch
+  const values = profileRecord(input.set, `${path}.set`)
+  if (!Object.keys(values).length) throw new Error(`Invalid ${path}: omit empty layers.`)
+  return { set: Object.fromEntries(Object.keys(values).sort().map(key => {
+    const definition = field(profileFieldKey(key, `${path}.set`))
+    const raw = values[key]
+    if (!isProfileValue(raw)) throw new Error(`Invalid ${path}.set.${key}: expected a configuration value.`)
+    if (!definition) return [key, canonicalizePluginConfigValue(raw)]
+    const [issue] = validatePluginConfigValue(definition, raw, key)
+    if (issue) throw new Error(`profileSchemaInvalid: ${path}.${formatPluginConfigIssue(issue)}`)
+    return [key, canonicalizePluginConfigValueForSchema(definition, raw)]
+  })) }
 }
 
 /**
@@ -3076,12 +3043,11 @@ function normalizeProfilePatch(value: unknown, path: string, schema?: PluginConf
 export function normalizeConfigProfileDocument(
   value: unknown,
   resolveLayer?: (pluginId: string, layer: ProfileLayer) => PluginConfigCompiledDefinition,
-): ConfigProfileDocumentV1 {
+): ConfigProfileDocumentV2 {
   const input = profileRecord(value, 'profile', ['schemaVersion', 'id', 'name', 'description', 'plugins'])
-  if (input.schemaVersion !== 1) throw new Error('Invalid profile.schemaVersion: expected version 1.')
+  if (input.schemaVersion !== 2) throw new Error('Invalid profile.schemaVersion: expected version 2.')
   const metadata = profileMetadata(input)
-  const plugins: ConfigProfileDocumentV1['plugins'] = {}
-  let fieldCount = 0
+  const plugins: ConfigProfileDocumentV2['plugins'] = {}
   for (const [id, raw] of Object.entries(profileRecord(input.plugins, 'profile.plugins'))) {
     const path = `profile.plugins.${profilePluginId(id)}`
     const plugin = profileRecord(raw, path, ['binding', 'common', 'platforms'])
@@ -3090,47 +3056,52 @@ export function normalizeConfigProfileDocument(
     if (binding.kind !== 'source' || typeof sourceIdentity !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(sourceIdentity)) {
       throw new Error(`Invalid ${path}.binding: expected a source binding with a lowercase SHA-256 identity.`)
     }
-    const entry: ConfigProfilePluginEntry = { binding: { kind: 'source', sourceIdentity } }
-    const patch = (layer: ProfileLayer, rawPatch: unknown) => {
-      const result = normalizeProfilePatch(rawPatch, `${path}.${layer}`, resolveLayer?.(id, layer))
-      fieldCount += Object.keys(result.set ?? {}).length + (result.unset?.length ?? 0)
-      return result
-    }
-    if (plugin.common !== undefined) entry.common = patch('common', plugin.common)
+    const entry: ConfigProfilePluginSnapshotV2 = { binding: { kind: 'source', sourceIdentity } }
+    const snapshot = (layer: ProfileLayer, raw: unknown) =>
+      normalizeProfileLayer(raw, `${path}.${layer}`, resolveLayer?.(id, layer))
+    if (plugin.common !== undefined) entry.common = snapshot('common', plugin.common)
     if (plugin.platforms !== undefined) {
       entry.platforms = {}
       for (const [platform, layer] of Object.entries(profileRecord(plugin.platforms, `${path}.platforms`))) {
         if (!isPlatformTarget(platform)) throw new Error(`Invalid ${path}.platforms: unknown platform "${platform}".`)
-        entry.platforms[platform] = patch(platform, layer)
+        entry.platforms[platform] = snapshot(platform, layer)
       }
     }
+    if (!entry.common && !Object.keys(entry.platforms ?? {}).length) throw new Error(`Invalid ${path}: omit empty plugins.`)
     plugins[id] = entry
   }
-  if (!fieldCount) throw new Error('Invalid profile.plugins: select at least one non-sensitive field.')
-  return { schemaVersion: 1, ...metadata, plugins }
+  return { schemaVersion: 2, ...metadata, plugins }
 }
 
-export function normalizeConfigProfileCaptureSpec(value: unknown): ConfigProfileCaptureSpecV1 {
-  const input = profileRecord(value, 'profile', ['id', 'name', 'description', 'overwrite', 'selections'])
-  const metadata = profileMetadata(input)
-  const overwrite = optionalBoolean(input.overwrite, 'profile.overwrite')
-  const selections = profileArray(input.selections, 'profile.selections').map((raw, index) => {
-    const path = `profile.selections[${index}]`
-    const selection = profileRecord(raw, path, ['pluginId', 'layers'])
-    const pluginId = profilePluginId(selection.pluginId)
-    const layers = profileArray(selection.layers, `${path}.layers`).map((item, position): CaptureLayerSelection => {
-      const prefix = `${path}.layers[${position}]`
-      const { layer, includeFields, excludeFields } = profileRecord(item, prefix, ['layer', 'includeFields', 'excludeFields'])
-      if (layer !== 'common' && !isPlatformTarget(layer)) throw new Error(`Invalid ${prefix}.layer: expected common or a platform target.`)
-      if (includeFields !== undefined && excludeFields !== undefined) {
-        throw new Error(`Invalid ${prefix}: choose either includeFields or excludeFields.`)
+export function normalizeConfigProfileState(value: unknown): ConfigProfileStateV1 {
+  const input = profileRecord(value, 'profile state', ['schemaVersion', 'activeProfileId'])
+  if (input.schemaVersion !== 1) throw new Error('Invalid profile state: expected version 1.')
+  return { schemaVersion: 1, activeProfileId: validateConfigProfileId(input.activeProfileId) }
+}
+
+/** Compare normalized snapshots. The caller resolves inherited values in the joint target view. */
+export function diffConfigProfileSnapshots(
+  before: ConfigProfileDocumentV2['plugins'],
+  after: ConfigProfileDocumentV2['plugins'],
+): ConfigProfileFieldDiff[] {
+  const diffs: ConfigProfileFieldDiff[] = []
+  for (const pluginId of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    for (const layer of ['common', ...PLATFORM_TARGETS] as const) {
+      const values = (entry?: ConfigProfilePluginSnapshotV2) =>
+        (layer === 'common' ? entry?.common : entry?.platforms?.[layer])?.set ?? {}
+      const from = values(before[pluginId])
+      const to = values(after[pluginId])
+      for (const fieldKey of new Set([...Object.keys(from), ...Object.keys(to)])) {
+        const currentValue = Object.hasOwn(from, fieldKey) ? from[fieldKey] : undefined
+        const targetValue = Object.hasOwn(to, fieldKey) ? to[fieldKey] : undefined
+        if ((currentValue !== undefined && !isProfileValue(currentValue))
+          || (targetValue !== undefined && !isProfileValue(targetValue))) throw new Error('Invalid profile value.')
+        diffs.push({ pluginId, layer, fieldKey,
+          kind: currentValue === undefined ? 'add' : targetValue === undefined ? 'unset'
+            : isDeepStrictEqual(currentValue, targetValue) ? 'unchanged' : 'change',
+          ...(currentValue !== undefined && { currentValue }), ...(targetValue !== undefined && { targetValue }) })
       }
-      return { layer,
-        ...(includeFields === undefined ? {} : { includeFields: profileFieldList(includeFields, `${prefix}.includeFields`) }),
-        ...(excludeFields === undefined ? {} : { excludeFields: profileFieldList(excludeFields, `${prefix}.excludeFields`) }),
-      }
-    })
-    return { pluginId, layers }
-  })
-  return { ...metadata, ...(overwrite === undefined ? {} : { overwrite }), selections }
+    }
+  }
+  return diffs
 }

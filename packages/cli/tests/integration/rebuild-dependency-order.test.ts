@@ -50,7 +50,7 @@ it('rebuilds selected Native roots only after their dependencies succeed', async
     const exitCode = await runCli(['plugin', ...args, '--context', 'project', '--yes', '--json'], {
       cwd, env, io: captured.io, interactive: false,
     });
-    return { exitCode, result: JSON.parse(captured.readStdout()) as CommandResult<LifecycleData> };
+    return { exitCode, stderr: captured.readStderr(), result: JSON.parse(captured.readStdout()) as CommandResult<LifecycleData> };
   }
   const activate = async () => {
     for (const { id } of catalogs) {
@@ -72,6 +72,15 @@ it('rebuilds selected Native roots only after their dependencies succeed', async
   const installed = await cli('install', ...selected, '--scope', 'project');
   expect(installed.exitCode, JSON.stringify(installed.result.diagnostics)).toBe(0);
 
+  const active = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { ...active.config, sources: [...active.config.sources,
+    { id: 'inactive', type: 'path', primary: false, path: path.join(cwd, 'inactive') }] }, expectedDigest: active.digest, env });
+  await fs.writeFile(projectSkill('middle'), 'damaged');
+  const repaired = await cli('sync', 'middle');
+  expect(repaired.exitCode, JSON.stringify(repaired.result.diagnostics)).toBe(0);
+  expect(nodes(repaired.result).map(node => node.pluginId).sort()).toEqual(['local/leaf', 'local/middle']);
+  expect(repaired.result.data.requirements.roots).not.toContain('local/middle');
+  await expect(fs.readFile(projectSkill('middle'), 'utf8')).resolves.toBe(skill('middle', '1.0.0'));
   await publish('2.0.0');
   await activate();
   const move = fs.move.bind(fs);
@@ -88,8 +97,15 @@ it('rebuilds selected Native roots only after their dependencies succeed', async
     return move(source, destination, options);
   });
   try {
-    const failed = await cli('sync', ...selected, '--rebuild');
+    const failed = await cli('sync', ...selected, '--rebuild', '--progress-jsonl');
     expect(failed.exitCode, JSON.stringify(failed.result.diagnostics)).toBe(4);
+    const frames = failed.stderr.trim().split('\n').map(line => JSON.parse(line));
+    expect(frames.filter(frame => frame.pluginId === 'local/middle')).toMatchObject([
+      { status: 'pending' }, { status: 'running' }, { status: 'failed', reasonCode: expect.any(String) },
+    ]);
+    expect(frames.filter(frame => frame.pluginId === 'local/root')).toMatchObject([
+      { status: 'pending' }, { status: 'skipped', reasonCode: 'dependencyInstallFailed' },
+    ]);
     expect(publishOrder, JSON.stringify(nodes(failed.result))).toEqual(['middle:current']);
     expect(nodes(failed.result)).toEqual(expect.arrayContaining([
       expect.objectContaining({ pluginId: 'local/middle', execution: expect.stringMatching(/^(?:failed|partial)$/u) }),

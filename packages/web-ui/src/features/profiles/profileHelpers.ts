@@ -1,11 +1,13 @@
+import { humanizeDiagnostic } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type {
   ConfigProfileDocumentDto,
   ConfigProfileFieldDiffDto,
   ConfigProfileIssueDto,
+  ConfigProfileShowData,
   ConfigProfileLayer,
-  ConfigProfileLayerPatchDto,
-  ConfigProfilePluginEntryDto,
+  ConfigProfileLayerSnapshotDto,
+  ConfigProfilePluginSnapshotDto,
   ConfigProfileUnsetEffectiveProjectionDto,
   Diagnostic,
   DiagnosticSubject,
@@ -13,16 +15,13 @@ import type {
   SourceStatusEntry,
   UiLocale,
 } from '../../types.ts';
-import { cloneValue, deepEqual } from '../config/configEngine.ts';
+import { buildStructuredDiffNodes, type ConfigDiffChange } from '../config/structuredDiff.ts';
+import { deepEqual } from '../config/configEngine.ts';
 import { getProfileMessages } from './profileMessages.ts';
 
-export type OfflineFieldMode = 'set' | 'unset' | 'excluded';
+export type FieldMode = 'set' | 'clear';
 
-export interface RedactedFieldCoordinate {
-  pluginId: string;
-  layer: ConfigProfileLayer;
-  fieldKey: string;
-}
+export type RedactedFieldCoordinate = NonNullable<ConfigProfileShowData['redactedFields']>[number];
 
 export function makeRedactedFieldKey(
   pluginId: string,
@@ -58,10 +57,7 @@ const PROFILE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 export function isValidProfileId(id: string): boolean {
-  if (!PROFILE_ID_RE.test(id)) return false;
-  if (id === '.' || id === '..') return false;
-  if (WIN_RESERVED_RE.test(id)) return false;
-  return true;
+  return PROFILE_ID_RE.test(id) && !WIN_RESERVED_RE.test(id);
 }
 
 export function suggestProfileIdFromName(name: string): string {
@@ -79,26 +75,6 @@ export function suggestProfileIdFromName(name: string): string {
 export function formatLayerLabel(layer: ConfigProfileLayer, locale: UiLocale): string {
   if (layer === 'common') return getProfileMessages(locale).layerCommon;
   return TARGET_DISPLAY_NAMES[layer]?.[locale] ?? layer;
-}
-
-export function formatDiffValue(value: unknown, locale: UiLocale): string {
-  const pm = getProfileMessages(locale);
-  if (value === undefined || value === null) return pm.valueNotSet;
-  if (value === '[redacted]') return pm.valueRedacted;
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '[]';
-    const allScalar = value.every(
-      (item) => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean',
-    );
-    if (allScalar) return value.map(String).join(', ');
-  }
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }
 
 export function formatConfigIssueMessage(
@@ -155,64 +131,31 @@ export function formatConfigIssueMessage(
 export function formatUnsetProjection(
   projection: ConfigProfileUnsetEffectiveProjectionDto | undefined,
   locale: UiLocale,
-): {
-  text: string;
-  isInvalid: boolean;
-  isUnverifiable: boolean;
-  issueMessages: string[];
-  rawIssueMessages: string[];
-} {
+  change: Pick<ConfigDiffChange, 'key' | 'field'>,
+) {
   const pm = getProfileMessages(locale);
-  if (!projection) {
-    return {
-      text: pm.unsetUnverifiable,
-      isInvalid: false,
-      isUnverifiable: true,
-      issueMessages: [],
-      rawIssueMessages: [],
-    };
-  }
-  if (projection.validity === 'missing' || projection.sourceLayer === 'missing') {
-    return {
-      text: pm.unsetToMissing,
-      isInvalid: false,
-      isUnverifiable: false,
-      issueMessages: [],
-      rawIssueMessages: [],
-    };
-  }
-  if (projection.validity === 'invalid') {
-    const text =
-      projection.sourceLayer === 'common'
-        ? pm.unsetInvalidCommon
-        : projection.sourceLayer === 'default'
-          ? pm.unsetInvalidDefault
-          : pm.unsetInvalidGeneric;
-    const issues = projection.issues ?? [];
-    const issueMessages = Array.from(
-      new Set(issues.map((issue) => formatConfigIssueMessage(issue, locale))),
-    );
-    const rawIssueMessages = issues
-      .map((i) => i.message)
-      .filter((msg): msg is string => Boolean(msg && msg.trim().length > 0));
-    return { text, isInvalid: true, isUnverifiable: false, issueMessages, rawIssueMessages };
-  }
-  const valStr = formatDiffValue(projection.value, locale);
-  if (projection.sourceLayer === 'common') {
-    return {
-      text: `${pm.unsetToCommonPrefix}${valStr}${pm.unsetToCommonSuffix}`,
-      isInvalid: false,
-      isUnverifiable: false,
-      issueMessages: [],
-      rawIssueMessages: [],
-    };
+  const issues = projection?.issues ?? [];
+  const node = projection?.validity === 'valid'
+    ? buildStructuredDiffNodes([{ ...change, newValue: projection.value, op: 'add' }], locale)[0]
+    : undefined;
+  const shared = projection?.sourceLayer === 'common';
+  function message() {
+    if (!projection) return pm.unsetUnverifiable;
+    if (projection.validity === 'invalid') {
+      if (shared) return pm.unsetInvalidCommon;
+      return projection.sourceLayer === 'default' ? pm.unsetInvalidDefault : pm.unsetInvalidGeneric;
+    }
+    if (projection.validity === 'missing' || projection.sourceLayer === 'missing') return pm.unsetToMissing;
+    if (node?.kind !== 'scalar') return shared ? pm.restoreShared : pm.restoreDefault;
+    const value = projection.value === '[redacted]' ? pm.valueRedacted : node.newDisplay;
+    return shared ? pm.unsetToCommonPrefix + value + pm.unsetToCommonSuffix
+      : pm.unsetToDefaultPrefix + value + pm.unsetToDefaultSuffix;
   }
   return {
-    text: `${pm.unsetToDefaultPrefix}${valStr}${pm.unsetToDefaultSuffix}`,
-    isInvalid: false,
-    isUnverifiable: false,
-    issueMessages: [],
-    rawIssueMessages: [],
+    text: message(),
+    restored: node?.kind !== 'scalar' ? node : undefined,
+    issueMessages: Array.from(new Set(issues.map(issue => formatConfigIssueMessage(issue, locale)))),
+    rawIssueMessages: issues.map(issue => issue.message).filter(Boolean),
   };
 }
 
@@ -259,11 +202,11 @@ export function splitPluginId(pluginId: string): { sourceId: string; pluginName:
   };
 }
 
-export function getLayerPatch(
+export function getLayerSnapshot(
   doc: ConfigProfileDocumentDto,
   pluginId: string,
   layer: ConfigProfileLayer,
-): ConfigProfileLayerPatchDto | undefined {
+): ConfigProfileLayerSnapshotDto | undefined {
   if (!Object.hasOwn(doc.plugins, pluginId)) return undefined;
   const entry = doc.plugins[pluginId];
   if (!entry) return undefined;
@@ -272,14 +215,11 @@ export function getLayerPatch(
   return entry.platforms[layer];
 }
 
-export function getFieldModeInPatch(
-  patch: ConfigProfileLayerPatchDto | undefined,
+export function getFieldMode(
+  patch: ConfigProfileLayerSnapshotDto | undefined,
   fieldKey: string,
-): OfflineFieldMode {
-  if (!patch) return 'excluded';
-  if (patch.set && Object.hasOwn(patch.set, fieldKey)) return 'set';
-  if (patch.unset?.includes(fieldKey)) return 'unset';
-  return 'excluded';
+): FieldMode {
+  return patch && Object.hasOwn(patch.set, fieldKey) ? 'set' : 'clear';
 }
 
 export function extractIncludedLayerKeys(doc: ConfigProfileDocumentDto): string[] {
@@ -299,20 +239,17 @@ export function extractIncludedLayerKeys(doc: ConfigProfileDocumentDto): string[
   return keys;
 }
 
-export function countPatchFields(patch: ConfigProfileLayerPatchDto | undefined): number {
-  if (!patch) return 0;
-  const setCount = patch.set ? Object.keys(patch.set).length : 0;
-  const unsetCount = patch.unset ? patch.unset.length : 0;
-  return setCount + unsetCount;
+export function countSnapshotFields(patch: ConfigProfileLayerSnapshotDto | undefined): number {
+  return patch ? Object.keys(patch.set).length : 0;
 }
 
 export function countDocumentManagedFields(doc: ConfigProfileDocumentDto): number {
   let total = 0;
   for (const entry of Object.values(doc.plugins)) {
-    total += countPatchFields(entry.common);
+    total += countSnapshotFields(entry.common);
     if (entry.platforms) {
       for (const patch of Object.values(entry.platforms)) {
-        total += countPatchFields(patch);
+        total += countSnapshotFields(patch);
       }
     }
   }
@@ -324,7 +261,7 @@ export function findUnserializableSetFields(
 ): RedactedFieldCoordinate[] {
   const invalid: RedactedFieldCoordinate[] = [];
   for (const [pluginId, entry] of Object.entries(doc.plugins)) {
-    const checkPatch = (layer: ConfigProfileLayer, patch?: ConfigProfileLayerPatchDto): void => {
+    const checkPatch = (layer: ConfigProfileLayer, patch?: ConfigProfileLayerSnapshotDto): void => {
       if (!patch?.set) return;
       for (const [fieldKey, val] of Object.entries(patch.set)) {
         if (val === undefined) {
@@ -362,71 +299,22 @@ export function updateDraftField(
   pluginId: string,
   layer: ConfigProfileLayer,
   fieldKey: string,
-  mode: OfflineFieldMode,
+  mode: FieldMode,
   value: unknown,
   sourceIdentity: string,
 ): ConfigProfileDocumentDto {
   const prevEntry = Object.hasOwn(doc.plugins, pluginId) ? doc.plugins[pluginId] : undefined;
-  if (!prevEntry && mode === 'excluded') return doc;
-
-  const entry: ConfigProfilePluginEntryDto = prevEntry
-    ? {
-        binding: prevEntry.binding,
-        ...(prevEntry.common ? { common: prevEntry.common } : {}),
-        ...(prevEntry.platforms ? { platforms: { ...prevEntry.platforms } } : {}),
-      }
+  const set = { ...getLayerSnapshot(doc, pluginId, layer)?.set };
+  // Keep object identities for expanded array rows, including across sibling edits.
+  if (mode === 'set') set[fieldKey] = value;
+  else delete set[fieldKey];
+  if (!Object.keys(set).length) return removeLayerFromDraft(doc, pluginId, layer);
+  const entry: ConfigProfilePluginSnapshotDto = prevEntry
+    ? { ...prevEntry }
     : { binding: { kind: 'source', sourceIdentity } };
-
-  const prevPatch: ConfigProfileLayerPatchDto | undefined =
-    layer === 'common' ? entry.common : entry.platforms?.[layer];
-
-  const nextSet: Record<string, unknown> = { ...(prevPatch?.set ?? {}) };
-  let nextUnset: string[] = [...(prevPatch?.unset ?? [])];
-
-  if (mode === 'set') {
-    // Structural sharing: preserve object references (e.g. object-array row WeakMap identities)
-    nextSet[fieldKey] = value;
-    nextUnset = nextUnset.filter((k) => k !== fieldKey);
-  } else if (mode === 'unset') {
-    delete nextSet[fieldKey];
-    if (!nextUnset.includes(fieldKey)) nextUnset.push(fieldKey);
-  } else {
-    delete nextSet[fieldKey];
-    nextUnset = nextUnset.filter((k) => k !== fieldKey);
-  }
-
-  const cleanedPatch: ConfigProfileLayerPatchDto = {};
-  if (Object.keys(nextSet).length > 0) cleanedPatch.set = nextSet;
-  if (nextUnset.length > 0) cleanedPatch.unset = nextUnset;
-
-  const nextPlugins: Record<string, ConfigProfilePluginEntryDto> = { ...doc.plugins };
-
-  if (!cleanedPatch.set && !cleanedPatch.unset) {
-    if (layer === 'common') {
-      delete entry.common;
-    } else if (entry.platforms) {
-      delete entry.platforms[layer];
-      if (Object.keys(entry.platforms).length === 0) delete entry.platforms;
-    }
-    if (!entry.common && (!entry.platforms || Object.keys(entry.platforms).length === 0)) {
-      delete nextPlugins[pluginId];
-    } else {
-      nextPlugins[pluginId] = entry;
-    }
-  } else {
-    if (layer === 'common') {
-      entry.common = cleanedPatch;
-    } else {
-      entry.platforms = entry.platforms ?? {};
-      entry.platforms[layer] = cleanedPatch;
-    }
-    nextPlugins[pluginId] = entry;
-  }
-
-  return {
-    ...doc,
-    plugins: nextPlugins,
-  };
+  if (layer === 'common') entry.common = { set };
+  else entry.platforms = { ...entry.platforms, [layer]: { set } };
+  return { ...doc, plugins: { ...doc.plugins, [pluginId]: entry } };
 }
 
 export function removeLayerFromDraft(
@@ -437,7 +325,7 @@ export function removeLayerFromDraft(
   const prevEntry = Object.hasOwn(doc.plugins, pluginId) ? doc.plugins[pluginId] : undefined;
   if (!prevEntry) return doc;
 
-  const entry: ConfigProfilePluginEntryDto = {
+  const entry: ConfigProfilePluginSnapshotDto = {
     binding: prevEntry.binding,
     ...(prevEntry.common ? { common: prevEntry.common } : {}),
     ...(prevEntry.platforms ? { platforms: { ...prevEntry.platforms } } : {}),
@@ -450,7 +338,7 @@ export function removeLayerFromDraft(
     if (Object.keys(entry.platforms).length === 0) delete entry.platforms;
   }
 
-  const nextPlugins: Record<string, ConfigProfilePluginEntryDto> = { ...doc.plugins };
+  const nextPlugins: Record<string, ConfigProfilePluginSnapshotDto> = { ...doc.plugins };
   if (!entry.common && (!entry.platforms || Object.keys(entry.platforms).length === 0)) {
     delete nextPlugins[pluginId];
   } else {
@@ -464,40 +352,12 @@ export function removeLayerFromDraft(
 }
 
 export function normalizeProfileDocument(doc: ConfigProfileDocumentDto): ConfigProfileDocumentDto {
-  const plugins: Record<string, ConfigProfilePluginEntryDto> = {};
-  for (const [pluginId, entry] of Object.entries(doc.plugins)) {
-    const cleanPatch = (p?: ConfigProfileLayerPatchDto): ConfigProfileLayerPatchDto | undefined => {
-      if (!p) return undefined;
-      const out: ConfigProfileLayerPatchDto = {};
-      if (p.set && Object.keys(p.set).length > 0) out.set = cloneValue(p.set);
-      if (p.unset && p.unset.length > 0) out.unset = [...new Set(p.unset)].sort();
-      return out.set || out.unset ? out : undefined;
-    };
-    const common = cleanPatch(entry.common);
-    let platforms: Partial<Record<PlatformTarget, ConfigProfileLayerPatchDto>> | undefined;
-    if (entry.platforms) {
-      for (const [plat, p] of Object.entries(entry.platforms)) {
-        const cleaned = cleanPatch(p);
-        if (cleaned) {
-          platforms = platforms ?? {};
-          platforms[plat as PlatformTarget] = cleaned;
-        }
-      }
-    }
-    if (common || platforms) {
-      plugins[pluginId] = {
-        binding: { kind: 'source', sourceIdentity: entry.binding.sourceIdentity },
-        ...(common ? { common } : {}),
-        ...(platforms ? { platforms } : {}),
-      };
-    }
-  }
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: doc.id,
     name: doc.name.trim(),
     ...(doc.description?.trim() ? { description: doc.description.trim() } : {}),
-    plugins,
+    plugins: doc.plugins,
   };
 }
 
@@ -525,13 +385,11 @@ export function countDraftChanges(
       const bPatch = layer === 'common' ? bEntry?.common : bEntry?.platforms?.[layer];
       const keys = new Set<string>([
         ...Object.keys(aPatch?.set ?? {}),
-        ...(aPatch?.unset ?? []),
         ...Object.keys(bPatch?.set ?? {}),
-        ...(bPatch?.unset ?? []),
       ]);
       for (const k of keys) {
-        const aMode = getFieldModeInPatch(aPatch, k);
-        const bMode = getFieldModeInPatch(bPatch, k);
+        const aMode = getFieldMode(aPatch, k);
+        const bMode = getFieldMode(bPatch, k);
         if (aMode !== bMode) {
           changes += 1;
         } else if (aMode === 'set' && !deepEqual(aPatch?.set?.[k], bPatch?.set?.[k])) {
@@ -586,7 +444,16 @@ export function formatProfileCodeMessage(
     case 'profileSchemaInvalid':
       return pm.diagProfileSchemaInvalid;
     case 'profileVersionUnsupported':
-      return pm.diagProfileVersionUnsupported;
+    case 'profileLegacyUnsupported':
+    case 'profileDefaultProtected':
+    case 'profileActiveProtected':
+    case 'profileStateInvalid':
+    case 'profileWriteFailed':
+    case 'profileOperationFailed':
+    case 'profileAutoSyncSkipped': {
+      const { title, description } = humanizeDiagnostic({ code }, locale);
+      return title + ' · ' + description;
+    }
     case 'profileInvalid':
       return pm.diagProfileInvalid;
     case 'profileNotFound':

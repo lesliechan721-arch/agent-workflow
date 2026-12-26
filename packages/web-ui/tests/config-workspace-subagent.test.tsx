@@ -255,21 +255,24 @@ describe('ConfigWorkspace with real 1,638-line agent-subagent schema & cross-plu
     expect(container.querySelectorAll('details')).toHaveLength(1);
 
     // Exercise all 5 adapter variants: codex -> claude-code -> pi -> acp -> plugin
-    const adapterSelect = screen.getByLabelText(/^adapter/) as HTMLSelectElement;
+    const chooseAdapter = (name: string) => {
+      fireEvent.click(screen.getByRole('combobox', { name: /^adapter/i }));
+      fireEvent.click(screen.getByRole('option', { name }));
+    };
     expect(screen.getByLabelText('Codex 配置 Profile')).toBeTruthy();
 
-    fireEvent.change(adapterSelect, { target: { value: 'claude-code' } });
+    chooseAdapter('claude-code');
     expect(screen.queryByLabelText('Codex 配置 Profile')).toBeNull();
     expect(screen.getByLabelText('权限模式')).toBeTruthy();
 
-    fireEvent.change(adapterSelect, { target: { value: 'pi' } });
+    chooseAdapter('pi');
     expect(screen.queryByLabelText('权限模式')).toBeNull();
 
-    fireEvent.change(adapterSelect, { target: { value: 'acp' } });
+    chooseAdapter('acp');
     expect(screen.getByLabelText(/ACP 预设/)).toBeTruthy();
     expect(screen.getByLabelText('ACP 可执行命令')).toBeTruthy();
 
-    fireEvent.change(adapterSelect, { target: { value: 'plugin' } });
+    chooseAdapter('已安装插件');
     const pluginInput = screen.getByLabelText(/执行器插件/) as HTMLInputElement;
     const subcmdInput = screen.getByLabelText(/执行器子命令/) as HTMLInputElement;
     fireEvent.change(pluginInput, { target: { value: 'acme/cursor-bridge' } });
@@ -413,9 +416,11 @@ describe('ConfigWorkspace with real 1,638-line agent-subagent schema & cross-plu
     // Click Configure -> creates candidate with cross-plugin valueRef options (native + codex-pro)
     fireEvent.click(screen.getByRole('button', { name: '开始配置' }));
     const executorSelect = await screen.findByLabelText('执行器');
-    await waitFor(() => {
-      expect(within(executorSelect).getByRole('option', { name: 'codex-pro' })).toBeTruthy();
-      expect(within(executorSelect).getByRole('option', { name: 'native' })).toBeTruthy();
-    });
+    fireEvent.keyDown(executorSelect, { key: 'Home' });
+    expect(await screen.findByRole('option', { name: 'codex-pro' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'native' })).toBeTruthy();
+    fireEvent.keyDown(executorSelect, { key: 'End' });
+    fireEvent.keyDown(executorSelect, { key: 'Enter' });
+    expect(executorSelect.textContent).toContain('codex-pro');
   });
 });

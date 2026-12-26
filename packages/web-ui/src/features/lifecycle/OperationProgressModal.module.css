@@ -17,7 +17,7 @@
 }
 
 .error { background: var(--danger-soft); color: var(--danger); }
-.note, .job small { color: var(--muted); font-size: var(--text-meta); }
+.note, .target small { color: var(--muted); font-size: var(--text-meta); }
 .note { margin: 14px 0 4px; }
 
 .row {
@@ -29,22 +29,7 @@
   padding: 10px 0;
 }
 
-.row + .row, .job + .job { border-top: 1px solid var(--line); }
-
-.jobGroup { padding: 12px 0; }
-.jobGroup h2 { margin: 0 0 6px; font-size: var(--text-body); font-weight: 600; }
-
-.job {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(52px, 28%) auto;
-  align-items: center;
-  gap: 12px;
-  min-height: 30px;
-  padding: 8px 0;
-}
-
-.job small { min-width: 4em; text-align: right; }
-.job progress { margin: 0; }
+.row + .row { border-top: 1px solid var(--line); }
 
 .track {
   appearance: none;
@@ -67,19 +52,32 @@
   appearance: auto;
 }
 
-.details { padding-top: 14px; font-size: var(--text-meta); color: var(--muted); }
-.details summary { cursor: pointer; min-height: 24px; }
-.details pre {
-  margin: 10px 0 0;
-  padding: 10px 12px;
-  background: var(--sidebar-bg);
-  border-radius: 8px;
-  font: var(--text-meta)/1.6 var(--font-mono);
-  white-space: pre-wrap;
-  max-height: 220px;
-  overflow: auto;
+.checking {
+  display: block;
+  width: 100%;
+  height: 9px;
+  margin-bottom: 16px;
+  accent-color: var(--accent);
 }
-
-@media (max-width: 560px) {
-  .job { gap: 7px; }
+.progress { padding: 12px 0; font-variant-numeric: tabular-nums; }
+.progress > div[role="status"] .track { height: 9px; border-radius: 6px; }
+.activity { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toggle {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  color: var(--accent-press);
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-weight: 600;
 }
+.toggle span:last-child { flex-shrink: 0; }
+.groups { max-height: min(36vh, 320px); overflow: auto; overscroll-behavior: contain; padding: 0 8px; }
+.group { border-top: 1px solid var(--line); }
+.target { padding: 0 0 10px 16px; }
+.target .row { padding: 0; }
+.target .track { margin: 4px 0; height: 4px; }
+.risk button { margin-left: 10px; }

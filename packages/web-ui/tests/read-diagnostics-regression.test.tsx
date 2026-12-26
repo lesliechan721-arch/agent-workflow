@@ -129,7 +129,7 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     // Preserved availability rows remain visible when navigating to Agents view
     fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
     expect(await screen.findByRole('switch', { name: 'Codex' })).toBeTruthy();
-    expect(screen.getByRole('switch', { name: /Generic output/i })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: /Shared skills and commands/i })).toBeTruthy();
 
     // Refreshing after recovery clears the diagnostic banner
     targetsBroken = false;

@@ -178,6 +178,18 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     expect(checkSource).toHaveBeenCalledTimes(4);
   });
 
+  it('keeps Git URLs visible and reveals local source folders on demand', () => {
+    render(<SourcesView locale="en" loading={false} apiClient={createApiClient({ getToken: () => null })}
+      sources={[
+        { sourceId: 'local', configuration: { id: 'local', path: '/private/source', type: 'path' } },
+        { sourceId: 'team', configuration: { id: 'team', url: 'https://example.org/team', type: 'git' } },
+      ]} commands={[]} onCopyText={vi.fn()} onRequestSourceMutation={vi.fn()} />);
+    expect(screen.getByText('https://example.org/team')).toBeTruthy();
+    expect(screen.queryByText('/private/source')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View paths' }));
+    expect(screen.getByRole('dialog').textContent).toContain('/private/source');
+  });
+
   it.each(['pathNotFound', 'notADirectory'])('browses cwd after %s while keeping the stale source path editable', async code => {
     const listFs = vi.fn<ApiClient['listFs']>()
       .mockRejectedValueOnce(new ApiClientError(400, code))
@@ -222,7 +234,7 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     fireEvent.click(screen.getByRole('button', { name: '本地文件夹' }));
     fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
     await screen.findByDisplayValue('/local');
-    fireEvent.click(screen.getByRole('button', { name: '预检并添加' }));
+    fireEvent.click(screen.getByRole('button', { name: '检查并添加' }));
     expect(onRequestSourceMutation).toHaveBeenCalledWith({ action: 'add', id: 'new', path: '/local' });
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));
     fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
@@ -232,7 +244,44 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     fireEvent.click(screen.getByRole('button', { name: '选择当前文件夹' }));
     const path = screen.getByDisplayValue('/old/child');
     fireEvent.change(path, { target: { value: '/manual' } });
-    fireEvent.click(screen.getByRole('button', { name: '预检并保存' }));
+    fireEvent.click(screen.getByRole('button', { name: '检查并保存' }));
     expect(onRequestSourceMutation).toHaveBeenCalledWith({ action: 'update', id: 'local', path: '/manual', autoCheck: true });
   });
+});
+
+it('keeps the sync action visible during checking and isolates retries across plugins', async () => {
+  const previewLifecycle = vi.fn<ApiClient['previewLifecycle']>(async () => ({
+    exitCode: 0, result: { schemaVersion: 2, command: null, status: 'success', data: {}, diagnostics: [], nextActions: [] },
+  }));
+  const executeLifecycle = vi.fn<ApiClient['executeLifecycle']>(async () => ({
+    exitCode: 4, result: { schemaVersion: 2, command: null, status: 'partial', diagnostics: [], nextActions: [], data: {
+      nodeResults: [
+        { pluginId: 'team/dependent', target: 'codex', scope: 'user', execution: 'not-run', blockerCodes: ['dependencyApplyFailed'] },
+        { pluginId: 'team/a', target: 'claude', scope: 'user', execution: 'applied' },
+        { pluginId: 'team/a', target: 'codex', scope: 'user', execution: 'failed' },
+        { pluginId: 'team/b', target: 'codex', scope: 'user', execution: 'applied' },
+        { pluginId: 'team/b', target: 'claude', scope: 'user', execution: 'failed' },
+      ],
+      remainingTargets: [{ pluginId: 'team/dependent', target: 'codex', scope: 'user' }],
+    } },
+  }));
+  render(<OperationProgressModal operation={{ kind: 'lifecycle', level: 'L1', title: 'Sync', summary: 'All', request: { action: 'sync' } }}
+    apiClient={{ ...createApiClient({ getToken: () => null }), previewLifecycle, executeLifecycle }}
+    locale="en" onClose={vi.fn()} onCompleted={vi.fn()} />);
+  expect(screen.getByRole('progressbar', { name: 'Checking…' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Checking…' }).matches(':disabled')).toBe(true);
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm & run' }));
+  expect(await screen.findByText('2 failed')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry failed targets' }));
+  await waitFor(() => expect(previewLifecycle).toHaveBeenCalledWith(expect.objectContaining({
+    plugins: ['team/a'], targets: ['codex'],
+  }), expect.any(AbortSignal)));
+  expect(previewLifecycle).toHaveBeenCalledWith(expect.objectContaining({
+    plugins: ['team/b'], targets: ['claude'],
+  }), expect.any(AbortSignal));
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm & run' }));
+  await waitFor(() => expect(executeLifecycle).toHaveBeenCalledTimes(3));
+  expect(executeLifecycle.mock.calls.slice(1).map(([request]) => [request.plugins, request.targets])).toEqual([
+    [['team/a'], ['codex']], [['team/b'], ['claude']],
+  ]);
 });

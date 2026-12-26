@@ -55,7 +55,7 @@ import { canonicalizePathThroughExistingAncestorSync, getCodexHome } from '../ut
 import { artifactValueDigest } from '../utils/artifact-plan.js';
 import type { DeploymentBinding, DeploymentObservation, PluginIdentity, RenderUnit } from '../platforms/contracts.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
-import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, projectCopyCandidates, providerKey, type BoundProviderGraph, type CandidateBindings, type ProviderBindingEvidence, type ProviderKey } from './bound-graph.js';
+import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, projectCopyCandidates, providerKey, selectedProviderKeys, type BoundProviderGraph, type CandidateBindings, type ProviderBindingEvidence, type ProviderKey } from './bound-graph.js';
 import { platformPlacementPolicy } from './platform-policy.js';
 
 type ObservedDeployment = NonNullable<RecoveryTarget['deploymentObservations']>[number] & {
@@ -1584,12 +1584,15 @@ export async function checkRecovery(selectors: readonly string[], options: ReadR
   const status = await readRecoveryStatus(options);
   const blockers: RecoveryDiagnostic[] = [];
   const roots = [...new Set(status.inventory?.map((root) => root.pluginId) ?? [])];
+  const selectable = new Set(roots);
+  const graph = status.boundGraph;
+  if (graph) for (const key of selectedProviderKeys(graph, undefined, options.targets)) selectable.add(graph.providers.get(key)!.pluginId);
   const requested: string[] = [];
   if (options.all && selectors.length) blockers.push(diagnostic('syncSelectorConflict'));
   else if (!selectors.length) requested.push(...roots);
   else for (const selector of selectors) {
     const parsed = parsePluginId(selector);
-    const matches = roots.filter((id) => parsed.sourceId ? id === selector : parsePluginId(id).pluginName === parsed.pluginName);
+    const matches = [...selectable].filter((id) => parsed.sourceId ? id === selector : parsePluginId(id).pluginName === parsed.pluginName);
     if (matches.length !== 1) blockers.push(diagnostic('syncPluginNotDesired'));
     else if (!requested.includes(matches[0]!)) requested.push(matches[0]!);
   }
@@ -1598,6 +1601,13 @@ export async function checkRecovery(selectors: readonly string[], options: ReadR
   if (requested.length && status.selection.agents.length === 0) blockers.push(diagnostic('targetsNotConfigured'));
   const targetResults = selectedRoots.flatMap((root) => root.targetResults)
     .filter((target) => !options.targets || options.targets.includes(target.agent));
+  if (graph && requested.some(id => !roots.includes(id))) {
+    const providers = selectedProviderKeys(graph, requested, options.targets);
+    for (const target of status.scopedObservations ?? []) {
+      if (providers.has(providerKey(target.agent, target.scope, target.pluginId)) && !targetResults.some(entry =>
+        entry.agent === target.agent && entry.scope === target.scope && entry.pluginId === target.pluginId)) targetResults.push(target);
+    }
+  }
   const remainingTargets = targetResults.filter((target) => target.blockers.length || target.observation !== 'verified')
     .map(({ pluginId, agent, scope, delivery }) => ({ pluginId, agent, scope, delivery }));
   if (status.intent.state !== 'valid' && status.intent.state !== 'absent') blockers.push(diagnostic('pluginIntentStateInvalid'));

@@ -6,9 +6,10 @@ import type { ActiveWorkContextRef, Diagnostic, UiLocale } from '../../types.ts'
 import { runWithConcurrencyLimit } from '../../utils/concurrency.ts';
 import { categories, type PluginSummaryView } from '../../utils/pluginStatus.ts';
 import { Diagnostics, TechnicalDetails } from '../lifecycle/OperationFeedback.tsx';
+import { GlobalDependencyGraph } from './GlobalDependencyGraph.tsx';
 import styles from './PluginsGridView.module.css';
 
-export type PluginDestination = 'overview' | 'configure' | 'install';
+export type PluginDestination = 'overview' | 'configure' | 'install' | 'sync';
 interface GridProps {
   locale: UiLocale;
   apiClient: ApiClient;
@@ -56,6 +57,8 @@ export function PluginsGridView({
   onCheckUpdates, checking, updates, onGoAgents,
 }: GridProps) {
   const m = getMessages(locale);
+  const [graph, setGraph] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const [filters, setFilters] = useState<Partial<Record<Dimension, string>>>({});
   const [query, setQuery] = useState('');
   const [configurable, setConfigurable] = useState(new Set<string>());
@@ -106,7 +109,10 @@ export function PluginsGridView({
       const count = key === 'status' || key === 'category';
       return <button type="button" key={value} className={key === 'status' ? 'seg-btn' : styles.pick}
         disabled={choice?.disabled} title={choice?.disabled ? m.selectProject : undefined}
-        aria-pressed={selected === value} onClick={() => setFilters({ ...filters, [key]: value })}>
+        aria-pressed={selected === value} onClick={() => {
+          if (key === 'status' && value === 'new') setShowAll(true);
+          setFilters({ ...filters, [key]: value });
+        }}>
         {text}{count && <span className={styles.count}>{choice ? rows.filter(choice.match).length : rows.length}</span>}
       </button>;
     }
@@ -158,7 +164,13 @@ export function PluginsGridView({
 
   return <section className={styles.inner}>
     <header className={styles.head}>
-      <div><h1>{m.navPlugins}</h1>{project && <small>{m.scopeProject} · {project}</small>}</div>
+      <div>
+        <h1>{m.navPlugins}</h1>{project && <small>{m.scopeProject} · {project}</small>}
+        <div role="group" className="segmented" aria-label={m.navPlugins}>
+          <button type="button" className="seg-btn" aria-pressed={!graph} onClick={() => setGraph(false)}>{m.cardsView}</button>
+          <button type="button" className="seg-btn" aria-pressed={graph} onClick={() => setGraph(true)}>{m.graphView}</button>
+        </div>
+      </div>
       <div>
         <button type="button" className="btn btn-soft" disabled={loading || !!loadError || statusUnreadable} onClick={onSyncAll}>{m.syncAll}</button>
         <button type="button" className="btn btn-quiet" disabled={checking || loading} onClick={onCheckUpdates}>
@@ -197,17 +209,24 @@ export function PluginsGridView({
             </button>}
           </div>
         </div>
-        {categories.map(category => {
-          const rows = visible.filter(s => s.category === category);
-          return rows.length ? <section key={category} className={styles.group}>
-            <h2>{m[category]}<small>{rows.length}</small></h2>
-            <div className={styles.grid}>{rows.map(card)}</div>
-          </section> : null;
-        })}
-        {!visible.length && <div className="empty-state"><p className="empty-title">{m.emptySearchTitle}</p>
-          <p className="empty-desc">{m.emptySearchDesc}</p>
-          <button type="button" className="btn btn-soft" onClick={clear}>{m.clearFilter}</button>
-        </div>}
+        {graph ? <GlobalDependencyGraph locale={locale} summaries={summaries} matches={visible}
+          filtered={!!search || Object.values(filters).some(Boolean)} configurable={configurable}
+          showAll={showAll} onShowAll={value => {
+            if (!value && filters.status === 'new') setFilters({ ...filters, status: '' });
+            setShowAll(value);
+          }} onOpenDetail={onOpenDetail} /> : <>
+          {categories.map(category => {
+            const rows = visible.filter(s => s.category === category);
+            return rows.length ? <section key={category} className={styles.group}>
+              <h2>{m[category]}<small>{rows.length}</small></h2>
+              <div className={styles.grid}>{rows.map(card)}</div>
+            </section> : null;
+          })}
+          {!visible.length && <div className="empty-state"><p className="empty-title">{m.emptySearchTitle}</p>
+            <p className="empty-desc">{m.emptySearchDesc}</p>
+            <button type="button" className="btn btn-soft" onClick={clear}>{m.clearFilter}</button>
+          </div>}
+        </>}
       </>}
   </section>;
 }

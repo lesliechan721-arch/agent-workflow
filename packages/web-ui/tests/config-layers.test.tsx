@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from './test-utils.tsx';
-import type { ApiClient, ProgressListener } from '../src/api/apiClient.ts';
+import { ApiClientError, type ApiClient, type ProgressListener } from '../src/api/apiClient.ts';
 import { buildReceiptBanner } from '../src/features/config/configEngine.ts';
 import { ConfigWorkspace } from '../src/features/config/ConfigWorkspace.tsx';
 import type { ConfigSchemaField } from '../src/features/config/configTypes.ts';
@@ -56,25 +56,25 @@ it('reviews a cross-layer unset against the edited shared value, then streams on
   click(/^Codex/);
   expect(screen.queryByRole('dialog')).toBeNull();
   await screen.findByDisplayValue('special');
-  click('Restore inherited');
+  click('Use shared settings');
   expect(screen.getByDisplayValue('shared-new')).toBeTruthy();
   click(/^Claude Code/);
   change(await screen.findByLabelText('Model'), 'local');
   click(/^Shared settings/);
   expect((await screen.findByLabelText('New value') as HTMLInputElement).value).toBe('test-only-value');
-  expect(screen.getByText('3 layers changed')).toBeTruthy();
+  expect(screen.getByText('3 locations changed')).toBeTruthy();
   click('Save & apply');
   const dialog = await screen.findByRole('dialog');
   const review = within(dialog);
   expect(await review.findByText('Additional impact')).toBeTruthy();
-  expect(review.getByText('Inherits shared settings: shared-new')).toBeTruthy();
-  expect(review.getByText('New override')).toBeTruthy();
-  expect(review.getByText('Replace with new value')).toBeTruthy();
+  expect(review.getByText('Uses shared settings: shared-new')).toBeTruthy();
+  expect(review.getByText('New Agent setting')).toBeTruthy();
+  expect(review.getByText('Replace access key')).toBeTruthy();
   expect(review.getByText(/JSON patch/).closest('details')?.open).toBe(false);
   expect(dialog.textContent).not.toContain('test-only-value');
   expect(api.patchPluginConfig).not.toHaveBeenCalled();
   click('Confirm save & apply');
-  expect(await review.findByRole('progressbar', { name: /Codex/ })).toBeTruthy();
+  expect(await review.findByText(/Updating.*Codex/)).toBeTruthy();
   expect(review.getByRole('heading', { name: 'Y' })).toBeTruthy();
   expect(api.previewPluginConfigPatch).toHaveBeenCalledTimes(1);
   const layers = { common: { set: { model: 'shared-new', key: 'test-only-value' } },
@@ -88,10 +88,11 @@ it('reviews a cross-layer unset against the edited shared value, then streams on
 
 it('keeps valid drafts through invalid JSON, redacts replacements and edits every layer without pinning inherited fields', async () => {
   const api = setup();
-  const copy = vi.fn(async () => {});
+  const copy = vi.fn(async (_value: string) => {});
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
   try {
     change(await screen.findByLabelText('Model'), 'edited');
+    expect(screen.queryByRole('button', { name: /^Copy/ })).toBeNull();
     click('JSON');
     const initial = JSON.parse(editor().value);
     expect(initial).toEqual({ model: 'edited', key: '[redacted]', size: 3 });
@@ -104,13 +105,26 @@ it('keeps valid drafts through invalid JSON, redacts replacements and edits ever
     expect(JSON.parse(editor().value)).toEqual(initial);
     change(editor(), JSON.stringify({ ...initial, model: 'json', key: 'replacement-secret' }));
     expect(editor().value).not.toContain('replacement-secret');
-    click('Copy JSON');
+    click('Copy current location');
     expect(JSON.parse(copy.mock.calls.flat().join(''))).toEqual({ ...initial, model: 'json' });
-    click('All layers');
+    expect(await screen.findByText('Copied')).toBeTruthy();
+    click('Copy by location');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Codex' }));
+    expect(JSON.parse(copy.mock.calls[1]![0])).toEqual({ ...initial, model: 'special' });
+    click('All locations');
     const all = JSON.parse(editor().value);
     expect(all['Claude Code'].model).toBe('json');
     all.Codex.size = 9;
     change(editor(), JSON.stringify(all));
+    click('Copy current location');
+    expect(JSON.parse(copy.mock.calls[2]![0])).toEqual(all['Shared settings']);
+    const menu = screen.getByRole('button', { name: 'Copy by location' });
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'All locations' }));
+    fireEvent.click(document.activeElement!);
+    expect(JSON.parse(copy.mock.calls[3]![0])).toEqual(all);
+    expect(JSON.stringify(copy.mock.calls)).not.toContain('replacement-secret');
     click('Form');
     expect(screen.getByDisplayValue('json')).toBeTruthy();
     click('Save only');
@@ -176,7 +190,8 @@ it('preloads only two probes, refreshes only changed dependencies at 350ms and r
   expect(requests.filter(r => r.platform === 'codex')).toHaveLength(3);
   click(/^Shared settings/);
   expect(requests).toHaveLength(7);
-  click('pick a');
+  fireEvent.click(screen.getByRole('combobox', { name: 'a · Suggestions' }));
+  fireEvent.click(screen.getByRole('option', { name: /pick a/ }));
   expect(screen.getByDisplayValue('fast')).toBeTruthy();
 });
 
@@ -189,8 +204,11 @@ it('offers a nonblocking retry and applies a combined object preview without ope
   await screen.findByText(/Suggestions are currently unavailable/);
   expect(screen.getByDisplayValue('base').matches(':disabled')).toBe(false);
   click('Refresh suggestions');
-  await screen.findByText(/Large/);
-  click('Apply combination');
+  const trigger = await screen.findByRole('combobox', { name: 'Apply recommended preset' });
+  expect(screen.queryByText(/Large/)).toBeNull();
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  expect(screen.getByRole('option', { name: /Preset · Large/ }).textContent).toContain('Size · 7');
+  fireEvent.keyDown(trigger, { key: 'Enter' });
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByDisplayValue('quick')).toBeTruthy();
   expect(screen.getByDisplayValue('7')).toBeTruthy();
@@ -204,10 +222,11 @@ it('applies child clears over parent values and previews each cleared key once',
   setup({ settings: { type: 'object', title: 'Settings', default: { model: 'base', size: 3, note: 'old' },
     properties: { model: fields.model!, size: fields.size!, note: { type: 'string', title: 'Note' } },
     suggestions: { provider: 'demo', targets: ['model', 'size', 'note'] } } }, suggestions);
-  await screen.findByText(/Preset · Custom/);
-  expect(screen.getAllByText('Clear · Note')).toHaveLength(1);
-  expect(screen.getByText('Clear · Model')).toBeTruthy();
-  click('Apply combination');
+  fireEvent.click(await screen.findByRole('combobox', { name: 'Apply recommended preset' }));
+  const option = screen.getByRole('option', { name: /Preset · Custom/ });
+  expect(option.textContent?.match(/Clear · Note/g)).toHaveLength(1);
+  expect(option.textContent).toContain('Clear · Model');
+  fireEvent.click(option);
   click('JSON');
   expect(JSON.parse(editor().value).settings).toEqual({ size: 7 });
 });
@@ -243,11 +262,120 @@ it('recovers a failed shared read after locale changes while editing an Agent', 
   expect(await screen.findByText('无法加载此插件的配置定义')).toBeTruthy();
   click('重新加载');
   expect(await screen.findByDisplayValue('local')).toBeTruthy();
-  expect(screen.getByText('已修改 1 个配置层')).toBeTruthy();
+  expect(screen.getByText('已修改 1 个生效范围')).toBeTruthy();
 });
 
 it('explains an empty shared schema and still offers the Agent layers', async () => {
   setup({});
   expect(await screen.findByText('No shared settings. Choose an Agent to edit its settings.')).toBeTruthy();
   expect(screen.getByRole('button', { name: /^Codex/ })).toBeTruthy();
+});
+
+it('keeps a disabled action during save checks and refreshes disconnected writes without replay', async () => {
+  const api = setup();
+  let release!: () => void;
+  api.previewPluginConfigPatch.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve(ok({ confirmation: { required: false, effects: [] } }));
+  }));
+  api.patchPluginConfig.mockRejectedValueOnce(new ApiClientError(0, 'streamDisconnected'));
+  change(await screen.findByLabelText('Model'), 'changed');
+  click('Save & apply');
+  const modal = within(await screen.findByRole('dialog'));
+  expect(modal.getByRole('progressbar', { name: 'Checking…' })).toBeTruthy();
+  expect(modal.getByRole('button', { name: 'Checking…' }).matches(':disabled')).toBe(true);
+  await act(async () => release());
+  click('Confirm save & apply');
+  fireEvent.click(await modal.findByRole('button', { name: 'Refresh & check status' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(api.props.onRefreshPlugins).toHaveBeenCalledOnce();
+  expect(api.patchPluginConfig).toHaveBeenCalledOnce();
+});
+
+it('replaces presets with live choices, preserving custom input and recovering from empty, inapplicable and failed responses', async () => {
+  const live = ok({ status: 'ok', items: [{ title: 'Turbo', value: 'turbo', description: 'Low latency' }] });
+  const suggestions = vi.fn().mockResolvedValueOnce(live).mockResolvedValueOnce(ok({ status: 'ok', items: [] }))
+    .mockResolvedValueOnce(ok({ status: 'not-applicable' })).mockRejectedValueOnce(new Error()).mockResolvedValue(live);
+  setup({ model: { ...fields.model, suggestions: { provider: 'demo' }, choices: { allowCustom: true,
+    presets: [{ id: 'std', title: 'Standard', value: 'std' }] } } }, suggestions);
+  const hint = /not in the current suggestions/i;
+  await screen.findByText(hint);
+  const picker = () => screen.getByRole('combobox', { name: 'Model · Suggestions' });
+  fireEvent.click(picker());
+  expect(screen.queryByText('Standard')).toBeNull();
+  fireEvent.click(screen.getByRole('option', { name: /Turbo.*Low latency/ }));
+  expect(screen.queryByText(hint)).toBeNull();
+  change(screen.getByDisplayValue('turbo'), 'mine');
+  expect(screen.getByText(hint)).toBeTruthy();
+  for (const message of [/No suggestions/, /do not apply/, /currently unavailable/]) {
+    click('Refresh suggestions');
+    await screen.findByText(message);
+    fireEvent.click(picker());
+    expect(screen.getByRole('option', { name: /Standard/ })).toBeTruthy();
+    expect(screen.queryByText('Turbo')).toBeNull();
+    fireEvent.keyDown(picker(), { key: 'Escape' });
+    expect(screen.getByDisplayValue('mine').matches(':disabled')).toBe(false);
+  }
+  click('Refresh suggestions');
+  await screen.findByText(hint);
+  fireEvent.click(picker());
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  expect(screen.getByText('Turbo')).toBeTruthy();
+});
+
+it('reviews nested fields and keyed array edits in human terms and copies only a redacted patch', async () => {
+  const item: ConfigSchemaField = { type: 'object', properties: {
+    id: { type: 'string' }, enabled: { type: 'boolean', title: 'Enabled' },
+    mode: { type: 'string', title: 'Mode', choices: { allowCustom: false, presets: [
+      { id: 'std', title: 'Standard', value: 'std' }, { id: 'pro', title: 'Advanced', value: 'pro' },
+    ] } },
+  } };
+  setup({ token: { type: 'string', title: 'Key', sensitive: true },
+    settings: { type: 'object', title: 'Settings', default: { entries: [
+      { id: 'old' }, { id: 'keep', mode: 'std', enabled: true },
+    ], untouched: 'same' }, properties: {
+      untouched: { type: 'string', title: 'Unmodified' }, entries: { type: 'array', title: 'Entries', items: item },
+    } } });
+  const copy = vi.fn(async (_value: string) => {});
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
+  try {
+    fireEvent.click(await screen.findByRole('button', { name: 'JSON' }));
+    const settings = { entries: [{ id: 'keep', mode: 'pro', enabled: true }, { id: 'new' }], untouched: 'same' };
+    change(editor(), JSON.stringify({ settings, token: 'hidden-input' }));
+    click('Save only');
+    const review = within(screen.getByRole('dialog'));
+    for (const title of ['Standard', 'Advanced', '+ Added', '~ Changed', '- Removed', 'Add access key']) {
+      expect(review.getAllByText(title).length).toBeGreaterThan(0);
+    }
+    expect(review.queryByText('Unmodified')).toBeNull();
+    expect(review.queryByText('Enabled')).toBeNull();
+    expect(screen.getByRole('dialog').textContent).not.toContain('hidden-input');
+    fireEvent.click(review.getByText(/JSON patch/));
+    fireEvent.click(review.getByRole('button', { name: 'Copy' }));
+    expect(JSON.parse(copy.mock.calls[0]![0]).layers.common.set).toEqual({ settings, token: '[redacted]' });
+    await review.findByText('Copied');
+  } finally { Reflect.deleteProperty(navigator, 'clipboard'); }
+});
+
+it('masks a pasted key even while the JSON is incomplete and keeps invalid text out of the clipboard', async () => {
+  setup();
+  fireEvent.click(await screen.findByRole('button', { name: 'JSON' }));
+  change(editor(), '{"key":"private-fragment",');
+  expect(editor().value).not.toContain('private-fragment');
+  expect(editor().value).toContain('[redacted]');
+  expect(screen.getByRole('button', { name: 'Copy current location' }).matches(':disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Copy by location' }).matches(':disabled')).toBe(true);
+  click('Restore last valid JSON');
+  expect(JSON.parse(editor().value).model).toBe('base');
+});
+
+it('keeps an explicit empty choice distinct from an unset optional field', async () => {
+  setup({ choice: { type: 'string', title: 'Choice', choices: { allowCustom: false, presets: [
+    { id: 'empty', value: '', title: 'Empty' }, { id: 'other', value: 'other', title: 'Other' },
+  ] } } });
+  const picker = await screen.findByRole('combobox', { name: 'Choice' });
+  fireEvent.click(picker);
+  fireEvent.click(screen.getByRole('option', { name: 'Empty' }));
+  expect(picker.textContent).toBe('Empty');
+  click('JSON');
+  expect(JSON.parse(editor().value)).toEqual({ choice: '' });
 });

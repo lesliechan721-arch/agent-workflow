@@ -1,6 +1,7 @@
 import { InlineSuggestions } from './InlineSuggestions.tsx';
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactElement } from 'react';
 
+import { CustomSelect } from '../../components/CustomSelect.tsx';
 import { Icon } from '../../components/Icons.tsx';
 import { TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type { PlatformTarget, UiLocale } from '../../types.ts';
@@ -654,7 +655,7 @@ export function SetFieldControl({
   const m = getConfigMessages(locale);
   const [customDraft, setCustomDraft] = useState('');
   const selected: ConfigScalar[] = Array.isArray(value) ? (value as ConfigScalar[]) : [];
-  const presets = field.items?.choices?.presets ?? [];
+  const presets = field.suggestions ? [] : field.items?.choices?.presets ?? [];
   const allowCustom = field.items?.choices ? field.items.choices.allowCustom : true;
   const presetValues = new Set(presets.map((p) => String(p.value)));
   const customSelected = selected.filter((v) => !presetValues.has(String(v)));
@@ -690,10 +691,12 @@ export function SetFieldControl({
         </span>
       </div>
 
-      {field.suggestions && <InlineSuggestions path={fieldPath} field={field} locale={locale}
+      {field.suggestions && <InlineSuggestions path={fieldPath} field={field} locale={locale} label={label} value={selected}
         onPick={next => {
           if (Array.isArray(next)) onChange(next);
-          else if (!selected.some(item => deepEqual(item, next))) onChange([...selected, next]);
+          else if (typeof next === 'string' || typeof next === 'number' || typeof next === 'boolean') {
+            if (!selected.includes(next)) onChange([...selected, next]);
+          }
         }} />}
 
       {presets.length > 0 ? (
@@ -779,9 +782,10 @@ type ScalarProps = {
 
 export function ScalarFieldControl(props: ScalarProps): ReactElement {
   const control = <ScalarInput {...props} />;
-  return props.field.suggestions ? <div className={styles.controlStack}>
+  const { field, label, fieldPath, value, locale, onChange } = props;
+  return field.suggestions || field.choices?.allowCustom ? <div className={styles.controlStack}>
     {control}
-    <InlineSuggestions path={props.fieldPath} field={props.field} locale={props.locale} onPick={props.onChange} />
+    <InlineSuggestions path={fieldPath} field={field} locale={locale} label={label} value={value} onPick={onChange} />
   </div> : control;
 }
 
@@ -790,6 +794,48 @@ function ScalarInput({
 }: ScalarProps): ReactElement {
   const m = getConfigMessages(locale);
   const inputId = useId();
+
+  if (field.valueRef || (field.choices && !field.choices.allowCustom)) {
+    const presets = field.choices?.presets ?? [];
+    const useSegmented =
+      !compact
+      && presets.length >= 2
+      && presets.length <= 3
+      && (field.required || field.default !== undefined);
+
+    if (useSegmented) {
+      return (
+        <div className={styles.controlStack}>
+          <div className="segmented" role="group" aria-label={label}>
+            {presets.map(preset => <button key={preset.id} type="button" className="seg-btn"
+              aria-pressed={deepEqual(value, preset.value)} onClick={() => onChange(preset.value)}>
+              {preset.title}
+            </button>)}
+          </div>
+          {error ? <p className={styles.fieldError}>{error}</p> : null}
+        </div>
+      );
+    }
+
+    const candidates = field.valueRef ? resolveValueRefOptions(field, localValues, externalPluginValues)
+      : presets.map(preset => ({ value: preset.value, label: preset.title, description: preset.description }));
+    // The empty string can itself be a valid choice. Keep unset separate from data values.
+    const selected = candidates.findIndex(item => deepEqual(item.value, value));
+    const options = candidates.map((item, i) => ({ ...item, value: String(i) }));
+    if (!field.required && (field.valueRef || field.default === undefined)) {
+      options.unshift({ value: '-1', label: m.unsetOption });
+    }
+    return <div className="field">
+      {compact && <label htmlFor={inputId} className="field-label">{label}
+        {field.required && <span className={styles.reqMark} aria-hidden="true">*</span>}
+      </label>}
+      <CustomSelect id={inputId} ariaLabel={label} options={options} value={value != null && selected < 0 ? '' : String(selected)}
+        className={error ? 'has-error' : undefined} placeholder={value == null ? m.selectPlaceholder : String(value)}
+        onChange={index => onChange(candidates[Number(index)]?.value)} />
+      {compact && field.description && <p className="field-hint">{field.description}</p>}
+      {error && <p className={styles.fieldError}>{error}</p>}
+    </div>;
+  }
 
   // Boolean control
   if (field.type === 'boolean') {
@@ -880,130 +926,8 @@ function ScalarInput({
     );
   }
 
-  // String control: valueRef (dropdown from local/external plugin array keys + include)
-  if (field.valueRef) {
-    const options = resolveValueRefOptions(field, localValues, externalPluginValues);
-    const currentStr = value === undefined || value === null ? '' : String(value);
-    const hasCurrent = currentStr !== '' && options.some((o) => o.value === currentStr);
-
-    return (
-      <div className="field">
-        {compact ? (
-          <label htmlFor={inputId} className="field-label">
-            {label}
-            {field.required ? <span className={styles.reqMark} aria-hidden="true">*</span> : null}
-          </label>
-        ) : null}
-        <div className="select-wrap">
-          <select
-            id={inputId}
-            className={error ? 'select has-error' : 'select'}
-            aria-label={compact ? undefined : label}
-            value={currentStr}
-            onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}
-          >
-            {!field.required ? <option value="">{m.unsetOption}</option> : null}
-            {field.required && currentStr === '' ? (
-              <option value="">{m.selectPlaceholder}</option>
-            ) : null}
-            {currentStr !== '' && !hasCurrent ? (
-              <option value={currentStr}>{currentStr}</option>
-            ) : null}
-            {options.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-          <Icon name="chevronDown" size="xs" className="select-chevron" />
-        </div>
-        {compact && field.description ? <p className="field-hint">{field.description}</p> : null}
-        {error ? <p className={styles.fieldError}>{error}</p> : null}
-      </div>
-    );
-  }
-
-  // String control: closed choices (allowCustom: false)
-  if (field.choices && !field.choices.allowCustom) {
-    const presets = field.choices.presets;
-    const currentStr = value === undefined || value === null ? '' : String(value);
-    const useSegmented =
-      !compact
-      && presets.length >= 2
-      && presets.length <= 3
-      && (field.required || field.default !== undefined);
-
-    if (useSegmented) {
-      return (
-        <div className={styles.controlStack}>
-          <div className="segmented" role="group" aria-label={label}>
-            {presets.map((preset) => {
-              const pVal = String(preset.value);
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="seg-btn"
-                  aria-pressed={currentStr === pVal}
-                  onClick={() => onChange(preset.value)}
-                >
-                  {preset.title}
-                </button>
-              );
-            })}
-          </div>
-          {error ? <p className={styles.fieldError}>{error}</p> : null}
-        </div>
-      );
-    }
-
-    return (
-      <div className="field">
-        {compact ? (
-          <label htmlFor={inputId} className="field-label">
-            {label}
-            {field.required ? <span className={styles.reqMark} aria-hidden="true">*</span> : null}
-          </label>
-        ) : null}
-        <div className="select-wrap">
-          <select
-            id={inputId}
-            className={error ? 'select has-error' : 'select'}
-            aria-label={compact ? undefined : label}
-            value={currentStr}
-            onChange={(e) => {
-              const raw = e.target.value;
-              if (raw === '') {
-                onChange(undefined);
-              } else {
-                const matched = presets.find((p) => String(p.value) === raw);
-                onChange(matched ? matched.value : raw);
-              }
-            }}
-          >
-            {!field.required && field.default === undefined ? (
-              <option value="">{m.unsetOption}</option>
-            ) : null}
-            {field.required && currentStr === '' ? (
-              <option value="">{m.selectPlaceholder}</option>
-            ) : null}
-            {presets.map((preset) => (
-              <option key={preset.id} value={String(preset.value)}>
-                {preset.title}
-              </option>
-            ))}
-          </select>
-          <Icon name="chevronDown" size="xs" className="select-chevron" />
-        </div>
-        {compact && field.description ? <p className="field-hint">{field.description}</p> : null}
-        {error ? <p className={styles.fieldError}>{error}</p> : null}
-      </div>
-    );
-  }
-
   // String control: free text + optional allowCustom presets + optional async suggestions
   const currentStr = value === undefined || value === null ? '' : String(value);
-  const customPresets = field.choices?.allowCustom ? field.choices.presets : [];
 
   return (
     <div className="field">
@@ -1026,25 +950,6 @@ function ScalarInput({
           onChange={(e) => onChange(e.target.value)}
         />
       </div>
-
-      {customPresets.length > 0 ? (
-        <div className={styles.presetQuickRow}>
-          {customPresets.map((preset) => {
-            const pVal = String(preset.value);
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                className={styles.toggleOpt}
-                aria-pressed={currentStr === pVal}
-                onClick={() => onChange(currentStr === pVal && !field.required ? undefined : preset.value)}
-              >
-                {preset.title}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
 
       {compact && field.description ? <p className="field-hint">{field.description}</p> : null}
       {error ? <p className={styles.fieldError}>{error}</p> : null}
@@ -1256,17 +1161,9 @@ export function ObjectPropertiesEditor({
     );
   }
 
-  // Check if object-level suggestions are applicable (e.g. skip if all targets are platformOnly on common layer)
-  const objSuggestions = objectSchema.suggestions;
-  const objSuggestionTargetsAllPlatformOnly = Boolean(
-    isCommonLayer
-      && objSuggestions?.targets?.length
-      && objSuggestions.targets.every((t) => Boolean(properties[t]?.platformOnly)),
-  );
-
   return (
     <div className={styles.objectEditorStack}>
-      {objSuggestions && !objSuggestionTargetsAllPlatformOnly && (
+      {objectSchema.suggestions && (
         <InlineSuggestions path={objectPath} field={objectSchema} locale={locale} onApply={handleObjectSuggestionPatch} />
       )}
 

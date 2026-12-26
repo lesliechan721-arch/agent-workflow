@@ -221,7 +221,7 @@ describe('plugin config suggestions', () => {
     const { env, cwd, invoke, store } = await fixture();
     const sourceIdentity = await withResolvedCatalogPlugin({ selector: providerId, cliVersion: '1.0.0', env,
       consume: ({ plugin }) => plugin.sourceIdentity });
-    const document = (label: string) => ({ schemaVersion: 1, id: 'offline', name: 'Offline', plugins: {
+    const document = (label: string) => ({ schemaVersion: 2, id: 'offline', name: 'Offline', plugins: {
       [providerId]: { binding: { kind: 'source', sourceIdentity }, common: { set: { label } } },
     } });
     const captured = createCapturedCliIo();
