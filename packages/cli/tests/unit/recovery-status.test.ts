@@ -55,6 +55,24 @@ async function multiPlatformStatusFixture() {
 describe('recovery status satisfaction', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('keeps distinct User and Project faults on their actual Codex files', async () => {
+    const { layout, env } = getCurrentSourceTestIsolation();
+    const cwd = await fs.realpath(layout.fixtureCwd);
+    await fs.ensureDir(path.join(cwd, '.git'));
+    const locations = { user: path.join(env.AW_CODEX_HOME!, 'config.toml'), project: path.join(cwd, '.codex/config.toml') };
+    for (const file of Object.values(locations)) await fs.outputFile(file, '\naw[plugins."private-value"]\n');
+    const result = await runPublicPluginStatus([], { cwd, env, context: 'project', targets: ['codex'] });
+    const faults = result.diagnostics.filter(({ code }) => code === 'hostConfigInvalid');
+    expect(faults).toHaveLength(2);
+    for (const scope of ['user', 'project'] as const) {
+      expect(faults).toContainEqual(expect.objectContaining({ subject: { target: 'codex', scope },
+        detail: { reasonCode: 'hostConfigSyntaxInvalid', format: 'toml', path: locations[scope], line: 2, column: 3 } }));
+      expect(result.nextActions).toContainEqual(expect.objectContaining({ kind: 'command', requiresConfirmation: true,
+        argv: ['aw', 'target', 'recover-config', 'codex', '--scope', scope, '--apply'] }));
+    }
+    expect(JSON.stringify(result)).not.toMatch(/private-value|stateInventoryFailed|nativeStateUnreadable|scan location/u);
+  });
+
   // Test Value Gate: native absence and unreadable config cannot mask platform-specific actionable blockers.
   it('reports required field names on every active Native target even before the client is installed', async () => {
     const { env, layout } = getCurrentSourceTestIsolation();

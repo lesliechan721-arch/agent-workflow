@@ -420,3 +420,9 @@ it('leaves absent projects quiet and reads project TOML only after an explicit s
   expect(await fs.readFile(config, 'utf8')).toBe(source);
   expect(await fs.readFile(trust, 'utf8')).toBe(granted);
 });
+
+it('retains safe positions for invalid Grok TOML', () => {
+  expect(() => parseGrokPermissionDocument('\naw[plugins."private-value"]')).toThrow(expect.objectContaining({
+    line: 2, column: 3, reasonCode: 'hostConfigSyntaxInvalid', message: expect.not.stringContaining('private-value'),
+  }));
+});

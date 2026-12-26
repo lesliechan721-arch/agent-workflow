@@ -354,6 +354,17 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     description: 'List platform targets, client availability, and current selection',
     examples: [['aw', 'target', 'list']],
   },
+  'target.recover-config': {
+    description: 'Back up and remove a corrupted host configuration file',
+    arguments: { target: { description: 'Native platform whose settings need recovery', format: 'target' } },
+    options: previewOptions,
+    rules: ['Use --dry-run to inspect the file and review the effects. Only corrupted files can be moved.',
+      'Project scope requires a repository. Antigravity supports user scope only.',
+      'Use --context project to resolve relative user settings from the project root.'],
+    effects: ['Moves the original file to AW_HOME/quarantine/host-config. User settings affect all projects.',
+      'With --apply, rebuilds AW entries only. Review additional sync effects separately.'],
+    examples: [['aw', 'target', 'recover-config', 'codex', '--scope', 'project', '--apply', '--dry-run']],
+  },
   'target.set': {
     options: previewOptions,
     description: 'Save the selected platform targets',

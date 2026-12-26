@@ -1,10 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
+import { act, cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiClientError, createApiClient, type ApiClient } from '../src/api/apiClient.ts';
 import { OperationProgressModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationProgressModal.tsx';
 import { SourcesView } from '../src/features/sources/SourcesView.tsx';
 import type { SourceStatusEntry } from '../src/types.ts';
+import { StartupAttentionModal } from '../src/features/lifecycle/StartupAttentionModal.tsx';
+import { Diagnostics } from '../src/features/lifecycle/OperationFeedback.tsx';
+import { attentionSummary } from '../src/features/lifecycle/attention.ts';
+import { buildPluginSummaries } from '../src/utils/pluginStatus.ts';
 
 describe('preview-confirm-execute 4-state outcomes and source check concurrency', () => {
   afterEach(() => cleanup());
@@ -284,4 +288,127 @@ it('keeps the sync action visible during checking and isolates retries across pl
   expect(executeLifecycle.mock.calls.slice(1).map(([request]) => [request.plugins, request.targets])).toEqual([
     [['team/a'], ['codex']], [['team/b'], ['claude']],
   ]);
+});
+
+describe('Agent settings recovery', () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  const pluginId = 'team/demo';
+  const path = '/home/.pi/settings.json';
+  const issue = { code: 'hostConfigInvalid', severity: 'error', message: '', subject: { target: 'pi', scope: 'user' },
+    detail: { path, reasonCode: 'hostConfigSyntaxInvalid', line: 2, column: 3 } } as const;
+  const blocked = { exitCode: 3, result: { schemaVersion: 2 as const, command: 'plugin.sync', status: 'blocked' as const,
+    diagnostics: [issue], data: { proceedable: false, skippedBlockedTargets: [
+      { pluginId, scope: 'project' as const, target: 'pi' as const, blockerCode: issue.code, recoveryHintKey: '' },
+    ] }, nextActions: [
+      { kind: 'manual' as const, message: 'Review the file in your editor.' },
+      { kind: 'command' as const, argv: ['aw', 'target', 'recover-config', 'pi', '--scope', 'user', '--apply'],
+        requiresConfirmation: true, reason: '' },
+      { kind: 'command' as const, argv: ['aw', 'plugin', 'status'], requiresConfirmation: false, reason: '' },
+    ] } };
+  it('renders one diagnostic per reason and file and never invents a location', () => {
+    const { container } = render(<Diagnostics locale="zh-CN" items={[issue, issue,
+      { ...issue, detail: { path, reasonCode: 'hostConfigDuplicateKey', line: 0, column: 2 } },
+      { ...issue, detail: { path: '/other', reasonCode: 'hostConfigSyntaxInvalid', line: 9 } },
+    ]} />);
+    expect(container.textContent?.split(path)).toHaveLength(3);
+    expect(container.textContent?.match(/第 2 行第 3 列/g)).toHaveLength(1);
+    expect(container.textContent).toContain('第 9 行');
+    expect(container.textContent).toContain('重复键');
+    expect(container.textContent).not.toMatch(/第 0 行|第 2 列/);
+  });
+
+  it.each(['startup', 'sync'])('routes %s to the actual global file and retains uncovered next actions', async entry => {
+    const onResolve = vi.fn();
+    const apiClient = { ...createApiClient({ getToken: () => null }), previewLifecycle: async () => blocked };
+    const summaries = buildPluginSummaries([{ pluginId, sourceId: 'team', name: 'demo', version: '1' }], {
+      requirements: { state: 'valid', declarations: [{ scope: 'project', state: 'valid', roots: [pluginId] }] },
+      inventory: [{ pluginId, sourceId: 'team', sourceState: 'ready', blockerCodes: [], targetResults: [
+        { pluginId, requirementScope: 'project', target: 'pi', summary: 'blocked', blockerCodes: [issue.code] },
+      ] }],
+    }, 'project');
+    render(entry === 'startup'
+      ? <StartupAttentionModal apiClient={apiClient} activeContext={{ kind: 'project', projectRoot: '/project' }}
+        updates={[]} locale="en" automatic={false} attention={attentionSummary(summaries, false)} onResolve={onResolve}
+        onPresent={vi.fn()} onActivated={vi.fn()} onClose={vi.fn()} onBusyChange={vi.fn()} onRefresh={vi.fn()} />
+      : <OperationProgressModal apiClient={apiClient} operation={{ kind: 'lifecycle', title: 'Sync', summary: 'All',
+        request: { action: 'sync', context: 'project', projectRoot: '/project' } }}
+        locale="en" onResolve={onResolve} onClose={vi.fn()} onCompleted={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Recover settings/ }));
+    expect(onResolve).toHaveBeenCalledWith({ pluginId, target: 'pi', scope: 'user', path, code: issue.code });
+    expect(screen.getByText('Review the file in your editor.')).toBeTruthy();
+    expect(screen.getByText('aw plugin status')).toBeTruthy();
+    expect(screen.queryByText(/^aw target recover-config/)).toBeNull();
+  });
+
+  it.each(['partial', 'blocked', 'failed', 'moved-unverified', 'empty', 'missing'])('streams recovery, preserves the copy and avoids re-isolation after %s', async outcome => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const retained = outcome === 'moved-unverified';
+    const unknownRoots = outcome === 'empty' || outcome === 'missing';
+    const saved = retained ? '/repo/.pi/.retained' : '/aw/quarantine/host-config/backup.json';
+    const request = { target: 'pi', context: 'project', projectRoot: '/repo', scope: 'project',
+      expectedPath: '/repo/.pi/settings.json', apply: true } as const;
+    const confirmation = { required: true, provided: false, effects: [
+      { code: 'recoverHostConfig', impact: 'selected-scope', subject: { target: 'pi', scope: 'project' } },
+    ] };
+    const data = { target: 'pi', scope: 'project', operationId: 'recovery', slotPath: request.expectedPath,
+      slotStatus: 'corrupted', parseError: issue.detail, confirmation, quarantineStatus: 'notStarted', applyRequested: true };
+    const preview = { exitCode: 0, result: { command: 'target.recover-config', status: 'success',
+      data, diagnostics: [], nextActions: [] } };
+    const sync = { ...preview.result, command: 'plugin.sync', data: { request: { plugins: [pluginId] },
+      confirmation: { ...confirmation, effects: [{ code: 'trustHostProject', impact: 'selected-scope' }] } } };
+    const receipt = { exitCode: 4, result: { ...preview.result, status: 'partial',
+      nextActions: retained ? [] : [{ kind: 'command', argv: unknownRoots ? ['aw', 'plugin', 'status', '--context', 'project']
+        : ['aw', 'plugin', 'sync', pluginId, '--context', 'project', '--target', 'pi'] }],
+      data: { ...data,
+      quarantineStatus: retained ? 'failed' : 'succeeded', action: retained ? outcome : 'quarantined',
+      backupPath: retained ? null : saved, retainedStagingPath: retained ? saved : null,
+      apply: retained ? null : unknownRoots ? { ...sync, status: 'blocked',
+        data: { request: outcome === 'empty' ? { plugins: [] } : {} } } : { ...sync, status: outcome },
+    } } };
+    let finish!: () => void;
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      if (url === '/api/lifecycle/preview') return Response.json({ exitCode: 0, result: sync });
+      if (url === '/api/targets/host-config/recover/preview') return Response.json(preview);
+      if (url !== '/api/targets/host-config/recover' || new Headers(init?.headers).get('Accept') !== 'application/x-ndjson') throw Error();
+      return new Response(new ReadableStream({ start(controller) {
+        const send = (value: object) => controller.enqueue(new TextEncoder().encode(JSON.stringify(value) + '\n'));
+        send({ protocol: 'aw.progress.v1', event: 'progress', operationId: 'recovery', operationKind: 'target',
+          stage: 'config-write', status: 'running', target: 'pi', detailKey: 'host-config-quarantine' });
+        finish = () => { send({ event: 'result', receipt }); controller.close(); };
+      } }), { headers: { 'content-type': 'application/x-ndjson' } });
+    });
+    render(<OperationProgressModal operation={{ kind: 'host-config', title: 'Recover', summary: 'Pi', request }}
+      apiClient={createApiClient({ getToken: () => null, fetchImpl })} locale="en" onClose={vi.fn()} onCompleted={vi.fn()} />);
+    const confirm = await screen.findByRole('button', { name: 'Confirm & run' });
+    expect(screen.getByRole('dialog').textContent).toMatch(/line 2, column 3/i);
+    expect(screen.getByRole('dialog').textContent).toContain('$AW_HOME');
+    const before = fetchImpl.mock.calls.length;
+    fireEvent.click(confirm);
+    await screen.findByText(/backing up/i);
+    expect(JSON.parse(String(fetchImpl.mock.calls.at(-1)?.[1]?.body))).toEqual({ ...request, yes: true });
+    await act(async () => finish());
+    expect((await screen.findByText(saved)).closest('details')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy path' }));
+    expect(writeText).toHaveBeenCalledWith(saved);
+    if (retained) {
+      expect(screen.getByRole('dialog').textContent).toMatch(/only copy/i);
+      expect(screen.queryByRole('button', { name: /continue sync|retry|check again/i })).toBeNull();
+    } else if (unknownRoots) {
+      expect(screen.queryByRole('button', { name: /continue sync|retry|check again/i })).toBeNull();
+      expect(screen.getByText('aw plugin status --context project')).toBeTruthy();
+      expect(fetchImpl.mock.calls.slice(before).map(([url]) => url)).toEqual(['/api/targets/host-config/recover']);
+    } else {
+      expect(screen.queryByText(/^aw plugin sync team/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /Continue sync/ }));
+      await screen.findByText('Trust current project');
+      expect(screen.getByText(saved)).toBeTruthy();
+      expect(fetchImpl.mock.calls.slice(before).map(([url]) => url)).toEqual([
+        '/api/targets/host-config/recover', '/api/lifecycle/preview',
+      ]);
+      expect(JSON.parse(String(fetchImpl.mock.calls.at(-1)?.[1]?.body))).toEqual({
+        action: 'sync', plugins: [pluginId], targets: ['pi'], context: 'project', projectRoot: '/repo',
+      });
+    }
+  });
 });

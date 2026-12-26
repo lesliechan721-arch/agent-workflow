@@ -1,9 +1,23 @@
 import type { ApiClient, ProgressListener } from '../../api/apiClient.ts';
-import type { CliReceipt, LifecycleData, LifecycleRequest } from '../../types.ts';
+import type { CliReceipt, HostConfigRecoverRequest, LifecycleData, LifecycleRequest, TargetRecoverConfigData } from '../../types.ts';
 import { extractRetryableTargetsFromReceipt } from '../../utils/pluginStatus.ts';
 
 type ResultData = Omit<LifecycleData, 'dryRun' | 'changes'>;
-export type Receipt = CliReceipt<ResultData & { receipts?: Receipt[] }>;
+type RecoveryData = Pick<TargetRecoverConfigData, 'parseError' | 'slotPath' | 'quarantineStatus'
+  | 'backupPath' | 'retainedStagingPath' | 'apply'>;
+export type Receipt = CliReceipt<ResultData & Partial<RecoveryData> & { receipts?: Receipt[] }>;
+
+export function recoverySyncRequest(request: HostConfigRecoverRequest, apply: NonNullable<TargetRecoverConfigData['apply']>): LifecycleRequest | undefined {
+  const data: LifecycleData & { request?: Pick<LifecycleRequest, 'plugins'> } = apply.data;
+  const plugins = data.request?.plugins;
+  // A project sync without selectors also visits unrelated User roots.
+  if (request.scope === 'project' && !plugins?.length) return;
+  return {
+    action: 'sync', targets: [request.target],
+    ...(request.scope === 'project' ? { context: 'project', projectRoot: request.projectRoot } : { context: 'user' }),
+    ...(plugins?.length ? { plugins } : {}),
+  };
+}
 
 export function canProceed({ result }: Receipt) {
   return result.status === 'success' ? result.data.proceedable !== false

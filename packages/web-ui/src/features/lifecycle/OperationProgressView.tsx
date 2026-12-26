@@ -24,7 +24,7 @@ function activity(row: Frame | undefined, locale: UiLocale) {
     return name ? m.progressVerify.replace('{name}', name) : m.progressFinish;
   switch (row.stage) {
     case 'source-sync': return m.progressSource;
-    case 'config-write': return m.progressWrite;
+    case 'config-write': return row.detailKey === 'host-config-quarantine' ? m.progressQuarantine : m.progressWrite;
     case 'preflight': return m.stagePreflight;
     case 'cleanup': return m.progressCleanup.replace('{name}', name);
     case 'deliver': return agent && row.pluginId

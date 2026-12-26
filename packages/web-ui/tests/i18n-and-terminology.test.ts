@@ -479,3 +479,33 @@ describe('bilingual dictionary and terminology discipline', () => {
     expect(shouldShowOriginalLanguageNote('en', { fallbackUsed: true, defaultLocale: null })).toBe(false);
   });
 });
+
+it('distinguishes Agent settings errors and the machine-wide reset risk in both languages', () => {
+  for (const locale of LOCALES) {
+    const zh = locale === 'zh-CN';
+    expect(getMessages(locale).openContainingFolder).toBe(zh ? '打开所在文件夹' : 'Open containing folder');
+    const violations: string[] = [];
+    for (const code of ['hostConfigInvalid', 'hostConfigNotCorrupted', 'hostConfigPathMismatch',
+      'hostConfigQuarantineFailed', 'hostConfigRecoveryFailed', 'hostConfigSyncFailed', 'stateInventoryFailed',
+      'nativeStateUnreadable', 'nativeConfigurationUnreadable', 'nativeObservationFailed',
+      'grokConfigurationUnconfirmed', 'piConfigurationUnconfirmed']) {
+      const text = humanizeDiagnostic({ code }, locale);
+      expect(text.title).not.toBe(humanizeDiagnostic({ code: 'unknown' }, locale).title);
+      auditStringEntry(code, locale, text.title + ' ' + text.description, violations);
+    }
+    const reasons = ['hostConfigSyntaxInvalid', 'hostConfigSchemaInvalid', 'hostConfigDuplicateKey', 'hostConfigEncodingInvalid'];
+    const labels = reasons.map(reasonCode =>
+      humanizeDiagnostic({ code: 'hostConfigInvalid', detail: { reasonCode } }, locale).description);
+    expect(new Set(labels).size).toBe(4);
+    expect(labels[3]).toContain('UTF-8');
+    for (const impact of ['user-wide', 'selected-scope'] as const) {
+      const effect = humanizeEffect({ code: 'recoverHostConfig', message: '', impact }, locale);
+      const label = effect.title + ' ' + effect.description;
+      auditStringEntry(impact, locale, label, violations);
+      expect(label).toContain('$AW_HOME');
+      expect(label).toMatch(impact === 'user-wide' ? (zh ? /整台机器/ : /entire machine/i)
+        : (zh ? /当前项目/ : /current project/i));
+    }
+    expect(violations).toEqual([]);
+  }
+});

@@ -8,11 +8,10 @@ import { providerKey } from './bound-graph.js';
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
 import {
-  assertCatalogSourceInventoryComplete,
   CatalogSourceInventoryIncompleteError,
   inventoryCatalogSourceReferences,
 } from '../utils/catalog-source-references.js';
-import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
+import { hostConfigDiagnostic, inventoryBlocksPlatform, inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 import type { CommandProducerResult, PlatformName, PlatformSelection, ReceiptTargetIdentity, Scope } from '../types.js';
 import { commandPackageProviderSatisfied } from '../commands/lifecycle-command-package.js';
 import { refreshSealedNativePreview, runRebuildCommand } from '../commands/rebuild-command.js';
@@ -1072,9 +1071,24 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
     return { ...plan, receipt: completeReceipt(receipt) };
   }
   const groups = new Map<string, { command: RecoveryCommand; targets: NativeTarget[] }>();
+  // These hosts have no marketplace activation inventory. Check their shared files once per
+  // selected platform before the driver can collapse a parse failure into an observation error.
+  const hostIssues = new Map<PlatformName, RecoveryDiagnostic[]>();
   for (const target of receipt.targetResults) {
     if (target.blockers.length || target.delivery?.kind !== 'native') continue;
     const command = selectedAction(plan, target.pluginId, target.agent);
+    const { platform } = target.delivery;
+    if (command !== 'cleanup' && command !== 'uninstall'
+      && (platform === 'pi' || platform === 'grok' || platform === 'opencode' || platform === 'antigravity')) {
+      if (!hostIssues.has(platform)) {
+        const ctx = { cwd: context.executionCwd, env: context.env, signal: options.signal, runner: runtime.nativeCliRunner };
+        const scopes: Scope[] = options.scope === 'project' && platform !== 'antigravity' ? ['user', 'project'] : ['user'];
+        const issues = await Promise.all(scopes.map(scope => hostConfigDiagnostic(ctx, platform, scope)));
+        hostIssues.set(platform, issues.filter(issue => issue !== undefined));
+      }
+      target.blockers.push(...hostIssues.get(platform)!);
+      if (target.blockers.length) continue;
+    }
     // Manifest dependencies share source, platform and scope with their local consumers.
     // Keep sync dependencies and forced roots in one native scheduler.
     const key = `${parsePluginId(target.pluginId).sourceId}\0${target.delivery.platform}`;
@@ -1122,11 +1136,13 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
         plan.warnings.push(...preview.warnings);
       } else {
         const { error } = result;
-        if (error instanceof CatalogSourceInventoryIncompleteError) {
-          receipt.blockers.push(...error.inventory.errors.map(inventoryRecoveryDiagnostic));
-        }
+        const issues = error instanceof CatalogSourceInventoryIncompleteError
+          ? error.inventory.errors.map(inventoryRecoveryDiagnostic) : [];
+        receipt.blockers.push(...issues);
         for (const { pluginId, platform } of group.targets) {
-          block(pair(plan, pluginId, agentForPlatform(platform))!, errorCode(error, 'nativePreparationFailed'));
+          const target = pair(plan, pluginId, agentForPlatform(platform))!;
+          if (!issues.length) block(target, errorCode(error, 'nativePreparationFailed'));
+          else target.blockers.push(...issues);
         }
       }
     }
@@ -1466,7 +1482,7 @@ async function executeStaticHealthyNoopTargets(
   const runWithBatch = async (batch: NativeObservationBatch): Promise<void> => {
     const platforms = [...new Set(entries.map((entry) => entry.platform))];
     const touched = new Set(entries.map((entry) => entry.pluginId));
-    let inventoryError: RecoveryDiagnostic | undefined;
+    const inventoryErrors = new Map<PlatformName, RecoveryDiagnostic[]>();
     try {
       const inventory = await inventoryCatalogSourceReferences({
         cwd: plan.context.executionCwd,
@@ -1476,26 +1492,14 @@ async function executeStaticHealthyNoopTargets(
         includeProjectAgentSkills: false,
         nativePathEvidencePlugins: touched,
       });
-      if (plan.options.scope === 'user') {
-        assertCatalogSourceInventoryComplete({
-          ...inventory,
-          errors: inventory.errors.filter((error) =>
-            error.relevance.global
-            || error.relevance.scope !== 'project'
-            || !error.kind.startsWith('config')),
-        });
-      } else {
-        assertCatalogSourceInventoryComplete(inventory);
+      for (const platform of platforms) {
+        inventoryErrors.set(platform, inventory.errors.filter((error) =>
+          inventoryBlocksPlatform(error, plan.options.scope, [platform])).map(inventoryRecoveryDiagnostic));
       }
     } catch (error) {
       const interruption = recoveryInterruptionCode(error, runtime.signal);
       if (interruption) throw error;
-      if (error instanceof CatalogSourceInventoryIncompleteError) {
-        const primary = error.inventory.errors[0];
-        inventoryError = primary ? inventoryRecoveryDiagnostic(primary) : diagnostic('stateInventoryFailed');
-      } else {
-        inventoryError = diagnostic(errorCode(error, 'stateInventoryFailed'));
-      }
+      for (const platform of platforms) inventoryErrors.set(platform, [diagnostic(errorCode(error, 'stateInventoryFailed'))]);
     }
 
     const boundGraph = plan.options.boundGraph;
@@ -1573,13 +1577,14 @@ async function executeStaticHealthyNoopTargets(
         runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope }, 'running');
       } catch { /* Display callbacks don't control execution. */ }
       try {
-        if (inventoryError) {
+        const issues = inventoryErrors.get(entry.platform);
+        if (issues?.length) {
           target.execution = 'failed';
           target.observation = 'unknown';
           target.content = 'unknown';
-          block(target, inventoryError.code, inventoryError);
+          target.blockers.push(...issues);
           failedProviderReasons.set(entryProviderKey, 'dependencyApplyFailed');
-          runtime.nativeTargetExecution?.blocked?.(targetIdentity, inventoryError.code);
+          runtime.nativeTargetExecution?.blocked?.(targetIdentity, issues[0]!.code);
           continue;
         }
         const adapter = getAgentPluginAdapter(entry.platform);

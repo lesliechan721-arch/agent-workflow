@@ -2072,6 +2072,31 @@ export function buildProgram(
 
   const previewPolicy = () => new Option('--dry-run', 'Preview --apply without saving the policy or changing outputs').conflicts('yes');
   const targets = program.command('target');
+  const hostTarget = new Argument('<target>');
+  hostTarget.argChoices = PLATFORM_TARGETS.filter(target => target !== 'generic');
+  targets.command('recover-config').addArgument(hostTarget)
+    .addOption(strictValueOption('--scope <scope>', 'Settings file scope', ['user', 'project']).makeOptionMandatory())
+    .addOption(strictValueOption('--context <context>', 'Base for resolving relative settings paths', ['user', 'project']))
+    .addOption(strictValueOption('--expected-path <path>', 'Require the resolved file to match this absolute path'))
+    .option('--apply', 'Sync AW entries for this target and scope after recovery')
+    .addOption(new Option('--dry-run', 'Inspect the file without moving it or applying changes').conflicts('yes'))
+    .option('-y, --yes', 'Confirm the backup and reset')
+    .option('--script-timeout <ms>', PLUGIN_SCRIPT_TIMEOUT_HELP)
+    .action(async (name: string, raw: RawRecoveryOptions & { expectedPath?: string }) => {
+      const { recoverHostConfig } = await import('./commands/host-config-recovery.js');
+      const target = normalizeWriteRequest(() => parsePlatformTargetValue(name));
+      const scope = recoveryScope(raw);
+      const context = recoveryContext(raw);
+      const scriptTimeoutMs = normalizeWriteRequest(() => resolveScriptTimeoutMs(raw));
+      const action = await createActionContext('target.recover-config', raw);
+      const result = await runActionWithContext(action, () => recoverHostConfig({
+        target, scope, context, cwd, env, cliVersion, scriptTimeoutMs, expectedPath: raw.expectedPath,
+        yes: raw.yes, dryRun: raw.dryRun, apply: raw.apply,
+      }, { signal: action.signal, progress: options.operationProgress,
+        syncRuntime: recoveryRuntime(action, true, options.operationProgress) }));
+      writeJsonReceipt(io.stdout, result);
+      commandExitState.exitCode = publicExitCode(result, result.diagnostics.some(entry => entry.code === 'invalidArguments'));
+    });
   const targetIds = new Argument('[targets...]');
   targetIds.argChoices = [...PLATFORM_TARGETS];
   contextualCommand(targets.command('set').addArgument(targetIds))
@@ -3278,7 +3303,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const retryInvocation = (command: Command) => ({
     positionals: command.args, options: command.opts(), explicitJson: presentation.json,
   });
-  const configInterrupt = id === 'plugin.config.apply' || id === 'plugin.config.suggestions'
+  const configInterrupt = id === 'target.recover-config' || id === 'plugin.config.apply' || id === 'plugin.config.suggestions'
     || id === 'config.profile.apply' || id === 'config.profile.update' || id === 'config.profile.edit';
   const controlledInterrupt = configInterrupt || ['plugin.install', 'plugin.remove', 'plugin.sync',
     'dev.plugin.create', 'dev.plugin.validate', 'dev.plugin.remove', 'dev.plugin.status',

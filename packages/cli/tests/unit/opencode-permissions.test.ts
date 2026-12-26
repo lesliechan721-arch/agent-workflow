@@ -205,3 +205,9 @@ it('discloses an unverified secondary layer while preserving positively identifi
   expect(mergeOpenCodePermissions([requested], [], [layer, strict], 'linux').skipped)
     .toEqual([{ ...requested, reasonCode: 'permission-rule-conflict' }]);
 });
+
+it('reports the duplicate OpenCode field without disclosing the key', () => {
+  expect(() => parseOpenCodePermissionDocument('{"private-value":1,\n  "private-value":2}')).toThrow(expect.objectContaining({
+    line: 2, column: 3, reasonCode: 'hostConfigDuplicateKey', message: expect.not.stringContaining('private-value'),
+  }));
+});

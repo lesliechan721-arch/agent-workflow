@@ -3,12 +3,34 @@ import { projectReceipt } from '../../src/output/receipt-projection.js';
 import { commandResult, publicExitCode } from '../../src/output/public-result.js';
 import { renderPublicResult } from '../../src/output/render/views/index.js';
 import { publicDiagnostic } from '../../src/commands/public-lifecycle-result.js';
-import { configRecoveryActions, deriveReceiptRecoveryFrontier, inventoryRecoveryActions, projectPublicNextAction } from '../../src/lifecycle/recovery-advisor.js';
+import { configRecoveryActions, deriveReceiptRecoveryFrontier, deriveRecoveryFrontier, inventoryRecoveryActions, projectPublicNextAction } from '../../src/lifecycle/recovery-advisor.js';
 import { countStatusRoots, countStatusTargets, projectRootTarget } from '../../src/lifecycle/status-evaluator.js';
 import type { RecoveryReceipt, RecoveryTarget } from '../../src/recovery/receipt.js';
 import type { CatalogPublicationFailureOutcome } from '../../src/commands/catalog-publish.js';
 
 describe('public domain result projection', () => {
+  it.each([[2, 3, ':2:3'], [2, undefined, ':2'], [0, 3, ''], [2, Number.MAX_SAFE_INTEGER + 1, ':2']] as const)(
+    'publishes only safe host locations and one confirmed recovery for %s/%s', (line, column, suffix) => {
+      const path = '/work/.codex/config.toml';
+      const issue = { code: 'hostConfigInvalid', message: 'private-value', subject: { target: 'codex', scope: 'project' as const },
+        detail: { reasonCode: 'hostConfigSyntaxInvalid', path, format: 'toml' as const, line, column } };
+      const diagnostic = publicDiagnostic(issue, { pluginId: 'team/one' });
+      expect(diagnostic.subject).toEqual(issue.subject);
+      expect(diagnostic.detail).toEqual({ reasonCode: issue.detail.reasonCode, path, format: 'toml',
+        ...(suffix ? { line: 2 } : {}), ...(suffix === ':2:3' ? { column: 3 } : {}) });
+      const nextActions = projectPublicNextAction(deriveRecoveryFrontier({ diagnostics: ['one', 'two'].map(pluginId =>
+        ({ ...issue, subject: { ...issue.subject, pluginId } })) }));
+      expect(nextActions).toEqual([
+        expect.objectContaining({ kind: 'command', argv: ['aw', 'target', 'recover-config', 'codex', '--scope', 'project', '--apply'],
+          requiresConfirmation: true }),
+        expect.objectContaining({ kind: 'manual', message: expect.stringContaining(path + suffix) }),
+      ]);
+      const output = renderPublicResult(commandResult('plugin.status', {}, { status: 'blocked', diagnostics: [diagnostic], nextActions }));
+      expect(output).toContain('aw plugin status --context project.');
+      expect(output).toContain('Location: ' + path + suffix + '\n');
+      expect(output).not.toMatch(/private-value|scan location/u);
+    });
+
   it('offers an executable confirmation retry for a reclaimable cache preview', () => {
     const result = projectReceipt('cache.prune', {
       ok: true, dryRun: true, entries: [{ status: 'reclaimable' }], deleted: [],

@@ -9,12 +9,13 @@
 | 模块 | 职责与所有权 |
 | --- | --- |
 | `packages/cli/src/commands/ui.ts` | 解析 `aw ui` 参数（`--port`、`--cwd`、`--no-open`）、拦截非 TTY/CI（退出码 `3`）与 `--json`（退出码 `2`），并处理浏览器打开失败降级打印 |
-| `packages/cli/src/ui/server.ts` | 基于 `node:http` 监听 `127.0.0.1`、执行 Host/Origin/Bearer 鉴权、托管 `packages/cli/dist/web/` 静态资源与严格 CSP、维护单飞写护栏与 3 步优雅停服；对下列十类写操作按 `Accept: application/x-ndjson` 流式转发进度帧与终态 `result`/`error` 帧（前端断连仅停止响应发送，不强杀在途写子进程并保持写锁直到子进程自然退出） |
+| `packages/cli/src/ui/server.ts` | 基于 `node:http` 监听 `127.0.0.1`、执行 Host/Origin/Bearer 鉴权、托管 `packages/cli/dist/web/` 静态资源与严格 CSP、维护单飞写护栏与 3 步优雅停服；对下列写操作按 `Accept: application/x-ndjson` 流式转发进度帧与终态 `result`/`error` 帧（前端断连仅停止响应发送，不强杀在途写子进程并保持写锁直到子进程自然退出） |
 | `packages/cli/src/ui/cli-runner.ts` | 使用 `spawn(..., { detached: true, shell: false, windowsHide: true })` 流式收集子进程输出（合计上限 32 MiB）、提供 `runJsonStream` 边读取 `stderr` 边解析带 `protocol: 'aw.progress.v1'` 的 JSONL 进度帧（忽略非协议杂音，保持 `stdout` 仅收唯一 JSON 回执）、透传 `cwd`/stdin/`AbortSignal`，并在全平台隔离终端进程组信号（Windows 结合既有 Job helper 回收进程树） |
-| `packages/cli/src/ui/cli-routes.ts` | 将精确 `(method, path)` 读写白名单映射为单次 CLI 命令，涵盖插件生命周期、配置、目标、来源、配置方案（只读 `GET /api/profiles{,/:id}`、`POST /api/profiles/:id/{validate,config-view,suggestions,update/preview,apply/preview}` 与写入 `POST /api/profiles`、`POST /api/profiles/:id/{copy,update,apply}`、`PUT /api/profiles/:id`、`DELETE /api/profiles/:id`）及独立共享命令包同步（`POST /api/commands/:source/:name/sync{,/preview}`） |
+| `packages/cli/src/ui/cli-routes.ts` | 将精确 `(method, path)` 读写白名单映射为单次 CLI 命令，涵盖插件生命周期、配置、目标、来源、配置方案（只读 `GET /api/profiles{,/:id}`、`POST /api/profiles/:id/{validate,config-view,suggestions,update/preview,apply/preview}` 与写入 `POST /api/profiles`、`POST /api/profiles/:id/{copy,update,apply}`、`PUT /api/profiles/:id`、`DELETE /api/profiles/:id`）、Agent 配置恢复及独立共享命令包同步（`POST /api/commands/:source/:name/sync{,/preview}`） |
 | `packages/cli/src/ui/ui-state-store.ts` | `$AW_HOME/ui-state.json` 唯一写者；通过 `safe-fs` 原子替换写入，拒绝 symlink，损坏/非法时 fail-open 回退默认空态 |
 | `packages/cli/src/ui/fs-browse.ts` | 内置只读文件夹浏览器与仓库根校验：仅列出子目录名与 `.git`/`pnpm-workspace.yaml` 标记，绝不列出普通文件或读取文件内容 |
 | `packages/cli/src/ui/os-folder-picker.ts` | `POST /api/fs/pick-directory` 接受可选的 `prompt`、`initialDirectory`，返回 `PickDirectoryResult`。以 `shell: false` 调用 macOS 的 osascript、Windows 的 PowerShell 或 Linux 的 zenity/kdialog。进程内只允许一个选窗，120 秒超时、断连或停服时回收选窗进程 |
+| `packages/cli/src/ui/reveal-folder.ts` | 处理只读 `POST /api/targets/host-config/reveal-folder`，复用 `host-config-slots.ts` 的槽位表，核对路径和祖先链后无 shell 唤起系统文件管理器。只返回打开结果、路径与可选原因，不返回配置内容 |
 | `packages/cli/src/ui/browser-open.ts` | 按 OS 无 shell 唤起系统默认浏览器 |
 | `packages/web-ui/`（私有包 `@lesliechan721/aw-web-ui`） | React 19 + TypeScript + Vite + CSS Modules 前端；先构建至自身 `dist/`，再由 CLI `build` 复制到 `packages/cli/dist/web/` 随 `@lesliechan721/aw` 分发（不新增公开 npm 包） |
 
@@ -22,6 +23,7 @@
 
 - 插件生命周期与插件源变更使用 `POST /api/lifecycle/execute` 和 `POST /api/sources/execute`。
 - 目标设置与单插件排除或恢复使用 `POST /api/targets` 和 `POST /api/targets/exclusion`，各自追加 `/preview` 即可检查变更（只读）。
+- Agent 配置恢复使用只读 `POST /api/targets/host-config/recover/preview` 与单飞写入 `POST /api/targets/host-config/recover`。后者通过 NDJSON 转发备份、同步和核验进度，单次 CLI 调用在同一写锁内完成移出与定向同步。
 - 插件配置使用 `POST /api/plugins/:source/:name/config`（支持多层 `layers`）、同路径下的 `/purge`、`/apply` 和 `/reset`。补丁和清理均可追加 `/preview`，清理会删除该插件全部本机配置及密钥。
 - 配置方案切换、更新/编辑当前激活方案和独立共享命令包同步使用上表中的方案应用、更新、编辑与同步路由。
 
@@ -31,6 +33,7 @@
 - **前端密钥隔离与过期恢复**：前端首载从 `location.hash` 提取 `#token=` 写入当前标签同源 `sessionStorage`（按 `scheme + host + port` 隔离，F5 刷新保留、关闭标签销毁），随即通过 `history.replaceState` 清除地址栏 fragment。缺少密钥或复用固定端口遇 `401` 时，自动清除陈旧 token 并提示从终端重新打开或粘贴最新地址。
 - **HTTP 请求与响应防护**：所有 `/api/*` 路由强制校验单一 `Host`（仅 `127.0.0.1:<port>` 或 `localhost:<port>`）、可选精确 `Origin`（`http://127.0.0.1:<port>` 或 `http://localhost:<port>`）及经 `crypto.timingSafeEqual` 校验的 `Authorization: Bearer <sessionToken>`，不符返回 `401` 或 `403`。全部响应附 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；静态资源附严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`），禁止外网资源与内联脚本/样式。
 - **单飞写护栏与无状态确认**：进程内只允许 1 个在途写请求，并发写请求直接返回 `409 writeInProgress`；跨进程互斥继续由 CLI 的唯一 `AW_HOME` 写锁保证。生命周期与插件源变更固定走「无状态 `--dry-run` 预检 → 确认 → 真实执行」，后端不缓存确认票据；真实执行由 CLI 在锁内按实盘证据重验，现场漂移时原样透传 `blocked`/`stale` 诊断。
+- **Agent 配置文件定位**。预览、执行与打开所在文件夹共用同一定位规则。前端只用诊断 `subject` 指定的 Agent、全局或当前项目范围，以及 `detail.path` 识别文件。服务端按 Agent 和范围推导白名单路径，前端始终传 `expectedPath` 作一致性断言，失配即拒绝。当前项目必须传 `context: 'project'` 和经验证可用的 `projectRoot`。在已选项目中处理全局文件也传这两个字段，确保 Pi 相对配置路径与诊断同根。纯全局传 `context: 'user'`，不传项目根。
 - **敏感字段边界**：已存 `sensitive: true` 原文绝不离开 CLI/后端（读取使用 `valueState: 'configured'`、`effectiveValue: '[redacted]'` 与 `sourceLayer`）；用户新输入值仅经 loopback 请求体与 `plugin config patch --value-stdin` 的 stdin 管道短暂驻留内存，提交或取消后立即清零可变字节缓冲并释放引用，不进入 argv、日志或诊断。
 
 ## 3. 进程组隔离与 3 步优雅停服
@@ -56,6 +59,8 @@
 - **选择文件夹**。`FolderPickerField` 优先请求 `POST /api/fs/pick-directory`。取消保留原值，`409 pickerInProgress` 提示稍候，系统不可用时自动展开只读浏览器与手动输入。添加项目提交时仍由服务端核验仓库根。本地插件源可用 `allowAnyDirectory` 选择普通文件夹。
 - **客户端与命令**。`apiClient.ts` 统一处理会话、取消和错误。`GET /api/plugins/:source/:name` 与 `GET /api/sources` 在顶层返回 `commands: RecommendedCliCommand[]`。`RecommendedCommands` 按 `titleKey`、`descriptionKey` 展示用途和适用场景，支持复制完整命令。
 - **合并确认与进度**。`OperationProgressModal` 在同窗完成变更检查、操作和结果核对。手动弹窗与窗内重检期间顶部展示醒目加载条并保留「正在检查…」禁用态主按钮。L0 仅在低风险且检查明确免确认时直执行；L1 合入专属内容，未披露的额外高危影响在本窗高亮；L2 危险操作仅确认一次。局部目标受阻但存在可执行项（`proceedable: true`）时允许跳过受阻项继续并附直达处理入口。`humanizeEffects.ts` 提供双语影响和诊断说明，全站所有技术详情折叠块（`TechnicalDetails`）内置一键复制。支持流式响应的操作使用 `streamNdjson` 按操作标识消费初始清单与增量进度帧（含 `verifying`/`skipped`），默认由 `OperationProgressView` 展示友好总进度与实时动态，按插件分组明细收进折叠入口（已完成组自动折叠）；部分失败提供仅重试失败目标入口，断流提示刷新核对且禁止自动重放写请求。
+- **Agent 配置恢复**。插件页顶部、详情页受阻 Agent 行、一键同步受阻项与启动提醒共用文件身份。从顶层诊断和目标自身、绑定依赖的 `alignment.issues` 收集 `hostConfigInvalid`，按 Agent、范围和路径合并。同一 Agent 的全局和当前项目文件分别列出，交付行的物理位置不能决定重置范围。可读的安装清单和需求仅遇局部配置损坏或未启用 Agent 时，其余操作仍可用。读取失败、清单缺失、安装声明或偏好不可读时保留状态未知提示，文件提醒独立展示。诊断按错误码、Agent、范围、路径、原因码去重，只显示可靠的正整数行列号，受阻时保留按钮尚未覆盖的后续建议。
+- **恢复确认与后续同步**。用户可复制路径或打开所在文件夹，在外部修复后刷新。打开失败只在原处提示，仍可复制和恢复。「恢复配置」直接进入「备份并重置恢复」L2 确认，列出文件、报错位置和影响，突出全局重置的整机风险。默认 `apply: true`，仅自动重建 AW 条目，自定义设置、手工权限和 Pi 默认信任策略留在 `$AW_HOME` 的原文件备份中。结果可复制 `backupPath`。备份提交后同步受阻、需追加确认或未完成时，「继续同步」进入普通 `plugin.sync` 预览，保留首次备份路径，绝不重复隔离。移出后校验失败时展示可复制的 `retainedStagingPath`，提示先保全唯一副本，禁止直接重试。
 - **启动更新与异常提醒**。初始化与切换项目后，`useStartupUpdates` 对未关闭自动检查的源请求只读 `POST /api/sources/:id/check`（并发上限 2，源变更时中止旧检查并校验身份）。`StartupAttentionModal` 汇总插件源更新、可升级已安装插件（随依赖升级归并至所属主插件下）与已安装插件异常（排除有意的已排除与不支持项），在后台完成初始检查就绪后再弹出；点击「稍后处理」本会话不再重弹，并在插件页顶部保留提醒条。执行遇部分完成或失败后按最新摘要重建剩余项。
 
 ### 插件与 Agent 管理
@@ -111,6 +116,7 @@
 
 | 后果维度 | 简体中文标准表述 | English standard wording | 必须保留的区分 |
 | --- | --- | --- | --- |
+| Agent 配置恢复 | `复制路径` / `打开所在文件夹` / `恢复配置` / `备份并重置恢复` / `继续同步` | `Copy path` / `Open containing folder` / `Recover settings` / `Back up and reset` / `Continue sync` | 区分外部手修、备份重置与备份后的普通同步 |
 | 保存配置 vs 应用生效 | `仅保存` / `保存并生效` / `已保存，尚未生效` / `重试生效` | `Save only` / `Save & apply` / `Saved, not yet applied` / `Retry apply` | 保存成功后若应用失败，保留已保存配置，绝不回报为「保存失败」或「未修改」 |
 | 配置方案切换失败三态 | `已保存，部分未生效（重试生效）` / `配置半写中断（重新应用）` / `连接中断，未收到最终结果（刷新核对）` | `Saved, partially applied (Retry apply)` / `Interrupted mid-write (Reapply)` / `Connection lost before final result (Refresh & check)` | 严格区分全部已保存但刷新部分失败、写盘受控中断半写与无终态回执断流，断流不猜测半写结果 |
 | 清除单项设置（`unset`） | `清除此项设置 → 跟随通用设置 / 使用默认值 / 未设置 / 恢复后的设置无效（需修正）` | `Clear this setting → Uses shared settings / Uses default / Not set / Restored setting is invalid (needs fix)` | 明确展示清除后将恢复的设置，无法确认时提示核对，严禁笼统称「恢复默认」 |

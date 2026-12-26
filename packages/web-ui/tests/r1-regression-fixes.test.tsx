@@ -855,7 +855,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         statusUnreadable
         statusDiagnostics={[{ code: 'pluginIntentStateInvalid', severity: 'error', message: 'Intent file damaged.' }]}
         onRefreshStatus={vi.fn()}
-        onOpenDetail={vi.fn()}
+        onOperation={vi.fn()} onOpenDetail={vi.fn()}
         onCheckUpdates={vi.fn()}
         onSyncAll={vi.fn()}
 
@@ -878,7 +878,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         statusUnreadable
         statusDiagnostics={[{ code: 'pluginIntentStateInvalid', severity: 'error', message: 'Intent file damaged.' }]}
         onRefreshStatus={vi.fn()}
-        onOpenDetail={vi.fn()}
+        onOperation={vi.fn()} onOpenDetail={vi.fn()}
         onCheckUpdates={vi.fn()}
         onSyncAll={vi.fn()}
 

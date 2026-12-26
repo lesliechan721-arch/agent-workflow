@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createLifecycleData, receiptResult } from '../../src/commands/public-lifecycle-result.js';
-import { deriveReceiptRecoveryFrontier, deriveStatusRecoveryFrontier, projectPublicNextAction } from '../../src/lifecycle/recovery-advisor.js';
+import { deriveReceiptRecoveryFrontier, deriveRecoveryFrontier, deriveStatusRecoveryFrontier, projectPublicNextAction } from '../../src/lifecycle/recovery-advisor.js';
 import { projectProviderAssessment, projectRootTarget } from '../../src/lifecycle/status-evaluator.js';
 import type { RecoveryReceipt, RecoveryTarget } from '../../src/recovery/receipt.js';
 
@@ -91,5 +91,23 @@ describe('skipped product recovery', () => {
       status: 'success', nextActions: [inspect, sync('user', 'team/a')],
     });
     expect(deriveReceiptRecoveryFrontier(receipt)).toEqual([]);
+  });
+
+  it('never suggests unsupported --target flags on aw plugin status in manual project recovery hints', () => {
+    const syncHint = projectPublicNextAction(deriveRecoveryFrontier({
+      roots: [{ position: { pluginId: 'team/a', agent: 'codex', scope: 'project', kind: 'exact-project' }, causes: [] }],
+    }));
+    const rebuildHint = projectPublicNextAction(deriveRecoveryFrontier({
+      roots: [{ position: { pluginId: 'team/a', agent: 'codex', scope: 'project', kind: 'exact-project' }, causes: [], mode: 'rebuild' }],
+    }));
+    const opencodeHint = projectPublicNextAction(deriveRecoveryFrontier({
+      diagnostics: [{ code: 'permissionRelatedProjectUpdateIncomplete', subject: { target: 'opencode', scope: 'project' },
+        detail: { reasonCode: 'permissionRelatedProjectUpdateIncomplete', path: '/project/opencode.json' } }],
+    }));
+    for (const actions of [syncHint, rebuildHint, opencodeHint]) {
+      expect(actions).toEqual([{ kind: 'manual', message: expect.stringContaining('aw plugin status --context project') }]);
+      expect(actions[0]!.kind === 'manual' ? actions[0]!.message : '')
+        .not.toMatch(/aw plugin status(?:(?!\bor\b|\bbefore\b|\bthen\b)[^.\n])*--target/u);
+    }
   });
 });

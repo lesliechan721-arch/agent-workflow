@@ -257,3 +257,13 @@ it('only reviews configured Global approval candidates and never infers a live d
   expect(invalid.permissionReadFailures).toContain(global);
   expect(invalid.affectedPermissions.filter(({ platform }) => platform === 'antigravity')).toEqual([]);
 });
+
+it('rejects invalid UTF-8 in a host file before permission edits and locates forbidden JSON comments', async () => {
+  const { layout } = getCurrentSourceTestIsolation();
+  const file = path.join(layout.fixtureCwd, 'settings.json');
+  await fs.writeFile(file, Buffer.concat([Buffer.from('{"key":"'), Buffer.from([255]), Buffer.from('"}')]));
+  await expect(readPermissionHost(file)).rejects.toMatchObject({ reasonCode: 'hostConfigEncodingInvalid' });
+  expect(() => parseAntigravityPermissionDocument('{\n  // private-value\n}')).toThrow(expect.objectContaining({
+    line: 2, column: 3, reasonCode: 'hostConfigSyntaxInvalid', message: expect.not.stringContaining('private-value'),
+  }));
+});

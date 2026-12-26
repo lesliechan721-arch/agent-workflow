@@ -49,7 +49,22 @@ const messages: Record<string, string> = {
   dynamicExpectationUnconfirmed: 'The required dynamic output could not be verified.',
   outputsRetainedRequirements: 'Requirements were retained. A later sync can deploy these outputs again.',
   stateInventoryFailed: 'The local output inventory is incomplete. Inspect the detected location before recovery.',
+  hostConfigInvalid: 'The host configuration is invalid. Repair the file or back it up and reset it to rebuild AW entries.',
+  hostConfigNotCorrupted: 'The host configuration is valid. Leave it in place and check plugin status again.',
+  hostConfigPathMismatch: 'The host configuration path has changed. Check plugin status in the intended context before recovering.',
 };
+
+export function uniqueLifecycleDiagnostics(entries: readonly Diagnostic[]): Diagnostic[] {
+  const unique = new Map<string, Diagnostic>();
+  for (const entry of entries) {
+    const { code, subject, detail } = entry;
+    const key = code === 'hostConfigInvalid' && detail?.path
+      ? JSON.stringify([code, subject?.target, subject?.scope, detail.path]) : JSON.stringify(entry);
+    const prior = unique.get(key);
+    if (!prior || prior.severity !== 'error' && entry.severity === 'error') unique.set(key, entry);
+  }
+  return [...unique.values()];
+}
 
 export function publicDiagnostic(value: RecoveryDiagnostic | string, subject?: Diagnostic['subject'], severity: Diagnostic['severity'] = 'error'): Diagnostic {
   const code = typeof value === 'string' ? value : value.code;
@@ -58,6 +73,10 @@ export function publicDiagnostic(value: RecoveryDiagnostic | string, subject?: D
     && !/(?:\/(?:Users|home|tmp|private|var)\/|[A-Za-z]:[\\/])/u.test(sourceMessage)
     ? safePublicMessage(sourceMessage, code) : undefined;
   let detail = typeof value === 'string' ? undefined : safeRecoveryDetail(value.detail);
+  if (code === 'hostConfigInvalid') {
+    const { target, scope } = (typeof value !== 'string' && value.subject) || subject || {};
+    return { code, severity: 'error', message: messages.hostConfigInvalid!, subject: { target, scope }, ...(detail ? { detail } : {}) };
+  }
   const combinedSubject: NonNullable<Diagnostic['subject']> = { ...(typeof value !== 'string' && value.pluginId ? { pluginId: value.pluginId } : {}),
     ...(typeof value !== 'string' ? value.subject : {}), ...subject };
   if (code === 'permissionRelatedProjectUpdated' && typeof value !== 'string') {

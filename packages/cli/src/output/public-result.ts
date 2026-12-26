@@ -1,4 +1,4 @@
-import type { CommandResult, NextAction } from '../ui/ui-contract.js';
+import type { CommandResult, Diagnostic, NextAction } from '../ui/ui-contract.js';
 import type { CommandProducerResult } from '../types.js';
 import { redactString } from './redact.js';
 import type { PublicResultCommandId } from './public-command-ids.js';
@@ -7,6 +7,11 @@ import type { CommandManagementResult } from '../commands/managed-commands.js';
 export type { CommandResult, CommandStatus, Confirmation, ConfirmationEffect, Diagnostic, NextAction, PermissionRuleChange } from '../ui/ui-contract.js';
 export type { RenderOptions } from './render/terminal.js';
 export const CLI_OUTPUT_SCHEMA_VERSION = 2;
+
+export function diagnosticLocation({ path, line, column }: NonNullable<Diagnostic['detail']>): string | undefined {
+  if (!path || !line || line < 1 || !Number.isSafeInteger(line)) return path;
+  return path + ':' + line + (column && column > 0 && Number.isSafeInteger(column) ? ':' + column : '');
+}
 
 export type PublicCommandProducerResult = Omit<CommandProducerResult, 'errors' | 'recoveryActions'> & { blockerCodes: string[] };
 

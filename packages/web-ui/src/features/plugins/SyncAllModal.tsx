@@ -15,7 +15,7 @@ type Props = Omit<ComponentProps<typeof OperationProgressModal>, 'operation'> & 
   summaries: readonly PluginSummaryView[];
   activeContext: ActiveWorkContextRef;
   updates: SourceUpdate[];
-  onResolve: (pluginId: string, code?: string) => void;
+  onResolve: NonNullable<ComponentProps<typeof OperationProgressModal>['onResolve']>;
   project?: string;
 };
 

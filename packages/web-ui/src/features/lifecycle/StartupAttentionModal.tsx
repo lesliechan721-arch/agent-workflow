@@ -6,7 +6,7 @@ import type { ActiveWorkContextRef, LifecycleRequest, OperationProgressFrame, Ui
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
 import { needsRepair, updateSummary, type Attention } from './attention.ts';
 import { canProceed, failedRequests, failureCount, lifecycleBatch, type Receipt } from './lifecyclePlan.ts';
-import { BlockedTargets, CleanupLinks, Diagnostics, EffectReview, TechnicalDetails } from './OperationFeedback.tsx';
+import { BlockedTargets, CleanupLinks, type ResolveIssue, EffectReview, TechnicalDetails } from './OperationFeedback.tsx';
 import { CheckingBar, OperationProgressView, recordProgress } from './OperationProgressView.tsx';
 import ui from './OperationProgressModal.module.css';
 import styles from './StartupAttentionModal.module.css';
@@ -33,7 +33,7 @@ interface Props {
   onActivated: (sourceId: string) => void;
   onBusyChange: (busy: boolean) => void;
   onRefresh: () => Promise<{ attention: Attention; updates: SourceUpdate[] } | undefined>;
-  onResolve: (pluginId: string, code?: string) => void;
+  onResolve: (issue: ResolveIssue) => void;
   onClose: () => void;
 }
 
@@ -259,8 +259,7 @@ export function StartupAttentionModal({
       </div>
       <CleanupLinks items={available.cleanup} locale={locale} onResolve={onResolve} />
       {(outcome ? [outcome] : previews).map((receipt, i) => <BlockedTargets key={i} pluginDisplayNames={displayNames}
-        data={receipt.result.data} locale={locale} onResolve={onResolve} />)}
-      {outcome && <Diagnostics items={outcome.result.diagnostics} locale={locale} />}
+        result={receipt.result} locale={locale} onResolve={onResolve} />)}
       <EffectReview locale={locale} effects={previews.flatMap(r => r.result.data.confirmation?.effects ?? [])}
         disclosed={sources ? ['changeSource'] : ['upgradePlugin']} />
     </>}
