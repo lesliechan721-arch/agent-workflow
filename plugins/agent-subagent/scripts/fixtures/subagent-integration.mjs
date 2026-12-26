@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { fixtureCommandHost, pluginBinding } from './managed-adapter.mjs';
@@ -134,9 +135,33 @@ async function start(frame) {
     await fs.mkdir(path.dirname(observed.scratchFile), { recursive: true });
     await fs.writeFile(observed.scratchFile, scenario.scratchText, { mode: 0o600 });
   }
-  backend = spawn(process.execPath, ['-e', "setTimeout(()=>process.exit(4),Number(process.argv[1]));process.on('message',()=>process.exit(0));process.on('disconnect',()=>process.exit(0))", String(scenario.backendLifetimeMs ?? (process.platform === 'win32' ? 900000 : 90000))],
+  if (finishing) return;
+  backend = spawn(process.execPath, ['-e', "setTimeout(()=>process.exit(4),Number(process.argv[1]));process.on('message',()=>process.exit(0));process.on('disconnect',()=>process.exit(0));process.send('ready')", String(scenario.backendLifetimeMs ?? (process.platform === 'win32' ? 900000 : 90000))],
     { env: process.env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: false });
   backendExit = new Promise((resolve) => backend.once('close', resolve));
+  await new Promise((resolve, reject) => {
+    function cleanup() {
+      backend.off('message', onReady);
+      backend.off('error', onFailure);
+      backend.off('exit', onFailure);
+      backend.off('close', onFailure);
+    }
+    function onReady(message) {
+      if (message !== 'ready') return;
+      cleanup();
+      resolve();
+    }
+    function onFailure(error) {
+      cleanup();
+      if (finishing) return resolve();
+      reject(error instanceof Error ? error : new Error('Backend exited before ready'));
+    }
+    backend.on('message', onReady);
+    backend.once('error', onFailure);
+    backend.once('exit', onFailure);
+    backend.once('close', onFailure);
+  });
+  if (finishing) return;
   observed.backendPid = backend.pid;
   await fs.writeFile(root + '/observed.json', JSON.stringify(observed));
   await phase('backendStarted');
@@ -444,12 +469,29 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
   async function clock(roles, { stepMs, now = Date.now() } = {}) {
     const file = path.join(directory, `clock-${++nextClock}.json`);
     const origin = now; const settings = { roles, now: origin, ...(stepMs ? { stepMs } : {}) };
-    await fs.writeFile(file, JSON.stringify(settings));
+    async function publish(failObservation) {
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      try {
+        await fs.writeFile(temporary, JSON.stringify({ ...settings, failObservation }));
+        for (let attempt = 0; ; attempt++) {
+          try { await fs.rename(temporary, file); return; }
+          catch (error) {
+            if (!windows || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 5) throw error;
+            await sleep(20 * 2 ** attempt);
+          }
+        }
+      } catch (error) {
+        await fs.rm(temporary, { force: true }).catch(() => {});
+        throw error;
+      }
+    }
+    await publish();
     const acknowledgements = async () => Promise.all((await fs.readdir(directory)).filter((name) => name.startsWith(path.basename(file) + '.') && name.endsWith('.ack'))
       .map(async (name) => JSON.parse(await fs.readFile(path.join(directory, name), 'utf8'))));
     return { origin, environment: { NODE_OPTIONS: `--no-warnings --import=${pathToFileURL(clockPreload).href}`, FIXTURE_CLOCK_FILE: file }, acknowledgements,
       async advance(milliseconds, { failObservation } = {}) {
-        settings.now += milliseconds; await fs.writeFile(file, JSON.stringify({ ...settings, failObservation }));
+        settings.now += milliseconds;
+        await publish(failObservation);
         if (roles.includes('worker')) await eventually(async () => (await acknowledgements()).some((value) => value.role === 'worker' && value.now === settings.now), 'worker clock acknowledgement');
         phase('simulatedClockAdvance', { simulatedElapsedMs: settings.now - origin });
       } };

@@ -1,7 +1,9 @@
 import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { fixture, eventually, testTimeoutMs, blocks, field, successful } from './fixtures/subagent-integration.mjs';
 
 // Test Value Gate: referenced environment values stay redacted after the
@@ -168,6 +170,34 @@ test('run mirrors keep short answers inline, including after a separate wait', {
   assert.deepEqual(blocks(explicit.stdout, 'FINAL'), []);
   assert.equal(field(explicit.stdout, 'path'), undefined);
   assert.equal(explicit.report, answer);
+});
+
+// Start real descendants between open and the first byte of each clock update.
+// Only the CLI should use the clock, even when a backend has the same argument.
+test('clock advances expose complete snapshots only to participating descendants', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const clock = await f.clock(['read'], { now: 1000 });
+  const env = { ...f.environment, ...clock.environment };
+  const probe = (entry, extraEnv = {}) => promisify(execFile)(
+    process.execPath,
+    ['-e', 'console.log(Date.now())', entry, 'read'],
+    { env: { ...env, ...extraEnv }, signal: t.signal },
+  );
+  const missingClockBackend = await probe('backend.mjs', { FIXTURE_CLOCK_FILE: path.join(f.directory, 'missing-clock.json') });
+  assert.ok(Number(missingClockBackend.stdout) > 2000);
+  const writeFile = fs.writeFile;
+  const readings = [];
+  t.mock.method(fs, 'writeFile', (file, data, options) => writeFile(file, (async function* () {
+    const backend = await probe('backend.mjs');
+    const caller = await probe('subagent.mjs');
+    readings.push(Number(caller.stdout));
+    assert.ok(Number(backend.stdout) > 2000);
+    yield data;
+  })(), options), { times: 2 });
+  await clock.advance(100);
+  await clock.advance(100);
+  assert.deepEqual(readings, [1000, 1100]);
+  assert.deepEqual((await clock.acknowledgements()).map(({ now }) => now).sort((a, b) => a - b), readings);
 });
 
 // A live adapter must survive isolated observer failures, but three in a row
