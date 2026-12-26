@@ -1,24 +1,50 @@
 import path from 'node:path';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { ensure, EvalError, json, safePath, segment } from '../common.js';
-import type { Grade } from '../grader/index.js';
+import { nonEmptyName, resolveCellLabels, type Grade } from '../grader/index.js';
+import type { Plan } from '../plan/index.js';
+import { optionalJson } from '../runner/progress.js';
 import type { ResolvedSuite } from '../suite/index.js';
 import { assertAnonymous, checkedPath, type Comparison, type RevealMap } from '../compare/index.js';
 import type {
   GradeComparisonFlip, AnonymousComparisonPair, AnonymousComparisonSummary, BlindComparisonReport, ComparisonItem,
   CompareBreakdownDimension, CompareBreakdownRow, RevealedSide,
 } from '../types.js';
-import { bool, content, integer, list, nonNegativeNumber, one, shape, string, unique } from '../validate.js';
+import { bool, content, integer, isRecord, list, nonNegativeNumber, one, shape, string, unique } from '../validate.js';
 
 export async function loadGrade(root: string, id: string): Promise<Grade> {
-  const grade = await json<Grade>(await safePath(root, 'grades/' + segment(id) + '/grade.json'));
+  const { cellLabels: stored, ...grade } = await json<Grade>(await safePath(root, 'grades/' + segment(id) + '/grade.json'));
   ensure(grade.gradeId === id, 'grade identity');
-  return { ...grade, resolvedJudges: grade.resolvedJudges ?? [] };
+  const labels = isRecord(stored) ? Object.entries(stored).filter(([, label]) => nonEmptyName(label)) : [];
+  // Old archives may contain only grades. An unusable plan must not prevent reading them.
+  const cellLabels = labels.length ? Object.fromEntries(labels) : resolveCellLabels(
+    await optionalJson<Pick<Plan, 'cells' | 'variants' | 'targets'>>(root, 'plan.snapshot.json').catch(() => undefined),
+  );
+  return { ...grade, resolvedJudges: grade.resolvedJudges ?? [], ...(cellLabels && { cellLabels }) };
+}
+
+function caseTitles(...grades: Grade[]): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const grade of grades) {
+    if (!Array.isArray(grade.cases)) continue;
+    for (const item of grade.cases) {
+      if (!nonEmptyName(item?.caseKey) || !nonEmptyName(item.title)) continue;
+      const { caseKey, title } = item;
+      const separator = caseKey.indexOf('::');
+      if (separator >= 0 && title !== caseKey && title !== caseKey.slice(separator + 2)) titles.set(caseKey, title);
+    }
+  }
+  return titles;
+}
+
+function ownLabel(labels: Grade['cellLabels'], id: string): string | undefined {
+  return labels && Object.hasOwn(labels, id) ? nonEmptyName(labels[id]) : undefined;
 }
 
 export function gradeFlips(base: Grade, current: Grade): GradeComparisonFlip[] {
   const key = ({ caseKey, cellId, attempt }: Grade['trials'][number]) => JSON.stringify([caseKey, cellId, attempt]);
   const before = new Map(base.trials.map(row => [key(row), row]));
+  const titles = caseTitles(base, current);
   const flips: GradeComparisonFlip[] = [];
   for (const row of current.trials) {
     const old = before.get(key(row));
@@ -31,7 +57,12 @@ export function gradeFlips(base: Grade, current: Grade): GradeComparisonFlip[] {
       statuses.delete(id);
     }
     changedCheckIds.push(...statuses.keys());
-    flips.push({ caseKey, cellId, attempt, trialPath, fromStatus: old.status, toStatus: row.status, changedCheckIds });
+    const cellLabel = ownLabel(current.cellLabels, cellId) ?? ownLabel(base.cellLabels, cellId);
+    const caseTitle = titles.get(caseKey);
+    flips.push({
+      caseKey, cellId, attempt, trialPath, fromStatus: old.status, toStatus: row.status, changedCheckIds,
+      ...(cellLabel && { cellLabel }), ...(caseTitle && { caseTitle }),
+    });
   }
   return flips;
 }
@@ -265,6 +296,9 @@ export async function runComparisonDirectory(runDir: string, id: string | undefi
 }
 
 export function terminalTable(grade: Grade): string {
+  const titles = caseTitles(grade);
+  const display = (id: string, name?: string) => name ? `${name} (${id})` : id;
+  const cellName = (id: string) => display(id, ownLabel(grade.cellLabels, id));
   const itt = grade.summary.primaryMetric === 'itt';
   const costs = grade.summary.costUsd != null || grade.summary.estimatedCostUsd != null;
   const money = (value: number | null) => value == null ? '—' : String(value);
@@ -285,7 +319,7 @@ export function terminalTable(grade: Grade): string {
     const valid = rate(s.validPassRate, s.c, s.n);
     lines.push(
       [
-        id,
+        cellName(id),
         targets.get(id) ?? '—',
         itt ? intention : valid,
         rate(s.completionRate, s.completedCount, s.plannedCount),
@@ -310,7 +344,9 @@ export function terminalTable(grade: Grade): string {
   for (const trial of grade.trials) {
     for (const check of trial.checks) {
       if (check.kind === 'judge-rubric' && check.status === 'error')
-        lines.push([trial.cellId, trial.caseKey, check.id, check.code, check.diagnostic].filter(Boolean).join('\t'));
+        lines.push([
+          cellName(trial.cellId), display(trial.caseKey, titles.get(trial.caseKey)), check.id, check.code, check.diagnostic,
+        ].filter(Boolean).join('\t'));
     }
   }
   return lines.join('\n');

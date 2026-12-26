@@ -2,11 +2,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
 import { ensure, envValue, EvalError, noLinks, publishPrivateJson, segment } from '../common.js';
-import { sensitiveConfigKey, sensitiveText } from '../secrets.js';
+import { redactCredentials, sensitiveConfigKey, sensitiveText } from '../secrets.js';
 import {
   agent,
   bool,
   dict,
+  isRecord,
   list,
   one,
   parseAgent,
@@ -83,15 +84,24 @@ const configured = (label: boolean) => (input: unknown) => {
   ensure(!ref.acpPreset || ref.driver === 'acp', 'preset');
 };
 
+const configExpectation = 'Expected a valid aw.eval-config.v1 file';
 function invalidConfig(): never {
-  throw new EvalError('invalidConfig', 'Expected a valid aw.eval-config.v1 file.', 3);
+  throw new EvalError('invalidConfig', configExpectation + '.', 3);
+}
+
+function hasConfigVersion(input: unknown): boolean {
+  return isRecord(input) && Object.hasOwn(input, 'schemaVersion') && input.schemaVersion === 'aw.eval-config.v1';
 }
 
 export function parseUserConfig(input: unknown): EvalUserConfigV1 {
   try {
     return validateConfig(input);
   } catch (e) {
-    if (e instanceof EvalError && e.code === 'sensitiveConfigRejected') throw e;
+    // Even a credential rejection would disclose something about an unrelated file.
+    if (!(e instanceof EvalError) || !hasConfigVersion(input)) return invalidConfig();
+    if (e.code === 'sensitiveConfigRejected') throw e;
+    if (e.code === 'invalidArguments')
+      throw new EvalError('invalidConfig', configExpectation + ': ' + redactCredentials(e.message), 3);
     return invalidConfig();
   }
 }
@@ -100,6 +110,8 @@ export function parseUserConfig(input: unknown): EvalUserConfigV1 {
 // with the same schema while preserving their argument diagnostics.
 function validateConfig(input: unknown): EvalUserConfigV1 {
   checkSensitive(input);
+  // Never enumerate unknown fields in diagnostics for an unrelated JSON file.
+  if (!hasConfigVersion(input)) return invalidConfig();
   shape({
     schemaVersion: one('aw.eval-config.v1'),
     'defaultJudge?': (v) => (typeof v === 'string' ? string(v) : configured(false)(v)),

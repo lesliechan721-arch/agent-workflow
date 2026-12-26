@@ -572,7 +572,9 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
     - `passPowerK = C(c, k) / C(n, k)`
   - 汇总附 `judgeOverride?`、`resolvedJudges`、`userSimulator?`、`eligibleCases`、`totalCases`（`eligibleCases === 0` 时跨题均值输出 `null`）、`shortCircuitedCount`、`unscoredCount`、`errorCount`、`medianDurationMs`、`hostShared` 与三账分离用量（`usage.subject` / `usage.grader` / `usage.userSimulator`；`regrade` 复用冻结 `usage.userSimulator` 且新增模拟调用恒为 `0`）。
 - **读取冻结评分**。运行 `aw dev eval report <run-dir> --json` 读取 `grade.json`，无需重跑模型。默认选择 `v1`，没有 `v1` 时选 `createdAt` 最新的版本，或传 `--grade <id>` 指定版本。旧记录缺少 `resolvedJudges` 时返回空数组。
+  - `run`、`regrade` 和 `report` 的 `Grade` 顶层可附 `cellLabels`（按 `cellId` 索引）。优先用组合的 `label`，其次用“变体标签 / 目标标签”。仅一侧有标签时，另一侧有多个选项才补其 ID。三者均未配置标签时省略该项，映射为空时省略整个字段。`loadGrade` 从 `plan.snapshot.json` 为旧评分补全名称，仅归档 `grades/` 或快照损坏时跳过，不改写归档。
   - `report` 和正式 `regrade` 指定 `--compare-grade <base-id>` 时，JSON 在当前评分上附加基线评分 `compareGrade` 及 Trial 级翻判明细 `flips: GradeComparisonFlip[]`（每项含 `caseKey`、`cellId`、`attempt`、`trialPath?`、`fromStatus`、`toStatus`、`changedCheckIds`）。不传 `--json` 时以终端表展示评分、脱敏评判诊断与 `warnings`。
+  - `flips` 仅在有真实标签或用例标题时分别附加 `cellLabel`、`caseTitle`，优先采用当前评分，其次采用基线。终端表和评判错误行按 `白话名 (内部ID)` 显示，缺少名称时只显示 ID。与 `caseId` 或 `caseKey` 相同的标题视为无标题。
   - Agent 结合结构化结果与冻结证据说明结论、关键异常和依据。盲评按下节的匿名边界取证。
 
 ### 6.7 单/跨运行匿名双盲对比（`compare`）与 `--no-reveal` 纯盲导出

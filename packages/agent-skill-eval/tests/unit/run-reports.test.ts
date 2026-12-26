@@ -2,8 +2,63 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import { runPlan, regrade, loadGrade, terminalTable } from '../../src/index.js';
+import { gradeFlips } from '../../src/report/index.js';
 import * as runtime from '@lesliechan721/aw-process-runtime';
 import { temp, plan, fake, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
+
+it('loads grades-only archives and backfills old grades only from usable snapshots', async () => {
+  const root = await temp();
+  await fs.mkdir(path.join(root, 'grades/v1'), { recursive: true });
+  const grade = { gradeId: 'v1', cells: { c: {} }, trials: [], cases: [] };
+  const file = 'grades/v1/grade.json';
+  await write(root, file, grade);
+  const load = () => loadGrade(root, 'v1');
+  expect(await load()).not.toHaveProperty('cellLabels');
+  const snapshot = 'plan.snapshot.json';
+  await fs.writeFile(path.join(root, snapshot), '{');
+  expect(await load()).not.toHaveProperty('cellLabels');
+  const cells = [{ id: 'c', variant: 'a', target: 't' }];
+  const variants = [{ id: 'a', label: '启用' }];
+  for (const targets of [undefined, [], [null]]) {
+    await write(root, snapshot, { cells, variants, targets });
+    expect(await load()).not.toHaveProperty('cellLabels');
+  }
+  await write(root, snapshot, { cells, variants, targets: [{ id: 't' }] });
+  expect((await load()).cellLabels).toStrictEqual({ c: '启用' });
+  await write(root, snapshot, { cells, variants, targets: [{ id: 't' }, { id: 'other' }] });
+  expect((await load()).cellLabels).toStrictEqual({ c: '启用 / t' });
+  const targets = [{ id: 't', label: '快速' }];
+  await write(root, snapshot, { cells, variants: [{ id: 'a' }], targets });
+  expect((await load()).cellLabels).toStrictEqual({ c: '快速' });
+  await write(root, snapshot, { cells, variants: [{ id: 'a' }, { id: 'b' }], targets });
+  expect((await load()).cellLabels).toStrictEqual({ c: 'a / 快速' });
+  expect(JSON.parse(await fs.readFile(path.join(root, file), 'utf8'))).toStrictEqual(grade);
+  await write(root, file, { ...grade, cellLabels: { c: '冻结名称', bad: 42 } });
+  expect((await load()).cellLabels).toStrictEqual({ c: '冻结名称' });
+});
+
+it('keeps bare IDs without names and prefers real current names over baseline names in flips', async () => {
+  const cwd = await fixture();
+  const first = await localRun(cwd, [{
+    id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+  }]);
+  const grade = await loadGrade(path.join(cwd, 'run'), 'v1');
+  expect(first).not.toHaveProperty('cellLabels');
+  expect(grade).not.toHaveProperty('cellLabels');
+  expect(terminalTable(grade).split('\n')[1].split('\t')[0]).toBe('plain__toy');
+  const current = { ...grade, trials: [{ ...grade.trials[0], status: 'failed' as const, checks: [] }] };
+  const flip = {
+    caseKey: 'demo::one', cellId: 'plain__toy', attempt: 1, trialPath: grade.trials[0].trialPath,
+    fromStatus: 'passed', toStatus: 'failed', changedCheckIds: ['clean'],
+  };
+  const base = { ...grade, cases: [{ ...grade.cases[0], title: 'demo::one' }] };
+  expect(gradeFlips(base, current)).toStrictEqual([flip]);
+  const named = { ...base, cellLabels: { plain__toy: '原组合' }, cases: [{ ...grade.cases[0], title: '原题' }] };
+  expect(gradeFlips(named, current)).toStrictEqual([{ ...flip, cellLabel: '原组合', caseTitle: '原题' }]);
+  expect(gradeFlips(named, {
+    ...current, cellLabels: { plain__toy: '新组合' }, cases: [{ ...grade.cases[0], title: '新题' }],
+  })).toStrictEqual([{ ...flip, cellLabel: '新组合', caseTitle: '新题' }]);
+});
 
 it.skipIf(process.platform === 'win32')(
   'keeps OAuth paths and identity intact while scrubbing auth and provider credentials from evidence and report JSON',
@@ -307,7 +362,12 @@ it('reports scrubbed ACP failures from handshake through prompt and early exit',
     ...rubric, id: 'judge' + i,
     judge: { driver: 'acp', model: 'new', acpCommand: [process.execPath, fake, method === 'early-exit' ? method : 'fail-' + method] },
   }));
-  const grade = await localRun(cwd, [{ id: 'bad', prompt: 'go', checks }], { grader: { allowUnrestrictedJudge: true } });
+  const grade = await localRun(cwd, [{ id: 'bad', title: '评判异常', prompt: 'go', checks }], {
+    variants: [{ id: 'plain', label: '普通版', subject: { kind: 'none' } }], grader: { allowUnrestrictedJudge: true },
+  });
+  const table = terminalTable(grade);
+  expect(table.split('\n')[1].split('\t')[0]).toBe('普通版 (plain__toy)');
+  expect(table).toContain('\n普通版 (plain__toy)\t评判异常 (demo::bad)\tjudge0\tjudgeFailed');
   for (const [index, check] of grade.trials[0].checks.entries()) {
     expect(check).toMatchObject({ status: 'error', code: 'judgeFailed' });
     expect(check.diagnostic).toContain('provider refused');

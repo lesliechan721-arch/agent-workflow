@@ -1,6 +1,7 @@
 import { CONFIGURED_ACP_PRESETS, EVAL_TIERS, type EvalTier } from './types.js';
 import type { AcpPresetId, EvalAgentRef, EvalSessionRequest } from './types.js';
-import { ensure } from './common.js';
+import { ensure, EvalError } from './common.js';
+import { sensitiveConfigKey } from './secrets.js';
 
 type Rule = (input: unknown) => unknown;
 export const string: Rule = (x) => ensure(typeof x === 'string' && x.trim() && !x.includes('\0'), 'string');
@@ -19,32 +20,61 @@ export function parseTier(input: unknown): EvalTier {
   return input as EvalTier;
 }
 
+const credentialKey = /AIza[\w-]{12,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-|eyJ[\w-]{10,}|glpat-|npm_|pypi-/i;
+
+function safeKey(key: string): string {
+  // sensitiveConfigKey also checks sensitiveText. Opaque tokens may have neither a name nor a known prefix.
+  return /^[a-zA-Z0-9._/@:-]{1,64}$/.test(key) && !sensitiveConfigKey(key) &&
+    !credentialKey.test(key) && !/[\w-]{33,}/.test(key) ? key : '[<redacted-key>]';
+}
+
+// Keep the separator on each part so paths compose through custom rules that call other validators.
+class FieldError extends EvalError {
+  constructor(readonly path: string, readonly reason: string) {
+    super('invalidArguments', `Invalid field ${path.replace(/^\./, '')} (${reason})`, 2);
+  }
+}
+
+function validateChild(rule: Rule, value: unknown, path: string): void {
+  try {
+    rule(value);
+  } catch (e) {
+    if (e instanceof FieldError) throw new FieldError(path + e.path, e.reason);
+    if (!(e instanceof EvalError && e.code === 'invalidArguments')) throw e;
+    // Suite unions check their discriminator before entering a branch's shape.
+    if (isRecord(value)) {
+      if (path === '.interaction') path += '.mode';
+      if (path === '.stopPolicy') path += '.kind';
+    }
+    throw new FieldError(path, e.message.replace(/^Invalid /, ''));
+  }
+}
+
 export const list =
   (rule: Rule, min = 0): Rule =>
   (x) => {
-    ensure(Array.isArray(x) && x.length >= min, 'list');
-    x.forEach((value) => rule(value));
+    ensure(Array.isArray(x) && x.length >= min, min > 0 ? 'non-empty list' : 'list');
+    x.forEach((value, index) => validateChild(rule, value, `[${index}]`));
   };
 export const dict =
   (rule: Rule): Rule =>
   (x) => {
-    ensure(x && typeof x === 'object' && !Array.isArray(x), 'object');
-    Object.values(x).forEach((value) => rule(value));
+    ensure(isRecord(x), 'object');
+    for (const [key, value] of Object.entries(x)) validateChild(rule, value, '.' + safeKey(key));
   };
 export const shape =
   (rules: Record<string, Rule>): Rule =>
   (x) => {
-    ensure(x && typeof x === 'object' && !Array.isArray(x), 'object');
-    const obj = x as Record<string, unknown>;
-    const allowed = Object.keys(rules).map((key) => key.replace(/\?$/, ''));
-    for (const name of Object.keys(obj))
-      ensure(
-        !name.endsWith('?') && (Object.hasOwn(rules, name) || Object.hasOwn(rules, name + '?')),
-        `field ${name} (allowed: ${allowed.join(', ')})`,
-      );
+    ensure(isRecord(x), 'object');
+    for (const name of Object.keys(x)) {
+      if (name.endsWith('?') || !(Object.hasOwn(rules, name) || Object.hasOwn(rules, name + '?'))) {
+        const allowed = Object.keys(rules).map((key) => key.replace(/\?$/, ''));
+        throw new FieldError('.' + safeKey(name), 'allowed: ' + allowed.join(', '));
+      }
+    }
     for (const [key, rule] of Object.entries(rules)) {
       const name = key.replace(/\?$/, '');
-      if (key === name || Object.hasOwn(obj, name)) rule(obj[name]);
+      if (key === name || Object.hasOwn(x, name)) validateChild(rule, x[name], '.' + name);
     }
   };
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -86,8 +116,10 @@ export const validModel = (v: unknown): v is string =>
   typeof v === 'string' && v.length > 0 && !v.startsWith('-') && !/[\s\p{Cc}]/u.test(v);
 
 export function validateModelOptions({ model, effort }: Pick<EvalAgentRef, 'model' | 'effort'>): void {
-  if (model !== undefined) ensure(validModel(model), 'model');
-  if (effort !== undefined) ensure(validEffort(effort), 'effort');
+  if (model !== undefined && !validModel(model))
+    throw new FieldError('.model', 'model ID without whitespace, controls or a leading dash');
+  if (effort !== undefined && !validEffort(effort))
+    throw new FieldError('.effort', 'alphanumeric ID with optional dots, underscores or dashes');
 }
 
 export function parseModelSpec(value: string) {

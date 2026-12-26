@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import { expect, it, vi } from 'vitest';
+import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
 import { editUserConfig, parseUserConfig, loadSuites, dryRunPlan, dryRunRegrade, parsePlan } from '../../src/index.js';
 
 it('binds external bytes to the correct domain and rejects linked fixture inputs', async () => {
@@ -100,6 +101,8 @@ it('applies the ten-call ceiling and checks readonly, missing judges and inappli
 });
 
 import { loadUserConfig } from '../../src/index.js';
+const invalidFile = { code: 'invalidConfig', exit: 3, message: 'Expected a valid aw.eval-config.v1 file.' };
+
 it('rejects a linked preset file before reading or echoing its contents', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'config-')));
   try {
@@ -107,7 +110,10 @@ it('rejects a linked preset file before reading or echoing its contents', async 
     await fs.writeFile(source, JSON.stringify({ schemaVersion: 'aw.eval-config.v1' }));
     const link = path.join(root, 'linked.json');
     await fs.link(source, link);
-    await expect(loadUserConfig({ config: link })).rejects.toMatchObject({ code: 'invalidConfig', exit: 3 });
+    await expect(loadUserConfig({ config: link })).rejects.toMatchObject(invalidFile);
+    await fs.unlink(link);
+    await fs.writeFile(source, '{"private-value":');
+    await expect(loadUserConfig({ config: source })).rejects.toMatchObject(invalidFile);
     await expect(loadUserConfig({ env: {} })).resolves.toMatchObject({ exists: false, configPath: null });
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -124,7 +130,6 @@ it('distinguishes missing configs from existing links and non-files', async () =
     const config = path.join(link, 'aw-skill-eval', 'config.json');
     const env = { XDG_CONFIG_HOME: link };
     const missing = { code: 'invalidArguments', exit: 2, message: 'Config file not found.' };
-    const invalid = { code: 'invalidConfig', exit: 3 };
     await expect(loadUserConfig({ env })).resolves.toMatchObject({
       source: 'default',
       exists: false,
@@ -133,12 +138,12 @@ it('distinguishes missing configs from existing links and non-files', async () =
     await expect(loadUserConfig({ config })).rejects.toMatchObject(missing);
     await expect(loadUserConfig({ env: { AW_SKILL_EVAL_CONFIG: config } })).rejects.toMatchObject(missing);
     await fs.writeFile(config, JSON.stringify({ schemaVersion: 'aw.eval-config.v1' }));
-    await expect(loadUserConfig({ env })).rejects.toMatchObject(invalid);
-    await expect(loadUserConfig({ config: dir })).rejects.toMatchObject(invalid);
+    await expect(loadUserConfig({ env })).rejects.toMatchObject(invalidFile);
+    await expect(loadUserConfig({ config: dir })).rejects.toMatchObject(invalidFile);
     await expect(loadUserConfig({ config: path.join(config, 'child') })).rejects.toMatchObject(missing);
     const dangling = path.join(root, 'dangling');
     await fs.symlink(path.join(root, 'absent'), dangling, 'junction');
-    await expect(loadUserConfig({ config: dangling })).rejects.toMatchObject(invalid);
+    await expect(loadUserConfig({ config: dangling })).rejects.toMatchObject(invalidFile);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -231,15 +236,20 @@ it('resolves only filtered suite tiers and warns only about effective selections
   }
 });
 
-it('preserves the old config on failed publication and never deletes a colliding file', async () => {
+it('preserves the old config on invalid edits or failed publication and never deletes a colliding file', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'atomic-')));
   const config = path.join(root, 'prefs.json');
   const before = '{"schemaVersion":"aw.eval-config.v1"}';
   const edit = () => editUserConfig({ kind: 'set-default-judge', spec: 'pi:m' }, { config });
   try {
     await fs.writeFile(config, before);
+    await expect(editUserConfig({
+      kind: 'set-target', name: 'bad', agent: 'pi:m', platform: 'generic', tiers: [],
+    }, { config })).rejects.toMatchObject({
+      code: 'invalidArguments', exit: 2, message: 'Invalid field targets.bad.tiers (non-empty list)',
+    });
     vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('disk failure'));
-    await expect(edit()).rejects.toMatchObject({ code: 'invalidConfig', exit: 3 });
+    await expect(edit()).rejects.toMatchObject(invalidFile);
     expect(await fs.readdir(root)).toEqual(['prefs.json']);
     expect(await fs.readFile(config, 'utf8')).toBe(before);
     const open = fs.open;
@@ -247,7 +257,7 @@ it('preserves the old config on failed publication and never deletes a colliding
       await fs.writeFile(file, 'foreign', { flag: 'wx' });
       return open(file, flags, mode);
     });
-    await expect(edit()).rejects.toMatchObject({ code: 'invalidConfig', exit: 3 });
+    await expect(edit()).rejects.toMatchObject(invalidFile);
     const others = (await fs.readdir(root)).filter((name) => name !== 'prefs.json');
     expect(others).toHaveLength(1);
     expect(await fs.readFile(path.join(root, others[0]), 'utf8')).toBe('foreign');
@@ -401,14 +411,15 @@ it('lists allowed fields on unknown shape keys and validates union discriminator
     expect.objectContaining({
       code: 'invalidArguments',
       exit: 2,
-      message: expect.stringMatching(/^Invalid field suites \(allowed: [^?]*\bsuite\b[^?]*\)$/u),
+      message: 'Invalid field suites (allowed: schemaVersion, suite, filter, metrics, failFastConsecutiveErrors, ' +
+        'variants, targets, targetTier, cells, trials, concurrency, timeoutMs, userSimulator, grader)',
     }),
   );
   expect(() => parsePlan({ ...basePlan, filter: { cases: ['s::a'] } })).toThrow(
     expect.objectContaining({
       code: 'invalidArguments',
       exit: 2,
-      message: 'Invalid field cases (allowed: caseKeys, tags, splits)',
+      message: 'Invalid field filter.cases (allowed: caseKeys, tags, splits)',
     }),
   );
 
@@ -421,14 +432,38 @@ it('lists allowed fields on unknown shape keys and validates union discriminator
     expect.objectContaining({
       code: 'invalidArguments',
       exit: 2,
-      message: 'Invalid single-turn/scripted/simulated-user',
+      message: 'Invalid field cases[0].interaction.mode (single-turn/scripted/simulated-user)',
     }),
   );
   expect(() => parseSuite(makeSuite({ stopPolicy: { maxSeconds: 10 } }))).toThrow(
     expect.objectContaining({
       code: 'invalidArguments',
       exit: 2,
-      message: 'Invalid turn-complete/after-first-skill-load',
+      message: 'Invalid field cases[0].stopPolicy.kind (turn-complete/after-first-skill-load)',
     }),
   );
+});
+
+it('locates invalid plan and suite fields through nested lists without echoing values', () => {
+  const plan = {
+    schemaVersion: 'aw.eval-plan.v1', suite: 's', trials: 1,
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+    targets: [{ id: 't', agent: { driver: 'pi' }, materializationPlatform: 'generic' }],
+  };
+  const invalid = (message: string) => expect.objectContaining({ code: 'invalidArguments', exit: 2, message });
+  const targets = [{ ...plan.targets[0], materializationPlatform: 'private-value' }];
+  expect(() => parsePlan({ ...plan, targets })).toThrow(
+    invalid(`Invalid field targets[0].materializationPlatform (${PLATFORM_TARGETS.join('/')})`),
+  );
+  const variants = [{ id: 'v', subject: { kind: 'skill-dirs', dirs: [] } }];
+  expect(() => parsePlan({ ...plan, variants })).toThrow(
+    invalid('Invalid field variants[0].subject.dirs (non-empty list)'),
+  );
+  const checks = [
+    { id: 'a', kind: 'tool-trace', maxCalls: 1 },
+    { id: 'b', kind: 'judge-rubric', criterion: 'ok', evidence: [] },
+  ];
+  expect(() => parseSuite({
+    schemaVersion: 'aw.eval-suite.v1', suite: { id: 's' }, cases: [{ id: 'a', prompt: 'go', checks }],
+  })).toThrow(invalid('Invalid field cases[0].checks[1].evidence (non-empty list)'));
 });

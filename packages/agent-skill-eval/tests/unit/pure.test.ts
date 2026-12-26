@@ -336,6 +336,45 @@ it('resolves only fully qualified config paths regardless of host OS', () => {
   }
 });
 
+it('keeps foreign files opaque and identifies invalid fields only in Eval configs', () => {
+  const invalid = (message: string) => expect.objectContaining({ code: 'invalidConfig', exit: 3, message });
+  const prefix = 'Expected a valid aw.eval-config.v1 file';
+  for (const foreign of [
+    { __Host_foreign: 'secret' }, { schemaVersion: 'future', foreign: true }, { token: 'private' }, null,
+  ])
+    expect(() => parseUserConfig(foreign)).toThrow(invalid(prefix + '.'));
+
+  const base = { schemaVersion: 'aw.eval-config.v1' };
+  const bad = { materializationPlatform: 'unknown', tiers: [], agent: { driver: 'codex', model: 'm' } };
+  expect(() => parseUserConfig({ ...base, targets: { bad } })).toThrow(
+    invalid(prefix + ': Invalid field targets.bad.tiers (non-empty list)'),
+  );
+  expect(() => parseUserConfig({ ...base, defaultJudge: { driver: 'pi', model: 'private value' } })).toThrow(
+    invalid(prefix + ': Invalid field defaultJudge.model (model ID without whitespace, controls or a leading dash)'),
+  );
+});
+
+it('masks unsafe dynamic keys in both dictionary paths and unknown field diagnostics', () => {
+  for (const key of [
+    'AIza' + 'SyRawKey123456789', 'AKIA' + '0123456789ABCDEF', 'ASIA' + '0123456789ABCDEF', 'xoxb-canary',
+    'eyJhbGciOiJIUzI1NiJ9', 'glpat-canary', 'npm_canary', 'pypi-canary', 'unsafe\nkey',
+    'a1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q', 'a'.repeat(65),
+  ]) {
+    const config = { schemaVersion: 'aw.eval-config.v1', judges: { [key]: {} } };
+    expect(() => parseUserConfig(config)).toThrow(expect.objectContaining({
+      code: 'invalidConfig', exit: 3,
+      message: 'Expected a valid aw.eval-config.v1 file: Invalid field judges.[<redacted-key>].driver (codex/pi/claude/acp)',
+    }));
+  }
+  for (const key of ['private_key', 'sk-canary', 'glpat-canary', 'unsafe key']) {
+    expect(() => parsePlan({ schemaVersion: 'aw.eval-plan.v1', suite: 's', filter: { [key]: 'private-value' } }))
+      .toThrow(expect.objectContaining({
+        code: 'invalidArguments', exit: 2,
+        message: 'Invalid field filter.[<redacted-key>] (allowed: caseKeys, tags, splits)',
+      }));
+  }
+});
+
 it('rejects unsafe presets without exposing rejected keys or values', () => {
   const base = { schemaVersion: 'aw.eval-config.v1' };
   for (const value of [

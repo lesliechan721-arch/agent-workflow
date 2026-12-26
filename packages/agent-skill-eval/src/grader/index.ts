@@ -44,8 +44,33 @@ export interface Grade {
   createdAt: string;
   summary: Summary;
   cells: Record<string, Summary>;
+  cellLabels?: Record<string, string>;
   trials: GradedTrial[];
   cases: { caseKey: string; title: string; prompt: string; split?: string; tags?: string[] }[];
+}
+
+export function nonEmptyName(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+export function resolveCellLabels(plan?: Pick<Plan, 'cells' | 'variants' | 'targets'>): Grade['cellLabels'] {
+  if (!Array.isArray(plan?.cells) || !Array.isArray(plan.variants) || !Array.isArray(plan.targets)) return;
+  for (const entries of [plan.variants, plan.targets])
+    if (!entries.length || entries.some(entry => !nonEmptyName(entry?.id))) return;
+  const labels = new Map<string, string>();
+  for (const cell of plan.cells) {
+    if (!nonEmptyName(cell?.id) || !nonEmptyName(cell.variant) || !nonEmptyName(cell.target)) continue;
+    let label = nonEmptyName(cell.label);
+    if (!label) {
+      const variant = nonEmptyName(plan.variants.find(v => v.id === cell.variant)?.label);
+      const target = nonEmptyName(plan.targets.find(t => t.id === cell.target)?.label);
+      if (variant && target) label = `${variant} / ${target}`;
+      else if (variant) label = plan.targets.length > 1 ? `${variant} / ${cell.target}` : variant;
+      else if (target) label = plan.variants.length > 1 ? `${cell.variant} / ${target}` : target;
+    }
+    if (label) labels.set(cell.id, label);
+  }
+  return labels.size ? Object.fromEntries(labels) : undefined;
 }
 
 export function selectJudge(check: JudgeRubricCheck, plan: Plan, override?: EvalAgentRef) {
@@ -375,12 +400,14 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
       resolvedJudges: [...judges.values()],
     };
     const summary = summarize(rows, plan.trials, { plan, pricing: { cache, overrides: opts.userConfig?.pricingOverrides } });
+    const cellLabels = resolveCellLabels(plan);
     const grade: Grade = {
       gradeId,
       ...identities,
       createdAt: new Date().toISOString(),
       summary,
       cells: summarizeCells(rows, summary, plan.cells),
+      ...(cellLabels && { cellLabels }),
       trials: rows,
       cases: cases
         .filter((c) => rows.some((r) => r.caseKey === c.caseKey))

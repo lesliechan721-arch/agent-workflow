@@ -505,7 +505,9 @@ export interface EvalUserConfigV1 {
 }
 export interface GradeComparisonFlip {
   readonly caseKey: string;
+  readonly caseTitle?: string;
   readonly cellId: string;
+  readonly cellLabel?: string;
   readonly attempt: number;
   readonly trialPath?: string;
   readonly fromStatus: string;

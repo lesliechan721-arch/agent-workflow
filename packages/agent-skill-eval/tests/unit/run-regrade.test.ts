@@ -6,6 +6,35 @@ import * as judges from '../../src/grader/judge.js';
 import { runPlan, regrade, dryRunRegrade, loadGrade, terminalTable } from '../../src/index.js';
 import { temp, bin, plan, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
+it('persists explicit cell labels only on the grade for both run and regrade', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const target = fixturePlan(cwd, 'local').targets[0];
+  const first = await localRun(cwd, [{
+    id: 'one', title: '保持工作区干净', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+  }], {
+    variants: [{ id: 'a', label: '启用', subject: { kind: 'none' } }, { id: 'b', subject: { kind: 'none' } }],
+    targets: [{ ...target, label: '快速' }, { ...target, id: 'other' }],
+    cells: [
+      { id: 'both', variant: 'a', target: 'toy' },
+      { id: 'custom', variant: 'a', target: 'other', label: '指定组合' },
+      { id: 'plain', variant: 'b', target: 'other' },
+    ],
+  });
+  const labels = { both: '启用 / 快速', custom: '指定组合' };
+  for (const grade of [first, await regrade(root, { gradeId: 'again' })]) {
+    const dir = path.join(root, 'grades', grade.gradeId);
+    expect(grade.cellLabels).toStrictEqual(labels);
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'grade.json'), 'utf8')).cellLabels).toStrictEqual(labels);
+    const loaded = await loadGrade(root, grade.gradeId);
+    expect(loaded.cellLabels).toStrictEqual(labels);
+    expect(loaded.cases[0].title).toBe('保持工作区干净');
+    const summary = JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8'));
+    expect(summary).toStrictEqual({ gradeId: grade.gradeId, resolvedJudges: [], ...loaded.summary, cells: loaded.cells });
+    expect(JSON.stringify([summary, loaded.trials])).not.toMatch(/cellLabels?|caseTitle|启用|快速|指定组合|保持工作区干净/);
+  }
+});
+
 it('accounts for absent trial metadata before judging and never excuses corrupt or swapped evidence', async () => {
   const cwd = await fixture();
   const root = path.join(cwd, 'run');
