@@ -12,6 +12,7 @@
    - `<task>/reviews/` — 设计期或跨轮审查记录与审查预算/授权说明（按上游已有读取或按需存在）；
    - `<task>/evidence/` — 非轮次任务的运行证据摘录（无 `<task>/` 目录时验审证据落系统临时目录，不为此新建 `.dev-workflows/` 或 `runs/`）；
    - `<task>/research/` — 主协调者核验只读探索产出后独占落盘的事实笔记 `<topic>.md`；
+   - `<task>/eval-summary.md` — 主协调者独占提炼的单次受控实验决策摘要（≤30 行，不写 `decisions.tsv`）；
    - `<task>/decisions.tsv` — 仅 `hillclimb` / `compose` 路线启用并必建，追加记录关键决策、实验结果与转向。
    - `<task>/runs/<round>/` — 单轮实施过程目录（如 `runs/r1/`）：
      - `plan.md` — 主协调者独占总控索引与无独立规格时的契约锚点（字段与小节留删规则见 `assets/plan-template.md`，唯一调度真相源）；
@@ -42,6 +43,7 @@
 | `<task>/runs/<round>/handoffs/task-<NN>-report.md` | 对应切片 `<NN>` 执行子代理写至任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`；沙箱禁跨工作树写时，在最终回复按同格式输出由主协调者代存） | 其余角色只读 |
 | `<task>/runs/<round>/evidence/` 与非轮次 `<task>/evidence/` | 主协调者及获授权的独立 `dev-verify` 子代理写至任务目录绝对路径下的独立文件名（默认 `<过程根>/.dev-workflows/<task>/`；严禁覆写他人证据；沙箱禁跨工作树写时改在系统临时目录运行脚本并在回复附脚本正文与输出由主协调者代存） | 其余角色只读 |
 | `<task>/research/<topic>.md` | 主协调者独占（核验只读探索产出后落盘） | 所有子代理只读 |
+| `<task>/eval-summary.md` | 主协调者独占（提炼单次受控评测决策摘要，绝不写 `decisions.tsv`） | 所有子代理只读 |
 | 代码工作区（当前集成工作区或临时切片 worktree） | 主协调者分配的白名单写者（同波并发写规则见 `references/parallel-worktree.md`） | 其余只读 |
 
 ## 3. 轮次与 Git 纪律

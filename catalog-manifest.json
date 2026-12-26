@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.171",
+  "catalogVersion": "0.1.0-beta.172",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "76883289c525c932161ab2ce5abac7a95b7ca4a6"
+    "sourceHead": "18de2ce53da41a1d4cf10e264032e35126e23d14"
   },
   "entries": [
     {
@@ -297,7 +297,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.49",
+      "version": "0.1.0-beta.50",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -313,9 +313,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:4f20f15f9cb76d80431652a9db62a2bb6662e9fcbacb0a3a2d0838feb544f08c",
-      "manifestDigest": "sha256:1ca633a6195e6a6ef365f8d160dcb26809b14856e6cc6b230525cc8bd735a155",
-      "contentDigest": "sha256:37a9305cf90a2c71496cfd370f35d889f3c7d35e55eeffdb42e97e0f9ccc9330"
+      "artifactDigest": "sha256:e143e665c22cddbabd98ee6af22ab46580775a20428c7117b009847f41dd930a",
+      "manifestDigest": "sha256:5eec1475f38dcf59dd6dd49b457946eeecf717e5d437d0af5d9f558695e4097f",
+      "contentDigest": "sha256:be53c571387a3fbcbf51c1968cd1429fbd17b7b2bb6ef626a8c04dd194d766a0"
     },
     {
       "name": "agent-subagent",
@@ -499,7 +499,7 @@
     {
       "name": "aw-skill-eval-runner",
       "source": "./plugins/aw-skill-eval-runner",
-      "description": "校验 aw.eval-suite.v1 套件、管理预设、排查驱动，预演并在授权后执行或续跑跨 Agent Skill 评测与分档消融。可查询进度、核对实报现金与等价估算、离线重评、匿名盲评，并基于冻结结果归因异常、独立复核评测决策。",
+      "description": "校验 aw.eval-suite.v1 套件、管理预设、排查驱动，无盘草案预演并在授权后执行或续跑跨 Agent Skill 评测与分档消融。可查询评测进度、核对实报现金与等价估算、安全清理缓存、离线重评、匿名盲评，并基于冻结结果归因异常、独立复核评测决策。",
       "interface": {
         "displayName": "AW Skill Eval Runner",
         "shortDescription": "预演、执行与续跑 Skill Eval，查进度与费用，离线重评、匿名盲评、异常归因与决策复核",
@@ -518,7 +518,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.26",
+      "version": "0.1.0-beta.27",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -531,13 +531,14 @@
             "aw.skill-eval.v4",
             "aw.skill-eval.v5",
             "aw.skill-eval.v6",
-            "aw.skill-eval.v7"
+            "aw.skill-eval.v7",
+            "aw.skill-eval.v8"
           ]
         }
       },
-      "artifactDigest": "sha256:58f350f570cb81c42a4871d1be54442fe8cc3fb463030264dfb17c7c3a721d31",
-      "manifestDigest": "sha256:2adb6a4dd96ea972c6b730d918ebd0b66d84ef201b8b01f19b2c38e052dabce7",
-      "contentDigest": "sha256:db560bc823607c5ef18764e957707c5f27618836c671d563d8d7f0ccd0224be7"
+      "artifactDigest": "sha256:1d3eb8cbf08375f4c6c9610484a5de111a654fa706e037c25002291bd3fd72d3",
+      "manifestDigest": "sha256:482a5b995b38048aa9959a509b5d830c79b501a59fb2ba9aea362754e470b23f",
+      "contentDigest": "sha256:2e3a7a71a86ed966665151ceb5120b3cf54b11909bbd1210e1b35825914f8a0d"
     },
     {
       "name": "browser-use",
@@ -627,7 +628,7 @@
     {
       "name": "dev-workflow",
       "source": "./plugins/dev-workflow",
-      "description": "统一开发工作流与工程验证插件：整合方案调研、开发设计、切片多代理实现、故障定位、重构简化、性能优化、条件 TDD、双轴分层审查、真实表面与形式化/性能验证、积压分诊、环境复盘、便携交接及仓库防呆硬化，支持零必填跨平台验证与审查候选池。",
+      "description": "统一开发工作流与工程验证插件：整合方案调研、开发设计、切片多代理实现、受控行为评测、故障定位、重构简化、性能优化、条件 TDD、双轴分层审查、真实表面与形式化/性能验证、积压分诊、环境复盘、便携交接及仓库防呆硬化，支持零必填跨平台验证与审查候选池。",
       "interface": {
         "displayName": "Dev Workflow",
         "shortDescription": "统一开发工作流、调研/设计/实现入口、积压分诊、复盘交接与跨平台验证/审查路由。",
@@ -657,7 +658,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.41",
+      "version": "0.4.0-beta.42",
       "dependencies": [
         "agent-content-toolkit",
         "agent-orchestrate",
@@ -700,9 +701,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:5deb28b8087cc17831009fbcb3f4a9865b6048bfff497e3eacd1c917bcbf9d0b",
-      "manifestDigest": "sha256:7c0e966c343dd108701a50704510f388ef8e31411a59d401df0899d7b8a3a65c",
-      "contentDigest": "sha256:4c059e0edfc01c73c76d189e37e3f2b55bc6d20a6b048d76892f07658919b7d0"
+      "artifactDigest": "sha256:53a898ff702b694e72a54522fe2da729ee1b46ab04792c82cadf718e60228409",
+      "manifestDigest": "sha256:0940d7002e76d7e70a9eccda3c7305ac34e1ef8399f773a82388a4671853d465",
+      "contentDigest": "sha256:a9ac9deb7018abc6cd8a3fe99c3d35fdce26213d05f61641b7eb43508ec7b739"
     },
     {
       "name": "frontend-design",

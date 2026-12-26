@@ -156,8 +156,9 @@ Phase 4 `阻塞` 只按本次待修单元重判，跨多文件修核心阻塞也
 ### 4.4 交付与清理
 
 1. 复核完成谓词与来源门禁。多卡批次中单卡受阻，精确撤净该卡未验改动，保留原卡并标切片 `dropped`，放行其余已验切片。已 `VERIFIED` 的获批卡逐卡调 `scripts/backlog.mjs remove --reason landed` 删卡回显。
-2. 核对 `git worktree list` 与分支，确认无本轮新建的临时切片残留。严禁误删用户或宿主自建的任务 worktree。存在 `plan.md` 则置 `Stage: delivered`。
-3. 保留 `.dev-workflows/<task>/`，不自动 `git add` 或提交，绝不自动 `git push` 或建 PR。沙箱降级落盘 `<wt>` 时，醒目提醒删树前无损回迁主工作树并核对一致。实证延后线索按入口与 `references/feedback-backlog.md` 处理。
+2. **Agent-facing 行为实测出口**。改动涉及 Agent-facing 行为承诺时明确二选一：按需切入 `playbooks/eval.md` 跑受控模型实测，或在交付回复中诚实标注“仅静态与合约验证，行为未经模型实测”。
+3. 核对 `git worktree list` 与分支，确认无本轮新建的临时切片残留。严禁误删用户或宿主自建的任务 worktree。存在 `plan.md` 则置 `Stage: delivered`。
+4. 保留 `.dev-workflows/<task>/`，不自动 `git add` 或提交，绝不自动 `git push` 或建 PR。沙箱降级落盘 `<wt>` 时，醒目提醒删树前无损回迁主工作树并核对一致。实证延后线索按入口与 `references/feedback-backlog.md` 处理。
 
 ## 安全暂停与回复
 

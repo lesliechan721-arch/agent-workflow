@@ -1,6 +1,6 @@
 ---
 name: dev-workflow
-description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入十条正交专业路线（调研、设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线、积压账本分诊、会话环境复盘）并完成跨能力协作与真实验证闭环。
+description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入十一条正交专业路线（调研、设计、实现、受控评测、故障修复、重构简化、性能、持续寻优、自定义元路线、积压账本分诊、会话环境复盘）并完成跨能力协作与真实验证闭环。
 user-invocable: true
 disable-model-invocation: true
 compatibility: AW 支持的宿主；子代理委派优先经 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，Agent-Facing 设计/审查与本仓一手 Skill 改进依赖 agent-content-toolkit 与 agent-skill-toolkit，决策台账与账本脚本需要 Node.js 22+，产品对齐、原型批注与复杂材料呈现按需协作 decision-kit、web-feedback 与 human-content。
@@ -10,7 +10,7 @@ metadata:
 
 # Dev Workflow
 
-对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 10 条正交路线：仅调查问题、评估现状或权衡方向走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；整理 backlog 或点名卡片 `ID` 走 `playbooks/backlog.md`（刚收口回执的顺手小修/删卡直接响应除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
+对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 11 条正交路线：仅调查问题、评估现状或权衡方向走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；对 Skill 或 Agent 行为做单次受控对照实验走 `playbooks/eval.md`；整理 backlog 或点名卡片 `ID` 走 `playbooks/backlog.md`（刚收口回执的顺手小修/删卡直接响应除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
 
 ## 铁律与自主边界
 
@@ -59,6 +59,7 @@ metadata:
 - `playbooks/research.md` — 查证问题、评估现状与方向取舍的只读调研（默认对话直答）
 - `playbooks/design.md` — 事实摸底、需求对齐、原型校准、架构定形与轻锚点 `spec.md`
 - `playbooks/implement.md` — 行为交付、按需切片轮次、动态多代理隔离执行、外部路线升级承接与独立验真审查
+- `playbooks/eval.md` — 单次受控行为评测实验（立假设与门槛、无盘草案预演与一屏轮数包络拍板、阶梯推进、强制独立异构复核，仅落 `<task>/eval-summary.md`）
 - `playbooks/bug-fix.md` — 复现、二分定因、条件 TDD 与同表面复验（排错显著污染上下文也转 `playbooks/implement.md`）
 - `playbooks/refactor.md` — 先锁行为基线与读者负担，再小步保绿迁移
 - `playbooks/perf.md` — 单次性能排查，按 7 口诀同口径复测

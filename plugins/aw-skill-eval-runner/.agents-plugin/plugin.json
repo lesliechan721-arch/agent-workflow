@@ -2,8 +2,8 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "aw-skill-eval-runner",
-  "version": "0.1.0-beta.26",
-  "description": "校验 aw.eval-suite.v1 套件、管理预设、排查驱动，预演并在授权后执行或续跑跨 Agent Skill 评测与分档消融。可查询进度、核对实报现金与等价估算、离线重评、匿名盲评，并基于冻结结果归因异常、独立复核评测决策。",
+  "version": "0.1.0-beta.27",
+  "description": "校验 aw.eval-suite.v1 套件、管理预设、排查驱动，无盘草案预演并在授权后执行或续跑跨 Agent Skill 评测与分档消融。可查询评测进度、核对实报现金与等价估算、安全清理缓存、离线重评、匿名盲评，并基于冻结结果归因异常、独立复核评测决策。",
   "marketplace": {
     "category": "evaluation",
     "strict": true,
@@ -30,7 +30,8 @@
         "aw.skill-eval.v4",
         "aw.skill-eval.v5",
         "aw.skill-eval.v6",
-        "aw.skill-eval.v7"
+        "aw.skill-eval.v7",
+        "aw.skill-eval.v8"
       ]
     }
   },
