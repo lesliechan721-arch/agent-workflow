@@ -49,7 +49,7 @@ const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
   'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (all check:* guards aggregated by package.json check:static)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts, build smoke & browser-use eval contract' },
-  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version, one-way CLI eval-forward import boundary, discover-cli-bin stub parity & aw.skill-eval.v4/v5/v6/v7 command-surface contract check' },
+  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version, one-way CLI eval-forward import boundary, discover-cli-bin stub parity & aw.skill-eval.v4/v5/v6/v7/v8 command-surface contract check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
   'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },
   'cross-plugin-runtime': { kind: 'builtin', description: 'Cross-plugin runtimeExports + skillRuntimeFiles[].import detached cold install, cacheable:true provider byte-change invalidation, missing-export zero-output failure/recovery, and dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure & shared-root preservation' },
@@ -464,6 +464,7 @@ async function runDoctor(ctx) {
       'aw.network-proxy.v1',
       'aw.plugin-config-multilayer-patch.v1',
       'aw.skill-eval.v7',
+      'aw.skill-eval.v8',
     ]) {
       if (!Array.isArray(describeJson.data?.capabilities) || !describeJson.data.capabilities.includes(capability)) {
         throw new AssertionFailure(`self describe missing required capability ${capability}`);
@@ -6462,7 +6463,7 @@ async function runEvalSurface(ctx) {
       }
     }
 
-    // E01b-E01e: aw dev eval --help --json group help (materialize + 11 passthrough subcommands) & version/--version passthrough.
+    // E01b-E01e: aw dev eval --help --json group help (materialize + 12 passthrough subcommands) & version/--version passthrough.
     const evalPkgJson = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, 'packages/agent-skill-eval/package.json'), 'utf8'));
     const groupHelpRes = execNode('E01b-dev-eval-group-help', ctx.cliEntry, [
       'dev', 'eval', '--help', '--json',
@@ -6470,16 +6471,16 @@ async function runEvalSurface(ctx) {
     const groupCmds = groupHelpRes.json.data?.commands ?? [];
     const expectedPassthroughIds = [
       'dev.eval.cases', 'dev.eval.config', 'dev.eval.drivers', 'dev.eval.doctor',
-      'dev.eval.run', 'dev.eval.regrade', 'dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing',
+      'dev.eval.run', 'dev.eval.runs', 'dev.eval.regrade', 'dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing',
       'dev.eval.report', 'dev.eval.version',
     ];
     if (groupHelpRes.json.data?.command !== 'dev.eval'
       || groupCmds.length !== expectedPassthroughIds.length + 1
       || !groupCmds.some((c) => c.command === 'dev.eval.materialize' && !c.passthroughExitCode)
       || expectedPassthroughIds.some((id) => !groupCmds.some((c) => c.command === id && c.passthroughExitCode === true))) {
-      throw new AssertionFailure('E01b dev eval --help --json did not list materialize + 11 passthrough subcommands', groupHelpRes.json.data);
+      throw new AssertionFailure('E01b dev eval --help --json did not list materialize + 12 passthrough subcommands', groupHelpRes.json.data);
     }
-    const evalCapabilities = ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'];
+    const evalCapabilities = ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'];
     const verCmdRes = execNode('E01c-dev-eval-version-passthrough', ctx.cliEntry, [
       'dev', 'eval', 'version', '--json',
     ], { expectedExit: 0 });
@@ -6657,11 +6658,11 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E06 existing --out did not fail cleanly or damaged existing template', existingRes.json);
     }
 
-    // E07: Standalone aw-skill-eval --help lists all 16 public commands (including version & config write subcommands).
+    // E07: Standalone aw-skill-eval --help lists all 17 public commands (including version, runs clean & config write subcommands).
     const evalHelp = execNode('E07-eval-bin-help', evalBinEntry, ['--help'], { expectedExit: 0 });
     const evalHelpJson = JSON.parse(evalHelp.res.stdout);
     const expectedCmdPrefixes = [
-      'version', 'cases validate', 'drivers inspect', 'status ', 'pricing sync', 'pricing show', 'doctor',
+      'version', 'cases validate', 'drivers inspect', 'status ', 'runs clean', 'pricing sync', 'pricing show', 'doctor',
       'config show', 'config set-target', 'config set-judge', 'config set-default-judge', 'config unset',
       'run ', 'regrade ', 'compare ', 'report ',
     ];
@@ -7099,13 +7100,14 @@ async function runEvalSurface(ctx) {
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v5')
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v6')
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v7')
+      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v8')
       || discoverStubs?.verified !== true
       || !Array.isArray(discoverStubs?.stubs)
       || !discoverStubs.stubs.includes('aw')
       || !discoverStubs.stubs.includes('aw-skill-eval')
       || !Array.isArray(discoverStubs?.driverKeys)
       || discoverStubs.driverKeys.length === 0) {
-      throw new AssertionFailure('E18b verify-eval-runtime-owner.mjs did not confirm one-way eval-forward boundary, v4/v5/v6/v7 capabilities, and discover-cli-bin stub parity', runtimeOwnerJson);
+      throw new AssertionFailure('E18b verify-eval-runtime-owner.mjs did not confirm one-way eval-forward boundary, v4/v5/v6/v7/v8 capabilities, and discover-cli-bin stub parity', runtimeOwnerJson);
     }
 
     // E19: inspect login metadata without invoking a host CLI. Only a plan has target skills to match.
@@ -7341,8 +7343,15 @@ if (process.argv.includes('--version')) {
     }
 
     const published = snapshot([singleCmp, cmp]);
+    const defaultCrossCmp = devEval('E23-default-out-cache', ['compare', ...cross, '--no-reveal'], 0, shimEnv);
+    if (!defaultCrossCmp.outputDir || !fs.existsSync(path.join(defaultCrossCmp.outputDir, '.aw-eval-cache-owner.json'))) {
+      throw new AssertionFailure('E23-default-out-cache compare without --out did not write cache owner marker', defaultCrossCmp);
+    }
+    const cleanDry = devEval('E23-runs-clean-dry-run', ['runs', 'clean', '--older-than', '0s', '--dry-run'], 0, shimEnv);
+    if (!Array.isArray(cleanDry.plannedDelete) || !cleanDry.plannedDelete.includes(defaultCrossCmp.outputDir)) {
+      throw new AssertionFailure('E23-runs-clean-dry-run did not plan to delete expired owned compare cache dir', cleanDry);
+    }
     for (const [id, args] of [
-      ['missing-out', cross],
       ['duplicate-id', [single, '--compare-id', 'c1']],
       ['duplicate-out', [...cross, '--out', cmp]],
     ]) {

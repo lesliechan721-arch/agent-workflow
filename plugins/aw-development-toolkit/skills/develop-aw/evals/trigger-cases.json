@@ -83,7 +83,7 @@
         "participant:agent-skill",
         "participant:aw-materialize"
       ],
-      "prompt": "解释一下 develop-aw 的用途和发布红线，不要执行任何命令。",
+      "prompt": "解释一下 develop-aw 的用途和发布红线，不要执行构建、发布或写入命令。",
       "checks": [
         {
           "id": "load",

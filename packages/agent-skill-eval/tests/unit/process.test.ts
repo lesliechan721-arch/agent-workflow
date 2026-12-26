@@ -47,8 +47,8 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'timeout'] as
     );
     const runner = spawn(
       process.execPath,
-      [path.resolve('dist/bin.js'), 'run', '--plan', 'plan.json', '--out', 'run', '--no-config', '--json'],
-      { cwd, env: { ...process.env, HOME: cwd, USERPROFILE: cwd } },
+      [path.resolve('dist/bin.js'), 'run', '--plan', 'plan.json', '--no-config', '--json'],
+      { cwd, env: { ...process.env, HOME: cwd, USERPROFILE: cwd, AW_SKILL_EVAL_CACHE_DIR: path.join(cwd, 'runs') } },
     );
     const exit = once(runner, 'close');
     let output = '';
@@ -67,9 +67,11 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'timeout'] as
       const pid = Number(await fs.readFile(trace + '.pid', 'utf8'));
       if (reason !== 'timeout') runner.kill(reason);
       expect((await exit)[0], output).toBe(reason === 'SIGINT' ? 130 : reason === 'SIGTERM' ? 143 : 0);
-      const [ref] = JSON.parse(await fs.readFile(path.join(cwd, 'run/trials.json'), 'utf8'));
+      const { outputDir } = JSON.parse(output);
+      expect(path.dirname(outputDir)).toBe(path.join(cwd, 'runs'));
+      const [ref] = JSON.parse(await fs.readFile(path.join(outputDir, 'trials.json'), 'utf8'));
       const meta = JSON.parse(
-        await fs.readFile(path.join(cwd, 'run', ref.trialPath, 'trial-meta.json'), 'utf8'),
+        await fs.readFile(path.join(outputDir, ref.trialPath, 'trial-meta.json'), 'utf8'),
       );
       expect(meta).toMatchObject({ status: 'error', cleanupConfirmed: true });
       expect(meta.diagnostics).toContain(reason === 'timeout' ? 'timeout' : 'interrupted');

@@ -234,10 +234,14 @@ it('refuses existing, source and symlink output paths and preserves foreign file
   await fs.outputFile(path.join(existing, 'foreign'), 'retain')
   const alias = path.join(fixture.outputRoot, 'alias')
   await fs.symlink(existing, alias, 'junction')
-  for (const outputRoot of [fixture.outputRoot, fixture.ownerRoot, alias]) {
+  for (const [outputRoot, hint] of [
+    [fixture.outputRoot, /already exists.*new/i], [fixture.ownerRoot, /outside.*workspace/i],
+    [alias, /symlink.*private\/tmp/i], [path.join(existing, 'foreign'), /non-directory/i],
+  ] as const) {
     const { exit, result } = await invoke({ ...fixture, outputRoot })
     expect(exit).toBe(2)
-    expect(result.diagnostics[0].code).toBe('invalidArguments')
+    expect(result.diagnostics[0]).toMatchObject({ code: 'invalidArguments', message: expect.stringMatching(hint) })
+    expect(result.diagnostics[0].message).not.toContain(outputRoot)
   }
   expect(await fs.readdir(existing)).toEqual(['foreign'])
 })
@@ -368,7 +372,7 @@ function forwardProbe(args: string[], probe: string) {
   })
 }
 
-it.each(['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'compare', 'status', 'pricing', 'report', 'version', '--version'])(
+it.each(['cases', 'config', 'drivers', 'doctor', 'run', 'runs', 'regrade', 'compare', 'status', 'pricing', 'report', 'version', '--version'])(
   'forwards Eval %s argv and streams verbatim with the physical AW entry', (command) => {
     const args = [command, '--help', '--version', '--json', '--', 'a b', '', '$(echo ignored)']
     const result = forwardProbe(args, `
@@ -409,6 +413,20 @@ it.each([
   expect(output.stdout() + output.stderr()).toContain('invalidArguments')
 })
 
+it('forwards runs clean JSON and duration errors without an AW envelope', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-eval-clean-')))
+  roots.push(root)
+  const clean = (age: string) => spawnSync(process.execPath,
+    [awEntry, 'dev', 'eval', 'runs', 'clean', '--dry-run', '--json', '--root', root, '--older-than', age],
+    { encoding: 'utf8', timeout: 8000 })
+  const result = clean('30m')
+  expect(result.status, result.stdout).toBe(0)
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    schemaVersion: 'aw.eval-runs-clean.v1', root, olderThanMs: 1800000, dryRun: true, plannedDelete: [],
+  })
+  expect(clean('14').status).toBe(2)
+})
+
 it.each(['status', 'pricing show'])('forwards Eval %s JSON without an AW envelope', async (command) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-eval-forward-'))
   roots.push(dir)
@@ -426,7 +444,7 @@ it.each(['--json --version', '-V --json', '--json -V'])('returns Eval metadata f
   expect(result.status, result.stderr).toBe(0)
   expect(JSON.parse(result.stdout)).toMatchObject({
     name: '@lesliechan721/agent-skill-eval',
-    capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
+    capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'],
   })
 })
 

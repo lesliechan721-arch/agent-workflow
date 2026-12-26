@@ -3,7 +3,7 @@
   "plugin": {
     "displayName": "Dev Workflow",
     "shortDescription": "Unified development workflow for research, design, implementation, triage, handoff, and cross-Agent verification and review",
-    "description": "Unified development workflow and engineering verification plugin covering research, design, sharded multi-subagent implementation, debugging, refactoring, performance tuning, conditional TDD, two-axis layered review, real-surface, formal, and benchmark verification, backlog triage, retrospectives, portable handoff, and repo hardening, with optional cross-Agent verify and review pools."
+    "description": "Unified development workflow and engineering verification plugin covering research, design, sharded multi-subagent implementation, controlled behavioral evaluation, debugging, refactoring, performance tuning, conditional TDD, two-axis layered review, real-surface, formal, and benchmark verification, backlog triage, retrospectives, portable handoff, and repo hardening, with optional cross-Agent verify and review pools."
   },
   "config": {
     "groups": {

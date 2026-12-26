@@ -14,6 +14,7 @@ import { sandbox, environmentRedactor } from '../runner/environment.js';
 import { checkResult, commandCheck, eventCheck, fileCheck, gitStateCheck } from './mechanical.js';
 import { agentBindings, clearCheckpoints, matching, verifySnapshot } from '../runner/resume.js';
 import { errorCategory, optionalJson, trackProgress } from '../runner/progress.js';
+import { usageBatch, type UsageRecorder } from '../metrics/usage-cache.js';
 import { judgeJobs } from './workers.js';
 import { judge } from './judge.js';
 import {
@@ -128,7 +129,7 @@ async function gradeTrial(
   ref: TrialRef,
   { trial, meta }: FrozenTrial,
   plan: Plan,
-  opts: GradeOptions,
+  opts: GradeOptions & { record?: UsageRecorder },
   resolveJudge: (check: JudgeRubricCheck) => { agent?: EvalAgentRef; identity?: EvalJudgeIdentity },
 ): Promise<GradedTrial> {
   const { caseKey, cellId, attempt, trialPath } = ref;
@@ -207,7 +208,7 @@ async function gradeTrial(
           checks,
           events,
           timeoutMs: c.timeoutMs,
-          signal: opts.signal,
+          signal: opts.signal, record: opts.record,
           allow: opts.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge,
         });
         checks.push({ ...checkResult(x, outcome), ...(identity ? { resolvedJudge: identity } : {}) });
@@ -340,11 +341,12 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
   }, opts.signal);
   const items = await safePath(dir, '.items');
   const grade = await trackProgress(dir, 'regrade', opts.signal, async progress => {
+    const samples = usageBatch(opts);
     await judgeJobs(pending, concurrency, opts.signal, async ({ index, frozen }, signal) => {
       const start = Date.now();
       const { c, ref } = jobs[index];
       if (frozen && ref) rows[index] = await gradeTrial(
-        root, opts.suite ? dir : root, c, ref, frozen, plan, { ...opts, signal }, check => {
+        root, opts.suite ? dir : root, c, ref, frozen, plan, { ...opts, signal, record: samples.record }, check => {
           const { agent } = selectJudge(check, plan, opts.judge);
           return agent ? { agent, identity: judgeIdentity(agent, redact) } : {};
         });
@@ -357,7 +359,7 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
         ...(row.status === 'error' ? { status: 'error', code: errorCategory([code ?? 'gradeFailed']) } :
           { status: row.status === 'unscored' ? 'skipped' : 'completed', outcome: row.status, code }),
       });
-    });
+    }).finally(samples.flush);
     const judges = new Map<string, ResolvedJudge>();
     for (const [index, row] of rows.entries()) for (const result of row.checks) {
       if (!result.resolvedJudge) continue;

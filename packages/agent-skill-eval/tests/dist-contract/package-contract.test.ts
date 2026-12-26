@@ -46,7 +46,7 @@ it('accepts a minimal suite through the published bin and exposes the same ident
       'dryRunPlan',
       'dryRunRegrade',
       'dryRunCompare',
-      'compareRuns',
+      'compareRuns', 'cleanEvalRuns', 'allocateDefaultRunDir', 'resolveDefaultEvalRunsRoot',
       'regrade',
       'getDriver',
       'prepareWindowsJobHelper',
@@ -138,15 +138,15 @@ it('exposes the standalone CLI version and capabilities via the public bin entry
     const json = spawnSync(process.execPath, [entry, command, '--json'], { encoding: 'utf8' });
     expect(json.status, json.stdout + json.stderr).toBe(0);
     expect(json.stderr).toBe('');
-    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'] });
+    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'] });
   }
   const help = spawnSync(process.execPath, ['dist/bin.js', '--help'], { encoding: 'utf8' });
   expect(help.status).toBe(0);
   const compare = spawnSync(process.execPath, [entry, 'compare', '--help'], { encoding: 'utf8' });
   expect(compare.status).toBe(0);
   const { commands } = JSON.parse(compare.stdout);
-  expect(commands).toHaveLength(16);
-  for (const prefix of ['status ', 'pricing sync ', 'pricing show '])
+  expect(commands).toHaveLength(17);
+  for (const prefix of ['status ', 'runs clean ', 'pricing sync ', 'pricing show '])
     expect(commands.some((line: string) => line.startsWith(prefix))).toBe(true);
   for (const [cmd, flag] of [['doctor', '--probe'], ['run', '--no-pricing-fetch'], ['report', '--breakdown'],
     ['run', '--resume'], ['regrade', '--resume'], ['compare', '--resume']])

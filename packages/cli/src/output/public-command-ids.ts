@@ -36,6 +36,7 @@ export const EVAL_FORWARD_COMMANDS = {
   drivers: 'Inspect evaluation drivers and models',
   doctor: 'Check the evaluation environment',
   run: 'Preview or run an evaluation plan',
+  runs: 'Clean expired evaluation runs from the cache',
   regrade: 'Score frozen results again',
   compare: 'Compare frozen evaluation runs blindly',
   status: 'Show progress for a run, regrade or comparison',

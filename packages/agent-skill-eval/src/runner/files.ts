@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
-import { copyTree, ensure, EvalError, json, safePath, save, sha, walk } from '../common.js';
+import { copyTree, isPathInside, ensure, EvalError, json, safePath, save, sha, walk } from '../common.js';
 import { execute } from '../drivers/process.js';
 import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
 import type { Subject } from '../materialize/index.js';
@@ -260,4 +260,9 @@ export async function restore(root: string, trial: string, box: Sandbox, c: Reso
   }
   await copyTree(await safePath(trial, 'artifacts'), box.cwd);
   return changes;
+}
+
+export function insideProtectedRoot(output: string, roots: readonly string[], pathApi = path): boolean {
+  const key = (value: string) => pathApi === path && process.platform === 'darwin' ? value.toLowerCase() : value;
+  return roots.some(root => isPathInside(key(root), key(output), { allowEqual: true, pathApi }));
 }

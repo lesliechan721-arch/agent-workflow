@@ -3,12 +3,14 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import { createOrdinaryTempDir, EvalError, noLinks, publish, save } from '../common.js';
+import { getDriverCapabilities } from '../drivers/capabilities.js';
 import { getDriver } from '../drivers/index.js';
 import { extractFileReads } from '../drivers/events.js';
 import { prepareAuth } from '../drivers/auth.js';
 import { judgeIdentity } from '../grader/index.js';
 import { checkResult, commandCheck } from '../grader/mechanical.js';
 import { aggregate, type Event, type CheckResult, type TrialMeta, type TurnEnd } from '../grader/results.js';
+import type { UsageRecorder } from '../metrics/usage-cache.js';
 import { sumUsage } from '../metrics/index.js';
 import type { Subject } from '../materialize/index.js';
 import type { ResolvedCase } from '../suite/index.js';
@@ -44,14 +46,16 @@ function scriptedTurn(step: ScriptedReplyStep | undefined, answer: string, turnI
 
 type Simulator = Awaited<ReturnType<typeof createSimulator>>;
 
-function firstPrompt({ prompt, explicitSkill }: ResolvedCase, subject: Subject, driver: EvalAgentRef['driver']) {
-  if (!explicitSkill || driver === 'acp' || !subject.skills.some(dir => path.basename(dir) === explicitSkill)) return prompt;
-  const prefix = { codex: '$', pi: '/skill:', claude: '/' }[driver] + explicitSkill;
-  return prompt === prefix || prompt.startsWith(prefix + ' ') ? prompt : prefix + ' ' + prompt;
+function firstPrompt({ prompt, explicitSkill }: ResolvedCase, subject: Subject, agent: EvalAgentRef) {
+  const { explicitSkillPrefix } = getDriverCapabilities(agent);
+  if (!explicitSkill || !explicitSkillPrefix || !subject.skills.some(dir => path.basename(dir) === explicitSkill)) return prompt;
+  const prefix = explicitSkillPrefix + explicitSkill;
+  return prompt.startsWith(prefix) && (prompt === prefix || /\s/.test(prompt[prefix.length])) ? prompt : prefix + ' ' + prompt;
 }
 
 async function converse(
   session: EvalSession, c: ResolvedCase, prompt: string, events: Event[], signal: AbortSignal, simulator?: Simulator,
+  onTurn?: (durationMs: number, usage: TrialMeta['executionUsage']) => void,
 ) {
   let input: UserTurn = { type: 'user_turn', text: prompt, turnIndex: 1 };
   const interaction = c.interaction!;
@@ -64,6 +68,8 @@ async function converse(
         ? AbortSignal.timeout(policy.maxSeconds * 1000)
         : undefined;
     const turnSignal = timer ? AbortSignal.any([timer, signal]) : signal;
+    const firstEvent = events.length;
+    const started = performance.now();
     try {
       for await (const e of session.sendTurn(input.text, { signal: turnSignal })) {
         if (e.type === 'turn_end') {
@@ -102,6 +108,8 @@ async function converse(
     signal.throwIfAborted();
     if (!end) throw new EvalError('incompleteTurn');
     if (timer?.aborted) end = { ...end, stopReason: 'stop-policy', streamComplete: false };
+    if (onTurn && end.streamComplete && end.stopReason === 'completed')
+      onTurn(performance.now() - started, sumUsage(events.slice(firstEvent).flatMap(e => e.type === 'usage' ? [e] : [])));
     events.push(end);
     if (end.stopReason === 'failed' || end.stopReason === 'cancelled') throw new EvalError('turnFailed');
     if (end.stopReason !== 'completed' || interaction.mode === 'single-turn') break;
@@ -146,6 +154,7 @@ export async function runTrial(
   outer?: AbortSignal,
   endpointChannel?: TrialMeta['endpointChannel'],
   retry = false,
+  record?: UsageRecorder,
 ) {
   const start = Date.now();
   const signal = AbortSignal.any([AbortSignal.timeout(c.timeoutMs), ...(outer ? [outer] : [])]);
@@ -189,7 +198,7 @@ export async function runTrial(
   try {
     try {
       if (simulatorAgent)
-        simulator = await createSimulator(simulatorAgent, box, redact, { root, signal, timeoutMs: c.timeoutMs });
+        simulator = await createSimulator(simulatorAgent, box, redact, { root, signal, timeoutMs: c.timeoutMs, record });
       await instantiate(root, box, c, ref.subject, signal);
       box.env = { ...commandEnv };
       before = await files(box.cwd, scan);
@@ -226,7 +235,8 @@ export async function runTrial(
       });
       if (session.runtimeCapabilities.actualIsolation === 'host-shared') level = 'host-shared';
       checkIsolation(level, target.isolation === 'strict', []);
-      const failure = await converse(session, c, firstPrompt(c, ref.subject, driver), events, signal, simulator);
+      const failure = await converse(session, c, firstPrompt(c, ref.subject, agent), events, signal, simulator,
+        record && ((durationMs, usage) => record({ role: 'subject', agent, channel: endpointChannel ?? 'unknown', durationMs, usage })));
       if (failure) {
         diagnostics.push(failure.code, failure.diagnostic);
         if (failure.code === 'processCleanupUnconfirmed') cleanupConfirmed = false;

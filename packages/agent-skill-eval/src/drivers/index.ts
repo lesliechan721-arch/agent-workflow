@@ -5,7 +5,8 @@ import { resolveAcpPreset, validateModelOptions } from '../validate.js';
 import { sandbox } from '../runner/environment.js';
 import { ensure, envValue, EvalError } from '../common.js';
 import { CONFIGURED_ACP_PRESETS, type EvalAgentRef, type EvalDriver, type EvalDriverId } from '../types.js';
-import { credentialState, inspectIsolation } from './auth.js';
+import { getDriverCapabilities } from './capabilities.js';
+import { credentialState, inspectIsolation, sessionEndpoint } from './auth.js';
 import { execute } from './process.js';
 import { nativeSession } from './native.js';
 import { acpCommands, acpSession } from './acp.js';
@@ -16,10 +17,8 @@ export const builtinDrivers: readonly EvalAgentRef[] = [
 ];
 
 export function judgeCapabilities(id: EvalDriverId) {
-  return {
-    judgeSafety: id === 'acp' ? 'advisory' : id === 'codex' ? 'os-readonly-enforced' : 'zero-tool-enforced',
-    readonlyFsEnforced: id === 'codex' ? 'enforced' : 'none',
-  } as const;
+  const { judgeSafety, readonlyFsEnforced } = getDriverCapabilities({ driver: id });
+  return { judgeSafety, readonlyFsEnforced };
 }
 
 async function executable(name: string, cwd: string, env: NodeJS.ProcessEnv) {
@@ -71,14 +70,16 @@ export function getDriver(id: EvalDriverId): EvalDriver {
   return {
     id,
     async inspect(options) {
-      const { env, cwd } = options;
+      validateModelOptions(options);
+      const { env, cwd, model, effort } = options;
       const acpPreset = id === 'acp' ? resolveAcpPreset(options) : undefined;
       const command = acpPreset === 'custom' ? options.acpCommand?.[0] : acpPreset ? acpCommands[acpPreset][0] : id;
       const available = !!command && (await executable(command, cwd, env));
       const acpCommand = options.acpCommand?.slice();
       if (acpCommand?.length && path.basename(acpCommand[0]) !== acpCommand[0])
         acpCommand[0] = path.resolve(cwd, acpCommand[0]);
-      const ref = { driver: id, acpPreset, acpCommand };
+      const ref = { driver: id, acpPreset, acpCommand, model, effort };
+      const { judgeSafety, readonlyFsEnforced, explicitSkillInjection, instructionsInjection } = getDriverCapabilities(ref);
       const state = await credentialState(ref, env);
       const version = available ? await driverVersion(ref, path.resolve('.aw-eval-inspect'), env) : null;
       const discovery = !options.models
@@ -93,7 +94,9 @@ export function getDriver(id: EvalDriverId): EvalDriver {
         available,
         version,
         ...(acpPreset ? { acpPreset } : {}),
-        ...judgeCapabilities(id),
+        judgeSafety, readonlyFsEnforced, explicitSkillInjection, instructionsInjection,
+        ...(model && { requestedModel: model }),
+        ...(id !== 'pi' || model ? { effectiveEndpoint: (await sessionEndpoint(ref, env)).effectiveEndpoint } : {}),
         credentialState: state,
         ...discovery,
       };

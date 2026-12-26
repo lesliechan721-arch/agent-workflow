@@ -292,7 +292,11 @@ it('selects two cells explicitly, rejects mixed modes, ambiguous selections and 
     { runDirB, out }, { runDirB, cellA: 'a', compareId: 'x' }, { runDirB, cells: ['a', 'b'] },
     { runDirB, cellA: 'a', out: path.join(a, 'nested') }, { runDirB, cellA: 'a', out: path.join(runDirB, 'nested') },
     { runDirB, cellA: 'a', out: root }]) await expect(dryRunCompare(a, options)).rejects.toMatchObject(invalid);
+  for (const key of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR']) vi.stubEnv(key, path.join(root, key));
+  vi.stubEnv('AW_SKILL_EVAL_CACHE_DIR', a);
   await expect(compareRuns(a, { runDirB, cellA: 'a' })).rejects.toMatchObject(invalid);
+  expect((await dryRunCompare(a, { runDirB, cellA: 'a' })).blockingReasons).toContain('unsafeOutputDirectory');
+  vi.stubEnv('AW_SKILL_EVAL_CACHE_DIR', out);
   expect((await dryRunCompare(a, { runDirB, cellA: 'b' })).estimatedCalls.maxJudgeCalls).toBe(2);
   expect((await dryRunCompare(a, { cells: ['c', 'a'] })).estimatedCalls.maxJudgeCalls).toBe(2);
   if (process.platform !== 'win32') {
@@ -301,6 +305,65 @@ it('selects two cells explicitly, rejects mixed modes, ambiguous selections and 
     for (const options of [{ out: path.join(link, 'nested') }, { criteria: path.join(link, 'trials.json') }])
       await expect(dryRunCompare(a, { runDirB, cellA: 'a', ...options })).rejects.toMatchObject(invalid);
   }
+});
+
+it('blocks explicit cross-run output under protected roots from either plugin plan before judging', async () => {
+  const { requests } = provider();
+  const workspaceRoot = path.join(root, 'project');
+  const plugin = await fixture('one', undefined, 1, undefined, {
+    variants: [{ id: 'shared-cell', subject: { kind: 'aw-plugins', workspaceRoot } }],
+  });
+  const plain = await fixture('two');
+  for (const key of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'AW_HOME']) vi.stubEnv(key, path.join(root, key));
+  const config = path.join(root, 'settings/config.json');
+  for (const [i, dir] of [workspaceRoot, path.join(root, 'AW_HOME'), path.dirname(config), path.join(root, 'CODEX_HOME')].entries()) {
+    const [a, runDirB] = i % 2 ? [plugin, plain] : [plain, plugin];
+    const options = { runDirB, out: path.join(dir, 'private-result'), config };
+    const report = await dryRunCompare(a, options);
+    expect(report.warnings).toContainEqual(expect.objectContaining({ code: 'unsafeOutputDirectory', severity: 'blocking' }));
+    expect(report.canAutoAuthorizeForExplicitUserRequest).toBe(false);
+    await expect(compareRuns(a, options)).rejects.toMatchObject(invalid);
+    await expect(fs.stat(options.out)).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+  expect(requests).toHaveLength(0);
+});
+
+it('reports a blocked plugin comparison in CLI previews even if --out contains the config file', async () => {
+  const a = await fixture('one', undefined, 1, undefined, {
+    variants: [{ id: 'shared-cell', subject: { kind: 'aw-plugins', workspaceRoot: path.join(root, 'workspace') } }],
+  });
+  const b = await fixture('two');
+  const config = path.join(out, 'config.json');
+  await fs.mkdir(out);
+  await save(config, { schemaVersion: 'aw.eval-config.v1' });
+  const result = spawnSync(process.execPath, ['dist/bin.js', 'compare', a, b, '--config', config,
+    '--out', out, '--dry-run', '--json'], { encoding: 'utf8' });
+  expect(result.status, result.stdout).toBe(0);
+  expect(JSON.parse(result.stdout).blockingReasons).toContain('unsafeOutputDirectory');
+});
+
+it('allocates only new cross-run destinations and resumes the original comparison snapshot', async () => {
+  provider();
+  const workspaceRoot = path.join(root, 'non-git-workspace');
+  const a = await fixture('one', undefined, 1, undefined, {
+    variants: [{ id: 'shared-cell', subject: { kind: 'aw-plugins', workspaceRoot } }],
+  });
+  const runDirB = await fixture('two');
+  const cache = path.join(root, 'cache');
+  for (const key of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR']) vi.stubEnv(key, path.join(root, key));
+  vi.stubEnv('AW_SKILL_EVAL_CACHE_DIR', workspaceRoot);
+  expect((await dryRunCompare(a, { runDirB })).blockingReasons).toContain('unsafeOutputDirectory');
+  vi.stubEnv('AW_SKILL_EVAL_CACHE_DIR', cache);
+  expect(await dryRunCompare(a, { runDirB })).toMatchObject({ defaultOutputRoot: cache });
+  await expect(fs.stat(cache)).rejects.toMatchObject({ code: 'ENOENT' });
+  const { outputDir } = await compareRuns(a, { runDirB });
+  expect(path.dirname(outputDir)).toBe(cache);
+  expect(await read(outputDir, '.aw-eval-cache-owner.json')).toMatchObject({ kind: 'compare' });
+  const snapshot = await read(outputDir, 'compare.snapshot.json');
+  await compareRuns(a, { resume: outputDir });
+  expect(await read(outputDir, 'compare.snapshot.json')).toEqual(snapshot);
+  await compareRuns(a, { runDirB, out });
+  expect(await fs.readdir(out)).not.toContain('.aw-eval-cache-owner.json');
 });
 
 it('distinguishes missing and failed attempts from corrupted frozen identity', async () => {
@@ -404,6 +467,7 @@ it('never falls back to local defaults or incompatible frozen judges and resolve
   expect(cli().code).toBe('judgeMissing');
   expect(cli('--judge', 'review').judges[0].agent).toMatchObject(judge);
   expect(cli('--judge', 'pi:alternate').judges[0].agent.model).toBe('alternate');
+  expect(cli('--judge', 'pi:alternate').configLoaded).toEqual({ source: 'env', exists: true });
   await expect(dryRunCompare(b, { runDirB: c })).rejects.toMatchObject({ code: 'judgeMissing' });
   expect((await dryRunCompare(b, { runDirB: c, judge })).judges[0].agent).toMatchObject(judge);
 });
@@ -501,8 +565,8 @@ it('uses identical simulator identities independent of object order, and pairs e
   const runDirB = await fixture('b', undefined, 3, undefined, { userSimulator: judge });
   const refs = await read(runDirB, 'trials.json');
   await save(path.join(runDirB, 'trials.json'), [refs[2], refs[1]]);
-  const preview = await dryRunCompare(a, { runDirB });
-  expect(preview).toMatchObject({ pairedCount: 1, skippedPairs: 2, warnings: [{ code: 'effortUnset', severity: 'warn' }] });
+  const preview = await dryRunCompare(a, { runDirB, out });
+  expect(preview).toMatchObject({ pairedCount: 1, skippedPairs: 2, warnings: [{ code: 'compareMultiTurnFinalOnly', severity: 'warn' }, { code: 'effortUnset', severity: 'warn' }] });
   provider(['second', 'first']);
   const { comparison } = await compareRuns(a, { runDirB, out });
   expect(comparison.pairs[0]).toMatchObject({ attempt: 2, winner: 'B', positionBiasDetected: false });
@@ -710,4 +774,43 @@ it('resumes a standalone cross-run comparison, preserves unrelated files and rej
   await fs.appendFile(path.join(a, 'trials/common/shared-cell/attempt-1/final-output.md'), 'changed');
   expect(cli(a, b)).toMatchObject({ exit: 2, data: { code: 'resumeConfigMismatch' } });
   expect(requests).toHaveLength(2);
+});
+
+it('keeps multi-turn warnings anonymous and discloses asymmetric self-judging only in preview', async () => {
+  const side = (name: string) => fixture(name, undefined, 1, undefined, {
+    targets: [{ id: 'private-host', agent: { driver: 'pi', model: 'vendor/' + name } }],
+  });
+  const a = await side('reviewer');
+  const options = { runDirB: await side('second'), out, noConfig: true };
+  const report = await dryRunCompare(a, options);
+  expect.soft(report.judges[0].configOrigin).toBe('frozen-snapshot');
+  expect.soft(report.warnings.map(w => w.code)).toContain('judgeMatchesSubsetOfTargets');
+  provider();
+  await compareRuns(a, options);
+  const { warnings } = await read(out, 'summary.json');
+  expect(warnings).toEqual([{ code: 'compareMultiTurnFinalOnly', severity: 'warn', scope: 'compare', message: expect.any(String) }]);
+  expect((await buildComparisonReport(out, true)).summary.warnings).toEqual(warnings);
+});
+
+it('samples each completed order once, excluding failed and reused calls', async () => {
+  const run = await fixture('one', ['x', 'y']);
+  const config = path.join(root, 'prefs.json');
+  provider(['throw', 'tie', 'tie', 'tie']);
+  const first = await compareRuns(run, { config });
+  const samples = async () => (await read(root, 'usage-cache.json')).buckets[0];
+  expect(await samples()).toMatchObject({ role: 'compareJudge', samples: [{ uncachedInputTokens: 7 }] });
+  await compareRuns(run, { config, resume: first.outputDir, retryErrors: true });
+  expect((await samples()).samples).toHaveLength(3);
+  await compareRuns(run, { config, resume: first.outputDir });
+  expect((await samples()).samples).toHaveLength(3);
+  expect((await dryRunCompare(run, { config, compareId: 'next' })).estimate?.basis).toBe('history');
+  await save(config, { schemaVersion: 'aw.eval-config.v1',
+    pricingOverrides: { reviewer: { inputPerMillionUsd: 1_000_000, outputPerMillionUsd: 0 } } });
+  const preview = spawnSync(process.execPath, [path.resolve('dist/bin.js'), 'compare', run,
+    '--config', config, '--dry-run', '--compare-id', 'next', '--json'], { encoding: 'utf8' });
+  expect(preview.status, preview.stdout).toBe(0);
+  expect(JSON.parse(preview.stdout)).toMatchObject({
+    configLoaded: { source: 'flag', exists: true },
+    estimate: { basis: 'history', estimatedApiCostUsdRange: { min: 14, max: 14 }, pricedInvocationRatio: 1 },
+  });
 });
