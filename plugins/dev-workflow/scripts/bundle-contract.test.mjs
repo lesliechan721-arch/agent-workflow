@@ -283,8 +283,11 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
     },
   ]);
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
-    'core-rules', 'design-playbook', 'gate-a-policy', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
+    'core-rules', 'decision-gate', 'design-playbook', 'gate-a-policy', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
   ]);
+  assert.deepEqual(sourceManifest.buildConfig.skillIncludes['decision-gate'], {
+    source: './shared/decision-gate.md',
+  });
   if (isBuiltBundle) {
     assert.equal(manifest.buildConfig?.skillIncludes, undefined);
     assert.equal(manifest.buildConfig?.skillRuntimeFiles, undefined);
@@ -403,6 +406,27 @@ if (isBuiltBundle) {
       assert.equal(allPrincipleFiles.length, 16);
       assert.ok(!Object.hasOwn(workflow, 'principles/subtract-before-adding.md'));
 
+      const sharedDecisionGate = (await readFile(path.join(sourceRoot, 'shared/decision-gate.md'), 'utf8')).trimEnd();
+      const decisionGateTargets = [
+        'dev-design/SKILL.md',
+        'dev-implement/SKILL.md',
+        'dev-research/SKILL.md',
+        'dev-retro/SKILL.md',
+        'dev-workflow/SKILL.md',
+      ];
+      // Static contract exception: human decision-gate guidance must be statically inlined once into each of the 5 interactive top-level SKILL.md entrypoints and never leaked into auxiliary files (such as assets/implementer-instructions.md) or any file of the other 11 Skills (especially dev-review and dev-verify whose SKILL.md bodies are forwarded verbatim to isolated read-only subagents); behavior test is not suitable because static include membership and exclusion across all assembled files of all 16 Skills cannot be exercised by running scripts.
+      const decisionGateOccurrences = entries.flatMap((skillName) =>
+        Object.entries(outputs[skillName]).flatMap(([fileName, body]) => {
+          const count = body.split(sharedDecisionGate).length - 1;
+          return Array.from({ length: count }, () => `${skillName}/${fileName}`);
+        }),
+      );
+      assert.deepEqual(
+        decisionGateOccurrences,
+        decisionGateTargets,
+        `${label}: decision-gate must be inlined exactly once into the 5 interactive SKILL.md entrypoints with zero leakage into auxiliary files or the other 11 Skills`,
+      );
+
       for (const name of ['dev-workflow', 'dev-implement', 'dev-retro']) {
         const body = outputs[name]['SKILL.md'];
         assert.equal(body.split(sharedGateAPolicy).length, 2, `${name} must inline shared gate-a-policy exactly once`);
@@ -412,32 +436,48 @@ if (isBuiltBundle) {
       }
 
       const researchBody = sharedResearch.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
-      assert.ok(research['SKILL.md'].includes(researchBody), 'dev-research must inline shared research playbook');
+      const researchBodyPos = research['SKILL.md'].indexOf(researchBody);
+      const researchDecisionGatePos = research['SKILL.md'].indexOf(sharedDecisionGate);
+      assert.ok(researchBodyPos >= 0, 'dev-research must inline shared research playbook');
+      assert.ok(researchDecisionGatePos > researchBodyPos, 'dev-research must inline decision-gate after research playbook');
+      assert.ok(research['SKILL.md'].trimEnd().endsWith(sharedDecisionGate), 'dev-research must keep decision-gate as the trailing H2 section');
       assert.ok(!Object.hasOwn(research, 'playbooks/research.md'), 'dev-research must not ship duplicate playbooks/research.md');
       assert.deepEqual(Object.keys(research).filter((name) => name.startsWith('principles/')), [], 'dev-research must not ship principles/');
       assert.deepEqual(Object.keys(research).filter((name) => name.startsWith('references/')), [], 'dev-research must not ship references/');
       assert.equal(workflow['playbooks/research.md'], sharedResearch);
 
       const workflowCorePos = workflow['SKILL.md'].indexOf(coreRules);
+      const workflowDecisionGatePos = workflow['SKILL.md'].indexOf(sharedDecisionGate);
+      const workflowPrinciplesHeadingPos = workflow['SKILL.md'].indexOf('## 跨阶段工程判据');
       const workflowPrinciplesPos = workflow['SKILL.md'].indexOf(allPrinciplesSection);
-      assert.ok(workflowCorePos >= 0 && workflowPrinciplesPos > workflowCorePos, 'dev-workflow must inline shared core-rules before 16 principles');
+      assert.ok(workflowCorePos >= 0 && workflowPrinciplesHeadingPos > workflowCorePos && workflowPrinciplesPos > workflowPrinciplesHeadingPos, 'dev-workflow must inline shared core-rules before 16 principles');
+      assert.ok(workflowDecisionGatePos > workflowCorePos + coreRules.length && workflowDecisionGatePos < workflowPrinciplesHeadingPos, 'dev-workflow must inline decision-gate after core-rules and before the principles H2 heading');
+      assert.ok(workflow['SKILL.md'].slice(workflowCorePos + coreRules.length, workflowDecisionGatePos).trim().length > 0, 'dev-workflow must keep core-rules trailing rules before decision-gate');
       assert.ok(workflow['SKILL.md'].includes(sharedImplementerDelegation), 'dev-workflow must inline shared implementer-delegation');
 
       const implementBody = sharedImplement.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
       const implementCorePos = implement['SKILL.md'].indexOf(coreRules);
+      const implementDecisionGatePos = implement['SKILL.md'].indexOf(sharedDecisionGate);
+      const implementPrinciplesHeadingPos = implement['SKILL.md'].indexOf('## 跨阶段工程判据');
       const implementPrinciplesPos = implement['SKILL.md'].indexOf(allPrinciplesSection);
       const implementDelegationPos = implement['SKILL.md'].indexOf(sharedImplementerDelegation);
       const implementBodyPos = implement['SKILL.md'].indexOf(implementBody);
-      assert.ok(implementCorePos >= 0 && implementPrinciplesPos > implementCorePos, 'dev-implement must inline shared core-rules before 16 principles');
+      assert.ok(implementCorePos >= 0 && implementPrinciplesHeadingPos > implementCorePos && implementPrinciplesPos > implementPrinciplesHeadingPos, 'dev-implement must inline shared core-rules before 16 principles');
+      assert.ok(implementDecisionGatePos > implementCorePos + coreRules.length && implementDecisionGatePos < implementPrinciplesHeadingPos, 'dev-implement must inline decision-gate after core-rules and before the principles H2 heading');
+      assert.ok(implement['SKILL.md'].slice(implementCorePos + coreRules.length, implementDecisionGatePos).trim().length > 0, 'dev-implement must keep core-rules trailing rules before decision-gate');
       assert.ok(implementDelegationPos > implementPrinciplesPos && implementBodyPos > implementDelegationPos, 'dev-implement must inline implementer-delegation between 16 principles and implement playbook');
       assert.ok(!Object.hasOwn(implement, 'playbooks/implement.md'));
       assert.equal(workflow['playbooks/implement.md'], sharedImplement);
 
       const retroBody = sharedRetro.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
       const retroDisciplinePos = retro['SKILL.md'].indexOf('## 核心纪律');
+      const retroGateAPos = retro['SKILL.md'].indexOf(sharedGateAPolicy);
+      const retroDecisionGatePos = retro['SKILL.md'].indexOf(sharedDecisionGate);
+      const retroPrinciplesHeadingPos = retro['SKILL.md'].indexOf('## 跨阶段工程判据');
       const retroPrinciplesPos = retro['SKILL.md'].indexOf(allPrinciplesSection);
       const retroBodyPos = retro['SKILL.md'].indexOf(retroBody);
-      assert.ok(retroDisciplinePos >= 0 && retroPrinciplesPos > retroDisciplinePos, 'dev-retro must place tailored core discipline before 16 principles');
+      assert.ok(retroDisciplinePos >= 0 && retroPrinciplesHeadingPos > retroDisciplinePos && retroPrinciplesPos > retroPrinciplesHeadingPos, 'dev-retro must place tailored core discipline before 16 principles');
+      assert.ok(retroGateAPos > retroDisciplinePos && retroDecisionGatePos > retroGateAPos + sharedGateAPolicy.length && retroDecisionGatePos < retroPrinciplesHeadingPos, 'dev-retro must inline decision-gate after gate-a-policy and before the principles H2 heading');
       assert.ok(retroBodyPos > retroPrinciplesPos, 'dev-retro must inline retro playbook after 16 principles');
       // Static contract exception: backlog and retro playbooks must link the materialized backlog CLI script and companion audit-agent-content Skill; behavior test is not suitable because static cross-reference presence in model-consumed markdown is not exercised by running the script alone.
       assert.ok(
@@ -454,9 +494,13 @@ if (isBuiltBundle) {
       assert.equal(workflow['playbooks/retro.md'], sharedRetro);
 
       const designBody = sharedDesign.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
+      const designDisciplinePos = design['SKILL.md'].indexOf('## 核心纪律');
+      const designDecisionGatePos = design['SKILL.md'].indexOf(sharedDecisionGate);
+      const designPrinciplesHeadingPos = design['SKILL.md'].indexOf('## 设计期工程判据');
       const designPos = design['SKILL.md'].indexOf(designBody);
       const principlesPos = design['SKILL.md'].indexOf(principlesDesign);
-      assert.ok(principlesPos >= 0, 'dev-design must inline design-phase principles');
+      assert.ok(designDisciplinePos >= 0 && designPrinciplesHeadingPos > designDisciplinePos && principlesPos > designPrinciplesHeadingPos, 'dev-design must inline design-phase principles after core discipline');
+      assert.ok(designDecisionGatePos > designDisciplinePos && designDecisionGatePos < designPrinciplesHeadingPos, 'dev-design must inline decision-gate between core discipline and the design principles H2 heading');
       assert.ok(designPos > principlesPos, 'dev-design must place design-phase principles before design stages');
       assert.ok(!Object.hasOwn(design, 'playbooks/design.md'));
       assert.equal(workflow['playbooks/design.md'], sharedDesign);

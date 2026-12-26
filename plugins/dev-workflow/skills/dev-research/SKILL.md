@@ -11,3 +11,5 @@ metadata:
 # Dev Research
 
 {{aw.include:research-playbook}}
+
+{{aw.include:decision-gate}}

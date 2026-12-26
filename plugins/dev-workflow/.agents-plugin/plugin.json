@@ -90,6 +90,9 @@
       "core-rules": {
         "source": "./shared/core-rules.md"
       },
+      "decision-gate": {
+        "source": "./shared/decision-gate.md"
+      },
       "principles-design": {
         "source": "./shared/principles-design.md"
       },

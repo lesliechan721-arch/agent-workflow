@@ -16,6 +16,8 @@ metadata:
 - **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义机械修正的 Agent-Facing 内容（指令、触发 `description`、工具/参数启用条件或示例、路由/门禁、跨 Skill 边界/引用，以及裁决用 Eval 用例/fixture/Oracle，如 `cases.json`）哪怕只有 1 行也不豁免。界内非阻塞微修按同文 Phase 4.3 判定并复验。
 - **延后线索与旧债**：常规**开发**启动零读取 `.dev-workflows/backlog.md`。仅在写入型收口发现实证跨范围/延后线索（本入口启用免确认直记，无发现静默）或点名卡片 `ID` 时，按 `references/feedback-backlog.md` 处理（需仓库复盘切 `playbooks/retro.md`）。
 
+{{aw.include:decision-gate}}
+
 ## 跨阶段工程判据（0 跳速查 + 按需单文件展开）
 
 {{aw.include:principles-design}}
@@ -38,8 +40,8 @@ metadata:
 - `playbooks/perf.md` — 单次性能排查，按 7 口诀同口径复测
 - `playbooks/hillclimb.md` — 有限预算持续寻优（冻结 harness + `decisions.tsv` 单假设回滚循环）
 - `playbooks/compose.md` — 混合多阶段任务元工作流设计器（谓词、基线 harness 与逐假设循环）
-- `playbooks/backlog.md` — 核实 `.dev-workflows/backlog.md` 全量 5 类卡或点名 `ID`；阶段 1 严守只读一屏四行动桶暂停（覆盖默认自主推进），阶段 2 单轮混合清理、改态、挂靠或消费（高风险 `retro`/`skill` 卡先过复盘前置复核）
-- `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出一屏四桶提案，获批逐级硬化或改本仓一手 Skill（保留第 3 节硬门禁）
+- `playbooks/backlog.md` — 核实 `.dev-workflows/backlog.md` 全量 5 类卡或点名 `ID`；阶段 1 严守只读分桶提案暂停（覆盖默认自主推进），阶段 2 单轮混合清理、改态、挂靠或消费（高风险 `retro`/`skill` 卡先过复盘前置复核）
+- `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出分桶提案，获批逐级硬化或改本仓一手 Skill（保留第 3 节硬门禁）
 
 ## 子代理委派、意图映射与纪律传递
 

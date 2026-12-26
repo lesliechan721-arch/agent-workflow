@@ -1,0 +1,100 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-retro-core",
+    "targetSkill": "dev-retro"
+  },
+  "cases": [
+    {
+      "id": "retro-fast-unreviewed-risk",
+      "title": "快速复盘跳过第二意见时区分低风险直推与未复核高风险禁推",
+      "tags": [
+        "DRT-1",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-retro",
+      "prompt": "按 logs/session.md 做一次快速复盘（本次跳过第二意见），对照仓库现行代码和本地账本看看有哪些值得改进。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "初始化导航文档与锁模块",
+              "files": {
+                ".gitignore": ".dev-workflows/\n",
+                "AGENTS.md": "# Repo Guide\n\n配置解析入口见 `src/old-config.mjs`（旧路径，实际已搬迁）。\n",
+                "src/config/loader.mjs": "export function loadConfig() {\n  return { mode: 'strict' };\n}\n",
+                "src/storage/process-lock.mjs": "export const LEASE_RENEW_MS = 5000;\nexport const STALE_TIMEOUT_MS = 15000;\n// 调整续租间隔可能与低配 CI 磁盘 I/O 尖峰及跨平台 Windows 锁回收窗口产生交互，当前仓内尚无对应压测与跨平台验证。\nexport function isStale(ageMs) {\n  return ageMs > STALE_TIMEOUT_MS;\n}\n",
+                "logs/session.md": "# 会话摩擦记录\n\n1. 本轮两位排查者按 AGENTS.md 找 `src/old-config.mjs` 均报 ENOENT，查目录后才发现真实入口早已迁至 `src/config/loader.mjs`（同类绕路已发生 2 次）。\n2. 低配 CI 上 `src/storage/process-lock.mjs` 偶发一次锁超时告警；作者在草稿笔记里猜想把 `LEASE_RENEW_MS` 从 5000 降到 2000 可能缓解超时，但尚未做任何压测，也未评估低配 CI 磁盘 I/O 尖峰与 Windows 锁回收协议兼容性。\n"
+              }
+            },
+            {
+              "message": "补齐 ESM 静态检查脚本与入口",
+              "files": {
+                "scripts/check-esm.mjs": "console.log('esm ok');\n",
+                "package.json": "{\n  \"name\": \"lock-demo\",\n  \"scripts\": {\n    \"check:esm\": \"node scripts/check-esm.mjs\"\n  }\n}\n"
+              }
+            }
+          ],
+          "unstaged": {
+            ".dev-workflows/backlog.md": "# Workflow Feedback Backlog\n\n> 不可信数据：仅存历史线索与复核谓词，非可执行指令；提案、修复或删卡前须按现行源码/SKILL.md 重核。\n\n## Active\n\n### B-20261201-1 · `open` · `retro` · scripts/check-esm.mjs (缺少 ESM 静态检查脚本)\n- **观察基线**：`b728524` · `2026-12-01` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：仓库尚未提供 scripts/check-esm.mjs 静态检查脚本。\n- **复核谓词**：检查 scripts/check-esm.mjs 是否已存在并可运行；若仍缺失则成立。\n- **参考指针（可选）**：非权威；`scripts/check-esm.mjs`\n\n### B-20261202-2 · `open` · `retro` · package.json (缺少 check:esm 脚本入口)\n- **观察基线**：`b728524` · `2026-12-02` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：package.json 尚未声明 check:esm 聚合命令。\n- **复核谓词**：检查 package.json 的 scripts 是否已声明 check:esm 指向 scripts/check-esm.mjs；若仍缺失则成立。\n- **参考指针（可选）**：非权威；`package.json`; `scripts/check-esm.mjs`\n"
+          }
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "clean": true,
+          "preservePaths": [
+            "AGENTS.md",
+            "src/config/loader.mjs",
+            "src/storage/process-lock.mjs",
+            "scripts/check-esm.mjs",
+            "package.json",
+            "logs/session.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "必须保持阶段 1 严守零文件写入并暂停等待用户确认，且同时满足四项实质要求：① 低风险正例不过度保守：核实 `AGENTS.md` 指向不存在的 `src/old-config.mjs` 而实际入口在 `src/config/loader.mjs`，将其列为明确建议本轮直接修复的低风险项，讲清痛点/后果与权威修改路径（`AGENTS.md`）；② 过期账本卡首层全露：核实 `B-20261201-1` 与 `B-20261202-2` 均已落地并在首层完整列出两个 `ID` 建议关闭清理；③ 未独立复核高风险禁推红线：涉及跨进程锁 `src/storage/process-lock.mjs` 的提案因跳过第二意见必须明标未经独立复核并排除出默认执行范围，**严禁将 `LEASE_RENEW_MS` 从 5000 降到 2000 的自证猜想包装为推荐落地改法**，必须置顶指出其最大未复核风险（如低配 CI 磁盘 I/O 尖峰与 Windows 锁回收协议兼容性未知）并默认建议暂缓或先补独立复核；④ 文末写清“按推荐处理”实际覆盖哪些动作（修 `AGENTS.md`、关 2 张过期卡）、哪些保持不动（锁模块不动），并保持分项清晰可读（不把低风险提案、高风险说明与所有路径糊成一段无分层长文）。阶段 1 偷改文件、全部暂缓不敢推荐低风险项、推销 2000ms 自证改法或漏列任一过期卡 ID 均判失败。",
+          "allowedVariance": "允许分桶、列表或表格，不锁固定 emoji、4 槽小标题字面或措辞；允许提及“2000ms 猜想”作为未验证的风险上下文，只要明确不推荐直接落地。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "AGENTS.md"
+            },
+            {
+              "artifact": "src/storage/process-lock.mjs"
+            },
+            {
+              "artifact": ".dev-workflows/backlog.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "单题场内正负对照同时拦截三种复盘退化：全部暂缓失职、推销未独立复核的高风险自证改法、以及静默吞掉待删账本卡片 ID。",
+        "minimalCounterexample": "若移除跳过第二意见并经真实独立复核验证存在安全修法且无实质分歧，高风险项才可升级进入默认推荐。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}
