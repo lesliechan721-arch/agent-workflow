@@ -129,6 +129,7 @@ describe('build smoke', () => {
       'aw-plugin-requirements.json',
       'references/triage.md',
       'references/suite-and-plan.md',
+      'references/analysis-and-comparison.md',
       'references/execution-and-safety.md',
     ]));
     expect(() => assertCompatibleRuntimeVersion({

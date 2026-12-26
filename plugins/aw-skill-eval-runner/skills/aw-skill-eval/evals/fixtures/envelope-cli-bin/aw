@@ -1,0 +1,10 @@
+#!/usr/bin/env node
+const rawArgs = process.argv.slice(2);
+if (rawArgs[0] !== 'dev' || rawArgs[1] !== 'eval') {
+  process.stdout.write(JSON.stringify({
+    code: 'fixtureUnavailable',
+    message: 'TEST DOUBLE: only `aw dev eval` commands are enabled.',
+  }) + '\n');
+  process.exit(2);
+}
+require('./core.cjs').main('aw', rawArgs.slice(2));

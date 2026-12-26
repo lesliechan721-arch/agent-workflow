@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import type { Event } from '../grader/results.js';
 import { structuredSession } from '../grader/structured-session.js';
 import type { EvalAgentRef, InteractionSpec, Usage } from '../types.js';
+import type { UsageRecorder } from '../metrics/usage-cache.js';
 import type { Sandbox } from './environment.js';
 
 type Simulation = Extract<InteractionSpec, { mode: 'simulated-user' }>;
@@ -22,7 +23,7 @@ export async function createSimulator(
   agent: EvalAgentRef,
   box: Sandbox,
   redact: (text: string) => string,
-  context: { root: string; timeoutMs: number; signal: AbortSignal },
+  context: { root: string; timeoutMs: number; signal: AbortSignal; record?: UsageRecorder },
 ) {
   // Capture aliases before the subject can change its working directories.
   const dirs = [box.home, box.cwd, box.aw, box.auth, box.root];

@@ -12,7 +12,14 @@ import {
 import { scanJavaScriptImportSpecifiers } from '../../authoring/scripts/lib/javascript-import-scanner.mjs'
 
 const tempRoots: string[] = []
-const runnerCapabilities = ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7', 'aw.cli-output.v2']
+const runnerCapabilities = [
+  'aw.skill-eval.v4',
+  'aw.skill-eval.v5',
+  'aw.skill-eval.v6',
+  'aw.skill-eval.v7',
+  'aw.skill-eval.v8',
+  'aw.cli-output.v2',
+]
 
 async function writeRunnerSkill(commands: string | string[]): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-eval-runtime-owner-'))
@@ -22,7 +29,7 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
     '---',
     'name: aw-skill-eval',
     'description: Validate, inspect, dry-run, execute, regrade, blind-compare, report, and triage AW Agent Skill Evals.',
-    'compatibility: Requires aw supporting aw.skill-eval.v7 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
+    'compatibility: Requires aw supporting aw.skill-eval.v8 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
     '---',
     '',
     '```sh',
@@ -39,7 +46,7 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
     schemaVersion: 1,
     requiredCapabilities: runnerCapabilities,
   })
-  for (const name of ['triage', 'suite-and-plan', 'execution-and-safety']) {
+  for (const name of ['triage', 'suite-and-plan', 'analysis-and-comparison', 'execution-and-safety']) {
     await fs.outputFile(path.join(root, 'references', name + '.md'), '# Reference\n')
   }
   return root
@@ -61,18 +68,33 @@ const sampleExpectedDiscoverSurface = {
     { command: 'dev.eval.compare', name: 'compare', passthroughExitCode: true },
     { command: 'dev.eval.status', name: 'status', passthroughExitCode: true },
     { command: 'dev.eval.pricing', name: 'pricing', passthroughExitCode: true },
+    { command: 'dev.eval.runs', name: 'runs', passthroughExitCode: true },
   ],
   evalHelpCommands: [
     'doctor [--probe <spec-or-preset> | --agent SPEC] [--json]',
+    'runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] [--json]',
     'compare <run-dir> [--json]',
     'status DIR [--json]',
     'pricing sync [--json]',
     'pricing show [--json]',
   ],
-  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
+  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'],
   drivers: [
-    { driver: 'codex', judgeSafety: 'os-readonly-enforced', readonlyFsEnforced: 'enforced' },
-    { driver: 'acp', acpPreset: 'copilot', judgeSafety: 'advisory', readonlyFsEnforced: 'none' },
+    {
+      driver: 'codex',
+      judgeSafety: 'os-readonly-enforced',
+      readonlyFsEnforced: 'enforced',
+      explicitSkillInjection: 'native-prefix',
+      instructionsInjection: 'native',
+    },
+    {
+      driver: 'acp',
+      acpPreset: 'copilot',
+      judgeSafety: 'advisory',
+      readonlyFsEnforced: 'none',
+      explicitSkillInjection: 'unsupported',
+      instructionsInjection: 'unsupported',
+    },
   ],
 }
 
@@ -93,7 +115,7 @@ async function writeDiscoverStubFixture(overrides: {
   const awHelpCommands = overrides.awHelpCommands ?? sampleExpectedDiscoverSurface.awHelpCommands.map(
     ({ command, name, passthroughExitCode }) => ({ command, name, ...(passthroughExitCode ? { passthroughExitCode: true } : {}) }),
   )
-  const awPassthrough = overrides.awPassthrough ?? ['doctor', 'compare', 'status', 'pricing']
+  const awPassthrough = overrides.awPassthrough ?? ['doctor', 'compare', 'status', 'pricing', 'runs']
   const awEvalHelpCommands = overrides.awEvalHelpCommands ?? sampleExpectedDiscoverSurface.evalHelpCommands
   const awCapabilities = overrides.awCapabilities ?? sampleExpectedDiscoverSurface.evalCapabilities
   const awDrivers = overrides.awDrivers ?? sampleExpectedDiscoverSurface.drivers
@@ -178,9 +200,23 @@ describe('Eval runtime owner gate', () => {
     'aw dev eval doctor --json',
     'aw dev eval status <dir> --json',
     'aw dev eval status <dir> --json || aw-skill-eval version --json',
+    'aw dev eval runs clean --json',
+    'aw dev eval runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] --json',
+    'aw-skill-eval runs clean --older-than <duration> --dry-run --json',
     'aw dev eval pricing sync [--source <url-or-preset>] [--config <file>] --json',
     'aw-skill-eval pricing show [--config <file>] [--no-config] --json',
     'aw dev eval doctor --probe <spec-or-preset> [--config <file>] [--no-config] --json',
+    'aw dev eval run --plan - --dry-run --json',
+    'aw dev eval run --plan - [--plan-base-dir <dir>] [--config <file>] [--no-config] --dry-run --json',
+    'aw dev eval run --plan - --plan-base-dir <dir> --dry-run --json',
+    'aw-skill-eval run --plan - [--plan-base-dir <dir>] --dry-run --json',
+    'aw dev eval run --plan <plan.json> [--out <new-run-dir>] [--dry-run] --json',
+    'aw dev eval run --plan <plan.json> [--out <new-dir>] [--dry-run] --json',
+    'aw dev eval run --plan <plan.json> [--dry-run] --json',
+    'aw dev eval run --plan <plan.json> --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> [--out <new-dir>] [--dry-run] --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> [--dry-run] --json',
     'aw dev eval run --plan <plan.json> [--no-pricing-fetch] --dry-run --json',
     'aw dev eval run --resume <run-dir> [--retry-errors] [--no-pricing-fetch] --dry-run --json',
     'aw-skill-eval run --resume <run-dir> --retry-errors --json',
@@ -244,13 +280,14 @@ describe('Eval runtime owner gate', () => {
     'aw-skill-eval result validate <result> --spec <spec> --audit <audit>',
     'aw-skill-eval config show [--config <file> | --no-config] --json',
     'aw dev eval compare <run-dir> [--cells <cellA,cellB> | --cell-a <id>] --json',
-    'aw dev eval compare <run-dir-a> <run-dir-b> --json',
     'aw dev eval compare --resume <id> --json',
     'aw dev eval compare --resume <cmp-dir-or-id> --json',
     'aw dev eval compare <run-dir-a> <run-dir-b> --resume <id> --json',
     'aw dev eval compare <run-dir-a> <run-dir-b> --resume <cmp-dir-or-id> --json',
-    'aw dev eval compare <run-dir-a> <run-dir-b> [--dry-run] --json',
-    'aw dev eval run --plan <plan.json> [--dry-run] --json',
+    'aw dev eval run --plan - --json',
+    'aw dev eval run --plan - --out <new-run-dir> --json',
+    'aw dev eval run --plan <plan.json> --plan-base-dir <dir> --dry-run --json',
+    'aw dev eval runs clean --force --json',
     'aw dev eval regrade <run-dir> [--concurrency <n>] [--concurrency <n>] --dry-run --json',
     'aw dev eval status <dir> --json | aw-skill-eval version --json',
     'aw dev eval run --plan <plan.json> --out <new-run-dir> [--allow-partial] [--dry-run] --json |',
@@ -317,13 +354,13 @@ describe('Eval runtime owner gate', () => {
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
       requiredCapabilities: ['aw.skill-eval.v3', ...runnerCapabilities],
     })
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v7')
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v8')
 
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
       requiredCapabilities: runnerCapabilities,
     })
-    await fs.remove(path.join(root, 'references', 'suite-and-plan.md'))
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('suite-and-plan.md')
+    await fs.remove(path.join(root, 'references', 'analysis-and-comparison.md'))
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('analysis-and-comparison.md')
   })
 
   it.each(['scripts/validate-eval-cases.mjs', 'scripts/run-evals'])('rejects any bundled scripts directory entry: %s', async (file) => {
@@ -429,7 +466,7 @@ describe('Eval runtime owner gate', () => {
       expected: sampleExpectedDiscoverSurface,
     })).resolves.toMatchObject({
       stubs: ['aw', 'aw-skill-eval'],
-      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
+      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'],
       driverKeys: ['codex', 'acp/copilot'],
       verified: true,
     })
@@ -477,14 +514,55 @@ describe('Eval runtime owner gate', () => {
       /discover-cli-bin\/aw-skill-eval .* drivers inspect --json drifted/u,
     ],
     [
+      'stale aw stub missing forwarded runs',
+      { awPassthrough: ['doctor', 'compare', 'status', 'pricing'] },
+      /discover-cli-bin\/aw .* dev eval runs --help drifted/u,
+    ],
+    [
       'stale judgeSafety metadata in aw doctor output',
       {
         awDoctorDrivers: [
-          { driver: 'codex', judgeSafety: 'advisory', readonlyFsEnforced: 'enforced' },
-          { driver: 'acp', acpPreset: 'copilot', judgeSafety: 'advisory', readonlyFsEnforced: 'none' },
+          {
+            driver: 'codex',
+            judgeSafety: 'advisory',
+            readonlyFsEnforced: 'enforced',
+            explicitSkillInjection: 'native-prefix',
+            instructionsInjection: 'native',
+          },
+          {
+            driver: 'acp',
+            acpPreset: 'copilot',
+            judgeSafety: 'advisory',
+            readonlyFsEnforced: 'none',
+            explicitSkillInjection: 'unsupported',
+            instructionsInjection: 'unsupported',
+          },
         ],
       },
       /discover-cli-bin\/aw .* doctor --json drifted/u,
+    ],
+    [
+      'stale explicitSkillInjection capability in aw-skill-eval drivers inspect',
+      {
+        evalDrivers: [
+          {
+            driver: 'codex',
+            judgeSafety: 'os-readonly-enforced',
+            readonlyFsEnforced: 'enforced',
+            explicitSkillInjection: 'unsupported',
+            instructionsInjection: 'native',
+          },
+          {
+            driver: 'acp',
+            acpPreset: 'copilot',
+            judgeSafety: 'advisory',
+            readonlyFsEnforced: 'none',
+            explicitSkillInjection: 'unsupported',
+            instructionsInjection: 'unsupported',
+          },
+        ],
+      },
+      /discover-cli-bin\/aw-skill-eval .* drivers inspect --json drifted/u,
     ],
   ])('rejects discover-cli-bin drift: %s', async (_label, overrides, pattern) => {
     const fixtureDir = await writeDiscoverStubFixture(overrides)

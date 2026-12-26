@@ -118,9 +118,24 @@ export async function readEvalStatus(directory: string): Promise<EvalStatus> {
   const { events, exists } = await readJournal(file);
   const latest = new Map<string, Item & { code?: string }>();
   // Only the current attempt masks previous results. An interrupted retry can be skipped next time.
+  let activeSince: number | undefined;
+  let elapsed = 0;
+  let previous = 0;
   let scheduled: string[] | undefined;
   let pending = new Set<string>();
   for (const event of events) {
+    // Legacy journals start at their first item. A new start after a crash closes the prior
+    // segment at its last known activity, excluding any downtime before the retry.
+    if (event.status === 'started' && activeSince !== undefined) {
+      elapsed += Math.max(0, previous - activeSince);
+      activeSince = undefined;
+    }
+    activeSince ??= event.t;
+    previous = event.t;
+    if (event.status === 'settled' || event.status === 'aborted') {
+      elapsed += Math.max(0, event.t - activeSince);
+      activeSince = undefined;
+    }
     if (event.status === 'started') {
       scheduled = Array.isArray(event.pendingKeys) ? event.pendingKeys : undefined;
       pending = new Set(scheduled);
@@ -189,11 +204,7 @@ export async function readEvalStatus(directory: string): Promise<EvalStatus> {
   const n = durations.length;
   const medianItemMs = n ? (durations[Math.floor((n - 1) / 2)] + durations[Math.floor(n / 2)]) / 2 : null;
   const remaining = Math.max(0, total - done);
-  const stat = exists ? await fs.stat(file) : undefined;
-  const first = events[0]?.t;
-  const start = stat && Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0
-    ? stat.birthtimeMs : first > 0 ? first : stat?.mtimeMs ?? 0;
-  const elapsedMs = exists ? Math.max(0, Math.round((state === 'running' ? Date.now() : last?.t ?? start) - start)) : 0;
+  const elapsedMs = Math.round(elapsed + (activeSince === undefined ? 0 : Math.max(0, Date.now() - activeSince)));
   return { mode, state, total, completed, failed, errored, remaining, errorHistogram: Object.fromEntries(errors),
     elapsedMs, medianItemMs, estimatedRemainingMs: !remaining ? 0 : medianItemMs === null ? null : medianItemMs * remaining };
 }

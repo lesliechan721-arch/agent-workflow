@@ -1,19 +1,26 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { ensure } from '../common.js';
+import { ensure, EvalError } from '../common.js';
 import type { EvalAgentRef, EvalDriverInspection, EvalDriverModelInfo } from '../types.js';
-import { parseModelSpec, resolveAcpPreset, validEffort, validModel } from '../validate.js';
+import { isRecord as object, parseModelSpec, resolveAcpPreset, validEffort, validModel } from '../validate.js';
 import { sandbox, redactor, type Sandbox } from '../runner/environment.js';
-import { prepareAuth } from './auth.js';
-import { acpSession } from './acp.js';
+import { piEndpointResolver, prepareAuth } from './auth.js';
+import { initializeClaude } from './claude.js';
+import { acpSession, type AcpSelect } from './acp.js';
 import { connect, execute, type Channel } from './process.js';
 
 type Model = EvalDriverModelInfo;
 type Fields = Partial<Pick<EvalDriverInspection, 'credentialState'>> &
   Pick<EvalDriverInspection, 'modelsSource' | 'models' | 'modelsDiagnostic'>;
 type Row = Record<string, unknown>;
-const object = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v);
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? v.filter(object) : []);
+
+function effortFields(levels: unknown, defaultEffort: unknown) {
+  return {
+    ...(Array.isArray(levels) && { efforts: levels.filter(validEffort) }),
+    ...(validEffort(defaultEffort) && { defaultEffort }),
+  };
+}
 
 function model(id: unknown, isDefault?: unknown, levels?: unknown, defaultEffort?: unknown): Model[] {
   if (typeof id !== 'string' || !parseModelSpec(id)) return [];
@@ -22,8 +29,7 @@ function model(id: unknown, isDefault?: unknown, levels?: unknown, defaultEffort
       id,
       source: 'dynamic',
       ...(typeof isDefault === 'boolean' ? { isDefault } : {}),
-      ...(Array.isArray(levels) ? { efforts: levels.filter(validEffort) } : {}),
-      ...(validEffort(defaultEffort) ? { defaultEffort } : {}),
+      ...effortFields(levels, defaultEffort),
     },
   ];
 }
@@ -32,24 +38,43 @@ function choices(list: unknown): Row[] {
   return rows(list).flatMap((opt) => (Array.isArray(opt.options) ? rows(opt.options) : [opt]));
 }
 
-function acpModels(opened: unknown): Model[] {
+async function acpModels(
+  opened: unknown, select: AcpSelect, signal: AbortSignal,
+): Promise<Model[]> {
   if (!object(opened)) return [];
-  const options = rows(opened.configOptions);
-  const selector = options.find((o) => o.category === 'model' || o.id === 'model');
-  const thinking = options.find((o) => o.category === 'thought_level');
-  const models = choices(selector?.options).flatMap((o) =>
-    model(
-      o.value,
-      o.value === selector?.currentValue,
-      thinking && choices(thinking.options).map((v) => v.value),
-      thinking?.currentValue,
-    ),
-  );
+  const selector = rows(opened.configOptions).find(o => o.category === 'model' || o.id === 'model');
   const legacy = opened.models;
+  const models = choices(selector?.options).flatMap(o => model(o.value, o.value === selector?.currentValue));
   const available = models.length || !object(legacy)
     ? models
-    : rows(legacy.availableModels).flatMap((o) => model(o.modelId, o.modelId === legacy.currentModelId));
-  return [...new Map(available.map((m) => [m.id, m])).values()];
+    : rows(legacy.availableModels).flatMap(o => model(o.modelId, o.modelId === legacy.currentModelId));
+  const unique = new Map(available.map(m => [m.id, m]));
+  const configId = selector?.id;
+  function observe(reply: unknown, expected: unknown) {
+    if (!object(reply)) return;
+    const options = rows(reply.configOptions);
+    const current = options.find(o => o.category === 'model' || (configId && o.id === configId));
+    if (typeof expected !== 'string' || current?.currentValue !== expected) return;
+    const item = unique.get(expected);
+    const thinking = options.find(o => o.category === 'thought_level' || o.id === 'thought_level');
+    if (!item || !thinking) return;
+    const levels = Array.isArray(thinking.options) ? choices(thinking.options).map(v => v.value) : undefined;
+    unique.set(expected, { ...item, ...effortFields(levels, thinking.currentValue) });
+  }
+  observe(opened, selector?.currentValue);
+  if (typeof configId === 'string') {
+    for (const item of unique.values()) {
+      if (signal.aborted) break;
+      if (item.isDefault) continue;
+      try {
+        observe(await select(configId, item.id), item.id);
+      } catch (error) {
+        // Only an explicit rejection settles the RPC. Stop on timeout or a broken stream.
+        if (!(error instanceof EvalError && error.code === 'acpRequestFailed')) break;
+      }
+    }
+  }
+  return [...unique.values()];
 }
 
 async function reply(channel: Channel, match: (msg: Row) => boolean): Promise<Row> {
@@ -101,17 +126,8 @@ async function codexModels(channel: Channel): Promise<Model[]> {
 }
 
 async function claudeModels(channel: Channel): Promise<Model[]> {
-  const request_id = 'models';
-  channel.write(JSON.stringify({ type: 'control_request', request_id, request: { subtype: 'initialize' } }));
-  const { response } = await reply(
-    channel,
-    (m) => m.type === 'control_response' && object(m.response) && m.response.request_id === request_id,
-  );
-  ensure(
-    object(response) && response.subtype === 'success' && object(response.response),
-    'Claude initialization',
-  );
-  return rows(response.response.models).flatMap((item) =>
+  const info = await initializeClaude(channel);
+  return rows(info.models).flatMap((item) =>
     item.value === 'default' ? [] : model(item.value, item.isDefault, item.supportedEffortLevels),
   );
 }
@@ -145,8 +161,8 @@ async function discover(ref: EvalAgentRef, box: Sandbox, signal: AbortSignal): P
         permissionMode: 'default',
         toolPolicy: 'acp-deny-all',
       },
-      (data) => {
-        models = acpModels(data);
+      async (data, select) => {
+        models = await acpModels(data, select, signal);
       },
     );
     ensure((await session.close()).cleanupConfirmed, 'ACP cleanup');
@@ -198,10 +214,15 @@ export async function probeModels(
     const preset = ref.driver === 'acp' ? resolveAcpPreset(ref) : undefined;
     await prepareAuth(ref, box, secrets, host, 'models');
     const redact = redactor(secrets);
-    const models = (await discover(ref, box, signal)).filter(
+    let models = (await discover(ref, box, signal)).filter(
       (m) => redact(JSON.stringify(m)) === JSON.stringify(m),
     );
-    if (signal.aborted) return unavailable('Model discovery timed out or was cancelled.');
+    if (signal.aborted && (outer?.aborted || ref.driver !== 'acp' || !models.length))
+      return unavailable('Model discovery timed out or was cancelled.');
+    if (ref.driver === 'pi' && models.length) {
+      const resolve = await piEndpointResolver(host);
+      models = models.map(item => ({ ...item, effectiveEndpoint: resolve(item.id).effectiveEndpoint }));
+    }
     return models.length
       ? { modelsSource: 'dynamic', models, ...(preset !== 'custom' && preset !== 'opencode' ? { credentialState: 'present' as const } : {}) }
       : unavailable('No usable models returned.');

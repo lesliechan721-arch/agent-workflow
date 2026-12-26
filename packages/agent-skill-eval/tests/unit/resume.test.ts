@@ -135,7 +135,7 @@ it('keeps retained grade counts during a retry even if an earlier journal entry 
   }, ['1']);
 });
 
-it('falls back to the first event for filesystems without a valid birth time', async () => {
+it('measures legacy journals from the first event regardless of file birth time', async () => {
   const { cwd } = await setup(['go']);
   await write(cwd, 'grade.snapshot.json', { total: 1 });
   const file = path.join(cwd, 'progress.jsonl');
@@ -144,16 +144,7 @@ it('falls back to the first event for filesystems without a valid birth time', a
     { phase: 'grade', seq: 1, t, key: '0', status: 'completed', durationMs: 25 },
     { phase: 'regrade', seq: 2, t: t + 25, status: 'settled' },
   ].map(e => JSON.stringify(e)).join('\n'));
-  const stat = await fs.stat(file);
-  const spy = vi.spyOn(fs, 'stat');
-  try {
-    for (const birthtimeMs of [0, -1, Number.NaN]) {
-      spy.mockResolvedValueOnce(Object.assign(stat, { birthtimeMs }));
-      expect.soft((await engine.readEvalStatus(cwd)).elapsedMs).toBe(25);
-    }
-  } finally {
-    spy.mockRestore();
-  }
+  expect((await engine.readEvalStatus(cwd)).elapsedMs).toBe(25);
 });
 
 it('reads incomplete and running status without writes and deduplicates retries when estimating ETA', async () => {
@@ -293,4 +284,39 @@ it('refuses to reuse a completed trial after materialized skills or its frozen i
   await fs.chmod(meta, 0o600);
   await fs.writeFile(meta, JSON.stringify({ ...grade.trials[0].meta, requestedEffort: 'changed' }));
   await expect(engine.runPlan(file, root, opts)).rejects.toMatchObject(mismatch);
+});
+
+it('reports an allocated directory even on fail-fast, resumes and keeps explicit output unowned', async () => {
+  const { cwd, root } = await setup(['fail'], 1);
+  const cache = path.join(cwd, 'cache');
+  vi.stubEnv('AW_SKILL_EVAL_CACHE_DIR', cache);
+  try {
+    const run = (...args: string[]) => invoke(cwd, 'run', '--plan', 'plan.json', '--no-config', ...args);
+    expect(run('--dry-run').data.defaultOutputRoot).toBe(cache);
+    await expect(fs.stat(cache)).rejects.toMatchObject({ code: 'ENOENT' });
+    const failed = run();
+    expect(failed).toMatchObject({ exit: 1, data: { code: 'failFastTriggered', outputDir: expect.any(String) } });
+    const { outputDir } = failed.data;
+    expect(path.dirname(outputDir)).toBe(cache);
+    const owner = '.aw-eval-cache-owner.json';
+    expect(JSON.parse(await fs.readFile(path.join(outputDir, owner), 'utf8'))).toEqual({
+      schemaVersion: 'aw.eval-cache-owner.v1', kind: 'run', createdAt: expect.any(String),
+    });
+    expect(invoke(cwd, 'status', outputDir).data.state).toBe('aborted');
+    await write(cwd, 'trace.fixed', true);
+    expect(run('--resume', outputDir, '--retry-errors').exit).toBe(0);
+    expect(run('--out', root).exit).toBe(0);
+    expect(await fs.readdir(root)).not.toContain(owner);
+    const fingerprint = (dir: string) => fs.readFile(path.join(dir, 'run.fingerprint.json'), 'utf8');
+    expect(await fingerprint(root)).toBe(await fingerprint(outputDir));
+    expect(run('--resume', root).exit).toBe(0);
+    const clean = () => engine.cleanEvalRuns({ root: cache, olderThanMs: 0, now: () => Date.now() + 1000 });
+    const extra = path.join(outputDir, 'case-workspaces', (await fs.readdir(path.join(outputDir, 'case-workspaces')))[0], 'mine');
+    await fs.writeFile(extra, 'mine');
+    expect(await clean()).toMatchObject({ skippedForeignCount: 1, deleted: [] });
+    await fs.unlink(extra);
+    expect((await clean()).deleted).toEqual([outputDir]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

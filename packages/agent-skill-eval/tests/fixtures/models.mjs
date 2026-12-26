@@ -24,7 +24,8 @@ if (id === 'copilot' && (
   env.COPILOT_AUTO_UPDATE !== 'false' || env.COPILOT_TELEMETRY_DISABLED !== 'true' ||
   env.COPILOT_GITHUB_TOKEN !== 'private-copilot-value' || env.GH_TOKEN || env.OPENAI_API_KEY
 )) process.exit(8);
-const choices = id === 'copilot' ? ['auto', 'auto'] : id === 'opencode' ? ['opencode/demo-free'] : ['v'];
+const multi = id === 'agy' || process.argv.includes('--stall') || process.argv.includes('--malformed');
+const choices = multi ? ['v', 'failed', 'unconfirmed', 'claude-opus-5-5', 'gemini-4-carbon'] : id === 'copilot' ? ['auto', 'auto'] : id === 'opencode' ? ['opencode/demo-free'] : ['v'];
 if (id === 'pi') {
   trace(process.argv[2]);
   if (!existsSync(path.join(env.PI_CODING_AGENT_DIR, 'auth.json')) || process.argv[2] !== '--list-models')
@@ -47,6 +48,24 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue;
   }
   if (msg.method === 'initialized') continue;
+  const options = (currentValue, levels) => [
+    { id: 'llm', category: 'model', currentValue, options: choices.map(value => ({ value })) },
+    { id: 'effort', category: 'thought_level', currentValue: levels[0], options: levels.map(value => ({ value })) },
+  ];
+  if (msg.method === 'session/set_config_option' && msg.params.configId === 'llm' && msg.params.sessionId === 'fake') {
+    const value = msg.params.value;
+    trace(value);
+    if (process.argv.includes('--stall')) continue;
+    if (process.argv.includes('--malformed')) {
+      console.log('{broken');
+      continue;
+    }
+    if (value === 'failed') send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'unsupported' } });
+    else send({ jsonrpc: '2.0', id: msg.id, result: {
+      configOptions: value === 'unconfirmed' ? options('v', ['xhigh']) : options(value, value === 'gemini-4-carbon' ? ['low'] : ['high']),
+    } });
+    continue;
+  }
   const result =
     msg.method === 'initialize'
       ? { protocolVersion: 1 }
@@ -64,7 +83,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         : msg.method === 'session/new'
           ? {
               sessionId: 'fake',
-              configOptions: [{ category: 'model', currentValue: choices[0], options: choices.map((value) => ({ value })) }],
+              configOptions: multi ? options('v', ['xhigh']) : [{ category: 'model', currentValue: choices[0], options: choices.map((value) => ({ value })) }],
             }
           : null;
   send({ jsonrpc: '2.0', id: msg.id, result });

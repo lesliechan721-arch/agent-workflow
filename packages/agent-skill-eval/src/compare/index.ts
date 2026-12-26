@@ -6,12 +6,14 @@ import {
   checkedPath, clipDiagnostic, digest, ensure, EvalError, isPathInside, publish, publishPrivateJson, safePath, save, segment, sha,
 } from '../common.js';
 import { sessionEndpoint } from '../drivers/auth.js';
+import { allocateDefaultRunDir, canonicalizeExistingAncestor, markCache, outputLocation, pluginRoots } from '../runner/cache-paths.js';
 import { optionalJson, trackProgress } from '../runner/progress.js';
 import { clearCheckpoints, matching, snapshot } from '../runner/resume.js';
 import { judgeCapabilities } from '../drivers/index.js';
 import { alignRegrade, judgeIdentity, readTrialMeta, sharedJudge, strictJudging } from '../grader/index.js';
 import { judgeJobs } from '../grader/workers.js';
 import { credentialRisk, judgeAdmission, structuredSession } from '../grader/structured-session.js';
+import { usageBatch, type UsageRecorder } from '../metrics/usage-cache.js';
 import { sumUsage } from '../metrics/index.js';
 import { caseFilter, matchesCase, type Plan } from '../plan/index.js';
 import { environmentRedactor, scrub } from '../runner/environment.js';
@@ -24,6 +26,8 @@ import type {
 import { agent, integer, string, unique } from '../validate.js';
 
 export interface CompareOptions extends EvalJudgingOptions {
+  config?: string;
+  noConfig?: boolean;
   filter?: Plan['filter'];
   runDirB?: string;
   cells?: readonly string[];
@@ -31,6 +35,7 @@ export interface CompareOptions extends EvalJudgingOptions {
   cellB?: string;
   compareId?: string;
   out?: string;
+  onOutputDir?: (dir: string) => void;
   criteria?: string;
   includeTrajectory?: boolean;
   /** Deterministic test seam. Never derived from command-line input. */
@@ -97,24 +102,6 @@ function pick(run: Run, id: string | undefined, flag: string): Cell {
   return selected;
 }
 
-export async function canonicalizeExistingAncestor(target: string): Promise<string> {
-  const resolved = path.resolve(target);
-  const tail: string[] = [];
-  let current = resolved;
-  while (true) {
-    try {
-      const real = await fs.realpath(current);
-      return tail.length ? path.join(real, ...tail.reverse()) : real;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      const parent = path.dirname(current);
-      if (parent === current) return resolved;
-      tail.push(path.basename(current));
-      current = parent;
-    }
-  }
-}
-
 export { checkedPath } from '../common.js';
 
 async function statIfPresent(file: string) {
@@ -173,6 +160,7 @@ async function reviewPolicy(a: Run, b: Run, first: Cell, second: Cell, opts: Com
     scope: 'judge', code: 'unrestrictedJudgeCredentialRisk', severity: 'warn', message: credentialRisk,
   });
   const info: EvalDryRunReportV1['judges'][number] = {
+    configOrigin: opts.judge ? 'cli-override' : 'frozen-snapshot',
     source: opts.judge ? 'cli' : 'plan', agent: judge, ...caps, requiresReadonlyAgent: false,
     blocked: strict || unsafe, credentialExposureRisk: admission.unrestricted && !strict && !unsafe,
   };
@@ -208,7 +196,6 @@ async function selectInputs(runDir: string, opts: CompareOptions, dry: boolean) 
   const cross = opts.runDirB !== undefined;
   if (cross) {
     ensure(opts.cells === undefined && opts.compareId === undefined, 'cross-run options. Use --cell-a and --cell-b.');
-    ensure(dry || opts.out || opts.resume, 'cross-run destination. Specify --out <new-dir> or --dry-run.');
   } else {
     ensure(opts.cellA === undefined && opts.cellB === undefined && opts.out === undefined, 'single-run options. Use --cells and --compare-id.');
   }
@@ -227,8 +214,13 @@ async function selectInputs(runDir: string, opts: CompareOptions, dry: boolean) 
   }
   const selected = sources(a, b, first, second);
   const destination = opts.resume ?? (cross ? opts.out : path.join(a.root, 'comparisons', segment(opts.compareId ?? 'c1')));
-  const outputDir = destination === undefined ? undefined : await checkedPath(destination);
-  if (outputDir) {
+  const protectedRoots = cross ? [...pluginRoots(a.plan), ...pluginRoots(b.plan)] : [];
+  if (destination === undefined) protectedRoots.push(a.root, b.root);
+  const { warning, defaultOutputRoot } = cross ? await outputLocation(destination, protectedRoots, opts.config) : {};
+  if (warning && !dry) throw new EvalError('invalidArguments', warning.message, 2);
+  const outputDir = destination !== undefined ? await checkedPath(destination)
+    : dry ? undefined : allocateDefaultRunDir(defaultOutputRoot!, 'compare');
+  if (outputDir && !warning) {
     if (!opts.resume) ensure(!(await statIfPresent(outputDir)), 'existing comparison. Use a new output directory or comparison ID.');
     if (cross) {
       const resolved = await canonicalizeExistingAncestor(outputDir);
@@ -236,7 +228,7 @@ async function selectInputs(runDir: string, opts: CompareOptions, dry: boolean) 
         ensure(!isPathInside(await fs.realpath(run.root), resolved), '--out. Choose a directory outside both runs.');
     }
   }
-  return { a, b, first, second, selected, outputDir };
+  return { a, b, first, second, selected, outputDir, defaultOutputRoot, warning };
 }
 
 const finalFile = 'final-output.md';
@@ -276,12 +268,12 @@ export async function prepareCompare(runDir: string, opts: CompareOptions, dry: 
 
 async function alignCompare(runDir: string, opts: CompareOptions, dry: boolean, swaps?: number[]) {
   if (opts.filter !== undefined) caseFilter(opts.filter);
-  const { a, b, first, second, selected, outputDir } = await selectInputs(runDir, opts, dry);
+  const { a, b, first, second, selected, outputDir, defaultOutputRoot, warning } = await selectInputs(runDir, opts, dry);
   const defaultConcurrency = a === b ? a.plan.concurrency ?? 1
     : Math.max(1, Math.min(a.plan.concurrency ?? 1, b.plan.concurrency ?? 1));
   const concurrency = opts.concurrency ?? defaultConcurrency;
   integer()(concurrency);
-  const warnings: EvalWarning[] = [];
+  const warnings: EvalWarning[] = warning ? [warning] : [];
   const warn = (code: EvalWarning['code'], message: string, severity: EvalWarning['severity'] = 'warn') =>
     warnings.push({ code, severity, message, scope: 'compare' });
   const unmatchedCases: Summary['unmatchedCases'][number][] = [];
@@ -339,6 +331,8 @@ async function alignCompare(runDir: string, opts: CompareOptions, dry: boolean, 
   if (unmatchedCases.length) warn('compareUnmatchedCases', 'Only cases common to both runs are compared.');
   if (a !== b && simulated && !equivalent(normalized(a.plan.userSimulator), normalized(b.plan.userSimulator)))
     warn('compareSimulatorMismatch', 'Different simulated users may affect the comparison.');
+  if (pairs.some(({ c }) => c.interaction?.mode === 'scripted' || c.interaction?.mode === 'simulated-user'))
+    warn('compareMultiTurnFinalOnly', 'Multi-turn comparisons include the first prompt and final response only.');
   if (opts.includeTrajectory) warn('compareTrajectoryLeakRisk', 'Trajectory summaries may reveal the source.');
   if (!pairs.length) {
     const message = 'No completed matching trials. Check cases and attempts.';
@@ -369,7 +363,8 @@ async function alignCompare(runDir: string, opts: CompareOptions, dry: boolean, 
     swaps: swaps ?? (dry ? [] : pairs.map(() => opts.chooseSide ? opts.chooseSide() : crypto.randomInt(2))),
   };
   return {
-    checkpoint,
+    checkpoint, defaultOutputRoot,
+    targetAgents: [a.plan.targets.find(t => t.id === first.target)!.agent, b.plan.targets.find(t => t.id === second.target)!.agent],
     root: a.root, other: b.root, outputDir, selected, pairs, criteria, policy: { ...policy, info }, selectedCaseCount, concurrency,
     alignment: { skippedCases, skippedPairs, unmatchedCases, warnings },
   };
@@ -414,7 +409,7 @@ function adjudicate(ab?: BlindPairOrderResult, ba?: BlindPairOrderResult) {
 }
 
 type Work = Awaited<ReturnType<typeof prepareCompare>>;
-async function assess(work: Work, pair: Pair, opts: CompareOptions, pairId: string, swap: number) {
+async function assess(work: Work, pair: Pair, opts: CompareOptions & { record?: UsageRecorder }, pairId: string, swap: number) {
   const { c, attempt, left, right } = pair;
   const [a, b] = swap ? [right, left] : [left, right];
   const diagnostics: string[] = [];
@@ -423,7 +418,7 @@ async function assess(work: Work, pair: Pair, opts: CompareOptions, pairId: stri
   async function assessOrder(order: 'AB' | 'BA'): Promise<BlindPairOrderResult | undefined> {
     opts.signal?.throwIfAborted();
     const result = await structuredSession({
-      root: work.root, schema: 'compare', agent: work.policy.judge, timeoutMs: c.timeoutMs,
+      root: work.root, schema: 'compare', record: opts.record, agent: work.policy.judge, timeoutMs: c.timeoutMs,
       requiredSafety: opts.allowUnrestrictedJudge ? 'allow-advisory' : 'enforced', signal: opts.signal,
       prompt: async () => {
         items ??= await Promise.all([a, b].map(({ trial }) => evidence(trial, !!opts.includeTrajectory)));
@@ -537,13 +532,16 @@ export async function compareRuns(runDir: string, options: CompareOptions = {}) 
   if (!options.resume) await publish(outputDir, async stage => {
     await save(path.join(stage, 'compare.snapshot.json'), checkpoint);
     await fs.mkdir(path.join(stage, '.pairs'));
+    if (work.defaultOutputRoot) await markCache(stage, 'compare');
   }, options.signal);
+  if (work.defaultOutputRoot) options.onOutputDir?.(outputDir);
   const redact = environmentRedactor();
   const { jobs, pending, pairs, origins, dir } = await comparisonJobs(work, options);
   const completed = await trackProgress(outputDir, 'compare', options.signal, async progress => {
+    const samples = usageBatch(options);
     await judgeJobs(pending, work.concurrency, options.signal, async ({ pair, index, pairId, swap }, signal) => {
       const start = Date.now();
-      const result = scrub(await assess(work, pair, { ...options, signal }, pairId, swap), redact);
+      const result = scrub(await assess(work, pair, { ...options, signal, record: samples.record }, pairId, swap), redact);
       signal.throwIfAborted();
       assertAnonymous(result);
       // Publish the mapping first. The anonymous item is the commit point for a pair.
@@ -554,7 +552,7 @@ export async function compareRuns(runDir: string, options: CompareOptions = {}) 
         phase: 'compare', key: pairId, status: result.status, durationMs: Date.now() - start,
         ...(result.status === 'error' && { code: 'compareFailed' }),
       });
-    });
+    }).finally(samples.flush);
     const reveal: RevealMap = {
       schemaVersion: 'aw.eval-compare-reveal.v1', sources: work.selected,
       pairs: Object.fromEntries(jobs.map(({ pairId, index }) => [pairId, origins[index]])),

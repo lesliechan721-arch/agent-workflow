@@ -329,10 +329,19 @@ export async function loadSuites(files: string[], timeout = 300000): Promise<Res
   return suites;
 }
 
+const broadChineseBan = /(?:不要|不得|禁止|请勿|别)\s*(?:运行|执行)\s*(?:任何|任何形式的|所有)?\s*(?:shell\s*)?命令(?!\s*(?:来|去|以|用于)?(?:写入|修改|构建|发布|测试|执行测试|运行业务))/i;
+const broadEnglishBan = /\b(?:do not|don't|never)\s+(?:run|execute)\s+(?:any\s+)?(?:shell\s+)?commands?\b(?!\s+(?:that|which|to|for)\s+(?:write|modify|build|publish|test|run tests|business))/i;
+
 export function collectSuiteWarnings(suites: readonly EvalSuiteV1[]): EvalWarning[] {
   const warnings: EvalWarning[] = [];
   for (const { suite, cases } of suites) {
     for (const c of cases) {
+      if (broadChineseBan.test(c.prompt) || broadEnglishBan.test(c.prompt))
+        warnings.push({
+          code: 'broadCommandBanMayBlockReadOnlyShell', severity: 'warn', scope: 'suite',
+          ref: suite.id + '::' + c.id,
+          message: 'A broad command ban may prevent read-only shell access. Specify which commands are prohibited.',
+        });
       if (c.stopPolicy?.kind !== 'after-first-skill-load') continue;
       if (
         c.checks.some(

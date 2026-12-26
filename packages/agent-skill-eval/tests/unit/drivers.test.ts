@@ -6,7 +6,8 @@ import { pendingSkills } from '../../src/drivers/events.js';
 import { eventCheck } from '../../src/grader/mechanical.js';
 import { aggregate } from '../../src/grader/results.js';
 import type { EvalDriverEvent } from '../../src/types.js';
-import { getDriver } from '../../src/index.js';
+import { fixture, localRun } from './run-helpers.js';
+import { getDriver, getDriverCapabilities } from '../../src/index.js';
 import { redactor, sandbox } from '../../src/runner/environment.js';
 
 it.skipIf(process.platform === 'win32').each(['codex', 'pi'] as const)(
@@ -238,7 +239,7 @@ it.skipIf(process.platform === 'win32').each(['codex', 'pi', 'claude'] as const)
       const flags = {
         codex: ['-s', 'read-only', '--output-schema'],
         pi: ['--no-tools', '--no-extensions', '--no-skills', '--no-mcp'],
-        claude: ['--tools', '', '--strict-mcp-config', '--json-schema', '--setting-sources', 'project'],
+        claude: ['--bare', '--input-format', 'stream-json', '--disable-slash-commands', '--tools', '', '--strict-mcp-config', '--json-schema', '--setting-sources', 'project'],
       }[driver];
       expect(request.args).toEqual(expect.arrayContaining(flags));
       expect(request.prompt.match(/<\/untrusted_candidate>/g)).toHaveLength(1);
@@ -583,12 +584,25 @@ it.skipIf(process.platform === 'win32')(
         available: false,
         level: 'host-shared',
         credentialState: 'unknown',
-        acpPreset: 'custom',
+        acpPreset: 'custom', explicitSkillInjection: 'unsupported', instructionsInjection: 'unsupported',
       });
+      for (const args of [['pi'], ['--agent', 'pi']]) {
+        const pi = inspect('drivers', 'inspect', ...args).drivers[0];
+        expect(pi).not.toHaveProperty('requestedModel');
+        expect(pi).not.toHaveProperty('effectiveEndpoint');
+      }
+      for (const args of [['pi:local/tiny@low'], ['--agent', 'pi:local/tiny@low']])
+        expect(inspect('drivers', 'inspect', ...args).drivers[0]).toMatchObject({
+          requestedModel: 'local/tiny', effectiveEndpoint: { provider: 'local' },
+        });
       const quick = inspect('doctor');
       expect
         .soft(quick.drivers.map((d: { version: string }) => d.version))
         .toEqual(['codex', 'pi', 'claude', 'agy', 'opencode', 'copilot'].map((name) => name + ' 1.2.3'));
+      expect(quick.drivers[3]).toMatchObject({
+        explicitSkillInjection: 'native-prefix', instructionsInjection: 'native',
+        effectiveEndpoint: { provider: 'agy', channel: 'oauth', baseUrlHost: null },
+      });
       expect(quick.config.source).toBe('disabled');
       expect(quick.drivers.map((d: { credentialState: string }) => d.credentialState)).toEqual(
         Array(6).fill('present'),
@@ -599,6 +613,13 @@ it.skipIf(process.platform === 'win32')(
         drivers.map((d: { models: { id: string }[] }) => d.models[0]?.id),
         JSON.stringify(drivers),
       ).toEqual(['small', 'local/tiny', 'opus', 'v', 'opencode/demo-free', 'auto']);
+      expect(drivers[3].models).toEqual([
+        { id: 'v', source: 'dynamic', isDefault: true, efforts: ['xhigh'], defaultEffort: 'xhigh' },
+        { id: 'failed', source: 'dynamic', isDefault: false },
+        { id: 'unconfirmed', source: 'dynamic', isDefault: false },
+        { id: 'claude-opus-5-5', source: 'dynamic', isDefault: false, efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gemini-4-carbon', source: 'dynamic', isDefault: false, efforts: ['low'], defaultEffort: 'low' },
+      ]);
       expect(drivers[5].models).toHaveLength(1);
       const free = await getDriver('acp').inspect({
         cwd: box.cwd, acpPreset: 'opencode', models: true,
@@ -681,7 +702,7 @@ it.skipIf(process.platform === 'win32')(
       await fs.writeFile(
         path.join(box.env.CLAUDE_CONFIG_DIR!, 'settings.json'),
         JSON.stringify({
-          env: { ANTHROPIC_AUTH_TOKEN: 'test-only', AWS_REGION: 'unrelated' },
+          env: { ANTHROPIC_AUTH_TOKEN: 'test-only', ANTHROPIC_MODEL: 'alias', AWS_REGION: 'unrelated' },
           apiKeyHelper: 'untrusted',
         }),
       );
@@ -690,7 +711,7 @@ it.skipIf(process.platform === 'win32')(
         `#!/usr/bin/env node
 const fs = require('node:fs');
 const settings = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf('--settings')+1], 'utf8'));
-if (settings.env.ANTHROPIC_AUTH_TOKEN !== 'test-only' || settings.apiKeyHelper || settings.env.AWS_REGION) process.exit(1);
+if (settings.env.ANTHROPIC_AUTH_TOKEN !== 'test-only' || settings.apiKeyHelper || settings.env.ANTHROPIC_MODEL || settings.env.AWS_REGION) process.exit(1);
 process.stdin.once('data', (data) => {
   const { request_id } = JSON.parse(data);
   console.log(JSON.stringify({ type: 'control_response', response: {
@@ -760,7 +781,10 @@ it.skipIf(process.platform === 'win32')(
       const real = await inspect(
         'provider model context max-out thinking images\ngoogle gemini-2.5-flash 1.0M 65.5K yes yes\nShowing 1 model',
       );
-      expect(real.models).toEqual([{ id: 'google/gemini-2.5-flash', source: 'dynamic' }]);
+      expect(real.models).toEqual([{
+        id: 'google/gemini-2.5-flash', source: 'dynamic',
+        effectiveEndpoint: { provider: 'google', channel: 'unknown', baseUrlHost: null },
+      }]);
     } finally {
       await box.dispose();
     }
@@ -1363,6 +1387,187 @@ it('rejects unsafe or malformed Codex config before writing anything and never e
       expect(await fs.readdir(isolated)).toEqual([]);
     }
   } finally {
+    await box.dispose();
+  }
+});
+
+it('reports injection and safety for every driver and resolves implicit custom ACP', async () => {
+  for (const [driver, prefix] of [['codex', '$'], ['pi', '/skill:'], ['claude', '/'], ['acp', '/']] as const) {
+    expect(getDriverCapabilities({ driver })).toMatchObject({
+      explicitSkillInjection: 'native-prefix', explicitSkillPrefix: prefix, instructionsInjection: 'native',
+    });
+  }
+  for (const acpPreset of ['opencode', 'copilot', 'custom'] as const) {
+    const ref = { driver: 'acp', acpPreset } as const;
+    const profile = getDriverCapabilities(ref);
+    expect(profile).toMatchObject({
+      explicitSkillInjection: 'unsupported', instructionsInjection: 'unsupported',
+      judgeSafety: 'advisory', readonlyFsEnforced: 'none',
+    });
+    expect(profile.explicitSkillPrefix).toBeUndefined();
+    expect(await getDriver('acp').inspect({ cwd: process.cwd(), env: {}, acpPreset })).toMatchObject({
+      explicitSkillInjection: profile.explicitSkillInjection, instructionsInjection: profile.instructionsInjection,
+      judgeSafety: profile.judgeSafety, readonlyFsEnforced: profile.readonlyFsEnforced,
+    });
+  }
+  const custom = { driver: 'acp', acpCommand: ['custom'] } as const;
+  expect(getDriverCapabilities(custom).explicitSkillInjection).toBe('unsupported');
+});
+
+it.skipIf(process.platform === 'win32')('loads a materialized agy skill once without duplicating the prefix', async () => {
+  const cwd = await fixture();
+  await fs.mkdir(path.join(cwd, 'demo'));
+  await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), '---\nname: demo\n---\nDemo\n');
+  await fs.copyFile('tests/fixtures/acp.mjs', path.join(cwd, 'agy'));
+  await fs.chmod(path.join(cwd, 'agy'), 0o755);
+  vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+  vi.stubEnv('HOME', cwd);
+  try {
+    const item = {
+      id: 'manual', prompt: 'expand', explicitSkill: 'demo',
+      interaction: { mode: 'scripted', replies: ['next'] },
+      checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+    };
+    const grade = await localRun(cwd, [item, { ...item, id: 'named', prompt: '/demo expand', applicableVariants: ['with'] }], {
+      targets: [{ id: 't', materializationPlatform: 'generic', agent: { driver: 'acp', acpPreset: 'agy' } }],
+      variants: [{ id: 'with', subject: { kind: 'skill-dirs', dirs: ['demo'] } }, { id: 'without', subject: { kind: 'none' } }],
+    });
+    expect(grade.trials.map(t => t.status)).toEqual(['passed', 'passed', 'passed']);
+    for (const [i, t] of grade.trials.entries()) {
+      const events = (await fs.readFile(path.join(cwd, 'run', t.trialPath!, 'trajectory.jsonl'), 'utf8'))
+        .trim().split('\n').map(line => JSON.parse(line));
+      expect(events.filter(e => e.type === 'turn_end').map(e => e.finalText))
+        .toEqual([i === 1 ? 'expand' : '/demo expand', 'next']);
+      expect(events.filter(e => e.type === 'skill_load').map(e => e.skillName)).toEqual(i === 1 ? [] : ['demo']);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it.skipIf(process.platform === 'win32').each(['acp', 'claude'] as const)(
+  'gives %s writable subjects instructions outside trialWork', async (driver) => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const bin = path.join(box.root, driver === 'acp' ? 'agy' : 'claude');
+      await fs.copyFile('tests/fixtures/' + (driver === 'acp' ? 'acp' : 'native') + '.mjs', bin);
+      await fs.chmod(bin, 0o755);
+      box.env.PATH = box.root + path.delimiter + process.env.PATH;
+      const session = await getDriver(driver).openSession({
+        cwd: box.cwd, env: box.env, isolation: box.isolation, permissionMode: 'auto',
+        signal: AbortSignal.timeout(5000), instructions: 'subject instructions',
+      });
+      try {
+        await Array.fromAsync(session.sendTurn('go'));
+        expect(await fs.readdir(box.cwd)).toEqual([]);
+        if (driver === 'acp') {
+          expect(JSON.parse(await fs.readFile(bin + '.args', 'utf8')))
+            .toEqual(['acp', '--include-default-customizations=false', '--disable-telemetry']);
+          expect(await fs.readFile(path.join(box.home, '.gemini/AGENTS.md'), 'utf8')).toBe('subject instructions');
+        } else {
+          const { args } = JSON.parse(await fs.readFile(bin + '.request', 'utf8'));
+          expect(args).not.toContain('--bare');
+          expect(args).toContain('--append-system-prompt-file');
+          expect(await fs.readFile(args[args.indexOf('--append-system-prompt-file') + 1], 'utf8')).toBe('subject instructions');
+        }
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it.each(['--stall', '--malformed'])('retains confirmed ACP efforts without overlapping a broken switch (%s)', async mode => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const bin = path.join(box.cwd, 'stall.mjs');
+    await fs.copyFile('tests/fixtures/models.mjs', bin);
+    const info = await getDriver('acp').inspect({
+      cwd: box.cwd, env: box.env, models: true, timeoutMs: 1500,
+      acpCommand: [process.execPath, bin, mode],
+    });
+    expect(info.models?.map(m => m.efforts)).toEqual([['xhigh'], undefined, undefined, undefined, undefined]);
+    const log = (await fs.readFile(bin + '.log', 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(log.map(row => row[1])).toEqual(['initialize', 'session/new', 'session/set_config_option', 'failed']);
+    await expect(fs.access(log[0][0])).rejects.toThrow();
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('keeps Claude aliases project-only and excludes unlisted Claude Code settings', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const env = {
+      ANTHROPIC_AUTH_TOKEN: 'private-key', ANTHROPIC_BASE_URL: 'https://vendor.example',
+      ANTHROPIC_MODEL: 'main', ANTHROPIC_SMALL_FAST_MODEL: 'fast',
+      ...Object.fromEntries(['OPUS', 'SONNET', 'HAIKU', 'FABLE'].flatMap(name => [
+        ['ANTHROPIC_DEFAULT_' + name + '_MODEL', name], ['ANTHROPIC_DEFAULT_' + name + '_MODEL_NAME', name],
+      ])),
+    };
+    const host = { CLAUDE_CONFIG_DIR: box.cwd };
+    const file = path.join(box.cwd, 'settings.json');
+    await fs.mkdir(path.join(box.cwd, 'skills/host'), { recursive: true });
+    await fs.writeFile(path.join(box.cwd, 'skills/host/SKILL.md'), 'host');
+    await fs.writeFile(file, JSON.stringify({ env: { ...env, CLAUDE_CODE_SHELL: 'forbidden' } }));
+    expect(await inspectIsolation('claude', host, ['host'])).toMatchObject({ level: 'project-only', detectedUserSkills: [] });
+    expect(await prepareAuth({ driver: 'claude' }, box, [], host)).toBe('project-only');
+    expect(JSON.parse(await fs.readFile(path.join(box.auth, 'settings.json'), 'utf8'))).toEqual({ env });
+    for (const unknown of ['CLAUDE_CODE_USE_BEDROCK', 'ANTHROPIC_DEFAULT_UNKNOWN_MODEL', 'UNKNOWN_PROXY',
+      'CLAUDE_CODE_OAUTH_TOKEN', 'HTTPS_PROXY']) {
+      await fs.writeFile(file, JSON.stringify({ env: { ...env, [unknown]: '1' } }));
+      expect((await inspectIsolation('claude', host, [])).level).toBe('host-shared');
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.skipIf(process.platform === 'win32').each([
+  ['judge', 'extra', 'judgeSafetyInsufficient'],
+  ['simulated-user', 'missing', 'simulatorSafetyInsufficient'],
+  ['compare', 'commands', 'compareSafetyInsufficient'],
+  ['judge', 'slash', 'judgeSafetyInsufficient'],
+  ['simulated-user', 'slash', 'simulatorSafetyInsufficient'],
+  ['compare', 'slash', 'compareSafetyInsufficient'],
+] as const)('rejects unsafe Claude %s initialization before reading or writing evidence', async (schema, mode, code) => {
+  const { structuredSession } = await import('../../src/grader/structured-session.js');
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const bin = path.join(box.root, 'claude');
+    if (mode === 'slash') {
+      await fs.writeFile(bin, `#!/usr/bin/env node
+const send = value => console.log(JSON.stringify(value));
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  require('node:fs').appendFileSync(process.argv[1] + '.stdin', line);
+  const frame = JSON.parse(line);
+  if (frame.type === 'control_request') send({ type: 'control_response', response: {
+    request_id: frame.request_id, subtype: 'success', response: { commands: [], slash_commands: ['check'] }
+  } });
+  else if (!frame.message.content.trim()) {
+    send({ type: 'system', subtype: 'init', tools: ['StructuredOutput'], slash_commands: [] });
+    send({ type: 'result', subtype: 'success', num_turns: 0 });
+  }
+});
+`);
+    } else await fs.copyFile('tests/fixtures/native.mjs', bin);
+    await fs.chmod(bin, 0o755);
+    await fs.writeFile(bin + '.mode', mode);
+    vi.stubEnv('PATH', box.root + path.delimiter + process.env.PATH);
+    vi.stubEnv('CLAUDE_CONFIG_DIR', box.cwd);
+    const prompt = vi.fn(() => 'candidate-secret');
+    const result = await structuredSession({
+      root: box.root, timeoutMs: 5000, schema, requiredSafety: 'enforced', agent: { driver: 'claude' }, prompt,
+    });
+    const stdin = await fs.readFile(bin + '.stdin', 'utf8');
+    expect.soft(stdin).not.toContain('candidate-secret');
+    expect(stdin).toContain('"subtype":"initialize"');
+    expect(prompt).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: 'error', code });
+  } finally {
+    vi.unstubAllEnvs();
     await box.dispose();
   }
 });

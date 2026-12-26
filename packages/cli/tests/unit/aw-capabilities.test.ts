@@ -82,6 +82,7 @@ describe('current AW executable capabilities', () => {
     expect(result.capabilities).toContain('aw.skill-eval.v5')
     expect(result.capabilities).toContain('aw.skill-eval.v6')
     expect(result.capabilities).toContain('aw.skill-eval.v7')
+    expect(result.capabilities).toContain('aw.skill-eval.v8')
     expect(result.capabilities).toContain('aw.review-preparation.v2')
     expect(result.capabilities).toContain('aw.review-inspection.v3')
     expect(result.capabilities).toContain('aw.plugin-recovery.v3')

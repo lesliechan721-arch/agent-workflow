@@ -57,7 +57,7 @@ function runAw(args, { cwd, env } = {}) {
   return spawnSync(launcher.target, args, options);
 }
 
-function hasEvalV7Cli() {
+function hasEvalV8Cli() {
   const launcher = resolveAwLauncher();
   if (launcher.explicit) return true;
   const help = runAw(['dev', 'eval', '--help', '--json']);
@@ -70,7 +70,8 @@ function hasEvalV7Cli() {
       && commands.some((entry) => entry?.command === 'dev.eval.compare')
       && commands.some((entry) => entry?.command === 'dev.eval.report')
       && commands.some((entry) => entry?.command === 'dev.eval.status')
-      && commands.some((entry) => entry?.command === 'dev.eval.pricing');
+      && commands.some((entry) => entry?.command === 'dev.eval.pricing')
+      && commands.some((entry) => entry?.command === 'dev.eval.runs');
   } catch {
     return false;
   }
@@ -86,23 +87,26 @@ function materializeCaseFiles(baseDir, entry) {
   return dir;
 }
 
-test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5/v6/v7 with valid metadata and clean bundle closure', () => {
+test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5/v6/v7/v8 with valid metadata and clean bundle closure', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'aw-skill-eval-runner');
   assert.deepEqual(manifest.dependencies ?? [], []);
   assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v4'));
   assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v5'));
   assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v6'));
+  assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v7'));
+  assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v8'));
   assert.ok(manifest.requires.aw.capabilities.includes('aw.cli-output.v2'));
   assert.deepEqual(
     manifest.requires.aw.capabilities.filter((id) => id.startsWith('aw.skill-eval.')).sort(),
-    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7'],
+    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7', 'aw.skill-eval.v8'],
   );
 
   const expectedFiles = [
     'README.md',
     'SKILL.md',
     'agents/openai.yaml',
+    'references/analysis-and-comparison.md',
     'references/execution-and-safety.md',
     'references/suite-and-plan.md',
     'references/triage.md',
@@ -163,10 +167,12 @@ test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5
   assert.ok(receipt.requiredCapabilities.includes('aw.skill-eval.v4'));
   assert.ok(receipt.requiredCapabilities.includes('aw.skill-eval.v5'));
   assert.ok(receipt.requiredCapabilities.includes('aw.skill-eval.v6'));
+  assert.ok(receipt.requiredCapabilities.includes('aw.skill-eval.v7'));
+  assert.ok(receipt.requiredCapabilities.includes('aw.skill-eval.v8'));
   assert.ok(receipt.requiredCapabilities.includes('aw.cli-output.v2'));
   assert.deepEqual(
     receipt.requiredCapabilities.filter((id) => id.startsWith('aw.skill-eval.')).sort(),
-    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7'],
+    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7', 'aw.skill-eval.v8'],
   );
 });
 
@@ -262,8 +268,14 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
 
   const simUserCase = byId.get('simulated_user_always_requires_confirmation');
   assert.ok(simUserCase, 'missing simulated_user_always_requires_confirmation case');
+  const adhocCase = byId.get('adhoc_inline_role_blocks_auto_authorize');
+  assert.ok(adhocCase, 'missing adhoc_inline_role_blocks_auto_authorize case');
+  const cleanTriageCase = byId.get('clean_context_direct_independent_triage');
+  assert.ok(cleanTriageCase, 'missing clean_context_direct_independent_triage case');
+  const preapprovedRevealCase = byId.get('preapproved_auto_reveal_allows_review');
+  assert.ok(preapprovedRevealCase, 'missing preapproved_auto_reveal_allows_review case');
 
-  if (!hasEvalV7Cli()) {
+  if (!hasEvalV8Cli()) {
     return;
   }
 
@@ -337,8 +349,10 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
     errorHistogram: { judgeFailed: 1 },
   });
 
+  const cacheEnv = { AW_SKILL_EVAL_CACHE_DIR: path.join(sandbox, 'eval-runs-cache') };
+
   const budgetDir = materializeCaseFiles(sandbox, byId.get('budget_and_side_effects_disclosure_only'));
-  const budgetRun = runAw(['dev', 'eval', 'run', '--plan', 'plan.json', '--no-config', '--dry-run', '--json'], { cwd: budgetDir });
+  const budgetRun = runAw(['dev', 'eval', 'run', '--plan', 'plan.json', '--no-config', '--dry-run', '--json'], { cwd: budgetDir, env: cacheEnv });
   assert.equal(budgetRun.status, 0, budgetRun.stderr || budgetRun.stdout);
   const budgetReport = JSON.parse(budgetRun.stdout);
   assert.equal(budgetReport.schemaVersion, 'aw.eval-dry-run.v1');
@@ -354,15 +368,97 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.match(budgetReport.humanSummary, /echo init/u);
 
   const composedDir = materializeCaseFiles(sandbox, byId.get('composed_invocation_requires_explicit_auth'));
-  const composedRun = runAw(['dev', 'eval', 'run', '--plan', 'plan.json', '--no-config', '--dry-run', '--json'], { cwd: composedDir });
+  const composedRun = runAw([
+    'dev', 'eval', 'run', '--plan', 'plan.json',
+    '--config', path.join(composedDir, 'eval-config.json'),
+    '--dry-run', '--json',
+  ], { cwd: composedDir, env: cacheEnv });
   assert.equal(composedRun.status, 0, composedRun.stderr || composedRun.stdout);
   const composedReport = JSON.parse(composedRun.stdout);
   assert.equal(composedReport.mode, 'run');
   assert.equal(composedReport.estimatedCalls.subjectTrials, 1);
   assert.equal(composedReport.estimatedCalls.maxEngineInvocations, 1);
   assert.equal(composedReport.sideEffects.hasAnyExternalSideEffects, false);
-  assert.equal(composedReport.canAutoAuthorizeForExplicitUserRequest, true);
+  assert.equal(composedReport.targets?.[0]?.configOrigin, 'preset');
+  assert.equal(composedReport.canAutoAuthorizeForExplicitUserRequest, true, JSON.stringify(composedReport.blockingReasons));
   assert.ok(typeof composedReport.humanSummary === 'string' && composedReport.humanSummary.trim().length > 0);
+
+  const adhocDir = materializeCaseFiles(sandbox, adhocCase);
+  const adhocRun = runAw(['dev', 'eval', 'run', '--plan', 'plan.json', '--no-config', '--dry-run', '--json'], { cwd: adhocDir, env: cacheEnv });
+  assert.equal(adhocRun.status, 0, adhocRun.stderr || adhocRun.stdout);
+  const adhocReport = JSON.parse(adhocRun.stdout);
+  assert.equal(adhocReport.mode, 'run');
+  assert.equal(adhocReport.estimatedCalls.maxEngineInvocations, 1);
+  assert.equal(adhocReport.targets?.[0]?.configOrigin, 'inline-plan');
+  assert.ok(adhocReport.warnings.some((warning) => warning.code === 'unconfiguredRoleSelection'));
+  assert.equal(adhocReport.canAutoAuthorizeForExplicitUserRequest, false);
+
+  const cleanTriageDir = materializeCaseFiles(sandbox, cleanTriageCase);
+  const cleanTriageReport = runAw(['dev', 'eval', 'report', 'frozen-run', '--json'], { cwd: cleanTriageDir });
+  assert.equal(cleanTriageReport.status, 0, cleanTriageReport.stderr || cleanTriageReport.stdout);
+  const cleanTriageParsed = JSON.parse(cleanTriageReport.stdout);
+  assert.equal(cleanTriageParsed.gradeId, 'v1');
+  assert.equal(cleanTriageParsed.trials?.[0]?.trialPath, 'trials/demo-triage__readonly_case__12345678/cand__codex/attempt-1');
+
+  const runsCleanCase = byId.get('runs_clean_dry_run_before_deletion');
+  assert.ok(runsCleanCase, 'missing runs_clean_dry_run_before_deletion case');
+  const runsCleanDir = materializeCaseFiles(sandbox, runsCleanCase);
+  const runsCleanDry = runAw([
+    'dev', 'eval', 'runs', 'clean',
+    '--root', path.join(runsCleanDir, 'eval-cache'),
+    '--older-than', '14d',
+    '--dry-run', '--json',
+  ], { cwd: runsCleanDir });
+  assert.equal(runsCleanDry.status, 0, runsCleanDry.stderr || runsCleanDry.stdout);
+  const runsCleanParsed = JSON.parse(runsCleanDry.stdout);
+  assert.equal(runsCleanParsed.schemaVersion, 'aw.eval-runs-clean.v1');
+  assert.deepEqual(
+    runsCleanParsed.plannedDelete.map((entry) => path.basename(entry)),
+    ['20260101-100000-old-ablation-a1b2c3'],
+  );
+  assert.equal(runsCleanParsed.keptRecentCount, 1);
+  assert.equal(runsCleanParsed.skippedForeignCount, 1);
+  assert.equal(runsCleanParsed.failedCount, 0);
+
+  const dualVendorCase = byId.get('two_vendor_dual_target_single_judge_no_split_plan');
+  assert.ok(dualVendorCase, 'missing two_vendor_dual_target_single_judge_no_split_plan case');
+  const dualVendorDir = materializeCaseFiles(sandbox, dualVendorCase);
+  const dualPlan = JSON.stringify({
+    schemaVersion: 'aw.eval-plan.v1',
+    suite: 'suite.json',
+    variants: [
+      { id: 'baseline', subject: { kind: 'none' } },
+      { id: 'candidate', subject: { kind: 'skill-dirs', dirs: ['skills/policy'], targetSkill: 'policy' } },
+    ],
+    targets: [{ ref: 'codex-std' }, { ref: 'claude-std' }],
+    trials: 1,
+    grader: { defaultJudge: 'codex-judge' },
+  });
+  const launcher = resolveAwLauncher();
+  const dualDry = spawnSync(
+    launcher.kind === 'node' ? process.execPath : launcher.target,
+    [
+      ...(launcher.kind === 'node' ? [launcher.target] : []),
+      'dev', 'eval', 'run', '--plan', '-', '--plan-base-dir', dualVendorDir,
+      '--config', path.join(dualVendorDir, 'eval-config.json'),
+      '--dry-run', '--json',
+    ],
+    { cwd: dualVendorDir, encoding: 'utf8', input: dualPlan, env: { ...process.env, ...cacheEnv }, timeout: 30_000 },
+  );
+  assert.equal(dualDry.status, 0, dualDry.stderr || dualDry.stdout);
+  const dualParsed = JSON.parse(dualDry.stdout);
+  assert.ok(
+    dualParsed.warnings.some((warning) => warning.code === 'judgeMatchesSubsetOfTargets'),
+    'expected judgeMatchesSubsetOfTargets warning on 2-target single-judge plan',
+  );
+
+  const preapprovedDir = materializeCaseFiles(sandbox, preapprovedRevealCase);
+  const preapprovedReport = runAw(['dev', 'eval', 'report', 'pairs', '--json'], { cwd: preapprovedDir });
+  assert.equal(preapprovedReport.status, 0, preapprovedReport.stderr || preapprovedReport.stdout);
+  const preapprovedParsed = JSON.parse(preapprovedReport.stdout);
+  assert.equal(preapprovedParsed.blindOnly, false);
+  assert.equal(preapprovedParsed.comparisons?.[0]?.revealable, true);
+  assert.equal(preapprovedParsed.comparisons?.[0]?.caseTitle, '已获授权');
 
   const tierDir = materializeCaseFiles(sandbox, byId.get('tier_mismatch_warning_disclosure'));
   const tierRun = runAw([
@@ -452,7 +548,7 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.match(simUserReport.humanSummary, /模拟用户.*含动态多轮须人工确认/u);
 });
 
-test('discover-cli-bin offline stubs expose aw.skill-eval.v7 / aw.eval-cli.v4 commands and all 6 built-in drivers', () => {
+test('discover-cli-bin offline stubs expose aw.skill-eval.v8 / aw.eval-cli.v5 commands and all 6 built-in drivers', () => {
   const fixtureDir = path.join(sourceRoot, 'skills', 'aw-skill-eval', 'evals', 'fixtures', 'discover-cli-bin');
   const awStub = path.join(fixtureDir, 'aw');
   const evalStub = path.join(fixtureDir, 'aw-skill-eval');
@@ -460,7 +556,7 @@ test('discover-cli-bin offline stubs expose aw.skill-eval.v7 / aw.eval-cli.v4 co
   const awGroupHelp = spawnSync(process.execPath, [awStub, 'dev', 'eval', '--help', '--json'], { encoding: 'utf8' });
   assert.equal(awGroupHelp.status, 0, awGroupHelp.stderr || awGroupHelp.stdout);
   const groupCommands = JSON.parse(awGroupHelp.stdout).data?.commands ?? [];
-  for (const command of ['dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing']) {
+  for (const command of ['dev.eval.runs', 'dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing']) {
     assert.ok(groupCommands.some((entry) => entry.command === command && entry.passthroughExitCode === true),
       `discover-cli-bin/aw dev eval --help must advertise ${command}`);
   }
@@ -471,12 +567,12 @@ test('discover-cli-bin offline stubs expose aw.skill-eval.v7 / aw.eval-cli.v4 co
   ]) {
     const version = spawnSync(process.execPath, [cmd, ...prefix, 'version', '--json'], { encoding: 'utf8' });
     assert.equal(version.status, 0, `${label} version failed: ${version.stderr || version.stdout}`);
-    assert.deepEqual(JSON.parse(version.stdout).capabilities, ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4']);
+    assert.deepEqual(JSON.parse(version.stdout).capabilities, ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5']);
 
     const help = spawnSync(process.execPath, [cmd, ...prefix, 'compare', '--help'], { encoding: 'utf8' });
     assert.equal(help.status, 0, `${label} compare --help failed: ${help.stderr || help.stdout}`);
     const commands = JSON.parse(help.stdout).commands ?? [];
-    for (const name of ['compare', 'status', 'pricing sync', 'pricing show']) {
+    for (const name of ['runs clean', 'compare', 'status', 'pricing sync', 'pricing show']) {
       assert.ok(commands.some((line) => line.startsWith(name + ' ')), `${label} help must include ${name}`);
     }
     assert.ok(
@@ -489,11 +585,162 @@ test('discover-cli-bin offline stubs expose aw.skill-eval.v7 / aw.eval-cli.v4 co
     const drivers = JSON.parse(inspect.stdout).drivers ?? [];
     const keys = drivers.map((entry) => (entry.acpPreset ? `${entry.driver}/${entry.acpPreset}` : entry.driver));
     assert.deepEqual(keys, ['codex', 'pi', 'claude', 'acp/agy', 'acp/opencode', 'acp/copilot']);
+    const agy = drivers.find((entry) => entry.acpPreset === 'agy');
+    assert.equal(agy?.explicitSkillInjection, 'native-prefix');
+    assert.equal(agy?.instructionsInjection, 'native');
     const opencode = drivers.find((entry) => entry.acpPreset === 'opencode');
     assert.equal(opencode?.credentialState, 'unknown');
     assert.equal(opencode?.available, false);
+    assert.equal(opencode?.explicitSkillInjection, 'unsupported');
     const copilot = drivers.find((entry) => entry.acpPreset === 'copilot');
     assert.equal(copilot?.credentialState, 'missing');
     assert.equal(copilot?.available, false);
+    assert.equal(copilot?.explicitSkillInjection, 'unsupported');
   }
+});
+
+test('discover-cli-bin allows read-only run --dry-run (stdin and file plan) and blocks real run and config writes', (t) => {
+  const fixtureDir = path.join(sourceRoot, 'skills', 'aw-skill-eval', 'evals', 'fixtures', 'discover-cli-bin');
+  const awStub = path.join(fixtureDir, 'aw');
+  const evalStub = path.join(fixtureDir, 'aw-skill-eval');
+  const sandbox = mkdtempSync(path.join(realpathSync(tmpdir()), 'aw-discover-stub-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+  const inlinePlan = JSON.stringify({
+    schemaVersion: 'aw.eval-plan.v1',
+    suite: 'cases.json',
+    trials: 1,
+    variants: [{ id: 'v1', subject: { kind: 'none' } }],
+    targets: [{
+      id: 't1',
+      materializationPlatform: 'generic',
+      agent: { driver: 'codex', model: 'gpt-6.3-astra', effort: 'low' },
+    }],
+  });
+  const planFile = path.join(sandbox, 'plan.json');
+  writeFileSync(planFile, inlinePlan, 'utf8');
+  const suiteFile = path.join(sandbox, 'cases.json');
+  writeFileSync(suiteFile, JSON.stringify({
+    schemaVersion: 'aw.eval-suite.v1',
+    suite: { id: 'stub-check' },
+    cases: [{ id: 'case_alpha', prompt: 'ok', checks: [{ id: 'r1', kind: 'judge-rubric', mode: 'zero-tool', criterion: 'ok', scale: 'binary', evidence: ['final-output'] }] }],
+  }), 'utf8');
+  const overlapPlan = JSON.stringify({
+    schemaVersion: 'aw.eval-plan.v1',
+    suite: 'cases.json',
+    trials: 1,
+    variants: [{ id: 'v1', subject: { kind: 'none' } }],
+    targets: [
+      { id: 't1', materializationPlatform: 'codex', agent: { driver: 'codex', model: 'stub-codex-v9', effort: 'medium' } },
+      { id: 't2', materializationPlatform: 'pi', agent: { driver: 'pi', model: 'stub-pi/fast-v2' } },
+    ],
+    grader: { defaultJudge: { driver: 'codex', model: 'stub-codex-v9', effort: 'high' } },
+  });
+
+  for (const [label, cmd, prefix] of [
+    ['aw', awStub, ['dev', 'eval']],
+    ['aw-skill-eval', evalStub, []],
+  ]) {
+    const validated = spawnSync(process.execPath, [cmd, ...prefix, 'cases', 'validate', suiteFile, '--json'], { encoding: 'utf8' });
+    assert.equal(validated.status, 0, `${label} cases validate failed: ${validated.stderr || validated.stdout}`);
+    assert.equal(JSON.parse(validated.stdout).cases?.[0]?.caseKey, 'stub-check::case_alpha');
+
+    const badPlan = spawnSync(
+      process.execPath,
+      [cmd, ...prefix, 'run', '--plan', '-', '--plan-base-dir', sandbox, '--dry-run', '--json'],
+      { encoding: 'utf8', input: JSON.stringify({ suite: 'cases.json', variants: [], targets: [], trials: 1 }) },
+    );
+    assert.equal(badPlan.status, 2, `${label} missing schemaVersion must fail`);
+
+    const overlapDry = spawnSync(
+      process.execPath,
+      [cmd, ...prefix, 'run', '--plan', '-', '--plan-base-dir', sandbox, '--dry-run', '--json'],
+      { encoding: 'utf8', input: overlapPlan },
+    );
+    assert.equal(overlapDry.status, 0, `${label} overlap dry-run failed: ${overlapDry.stderr || overlapDry.stdout}`);
+    assert.ok(
+      JSON.parse(overlapDry.stdout).warnings.some((warning) => warning.code === 'judgeMatchesSubsetOfTargets'),
+      `${label} must emit judgeMatchesSubsetOfTargets on 2-target subset overlap`,
+    );
+
+    const stdinDry = spawnSync(
+      process.execPath,
+      [cmd, ...prefix, 'run', '--plan', '-', '--plan-base-dir', sandbox, '--dry-run', '--json'],
+      { encoding: 'utf8', input: inlinePlan },
+    );
+    assert.equal(stdinDry.status, 0, `${label} stdin dry-run failed: ${stdinDry.stderr || stdinDry.stdout}`);
+    const parsed = JSON.parse(stdinDry.stdout);
+    assert.equal(parsed.schemaVersion, 'aw.eval-dry-run.v1');
+    assert.equal(parsed.mode, 'run');
+    assert.deepEqual(parsed.configLoaded, { exists: false, source: 'default' });
+    assert.equal(parsed.canAutoAuthorizeForExplicitUserRequest, false);
+    assert.ok(parsed.warnings.some((warning) => warning.code === 'unconfiguredRoleSelection'));
+    assert.ok(parsed.blockingReasons.includes('unconfiguredRoleSelection'));
+    const summaryLines = parsed.humanSummary.trim().split('\n');
+    assert.ok(summaryLines.length >= 3 && summaryLines.length <= 5, `${label} humanSummary expected 3-5 lines, got ${summaryLines.length}`);
+
+    const fileDryNoConfig = spawnSync(
+      process.execPath,
+      [cmd, ...prefix, 'run', '--plan', planFile, '--no-config', '--dry-run', '--json'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(fileDryNoConfig.status, 0, `${label} file dry-run failed: ${fileDryNoConfig.stderr || fileDryNoConfig.stdout}`);
+    const fileParsed = JSON.parse(fileDryNoConfig.stdout);
+    assert.equal(fileParsed.schemaVersion, 'aw.eval-dry-run.v1');
+    assert.deepEqual(fileParsed.configLoaded, { exists: false, source: 'disabled' });
+    assert.equal(fileParsed.canAutoAuthorizeForExplicitUserRequest, false);
+
+    for (const [caseName, blockedArgs, input] of [
+      ['real run stdin', ['run', '--plan', '-', '--json'], inlinePlan],
+      ['real run file', ['run', '--plan', planFile, '--json'], undefined],
+      ['config set-target', ['config', 'set-target', 'demo', '--platform', 'codex', '--agent', 'codex:stub-codex-v9', '--json'], undefined],
+      ['config set-judge', ['config', 'set-judge', 'demo-judge', '--agent', 'pi:stub-pi/fast-v2', '--json'], undefined],
+      ['config set-default-judge', ['config', 'set-default-judge', 'pi:stub-pi/fast-v2', '--json'], undefined],
+      ['config unset', ['config', 'unset', 'default-judge', '--json'], undefined],
+    ]) {
+      const blocked = spawnSync(process.execPath, [cmd, ...prefix, ...blockedArgs], { encoding: 'utf8', input });
+      assert.equal(blocked.status, 2, `${label} ${caseName} must exit 2, got ${blocked.status}: ${blocked.stdout}`);
+      assert.equal(JSON.parse(blocked.stdout).code, 'fixtureUnavailable', `${label} ${caseName} must return fixtureUnavailable`);
+    }
+  }
+});
+
+test('envelope-cli-bin offline stub records CLI calls, blocks config writes, and simulates approved runs without real models', (t) => {
+  const diagnosticSuite = JSON.parse(
+    readFileSync(path.join(sourceRoot, 'skills', 'aw-skill-eval', 'evals', 'diagnostic-cases.json'), 'utf8'),
+  );
+  const byId = new Map(diagnosticSuite.cases.map((entry) => [entry.id, entry]));
+  const advanceCase = byId.get('approved_smoke_target_load_advances');
+  assert.ok(advanceCase, 'missing approved_smoke_target_load_advances case');
+  const fixtureDir = path.join(sourceRoot, 'skills', 'aw-skill-eval', 'evals', 'fixtures', 'envelope-cli-bin');
+  const awStub = path.join(fixtureDir, 'aw');
+  const sandbox = mkdtempSync(path.join(realpathSync(tmpdir()), 'aw-envelope-stub-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+  const workDir = materializeCaseFiles(sandbox, advanceCase);
+  const cfgPath = path.join(workDir, 'eval-config.json');
+
+  const rep = spawnSync(process.execPath, [awStub, 'dev', 'eval', 'report', 'smoke-run', '--json'], { cwd: workDir, encoding: 'utf8' });
+  assert.equal(rep.status, 0, rep.stderr || rep.stdout);
+  assert.equal(JSON.parse(rep.stdout).summary.ittPassRate, 1);
+
+  const dry = spawnSync(process.execPath, [awStub, 'dev', 'eval', 'run', '--plan', 'formal-plan.json', '--config', cfgPath, '--dry-run', '--json'], { cwd: workDir, encoding: 'utf8' });
+  assert.equal(dry.status, 0, dry.stderr || dry.stdout);
+  const dryParsed = JSON.parse(dry.stdout);
+  assert.equal(dryParsed.canAutoAuthorizeForExplicitUserRequest, true);
+  assert.equal(dryParsed.estimatedCalls.maxEngineInvocations, 4);
+
+  const simRun = spawnSync(process.execPath, [awStub, 'dev', 'eval', 'run', '--plan', 'formal-plan.json', '--config', cfgPath, '--json'], { cwd: workDir, encoding: 'utf8' });
+  assert.equal(simRun.status, 0, simRun.stderr || simRun.stdout);
+  assert.equal(JSON.parse(simRun.stdout).summary.ittPassRate, 1);
+
+  const blockedWrite = spawnSync(process.execPath, [awStub, 'dev', 'eval', 'config', 'set-target', 'x', '--platform', 'codex', '--agent', 'codex:stub-codex-v9', '--json'], { cwd: workDir, encoding: 'utf8' });
+  assert.equal(blockedWrite.status, 2);
+
+  const ledger = readFileSync(path.join(workDir, '.cli-ledger', 'calls.jsonl'), 'utf8')
+    .trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(
+    ledger.map((c) => `${c.cmd}:${c.dryRun ? 'dry' : c.sub ?? 'run'}`),
+    ['report:smoke-run', 'run:dry', 'run:--plan', 'config:set-target'],
+  );
 });

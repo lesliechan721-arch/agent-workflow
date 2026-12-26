@@ -785,9 +785,11 @@ describe('pack smoke', () => {
       return result;
     };
     const evalVersion = {
-      name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
+      name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'],
     };
     const evalOptions = { cwd: tempRoot, env: externalAuthoringEnv };
+    const cleanHelp = await execAw(['dev', 'eval', 'runs', 'clean', '--help'], evalOptions);
+    expect(JSON.parse(cleanHelp.stdout).commands).toContainEqual(expect.stringMatching(/^runs clean .*--older-than/u));
     const compareHelp = await execAw(['dev', 'eval', 'compare', '--help'], evalOptions);
     expect(JSON.parse(compareHelp.stdout).commands).toContainEqual(expect.stringMatching(/^compare(?: |$)/u));
     const forwarded = await execAw(['dev', 'eval', 'version', '--json'], evalOptions);
