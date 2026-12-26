@@ -10,6 +10,7 @@ import type { RecoveryTarget } from '../recovery/receipt.js';
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { nativeDeploymentHasVerifiedComponentWrite } from '../commands/rebuild-platform-integration.js';
 import { projectDeploymentNotices, projectLifecycleNode, projectLifecycleResults, projectRelatedProjectPermissionFailures } from '../commands/public-lifecycle-result.js';
+import { reportPackageProgress } from '../output/model.js';
 import { deriveConfirmation, recoveryHostPermissionEffects, reviewConfirmationMatches } from '../lifecycle/confirmation.js';
 import type { Confirmation } from '../output/public-result.js';
 import { deriveReceiptRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
@@ -93,17 +94,23 @@ import {
 import fs from 'fs-extra';
 import path from 'node:path';
 
+import { prepareProfileAutoSync, syncAfterRecovery } from './plugin-config-profiles.js';
+
+type ProfileWarning = NonNullable<Awaited<ReturnType<typeof syncAfterRecovery>>>;
+
 export async function purgePluginConfig(options: {
   sourceId: string; pluginName: string; cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; dryRun: boolean;
-}): Promise<{ existed: boolean; deleted: boolean }> {
+}): Promise<{ existed: boolean; deleted: boolean; warning?: ProfileWarning }> {
   const filePath = resolvePluginConfigStorePath({ ...options, scope: 'user' });
   const allowedRoot = resolveAwHome(options.env);
   const inspect = () => inspectConfigReadTarget(allowedRoot, filePath);
   if (options.dryRun) return { existed: Boolean(await inspect()), deleted: false };
-  return withAwHomeMutationLock({ env: options.env, signal: options.signal, action: async () => {
+  return withAwHomeMutationLock({ env: options.env, signal: options.signal, action: async (awHomeMutationToken) => {
     // Avoid creating empty namespaces on repeated cleanup. Recheck the path immediately before unlink.
     const existed = Boolean(await inspect());
-    return { existed, deleted: existed && await atomicRemoveConfigFile({ allowedRoot, filePath }) };
+    const deleted = existed && await atomicRemoveConfigFile({ allowedRoot, filePath });
+    const warning = await syncAfterRecovery({ ...options, awHomeMutationToken }, options.sourceId + '/' + options.pluginName);
+    return { existed, deleted, warning };
   } });
 }
 
@@ -171,7 +178,7 @@ export interface ResetPluginConfigWriteReceipt {
   overallState: RebuildReceiptOverallState;
   apply: ConfigApplyResult;
   otherProjectsMayRequireSync: boolean;
-  warnings: string[];
+  warnings: (string | ProfileWarning)[];
 }
 
 type ReinstallCommand = typeof syncWriteCommand;
@@ -1105,9 +1112,29 @@ async function withConfigMutationSelection<T>(options: ApplyPluginConfigWriteOpt
         checkConfigConfirmation(applyOptions, confirmation);
         const hook = configApplyPackageHook(applyOptions, entries, selection.referencePlugins);
         return await consume(selection, async () => {
+          const reporter = applyOptions.rebuildRuntime?.reporter;
+          for (const target of hook.targets) {
+            reportPackageProgress(reporter, target.pluginId, 'pending');
+          }
           const results: CommandProducerResult[] = [];
           for (const target of hook.targets) {
-            results.push(...await hook.execute(target.pluginId, target.scope, options.awHomeMutationToken!, target.packageId));
+            reportPackageProgress(reporter, target.pluginId, 'start');
+            try {
+              const records = await hook.execute(target.pluginId, target.scope, options.awHomeMutationToken!, target.packageId);
+              const failure = records.find((record) => record.state !== 'completed');
+              if (!records.length || failure) {
+                reportPackageProgress(reporter, target.pluginId, 'failure', failure?.errors[0]?.code ?? 'commandPackageApplyFailed');
+              } else {
+                reportPackageProgress(reporter, target.pluginId, 'success');
+              }
+              results.push(...records);
+            } catch (error) {
+              const code = recoveryInterruptionCode(error, applyOptions.rebuildRuntime?.signal)
+                ?? (error instanceof ManagedCommandError ? error.code : undefined)
+                ?? 'commandPackageApplyFailed';
+              reportPackageProgress(reporter, target.pluginId, 'failure', code);
+              throw error;
+            }
           }
           return { state: results.every((result) => result.state === 'completed') ? 'succeeded' : 'partial',
             targetResults: [], commandResults: results };
@@ -1246,9 +1273,25 @@ export async function applyPluginConfigWrite(
               referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins };
             const beforeWriteEpoch = awHomeMutationEpoch(awHomeMutationToken, 'all');
             const beforeInputEpoch = awHomeMutationEpoch(awHomeMutationToken, 'inputs');
+            const sync = options.plugin?.sourceId
+              ? await prepareProfileAutoSync(
+                  {
+                    cwd: options.cwd,
+                    env: options.env,
+                    signal: options.rebuildRuntime?.signal,
+                    catalogReadScope: options.rebuildRuntime?.catalogReadScope,
+                    operationContext: options.rebuildRuntime?.catalogOperationContext,
+                    catalogSource: options.rebuildRuntime?.catalogSource,
+                    plugin: options.plugin,
+                    referencePlugins: rebuildRuntime.referencePlugins,
+                  },
+                  options.plugin.sourceId + '/' + requestedPluginName,
+                )
+              : undefined;
             const saved = await applyPluginConfigWriteUnlocked({ ...options, scope: options.context ?? options.scope,
               apply: false, awHomeMutationToken, rebuildRuntime }, selection?.impact);
             configCommitted = true;
+            await sync?.(awHomeMutationToken);
             if (options.apply !== true || !options.plugin) return saved;
             if (layerError) return { ...saved, overallState: 'partial', apply: configApplyLayerFailure(layerError) };
             if (saved.apply.state === 'skipped' && saved.apply.reason === 'noConfigChange') return saved;
@@ -1484,6 +1527,24 @@ export async function resetPluginConfigWithHelper(
             const saved = await resetPluginConfigWithHelperUnlocked({ ...options, scope: options.context ?? options.scope,
               apply: false, awHomeMutationToken, rebuildRuntime });
             configCommitted = true;
+            const source = options.sourceId ?? options.plugin?.sourceId;
+            if (source) {
+              const warning = await syncAfterRecovery(
+                {
+                  cwd: options.cwd,
+                  env: options.env,
+                  signal: options.rebuildRuntime?.signal,
+                  catalogReadScope: options.rebuildRuntime?.catalogReadScope,
+                  operationContext: options.rebuildRuntime?.catalogOperationContext,
+                  catalogSource: options.rebuildRuntime?.catalogSource,
+                  plugin: options.plugin ?? undefined,
+                  referencePlugins: rebuildRuntime.referencePlugins,
+                  awHomeMutationToken,
+                },
+                source + '/' + options.pluginName,
+              );
+              if (warning) saved.warnings.push(warning);
+            }
             if (options.apply !== true) return saved;
             if (layerError) return { ...saved, overallState: 'partial', apply: configApplyLayerFailure(layerError) };
             if (!options.plugin) {

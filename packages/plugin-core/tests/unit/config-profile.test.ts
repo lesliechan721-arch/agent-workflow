@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
   hasConfigProfileIdCollision,
-  normalizeConfigProfileCaptureSpec,
+  normalizeConfigProfileState,
+  diffConfigProfileSnapshots,
   normalizeConfigProfileDocument,
   normalizePluginConfigDefinition,
   selectPluginConfigLayer,
@@ -12,8 +13,7 @@ import {
 const metadata = { id: 'work.1', name: '工作', description: '' }
 const pluginId = 'team/demo'
 const binding = { kind: 'source', sourceIdentity: 'sha256:' + 'ab'.repeat(32) }
-const document = (entry: object) => ({ ...metadata, schemaVersion: 1, plugins: { [pluginId]: { binding, ...entry } } })
-const capture = (layer: object) => ({ ...metadata, selections: [{ pluginId, layers: [layer] }] })
+const document = (entry: object) => ({ ...metadata, schemaVersion: 2, plugins: { [pluginId]: { binding, ...entry } } })
 
 describe('config profile identifiers', () => {
   it('accepts canonical IDs and rejects ambiguous paths and reserved devices including extensions', () => {
@@ -33,7 +33,7 @@ describe('config profile identifiers', () => {
 
 describe('config profile documents', () => {
   it('orders patch keys recursively and only sorts set values under their actual layer schema', () => {
-    const input = document({ common: { set: { tags: ['z', 'a'], enabled: true }, unset: ['mode'] },
+    const input = document({ common: { set: { tags: ['z', 'a'], enabled: true } },
       platforms: { codex: { set: { tags: ['z', 'a'] } } } })
     const schema = normalizePluginConfigDefinition({ schemaVersion: 5, fields: {
       tags: { type: 'array', items: { type: 'string' } }, enabled: { type: 'boolean' }, mode: { type: 'string' },
@@ -44,18 +44,18 @@ describe('config profile documents', () => {
     })
     const entry = normalized.plugins[pluginId]
     expect(Object.keys(entry.common!.set!)).toEqual(['enabled', 'tags'])
-    expect(entry.common).toEqual({ set: { enabled: true, tags: ['z', 'a'] }, unset: ['mode'] })
+    expect(entry.common).toEqual({ set: { enabled: true, tags: ['z', 'a'] } })
     expect(entry.platforms?.codex?.set).toEqual({ tags: ['a', 'z'] })
     expect(normalizeConfigProfileDocument(input).plugins[pluginId].platforms?.codex?.set).toEqual({ tags: ['z', 'a'] })
     expect(normalizeConfigProfileDocument(normalized)).toEqual(normalized)
   })
 
   it('requires a supported document, bounded metadata, a source binding and managed fields', () => {
-    const valid = document({ common: { unset: ['enabled'] } })
+    const valid = document({ common: { set: { enabled: true } } })
     expect(normalizeConfigProfileDocument(valid)).toEqual(valid)
     expect(normalizeConfigProfileDocument({ ...valid, name: '🦋'.repeat(64), description: 'a'.repeat(256) }).id).toBe(metadata.id)
-    for (const change of [{ schemaVersion: 2 }, { schemaVersion: '1' }, { id: '../bad' }, { name: '' },
-      { name: 'a'.repeat(65) }, { description: 'a'.repeat(257) }, { plugins: {} }, { extra: 1 }]) {
+    for (const change of [{ schemaVersion: 1 }, { schemaVersion: 3 }, { schemaVersion: '2' }, { id: '../bad' }, { name: '' },
+      { name: 'a'.repeat(65) }, { description: 'a'.repeat(257) }, { extra: 1 }]) {
       expect(() => normalizeConfigProfileDocument({ ...valid, ...change })).toThrow()
     }
     for (const invalid of [undefined, { ...binding, kind: 'local' }, { ...binding, extra: true },
@@ -77,31 +77,31 @@ describe('config profile documents', () => {
     }
   })
 
-  it('rejects both storing and clearing sensitive fields in the selected schema', () => {
+  it('rejects storing sensitive fields in the selected schema', () => {
     const definition = normalizePluginConfigDefinition({ schemaVersion: 5, fields: {
       token: { type: 'string', sensitive: true },
     } })
-    for (const common of [{ set: { token: 'example' } }, { unset: ['token'] }]) {
+    for (const common of [{ set: { token: 'example' } }]) {
       expect(() => normalizeConfigProfileDocument(document({ common }), () => selectPluginConfigLayer(definition)))
         .toThrow(/profileSensitiveFieldDenied/)
     }
   })
 })
 
-describe('config profile capture specs', () => {
-  it('keeps heterogeneous plugin and layer selections and rejects ambiguous field filters', () => {
-    const valid = { ...metadata, overwrite: true, selections: [
-      { pluginId, layers: [{ layer: 'common' }, { layer: 'codex', includeFields: ['enabled'] }] },
-      { pluginId: 'team/other', layers: [{ layer: 'generic', excludeFields: ['mode'] }] },
-    ] }
-    expect(normalizeConfigProfileCaptureSpec(valid)).toEqual(valid)
-    for (const change of [{ overwrite: 1 }, { selections: [] }, { selections: [{ pluginId, layers: [] }] },
-      { id: 'nul' }, { unknown: true }]) {
-      expect(() => normalizeConfigProfileCaptureSpec({ ...valid, ...change })).toThrow()
-    }
-    for (const layer of [{ layer: 'unknown' }, { layer: 'common', includeFields: ['enabled'], excludeFields: [] },
-      { layer: 'codex', includeFields: ['prototype'] }, { layer: 'common', excludeFields: 'mode' }, { layer: 'pi', extra: true }]) {
-      expect(() => normalizeConfigProfileCaptureSpec(capture(layer))).toThrow()
-    }
+it('accepts empty snapshots and restricts the active pointer to an unambiguous profile', () => {
+  expect(normalizeConfigProfileDocument({ ...metadata, schemaVersion: 2, plugins: {} }).plugins).toEqual({})
+  const state = { schemaVersion: 1, activeProfileId: 'default' }
+  expect(normalizeConfigProfileState(state)).toEqual(state)
+  for (const change of [{ schemaVersion: 2 }, { activeProfileId: '_state' }, { activeProfileId: 'con' }, { extra: true }]) {
+    expect(() => normalizeConfigProfileState({ ...state, ...change })).toThrow()
+  }
+})
+
+it('compares the union of fields in both snapshots without confusing false and absent', () => {
+  const before = normalizeConfigProfileDocument(document({ common: { set: { enabled: false, mode: 'slow', count: 0 } } }))
+  const after = normalizeConfigProfileDocument(document({ common: { set: { enabled: false, mode: 'fast', tags: [] } } }))
+  const diffs = diffConfigProfileSnapshots(before.plugins, after.plugins)
+  expect(Object.fromEntries(diffs.map(d => [d.fieldKey, d.kind]))).toEqual({
+    enabled: 'unchanged', mode: 'change', tags: 'add', count: 'unset',
   })
 })

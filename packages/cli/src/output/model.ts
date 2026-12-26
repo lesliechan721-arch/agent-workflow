@@ -148,6 +148,15 @@ export interface DebugLogger {
 
 type PhaseDetails = Omit<CliPhaseEventData, 'phase' | 'label' | 'status'>;
 
+export function reportPackageProgress(reporter: CommandReporter | undefined, selector: string,
+  phase: 'pending' | 'start' | 'success' | 'failure' | 'skipped', reasonCode?: string): void {
+  try {
+    void Promise.resolve(reporter?.event({ type: 'managed-command:producer',
+      source: { plugin: selector.split('/').at(-1), scope: 'user' },
+      data: { selector, phase, ...(reasonCode ? { reasonCode } : {}) } })).catch(() => undefined);
+  } catch { /* An observer cannot fail a publication. */ }
+}
+
 export function reportCliPhase(reporter: CommandReporter, phase: CliPhase, status: CliPhaseEventData['status'], details: PhaseDetails = {}): void {
   // Observability must not change the operation or its error classification.
   try {

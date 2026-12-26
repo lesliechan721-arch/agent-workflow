@@ -56,6 +56,8 @@ const sourceId = { description: 'Configured Catalog source ID', format: 'id' };
 const sourcePluginDir = { description: 'Path to a source plugin directory', format: 'path' };
 const targetApply = 'Preview with --apply --dry-run. Use --apply to refresh affected outputs and --yes if the review requires confirmation.';
 const profileId = { description: 'Configuration profile ID', format: '1 to 64 lowercase letters, digits, dots, underscores or hyphens' };
+const profileApplyOptions = { ...previewOptions, '--no-apply': { conflicts: ['--apply-only', '--sync'] },
+      '--apply-only': { conflicts: ['--no-apply'] }, '--sync': { conflicts: ['--no-apply'] } };
 const profileRead = {
   '--profile': { conflicts: ['--profile-draft-stdin'] },
   '--profile-draft-stdin': { conflicts: ['--profile'] },
@@ -163,33 +165,37 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'config', 'profile', 'show', 'work']],
   },
   'config.profile.save': {
-    description: 'Capture saved settings as a configuration profile', arguments: { id: profileId },
-    options: {
-      '--spec-stdin': { conflicts: ['--name', '--description', '--plugin', '--layer', '--include-field', '--exclude-field', '--overwrite'] },
-      '--plugin': { repeatable: true, conflicts: ['--spec-stdin'] }, '--layer': { repeatable: true, conflicts: ['--spec-stdin'] },
-      '--overwrite': { conflicts: ['--spec-stdin'] }, '--name': { conflicts: ['--spec-stdin'] }, '--description': { conflicts: ['--spec-stdin'] },
-      '--include-field': { repeatable: true, conflicts: ['--exclude-field', '--spec-stdin'] },
-      '--exclude-field': { repeatable: true, conflicts: ['--include-field', '--spec-stdin'] },
-    },
-    rules: ['Supply an ID or read a complete capture specification with --spec-stdin.',
-      'By default, capture saved active layers and skip sensitive fields. Overwrite reuses the previous selection.'],
-    examples: [['aw', 'config', 'profile', 'save', 'work']],
+    description: 'Save all current non-sensitive settings to a new profile', arguments: { id: profileId },
+    examples: [['aw', 'config', 'profile', 'save', 'work', '--name', 'Work']],
+  },
+  'config.profile.copy': {
+    description: 'Copy a profile without switching to it', arguments: { sourceId: profileId, newId: profileId },
+    examples: [['aw', 'config', 'profile', 'copy', 'default', 'work', '--name', 'Work']],
+  },
+  'config.profile.diff': {
+    description: 'Compare current settings or another profile with the target profile', arguments: { id: profileId },
+    examples: [['aw', 'config', 'profile', 'diff', 'work', '--from', 'current']],
+  },
+  'config.profile.update': {
+    description: 'Replace a profile from current settings or another profile', arguments: { id: profileId },
+    options: profileApplyOptions,
+    examples: [['aw', 'config', 'profile', 'update', 'work', '--from', 'default', '--dry-run']],
   },
   'config.profile.edit': {
-    description: 'Validate or replace a profile without changing current settings', arguments: { id: profileId },
+    description: 'Edit a profile and synchronize local settings when active', arguments: { id: profileId },
+    options: previewOptions,
     examples: [['aw', 'config', 'profile', 'edit', 'work', '--value-stdin', '--dry-run']],
   },
   'config.profile.apply': {
     description: 'Apply a profile and refresh affected installations', arguments: { id: profileId },
-    options: { ...previewOptions, '--no-apply': { conflicts: ['--apply-only', '--sync'] },
-      '--apply-only': { conflicts: ['--no-apply'] }, '--sync': { conflicts: ['--no-apply'] } },
+    options: profileApplyOptions,
     rules: ['Review changes with --dry-run. Use --sync to allow upgrades and --yes to confirm listed effects.',
       'After a partial save, reapply the full profile. After a refresh failure, use --apply-only.'],
     effects: ['Saves each changed plugin once. Saved settings survive refresh failures.'],
     examples: [['aw', 'config', 'profile', 'apply', 'work', '--dry-run']],
   },
   'config.profile.delete': {
-    description: 'Delete only the saved profile', arguments: { id: profileId },
+    description: 'Delete an inactive profile other than default', arguments: { id: profileId },
     examples: [['aw', 'config', 'profile', 'delete', 'work', '--yes']],
   },
   'plugin.config': {

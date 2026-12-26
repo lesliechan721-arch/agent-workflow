@@ -1,12 +1,13 @@
+import { TechnicalDetails } from '../../components/TechnicalDetails.tsx';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { ApiClient } from '../../api/apiClient.ts';
-import { formatOriginalLanguageNote, getMessages, shouldShowOriginalLanguageNote, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
+import { formatOriginalLanguageNote, shouldShowOriginalLanguageNote, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type { ActiveWorkContextRef, TargetAvailabilityEntry, UiLocale } from '../../types.ts';
 import { Diagnostics } from '../lifecycle/OperationFeedback.tsx';
 import { CollectionSection } from './CollectionSection.tsx';
 import { countSectionItems, deriveConfigSections } from './configEngine.ts';
 import { ConfigTopLevelFieldControl } from './ConfigFormBody.tsx';
-import { ConfigJsonEditor, MASK, type JsonChange } from './ConfigJsonEditor.tsx';
+import { ConfigJsonEditor, type JsonChange } from './ConfigJsonEditor.tsx';
 import { clearRows, editField, emptyDraft, layerTitle, projectLayer, type Drafts, type Layer, type LayerDraft, type LayerId } from './configLayers.ts';
 import { getConfigMessages } from './configMessages.ts';
 import { ConfigReceipt, ConfigSaveDiffModal, reviewChanges, type ConfigAction } from './ConfigSaveDiffModal.tsx';
@@ -14,6 +15,7 @@ import type { ConfigReceiptBanner } from './configTypes.ts';
 import { KvDraftContext, ProvenanceInline, SensitiveFieldRow, type KvDraftStore } from './FieldRenderers.tsx';
 import { SuggestionsContext, useConfigSuggestions } from './InlineSuggestions.tsx';
 import { createRowIdentityRegistry } from './rowIdentity.ts';
+import { MASK } from './structuredDiff.ts';
 import { useConfigLayers } from './useConfigLayers.ts';
 import styles from './ConfigWorkspace.module.css';
 
@@ -28,6 +30,7 @@ export interface ConfigWorkspaceProps {
   apiClient: ApiClient;
   targets: readonly TargetAvailabilityEntry[];
   onBack: () => void;
+  activeProfileName?: string;
   onSaved: () => void;
   onRefreshPlugins: () => Promise<void>;
   onChangeCount?: (count: number) => void;
@@ -237,7 +240,7 @@ function ConfigSession(props: ConfigWorkspaceProps) {
     }
     const json = (item: Layer) => ({ id: item.id, title: item.title, fields: item.fields, values: item.jsonValues });
     return <ConfigJsonEditor key={selected + revision} current={json(layer)} onEdit={editJson} onInvalid={setInvalid}
-      layers={layers.size === ids.length ? [...layers.values()].map(json) : undefined}
+      layers={[...layers.values()].map(json)} complete={layers.size === ids.length}
       disabled={locked} locale={locale} actions={layer.stored.size > 0 && resetButton}>
       {shouldShowOriginalLanguageNote(locale, schema.i18n) &&
         <p className="field-hint">{formatOriginalLanguageNote(locale, schema.i18n?.defaultLocale)}</p>}
@@ -300,7 +303,7 @@ function ConfigSession(props: ConfigWorkspaceProps) {
             <h2 className={styles.recoveryTitle}>{failed.corrupted ? m.errorCorruptTitle : m.errorSchemaTitle}</h2>
             <p className={styles.recoveryDesc}>{failed.corrupted ? m.errorCorruptDesc : m.errorSchemaDesc}</p>
             <Diagnostics locale={locale} items={failed.diagnostics} />
-            <details><summary>{getMessages(locale).confirmTechDetails}</summary><code>{failed.code}</code></details>
+            <TechnicalDetails locale={locale} value={failed.code} />
             <div className={styles.emptyActions}>
               {failed.corrupted && active.layers[selected] === result && resetButton}
               <button type="button" className="btn btn-soft" onClick={reload}>{m.btnRetryLoad}</button>
@@ -310,7 +313,10 @@ function ConfigSession(props: ConfigWorkspaceProps) {
       </div>
     </div>
     <footer className={styles.save} role={dirty ? 'region' : undefined} aria-label={dirty ? m.dirtyRegionAria : undefined}>
-      <span>{count ? count === 1 ? m.changedOne : m.changed.replace('{n}', String(count)) : m.unchanged}</span>
+      <span className={styles.saveSummary}>
+        {count ? count === 1 ? m.changedOne : m.changed.replace('{n}', String(count)) : !props.activeProfileName && m.unchanged}
+        {props.activeProfileName && <span>{m.activeProfileHint.replace('{name}', () => props.activeProfileName ?? '')}</span>}
+      </span>
       <div className={styles.toolbar}>
         {dirty && <button type="button" className="btn btn-quiet" disabled={locked} onClick={discard}>{m.btnDiscard}</button>}
         <button type="button" className="btn btn-soft" disabled={locked || !count || invalid || !!unread.length}

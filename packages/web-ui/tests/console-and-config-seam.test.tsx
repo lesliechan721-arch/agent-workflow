@@ -130,6 +130,13 @@ describe('console main views, bilingual fallback, main canvas navigation, and Co
       })),
       getPlugins,
       getPluginDetail,
+      listProfiles: vi.fn(async () => ({ result: { status: 'success', data: {
+        activeProfileId: 'work', profiles: [{ id: 'work', name: 'Work', active: true, status: 'matched' }],
+      } } })),
+      getPluginConfig: vi.fn(async () => ({
+        schema: { result: { status: 'success', diagnostics: [], data: { fields: { name: { type: 'string', title: 'Name' } } } } },
+        get: { result: { status: 'success', diagnostics: [], data: { configurableLayers: ['common'], fields: [] } } },
+      })),
       getSources: vi.fn(async () => ({
         exitCode: 0,
         result: { schemaVersion: 2, command: 'source.status', status: 'success' as const, data: { sources: [] }, diagnostics: [], nextActions: [] },
@@ -152,6 +159,7 @@ describe('console main views, bilingual fallback, main canvas navigation, and Co
     fireEvent.click(screen.getByRole('tab', { name: 'Configure' }));
     expect(await screen.findByRole('heading', { name: 'Subagent Runner' })).toBeTruthy();
     expect(screen.getByRole('tabpanel', { name: 'Configure' })).toBeTruthy();
+    expect(await screen.findByText('Saving will also update active profile: Work')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Overview & status' }));
     expect(screen.getByText('official/agent-subagent')).toBeTruthy();
 

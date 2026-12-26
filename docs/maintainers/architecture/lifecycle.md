@@ -105,7 +105,7 @@ Codex 项目安装或同步需要接替无声明的 AW User 激活时，先核�
 
 归属为 foreign、共享冲突、专属 owner 证据不可验证、宿主缺少授信、配置缺失或无效、不可绑定依赖、写后复核失败都会阻断相关消费者。独立节点继续执行，结果可以部分成功。作者脚本完成后重验实际依赖闭包，包括经多条边复用的个人提供者。专属 owner 证据损坏时，满足受限清理条件才可提示先清理，再重新 Review 重建。条件不足时保留现场并给出人工核验入口。
 
-精确插件升级可以选择完整需求闭包中的依赖项，不要求把依赖提升为 Intent root；选择仍绑定原有 root、target 与 provider scope。闭包之外的插件不能借此成为同步目标。
+精确插件同步（`aw plugin sync <dep-selector>`）可直接选择完整需求闭包中的依赖项执行原地升级或修复，不要求把依赖提升为 Intent root；选择仍绑定原有 root、target 与 provider scope，闭包之外的插件不能借此成为同步目标。普通 `aw plugin sync` 对归属可验证的 `damaged` 或 AW-owned `unconfirmed` 目标直接原地修复或核验恢复（不强制 `--rebuild`），外来、共享冲突与归属不可确认的目标继续 fail-closed 阻断。当预检（`--dry-run`）同时存在局部受阻目标与至少 1 个可执行目标时，返回 `status: "partial"`（退出码 `4`）、`proceedable: true` 与 `skippedBlockedTargets[]`；正式执行跳过受阻目标并实时发射 `skipped` 进度帧，对其余独立目标继续执行并在延迟后检前发射 `verifying`、后检完成后发射 `done`/`failed`。
 
 普通 remove 默认清理本次取消需求后失去全部引用的依赖输出，包括传递依赖。候选限于本次请求原依赖闭包、所选物理 scope 和本机执行 targets，且必须没有独立 Intent、没有剩余需求或已观察到的现存消费者，并有充分 live ownership 证据。精确请求按 root×Agent 保留对应关系，不能展开为插件和 Agent 的全部组合；依赖候选只来自同一 Agent 上被选根的贡献，未选位置的现存消费者仍保护其依赖。未知需求、来源或消费者依赖关系不能当作无引用。`--keep-dependencies` 保留这些依赖；它不改变所选根的移除或提供位置切换。清理按依赖者优先执行；依赖者移除失败时，保留它需要的依赖，报告未完成项。Review 冻结依赖清理的精确位置，锁内按同一证据重验。
 

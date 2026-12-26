@@ -1546,6 +1546,7 @@ function createNativeDriver(options: {
       }
     },
     ...(options.operationScopedNativePhases ? {
+      hasDeferredPostcheck: (target: DesiredTarget) => deferredPostchecks.some(entry => entry.target === target),
       deferPostcheck: (target: DesiredTarget, postcheck: () => Promise<void>): boolean => {
         if (target.identity.platform !== 'codex') return false;
         deferredPostchecks.push({

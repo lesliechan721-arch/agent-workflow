@@ -19,7 +19,7 @@ import {
 import {
   listManagedCommandPackages, ManagedCommandError, managedCommandDiagnostic, resolveManagedCommandPackageId, type ManagedCommandPackageView,
 } from '../utils/managed-command-store.js';
-import { providerKey, type BoundProviderGraph, type ProviderKey } from './bound-graph.js';
+import { providerKey, selectedProviderKeys, type BoundProviderGraph, type ProviderKey } from './bound-graph.js';
 import type { RecoveryOptions } from './operation-types.js';
 
 export interface CommandPluginObservation {
@@ -215,14 +215,7 @@ export async function prepareCommandPlugins(options: {
     return { entries, candidates };
   }
 
-  const selected = new Set<ProviderKey>();
-  for (const root of graph.roots) {
-    if (!ids.includes(root.rootPluginId) || root.state !== 'required'
-      || root.target !== null && options.targetFilter && !options.targetFilter.includes(root.target)
-      || context.scope && root.requirementScope !== scope) continue;
-    if (root.ownProvider) selected.add(root.ownProvider);
-    for (const key of root.transitiveProviders) selected.add(key);
-  }
+  const selected = selectedProviderKeys(graph, ids, options.targetFilter, context.scope);
   const visited = new Set<ProviderKey>();
   const plugins: PluginMeta[] = [];
   function visit(key: ProviderKey): void {

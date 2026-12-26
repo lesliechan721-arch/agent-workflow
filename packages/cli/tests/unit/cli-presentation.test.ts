@@ -45,7 +45,7 @@ describe('public CLI presentation boundary', () => {
   });
 
   it('advertises profile option conflicts in machine-readable help', async () => {
-    for (const [verb, flags, other] of [['save', '--spec-stdin', '--overwrite'], ['apply', '--dry-run', '--yes'],
+    for (const [verb, flags, other] of [['update', '--no-apply', '--sync'], ['edit', '--dry-run', '--yes'], ['apply', '--dry-run', '--yes'],
       ['apply', '--no-apply', '--sync']] as const) {
       const help = JSON.parse((await invoke(['config', 'profile', verb, '--help', '--json'])).stdout);
       expect.soft(help.data.options).toContainEqual(expect.objectContaining({ flags, conflicts: expect.arrayContaining([other]) }));

@@ -1,31 +1,37 @@
 import { Icon } from '../../components/Icons.tsx';
-import { useState, type ComponentProps } from 'react';
+import { useMemo, useState, type ComponentProps } from 'react';
 import { contextRefToQuery } from '../../api/apiClient.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
-import type { ActiveWorkContextRef, UiLocale } from '../../types.ts';
+import type { ActiveWorkContextRef } from '../../types.ts';
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
 import { OperationProgressModal, type PendingOperationSpec } from '../lifecycle/OperationProgressModal.tsx';
+import { attentionSummary, updateSummary } from '../lifecycle/attention.ts';
+import { CleanupLinks } from '../lifecycle/OperationFeedback.tsx';
+import type { SourceUpdate } from '../lifecycle/useStartupUpdates.ts';
 import { deliveryVersion } from './AgentDeliveries.tsx';
 import styles from './PluginWorkspacePage.module.css';
 
 type Props = Omit<ComponentProps<typeof OperationProgressModal>, 'operation'> & {
   summaries: readonly PluginSummaryView[];
   activeContext: ActiveWorkContextRef;
+  updates: SourceUpdate[];
+  onResolve: (pluginId: string, code?: string) => void;
   project?: string;
 };
 
-function syncReview(summaries: Props['summaries'], activeContext: ActiveWorkContextRef, locale: UiLocale, project?: string): PendingOperationSpec {
+function syncReview({ summaries, activeContext, locale, project, updates, onResolve }: Props): PendingOperationSpec {
   const m = getMessages(locale);
+  const attention = attentionSummary(summaries, false);
   const installed = summaries.filter(s => s.installedAny && s.cleanup !== 'retired-from-source');
   const groups = (['user', 'project'] as const).map(scope => {
-    const items = installed.flatMap(s => {
+    function delivery(s: PluginSummaryView, dependency = false) {
       const rows = s.targetResults.filter(t => t.requirementScope === scope && t.summary !== 'ready'
         && t.summary !== 'excluded' && t.summary !== 'unsupported');
       const command = scope === 'user' && s.kind === 'command' && s.visualState !== 'healthy';
       const blocked = !s.targetResults.length && s.blockerCodes.length && (scope === 'user' ? s.installedInUser : s.installedInProject);
-      if (!rows.length && !command && !blocked) return [];
+      if (!rows.length && !command && !blocked) return null;
       return <div className={styles.reviewItem} key={s.item.pluginId}>
-        <span>{s.displayName}</span>
+        <span>{s.displayName}{dependency && s.hasUpdate && <small>{m.withMain}</small>}</span>
         <div>{rows.map((row, i) => <div key={i}>
           {row.target && TARGET_DISPLAY_NAMES[row.target][locale]}
           <small>{row.summary === 'damaged' ? m.syncDamaged : row.summary === 'not-installed' ? m.syncMissing
@@ -38,6 +44,15 @@ function syncReview(summaries: Props['summaries'], activeContext: ActiveWorkCont
           : s.hasUpdate ? m.pendingUpdate : m.syncDamaged}</small></span>}
         {!!blocked && m.stateBlocked}</div>
       </div>;
+    }
+    const items = Array.from(attention.groups).flatMap(([main, dependencies]) => {
+      const root = delivery(main);
+      const children = dependencies.map(p => delivery(p, true)).filter(Boolean);
+      if (!root && !children.length) return [];
+      return <div key={main.item.pluginId}>
+        {root ?? <strong>{main.displayName}</strong>}
+        {children}
+      </div>;
     });
     return items.length ? <section key={scope} className={styles.review}>
       <h2><Icon name={scope === 'user' ? 'globe' : 'folder'} size="sm" />
@@ -45,14 +60,21 @@ function syncReview(summaries: Props['summaries'], activeContext: ActiveWorkCont
     </section> : null;
   });
   const empty = !installed.some(s => s.kind === 'command' || s.targetResults.some(t => t.summary !== 'excluded' && t.summary !== 'unsupported'));
-  const healthy = !empty && !groups.some(Boolean);
+  const healthy = !empty && !groups.some(Boolean) && !attention.cleanup.length;
   return { kind: 'lifecycle', title: m.syncTitle, level: 'L1', disabled: empty,
-    summary: empty ? m.syncEmpty : healthy ? m.syncHealthy : m.syncSafety, content: groups,
+    summary: empty ? m.syncEmpty : healthy ? m.syncHealthy : m.syncSafety, content: <>
+      {updates.length > 0 && <p>{updateSummary(locale, updates.length, attention)} · {updates.map(u => u.source.sourceId).join(', ')}</p>}
+      {groups}
+      <CleanupLinks items={attention.cleanup} locale={locale} onResolve={onResolve} />
+    </>,
     confirmLabel: healthy ? m.forceSync : m.syncStart, disclosedEffects: ['upgradePlugin', 'refreshTarget'],
     request: { ...contextRefToQuery(activeContext), action: 'sync', ...(healthy ? { rebuild: true } : {}) } };
 }
 
-export function SyncAllModal({ summaries, activeContext, project, ...props }: Props) {
-  const [operation] = useState(() => syncReview(summaries, activeContext, props.locale, project));
-  return <OperationProgressModal {...props} operation={operation} />;
+export function SyncAllModal(props: Props) {
+  const [operation] = useState(() => syncReview(props));
+  const { pluginDisplayNames, summaries } = props;
+  const displayNames = useMemo(() => pluginDisplayNames ?? new Map(summaries.map(p => [p.item.pluginId, p.displayName])),
+    [pluginDisplayNames, summaries]);
+  return <OperationProgressModal {...props} operation={operation} pluginDisplayNames={displayNames} />;
 }

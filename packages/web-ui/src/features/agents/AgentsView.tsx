@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import type { ApiClient } from '../../api/apiClient.ts';
 import { Icon } from '../../components/Icons.tsx';
+import { PathPopover } from '../../components/PathPopover.tsx';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type { CliReceipt, NetworkProxyRequest, NetworkProxyView, PlatformTarget, TargetAvailabilityEntry, UiLocale } from '../../types.ts';
@@ -41,8 +42,7 @@ function Detection({ target, product, locale }: {
   locale: UiLocale;
 }) {
   const m = getMessages(locale);
-  const { label, hint, status } = installationStatus(target, locale, product);
-  const entry = product?.entry;
+  const { label, hint, status, minimum } = installationStatus(target, locale, product);
   const form = product && productName(product, locale);
   return <div className={styles.info}>
     <div className={styles.between}>
@@ -50,15 +50,14 @@ function Detection({ target, product, locale }: {
       <span>
         {form && (target.installations?.length ?? 0) > 1 && form + ' · '}
         {product?.version && <code>v{product.version}</code>}
-        {target.minimumVersion && <>
-          {product?.version && ' · '}{m.agentMinimum} <code>v{target.minimumVersion}</code>
-        </>}
+        {minimum && <strong data-status={status}>
+          {product?.version && ' · '}{m.agentMinimum} <code>v{minimum}</code>
+        </strong>}
       </span>
     </div>
     {hint && <p data-status={status}>{hint}</p>}
     {target.id === 'generic' && <p>{m.agentGenericDesc}</p>}
-    {entry?.kind === 'cli' && <p>{m.agentExecutable} <code>{entry.executable}</code></p>}
-    {entry && <p>{m.agentFolder} <code>{entry.kind === 'generic' ? entry.root : entry.configRoot}</code></p>}
+    {minimum && target.recovery?.map((step, index) => <p key={index}>{step}</p>)}
   </div>;
 }
 
@@ -141,6 +140,16 @@ export function AgentsView({
         {targets.map(target => {
           const name = TARGET_DISPLAY_NAMES[target.id][locale];
           const products = target.installations ?? [];
+          const paths = products.flatMap(product => {
+            const entry = product.entry;
+            if (!entry) return [];
+            const kind = productName(product, locale);
+            const prefix = kind ? kind + ' · ' : '';
+            return [
+              ...(entry.kind === 'cli' ? [{ label: prefix + m.agentExecutable, path: entry.executable }] : []),
+              { label: prefix + m.agentFolder, path: entry.kind === 'generic' ? entry.root : entry.configRoot },
+            ];
+          });
           const kinds = new Set(products.map(p => productName(p, locale)));
           const description = ['CLI', m.agentDesktop].filter(label => kinds.has(label)).join(' + ');
           return <article className={styles.agent} key={target.id} aria-label={name}>
@@ -160,6 +169,7 @@ export function AgentsView({
             {products.length ? products.map((product, index) => (
               <Detection key={product.id ?? index} target={target} product={product} locale={locale} />
             )) : <Detection target={target} locale={locale} />}
+            {!!paths.length && <div className={styles.paths}><PathPopover items={paths} locale={locale} /></div>}
             {target.id !== 'generic' && editor && <ProxyEditor {...editor} agent={target.id} />}
           </article>;
         })}

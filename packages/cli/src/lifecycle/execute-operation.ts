@@ -253,6 +253,8 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         }
         performanceRuntime.signal?.throwIfAborted();
         if (prepared && checked === plan && joint.declaration && !prepared.epochsMatch()) return blockedBeforeDeployment(plan);
+        try { performanceRuntime.onInstallPlan?.(checked); }
+        catch { /* Progress cannot alter the locked execution. */ }
         const packageResults: NonNullable<RecoveryReceipt['commandResults']> = [];
         const commandEntries = checked.standaloneCommands?.entries ?? [];
         const commandReferences = [...checked.joint!.snapshot.user.plugins, ...(checked.joint!.snapshot.project?.plugins ?? [])];

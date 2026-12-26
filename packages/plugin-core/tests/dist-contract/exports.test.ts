@@ -88,11 +88,12 @@ describe('public package exports', () => {
     const manifest = await import('@lesliechan721/aw-plugin-core/manifest')
     for (const entry of [core, manifest]) {
       expect(entry).not.toHaveProperty('selectPluginConfig' + 'Profile')
+      expect(entry).not.toHaveProperty('normalizeConfigProfileCaptureSpec')
       expect(entry.selectPluginConfigLayer).toBeTypeOf('function')
       expect(entry.validateConfigProfileId).toBeTypeOf('function')
       expect(entry.hasConfigProfileIdCollision).toBeTypeOf('function')
       expect(entry.normalizeConfigProfileDocument).toBeTypeOf('function')
-      expect(entry.normalizeConfigProfileCaptureSpec).toBeTypeOf('function')
+      expect(entry.normalizeConfigProfileState).toBeTypeOf('function')
     }
   })
   it('identifies author-only Skill paths through the skill-authoring entry', async () => {

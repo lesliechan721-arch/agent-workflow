@@ -11,7 +11,7 @@
 | `packages/cli/src/commands/ui.ts` | 解析 `aw ui` 参数（`--port`、`--cwd`、`--no-open`）、拦截非 TTY/CI（退出码 `3`）与 `--json`（退出码 `2`），并处理浏览器打开失败降级打印 |
 | `packages/cli/src/ui/server.ts` | 基于 `node:http` 监听 `127.0.0.1`、执行 Host/Origin/Bearer 鉴权、托管 `packages/cli/dist/web/` 静态资源与严格 CSP、维护单飞写护栏与 3 步优雅停服；对下列十类写操作按 `Accept: application/x-ndjson` 流式转发进度帧与终态 `result`/`error` 帧（前端断连仅停止响应发送，不强杀在途写子进程并保持写锁直到子进程自然退出） |
 | `packages/cli/src/ui/cli-runner.ts` | 使用 `spawn(..., { detached: true, shell: false, windowsHide: true })` 流式收集子进程输出（合计上限 32 MiB）、提供 `runJsonStream` 边读取 `stderr` 边解析带 `protocol: 'aw.progress.v1'` 的 JSONL 进度帧（忽略非协议杂音，保持 `stdout` 仅收唯一 JSON 回执）、透传 `cwd`/stdin/`AbortSignal`，并在全平台隔离终端进程组信号（Windows 结合既有 Job helper 回收进程树） |
-| `packages/cli/src/ui/cli-routes.ts` | 将精确 `(method, path)` 读写白名单映射为单次 CLI 命令，涵盖插件生命周期、配置、目标、来源、配置方案（只读 `GET /api/profiles{,/:id}`、`POST /api/profiles/:id/{validate,config-view,suggestions,apply/preview}` 与写入 `POST /api/profiles`、`PUT /api/profiles/:id`、`POST /api/profiles/:id/apply`、`DELETE /api/profiles/:id`）及独立共享命令包同步（`POST /api/commands/:source/:name/sync{,/preview}`） |
+| `packages/cli/src/ui/cli-routes.ts` | 将精确 `(method, path)` 读写白名单映射为单次 CLI 命令，涵盖插件生命周期、配置、目标、来源、配置方案（只读 `GET /api/profiles{,/:id}`、`POST /api/profiles/:id/{validate,config-view,suggestions,update/preview,apply/preview}` 与写入 `POST /api/profiles`、`POST /api/profiles/:id/{copy,update,apply}`、`PUT /api/profiles/:id`、`DELETE /api/profiles/:id`）及独立共享命令包同步（`POST /api/commands/:source/:name/sync{,/preview}`） |
 | `packages/cli/src/ui/ui-state-store.ts` | `$AW_HOME/ui-state.json` 唯一写者；通过 `safe-fs` 原子替换写入，拒绝 symlink，损坏/非法时 fail-open 回退默认空态 |
 | `packages/cli/src/ui/fs-browse.ts` | 内置只读文件夹浏览器与仓库根校验：仅列出子目录名与 `.git`/`pnpm-workspace.yaml` 标记，绝不列出普通文件或读取文件内容 |
 | `packages/cli/src/ui/os-folder-picker.ts` | `POST /api/fs/pick-directory` 接受可选的 `prompt`、`initialDirectory`，返回 `PickDirectoryResult`。以 `shell: false` 调用 macOS 的 osascript、Windows 的 PowerShell 或 Linux 的 zenity/kdialog。进程内只允许一个选窗，120 秒超时、断连或停服时回收选窗进程 |
@@ -21,17 +21,17 @@
 写请求通过 `Accept: application/x-ndjson` 选择 `OperationStreamFrame<T>`。服务端为以下操作追加 `--progress-jsonl`，其余写入（如代理、方案文件编辑和界面偏好）返回普通 JSON。
 
 - 插件生命周期与插件源变更使用 `POST /api/lifecycle/execute` 和 `POST /api/sources/execute`。
-- 目标设置与单插件排除或恢复使用 `POST /api/targets` 和 `POST /api/targets/exclusion`，各自追加 `/preview` 即可只读预检。
-- 插件配置使用 `POST /api/plugins/:source/:name/config`（支持多层 `layers`）、同路径下的 `/purge`、`/apply` 和 `/reset`。补丁和清理均可追加 `/preview`，清理会删除该插件全部本机配置及凭据。
-- 配置方案切换和独立共享命令包同步使用上表中的方案应用与同步路由。
+- 目标设置与单插件排除或恢复使用 `POST /api/targets` 和 `POST /api/targets/exclusion`，各自追加 `/preview` 即可检查变更（只读）。
+- 插件配置使用 `POST /api/plugins/:source/:name/config`（支持多层 `layers`）、同路径下的 `/purge`、`/apply` 和 `/reset`。补丁和清理均可追加 `/preview`，清理会删除该插件全部本机配置及密钥。
+- 配置方案切换、更新/编辑当前激活方案和独立共享命令包同步使用上表中的方案应用、更新、编辑与同步路由。
 
-## 2. 安全边界、会话凭据与并发控制
+## 2. 安全边界、会话密钥与并发控制
 
-- **监听与会话凭据**：服务仅绑定 `127.0.0.1`。每次启动在进程内存中生成 32 字节随机 `base64url` `sessionToken`（不落盘，进程退出即失效）。仅在传入 `--no-open` 或系统浏览器自动打开失败时，终端输出含 `#token=<sessionToken>` 的临时访问地址。
-- **前端凭据隔离与过期恢复**：前端首载从 `location.hash` 提取 `#token=` 写入当前标签同源 `sessionStorage`（按 `scheme + host + port` 隔离，F5 刷新保留、关闭标签销毁），随即通过 `history.replaceState` 清除地址栏 fragment。缺少凭据或复用固定端口遇 `401` 时，自动清除陈旧 token 并提示从终端重新打开或粘贴最新地址。
+- **监听与会话密钥**：服务仅绑定 `127.0.0.1`。每次启动在进程内存中生成 32 字节随机 `base64url` `sessionToken`（不落盘，进程退出即失效）。仅在传入 `--no-open` 或系统浏览器自动打开失败时，终端输出含 `#token=<sessionToken>` 的临时访问地址。
+- **前端密钥隔离与过期恢复**：前端首载从 `location.hash` 提取 `#token=` 写入当前标签同源 `sessionStorage`（按 `scheme + host + port` 隔离，F5 刷新保留、关闭标签销毁），随即通过 `history.replaceState` 清除地址栏 fragment。缺少密钥或复用固定端口遇 `401` 时，自动清除陈旧 token 并提示从终端重新打开或粘贴最新地址。
 - **HTTP 请求与响应防护**：所有 `/api/*` 路由强制校验单一 `Host`（仅 `127.0.0.1:<port>` 或 `localhost:<port>`）、可选精确 `Origin`（`http://127.0.0.1:<port>` 或 `http://localhost:<port>`）及经 `crypto.timingSafeEqual` 校验的 `Authorization: Bearer <sessionToken>`，不符返回 `401` 或 `403`。全部响应附 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；静态资源附严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`），禁止外网资源与内联脚本/样式。
 - **单飞写护栏与无状态确认**：进程内只允许 1 个在途写请求，并发写请求直接返回 `409 writeInProgress`；跨进程互斥继续由 CLI 的唯一 `AW_HOME` 写锁保证。生命周期与插件源变更固定走「无状态 `--dry-run` 预检 → 确认 → 真实执行」，后端不缓存确认票据；真实执行由 CLI 在锁内按实盘证据重验，现场漂移时原样透传 `blocked`/`stale` 诊断。
-- **敏感字段边界**：已存 `sensitive: true` 原文绝不离开 CLI/后端（读取沿用 `valueState: 'configured'`、`effectiveValue: '[redacted]'` 与 `sourceLayer`）；用户新输入值仅经 loopback 请求体与 `plugin config patch --value-stdin` 的 stdin 管道短暂驻留内存，提交或取消后立即清零可变字节缓冲并释放引用，不进入 argv、日志或诊断。
+- **敏感字段边界**：已存 `sensitive: true` 原文绝不离开 CLI/后端（读取使用 `valueState: 'configured'`、`effectiveValue: '[redacted]'` 与 `sourceLayer`）；用户新输入值仅经 loopback 请求体与 `plugin config patch --value-stdin` 的 stdin 管道短暂驻留内存，提交或取消后立即清零可变字节缓冲并释放引用，不进入 argv、日志或诊断。
 
 ## 3. 进程组隔离与 3 步优雅停服
 
@@ -45,36 +45,36 @@
 
 ## 4. 弱状态与项目历史复核
 
-- **状态所有权**：本机目标偏好、User/Project Intent、插件源配置、插件配置与 `<AW_HOME>/config-profiles/*.json` 均属强配置，只允许通过 CLI 子进程写入；`$AW_HOME/ui-state.json`（`schemaVersion: 1`，记录 `locale`、`onboardingDismissed`、`recentProjects`、`activeProjectRoot: string | null`）属弱状态，损坏或字段非法时自动回退默认空态，绝不阻断控制台或任何 CLI 命令。
+- **状态所有权**：本机目标偏好、全局/项目安装声明、插件源配置、插件配置与 `<AW_HOME>/config-profiles/{_state,<id>}.json` 均属强配置，只允许通过 CLI 子进程写入；`$AW_HOME/ui-state.json`（`schemaVersion: 1`，记录 `locale`、`onboardingDismissed`、`recentProjects`、`activeProjectRoot: string | null`，绝不存储激活方案指针）属弱状态，损坏或字段非法时自动回退默认空态，绝不阻断控制台或任何 CLI 命令。
 - **项目选择迁移**。读盘时将旧 `lastActiveContext` 的 `user` 转为 `null`，项目对象取其 `projectRoot`。项目根须在历史列表内，复核不可用时清空选择。新旧字段同时出现视为非法，后续保存只写 `activeProjectRoot`。
 - **仓库根校验与失效保留**：启动 `cwd`/`--cwd` 与用户添加的项目路径均先经 `fs.stat` 确认存在且为目录，再调用 `resolveRequiredCanonicalRepoRoot` 规范化到含 `.git` 或 `pnpm-workspace.yaml` 的仓库根（非仓库目录、普通文件或不存在路径直接拒绝入列）。复核历史条目时同时检查目录仍存在且自身仍等于规范仓库根（防止子仓库删掉 `.git` 后静默归并到父仓库）；失效条目不静默删除，按 `missing` 或 `notRepository` 在侧栏灰显，仅提供「移除记录」（不删磁盘文件）。
 - **容量与消歧**：历史项目上限 30 条，超出时淘汰最早的未置顶项（全部 30 条均已置顶时返回 `409 allProjectsPinned`，不静默覆盖）；同名项目自动附最短唯一父路径消歧。
 
 ## 5. 界面与配置工作区不变量
 
-- **导航与项目**。侧栏依次为「插件」「配置方案」「Agent」「插件源」。点击项目切换到当前项目，再次点击或清除时将 `activeProjectRoot` 置为 `null`，仅显示全局内容。项目记录可置顶或移除，移除记录保留磁盘文件。读取按实体、项目根、语言和配置层区分，切换时只展示与当前键匹配的内容。`LatestAsyncTask` 用取消信号和递增序号丢弃过期回包。
+- **导航与项目**。侧栏依次为「插件」「配置方案」「Agent」「插件源」。点击项目切换到当前项目，再次点击或清除时将 `activeProjectRoot` 置为 `null`，仅显示全局内容。项目记录可置顶或移除，移除记录保留磁盘文件。读取按实体、项目根、语言和生效范围区分，切换时只展示与当前键匹配的内容。`LatestAsyncTask` 用取消信号和递增序号丢弃过期回包。
 - **选择文件夹**。`FolderPickerField` 优先请求 `POST /api/fs/pick-directory`。取消保留原值，`409 pickerInProgress` 提示稍候，系统不可用时自动展开只读浏览器与手动输入。添加项目提交时仍由服务端核验仓库根。本地插件源可用 `allowAnyDirectory` 选择普通文件夹。
 - **客户端与命令**。`apiClient.ts` 统一处理会话、取消和错误。`GET /api/plugins/:source/:name` 与 `GET /api/sources` 在顶层返回 `commands: RecommendedCliCommand[]`。`RecommendedCommands` 按 `titleKey`、`descriptionKey` 展示用途和适用场景，支持复制完整命令。
-- **合并确认与进度**。`OperationProgressModal` 在同窗完成预检、操作和结果核对。L0 仅在低风险且预检明确免确认时直执行。L1 合入专属内容，未披露的额外高危影响在本窗高亮。L2 危险操作仅确认一次。`humanizeEffects.ts` 提供双语影响和诊断说明，原始诊断与回执收在「查看技术详情」。支持流式响应的生命周期、源变更、目标设置与排除、配置写入与生效、方案切换、共享命令包同步使用 `streamNdjson`。它按操作标识读取阶段、插件和 Agent 进度，以终态回执或错误帧结算。断流时提示刷新核对，禁止自动重放写请求。
-- **启动更新**。初始化后 `useStartupUpdates` 对未关闭自动检查的源请求只读 `POST /api/sources/:id/check`，并发上限为 2。源变更时中止在途检查并推进序号，结果还须匹配当前源身份。`UpdateWizardModal` 汇总源更新和已装插件升级，可稍后从插件页提示条继续。用户确认后依次启用源，再重新读取已安装状态。同一弹窗内有升级项时进入第二步供用户选择并确认，否则直接完成。重试跳过已成功启用的源。
+- **合并确认与进度**。`OperationProgressModal` 在同窗完成变更检查、操作和结果核对。手动弹窗与窗内重检期间顶部展示醒目加载条并保留「正在检查…」禁用态主按钮。L0 仅在低风险且检查明确免确认时直执行；L1 合入专属内容，未披露的额外高危影响在本窗高亮；L2 危险操作仅确认一次。局部目标受阻但存在可执行项（`proceedable: true`）时允许跳过受阻项继续并附直达处理入口。`humanizeEffects.ts` 提供双语影响和诊断说明，全站所有技术详情折叠块（`TechnicalDetails`）内置一键复制。支持流式响应的操作使用 `streamNdjson` 按操作标识消费初始清单与增量进度帧（含 `verifying`/`skipped`），默认由 `OperationProgressView` 展示友好总进度与实时动态，按插件分组明细收进折叠入口（已完成组自动折叠）；部分失败提供仅重试失败目标入口，断流提示刷新核对且禁止自动重放写请求。
+- **启动更新与异常提醒**。初始化与切换项目后，`useStartupUpdates` 对未关闭自动检查的源请求只读 `POST /api/sources/:id/check`（并发上限 2，源变更时中止旧检查并校验身份）。`StartupAttentionModal` 汇总插件源更新、可升级已安装插件（随依赖升级归并至所属主插件下）与已安装插件异常（排除有意的已排除与不支持项），在后台完成初始检查就绪后再弹出；点击「稍后处理」本会话不再重弹，并在插件页顶部保留提醒条。执行遇部分完成或失败后按最新摘要重建剩余项。
 
 ### 插件与 Agent 管理
 
-- **插件网格**。按状态、搜索词、品类、生效范围和插件源筛选，按 [标准品类](../../reference/manifest-and-config.md) 分组展示双列卡片，隐藏空组。卡片分开展示主操作、描述、状态与范围、来源和版本。`dependencyInstallations` 中仅由依赖引入的插件计入已安装，可按「随依赖」筛选。`extraObserved`、遗留命令包、下架项和 `residualConfigs` 汇入「需关注与清理」。清理受管输出与删除本机配置须区分，保留的配置可在重装时复用。
-- **一键同步**。预览全局与当前项目需升级、修复或刷新配置的插件和 Agent，确认后同窗同步。全部健康时可主动核对。
-- **插件页**。卡片进入主画布，共用页头集中显示范围与插件级操作。可配置插件提供「概览与状态」和「配置」双标签，切换保留草稿。安装和单独安装共用范围选择窗，未选项目时禁用项目安装。移除当前项目需求与全局卸载分开，提示依赖阻断和删除个人配置的后果。概览用 SVG 连线和可跳转的 HTML 节点展示上游、当前插件和下游，省略空侧列。
-- **单 Agent 操作**。每项直接显示两行，首行列出名称、状态、版本与操作，次行说明范围、路径或异常原因。待更新和异常项分别用定向同步更新或恢复，就绪项用重建重新同步，已排除项恢复启用。更多菜单按状态提供重新同步、仅清理此 Agent 输出（保留声明）和排除。
-- **Agent 页**。双列卡片按 `installations[]` 展示安装形态、实测版本、最低要求 `minimumVersion` 与入口，说明缺失、不支持或无法确认时的恢复步骤。通用输出无需检测，也没有独立代理进程。
-- **网络代理**。全局可跟随终端或自定义，Agent 可沿用全局、直连或自定义。直连忽略全局与终端代理。`GET /api/proxy` 返回脱敏视图，`PUT /api/proxy` 每次只改一个范围，拒绝回写 `://***@` 占位地址。自定义端点经 `--url-stdin` 交给 CLI，由 CLI 持锁原子更新强配置 `<AW_HOME>/network-proxy.json`。覆盖顺序与生效进程见 [CLI 合同](../../reference/cli.md)。
+- **插件网格与全局依赖关系图**。顶栏支持「卡片视图 / 依赖关系图」分段切换，保留现行四维筛选栏原样式（按状态、搜索词、品类、生效范围和插件源筛选）。卡片视图按 [标准品类](../../reference/manifest-and-config.md) 分组展示双列卡片，隐藏空组。`GlobalDependencyGraph` 直接复用已加载摘要数据做确定性分层与重心法减交叉，默认仅显已安装插件（提供「显示全部插件」开关），强区分生效范围、独立/随依赖边框、状态底色与红色异常传导链，筛选默认高亮命中节点并保留完整拓扑（提供「仅显示筛选结果」裁剪开关），点击节点在右侧展开快览面板。`dependencyInstallations` 中仅由依赖引入的插件计入已安装；`extraObserved`、遗留命令包、下架项和 `residualConfigs` 汇入「需关注与清理」。清理插件安装文件与删除本机配置须区分，保留的配置可在重装时复用。
+- **一键同步**。检查全局与当前项目需升级、自动修复受损或刷新配置的插件和 Agent，确认后同窗同步，支持跳过硬受阻项继续处理其余目标并直达受阻/清理处理入口。全部健康时可主动核对。
+- **插件页**。卡片或拓扑快览进入主画布，共用页头集中显示范围与插件级操作。可配置插件提供「概览与状态」和「配置」双标签，切换保留草稿。安装和单独安装共用范围选择窗，未选项目时禁用项目安装。移除当前项目需求与全局卸载分开，提示依赖阻断和删除个人配置的后果。概览用 SVG 连线和可跳转的 HTML 节点展示上游、当前插件和下游，省略空侧列。
+- **单 Agent 操作**。每项直接显示两行，首行列出名称、状态、版本与操作，次行说明范围、异常原因及「查看路径」浮层（`PathPopover`，逐条复制完整磁盘路径）。待更新和异常项分别用定向同步更新或恢复，就绪项用重建重新同步，已排除项恢复启用。更多菜单按状态提供重新同步、仅清理本地文件（保留安装记录）和排除。
+- **Agent 页**。双列卡片按 `installations[]` 展示安装形态与实测版本，版本达标时隐藏 `minimumVersion`，仅版本过低时高亮最低要求版本与升级恢复步骤；长磁盘路径（可执行文件与配置目录）收敛至「查看路径」浮层。通用技能与命令无需检测，也没有独立网络代理。
+- **网络代理**。顶部完整保留全局网络代理卡片（跟随终端或自定义，含高级设置）；每张非通用 Agent 卡片默认折叠为单行代理摘要（跟随全局/直连/自定义 +「调整」按需展开）。直连忽略全局与终端代理。`GET /api/proxy` 返回脱敏视图，`PUT /api/proxy` 每次只改一个范围，拒绝回写 `://***@` 占位地址。自定义端点经 `--url-stdin` 交给 CLI，由 CLI 持锁原子更新强配置 `<AW_HOME>/network-proxy.json`。覆盖顺序与生效进程见 [CLI 合同](../../reference/cli.md)。
 
 ### 配置与配置方案
 
-- **跨层草稿**。`ConfigWorkspace` 根据配置 schema 的 `presentation` 和配置读取结果渲染表单。196px 配置层边栏（Layer Rail）列出通用设置和可配置 Agent，标明沿用、已覆盖或待保存。切层保留修改，底栏汇总修改层数。嵌套对象数组通过对话框聚焦编辑。
-- **内联推荐**。`ConfigSuggestionsController` 在进入或切层时后台预加载声明了推荐的字段，并发上限为 2。按插件、层、字段路径与依赖值缓存，依赖变化后防抖 350ms 再局部刷新。字段内可选择单值、预览并应用组合建议或手动刷新，失败可就地重试，表单仍可编辑。
-- **双向 JSON**。表单和 JSON 共用草稿，可编辑或复制当前层或整插件各层。语法或字段校验失败时阻止保存。已配置敏感值显示和复制为 `[redacted]`，保留占位符不修改，输入其他非空字符串表示替换，删除键或设为 `null` 表示清除凭据。
-- **保存差异**。「仅保存」和「保存并生效」均按层逐字段确认差异，说明清除覆盖后的实际回退值，对替换与清除凭据醒目标注，技术补丁默认折叠。确认后在同窗显示进度，以一次 `plugin config patch --value-stdin` 原子写入同一插件的全部变更层，按需执行一次 `--apply`。保存成功但刷新失败时保留配置，可重试生效。
-- **配置方案**。列表展开显示逐字段差异与真实回退落点，可用当前配置更新快照。`ProfileEditorView` 复用字段渲染器、内联推荐与当前层双向 JSON 编辑器，以 `set`、`unset`、`excluded` 保留跨插件和跨层草稿。通过方案的 `config-view` 和 `suggestions` 路由传入草稿，联合校验修改，离开前保护未保存内容。
-- **方案切换**。确认窗显示 `previewTargets`、`previewCommandPackages` 和逐 Agent 进度。版本、原生工具或独立共享命令包落后时，可显式升级同步后重新预检。已保存但部分未生效时重试生效，半写中断时重新应用，断流无终态时刷新核对。
+- **跨范围草稿**。`ConfigWorkspace` 根据配置 schema 的 `presentation` 和配置读取结果渲染表单。196px 生效范围边栏列出通用设置和可配置 Agent，标明跟随通用设置、已单独设置或待保存。切范围保留修改，底栏汇总修改数量并轻提示当前自动同步的配置方案（不提供跨方案目标选择器）。嵌套对象数组通过对话框聚焦编辑。全站配置与方案下拉统一使用可访问自定义下拉组件 `CustomSelect`（无系统原生下拉框）。
+- **内联推荐**。`ConfigSuggestionsController` 在进入或切换范围时后台预加载声明了推荐的字段，并发上限为 2，依赖变化后防抖 350ms 局部刷新。动态推荐成功返回非空候选时直接替代该字段静态预设作为唯一候选列表（已填值不在实时列表中给温和提示，加载失败或无推荐时静默回退静态预设并支持重试）；对象级组合推荐收敛为对象顶部轻量「快捷套用推荐组合」二级选择器，不平铺长排按钮。
+- **双向 JSON**。表单视图隐藏 JSON 复制按钮；切换到 JSON 视图后提供「复制当前范围」与「按范围复制 ▾」（任选单范围或全部范围）。语法或字段校验失败时阻止保存。已配置敏感值显示和复制始终脱敏为 `[redacted]`，保留占位符不修改，输入其他非空字符串表示替换，删除键或设为 `null` 表示清除密钥。
+- **保存差异**。「仅保存」和「保存并生效」均通过 Schema 感知结构化差异组件 `ConfigDiffView` 按范围逐字段确认差异（标量选项标题、布尔开关、递归对象仅展变更子键、对象数组稳定键项级增改删），说明清除单独设置后实际恢复的值，对替换与清除密钥醒目标注，技术补丁默认折叠且可一键复制。确认后在同窗显示极简进度，一次原子写入全部变更范围并自动同步当前激活方案，按需执行一次 `--apply`。保存成功但刷新失败时保留配置，可重试生效。
+- **有状态配置方案**。默认存在受保护的 `default` 方案，列表标明当前使用与默认保护（`default` 与当前激活方案均禁止删除），展开通过 `ConfigDiffView` 显示结构化差异与真实恢复落点。支持轻量「新建方案」「复制方案」「更新此方案（经 `CustomSelect` 选择当前生效配置或任意已有方案，带结构化差异预览）」与独立 `ProfileEditorView`（全量 `set` 快照编辑、动态推荐与未保存离开保护；更新或编辑非激活方案仅写方案文件，涉及当前激活方案同步走本机写入与生效闭环）。
+- **方案切换**。确认窗显示结构化差异、`previewTargets`、`previewCommandPackages` 和极简增量进度，完整切换非敏感配置并保留本机访问密钥不变。版本、原生工具或独立共享命令包落后时可显式升级同步后重新检查。已保存但部分未生效时重试生效，半写中断时重新应用，断流无终态时刷新核对。
 
 ### 语言与可访问性
 
@@ -98,9 +98,12 @@
 | `subagent` / 执行器 | 子代理 / 执行器 | Subagent / Executor | 与宿主 Agent 区分：外部或委托运行体称「子代理」或「执行器」 |
 | `project` 范围 | 当前项目 | Current project | 仅指选中的代码仓库 |
 | `user` 范围 | 全局 | Global | 指个人跨项目使用的配置或安装位置 |
-| `generic` 目标 | 通用输出（Skills 与共享命令） | Generic output (Skills & shared commands) | 准确反映当前能力（通用 Skills 与本机共享托管命令及平台配置快照），不称「仅 Skills」 |
-| 配置方案（`config profile`） | 配置方案 | Config profile | 外置跨插件配置快照，按值比对当前生效配置；`profile` 正式归属配置方案 |
-| 配置层（`config layer`） | 通用设置 / Agent 配置层 | Shared settings / Agent layer | 取代旧「配置 profile」称谓；主界面展示「通用设置」或具体 Agent 名称 |
+| `generic` 目标 | 通用技能与命令 | Shared skills and commands | 准确反映当前能力（通用 Skills 与本机共享托管命令及平台配置快照），不称「仅 Skills」 |
+| 配置方案（`config profile`） | 配置方案 | Config profile | 有状态跨插件全量工作区配置方案，改配置自动同步当前激活方案，密钥留本机不丢失；`profile` 正式归属配置方案 |
+| `config layer` | 生效范围 | Applies to | 展示「通用设置 / Shared settings」或具体 Agent 名称 |
+| Agent 的设置来源 | 跟随通用设置 / 已单独设置 | Uses shared settings / Set separately | 网络代理用「跟随全局 / Use global」 |
+| 敏感设置 | 密钥 | Access key | 必须区分新增、替换和清除，展示和复制都要隐藏原值 |
+| 操作前的影响确认 | 检查变更 / 重新检查 | Check changes / Check again | 检查本身不执行变更 |
 
 ### 动作与后果区分词
 
@@ -110,10 +113,10 @@
 | --- | --- | --- | --- |
 | 保存配置 vs 应用生效 | `仅保存` / `保存并生效` / `已保存，尚未生效` / `重试生效` | `Save only` / `Save & apply` / `Saved, not yet applied` / `Retry apply` | 保存成功后若应用失败，保留已保存配置，绝不回报为「保存失败」或「未修改」 |
 | 配置方案切换失败三态 | `已保存，部分未生效（重试生效）` / `配置半写中断（重新应用）` / `连接中断，未收到最终结果（刷新核对）` | `Saved, partially applied (Retry apply)` / `Interrupted mid-write (Reapply)` / `Connection lost before final result (Refresh & check)` | 严格区分全部已保存但刷新部分失败、写盘受控中断半写与无终态回执断流，断流不猜测半写结果 |
-| 清除此层设置（`unset`）回退 | `清除此层设置 → 沿用通用设置 / 使用默认值 / 未设置 / 回退值无效（需修正）` | `Clear this layer → Inherits shared settings / Uses default / Not set / Fallback value invalid (needs fix)` | 必须按真实回退投影展示落点，严禁笼统称「恢复默认」 |
-| 更新配置方案快照 | `用当前配置更新` | `Update from current` | 仅按方案既有纳管范围覆写方案文件，不修改当前生效配置或已安装输出 |
+| 清除单项设置（`unset`） | `清除此项设置 → 跟随通用设置 / 使用默认值 / 未设置 / 恢复后的设置无效（需修正）` | `Clear this setting → Uses shared settings / Uses default / Not set / Restored setting is invalid (needs fix)` | 明确展示清除后将恢复的设置，无法确认时提示核对，严禁笼统称「恢复默认」 |
+| 更新配置方案 | `更新此方案` | `Update this profile` | 可选当前生效配置或任意已有方案覆写目标方案；更新非激活方案不影响当前运行配置，更新当前激活方案同步生效 |
 | 更新插件源 vs 升级插件 | `检查更新` / `启用新版本` / `插件源已更新，已安装插件尚未升级` | `Check for updates` / `Activate update` / `Plugin source updated; installed plugins are not upgraded automatically` | 同步/启用插件源不等于升级已安装插件 |
-| 移除项目需求 vs 移除记录 vs 删除输出 | `仅从当前项目移除` / `移除记录（不删磁盘文件）` / `移除并清理已交付输出` | `Remove from current project only` / `Remove from list (keeps files on disk)` / `Remove and clean managed outputs` | 取消项目需求、移除失效历史条目与删除磁盘受管输出严格区分；永不删除 foreign/shared 内容 |
+| 移除项目需求 vs 移除记录 vs 清理文件 vs 卸载 | `仅从当前项目移除` / `移除记录（不删磁盘文件）` / `仅清理本地文件（保留安装记录）` / `卸载` | `Remove from current project only` / `Remove from list (keeps files on disk)` / `Clean up local files only (keep installation record)` / `Uninstall` | 卸载会取消安装记录并清理不再使用的插件安装文件，单独清理文件会保留安装记录和配置。永不删除其他程序或项目共享的文件 |
 | 多目标执行结果状态 | `已生效` / `部分交付` / `受阻` / `失败` / `未确认` | `Applied` / `Partial` / `Blocked` / `Failed` / `Unconfirmed` | 保留 CLI 四态（`success`/`partial`/`blocked`/`failed`）与逐 Agent 真实结果，绝不把 `unconfirmed`/未知显示为「已就绪」或「未安装」 |
 | 缺译原文回退标记 | `· 英文原文`（按 `defaultLocale` 推导） | `· Chinese original`（按 `defaultLocale` 推导） | 仅当 `fallbackUsed === true` 且原文主语言与当前界面语言不同时展示轻量纯排版提示 |
 

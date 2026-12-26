@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 
 import type { ApiClient } from '../../api/apiClient.ts';
+import { PathPopover } from '../../components/PathPopover.tsx';
 import { FolderPickerField } from '../../components/FolderPickerField.tsx';
 import { RecommendedCommands } from '../../components/RecommendedCommands.tsx';
 import { Icon } from '../../components/Icons.tsx';
@@ -305,7 +306,7 @@ export function SourcesView({
             const check = checkStale ? undefined : rawCheck;
             const isPrimary = src.sourceId === primarySourceId || Boolean(src.configuration?.primary);
             const startupCheck = src.configuration?.autoCheck !== false;
-            const location = src.configuration?.url ?? src.configuration?.path ?? '';
+            const { path, url } = src.configuration ?? {};
             const hasUpdate = hasSourceUpdate(src, check?.entry);
 
             return (
@@ -318,7 +319,8 @@ export function SourcesView({
                       <span className="field-hint tabular">v{src.catalogVersion}</span>
                     ) : null}
                   </div>
-                  {location ? <div className={styles.rowMeta}>{location}</div> : null}
+                  {url ? <div className={styles.rowMeta}>{url}</div> : path &&
+                    <PathPopover locale={locale} items={[{ label: m.sourcePathLabel, path }]} />}
                   <div className={styles.rowState}>
                     {src.configuration && (
                       <button type="button" role="switch" aria-checked={startupCheck}

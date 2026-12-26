@@ -32,6 +32,10 @@ const FORBIDDEN_SHARED_JARGON: readonly RegExp[] = [
   /\bsubagentCommands\b/,
   /\bcommon\b/,
   /\bActive\b/,
+  /配置层|重置本层|沿用|已覆盖/,
+  /仅清理此 Agent 输出|受管输出|取消安装声明/,
+  /纳管|回退值|凭据|只读预检|重新预检/,
+  /\b(?:configuration layers?|managed outputs?|credentials?|fallback values?|preflight)\b/i,
   /插件目录/,
   /目录源/,
   /所有项目|all projects/i,
@@ -233,7 +237,7 @@ describe('bilingual dictionary and terminology discipline', () => {
 
   it('explains risky effects and common errors in both languages without echoing raw messages', () => {
     const violations: string[] = [];
-    for (const code of ['changeHostPermissions', 'replaceSharedOutput', 'changeCommandRoutes', 'changeNativeTools', 'deletePluginConfig', 'changeRelatedProjectPermissions', 'writePluginConfig', 'refreshTarget']) {
+    for (const code of ['changeHostPermissions', 'replaceSharedOutput', 'changeCommandRoutes', 'changeNativeTools', 'configPurge', 'removeOwnedOutput', 'deletePluginConfig', 'changeRelatedProjectPermissions', 'writePluginConfig', 'refreshTarget']) {
       const item = { code, impact: 'shared' as const, message: 'RAW' };
       const [zh, en] = LOCALES.map(locale => humanizeEffect(item, locale));
       expect(zh.title).not.toBe('还有其他变更');
@@ -242,7 +246,10 @@ describe('bilingual dictionary and terminology discipline', () => {
       auditLocalePair(code, zh.title, en.title, violations);
       auditLocalePair(code, zh.description, en.description, violations);
     }
-    for (const code of ['configStoreInvalid', 'sourceActiveUnavailable', 'platformMutationFailed', 'targetWriteFailed', 'configSchemaUnavailable']) {
+    for (const code of ['confirmationRequired', 'configStoreInvalid', 'sourceActiveUnavailable', 'platformMutationFailed', 'targetWriteFailed', 'configSchemaUnavailable',
+      'portableOutputConflict', 'dependencyApplyFailed', 'dependencyInstallFailed', 'userProviderNotSatisfied',
+      'targetApplyFailed', 'sourceRefreshFailed', 'commandPackageApplyFailed', 'operationIncomplete',
+      'profileDefaultProtected', 'profileActiveProtected', 'profileAutoSyncSkipped', 'profileVersionUnsupported', 'profileLegacyUnsupported']) {
       const [zh, en] = LOCALES.map(locale => humanizeDiagnostic({ code }, locale));
       expect(zh.title).not.toBe('需要核对操作详情');
       expect(en.title).not.toBe('Review operation details');

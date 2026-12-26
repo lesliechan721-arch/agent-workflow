@@ -76,7 +76,7 @@ describe('configuration result presentation', () => {
 });
 
 it('shows the actual fallback and pending package effects for profile users', () => {
-  const show = renderPublicResult(commandResult('config.profile.show', { id: 'fast', name: 'Fast', status: 'drifted', diffCount: 1,
+  const show = renderPublicResult(commandResult('config.profile.show', { id: 'fast', name: 'Fast', status: 'drifted', changedFieldCount: 1,
     diffs: [{ pluginId: 'team/demo', layer: 'codex', fieldKey: 'mode', kind: 'unset',
       effectiveAfterUnset: { validity: 'valid', sourceLayer: 'common', value: 'slow' } }] }));
   expect(show).toMatch(/team\/demo.*codex.*mode.*unset.*common.*slow/iu);

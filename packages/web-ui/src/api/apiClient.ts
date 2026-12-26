@@ -13,6 +13,10 @@ import type {
   PickDirectoryResult,
   PluginConfigPatchRequest,
   TargetExclusionRequest,
+  ConfigProfileCopyData,
+  ConfigProfileCopyRequest,
+  ConfigProfileUpdateData,
+  ConfigProfileUpdateRequest,
   ConfigProfileDeleteData,
   ConfigProfileEditData,
   ConfigProfileEditRequest,
@@ -46,8 +50,13 @@ type TargetsRequest = ContextQuery & {
   yes?: boolean;
 };
 
-export type ProfileApplyStreamOutcome =
-  | { kind: 'receipt'; receipt: CliReceipt<ConfigProfileApplyData> }
+interface ProfileStreamHandlers {
+  signal?: AbortSignal;
+  onProgress?: ProgressListener;
+}
+
+export type ProfileApplyStreamOutcome<T extends ConfigProfileApplyData = ConfigProfileApplyData> =
+  | { kind: 'receipt'; receipt: CliReceipt<T> }
   | { kind: 'error'; code: string; status: number; message?: string }
   | { kind: 'streamDisconnected'; message?: string };
 
@@ -125,6 +134,7 @@ export function createApiClient(options: ApiClientOptions) {
 
   async function streamNdjson<T extends object>(
     path: string, body: object, signal?: AbortSignal, onProgress?: ProgressListener,
+    method: 'POST' | 'PUT' = 'POST',
   ): Promise<CliReceipt<T>> {
     function terminal(receipt: CliReceipt<T>): CliReceipt<T> {
       const result = receipt?.result;
@@ -135,7 +145,7 @@ export function createApiClient(options: ApiClientOptions) {
       return receipt;
     }
     try {
-      const response = await send(path, { method: 'POST', body, signal }, true);
+      const response = await send(path, { method, body, signal }, true);
       if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
         return terminal(await response.json());
       }
@@ -178,6 +188,19 @@ export function createApiClient(options: ApiClientOptions) {
   function preview<T extends object>(path: string, body: ContextQuery & { yes?: boolean }, signal?: AbortSignal) {
     const { yes: _yes, ...payload } = body;
     return request<CliReceipt<T>>(`${path}/preview`, { method: 'POST', body: payload, signal });
+  }
+
+  async function profileStream<T extends ConfigProfileApplyData>(
+    path: string, body: object, handlers: ProfileStreamHandlers = {}, method: 'POST' | 'PUT' = 'POST',
+  ): Promise<ProfileApplyStreamOutcome<T>> {
+    try {
+      const receipt = await streamNdjson<T>(path, body, handlers.signal, handlers.onProgress, method);
+      return { kind: 'receipt', receipt };
+    } catch (error) {
+      if (handlers.signal?.aborted || !(error instanceof ApiClientError) || error.status === 401) throw error;
+      if (error.code === 'streamDisconnected') return { kind: 'streamDisconnected' };
+      return { kind: 'error', code: error.code, status: error.status };
+    }
   }
 
   function configPath(sourceId: string, name: string): string {
@@ -493,24 +516,30 @@ export function createApiClient(options: ApiClientOptions) {
       );
     },
 
-    async applyProfileStream(
-      id: string,
-      body: ConfigProfileApplyRequest,
-      handlers: {
-        onProgress?: (event: OperationProgressFrame) => void;
-        signal?: AbortSignal;
-      } = {},
-    ): Promise<ProfileApplyStreamOutcome> {
-      try {
-        const receipt = await streamNdjson<ConfigProfileApplyData>(
-          `/profiles/${encodeURIComponent(id)}/apply`, body, handlers.signal, handlers.onProgress,
-        );
-        return { kind: 'receipt', receipt };
-      } catch (error) {
-        if (handlers.signal?.aborted || !(error instanceof ApiClientError) || error.status === 401) throw error;
-        if (error.code === 'streamDisconnected') return { kind: 'streamDisconnected' };
-        return { kind: 'error', code: error.code, status: error.status };
-      }
+    applyProfileStream(id: string, body: ConfigProfileApplyRequest, handlers?: ProfileStreamHandlers) {
+      return profileStream<ConfigProfileApplyData>(`/profiles/${encodeURIComponent(id)}/apply`, body, handlers);
+    },
+
+    copyProfile(id: string, body: ConfigProfileCopyRequest, signal?: AbortSignal) {
+      return request<CliReceipt<ConfigProfileCopyData>>(`/profiles/${encodeURIComponent(id)}/copy`,
+        { method: 'POST', body, signal });
+    },
+
+    previewUpdateProfile(id: string, body: ConfigProfileUpdateRequest, signal?: AbortSignal) {
+      return preview<ConfigProfileUpdateData>(`/profiles/${encodeURIComponent(id)}/update`, body, signal);
+    },
+
+    updateProfile(id: string, body: ConfigProfileUpdateRequest, signal?: AbortSignal) {
+      return request<CliReceipt<ConfigProfileUpdateData>>(`/profiles/${encodeURIComponent(id)}/update`,
+        { method: 'POST', body, signal });
+    },
+
+    updateProfileStream(id: string, body: ConfigProfileUpdateRequest, handlers?: ProfileStreamHandlers) {
+      return profileStream<ConfigProfileUpdateData>(`/profiles/${encodeURIComponent(id)}/update`, body, handlers);
+    },
+
+    editProfileStream(id: string, body: ConfigProfileEditRequest, handlers?: ProfileStreamHandlers) {
+      return profileStream<ConfigProfileEditData>(`/profiles/${encodeURIComponent(id)}`, body, handlers, 'PUT');
     },
 
     previewCommandPackageSync(

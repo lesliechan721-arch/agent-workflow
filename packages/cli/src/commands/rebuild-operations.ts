@@ -121,6 +121,7 @@ export interface RebuildTargetDriver {
     components: readonly OwnedComponent[],
   ): readonly OwnedComponent[];
   deferPostcheck?(target: DesiredTarget, postcheck: () => Promise<void>): boolean;
+  hasDeferredPostcheck?(target: DesiredTarget): boolean;
   completePostchecks?(): Promise<readonly DeferredRebuildPostcheckFailure[]>;
   finalizeCleanup?(target: DesiredTarget): Promise<void>;
   writeNative(target: DesiredTarget): Promise<void>;

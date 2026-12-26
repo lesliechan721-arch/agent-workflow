@@ -1,11 +1,12 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ApiClient } from '../../api/apiClient.ts';
+import { CustomSelect } from '../../components/CustomSelect.tsx';
 import { Icon } from '../../components/Icons.tsx';
 import type { ConfigProfileDocumentDto, ContextQuery, PlatformTarget, UiLocale } from '../../types.ts';
-import { ConfigIcon } from './ConfigIcons.tsx';
+import { deepEqual } from './configEngine.ts';
 import { collectProbes, ConfigSuggestionsController, type Probe, type SuggestionState } from './ConfigSuggestionsController.ts';
 import { getConfigMessages } from './configMessages.ts';
-import type { ConfigSchemaField, ConfigSuggestionsResponseData, ObjectSuggestionChildItem, ScalarSuggestionItem } from './configTypes.ts';
+import type { ConfigSchemaField, ConfigSuggestionsResponseData, ObjectSuggestionChildItem, ObjectSuggestionItem } from './configTypes.ts';
 import styles from './ConfigWorkspace.module.css';
 
 interface Options {
@@ -51,79 +52,82 @@ export function useConfigSuggestions(options: Options | null) {
     const probe = probes?.find(p => p.fieldPath === path);
     if (!probe || !layer) return;
     const key = controller.key(layer, probe);
-    return { key, state: results.get(key) ?? 'loading', refresh: () => sync(path) };
+    return { state: results.get(key) ?? 'loading', refresh: () => sync(path) };
   };
 }
 
 export const SuggestionsContext = createContext<ReturnType<typeof useConfigSuggestions>>(() => undefined);
 
-interface Props {
+type Props = {
   path: string;
   locale: UiLocale;
   field: ConfigSchemaField;
-  onPick?: (value: ScalarSuggestionItem['value']) => void;
-  onApply?: (value: ObjectSuggestionChildItem) => void;
+} & ({
+  label: string;
+  value: unknown;
+  onPick: (value: unknown) => void;
+} | {
+  onApply: (value: ObjectSuggestionChildItem) => void;
+});
+
+function combinations(item: ObjectSuggestionItem): ObjectSuggestionChildItem[] {
+  if (!item.children?.items.length) return [item];
+  return item.children.items.map(child => {
+    const set = { ...item.set, ...child.set };
+    const unset = new Set([...(item.unset ?? []), ...(child.unset ?? [])]);
+    for (const key of Object.keys(child.set ?? {})) unset.delete(key);
+    for (const key of child.unset ?? []) delete set[key];
+    return { title: item.title + ' · ' + child.title, description: child.description ?? item.description, set, unset: [...unset] };
+  });
 }
 
-export function InlineSuggestions({ path, field, locale, onPick, onApply }: Props) {
+function preview(item: ObjectSuggestionChildItem, field: ConfigSchemaField, locale: UiLocale) {
+  const m = getConfigMessages(locale);
+  const title = (key: string) => field.properties?.[key]?.title ?? key;
+  return [
+    item.description,
+    ...Object.entries(item.set ?? {}).map(([key, value]) => title(key) + ' · ' + String(value)),
+    ...(item.unset ?? []).map(key => m.clearValue + ' · ' + title(key)),
+  ].filter(Boolean).join(' / ');
+}
+
+export function InlineSuggestions(props: Props) {
+  const { path, field, locale } = props;
   const result = useContext(SuggestionsContext)(path);
   const m = getConfigMessages(locale);
-  if (!result || !field.suggestions) return null;
-  const { state } = result;
-  const items = typeof state === 'string' ? [] : state.items ?? [];
-  const message = state === 'loading' ? m.suggestLoading : state === 'error' ? m.suggestUnavailable
+  const state = result?.state;
+  const items = state && typeof state !== 'string' && (!state.status || state.status === 'ok') ? state.items ?? [] : [];
+  let message = !state ? undefined : state === 'loading' ? m.suggestLoading : state === 'error' ? m.suggestUnavailable
     : state.status === 'not-applicable' ? m.suggestNotApplicable : state.status === 'no-probe' ? m.suggestNoProbe
       : !items.length ? m.suggestEmpty : undefined;
-  const combos = items.flatMap((item): ObjectSuggestionChildItem[] => {
-    if ('value' in item) return [];
-    if (!item.children?.items.length) return [item];
-    return item.children.items.map(child => {
-      const set = { ...item.set, ...child.set };
-      const unset = new Set([...(item.unset ?? []), ...(child.unset ?? [])]);
-      for (const key of Object.keys(child.set ?? {})) unset.delete(key);
-      for (const key of child.unset ?? []) delete set[key];
-      return { title: item.title + ' · ' + child.title, description: child.description ?? item.description, set, unset: [...unset] };
-    });
-  });
+  let picker;
+  if ('onApply' in props) {
+    const combos = items.flatMap(item => 'value' in item ? [] : combinations(item));
+    if (combos.length) picker = <CustomSelect size="compact" value="" ariaLabel={m.applyCombo} placeholder={m.applyCombo}
+      options={combos.map((item, i) => ({ value: String(i), label: item.title, description: preview(item, field, locale) }))}
+      onChange={index => props.onApply(combos[Number(index)])} />;
+  } else {
+    const live = items.filter(item => 'value' in item);
+    const choices = field.type === 'set' ? field.items?.choices : field.choices;
+    const candidates = live.length ? live : choices?.presets ?? [];
+    const { value } = props;
+    const selected = candidates.findIndex(item => deepEqual(item.value, value));
+    const outside = Array.isArray(value) ? value.some(v => !live.some(item => Array.isArray(item.value)
+      ? item.value.includes(v) : deepEqual(item.value, v))) : value != null && value !== '' && selected < 0;
+    if (live.length && outside) message = m.suggestOutside;
+    const title = field.suggestions ? field.suggestions.title ?? m.suggestBtn : m.presetValues;
+    if (candidates.length) picker = <CustomSelect size="compact" value={String(selected)}
+      placeholder={title} ariaLabel={props.label + ' · ' + title}
+      options={candidates.map((item, i) => ({ value: String(i), label: item.title, description: item.description }))}
+      onChange={index => props.onPick(candidates[Number(index)].value)} />;
+  }
+  if (!picker && !result) return null;
   return <div className={styles.recommend}>
-    <div className={styles.between}>
-      <span><ConfigIcon name="sparkles" size={14} /> {field.suggestions.title ?? m.suggestBtn}</span>
-      <button type="button" className={styles.textAction} onClick={result.refresh}>
-        <Icon name="refresh" size="xs" />{m.suggestRefresh}
-      </button>
-    </div>
-    {message && <p role="status">{message}</p>}
-    {onPick && !!items.length && <div className={styles.choices}>
-      {items.map((item, i) => 'value' in item && <button key={i} type="button" className={styles.textAction}
-        title={item.description ?? String(item.value)} onClick={() => onPick(item.value)}>{item.title}</button>)}
-    </div>}
-    {onApply && combos.length > 0 && <Combination key={result.key} items={combos} onApply={onApply} field={field} locale={locale} />}
-  </div>;
-}
-
-function Combination({ items, onApply, field, locale }: Pick<Props, 'field' | 'locale'> & {
-  items: ObjectSuggestionChildItem[];
-  onApply: NonNullable<Props['onApply']>;
-}) {
-  const [index, select] = useState(0);
-  const item = items[index] ?? items[0];
-  const m = getConfigMessages(locale);
-  return <div className={styles.preview}>
-    <div className={styles.between}>
-      <strong>{m.combo}</strong>
-      <div className="segmented">
-        {items.map((entry, i) => <button key={i} type="button" className="seg-btn"
-          aria-pressed={entry === item} onClick={() => select(i)}>{entry.title}</button>)}
-      </div>
-    </div>
-    {item.description && <p>{item.description}</p>}
-    <div className={styles.between}>
-      <div>
-        {Object.entries(item.set ?? {}).map(([key, value]) =>
-          <p key={key}>{field.properties?.[key]?.title ?? key} · {typeof value === 'string' ? value : JSON.stringify(value)}</p>)}
-        {item.unset?.map(key => <p key={key}>{m.clearValue} · {field.properties?.[key]?.title ?? key}</p>)}
-      </div>
-      <button type="button" className="btn btn-primary" onClick={() => onApply(item)}>{m.applyCombo}</button>
-    </div>
+    {picker}
+    {result && <button type="button" className={styles.textAction} onClick={result.refresh}
+      aria-label={m.suggestRefresh} title={m.suggestRefresh}>
+      <Icon name="refresh" size="xs" />
+    </button>}
+    {message && <span role="status">{message}</span>}
   </div>;
 }

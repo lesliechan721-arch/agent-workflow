@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import { runCliEntry } from '../helpers/cli-entry.js';
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
-import { createNativeToolReaderSource, normalizePluginCommand, type ConfigProfileDocumentV1 } from '@lesliechan721/aw-plugin-core/manifest';
+import { createNativeToolReaderSource, normalizePluginCommand, type ConfigProfileDocumentV2 } from '@lesliechan721/aw-plugin-core/manifest';
 import { portableStaticInputDigest } from '../../src/portable/materializer.js';
 import { publicExitCode } from '../../src/output/public-result.js';
 import { projectConfigProfileApplyReceipt } from '../../src/output/receipt-projection.js';
@@ -14,6 +14,7 @@ import { withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.
 import { prepareManagedCommandPackage, publishPreparedManagedCommandPackage } from '../../src/utils/managed-command-materialization.js';
 import { readManagedCommandPackage } from '../../src/utils/managed-command-store.js';
 import { applyPluginConfigBatch } from '../../src/utils/plugin-config-batch-write.js';
+import { resolveConfigProfilesDir } from '../../src/utils/plugin-config-profiles.js';
 import { resolvePluginConfigStorePath, writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
@@ -75,7 +76,7 @@ async function fixture(common = false) {
   const binding = { kind: 'source' as const, sourceIdentity: current.producer.sourceIdentity };
   const store = (pluginName: string) => ({ cwd, env, ...current.producer, pluginName, scope: 'user' as const });
   const file = (name: string) => resolvePluginConfigStorePath(store(name));
-  const plugins: ConfigProfileDocumentV1['plugins'] = {
+  const plugins: ConfigProfileDocumentV2['plugins'] = {
     'team/alpha': { binding, common: { set: { registry: [{ key: 'new' }] } },
       platforms: { codex: { set: { mode: 'fast' } }, claude: { set: { mode: 'slow' } } } },
     'team/beta': { binding, common: { set: { selected: 'new' } } },
@@ -160,13 +161,15 @@ describe('profile batch preparation and recovery', () => {
     }
   });
 
-  it('protects an unmanaged reference, then repairs half-written stores and publishes both snapshots once', async () => {
+  it('protects a retained reference, then repairs half-written stores and publishes both snapshots once', async () => {
     const { store, file, current, batch, live } = await fixture();
     for (const name of ['beta', 'other']) await writePluginConfigStore({ ...store(name), values: { selected: 'old' } });
     await writePluginConfigStore({ ...store('alpha'), platform: 'pi', values: { mode: 'unapplied' } });
-    await expect(applyPluginConfigBatch(batch)).rejects.toMatchObject({ code: 'configReferenceInUse' });
+    await expect(applyPluginConfigBatch({ ...batch, plugins: { ...batch.plugins,
+      'team/other': { binding: batch.plugins['team/beta']!.binding, common: { set: { selected: 'old' } } },
+    } })).rejects.toMatchObject({ code: 'configReferenceInUse' });
     expect((await fs.readJson(file('alpha'))).common).toEqual({});
-    await fs.unlink(file('other'));
+
     const interrupted = await applyPluginConfigBatch({ ...batch, onBeforeStoreWrite(_, index) {
       if (index === 1) throw new Error('simulated I/O failure');
     } });
@@ -174,7 +177,8 @@ describe('profile batch preparation and recovery', () => {
     expect((await live()).resourceRoot).toBe(current.resourceRoot);
     const writes: string[] = [];
     const repaired = await applyPluginConfigBatch({ ...batch, onBeforeStoreWrite(id) { writes.push(id); } });
-    expect(writes).toEqual(['team/beta']);
+    expect(writes).toEqual(['team/beta', 'team/other']);
+    expect(await fs.pathExists(file('other'))).toBe(false);
     expect(repaired.apply.commandResults).toMatchObject([{ action: 'updated', state: 'completed' }]);
     const { resourceRoot } = await live();
     expect(resourceRoot).not.toBe(current.resourceRoot);
@@ -187,7 +191,7 @@ describe('profile batch preparation and recovery', () => {
   });
 
   it('distinguishes digest and version drift, prioritizes native changes, checks apply-only and unlinks empty stores', async () => {
-    const { batch, refresh, store, file, binding, live } = await fixture();
+    const { batch, refresh, store, file, live } = await fixture();
     const preview = () => applyPluginConfigBatch({ ...batch, dryRun: true });
     await refresh('1.0.0', false, 'changed');
     expect((await preview()).upgradeBlockers).toMatchObject([{ kind: 'commandPackage', code: 'sourceContentMismatch' }]);
@@ -207,7 +211,7 @@ describe('profile batch preparation and recovery', () => {
     expect(await fs.readJson(path.join((await live()).resourceRoot, '.aw/runtime-config/pi.json')))
       .toMatchObject({ effectiveValues: { mode: 'original' } });
     await writePluginConfigStore({ ...store('other'), values: { selected: 'new' } });
-    await applyPluginConfigBatch({ ...batch, mode: 'save-only', plugins: { 'team/other': { binding, common: { unset: ['selected'] } } } });
+    await applyPluginConfigBatch({ ...batch, mode: 'save-only', plugins: {} });
     expect(await fs.pathExists(file('other'))).toBe(false);
   });
 });
@@ -302,10 +306,16 @@ it('reconciles both native and generic deliveries after interruption, retains sa
   expect((await applyPluginConfigBatch({ ...batch, dryRun: true })).upgradeBlockers).toEqual([]);
   fail = true;
   plugins['team/one']!.common.set.mode = 'retry';
-  const failed = await applyPluginConfigBatch(batch);
+  const profiles = resolveConfigProfilesDir(env);
+  await fs.outputJson(path.join(profiles, 'other.json'), { schemaVersion: 2, id: 'other', name: 'Other', plugins });
+  const update = { ...options, profileId: 'default', mode: 'apply' as const, mutation: { kind: 'update' as const, from: 'other' } };
+  const failed = await applyPluginConfigBatch(update);
   expect(failed, JSON.stringify(failed)).toMatchObject({ configWrite: { state: 'succeeded' }, apply: { state: 'partial' } });
+  expect(projectConfigProfileApplyReceipt(failed).status).toBe('partial');
+  expect(await fs.readJson(path.join(profiles, '_state.json'))).toEqual({ schemaVersion: 1, activeProfileId: 'default' });
+  expect(await fs.readJson(path.join(profiles, 'default.json'))).toMatchObject({ id: 'default', plugins });
   fail = false;
-  const retried = await applyPluginConfigBatch({ ...batch, mode: 'apply-only' });
+  const retried = await applyPluginConfigBatch({ ...update, mode: 'apply-only' });
   expect(retried.apply.state, JSON.stringify(retried)).toBe('succeeded');
   await sync('2.0.0');
   const blocked = await applyPluginConfigBatch({ ...batch, dryRun: true });

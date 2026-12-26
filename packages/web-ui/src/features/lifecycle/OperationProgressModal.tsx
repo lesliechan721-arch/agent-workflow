@@ -4,14 +4,14 @@ import { ModalDialog } from '../../components/ModalDialog.tsx';
 import { isAdditionalRisk } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type {
-  CliReceipt, ConfirmationEffect, LifecycleData, LifecycleNodeResult, LifecycleRequest, OperationProgressFrame,
+  ConfirmationEffect, LifecycleNodeResult, LifecycleRequest, OperationProgressFrame,
   RootTargetStatus, SourceMutationRequest, UiLocale,
 } from '../../types.ts';
-import { extractRetryableTargetsFromReceipt } from '../../utils/pluginStatus.ts';
-import { Diagnostics, EffectReview, LiveProgress, recordProgress, TechnicalDetails } from './OperationFeedback.tsx';
+import { canProceed, failedRequests, failureCount, lifecycleBatch, type Receipt } from './lifecyclePlan.ts';
+import { CheckingBar, OperationProgressView, recordProgress } from './OperationProgressView.tsx';
+import { BlockedTargets, Diagnostics, EffectReview, TechnicalDetails } from './OperationFeedback.tsx';
 import styles from './OperationProgressModal.module.css';
 
-type Receipt = CliReceipt<Pick<LifecycleData, 'confirmation' | 'nodeResults' | 'rootResults' | 'remainingTargets'>>;
 export type PendingOperationSpec = {
   title: string;
   summary: string;
@@ -21,7 +21,7 @@ export type PendingOperationSpec = {
   confirmLabel?: string;
   disabled?: boolean;
 } & (
-  | { kind: 'lifecycle'; request: LifecycleRequest }
+  | { kind: 'lifecycle'; request: LifecycleRequest; additionalRequests?: LifecycleRequest[] }
   | { kind: 'source'; request: SourceMutationRequest }
   | {
       kind: 'custom';
@@ -31,12 +31,15 @@ export type PendingOperationSpec = {
 );
 
 interface OperationProps {
+  pluginDisplayNames?: ReadonlyMap<string, string>;
   operation: PendingOperationSpec | null;
   locale: UiLocale;
   apiClient: ApiClient;
   onClose: () => void;
   onStart?: () => void;
   onCompleted: (receipt: Receipt) => Promise<void>;
+  onRefresh?: () => Promise<void>;
+  onResolve?: (pluginId: string, code?: string) => void;
   onRetryTargets?: (next: PendingOperationSpec) => void;
   onExecutingChange?: (executing: boolean) => void;
 }
@@ -54,6 +57,7 @@ function executionLabel(
   locale: UiLocale,
 ): string {
   const m = getMessages(locale);
+  if (node.execution === 'not-run' && node.blockerCodes?.length) return m.progressSkip;
   if (node.execution === 'no-op') {
     if (!rootResult || rootResult.summary === 'ready' || rootResult.satisfaction === 'satisfied') {
       return m.stateUpToDate;
@@ -96,11 +100,12 @@ function levelOf(op: PendingOperationSpec) {
 
 // Shared dialog for the generic operation flow and the configuration review.
 // A dedicated L1 review owns its retry policy (e.g. apply again without rewriting).
-export function OperationProgressDialog({ title, locale, onClose, footer, progress, progressTitle, effects, disclosed, children }: {
+export function OperationProgressDialog({ title, locale, onClose, footer, checking, progress, progressTitle, effects, disclosed, children }: {
   title: string;
   locale: UiLocale;
   onClose: () => void;
   footer: ReactNode;
+  checking?: boolean;
   progress?: OperationProgressFrame[];
   progressTitle?: string;
   effects?: readonly ConfirmationEffect[];
@@ -108,20 +113,26 @@ export function OperationProgressDialog({ title, locale, onClose, footer, progre
   children: ReactNode;
 }) {
   return <ModalDialog open wide dismissible={!progress} title={title} closeLabel={getMessages(locale).close}
-    onClose={onClose} footer={!progress && footer}>
-    {children}
-    {progress && <section className={styles.jobGroup}>
+    onClose={onClose} footer={!progress && <>
+      {footer}
+      {checking && <button type="button" disabled className="btn btn-primary">{getMessages(locale).previewLoading}</button>}
+    </>}>
+    {checking && <CheckingBar locale={locale} />}
+    {!progress && children}
+    {progress && <section>
       {progressTitle && <h2>{progressTitle}</h2>}
-      <LiveProgress rows={progress} locale={locale} />
+      <OperationProgressView rows={progress} locale={locale} />
     </section>}
     {effects && <EffectReview effects={effects} locale={locale} disclosed={disclosed} />}
   </ModalDialog>;
 }
 
 export function OperationProgressModal({
-  operation, apiClient, locale, onClose, onStart, onCompleted, onRetryTargets, onExecutingChange,
+  operation: initial, apiClient, locale, onClose, onStart, onCompleted, onRetryTargets, onExecutingChange, onRefresh, onResolve, pluginDisplayNames,
 }: OperationProps): ReactElement | null {
   const m = getMessages(locale);
+  const [targeted, setTargeted] = useState<{ initial: PendingOperationSpec; next: PendingOperationSpec }>();
+  const operation = targeted && targeted.initial === initial ? targeted.next : initial;
   const [phase, setPhase] = useState<Phase>({ kind: 'previewing' });
   const [attempt, setAttempt] = useState(0);
   const current = useRef<{ op: PendingOperationSpec; confirm?: () => void } | null>(null);
@@ -137,7 +148,9 @@ export function OperationProgressModal({
     // Freeze request data across preview and execution without cloning React elements.
     const op = { ...operation };
     if (op.kind !== 'custom') op.request = structuredClone(op.request);
+    if (op.kind === 'lifecycle') op.additionalRequests = structuredClone(op.additionalRequests);
     const level = levelOf(op);
+    const requests = op.kind === 'lifecycle' ? [op.request, ...op.additionalRequests ?? []] : [];
 
     function fail(error: unknown) {
       if (!signal.aborted) setPhase({ kind: 'error', code: error instanceof ApiClientError ? error.code : 'requestFailed' });
@@ -157,7 +170,7 @@ export function OperationProgressModal({
       try {
         receipt = op.kind === 'custom' ? await op.execute(confirmed, signal, progress)
           : op.kind === 'source' ? await apiClient.executeSourceMutation({ ...op.request, ...approval }, signal, progress)
-            : await apiClient.executeLifecycle({ ...op.request, ...approval }, signal, progress);
+            : await lifecycleBatch(apiClient, requests.map(r => ({ ...r, ...approval })), signal, progress);
       } catch (error) {
         fail(error);
         return;
@@ -171,15 +184,15 @@ export function OperationProgressModal({
       setPhase({ kind: 'previewing' });
       const receipt = op.kind === 'custom' ? await op.preview?.(signal)
         : op.kind === 'source' ? await apiClient.previewSourceMutation(op.request, signal)
-          : await apiClient.previewLifecycle(op.request, signal);
+          : await lifecycleBatch(apiClient, requests, signal);
       if (signal.aborted) return;
       const confirmation = receipt?.result.data.confirmation;
-      if (!op.disabled && level === 'L0' && receipt?.result.status === 'success'
+      if (!op.disabled && level === 'L0' && receipt?.result.status === 'success' && canProceed(receipt)
         && confirmation?.required === false && !confirmation.effects.some(e => isAdditionalRisk(e))) {
         void execute(false);
         return;
       }
-      if (!receipt || receipt.result.status === 'success') {
+      if (!receipt || canProceed(receipt)) {
         session.confirm = () => void execute(confirmation?.required === true);
       }
       setPhase({ kind: 'confirm', receipt });
@@ -202,18 +215,32 @@ export function OperationProgressModal({
   const receipt = state.kind === 'result' || state.kind === 'confirm' ? state.receipt : undefined;
   const status = receipt?.result.status;
   const data = receipt?.result.data;
-  const blocked = state.kind === 'confirm' && status && status !== 'success';
-  const retryTargets = extractRetryableTargetsFromReceipt(data?.nodeResults, data?.remainingTargets);
+  const blocked = state.kind === 'confirm' && receipt && !canProceed(receipt);
+  const skipped = !!data?.skippedBlockedTargets?.length && data.proceedable === true;
+  const retryRequest = operation.kind === 'lifecycle' ? operation.request
+    : operation.kind === 'custom' && receipt?.result.command === 'target.set' ? { action: 'sync' as const, context: 'user' as const } : undefined;
+  const retries = data && retryRequest ? failedRequests(data, retryRequest) : [];
   const summary = { success: m.outcomeSuccess, partial: m.outcomePartial, failed: m.outcomeFailed, blocked: m.outcomeBlocked };
   const retry = () => setAttempt(n => n + 1);
   const disconnected = state.kind === 'error' && state.code === 'streamDisconnected';
   const level = levelOf(operation);
   const effects = data?.confirmation?.effects ?? [];
-  const canRetryTargets = operation.kind === 'lifecycle' && onRetryTargets && retryTargets.length > 0;
+  function retryFailed() {
+    if (!initial || !operation) return;
+    const [request, ...additionalRequests] = retries;
+    const next: PendingOperationSpec = {
+      kind: 'lifecycle', title: m.outcomeRetryFailed, level: level === 'L2' ? 'L2' : 'L1',
+      summary: retries.map(r => r.plugins?.join(', ') + ' · ' + r.targets?.map(t => TARGET_DISPLAY_NAMES[t][locale]).join(', ')).join(' / '),
+      request, additionalRequests,
+    };
+    if (onRetryTargets) onRetryTargets(next);
+    else setTargeted({ initial, next });
+  }
   const closeLabel = state.kind === 'result' ? m.outcomeClose : state.kind === 'error' ? m.close : m.cancel;
 
   return (
     <OperationProgressDialog title={operation.title} locale={locale} onClose={onClose}
+      checking={state.kind === 'previewing'}
       progress={state.kind === 'executing' ? state.rows : undefined}
       effects={state.kind === 'confirm' ? effects : undefined}
       disclosed={level === 'L1' ? operation.disclosedEffects ?? [] : undefined}
@@ -222,33 +249,31 @@ export function OperationProgressModal({
           onClick={onClose}>{closeLabel}</button>
         {state.kind === 'confirm' && !blocked && (
           <button type="button" className={level === 'L2' ? 'btn btn-danger' : 'btn btn-primary'}
-            disabled={operation.disabled} onClick={() => current.current?.confirm?.()}>
-            {operation.confirmLabel ?? m.confirmProceed}
+            disabled={operation.disabled && !skipped} onClick={() => current.current?.confirm?.()}>
+            {skipped ? m.skipSync : operation.confirmLabel ?? m.confirmProceed}
           </button>
         )}
         {(blocked || (state.kind === 'error' && !disconnected) || (state.kind === 'result' && status === 'blocked')) && (
           <button type="button" className="btn btn-soft" onClick={retry}>{m.outcomeRePreview}</button>
         )}
+        {disconnected && <button type="button" className="btn btn-primary" onClick={() => {
+          if (onRefresh) void onRefresh().then(onClose);
+          else window.location.reload();
+        }}>{m.refreshCheck}</button>}
         {state.kind === 'result' && (status === 'partial' || status === 'failed') && (
-          <button type="button" className="btn btn-amber-soft" onClick={() => {
-            if (canRetryTargets) {
-              onRetryTargets({
-                ...operation,
-                request: {
-                  ...operation.request, targets: retryTargets,
-                  ...(operation.request.action === 'remove' ? { only: 'outputs', deleteConfig: undefined, keepDependencies: undefined } : {}),
-                },
-              });
-            } else retry();
-          }}>{canRetryTargets ? m.outcomeRetryFailed : m.outcomeRePreview}</button>
+          <button type="button" className={retries.length ? 'btn btn-amber-soft' : 'btn btn-soft'} onClick={retries.length ? retryFailed : retry}>
+            {retries.length ? m.outcomeRetryFailed : m.outcomeRePreview}
+          </button>
         )}
       </>}>
-      <div className={`${styles.impact} ${status && status !== 'success' ? styles.error : ''}`}>
+      <div className={`${styles.impact} ${status && status !== 'success' && !skipped ? styles.error : ''}`}>
         {state.kind === 'result' && status && <strong>{summary[status]}</strong>}
         <div>{operation.summary}</div>
       </div>
       {(state.kind === 'confirm' || state.kind === 'previewing') && operation.content}
-      {state.kind === 'previewing' && <p className={styles.note}>{m.previewLoading}</p>}
+      {data && <BlockedTargets data={data} pluginDisplayNames={pluginDisplayNames} locale={locale} onResolve={onResolve} />}
+      {state.kind === 'result' && status !== 'success' && retries.length > 0 &&
+        <strong>{m.progressFailed.replace('{n}', String(failureCount(retries)))}</strong>}
       {state.kind === 'error' && <p className="inline-error" role="alert">
         {disconnected ? m.streamDisconnected : state.code === 'writeInProgress' ? m.errWriteInProgress
           : state.code === 'sessionShuttingDown' ? m.errShuttingDown : m.errRequestFailed}
