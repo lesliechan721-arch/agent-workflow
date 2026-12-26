@@ -520,6 +520,7 @@ if (isBuiltBundle) {
           'playbooks/bug-fix.md',
           'playbooks/compose.md',
           'playbooks/design.md',
+          'playbooks/eval.md',
           'playbooks/hillclimb.md',
           'playbooks/implement.md',
           'playbooks/perf.md',
@@ -528,8 +529,17 @@ if (isBuiltBundle) {
           'playbooks/retro.md',
         ],
       );
+      assert.deepEqual(
+        Object.keys(implement).filter((name) => name.startsWith('playbooks/')).sort(),
+        ['playbooks/eval.md'],
+        'dev-implement must project only playbooks/eval.md under playbooks/',
+      );
+      const sharedEval = await readFile(path.join(sourceRoot, 'shared/eval/playbooks/eval.md'), 'utf8');
+      assert.equal(workflow['playbooks/eval.md'], sharedEval, 'dev-workflow playbooks/eval.md mismatch');
+      assert.equal(implement['playbooks/eval.md'], sharedEval, 'dev-implement playbooks/eval.md mismatch');
 
       for (const file of [
+        'playbooks/eval.md',
         'references/workspace.md',
         'references/recovery.md',
         'references/parallel-worktree.md',
@@ -542,6 +552,11 @@ if (isBuiltBundle) {
         assert.ok(Object.hasOwn(implement, file), `dev-implement missing ${file}`);
         assert.equal(workflow[file], implement[file], `dev-workflow and dev-implement diverged on ${file}`);
       }
+      // Static contract exception: dev-workflow and dev-implement must link materialized playbooks/eval.md and register eval-summary.md in workspace.md; behavior test is not suitable because static cross-reference presence in model-consumed markdown is not exercised by runtime scripts.
+      assert.ok(workflow['SKILL.md'].includes('`playbooks/eval.md`'), 'dev-workflow/SKILL.md must route to playbooks/eval.md');
+      assert.ok(workflow['playbooks/implement.md'].includes('`playbooks/eval.md`'), 'dev-workflow/playbooks/implement.md must link playbooks/eval.md');
+      assert.ok(implement['SKILL.md'].includes('`playbooks/eval.md`'), 'dev-implement/SKILL.md must link playbooks/eval.md');
+      assert.ok(workflow['references/workspace.md'].includes('<task>/eval-summary.md'), 'workspace.md must register <task>/eval-summary.md');
       assert.ok(Object.hasOwn(workflow, 'scripts/decision-log.mjs'), 'dev-workflow must ship scripts/decision-log.mjs for hillclimb and compose');
       assert.ok(!Object.hasOwn(implement, 'scripts/decision-log.mjs'), 'dev-implement must not ship scripts/decision-log.mjs');
       assert.ok(!Object.hasOwn(workflow, 'assets/implementation-task-template.md'), 'dev-workflow must retire legacy implementation-task-template.md');
@@ -683,6 +698,16 @@ if (isBuiltBundle) {
         retroImplementLinkTargets,
         [],
         `[${label}] [retro-no-unprojected-implement-link] Forbidden local reference to playbooks/implement.md found in: ${retroImplementLinkTargets.join(', ')}. dev-retro intentionally does not project playbooks/implement.md (causes check-skill broken link). Fix: use entry-agnostic routing phrasing in plugins/dev-workflow/shared/retro/playbooks/retro.md instead of referencing playbooks/implement.md.`,
+      );
+
+      const evalUnprojectedLinkTargets = [
+        ['dev-workflow/playbooks/eval.md', workflow['playbooks/eval.md'] ?? ''],
+        ['dev-implement/playbooks/eval.md', implement['playbooks/eval.md'] ?? ''],
+      ].filter(([, content]) => /(?:`\.?\/?(?:playbooks\/(?:hillclimb|implement)\.md|scripts\/decision-log\.mjs)(?:#[^`]+)?`|\(\.?\/?(?:playbooks\/(?:hillclimb|implement)\.md|scripts\/decision-log\.mjs)(?:#[^)]+)?\))/u.test(content)).map(([targetLabel]) => targetLabel);
+      assert.deepEqual(
+        evalUnprojectedLinkTargets,
+        [],
+        `[${label}] [eval-no-unprojected-links] Forbidden local reference to unprojected dev-implement path found in: ${evalUnprojectedLinkTargets.join(', ')}. Fix: keep shared/eval/playbooks/eval.md entry-agnostic without referencing playbooks/hillclimb.md, playbooks/implement.md, or scripts/decision-log.mjs.`,
       );
     });
 

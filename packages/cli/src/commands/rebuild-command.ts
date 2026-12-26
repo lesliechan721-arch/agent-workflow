@@ -243,6 +243,8 @@ export interface NativeExecutionInput {
   preserveOtherObservedTargets: true;
 }
 
+export type InstallTargetState = 'running' | 'verifying' | 'completed' | 'unchanged' | 'failed' | 'skipped';
+
 export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   /** Opt in only for a preparation immediately followed by execution under this lease. */
   prepareLockedExecution?: boolean;
@@ -260,9 +262,10 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   recheckInheritedProviders?: (identity: RebuildTargetIdentity, signal?: AbortSignal) => Promise<number | undefined>;
   /** Current inputs mutation epoch used to detect queueing TOCTOU before leaf writes. */
   inheritedProviderInputEpoch?: () => number;
+  onInstallPlan?: (plan: import('../lifecycle/operation-types.js').RecoveryPlan) => void;
   onInstallProgress?: (progress: InstallTaskProgress) => void;
   onInstallTargetState?: (identity: Pick<RebuildTargetIdentity, 'pluginId' | 'scope'> & { platform: PlatformTarget },
-    state: 'running' | 'completed') => void;
+    state: InstallTargetState, reasonCode?: string) => void;
   nativePlannedRetirements?: readonly { pluginId: string; platform: PlatformName; scope: Scope }[];
   codexActivationMigrations?: ReadonlyMap<string, CodexActivationMigration>;
   /** A joint ordinary remove may authorize its exact Active native output child. */
@@ -5368,17 +5371,26 @@ async function runRebuildCommandInSession(
       const codexSelections = executionSelections.filter(({ platform }) => platform === 'codex');
       const codexProviders = new Set(options.runtime?.batchInstallPlatform === 'codex'
         ? codexSelections.flatMap((selection) => directProviders.get(executionKey(selection, lockedPlan))!) : []);
-      const reportTargetState = (selection: ExecutionSelection, state: 'running' | 'completed'): void => {
+      const reportTargetState = (selection: ExecutionSelection, state: InstallTargetState, reasonCode?: string): void => {
         const identity = targetIdentity(selection, planTargetFor(lockedPlan, selection)!.resolvedScope);
-        try { options.runtime?.onInstallTargetState?.(identity, state); }
+        try { options.runtime?.onInstallTargetState?.(identity, state, reasonCode); }
         catch { /* Progress observers cannot change a target's outcome. */ }
       };
       const pendingCodex = new Set<ExecutionSelection>();
       const runSelection = async (selection: ExecutionSelection, index: number): Promise<void> => {
-        reportTargetState(selection, 'running');
-        await executeSelection(selection, index);
         const key = executionKey(selection, lockedPlan);
-        if (selection.platform === 'codex') pendingCodex.add(selection);
+        const blocked = options.runtime?.nativeInstallBlockers?.get(key);
+        const skipped = blocked || planTargetFor(lockedPlan, selection)?.action === 'block' || !providersReady(key);
+        if (!skipped) reportTargetState(selection, 'running');
+        await executeSelection(selection, index);
+        const prepared = preparedTargets.get(key)?.target;
+        if (!providerReady(key)) {
+          const state = dependencyStates.get(key);
+          reportTargetState(selection, skipped || state === 'skipped' ? 'skipped' : 'failed',
+            blocked ?? (state === 'skipped' ? 'dependencyInstallFailed' : 'nativeRecoveryFailed'));
+        } else if (prepared && lockedPreparation.integration.driver.hasDeferredPostcheck?.(prepared)) {
+          reportTargetState(selection, 'verifying');
+        }
         const unconfirmed = results[index]?.rebuildResults.flatMap((result) => [
           ...result.failures.flatMap((failure) => failure.operationDiagnostic ? [failure.operationDiagnostic] : []),
           ...(result.deploymentReceipts ?? []).flatMap((receipt) => receipt.diagnostics),
@@ -5387,9 +5399,9 @@ async function runRebuildCommandInSession(
           const message = 'safeMessage' in unconfirmed ? unconfirmed.safeMessage : unconfirmed.message;
           throw attachSafeOperationError(new Error(message), { code: unconfirmed.code, safeMessage: message });
         }
+        if (!providerReady(key)) return;
         if (selection.platform === 'codex') {
-          const prepared = preparedTargets.get(key)?.target;
-          if (codexProviders.has(key) && prepared && providerReady(key)) {
+          if (codexProviders.has(key) && prepared) {
             try {
               await lockedPreparation.integration.postcheckCodexProvider(prepared);
             } catch (error) {
@@ -5398,12 +5410,15 @@ async function runRebuildCommandInSession(
             }
           }
           if (providerReady(key) && providerDeployment(key)) verifiedGenerations.set(key, currentGeneration());
-          if (!codexProviders.has(key)) return;
-          pendingCodex.delete(selection);
+          if (!codexProviders.has(key) && prepared && lockedPreparation.integration.driver.hasDeferredPostcheck?.(prepared)) {
+            pendingCodex.add(selection);
+            return;
+          }
         } else if (providerReady(key) && providerDeployment(key)) {
           verifiedGenerations.set(key, currentGeneration());
         }
-        reportTargetState(selection, 'completed');
+        if (!providerReady(key)) reportTargetState(selection, 'failed', 'deploymentPostcheckFailed');
+        else reportTargetState(selection, dependencyStates.get(key) === 'kept' ? 'unchanged' : 'completed');
       };
       const finishCodex = async () => {
         for (const selection of codexSelections) {
@@ -5643,7 +5658,10 @@ async function runRebuildCommandInSession(
           else await finishCodex();
         }
         if (options.runtime?.batchInstallPlatform) executionContext.signal?.throwIfAborted();
-        for (const selection of pendingCodex) reportTargetState(selection, 'completed');
+        for (const selection of pendingCodex) {
+          if (providerReady(executionKey(selection, lockedPlan))) reportTargetState(selection, 'completed');
+          else reportTargetState(selection, 'failed', 'deploymentPostcheckFailed');
+        }
       } catch (error) {
         const code = recoveryInterruptionCode(error, executionContext.signal);
         if (!code) throw error;

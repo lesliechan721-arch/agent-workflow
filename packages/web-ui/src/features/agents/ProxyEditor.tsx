@@ -73,6 +73,7 @@ export function ProxyEditor({ agent, view, locale, busy, onSave }: {
   const m = getMessages(locale);
   const policy = agent ? view.agents[agent] ?? { mode: 'inherit-global' as const } : view.global;
   const saved = policy.mode === 'custom' ? policy.proxy : undefined;
+  const [expanded, setExpanded] = useState(false);
   const [choice, setChoice] = useState<typeof policy.mode>();
   const mode = choice ?? policy.mode;
   const [message, setMessage] = useState<string>();
@@ -135,8 +136,15 @@ export function ProxyEditor({ agent, view, locale, busy, onSave }: {
   }
 
   const label = agent ? m.proxyAgent : m.proxyGlobal;
-  return <section aria-label={label} className={agent ? styles.agentProxy : styles.proxy}>
-    <form onSubmit={submit} autoComplete="off">
+  const savedMode = modes.find(([value]) => value === policy.mode)?.[1];
+  return <section aria-label={label} className={agent ? styles.override : styles.proxy}>
+    {agent && <div className={styles.between}>
+      <small>{m.proxySummary.replace('{mode}', savedMode ?? m.proxyInherit)}</small>
+      <button type="button" className={styles.adjust} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? m.proxyCollapse : m.proxyAdjust}<Icon name="chevronDown" size="xs" />
+      </button>
+    </div>}
+    <form hidden={!!agent && !expanded} onSubmit={submit} autoComplete="off">
       <div className={styles.between}>
         {!agent && <h2 className={styles.row}><Icon name="globe" />{label}</h2>}
         <div className="segmented" role="group" aria-label={label}>

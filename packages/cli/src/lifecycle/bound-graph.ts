@@ -91,6 +91,25 @@ export function providerKey(target: AgentId | null, scope: Scope, pluginId: stri
   return target === null ? `command:user:${pluginId}` : `${target}:${scope}:${pluginId}`;
 }
 
+// Resolve selectors only through reachable edges of the original root bindings.
+// In particular, never manufacture a Project copy of an inherited User provider.
+export function selectedProviderKeys(graph: BoundProviderGraph, ids?: readonly string[],
+  targets?: readonly string[], scope?: Scope): Set<ProviderKey> {
+  const selected = new Set<ProviderKey>();
+  for (const root of graph.roots) {
+    if (root.state !== 'required' || !root.ownProvider || scope && root.requirementScope !== scope
+      || root.target !== null && targets && !targets.includes(root.target)) continue;
+    for (const key of [root.ownProvider, ...root.transitiveProviders]) {
+      const provider = graph.providers.get(key);
+      if (provider && (!ids || ids.includes(provider.pluginId))) selected.add(key);
+    }
+  }
+  for (const key of selected) for (const edge of graph.providers.get(key)?.edges ?? []) {
+    if (edge.kind === 'bound') selected.add(edge.provider);
+  }
+  return selected;
+}
+
 /** Independently installed native packages can provide static Skills to a project. */
 export function hasInheritableSkills({ manifest }: PluginMeta): boolean {
   return Boolean(manifest.skills) && !manifest.extensions && !manifest.mcpServers && !manifest.artifacts

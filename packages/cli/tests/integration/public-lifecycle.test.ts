@@ -833,7 +833,12 @@ describe('public plugin lifecycle', () => {
     const env = { ...isolation.env, AW_NATIVE_CLI_TIMEOUT_MS: undefined };
     const location = { cwd, env, cliVersion: '1.0.0', scope: 'project' as const, context: 'project' as const, yes: true };
     await setTargets({ ...location, scope: 'user' }, ['codex']);
-    const installed = await runPublicLifecycle('install', ['team/demo'], location, runtime);
+    const progress = await runCliEntry(['plugin', 'install', 'team/demo', '--scope', 'project', '--context', 'project',
+      '--yes', '--progress-jsonl', '--json'], { cwd, env, nativeCliRunner: runtime.nativeCliRunner });
+    expect(progress.exitCode, progress.stdout).toBe(0);
+    expect(progress.stderr.trim().split('\n').map(line => JSON.parse(line)).filter(frame => frame.target === 'codex')
+      .map(frame => frame.status)).toEqual(['pending', 'running', 'verifying', 'done']);
+    const installed = progress.parseJsonStdout<CommandResult<LifecycleData>>();
     expect(installed.status).toBe('success');
     const [nativeId] = runtime.installed;
     expect(nativeId).toBeTypeOf('string');
@@ -986,6 +991,35 @@ describe('public plugin lifecycle', () => {
       expect((await resolveManagedCommand(selector, isolation.env, { args: ['run'] })).view.availability).toBe('ready');
     }
   });
+  it.each([[['generic']], [['generic', 'pi']]])('previews and skips only foreign sync targets %j', async (targets) => {
+    const { location, output } = await fixture({ targets });
+    expect((await runPublicLifecycle('install', ['team/demo'], location)).status).toBe('success');
+    const marker = path.join(output, '.agent-workflows-owner.json');
+    const foreign = { ...await fs.readJson(marker), owner: 'foreign' };
+    await fs.writeJson(marker, foreign);
+    const sync = (...args: string[]) => runCliEntry(['plugin', 'sync', '--context', 'project', ...args, '--json'],
+      { ...location, nativeCliRunner: piRunner });
+    const preview = await sync('--dry-run');
+    const proceedable = targets.includes('pi');
+    const skippedBlockedTargets = [{ pluginId: 'team/demo', target: 'generic', scope: 'project',
+      blockerCode: 'portableOutputConflict', recoveryHintKey: expect.any(String) }];
+    expect(preview.exitCode, preview.stdout).toBe(proceedable ? 4 : 3);
+    expect(preview.parseJsonStdout()).toMatchObject({ status: proceedable ? 'partial' : 'blocked',
+      data: { proceedable, skippedBlockedTargets } });
+    if (proceedable) {
+      const applied = await sync('--yes', '--progress-jsonl');
+      expect(applied.exitCode, applied.stdout).toBe(4);
+      expect(applied.parseJsonStdout()).toMatchObject({ data: { skippedBlockedTargets } });
+      const frames = applied.stderr.trim().split('\n').map(line => JSON.parse(line)).filter(frame => frame.target);
+      expect(frames.slice(0, 2)).toMatchObject([{ status: 'pending', total: 2 }, { status: 'pending', total: 2 }]);
+      expect(frames.filter(frame => frame.target === 'generic').slice(1)).toMatchObject([
+        { status: 'skipped', reasonCode: 'portableOutputConflict' },
+      ]);
+      expect(frames.filter(frame => frame.target === 'pi').map(frame => frame.status)).toEqual(['pending', 'running', 'done']);
+    }
+    expect(await fs.readJson(marker)).toEqual(foreign);
+  });
+
   it.each([[['generic']], [['generic', 'pi']]])('reports foreign output blockers with independently observed targets %j', async (targets) => {
     const { location, output } = await fixture({ targets });
     const installed = await runPublicLifecycle('install', ['team/demo'], location);
@@ -1097,6 +1131,37 @@ describe('public plugin lifecycle', () => {
     await expect(fs.readFile(path.join(output, 'SKILL.md'), 'utf8')).resolves.toContain('Use demo.');
   });
 
+  it('keeps failed refresh targets in sync receipts and progress with or without healthy peers', async () => {
+    const first = await fixture({ sourceId: 'alpha', name: 'first' });
+    const second = await fixture({ sourceId: 'beta', name: 'second' });
+    const { location } = first;
+    const config = await readCatalogSourcesConfigSnapshot(location.env);
+    await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [
+      { id: 'alpha', type: 'path', primary: true, path: first.source },
+      { id: 'beta', type: 'path', primary: false, path: second.source },
+    ] }, expectedDigest: config.digest, env: location.env });
+    const plugins = ['alpha/first', 'beta/second'];
+    expect((await runPublicLifecycle('install', plugins, { ...location, only: 'requirements' })).status).toBe('success');
+    await fs.remove(second.source);
+    for (const [selected, flags] of [
+      [['beta/second'], []], [['beta/second'], ['--yes']], [plugins, ['--yes']],
+    ] as const) {
+      const sync = ['plugin', 'sync', ...selected, '--context', 'project', '--refresh', '--json'];
+      const preview = await runCliEntry([...sync, '--dry-run'], location);
+      const skipped = preview.parseJsonStdout<CommandResult<LifecycleData>>().data.skippedBlockedTargets;
+      expect(skipped).toMatchObject([{ pluginId: 'beta/second', scope: 'project', target: 'generic', recoveryHintKey: 'sourceRefreshFailed' }]);
+      const executed = await runCliEntry([...sync, ...flags, '--progress-jsonl'], location);
+      expect(executed.exitCode).toBe(selected.length === 1 ? 3 : 4);
+      expect.soft(executed.parseJsonStdout<CommandResult<LifecycleData>>().data.skippedBlockedTargets).toEqual(skipped);
+      const frames = executed.stderr.trim().split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line)).filter(row => row.target);
+      expect.soft(frames.slice(0, selected.length).map(row => [row.pluginId, row.status, row.total]).sort())
+        .toEqual(selected.map(id => [id, 'pending', selected.length]));
+      expect.soft(frames.filter(row => row.pluginId === 'beta/second')).toMatchObject([
+        { target: 'generic', status: 'pending' }, { target: 'generic', status: 'skipped', reasonCode: 'sourceRefreshFailed', total: selected.length },
+      ]);
+    }
+  });
+
   it.each(['fetch', 'activation'] as const)('continues a healthy source when another refresh fails during %s', async (failureStage) => {
     const first = await fixture({ sourceId: 'alpha', name: 'first' });
     const second = await fixture({ sourceId: 'beta', name: 'second' });
@@ -1161,6 +1226,9 @@ describe('public plugin lifecycle', () => {
       expect.objectContaining({ pluginId: 'alpha/first', execution: 'applied', postAssessment: intact }),
       expect.objectContaining({ pluginId: 'beta/second', execution: 'not-run', postAssessment: null }),
     ]), remainingTargets: [{ pluginId: 'beta/second', target: 'generic', scope: 'project' }] });
+    expect(result.data.skippedBlockedTargets).toMatchObject([
+      { pluginId: 'beta/second', scope: 'project', target: 'generic', recoveryHintKey: 'sourceRefreshFailed' },
+    ]);
     expect(result.diagnostics).toContainEqual(expect.objectContaining({ subject: { sourceId: 'beta' } }));
     expect(await fs.pathExists(first.output)).toBe(true);
     expect(await fs.pathExists(second.output)).toBe(false);
@@ -1580,6 +1648,10 @@ describe('standalone command plugins', () => {
     const installed = await executePublicLifecycle('install', ['team/host'], project, { nativeCliRunner });
     expect(installed.status, JSON.stringify(installed)).toBe('success');
     expect(installed.data.commandResults).toMatchObject([{ selector: 'team/leaf', action: 'created' }, { selector: 'team/executor', action: 'created' }]);
+    expect(await observeIntent(user)).toEqual({ state: 'absent' });
+    const dependency = await executePublicLifecycle('sync', ['team/executor'], { ...project, scope: undefined }, { nativeCliRunner });
+    expect(dependency.status, JSON.stringify(dependency.diagnostics)).toBe('success');
+    expect(dependency.data.commandResults?.map(item => item.selector)).toEqual(['team/leaf', 'team/executor']);
     expect(await observeIntent(user)).toEqual({ state: 'absent' });
     const blocked = await executePublicLifecycle('remove', ['team/leaf'], { ...user, context: 'project' }, { nativeCliRunner });
     expect(blocked.diagnostics).toContainEqual(expect.objectContaining({ code: 'dependencyStillRequired' }));

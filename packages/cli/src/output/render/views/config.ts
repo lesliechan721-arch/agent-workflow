@@ -219,6 +219,8 @@ function mutationView(result: Parameters<ViewProjector>[0], data: MutationData, 
 interface ProfileData extends Partial<ConfigProfileInspection> {
   profiles?: Omit<ConfigProfileInspection, 'diffs' | 'document'>[];
   profileId?: string;
+  activeProfileId?: string;
+  targetId?: string;
   configWrite?: PublicConfigProfileApplyData['configWrite'];
   previewTargets?: PublicConfigProfileApplyData['previewTargets'];
   previewCommandPackages?: PublicConfigProfileApplyData['previewCommandPackages'];
@@ -231,17 +233,18 @@ interface ProfileData extends Partial<ConfigProfileInspection> {
 function profileView(data: ProfileData, options: RenderOptions): ResultDocument {
   const summary: KeyValue[] = [];
   const sections: DocumentSection[] = [];
-  const id = data.id ?? data.profileId ?? data.document?.id;
+  if (data.activeProfileId) summary.push({ label: 'Active profile', value: data.activeProfileId });
+  const id = data.id ?? data.targetId ?? data.profileId ?? data.document?.id;
   if (id) summary.push({ label: 'Profile', value: id });
   if (data.status) summary.push({ label: 'Status', value: data.status });
   if (data.dryRun) summary.push({ label: 'Preview', value: 'No changes saved' });
   if (data.deleted) summary.push({ label: 'Deleted', value: 'yes' });
   if (data.configWrite) summary.push({ label: 'Config write', value: data.configWrite });
-  if (data.message) sections.push({ blocks: [{ kind: 'note', tone: 'warning', text: data.message }] });
+  if (data.invalidReason) sections.push({ blocks: [{ kind: 'note', tone: 'warning', text: data.invalidReason }] });
   if (data.profiles) sections.push({ title: 'Profiles', blocks: [{ kind: 'table',
     columns: [{ key: 'id' }, { key: 'name' }, { key: 'status' }, { key: 'differences' }],
-    rows: data.profiles.map(({ id, name, status, diffCount }) => ({ id, name, status, differences: String(diffCount) })),
-    emptyText: 'No profiles saved. Use aw config profile save <id>.',
+    rows: data.profiles.map(({ id, name, status, changedFieldCount }) => ({ id, name, status, differences: String(changedFieldCount) })),
+    emptyText: 'No profiles saved. Use aw config profile save <id> --name <name>.',
   }] });
   if (data.diffs) sections.push({ title: 'Fields', blocks: [{ kind: 'list', items: data.diffs.map((diff) => {
     const fallback = diff.effectiveAfterUnset;

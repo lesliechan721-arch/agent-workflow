@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 const args = process.argv.slice(2);
 const id = path.basename(process.argv[1]);
@@ -11,8 +12,29 @@ const schema = args.includes('--output-schema')
   ? JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'))
   : args.includes('--json-schema') ? JSON.parse(args[args.indexOf('--json-schema') + 1]) : undefined;
 let prompt = '';
-for await (const chunk of process.stdin) prompt += chunk;
-writeFileSync(process.argv[1] + '.request', JSON.stringify({ args, prompt, schema }));
+const file = process.argv[1];
+if (id === 'claude' && args.includes('--tools')) {
+  process.stdin.on('data', chunk => appendFileSync(file + '.stdin', chunk));
+}
+if (id === 'claude' && args.includes('--input-format')) {
+  const mode = existsSync(file + '.mode') ? readFileSync(file + '.mode', 'utf8') : '';
+  for await (const line of createInterface({ input: process.stdin })) {
+    const frame = JSON.parse(line);
+    if (frame.type === 'control_request' && frame.request.subtype === 'initialize') {
+      console.log(JSON.stringify({ type: 'control_response', response: {
+        request_id: frame.request_id, subtype: 'success', response: { commands: mode === 'commands' ? ['skill'] : [] },
+      } }));
+    } else if (frame.type === 'user' && frame.message.role === 'user') {
+      if (frame.message.content.trim()) prompt = frame.message.content;
+      else {
+        const tools = mode === 'missing' ? undefined : mode === 'extra' ? ['StructuredOutput', 'Read'] : ['StructuredOutput'];
+        console.log(JSON.stringify({ type: 'system', subtype: 'init', tools, session_id: 'c', slash_commands: [] }));
+        console.log(JSON.stringify({ type: 'result', subtype: 'success', num_turns: 0, result: 'Blank prompt' }));
+      }
+    } else process.exit(5);
+  }
+} else for await (const chunk of process.stdin) prompt += chunk;
+writeFileSync(file + '.request', JSON.stringify({ args, prompt, schema }));
 const send = (x) => console.log(JSON.stringify(x).replace('{"type"', '{\r"type"'));
 const final =
   prompt === 'go'

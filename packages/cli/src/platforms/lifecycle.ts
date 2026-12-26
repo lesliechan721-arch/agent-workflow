@@ -325,7 +325,8 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
       state.removals.push({ effectId: add('remove-owned', evidence.layout.packageRoot, [], true), component: packageSlot.component });
     }
   } else {
-    const packageChanged = operation === 'reinstall' || !evidence.contentMatches || observation.package !== 'present';
+    const packageChanged = operation === 'reinstall' || !evidence.contentMatches || observation.package !== 'present'
+      || (observation.ownership === 'aw' && observation.packageIntegrity === 'corrupted');
     const nativeCopyChanged = ['grok-cli', 'antigravity-cli'].includes(binding.route) && !!state.bundle
       && (observation.nativePackageContentDigest !== state.bundle.contentDigest || binding.route === 'grok-cli'
         && ids.some((id) => !observation.components.some((component) =>

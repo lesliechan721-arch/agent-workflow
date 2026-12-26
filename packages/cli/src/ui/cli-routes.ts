@@ -1,5 +1,5 @@
 import { isPlatformTarget, type PlatformTarget as CorePlatformTarget } from '@lesliechan721/aw-plugin-core';
-import { normalizeConfigProfileCaptureSpec, validateConfigProfileId } from '@lesliechan721/aw-plugin-core/manifest';
+import { normalizeConfigProfileDocument, validateConfigProfileId } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
@@ -9,6 +9,7 @@ import { availability } from './fs-browse.js';
 import { ApiError, check, only, record, type Fields } from './request.js';
 import type {
   CommandPackageSyncData, ConfigProfileApplyData, ConfigProfileApplyRequest, ConfigProfileDeleteData,
+  ConfigProfileCopyData, ConfigProfileCopyRequest, ConfigProfileUpdateData, ConfigProfileUpdateRequest,
   ConfigProfileEditData, ConfigProfileEditRequest, ConfigProfileListData, ConfigProfileSaveData, ConfigProfileSaveRequest,
   ConfigProfileShowData, ConfigProfileSuggestionsRequest, ConfigProfileViewRequest,
   ContextQuery, LifecycleData, LifecycleRequest, PlatformTarget, PluginDetailResponse, PluginListData,
@@ -61,6 +62,9 @@ const routes = [
   [/^GET \/api\/profiles$/u, 'profileList', 'read'],
   [/^GET \/api\/profiles\/([^/]+)$/u, 'profileShow', 'read'],
   [/^POST \/api\/profiles$/u, 'profileSave', 'write'],
+  [/^POST \/api\/profiles\/([^/]+)\/copy$/u, 'profileCopy', 'write'],
+  [/^POST \/api\/profiles\/([^/]+)\/update\/preview$/u, 'profileUpdate', 'read'],
+  [/^POST \/api\/profiles\/([^/]+)\/update$/u, 'profileUpdate', 'write'],
   [/^PUT \/api\/profiles\/([^/]+)$/u, 'profileEdit', 'write'],
   [/^DELETE \/api\/profiles\/([^/]+)$/u, 'profileDelete', 'write'],
   [/^POST \/api\/profiles\/([^/]+)\/validate$/u, 'profileEdit', 'read'],
@@ -180,33 +184,19 @@ function profileId(value: unknown): string {
   catch { throw new ApiError('invalidRequest'); }
 }
 
-function profileSave(body: Fields): Pick<CliInput, 'argv' | 'stdinText'> {
-  const argv = ['config', 'profile', 'save'];
-  if (body.spec !== undefined) {
-    only(body, [...contextKeys, 'spec'] satisfies (keyof ConfigProfileSaveRequest)[]);
-    try {
-      const spec = normalizeConfigProfileCaptureSpec(body.spec);
-      return { argv: [...argv, '--spec-stdin'], stdinText: JSON.stringify(spec) };
-    } catch { throw new ApiError('invalidRequest'); }
-    finally { delete body.spec; }
-  }
-  only(body, [...contextKeys, 'id', 'name', 'description', 'overwrite', 'reuseExistingScope'] satisfies (keyof ConfigProfileSaveRequest)[]);
-  check(body.overwrite === true && body.reuseExistingScope === true);
-  argv.push(profileId(body.id), '--overwrite');
-  for (const key of ['name', 'description']) {
-    const value = body[key];
-    if (value === undefined) continue;
-    check(typeof value === 'string' && !value.includes('\0') && (key === 'description' || value.trim().length > 0));
-    argv.push(`--${key}=${value}`);
-  }
-  return { argv };
+function profileMetadata(body: Fields): string[] {
+  const { name, description } = body;
+  check(typeof name === 'string' && name.trim().length > 0 && !name.includes('\0'));
+  check(description === undefined || typeof description === 'string' && !description.includes('\0'));
+  return ['--name=' + name, ...(description === undefined ? [] : ['--description=' + description])];
 }
 
 function documentInput(body: Fields, key: 'document' | 'draft', id: string): string {
   const document = body[key];
   delete body[key];
   check(record(document) && document.id === id);
-  return JSON.stringify(document);
+  try { return JSON.stringify(normalizeConfigProfileDocument(document)); }
+  catch { throw new ApiError('invalidRequest'); }
 }
 
 function recommendation(key: string, category: RecommendedCliCommand['category'], command: string,
@@ -273,19 +263,22 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     return run<ConfigProfileShowData>(['config', 'profile', 'show', profileId(match[1])]);
   }
   if (action === 'profileSave') {
-    const { argv, stdinText } = profileSave(body);
-    return run<ConfigProfileSaveData>(argv, stdinText);
+    only(body, [...contextKeys, 'id', 'name', 'description'] satisfies (keyof ConfigProfileSaveRequest)[]);
+    return run<ConfigProfileSaveData>(['config', 'profile', 'save', profileId(body.id), ...profileMetadata(body)]);
+  }
+  if (action === 'profileCopy') {
+    only(body, [...contextKeys, 'newId', 'name', 'description'] satisfies (keyof ConfigProfileCopyRequest)[]);
+    return run<ConfigProfileCopyData>(['config', 'profile', 'copy', profileId(match[1]), profileId(body.newId), ...profileMetadata(body)]);
   }
   if (action === 'profileDelete') {
     only(body, contextKeys);
     return run<ConfigProfileDeleteData>(['config', 'profile', 'delete', profileId(match[1]), '--yes']);
   }
   if (action === 'profileEdit') {
-    only(body, [...contextKeys, 'document', 'create'] satisfies (keyof ConfigProfileEditRequest)[]);
+    only(body, [...contextKeys, 'document', 'create', 'noApply', 'yes'] satisfies (keyof ConfigProfileEditRequest)[]);
     const id = profileId(match[1]);
-    const argv = ['config', 'profile', 'edit', id, ...flags(body, 'create')];
-    if (!mutating) argv.push('--dry-run');
-    return run<ConfigProfileEditData>([...argv, '--value-stdin'], documentInput(body, 'document', id));
+    const argv = ['config', 'profile', 'edit', id, ...flags(body, 'create', 'noApply'), ...ctx, ...confirmation(body, !mutating)];
+    return operation<ConfigProfileEditData>([...argv, '--value-stdin'], documentInput(body, 'document', id));
   }
   if (action === 'profileView' || action === 'profileSuggestions') {
     const id = profileId(match[1]);
@@ -303,23 +296,35 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     if (body.draft === undefined) return run([...argv, '--profile', id]);
     return run([...argv, '--profile-draft-stdin'], documentInput(body, 'draft', id));
   }
-  if (action === 'profileApply' || action === 'packageSync') {
-    if (mutating) check(body.yes === true);
-    else check(body.yes === undefined || body.yes === false);
+  if (action === 'profileApply' || action === 'profileUpdate' || action === 'packageSync') {
+    if (action !== 'profileUpdate' && mutating) check(body.yes === true);
     const keys = [...contextKeys, 'yes'] satisfies (keyof ConfigProfileApplyRequest)[];
     if (action === 'packageSync') {
       only(body, keys);
+      confirmation(body, !mutating);
       const selector = pluginId(match[1] + '/' + match[2]);
       return operation<CommandPackageSyncData>(['command', 'package', 'sync', selector, mutating ? '--yes' : '--dry-run']);
     }
-    const allowed: (keyof ConfigProfileApplyRequest)[] = [...keys, 'sync', 'applyOnly'];
-    if (mutating) allowed.push('noApply');
+    const update = action === 'profileUpdate';
+    const allowed: (keyof ConfigProfileUpdateRequest)[] = [...keys, 'sync', 'applyOnly', 'noApply'];
+    if (update) allowed.push('from');
     only(body, allowed);
-    const argv = ['config', 'profile', 'apply', profileId(match[1])];
-    if (!mutating) argv.push('--dry-run');
+    check(!body.noApply || !(body.sync || body.applyOnly));
+    const argv = ['config', 'profile', update ? 'update' : 'apply', profileId(match[1])];
+    if (update) {
+      const { from } = body;
+      if (from === 'current') argv.push('--from', 'current');
+      else {
+        check(record(from));
+        only(from, ['profileId']);
+        argv.push('--from', `profile:${profileId(from.profileId)}`);
+      }
+    }
+    const confirm = confirmation(body, !mutating);
+    if (!mutating) argv.push(...confirm);
     argv.push(...ctx, ...flags(body, 'noApply', 'sync', 'applyOnly'));
-    if (mutating) argv.push('--yes');
-    return operation<ConfigProfileApplyData>(argv);
+    if (mutating) argv.push(...confirm);
+    return operation<ConfigProfileApplyData | ConfigProfileUpdateData>(argv);
   }
   if (action === 'exclusion') {
     only(body, [...contextKeys, 'pluginId', 'target', 'action', 'yes'] satisfies (keyof TargetExclusionRequest)[]);

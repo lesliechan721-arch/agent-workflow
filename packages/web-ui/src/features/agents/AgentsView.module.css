@@ -86,11 +86,22 @@
 .info [data-status="unsupported"] { color: var(--danger); }
 .info [data-status="missing"], .info [data-status="unknown"] { color: var(--amber-ink); }
 
-.agentProxy { border-top: 1px solid var(--line); padding-top: 13px; margin-top: auto; }
-.agentProxy :global(.segmented) { width: 100%; }
-.agentProxy :global(.seg-btn) { flex: 1; padding: 0 6px; }
-.agentProxy :global(.input) { font-size: var(--text-meta); }
-.agentProxy .fieldsProxy:has(small), .inner .hint, .inner .success { margin-top: 8px; }
+.paths { align-self: flex-end; }
+.override { border-top: 1px solid var(--line); padding-top: 8px; margin-top: auto; }
+.adjust {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: var(--text-meta);
+  min-height: 26px;
+}
+.adjust[aria-expanded="true"] svg { transform: rotate(180deg); }
+.override form { margin-top: 8px; }
+.override :global(.segmented) { width: 100%; }
+.override :global(.seg-btn) { flex: 1; padding: 0 6px; }
+.override :global(.input) { font-size: var(--text-meta); }
+.override .fieldsProxy:has(small), .inner .hint, .inner .success { margin-top: 8px; }
 .inner .success { color: var(--accent); }
 
 @media (max-width: 1120px) {

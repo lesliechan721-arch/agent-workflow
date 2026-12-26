@@ -352,14 +352,14 @@ it.skipIf(process.platform === 'win32')('captures, edits, previews and applies a
       } });
     }
     expect(existsSync(path.join(getCurrentSourceTestIsolation().layout.awHomeDir, 'plugin-config/team/demo/config.json'))).toBe(false);
-    const spec = { id: 'base', name: 'Base', selections: [{ pluginId, layers: [{ layer: 'common', includeFields: ['mode'] }] }] };
-    await call(profiles, 'POST', { spec });
+    await call('/api/plugins/team/demo/config', 'POST', { set: { mode: 'base' }, yes: true });
+    await call(profiles, 'POST', { id: 'base', name: 'Base' });
     const { document } = await call(profiles + '/base?locale=en&context=user');
     document.id = 'fast';
     document.plugins[pluginId].common = { set: { mode: 'speed' } };
     const edit = { document, create: true };
     expect(await call(profile + '/validate', 'POST', edit)).toMatchObject({ dryRun: true, document });
-    expect((await call(profiles + '?locale=zh-CN')).profiles.map(({ id }: { id: string }) => id)).toEqual(['base']);
+    expect((await call(profiles + '?locale=zh-CN')).profiles.map(({ id }: { id: string }) => id)).toEqual(['base', 'default']);
     expect(await call(profile + '/suggestions', 'POST', { pluginId, fieldPath: 'choice', draft: document }))
       .toMatchObject({ layer: 'common', items: [{ value: 'speed' }] });
     expect(await call(profile, 'PUT', edit)).toMatchObject({ created: true, document });
@@ -376,13 +376,26 @@ it.skipIf(process.platform === 'win32')('captures, edits, previews and applies a
       event: 'progress', protocol: 'aw.progress.v1', operationKind: 'profile', status: expect.any(String), operationId: frames.at(-1).receipt.result.data.operationId,
     });
     expect(await call(profile + '/apply', 'POST', { yes: true, noApply: true })).toMatchObject({ mode: 'save-only' });
-    expect(await call(profiles, 'POST', { id: 'base', reuseExistingScope: true, overwrite: true, name: 'Updated' }))
-      .toMatchObject({ document: { name: 'Updated', plugins: { [pluginId]: { common: { set: { mode: 'speed' } } } } } });
-    const reuse = { id: 'base', reuseExistingScope: true, overwrite: true, name: '--plugin' };
-    for (const description of ['', '-text']) {
-      expect(await call(profiles, 'POST', { ...reuse, description })).toMatchObject({ document: { name: '--plugin', description } });
+    await call(profiles + '/base/copy', 'POST', { newId: 'current', name: 'Saved' });
+    const from = { profileId: 'current' };
+    expect(await call(profile + '/copy', 'POST', { newId: 'copy', name: '--plugin', description: '-text' }))
+      .toMatchObject({ document: { id: 'copy', name: '--plugin', description: '-text', plugins: document.plugins } });
+    expect(await call(profile + '/update/preview', 'POST', { from })).toMatchObject({
+      dryRun: true, from: 'profile:current', isActiveTarget: true, diffs: [{ currentValue: 'speed', targetValue: 'base' }],
+    });
+    for (const [method, route, body, verb] of [
+      ['POST', profile + '/update', { from, yes: true }, 'update'],
+      ['PUT', profile, { document, yes: true }, 'edit'],
+    ] as const) {
+      const response = await api(route, method, body, ndjson);
+      const events = response.text.trim().split('\n').map(line => JSON.parse(line));
+      expect(events.at(-1)).toMatchObject({ event: 'result', receipt: { exitCode: 0,
+        result: { command: 'config.profile.' + verb, data: { configWrite: 'succeeded', ...(verb === 'update' && { from: 'profile:current' }) } } } });
+      expect(events[0]).toMatchObject({ event: 'progress', operationId: events.at(-1).receipt.result.data.operationId });
     }
-    expect(await call(profile + '?context=user', 'DELETE')).toMatchObject({ id: 'fast', deleted: true });
+    expect(await call(profiles + '/base/update', 'POST', { from: 'current', yes: true }))
+      .toMatchObject({ from: 'current', isActiveTarget: false, document: { plugins: document.plugins } });
+    expect(await call(profiles + '/copy?context=user', 'DELETE')).toMatchObject({ id: 'copy', deleted: true });
   } finally { await stop(); }
 }, 30000);
 
@@ -409,6 +422,9 @@ it('rejects ambiguous profile writes, unsafe arguments, unavailable project root
       ['PUT', profile, { document: { id: 'other' } }], ['DELETE', profile + '?context=project'],
       ['POST', profile + '/config-view', { pluginId: '--help' }],
       ['POST', profile + '/suggestions', { pluginId: 'team/demo', fieldPath: '--help' }],
+      ['POST', profile + '/copy', { newId: '../bad', name: 'Copy' }],
+      ['POST', profile + '/update/preview', { from: { profileId: '--yes' } }],
+      ['POST', profile + '/update', { from: { profileId: 'base', extra: 1 } }],
       ['POST', profile + '/apply', {}], ['POST', profile + '/apply/preview', { yes: true }],
       ['POST', packageSync, { yes: 'true' }], ['POST', packageSync + '/preview', { yes: true }],
       ['POST', '/api/commands/--yes/demo/sync', { yes: true }], ['POST', '/api/commands/team/a%2Fb/sync/preview'],
@@ -439,6 +455,8 @@ async function launchProgressChild() {
       process.stderr.write(bytes.subarray(split));
       setTimeout(() => process.exit(99), 15000).unref();
       while (!existsSync('release')) await sleep(15);
+      for (const item of [{ status: 'verifying' }, { status: 'failed', reasonCode: 'secret value!' },
+        { status: 'skipped', reasonCode: 'piProjectTrustDenied' }]) process.stderr.write(JSON.stringify({ ...frame, ...item }) + '\\n');
       process.stderr.write('broken {\\n' + JSON.stringify({ ...frame, status: 'done' }) + '\\n');
       writeFileSync('completed', '');
     }
@@ -489,7 +507,7 @@ it.skipIf(process.platform === 'win32').each(['result', 'disconnect'])(
         const projectRoot = path.resolve('project');
         await fs.mkdir(path.join(projectRoot, '.git'), { recursive: true });
         const pluginId = 'team/demo';
-        const document = { schemaVersion: 1, id: 'fast', name: 'Fast', plugins: {} };
+        const document = { schemaVersion: 2, id: 'fast', name: 'Fast', plugins: {} };
         const reads: [string, string, object?, string[]?][] = [
           ['GET', profiles], ['GET', profile], ['POST', profile + '/validate', { document, create: true }],
           ['POST', profile + '/config-view', { pluginId, draft: document, platform: 'codex' },
@@ -511,6 +529,8 @@ it.skipIf(process.platform === 'win32').each(['result', 'disconnect'])(
       await fs.writeFile('release', '');
       if (stopping) expect((await done).exitCode).toBe(0);
       else {
+        expect(JSON.parse((await lines.next()).value)).toMatchObject({ event: 'progress', status: 'verifying' });
+        expect(JSON.parse((await lines.next()).value)).toMatchObject({ event: 'progress', status: 'skipped', reasonCode: 'piProjectTrustDenied' });
         expect(JSON.parse((await lines.next()).value)).toMatchObject({ event: 'progress', status: 'done' });
         expect(JSON.parse((await lines.next()).value)).toMatchObject({ event: 'result', receipt: { exitCode: 4, result: {
           status: 'partial', data: { argv: ['config', 'profile', 'apply', 'fast', '--context', 'user', '--sync', '--apply-only', '--yes', '--progress-jsonl', '--json'] },
@@ -518,7 +538,8 @@ it.skipIf(process.platform === 'win32').each(['result', 'disconnect'])(
         expect((await lines.next()).done).toBe(true);
         const failure = await api(profiles + '/broken/apply', 'POST', { yes: true }, ndjson);
         expect(failure.text.trim().split('\n').map(line => JSON.parse(line))).toMatchObject([
-          { status: 'running' }, { status: 'done' }, { event: 'error', code: 'invalidCliOutput', status: 502 },
+          { status: 'running' }, { status: 'verifying' }, { status: 'skipped', reasonCode: 'piProjectTrustDenied' },
+          { status: 'done' }, { event: 'error', code: 'invalidCliOutput', status: 502 },
         ]);
       }
       expect(existsSync('completed')).toBe(true);

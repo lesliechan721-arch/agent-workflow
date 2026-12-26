@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 
 import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
 
+import { isProgressReasonCode } from '../output/progress-jsonl.js';
 import { isCommandResult, type CommandResult } from '../output/public-result.js';
 import { resolveCliPackageRoot } from '../utils/paths.js';
 import { createWindowsJobInvocation, prepareWindowsJobHelper } from '../utils/process-tree.js';
@@ -31,19 +32,20 @@ function progressLine(line: string, emit: ProgressHandler): void {
   try { value = JSON.parse(line); }
   catch { return; }
   if (!record(value)) return;
-  const { protocol, event, operationId, operationKind, stage, status, target, pluginId, current, total, detailKey } = value;
+  const { protocol, event, operationId, operationKind, stage, status, target, pluginId, current, total, detailKey, reasonCode } = value;
   if (protocol !== 'aw.progress.v1' || event !== 'progress' || typeof operationId !== 'string' || !operationId
     || !(operationKind === 'lifecycle' || operationKind === 'source' || operationKind === 'config'
       || operationKind === 'profile' || operationKind === 'target' || operationKind === 'command-package')
     || !(stage === 'preflight' || stage === 'source-sync' || stage === 'config-write'
       || stage === 'deliver' || stage === 'cleanup' || stage === 'verify')
-    || !(status === 'pending' || status === 'running' || status === 'done' || status === 'failed' || status === 'blocked')
+    || !(status === 'pending' || status === 'running' || status === 'verifying' || status === 'skipped' || status === 'done' || status === 'failed' || status === 'blocked')
     || target !== undefined && !isPlatformTarget(target)
     || pluginId !== undefined && typeof pluginId !== 'string'
+    || reasonCode !== undefined && !isProgressReasonCode(reasonCode)
     || detailKey !== undefined && typeof detailKey !== 'string'
     || current !== undefined && !(typeof current === 'number' && Number.isSafeInteger(current) && current >= 0)
     || total !== undefined && !(typeof total === 'number' && Number.isSafeInteger(total) && total >= 0)) return;
-  emit({ protocol, event, operationId, operationKind, stage, status, pluginId, target, current, total, detailKey });
+  emit({ protocol, event, operationId, operationKind, stage, status, pluginId, target, current, total, detailKey, reasonCode });
 }
 
 const outputLimit = 32 * 1024 * 1024;

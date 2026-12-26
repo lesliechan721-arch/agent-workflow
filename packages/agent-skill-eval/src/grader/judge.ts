@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { safePath } from '../common.js';
 import type { EvalAgentRef, JudgeRubricCheck } from '../types.js';
+import type { UsageRecorder } from '../metrics/usage-cache.js';
 import type { CheckResult, Event, Outcome } from './results.js';
 import { structuredSession } from './structured-session.js';
 
@@ -15,6 +16,7 @@ interface JudgeContext {
   timeoutMs: number;
   allow?: boolean;
   signal?: AbortSignal;
+  record?: UsageRecorder;
 }
 async function evidence(check: JudgeRubricCheck, ctx: JudgeContext) {
   const items = [];
@@ -48,7 +50,7 @@ export async function judge(
     agent,
     root: ctx.root,
     timeoutMs: ctx.timeoutMs,
-    signal: ctx.signal,
+    signal: ctx.signal, record: ctx.record,
     requiredSafety: ctx.allow ? 'allow-advisory' : 'enforced',
     readonlyWork: check.mode === 'readonly-agent' ? ctx.work : undefined,
     prompt: async () => {

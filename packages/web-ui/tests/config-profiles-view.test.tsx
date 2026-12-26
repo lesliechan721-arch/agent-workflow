@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createApiClient, type ApiClient } from '../src/api/apiClient.ts';
 import { App } from '../src/App.tsx';
-import { PROFILE_MESSAGES } from '../src/features/profiles/profileMessages.ts';
 import type {
   CliReceipt,
   ConfigProfileApplyData,
@@ -57,28 +56,28 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
       name: '全量主力方案',
       description: '启用全部执行器与高配路由',
       status: 'matched',
-      diffCount: 0,
+      active: true, isDefault: false, pluginCount: 2, changedFieldCount: 0,
     },
     {
       id: 'no-codex',
       name: '省额降级方案',
       description: '移除 Codex 并收窄下游候选池',
       status: 'drifted',
-      diffCount: 6,
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 6,
     },
     {
       id: 'broken-source',
       name: '失效来源方案',
       description: '来源已被重绑',
       status: 'invalid',
-      diffCount: 0,
-      code: 'profileSourceIdentityMismatch',
-      message: '插件源 official 的来源身份与方案记录不一致',
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 0,
+      invalidCode: 'profileSourceIdentityMismatch',
+      invalidReason: '插件源 official 的来源身份与方案记录不一致',
     },
   ];
 
   const baseDoc: ConfigProfileDocumentDto = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: 'no-codex',
     name: '省额降级方案',
     description: '移除 Codex 并收窄下游候选池',
@@ -360,7 +359,10 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
         }),
       };
     }),
-    listProfiles: vi.fn(async () => okReceipt<ConfigProfileListData>('config.profile.list', { profiles: summaries })),
+    listProfiles: vi.fn(async () => okReceipt<ConfigProfileListData>('config.profile.list', { activeProfileId: 'full-power', profiles: summaries })),
+    previewUpdateProfile: vi.fn(async () => okReceipt('config.profile.update', { diffs: fiveUnsetDiffs, isActiveTarget: false })),
+    updateProfile: vi.fn(async () => okReceipt('config.profile.update', { document: baseDoc })),
+    copyProfile: vi.fn(async () => okReceipt('config.profile.copy', { document: baseDoc })),
     getProfile: vi.fn(async (id: string) => {
       const summary = summaries.find((s) => s.id === id) ?? summaries[1]!;
       return okReceipt<ConfigProfileShowData>('config.profile.show', {
@@ -484,7 +486,7 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
   return mocks as unknown as ApiClient & typeof mocks;
 }
 
-describe('Config Profiles view, switch modal, capture modal, offline 3-state editor, and i18n', () => {
+describe('Config Profiles view, switch modal, creation, snapshot editor, and i18n', () => {
   afterEach(() => cleanup());
 
   it('parses NDJSON progress frames and detects premature stream disconnect in createApiClient().applyProfileStream', async () => {
@@ -531,7 +533,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     expect(disconnectedOutcome.kind).toBe('streamDisconnected');
   });
 
-  it('renders primary nav, 3 row actions, inline real-time diffs with all 5 unset fallback projections, Update from current, and live zh-CN/en switch', async () => {
+  it('renders primary nav, row actions, inline real-time diffs with all 5 unset fallback projections, Update this profile, and live zh-CN/en switch', async () => {
     const apiClient = createBaseMockApiClient();
     render(<App apiClient={apiClient} initialToken="tok-123" />);
 
@@ -542,28 +544,28 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     expect(await screen.findByText('全量主力方案')).toBeTruthy();
     expect(screen.getByText('省额降级方案')).toBeTruthy();
     expect(screen.getByText('失效来源方案')).toBeTruthy();
-    expect(screen.getByText(/来源身份与方案记录不一致/)).toBeTruthy();
+    expect(screen.getByText(/来源身份与方案记录不一致，请恢复/)).toBeTruthy();
 
-    // Verify collapsed row has 3 actions (Switch/Current match, Edit, Delete) and zero overflow menu
     const matchedRow = screen.getByText('全量主力方案').closest('li')!;
-    const matchedSwitchBtn = within(matchedRow).getByRole('button', { name: '当前匹配' }) as HTMLButtonElement;
-    expect(matchedSwitchBtn.disabled).toBe(true);
-    expect(within(matchedRow).getByRole('button', { name: '编辑配置' })).toBeTruthy();
+    expect(within(matchedRow).getByText('当前使用')).toBeTruthy();
+    expect(within(matchedRow).getByRole('button', { name: '删除' }).matches(':disabled')).toBe(true);
+    const broken = screen.getByText('失效来源方案').closest('li')!;
+    expect(within(broken).queryByRole('button', { name: '编辑方案' })).toBeNull();
+    expect(within(matchedRow).getByRole('button', { name: '编辑方案' })).toBeTruthy();
     expect(within(matchedRow).getByRole('button', { name: '删除' })).toBeTruthy();
     expect(within(matchedRow).queryByText('···')).toBeNull();
 
     // Expand drifted profile row inline
     fireEvent.click(screen.getByRole('button', { name: /省额降级方案/ }));
 
-    // Verify Update from current concise button copy (spec §5.4 #1)
-    const updateBtn = await screen.findByRole('button', { name: '用当前配置更新' });
-    expect(screen.queryByRole('button', { name: '用当前配置更新此方案' })).toBeNull();
+    const updateBtn = await screen.findByRole('button', { name: '更新此方案' });
+    await screen.findByText(/跟随通用设置/);
 
     // Verify all 5 unset real fallback projections (spec §4 #4 & §5.4 #2) and ZERO blanket "恢复默认"
-    expect(screen.getAllByText(/清除此层设置/).length).toBeGreaterThanOrEqual(5);
-    expect(screen.getByText(/沿用通用设置/)).toBeTruthy();
+    expect(screen.getAllByText(/清除此项设置/).length).toBeGreaterThanOrEqual(5);
+    expect(screen.getByText(/跟随通用设置/)).toBeTruthy();
     expect(screen.getByText(/使用默认值/)).toBeTruthy();
-    expect(screen.getByText(/未设置/)).toBeTruthy();
+    expect(screen.getByText('清除此项设置 → 未设置')).toBeTruthy();
     expect(screen.getByText(/引用的执行器 codex 已不存在/)).toBeTruthy();
     expect(screen.getByText(/默认值指向已删除执行器/)).toBeTruthy();
     expect(screen.queryByText(/清空（恢复默认）/)).toBeNull();
@@ -571,26 +573,19 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     // Verify unchanged items are folded
     expect(screen.getByText(/其余 1 项/)).toBeTruthy();
 
-    // Confirm "用当前配置更新" calls overwrite + reuseExistingScope
     fireEvent.click(updateBtn);
-    const confirmUpdateBtn = await screen.findByRole('button', { name: '确认更新' });
-    fireEvent.click(confirmUpdateBtn);
-    await waitFor(() => {
-      expect(apiClient.saveProfile).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: 'no-codex',
-          overwrite: true,
-          reuseExistingScope: true,
-          context: 'user',
-        }),
-      );
-    });
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(await dialog.findByText(/跟随通用设置/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(apiClient.updateProfile).toHaveBeenCalledWith('no-codex',
+      { context: 'user', from: 'current', yes: true }));
+    expect(apiClient.applyProfileStream).not.toHaveBeenCalled();
 
     // Live switch to English
     fireEvent.click(screen.getByRole('button', { name: '切换为英文' }));
     expect(await screen.findByRole('heading', { name: 'Config profiles' })).toBeTruthy();
-    expect(await screen.findByRole('button', { name: 'Update from current' })).toBeTruthy();
-    expect(screen.getAllByText(/Clear this layer/).length).toBeGreaterThanOrEqual(5);
+    expect(await screen.findByRole('button', { name: 'Update this profile' })).toBeTruthy();
+    expect(screen.getAllByText(/Clear this setting/).length).toBeGreaterThanOrEqual(5);
   });
 
   it('handles switch modal previewTargets/previewCommandPackages, live NDJSON progress, partial retry, half-write distinction, and stream disconnect', async () => {
@@ -612,26 +607,6 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
           });
         },
       )
-      // Call 2: retry applyOnly -> succeeds
-      .mockResolvedValueOnce({
-        kind: 'receipt',
-        receipt: okReceipt<ConfigProfileApplyData>('config.profile.apply', {
-          operationId: 'op-retry-1',
-          profileId: 'no-codex',
-          mode: 'apply-only',
-          configWrite: 'succeeded',
-          apply: {
-            schemaVersion: 3,
-            state: 'succeeded',
-            nodeResults: [
-              { pluginId: 'official/agent-subagent', target: 'codex', scope: 'user', execution: 'applied' },
-              { pluginId: 'official/agent-subagent', target: 'claude', scope: 'user', execution: 'applied' },
-            ],
-            rootResults: [],
-          },
-          confirmation: null,
-        }),
-      })
       // Call 3: half-write interrupted (configWrite: 'partial')
       .mockResolvedValueOnce({
         kind: 'receipt',
@@ -664,16 +639,22 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
         kind: 'streamDisconnected',
       });
 
-    const apiClient = createBaseMockApiClient({ applyProfileStream });
+    const applyPluginConfig = vi.fn(async () => okReceipt('plugin.config.apply', {
+      apply: { state: 'succeeded', nodeResults: [
+        { pluginId: 'official/agent-subagent', target: 'claude', scope: 'user', execution: 'applied' },
+      ] },
+    }));
+    const apiClient = createBaseMockApiClient({ applyProfileStream, applyPluginConfig });
     render(<App apiClient={apiClient} initialToken="tok-123" />);
 
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换使用' }));
 
-    // Preview loads real targets & command packages, does NOT repeat field diffs
+    // Preview includes the workspace changes alongside refresh targets.
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText('Codex')).toBeTruthy();
+    expect(await within(dialog).findByText(/跟随通用设置/)).toBeTruthy();
     expect(within(dialog).getByText('Claude Code')).toBeTruthy();
     expect(within(dialog).getByText(/official\/subagent-cmd/)).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: '仅保存配置' })).toBeTruthy();
@@ -687,7 +668,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
       event: 'progress', protocol: 'aw.progress.v1', operationId: 'op-1',
       operationKind: 'profile', stage: 'config-write', status: 'running',
     });
-    expect(await within(dialog).findByText('正在原子写入受影响插件配置…')).toBeTruthy();
+    expect(await within(dialog).findByText('正在保存配置…')).toBeTruthy();
     capturedOnProgress!({
       event: 'progress',
       protocol: 'aw.progress.v1',
@@ -696,7 +677,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
       target: 'codex',
       status: 'running',
     });
-    expect(await within(dialog).findByText(/同步中/)).toBeTruthy();
+    expect(await within(dialog).findByText(/正在更新.*Codex/)).toBeTruthy();
 
     // Finish with partial failure (configWrite: succeeded, claude failed)
     resolveApply({
@@ -730,22 +711,17 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     });
 
     expect(await within(dialog).findByText('已保存，部分未生效')).toBeTruthy();
-    const retryBtn = within(dialog).getByRole('button', { name: '重试生效' });
-    fireEvent.click(retryBtn);
-
-    await waitFor(() => {
-      expect(applyProfileStream).toHaveBeenNthCalledWith(
-        2,
-        'no-codex',
-        expect.objectContaining({ applyOnly: true, yes: true }),
-        expect.anything(),
-      );
-    });
+    expect(within(dialog).getByText('1 项失败')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '重试失败目标' }));
+    await waitFor(() => expect(applyPluginConfig).toHaveBeenCalledExactlyOnceWith(
+      'official', 'agent-subagent', expect.objectContaining({ targets: ['claude'], yes: true }), undefined, expect.any(Function),
+    ));
+    expect(applyProfileStream).toHaveBeenCalledOnce();
     expect(await within(dialog).findByText('已切换并全部生效')).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: '完成' }));
 
     // Reopen for Half-write interrupted test
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换使用' }));
     const dialog2 = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog2).findByRole('button', { name: '确认切换并生效' }));
     expect(await within(dialog2).findByText('配置半写中断')).toBeTruthy();
@@ -757,7 +733,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     // Click Re-apply -> triggers Call 4 (streamDisconnected)
     fireEvent.click(within(dialog2).getByRole('button', { name: '重新应用' }));
     expect(await within(dialog2).findByText('连接中断，未收到最终结果')).toBeTruthy();
-    expect(within(dialog2).getByRole('button', { name: '刷新核对' })).toBeTruthy();
+    expect(within(dialog2).getByRole('button', { name: '刷新核对状态' })).toBeTruthy();
   });
 
   it('executes upgrade-before-confirm loop including independent shared command package without plugin Intent', async () => {
@@ -828,7 +804,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
 
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换使用' }));
 
     const dialog = await screen.findByRole('dialog');
     const upgradeBtn = await within(dialog).findByRole('button', { name: '升级并同步后再切换' });
@@ -856,11 +832,13 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
           plugins: ['official/dev-workflow'],
           yes: true,
         }),
+        undefined, expect.any(Function),
       );
       expect(apiClient.syncCommandPackage).toHaveBeenCalledWith(
         'official',
         'standalone-cmd',
         expect.objectContaining({ yes: true }),
+        undefined, expect.any(Function),
       );
       expect(previewApplyProfile).toHaveBeenCalledTimes(2);
     });
@@ -869,47 +847,55 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     expect(await within(dialog).findByRole('button', { name: '确认切换并生效' })).toBeTruthy();
   });
 
-  it('supports Capture modal with default stored active layers, grayed sensitive fields, and advanced per-field narrowing', async () => {
-    const apiClient = createBaseMockApiClient();
-    render(<App apiClient={apiClient} initialToken="tok-123" />);
-
+  it('creates a whole profile and copies another without switching or sending selection data', async () => {
+    const api = createBaseMockApiClient();
+    render(<App apiClient={api} initialToken="tok" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
-    fireEvent.click(await screen.findByRole('button', { name: '保存当前为方案' }));
-
-    const dialog = await screen.findByRole('dialog');
-    // Sensitive credential is shown as automatically excluded
-    expect(await within(dialog).findByText(/API 密钥/)).toBeTruthy();
-    expect(within(dialog).getByText(/敏感凭据已自动排除/)).toBeTruthy();
-
-    fireEvent.change(within(dialog).getByLabelText('方案名称'), { target: { value: '日常省额' } });
-    fireEvent.change(within(dialog).getByLabelText('方案标识'), { target: { value: 'daily-save' } });
-
-    // Submit capture spec
-    fireEvent.click(within(dialog).getByRole('button', { name: /保存方案/ }));
-    await waitFor(() => {
-      expect(apiClient.saveProfile).toHaveBeenCalledWith(
-        expect.objectContaining({
-          spec: expect.objectContaining({
-            id: 'daily-save',
-            name: '日常省额',
-            selections: expect.arrayContaining([
-              expect.objectContaining({ pluginId: 'official/agent-subagent' }),
-            ]),
-          }),
-        }),
-      );
-    });
+    fireEvent.click(await screen.findByRole('button', { name: '新建方案' }));
+    const form = within(await screen.findByRole('dialog'));
+    expect(form.getByText(/密钥/)).toBeTruthy();
+    expect(form.queryByRole('checkbox')).toBeNull();
+    fireEvent.change(form.getByLabelText('方案名称'), { target: { value: '日常省额' } });
+    fireEvent.change(form.getByLabelText('方案标识'), { target: { value: 'daily-save' } });
+    fireEvent.click(form.getByRole('button', { name: '保存方案' }));
+    await waitFor(() => expect(api.saveProfile).toHaveBeenCalledWith({ id: 'daily-save', name: '日常省额', context: 'user' }));
+    fireEvent.click(await screen.findByRole('button', { name: /省额降级方案/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '复制方案' }));
+    const copy = within(await screen.findByRole('dialog'));
+    fireEvent.change(copy.getByLabelText('方案名称'), { target: { value: 'Testing' } });
+    fireEvent.change(copy.getByLabelText('方案标识'), { target: { value: 'test' } });
+    fireEvent.click(copy.getByRole('button', { name: '确认复制' }));
+    await waitFor(() => expect(api.copyProfile).toHaveBeenCalledWith('no-codex', { newId: 'test', name: 'Testing', context: 'user' }));
+    expect(api.applyProfileStream).not.toHaveBeenCalled();
   });
 
   it('edits profile values as JSON without admitting credentials or changing live configuration', async () => {
     const apiClient = createBaseMockApiClient();
+    const profile = await apiClient.getProfile('no-codex', { context: 'user' }, 'zh-CN');
+    profile.result.data.document!.plugins['official/agent-subagent']!.platforms = {
+      codex: { set: { routingMode: 'conservative', apiSecret: 'must-be-hidden' } },
+    };
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
     const routing = await screen.findByRole('group', { name: '路由策略' });
     fireEvent.click(within(routing).getByRole('button', { name: '平衡' }));
+    expect(screen.queryByRole('button', { name: /复制.*(范围|JSON)/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
+    const copy = vi.fn(async (_value: string) => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '复制当前范围' }));
+      expect(JSON.parse(copy.mock.calls[0]![0])).toEqual({ routingMode: 'balanced' });
+      fireEvent.click(screen.getByRole('button', { name: '按范围复制' }));
+      await waitFor(() => expect(screen.getByRole('menuitem', { name: '全部范围' }).matches(':disabled')).toBe(false));
+      fireEvent.click(screen.getByRole('menuitem', { name: '全部范围' }));
+      expect(JSON.parse(copy.mock.calls[1]![0])).toEqual({
+        通用设置: { routingMode: 'balanced' }, Codex: { routingMode: 'conservative', apiSecret: '[redacted]' },
+      });
+      await screen.findByText('已复制');
+    } finally { Reflect.deleteProperty(navigator, 'clipboard'); }
     const input = screen.getByLabelText('编辑 JSON') as HTMLTextAreaElement;
     expect(JSON.parse(input.value)).toEqual({ routingMode: 'balanced' });
     for (const value of ['{"apiSecret":"invalid"}', '{"routingMode":"typo"}']) {
@@ -922,23 +908,26 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     expect(apiClient.patchPluginConfig).not.toHaveBeenCalled();
   });
 
-  it('supports offline multi-plugin 3-state editor with draft-injected suggestions, joint validation, save isolation, and dirty leave guard', async () => {
+  it('supports offline multi-plugin snapshot editor with draft-injected suggestions, joint validation, save isolation, and dirty leave guard', async () => {
     const apiClient = createBaseMockApiClient();
     render(<App apiClient={apiClient} initialToken="tok-123" />);
 
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '编辑方案' }));
 
     // Offline isolation banner
     expect(await screen.findByText(/离线编辑模式/)).toBeTruthy();
     // Sensitive field is locked/excluded (no password input)
     expect(await screen.findByText(/API 密钥/)).toBeTruthy();
-    expect(screen.getAllByText(/敏感凭据始终自动排除/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/密钥始终自动排除/).length).toBeGreaterThanOrEqual(1);
 
     // Warm the consumer cache before editing a different plugin in the same profile.
     fireEvent.click(screen.getByRole('button', { name: '开发工作流 · 通用设置' }));
-    expect(await screen.findByRole('button', { name: 'Pi Fast Runner' })).toBeTruthy();
+    const picker = await screen.findByRole('combobox', { name: /可用执行器推荐/ });
+    fireEvent.click(picker);
+    expect(screen.getByRole('option', { name: /Pi Fast Runner/, selected: true })).toBeTruthy();
+    fireEvent.keyDown(picker, { key: 'Escape' });
     fireEvent.click(screen.getByRole('button', { name: '子代理调度 · 通用设置' }));
 
     // Edit provider plugin field (routingMode -> balanced) using shared ConfigWorkspace segmented control
@@ -951,6 +940,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
 
     // Inline recommendations must see the unsaved cross-plugin draft.
     expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(await screen.findByRole('combobox', { name: /可用执行器推荐/ }));
     expect(await screen.findByText('Balanced Runner (from unsaved draft)')).toBeTruthy();
     expect(apiClient.postProfileSuggestions).toHaveBeenCalledWith(
       'no-codex',
@@ -970,14 +960,10 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
       expect.anything(),
     );
     // Apply suggestion
-    fireEvent.click(screen.getByRole('button', { name: /Balanced Runner/ }));
+    fireEvent.click(screen.getByRole('option', { name: /Balanced Runner/ }));
 
-    // Test 3-state switching (set -> unset -> excluded -> set)
-    fireEvent.click(screen.getByRole('button', { name: '清除此层设置' }));
-    expect(screen.getByText(/切换此方案时将清除此层设置/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '不纳入' }));
-    expect(screen.getByText(/不纳入此方案/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '配置值' }));
+    fireEvent.click(screen.getByRole('button', { name: '清除此项设置' }));
+    expect(screen.queryByRole('button', { name: '不纳入' })).toBeNull();
 
     // Switch back to agent-subagent and verify unsaved edit persisted
     fireEvent.click(screen.getByRole('button', { name: '子代理调度 · 通用设置' }));
@@ -1004,6 +990,9 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
         }),
       );
     });
+    const sent = vi.mocked(apiClient.editProfile).mock.calls[0]![1].document;
+    expect(sent.schemaVersion).toBe(2);
+    expect(sent.plugins).not.toHaveProperty('official/dev-workflow');
     expect(apiClient.patchPluginConfig).not.toHaveBeenCalled();
   });
 
@@ -1038,7 +1027,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
 
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '编辑方案' }));
 
     const routingGroup = await screen.findByRole('group', { name: '路由策略' });
     fireEvent.click(within(routingGroup).getByRole('button', { name: '平衡' }));
@@ -1055,219 +1044,24 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     expect(await screen.findByLabelText('审查执行器')).toBeTruthy();
   });
 
-  it('captures configured dependency/non-root plugins and their excluded sensitive fields while leaving unconfigured plugins unchecked', async () => {
-    const provSchema = {
-      fields: {
-        mode: { type: 'string', title: '执行模式', default: 'fast' },
-        secretToken: { type: 'string', title: '访问密钥', sensitive: true },
-      },
-    };
-    const consSchema = {
-      fields: {
-        preferredExecutor: { type: 'string', title: '首选执行器', default: 'alpha' },
-      },
-    };
-    const unusedSchema = {
-      fields: {
-        unusedOpt: { type: 'string', title: '未启用项', default: 'off' },
-        unusedSecret: { type: 'string', title: '未启用密钥', sensitive: true },
-      },
-    };
-
-    const apiClient = createBaseMockApiClient({
-      getTargets: vi.fn(async () =>
-        okReceipt('target.list', {
-          availability: [
-            { id: 'generic' as const, selected: true, availability: 'available' as const },
-            { id: 'opencode' as const, selected: true, availability: 'available' as const },
-          ],
-        }),
-      ),
-      getPlugins: vi.fn(async () => ({
-        list: okReceipt('plugin.list', {
-          items: [
-            {
-              pluginId: 'ui-local/cons',
-              sourceId: 'ui-local',
-              name: 'cons',
-              kind: 'host' as const,
-              version: '0.1.0',
-              displayName: '路由消费插件',
-            },
-            {
-              pluginId: 'ui-local/prov',
-              sourceId: 'ui-local',
-              name: 'prov',
-              kind: 'host' as const,
-              version: '0.1.0',
-              displayName: '核心提供方',
-            },
-            {
-              pluginId: 'ui-local/unused',
-              sourceId: 'ui-local',
-              name: 'unused',
-              kind: 'host' as const,
-              version: '0.1.0',
-              displayName: '未配置插件',
-            },
-          ],
-        }),
-        status: okReceipt('plugin.status', {
-          requirements: {
-            state: 'valid',
-            declarations: [
-              {
-                scope: 'user' as const,
-                state: 'valid',
-                // Only `cons` is a direct root; `prov` is installed transitively as a dependency (`installedInActiveScope: false`)
-                roots: ['ui-local/cons'],
-              },
-            ],
-          },
-          inventory: [
-            {
-              pluginId: 'ui-local/cons',
-              sourceId: 'ui-local',
-              sourceState: 'ready',
-              blockerCodes: [],
-              targetResults: [
-                { pluginId: 'ui-local/cons', requirementScope: 'user' as const, target: 'generic' as const, summary: 'ready' as const, blockerCodes: [] },
-              ],
-            },
-          ],
-        }),
-      })),
-      getPluginConfig: vi.fn(async (_sourceId: string, pluginName: string, _ctx: unknown, _locale: string, platform?: string) => {
-        if (pluginName === 'prov') {
-          const isCommon = !platform;
-          const isGeneric = platform === 'generic';
-          return {
-            schema: okReceipt('plugin.config.schema', {
-              ...provSchema,
-              configurableLayers: ['common', 'generic'],
-            }),
-            get: okReceipt('plugin.config.get', {
-              configurableLayers: ['common', 'generic'],
-              fields: [
-                {
-                  key: 'mode',
-                  valueState: isCommon || isGeneric ? 'configured' : 'default',
-                  effectiveValue: isGeneric ? 'fast' : 'turbo',
-                  sourceLayer: isGeneric ? 'platform' : 'common',
-                  storedSourceLayer: isCommon ? 'common' : isGeneric ? 'platform' : undefined,
-                  storedValue: isCommon ? 'turbo' : isGeneric ? 'fast' : undefined,
-                },
-                {
-                  key: 'secretToken',
-                  valueState: 'configured',
-                  effectiveValue: '[redacted]',
-                  sourceLayer: 'common',
-                  storedSourceLayer: isCommon ? 'common' : undefined,
-                },
-              ],
-            }),
-          };
-        }
-        if (pluginName === 'cons') {
-          const isGeneric = platform === 'generic';
-          return {
-            schema: okReceipt('plugin.config.schema', {
-              ...consSchema,
-              configurableLayers: ['common', 'generic'],
-            }),
-            get: okReceipt('plugin.config.get', {
-              configurableLayers: ['common', 'generic'],
-              fields: [
-                {
-                  key: 'preferredExecutor',
-                  valueState: isGeneric ? 'configured' : 'default',
-                  effectiveValue: isGeneric ? 'alpha' : 'alpha',
-                  sourceLayer: isGeneric ? 'platform' : 'default',
-                  storedSourceLayer: isGeneric ? 'platform' : undefined,
-                  storedValue: isGeneric ? 'alpha' : undefined,
-                },
-              ],
-            }),
-          };
-        }
-        return {
-          schema: okReceipt('plugin.config.schema', {
-            ...unusedSchema,
-            configurableLayers: ['common', 'generic'],
-          }),
-          get: okReceipt('plugin.config.get', {
-            configurableLayers: ['common', 'generic'],
-            fields: [
-              {
-                key: 'unusedOpt',
-                valueState: 'default',
-                effectiveValue: 'off',
-                sourceLayer: 'default',
-              },
-              {
-                key: 'unusedSecret',
-                valueState: 'missing',
-                effectiveValue: null,
-                sourceLayer: 'missing',
-              },
-            ],
-          }),
-        };
-      }),
-    });
-
-    render(<App apiClient={apiClient} initialToken="tok-123" />);
-    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
-    fireEvent.click(await screen.findByRole('button', { name: '保存当前为方案' }));
-
-    const dialog = await screen.findByRole('dialog');
-    // Non-root dependency plugin `prov` MUST appear along with its sensitive field exclusion notice
-    expect(await within(dialog).findByText('核心提供方')).toBeTruthy();
-    expect(within(dialog).getByText('路由消费插件')).toBeTruthy();
-    expect(within(dialog).getByText(/访问密钥/)).toBeTruthy();
-    expect(within(dialog).getByText(/敏感凭据已自动排除/)).toBeTruthy();
-    // Unconfigured plugin's sensitive field must NOT appear while none of its layers are selected
-    expect(within(dialog).queryByText(/未启用密钥/)).toBeNull();
-
-    // Submit capture and verify both `prov` (common + generic) and `cons` (generic) are captured, and `unused` is excluded
-    fireEvent.change(within(dialog).getByLabelText('方案名称'), { target: { value: '基线方案' } });
-    fireEvent.change(within(dialog).getByLabelText('方案标识'), { target: { value: 'baseline' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: /保存方案/ }));
-
-    await waitFor(() => {
-      expect(apiClient.saveProfile).toHaveBeenCalledWith(
-        expect.objectContaining({
-          spec: expect.objectContaining({
-            id: 'baseline',
-            name: '基线方案',
-            selections: [
-              { pluginId: 'ui-local/cons', layers: [{ layer: 'generic' }] },
-              { pluginId: 'ui-local/prov', layers: [{ layer: 'common' }, { layer: 'generic' }] },
-            ],
-          }),
-        }),
-      );
-    });
-  });
-
   it('does not duplicate profile description on expand, pluralizes English difference counts, and sets title on editor rail layers', async () => {
     const singleDiffSummary: ConfigProfileSummaryDto = {
       id: 'single-diff',
       name: 'Single Diff Profile',
       description: 'Unique profile description text',
       status: 'drifted',
-      diffCount: 1,
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
     };
     const multiDiffSummary: ConfigProfileSummaryDto = {
       id: 'multi-diff',
       name: 'Multi Diff Profile',
       description: 'Three diffs across two groups',
       status: 'drifted',
-      diffCount: 3,
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 3,
     };
 
     const multiDoc: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'multi-diff',
       name: 'Multi Diff Profile',
       description: 'Three diffs across two groups',
@@ -1284,7 +1078,7 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [singleDiffSummary, multiDiffSummary],
+          activeProfileId: 'default', profiles: [singleDiffSummary, multiDiffSummary],
         }),
       ),
       getProfile: vi.fn(async (id: string) =>
@@ -1325,44 +1119,41 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
 
     // Expand profile in zh-CN: description must appear ONLY ONCE (not duplicated in expanded panel)
     fireEvent.click(await screen.findByRole('button', { name: /Single Diff Profile/ }));
-    await screen.findByRole('button', { name: '用当前配置更新' });
+    await screen.findByRole('button', { name: '更新此方案' });
     expect(screen.getAllByText('Unique profile description text')).toHaveLength(1);
 
     // Switch to English and check singular/plural + no description duplication
     fireEvent.click(screen.getByRole('button', { name: '切换为英文' }));
-    await screen.findByRole('button', { name: 'Update from current' });
+    await screen.findByRole('button', { name: 'Update this profile' });
     expect(screen.getAllByText('Unique profile description text')).toHaveLength(1);
     expect(screen.queryByText(/\b1 differences\b/)).toBeNull();
-    // Both the row summary for single-diff (diffCount: 1) and the 1-item diff group show "1 difference"
+    // Both the row summary for single-diff (1 change) and the 1-item diff group show "1 difference"
     expect(screen.getAllByText('1 difference')).toHaveLength(2);
     expect(screen.getByText('3 differences')).toBeTruthy();
     expect(screen.getByText('2 differences')).toBeTruthy();
 
     // Open offline editor and verify left rail layer button has full title tooltip for long layer names
     const multiRow = screen.getByText('Multi Diff Profile').closest('li')!;
-    fireEvent.click(within(multiRow).getByRole('button', { name: 'Edit settings' }));
+    fireEvent.click(within(multiRow).getByRole('button', { name: 'Edit profile' }));
     const genericLayerBtn = await screen.findByRole('button', {
-      name: 'Subagent Runner · Generic output (Skills & shared commands)',
+      name: 'Subagent Runner · Shared skills and commands',
     });
-    expect(genericLayerBtn.getAttribute('title')).toBe('Generic output (Skills & shared commands)');
+    expect(genericLayerBtn.getAttribute('title')).toBe('Shared skills and commands');
   });
 });
 
 describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
   afterEach(() => cleanup());
 
-  it('Item 1 (A1): blocks saving redacted placeholders verbatim until explicitly replaced, unset, excluded, or layer removed', async () => {
+  it('Item 1 (A1): blocks saving redacted placeholders verbatim until explicitly replaced, cleared, or layer removed', async () => {
     const repairSummary: ConfigProfileSummaryDto = {
       id: 'repair',
       name: '待修复方案',
-      status: 'invalid',
-      invalidCode: 'profileSourceMissing',
-      code: 'profileSourceMissing',
-      message: 'Restore or sync the Active source',
-      diffCount: 2,
+      status: 'drifted',
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 2,
     };
     const repairDoc: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'repair',
       name: '待修复方案',
       plugins: {
@@ -1378,7 +1169,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     };
 
     const apiClient = createBaseMockApiClient({
-      listProfiles: vi.fn(async () => okReceipt<ConfigProfileListData>('config.profile.list', { profiles: [repairSummary] })),
+      listProfiles: vi.fn(async () => okReceipt<ConfigProfileListData>('config.profile.list', { activeProfileId: 'default', profiles: [repairSummary] })),
       getProfile: vi.fn(async () =>
         okReceipt<ConfigProfileShowData>('config.profile.show', {
           ...repairSummary,
@@ -1395,11 +1186,11 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('待修复方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
 
     // Redacted warning banner must appear and Save must remain disabled even after removing gone/ghost layer
-    expect(await screen.findByText(/已脱敏/)).toBeTruthy();
-    const removeGhostBtn = screen.getByRole('button', { name: /移出此层.*gone\/ghost/ });
+    expect(await screen.findByText('存在 2 项已脱敏字段待处理')).toBeTruthy();
+    const removeGhostBtn = screen.getByRole('button', { name: /移出此范围.*gone\/ghost/ });
     fireEvent.click(removeGhostBtn);
 
     // Still 1 unresolved redacted field on official/agent-subagent -> Save MUST stay disabled!
@@ -1571,7 +1362,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
 
     // 2a: Empty upgradeBlockers -> must NOT show outdated-plugin upgrade screen
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换使用' }));
     const dialog1 = await screen.findByRole('dialog');
     await waitFor(() => {
       expect(within(dialog1).queryByText('插件源已更新，已安装插件尚未升级')).toBeNull();
@@ -1613,13 +1404,13 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
       plugins: ['official/dev-workflow'],
       yes: true,
     });
-    expect(within(dialog1).queryByText('已完成升级同步，预检已通过，请确认切换。')).toBeNull();
+    expect(within(dialog1).queryByText('已完成升级同步，检查已通过，请确认切换。')).toBeNull();
     expect(previewApplyProfile).toHaveBeenCalledTimes(2);
 
     // Retry upgrade -> preview again -> confirm -> Attempt 2 succeeds -> advances to ready!
     fireEvent.click(await within(dialog1).findByRole('button', { name: '升级并同步后再切换' }));
     fireEvent.click(await within(dialog1).findByRole('button', { name: '确认升级并继续' }));
-    expect(await within(dialog1).findByText('已完成升级同步，预检已通过，请确认切换。')).toBeTruthy();
+    expect(await within(dialog1).findByText('已完成升级同步，检查已通过，请确认切换。')).toBeTruthy();
     expect(previewApplyProfile).toHaveBeenCalledTimes(3);
   });
 
@@ -1755,23 +1546,28 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换使用' }));
 
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog).findByRole('button', { name: '确认切换并生效' }));
     expect(await within(dialog).findByText('已保存，部分未生效')).toBeTruthy();
 
-    // Retry apply-only -> STILL partial with configWrite: 'notStarted' -> MUST stay in partial-apply!
-    fireEvent.click(within(dialog).getByRole('button', { name: '重试生效' }));
-    await waitFor(() => expect(applyProfileStream).toHaveBeenCalledTimes(2));
-    expect(within(dialog).getByText('已保存，部分未生效')).toBeTruthy();
-    expect(within(dialog).queryByText('已切换并全部生效')).toBeNull();
-    expect(within(dialog).getByRole('button', { name: '重试生效' })).toBeTruthy();
+    // Reopen saved profile recovery after dismissal. The new apply-only receipt
+    // still has an explicit failure, so the next retry must be targeted.
+    expect(within(dialog).getByRole('button', { name: '重试失败目标' })).toBeTruthy();
     fireEvent.click(within(dialog).getAllByRole('button', { name: '关闭' })[0]!);
+    fireEvent.click(await screen.findByRole('button', { name: '重试生效' }));
+    const retryModal = within(await screen.findByRole('dialog'));
+    await waitFor(() => expect(applyProfileStream).toHaveBeenCalledTimes(2));
+    expect(applyProfileStream.mock.calls[1][1]).toMatchObject({ applyOnly: true, yes: true });
+    expect(await retryModal.findByText('已保存，部分未生效')).toBeTruthy();
+    expect(retryModal.queryByText('已切换并全部生效')).toBeNull();
+    expect(retryModal.getByRole('button', { name: '重试失败目标' })).toBeTruthy();
+    fireEvent.click(retryModal.getAllByRole('button', { name: '关闭' })[0]!);
 
     // Save-only -> configWrite: 'failed' (distinct from half-write!) -> retry preserves noApply: true
     const refreshedRow = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(refreshedRow).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(refreshedRow).getByRole('button', { name: '切换使用' }));
     const dialog2 = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog2).findByRole('button', { name: '仅保存配置' }));
     expect(await within(dialog2).findByText('配置写入失败')).toBeTruthy();
@@ -1813,12 +1609,12 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     let storeMatched = false;
     const listProfiles = vi.fn(async () =>
       okReceipt<ConfigProfileListData>('config.profile.list', {
-        profiles: [
+        activeProfileId: 'default', profiles: [
           {
             id: 'no-codex',
             name: '省额降级方案',
             status: storeMatched ? 'matched' : 'drifted',
-            diffCount: storeMatched ? 0 : 2,
+            active: storeMatched, isDefault: false, pluginCount: 2, changedFieldCount: storeMatched ? 0 : 2,
           },
         ],
       }),
@@ -1858,23 +1654,23 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(row).getByRole('button', { name: '切换使用' }));
 
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog).findByRole('button', { name: '确认切换并生效' }));
 
     // Must enter done-disconnected, NOT plain done-error
     expect(await within(dialog).findByText('连接中断，未收到最终结果')).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole('button', { name: '刷新核对' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '刷新核对状态' }));
 
-    // After refresh, even though list says status: 'matched', row MUST offer enabled Retry apply (NOT disabled 当前匹配)!
+    // After refresh, even though list says status: 'matched', row MUST offer enabled Retry apply (NOT disabled 当前使用)!
     await waitFor(() => {
       const updatedRow = screen.getByText('省额降级方案').closest('li')!;
       const retryBtn = within(updatedRow).getByRole('button', { name: '重试生效' }) as HTMLButtonElement;
       expect(retryBtn.disabled).toBe(false);
     });
 
-    // Running retry apply-only succeeds cleanly -> clears disconnected marker -> reverts to disabled 当前匹配
+    // A successful retry clears recovery actions and leaves the current badge.
     const updatedRow = screen.getByText('省额降级方案').closest('li')!;
     fireEvent.click(within(updatedRow).getByRole('button', { name: '重试生效' }));
     const retryDialog = await screen.findByRole('dialog');
@@ -1883,8 +1679,9 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
 
     await waitFor(() => {
       const finalRow = screen.getByText('省额降级方案').closest('li')!;
-      const matchBtn = within(finalRow).getByRole('button', { name: '当前匹配' }) as HTMLButtonElement;
-      expect(matchBtn.disabled).toBe(true);
+      expect(within(finalRow).getByText('当前使用')).toBeTruthy();
+      expect(within(finalRow).queryByRole('button', { name: '重试生效' })).toBeNull();
+      expect(within(finalRow).queryByRole('button', { name: '切换使用' })).toBeNull();
     });
   });
 
@@ -1918,7 +1715,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
           command: 'config.profile.show',
           status: 'blocked' as const,
           data: {},
-          diagnostics: [{ code: 'profileVersionUnsupported', severity: 'error' as const, message: 'Unsupported version 2' }],
+          diagnostics: [{ code: 'profileVersionUnsupported', severity: 'error' as const, message: 'Unsupported version 3' }],
           nextActions: [],
         },
       })),
@@ -1929,7 +1726,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
           command: 'config.profile.delete',
           status: 'blocked' as const,
           data: { confirmation: null },
-          diagnostics: [{ code: 'profileVersionUnsupported', severity: 'error' as const, message: 'Cannot delete version 2' }],
+          diagnostics: [{ code: 'profileVersionUnsupported', severity: 'error' as const, message: 'Cannot delete version 3' }],
           nextActions: [],
         },
       })),
@@ -1951,12 +1748,12 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
 
     // Expand -> blocked show MUST show error alert and NEVER "已与当前生效配置完全一致"
     fireEvent.click(await screen.findByRole('button', { name: /省额降级方案/ }));
-    expect(await screen.findByText(/版本高于当前工具支持范围/)).toBeTruthy();
+    expect(await screen.findByText(/此方案文件版本不受支持/)).toBeTruthy();
     expect(screen.queryByText(/已与当前生效配置完全一致/)).toBeNull();
 
     // Edit -> blocked show MUST NOT open ProfileEditorView
     const row = screen.getByText('省额降级方案').closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
     await waitFor(() => {
       expect(blockedOpsApi.getProfile).toHaveBeenCalledTimes(2);
     });
@@ -1972,7 +1769,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
 
   it('Item 6 (B1): consecutive edits in the same session always fetch fresh show detail and never revert the first edit', async () => {
     let persistedDoc: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'no-codex',
       name: 'p1',
       description: 'initial-desc',
@@ -1990,20 +1787,20 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         name: persistedDoc.name,
         description: persistedDoc.description,
         status: 'drifted',
-        diffCount: 1,
+        active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
         document: structuredClone(persistedDoc),
         diffs: [],
       }),
     );
     const listProfiles = vi.fn(async () =>
       okReceipt<ConfigProfileListData>('config.profile.list', {
-        profiles: [
+        activeProfileId: 'default', profiles: [
           {
             id: persistedDoc.id,
             name: persistedDoc.name,
             description: persistedDoc.description,
             status: 'drifted',
-            diffCount: 1,
+            active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
           },
         ],
       }),
@@ -2019,7 +1816,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
 
     // Edit 1: rename p1 -> new-p1
     const row1 = (await screen.findByText('p1')).closest('li')!;
-    fireEvent.click(within(row1).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row1).getByRole('button', { name: '编辑方案' }));
     fireEvent.click(await screen.findByRole('button', { name: '编辑名称与备注' }));
     fireEvent.change(screen.getByLabelText('方案名称'), { target: { value: 'new-p1' } });
     fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]!);
@@ -2029,7 +1826,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     // Back to list -> Edit 2 immediately from collapsed row -> edit ONLY description
     fireEvent.click(screen.getByRole('button', { name: '返回方案列表' }));
     const row2 = (await screen.findByText('new-p1')).closest('li')!;
-    fireEvent.click(within(row2).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row2).getByRole('button', { name: '编辑方案' }));
     fireEvent.click(await screen.findByRole('button', { name: '编辑名称与备注' }));
     expect((screen.getByLabelText('方案名称') as HTMLInputElement).value).toBe('new-p1');
     fireEvent.change(screen.getByLabelText('适用场景备注（选填）'), { target: { value: 'updated-desc' } });
@@ -2060,8 +1857,8 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     const row2 = screen.getByText('省额降级方案').closest('li')!;
 
     // Click edit on P1, then immediately click edit on P2
-    fireEvent.click(within(row1).getByRole('button', { name: '编辑配置' }));
-    fireEvent.click(within(row2).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row1).getByRole('button', { name: '编辑方案' }));
+    fireEvent.click(within(row2).getByRole('button', { name: '编辑方案' }));
 
     // Resolve superseded P1 first -> MUST NOT open P1 editor!
     resolveP1(
@@ -2069,8 +1866,8 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         id: 'full-power',
         name: '全量主力方案',
         status: 'matched',
-        diffCount: 0,
-        document: { schemaVersion: 1, id: 'full-power', name: '全量主力方案', plugins: {} },
+        active: false, isDefault: false, pluginCount: 2, changedFieldCount: 0,
+        document: { schemaVersion: 2, id: 'full-power', name: '全量主力方案', plugins: {} },
         diffs: [],
       }),
     );
@@ -2084,9 +1881,9 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         id: 'no-codex',
         name: '省额降级方案',
         status: 'drifted',
-        diffCount: 1,
+        active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
         document: {
-          schemaVersion: 1,
+          schemaVersion: 2,
           id: 'no-codex',
           name: '省额降级方案',
           plugins: {
@@ -2121,7 +1918,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
       },
     };
     const docWithExecutors: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'no-codex',
       name: '省额降级方案',
       plugins: {
@@ -2142,7 +1939,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
           id: 'no-codex',
           name: '省额降级方案',
           status: 'drifted',
-          diffCount: 1,
+          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
           document: docWithExecutors,
           diffs: [],
         }),
@@ -2161,7 +1958,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
 
     // Expand executors[0]
     const expandBtn = await screen.findByRole('button', { name: 'alpha' });
@@ -2199,7 +1996,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
       },
     };
     const kvDoc: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'no-codex',
       name: '省额降级方案',
       plugins: {
@@ -2220,7 +2017,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
           id: 'no-codex',
           name: '省额降级方案',
           status: 'drifted',
-          diffCount: 1,
+          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
           document: kvDoc,
           diffs: [],
         }),
@@ -2245,7 +2042,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
 
     // 9a: Delete the only KV key -> field MUST remain in 'set' mode with {} (NEVER flip to excluded)
     expect(await screen.findByDisplayValue('KEY')).toBeTruthy();
@@ -2378,7 +2175,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
 
     // 10a: Pre-configured uninstalled plugin MUST NOT show "无需写入新变更"
-    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(row).getByRole('button', { name: '切换使用' }));
     const dialog1 = await screen.findByRole('dialog');
     await within(dialog1).findByRole('button', { name: '确认切换并生效' });
     expect(within(dialog1).queryByText('当前配置已与该方案一致，无需写入新变更。')).toBeNull();
@@ -2386,7 +2183,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     fireEvent.click(within(dialog1).getByRole('button', { name: '取消' }));
 
     // 10b: 2 plugins pending write + terminal commandResults state joined by packageId
-    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(row).getByRole('button', { name: '切换使用' }));
     const dialog2 = await screen.findByRole('dialog');
     expect(await within(dialog2).findByText(/2 个插件配置/)).toBeTruthy();
     fireEvent.click(within(dialog2).getByRole('button', { name: '确认切换并生效' }));
@@ -2396,74 +2193,14 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     expect(within(dialog2).getAllByText('已生效').length).toBeGreaterThanOrEqual(2);
   });
 
-  it('Item 11 (A7): ProfileCaptureModal default-checks active layers whose only stored value is a sensitive field', async () => {
-    const sensitiveOnlyLayerSchema = {
-      fields: {
-        secretKey: { type: 'string', title: '访问密钥', sensitive: true },
-        env: { type: 'string', title: '环境' },
-        mode: { type: 'string', title: '模式' },
-      },
-    };
-
-    const apiClient = createBaseMockApiClient({
-      getPlugins: vi.fn(async () => ({
-        list: okReceipt('plugin.list', {
-          items: [
-            {
-              pluginId: 'official/sec-only',
-              sourceId: 'official',
-              name: 'sec-only',
-              kind: 'command' as const,
-              version: '1.0.0',
-              displayName: '凭据插件',
-            },
-          ],
-        }),
-        status: okReceipt('plugin.status', { requirements: { state: 'valid', declarations: [] }, inventory: [] }),
-      })),
-      getPluginConfig: vi.fn(async () => ({
-        schema: okReceipt('plugin.config.schema', {
-          ...sensitiveOnlyLayerSchema,
-          configurableLayers: ['common'],
-        }),
-        get: okReceipt('plugin.config.get', {
-          configurableLayers: ['common'],
-          fields: [
-            {
-              key: 'secretKey',
-              valueState: 'configured',
-              effectiveValue: '[redacted]',
-              sourceLayer: 'common',
-              storedSourceLayer: 'common',
-            },
-            { key: 'env', valueState: 'missing', effectiveValue: null, sourceLayer: 'missing' },
-            { key: 'mode', valueState: 'missing', effectiveValue: null, sourceLayer: 'missing' },
-          ],
-        }),
-      })),
-    });
-
-    render(<App apiClient={apiClient} initialToken="tok-123" />);
-    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
-    fireEvent.click(await screen.findByRole('button', { name: '保存当前为方案' }));
-
-    const dialog = await screen.findByRole('dialog');
-    const layerCheckbox = (await within(dialog).findByRole('checkbox', { name: /通用设置 \(2\)/ })) as HTMLInputElement;
-    expect(layerCheckbox.checked).toBe(true);
-    expect(within(dialog).getByText(/访问密钥/)).toBeTruthy();
-    expect(within(dialog).getByText(/敏感凭据已自动排除/)).toBeTruthy();
-    expect(within(dialog).getByRole('button', { name: '保存方案（2 项）' })).toBeTruthy();
-  });
-
   it('Item 12 (A9): localizes confirmation effects and CLI diagnostics in zh-CN main UI and confines raw CLI messages to technical details', async () => {
     const rawInvalidSummary: ConfigProfileSummaryDto = {
       id: 'raw-invalid',
       name: '失效方案',
       status: 'invalid',
       invalidCode: 'profileSourceMissing',
-      code: 'profileSourceMissing',
-      message: 'Restore or sync the Active source',
-      diffCount: 0,
+      invalidReason: 'Restore or sync the Active source',
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 0,
     };
     const rawEffectPreview = okReceipt<ConfigProfileApplyData>('config.profile.apply', {
       operationId: 'op-loc-1',
@@ -2527,9 +2264,9 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [
+          activeProfileId: 'default', profiles: [
             rawInvalidSummary,
-            { id: 'no-codex', name: '省额降级方案', status: 'drifted', diffCount: 1 },
+            { id: 'no-codex', name: '省额降级方案', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 },
           ],
         }),
       ),
@@ -2543,12 +2280,12 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     // Main list row MUST show localized Chinese guidance, NOT raw English "Restore or sync the Active source"
     expect(await screen.findByText('失效方案')).toBeTruthy();
     const invalidRow = screen.getByText('失效方案').closest('li')!;
-    expect(within(invalidRow).queryByText(/Restore or sync the Active source/)).toBeNull();
+    expect(within(invalidRow).getByText(/Restore or sync the Active source/).closest('details')).toBeTruthy();
     expect(within(invalidRow).getByText(/插件源已不存在或尚未就绪/)).toBeTruthy();
 
     // Open switch modal -> confirmation effect must be localized in main UI, raw text only inside <details>
     const driftedRow = screen.getByText('省额降级方案').closest('li')!;
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换使用' }));
     const dialog = await screen.findByRole('dialog');
     await within(dialog).findByRole('button', { name: '确认切换并生效' });
     expect(within(dialog).getByText('额外影响提示')).toBeTruthy();
@@ -2561,7 +2298,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     // Apply -> partial diagnostic raw English MUST be strictly inside <details>, while main UI shows localized Chinese
     fireEvent.click(within(dialog).getByRole('button', { name: '确认切换并生效' }));
     expect(await within(dialog).findByText('已保存，部分未生效')).toBeTruthy();
-    expect(within(dialog).getByText(/部分 Agent 输出写入失败/)).toBeTruthy();
+    expect(within(dialog).getByText(/部分 Agent 的插件文件写入失败/)).toBeTruthy();
     const rawDiagNode = within(dialog).queryByText(/The operation reported platformMutationFailed/);
     if (rawDiagNode) {
       expect(rawDiagNode.closest('details')).not.toBeNull();
@@ -2571,7 +2308,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
   it('Item 13 (A10): renders 64-character unbroken profile names cleanly across list, switch modal, and offline editor without crashing or truncating identity', async () => {
     const longName = 'W'.repeat(64);
     const longDoc: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'long-name',
       name: longName,
       description: 'D'.repeat(80),
@@ -2585,7 +2322,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [{ id: 'long-name', name: longName, status: 'drifted', diffCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'long-name', name: longName, status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
         }),
       ),
       getProfile: vi.fn(async () =>
@@ -2593,7 +2330,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
           id: 'long-name',
           name: longName,
           status: 'drifted',
-          diffCount: 1,
+          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
           document: longDoc,
           diffs: [],
         }),
@@ -2606,13 +2343,13 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
 
     // Open switch modal -> full name rendered in dialog title
     const row = screen.getByText(longName).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(row).getByRole('button', { name: '切换使用' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(new RegExp(longName))).toBeTruthy();
     fireEvent.click(await within(dialog).findByRole('button', { name: '取消' }));
 
     // Open offline editor -> full name rendered in editor heading
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
     expect(await screen.findByRole('heading', { name: longName })).toBeTruthy();
   });
 });
@@ -2628,16 +2365,16 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       id: 'prof-a',
       name: '方案 A',
       status: 'drifted',
-      diffCount: 1,
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
     };
     const profileB: ConfigProfileSummaryDto = {
       id: 'prof-b',
       name: '方案 B',
       status: 'drifted',
-      diffCount: 1,
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
     };
     const docA: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'prof-a',
       name: '方案 A',
       plugins: {
@@ -2682,7 +2419,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [profileA, profileB],
+          activeProfileId: 'default', profiles: [profileA, profileB],
         }),
       ),
       getProfile: vi.fn((id: string) => {
@@ -2703,7 +2440,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
 
     // 1. Save-only on B -> Apply later
     const rowB = (await screen.findByText('方案 B')).closest('li')!;
-    fireEvent.click(within(rowB).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(rowB).getByRole('button', { name: '切换使用' }));
     const dialog1 = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog1).findByRole('button', { name: '仅保存配置' }));
     fireEvent.click(await within(dialog1).findByRole('button', { name: '稍后生效' }));
@@ -2711,7 +2448,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
 
     // 2. Click Edit on A (in-flight show)
     const rowA = screen.getByText('方案 A').closest('li')!;
-    fireEvent.click(within(rowA).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(rowA).getByRole('button', { name: '编辑方案' }));
 
     // 3. Before A's show resolves, click Apply now for B on pending banner
     fireEvent.click(screen.getByRole('button', { name: '立即生效' }));
@@ -2755,13 +2492,13 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       id: 'cmd-confirm',
       name: 'Cmd Confirm',
       status: 'drifted',
-      diffCount: 1,
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
     };
     const profileB: ConfigProfileSummaryDto = {
       id: 'host-b',
       name: 'Host B',
       status: 'drifted',
-      diffCount: 2,
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 2,
     };
 
     const previewApplyProfile = vi.fn(async (id: string) => {
@@ -2865,7 +2602,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [profileA, profileB],
+          activeProfileId: 'default', profiles: [profileA, profileB],
         }),
       ),
       previewApplyProfile,
@@ -2877,7 +2614,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
 
     // 1. Save-only A -> Apply later
     const rowA = (await screen.findByText('Cmd Confirm')).closest('li')!;
-    fireEvent.click(within(rowA).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(rowA).getByRole('button', { name: '切换使用' }));
     const dlgA1 = await screen.findByRole('dialog');
     fireEvent.click(await within(dlgA1).findByRole('button', { name: '仅保存配置' }));
     fireEvent.click(await within(dlgA1).findByRole('button', { name: '稍后生效' }));
@@ -2885,7 +2622,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
 
     // 2. Open preview for B (populates OpenCode, Codex, leaked-pkg-b) -> Cancel
     const rowB = screen.getByText('Host B').closest('li')!;
-    fireEvent.click(within(rowB).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(rowB).getByRole('button', { name: '切换使用' }));
     const dlgB = await screen.findByRole('dialog');
     expect(await within(dlgB).findByText('local/leaked-pkg-b')).toBeTruthy();
     fireEvent.click(within(dlgB).getByRole('button', { name: '取消' }));
@@ -2914,7 +2651,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       }
       return Promise.resolve(
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [{ id: 'no-codex', name: '省额降级方案', status: 'drifted', diffCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'no-codex', name: '省额降级方案', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
         }),
       );
     });
@@ -2929,14 +2666,14 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
 
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(row).getByRole('button', { name: '切换使用' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog).findByRole('button', { name: '确认切换并生效' }));
     expect(await within(dialog).findByText('连接中断，未收到最终结果')).toBeTruthy();
 
     // Click Refresh & check -> enters refreshing phase -> Retry apply & Close MUST be disabled
     delayNextRefresh = true;
-    fireEvent.click(within(dialog).getByRole('button', { name: '刷新核对' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '刷新核对状态' }));
     await waitFor(() => {
       const retryBtn = within(dialog).getByRole('button', { name: '重试生效' }) as HTMLButtonElement;
       const closeBtns = within(dialog).getAllByRole('button', { name: '关闭' }) as HTMLButtonElement[];
@@ -2951,7 +2688,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     // Completing refresh closes the dialog cleanly
     resolveDelayedRefresh(
       okReceipt<ConfigProfileListData>('config.profile.list', {
-        profiles: [{ id: 'no-codex', name: '省额降级方案', status: 'matched', diffCount: 0 }],
+        activeProfileId: 'default', profiles: [{ id: 'no-codex', name: '省额降级方案', status: 'matched', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 0 }],
       }),
     );
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -2982,7 +2719,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
 
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(row).getByRole('button', { name: '切换使用' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog).findByRole('button', { name: '仅保存配置' }));
 
@@ -2998,7 +2735,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     expect(applyCalls[1]?.applyOnly).toBeUndefined();
 
     // 2. Click 「刷新核对」 -> row AND pending banner MUST offer 「重新仅保存」
-    fireEvent.click(within(dialog).getByRole('button', { name: '刷新核对' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '刷新核对状态' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     const updatedRow = screen.getByText('省额降级方案').closest('li')!;
@@ -3019,12 +2756,12 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       name: 'Constructor Profile',
       description: 'Valid profile ID matching Object.prototype key',
       status: 'drifted',
-      diffCount: 1,
+      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
     };
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [constructorProfile],
+          activeProfileId: 'default', profiles: [constructorProfile],
         }),
       ),
       getProfile: vi.fn(async (id: string) =>
@@ -3032,7 +2769,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           ...constructorProfile,
           id,
           document: {
-            schemaVersion: 1,
+            schemaVersion: 2,
             id,
             name: 'Constructor Profile',
             plugins: {
@@ -3060,13 +2797,14 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
 
     fireEvent.click(await screen.findByRole('button', { name: /Constructor Profile/ }));
-    expect(await screen.findByText('routingMode')).toBeTruthy();
+    expect(await screen.findByText('路由策略')).toBeTruthy();
+    expect(screen.getByText('平衡')).toBeTruthy();
     expect(screen.queryByText('无法读取配置方案详情')).toBeNull();
   });
 
   it('R2-6 (A-R2-1): clearing optional number or select in Set mode records validation error, blocks Save, and never silently drops key on JSON serialization', async () => {
     const docWithOptional: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'opt-num',
       name: '可选字段测试',
       plugins: {
@@ -3084,7 +2822,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [{ id: 'opt-num', name: '可选字段测试', status: 'drifted', diffCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'opt-num', name: '可选字段测试', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
         }),
       ),
       getProfile: vi.fn(async () =>
@@ -3092,7 +2830,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'opt-num',
           name: '可选字段测试',
           status: 'drifted',
-          diffCount: 1,
+          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
           document: docWithOptional,
           diffs: [],
         }),
@@ -3124,7 +2862,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('可选字段测试')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
 
     // Clear optional number input while remaining in Set mode
     const countInput = (await screen.findByLabelText('数量')) as HTMLInputElement;
@@ -3146,16 +2884,16 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     });
 
     // Clearing optional closed-choice select to "" (emits undefined) MUST also block Save
-    const selectEl = screen.getByLabelText('可选模式') as HTMLSelectElement;
-    fireEvent.change(selectEl, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('combobox', { name: '可选模式' }));
+    fireEvent.click(screen.getByRole('option', { name: /未设置/ }));
     await waitFor(() => {
       const saveBtns = screen.getAllByRole('button', { name: '保存方案修改' }) as HTMLButtonElement[];
       expect(saveBtns.every((b) => b.disabled)).toBe(true);
     });
 
     // Explicitly switching optChoice to "清除此层设置" clears error and allows Save cleanly
-    const modeGroup = screen.getByRole('group', { name: '可选模式 纳管方式' });
-    fireEvent.click(within(modeGroup).getByRole('button', { name: '清除此层设置' }));
+    const modeGroup = screen.getByRole('group', { name: '可选模式 设置方式' });
+    fireEvent.click(within(modeGroup).getByRole('button', { name: '清除此项设置' }));
     await waitFor(() => {
       const saveBtns = screen.getAllByRole('button', { name: '保存方案修改' }) as HTMLButtonElement[];
       expect(saveBtns.every((b) => !b.disabled)).toBe(true);
@@ -3168,16 +2906,16 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       note: 'hello',
       count: 12,
     });
-    expect(submittedDoc.plugins['official/agent-subagent']?.common?.unset).toEqual(['optChoice']);
+    expect(submittedDoc.plugins['official/agent-subagent']?.common).not.toHaveProperty('unset');
   });
 
-  it('R2-7 (B-R2-4): locks name, description, add/remove layer, and tri-state controls while offline profile save is in flight', async () => {
+  it('R2-7 (B-R2-4): locks name, description, add/remove layer, and field controls while offline profile save is in flight', async () => {
     let resolveEdit!: (val: CliReceipt<{ document: ConfigProfileDocumentDto }>) => void;
     const editPromise = new Promise<CliReceipt<{ document: ConfigProfileDocumentDto }>>((resolve) => {
       resolveEdit = resolve;
     });
     const doc: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'lock-test',
       name: '原名称',
       description: '原备注',
@@ -3191,7 +2929,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [{ id: 'lock-test', name: '原名称', status: 'drifted', diffCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'lock-test', name: '原名称', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
         }),
       ),
       getProfile: vi.fn(async () =>
@@ -3199,7 +2937,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'lock-test',
           name: '原名称',
           status: 'drifted',
-          diffCount: 1,
+          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
           document: doc,
           diffs: [],
         }),
@@ -3210,7 +2948,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('原名称')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
 
     // Open meta edit and edit name
     fireEvent.click(await screen.findByRole('button', { name: '编辑名称与备注' }));
@@ -3224,9 +2962,9 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     await waitFor(() => {
       expect(nameInput.disabled).toBe(true);
       expect(descInput.disabled).toBe(true);
-      const addLayerBtn = screen.getByRole('button', { name: '添加插件或层' }) as HTMLButtonElement;
+      const addLayerBtn = screen.getByRole('button', { name: '添加插件或范围' }) as HTMLButtonElement;
       expect(addLayerBtn.disabled).toBe(true);
-      const removeLayerBtn = screen.getByRole('button', { name: '移出此层' }) as HTMLButtonElement;
+      const removeLayerBtn = screen.getByRole('button', { name: '移出此范围' }) as HTMLButtonElement;
       expect(removeLayerBtn.disabled).toBe(true);
     });
 
@@ -3236,7 +2974,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
 
   it('R2-8 (B-R2-5): deleting object-array item with invalid KV draft prunes nested KV errors across layers so switching layers does not resurrect ghost errors', async () => {
     const docWithTwoPlugins: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'kv-prune',
       name: '嵌套 KV 清理',
       plugins: {
@@ -3261,7 +2999,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          profiles: [{ id: 'kv-prune', name: '嵌套 KV 清理', status: 'drifted', diffCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'kv-prune', name: '嵌套 KV 清理', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
         }),
       ),
       getProfile: vi.fn(async () =>
@@ -3269,7 +3007,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'kv-prune',
           name: '嵌套 KV 清理',
           status: 'drifted',
-          diffCount: 1,
+          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
           document: docWithTwoPlugins,
           diffs: [],
         }),
@@ -3314,7 +3052,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('嵌套 KV 清理')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
 
     // Expand alpha item, add a blank KV row (triggers blank key error)
     const alphaSummaryBtn = await screen.findByRole('button', { name: 'alpha' });
@@ -3346,7 +3084,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     expect(saveBtnsAfterSwitch.every((b) => !b.disabled)).toBe(true);
   });
 
-  it('R2-9 (A-R2-2): ProfileCaptureModal and ProfileEditorView Add Layer strictly obey configurableLayers', async () => {
+  it('R2-9 (A-R2-2): ProfileEditorView Add Layer strictly obeys configurableLayers', async () => {
     const getPluginConfig = vi.fn(
       async (_sourceId: string, pluginName: string, _q: unknown, _locale: unknown, platform?: string) => {
         if (pluginName === 'agent-subagent') {
@@ -3396,44 +3134,13 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       },
     );
 
-    const saveProfile = vi.fn(
-      async (_req: {
-        spec?: { selections: Array<{ pluginId: string; layers: Array<{ layer: string }> }> };
-      }) => okReceipt('config.profile.save', {}),
-    );
-    const apiClient = createBaseMockApiClient({ getPluginConfig, saveProfile });
-
+    const apiClient = createBaseMockApiClient({ getPluginConfig });
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
-
-    // 1. Capture modal: agent-subagent ONLY shows 通用设置 (NEVER Codex/OpenCode even though codex is selected globally!)
-    fireEvent.click(await screen.findByRole('button', { name: '保存当前为方案' }));
-    const captureDialog = await screen.findByRole('dialog');
-    await within(captureDialog).findByText('子代理调度');
-
-    const subagentScopeRow = within(captureDialog).getByText('子代理调度').parentElement!;
-    expect(within(subagentScopeRow).getByText(/通用设置/)).toBeTruthy();
-    expect(within(subagentScopeRow).queryByText(/Codex/)).toBeNull();
-    expect(within(subagentScopeRow).queryByText(/OpenCode/)).toBeNull();
-
-    // Verify getPluginConfig was NEVER called with platform='codex' for agent-subagent
-    const subagentPlatformCalls = getPluginConfig.mock.calls.filter(
-      (call) => call[1] === 'agent-subagent' && call[4] !== undefined,
-    );
-    expect(subagentPlatformCalls).toHaveLength(0);
-
-    // Submit capture -> selections for agent-subagent contain ONLY common
-    fireEvent.change(within(captureDialog).getByLabelText('方案名称'), { target: { value: 'Clean Capture' } });
-    fireEvent.click(within(captureDialog).getByRole('button', { name: /保存方案/ }));
-    await waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
-    const submittedSpec = saveProfile.mock.calls[0]?.[0]?.spec;
-    const subagentSel = submittedSpec?.selections.find((s) => s.pluginId === 'official/agent-subagent');
-    expect(subagentSel?.layers.map((l) => l.layer)).toEqual(['common']);
-
     // 2. Editor Add Layer modal: agent-subagent already has common -> MUST NOT offer Codex for agent-subagent!
     const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '编辑配置' }));
-    fireEvent.click(await screen.findByRole('button', { name: '添加插件或层' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '编辑方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: '添加插件或范围' }));
     const addDialog = await screen.findByRole('dialog');
     await within(addDialog).findByText(/开发工作流 · Codex/);
     expect(within(addDialog).queryByText(/子代理调度 · Codex/)).toBeNull();
@@ -3479,9 +3186,9 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'broken-source',
           name: '失效来源方案',
           status: 'invalid',
-          diffCount: 3,
-          code: 'profileSourceMissing',
-          document: { schemaVersion: 1, id: 'broken-source', name: '失效来源方案', plugins: {} },
+          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 3,
+          invalidCode: 'profileSourceMissing',
+          document: { schemaVersion: 2, id: 'broken-source', name: '失效来源方案', plugins: {} },
           diffs,
         }),
       ),
@@ -3491,13 +3198,13 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     fireEvent.click(await screen.findByRole('button', { name: /失效来源方案/ }));
 
-    expect(await screen.findByText('清除此层设置 → 无法核实回退结果')).toBeTruthy();
-    expect(screen.getByText('清除此层设置 → 未设置')).toBeTruthy();
-    expect(screen.getByText('清除此层设置 → 沿用通用设置（turbo）')).toBeTruthy();
+    expect(await screen.findByText('清除此项设置 → 无法确认清除后的设置')).toBeTruthy();
+    expect(screen.getByText('清除此项设置 → 未设置')).toBeTruthy();
+    expect(screen.getByText('清除此项设置 → 跟随通用设置（turbo）')).toBeTruthy();
 
     // Switch to English -> verifies bilingual unverifiable label
     fireEvent.click(screen.getByRole('button', { name: '切换为英文' }));
-    expect(await screen.findByText('Clear this layer → Fallback unverifiable')).toBeTruthy();
+    expect(await screen.findByText('Clear this setting → Restored setting unknown')).toBeTruthy();
   });
 
   it('R2-11 (A-R2-5): fixes all 3 i18n leaks (unset issue codes localized + raw in details, editor saved receipt live locale toggle, capture profileAlreadyExists + details)', async () => {
@@ -3509,9 +3216,9 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id,
           name: '省额降级方案',
           status: 'drifted',
-          diffCount: 1,
+          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
           document: {
-            schemaVersion: 1,
+            schemaVersion: 2,
             id,
             name: '省额降级方案',
             plugins: {
@@ -3575,9 +3282,8 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     }
 
     // Leak 3: Capture modal submitting existing ID shows localized profileAlreadyExists + <details> for rawDetails
-    fireEvent.click(screen.getByRole('button', { name: '保存当前为方案' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建方案' }));
     const captureDialog = await screen.findByRole('dialog');
-    await within(captureDialog).findByText('子代理调度');
     fireEvent.change(within(captureDialog).getByLabelText('方案名称'), { target: { value: 'base' } });
     fireEvent.click(within(captureDialog).getByRole('button', { name: /保存方案/ }));
 
@@ -3589,7 +3295,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
 
     // Leak 2: Save in offline editor in zh-CN, then toggle locale to en -> saved receipt banner MUST re-render in English!
     const driftedRow = screen.getByText('省额降级方案').closest('li')!;
-    fireEvent.click(within(driftedRow).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '编辑方案' }));
     fireEvent.click(await screen.findByRole('button', { name: '编辑名称与备注' }));
     const descInput = document.getElementById('offline-profile-desc') as HTMLInputElement;
     fireEvent.change(descInput, { target: { value: 'updated note' } });
@@ -3631,8 +3337,8 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     );
     const listProfiles = vi.fn(async () =>
       okReceipt<ConfigProfileListData>('config.profile.list', {
-        profiles: [
-          { id: 'no-codex', name: currentName, status: 'drifted', diffCount: 1 },
+        activeProfileId: 'default', profiles: [
+          { id: 'no-codex', name: currentName, status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 },
         ],
       }),
     );
@@ -3641,9 +3347,9 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
         id,
         name: currentName,
         status: 'drifted',
-        diffCount: 1,
+        active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
         document: {
-          schemaVersion: 1,
+          schemaVersion: 2,
           id,
           name: currentName,
           plugins: {
@@ -3672,24 +3378,12 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       );
       return okReceipt('config.profile.edit', { document: body.document });
     });
-    const saveProfile = vi.fn(async () =>
-      okReceipt('config.profile.save', {
-        document: {
-          schemaVersion: 1,
-          id: 'no-codex',
-          name: currentName,
-          plugins: {},
-        },
-        excludedSensitiveFields: [],
-        confirmation: null,
-      }),
-    );
-
+    const updateProfile = vi.fn(async () => okReceipt('config.profile.update', {}));
     const apiClient = createBaseMockApiClient({
       listProfiles,
       getProfile,
       editProfile,
-      saveProfile,
+      updateProfile,
       previewApplyProfile,
       applyProfileStream,
     });
@@ -3699,11 +3393,11 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
 
     // 1. Trigger save-only disconnect -> click 刷新核对 -> stale banner & row recovery button appear
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    fireEvent.click(within(row).getByRole('button', { name: '切换使用' }));
     const switchDialog = await screen.findByRole('dialog');
     fireEvent.click(await within(switchDialog).findByRole('button', { name: '仅保存配置' }));
     expect(await within(switchDialog).findByText('连接中断，未收到最终结果')).toBeTruthy();
-    fireEvent.click(within(switchDialog).getByRole('button', { name: '刷新核对' }));
+    fireEvent.click(within(switchDialog).getByRole('button', { name: '刷新核对状态' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     expect(screen.getByText('连接中断，结果待确认')).toBeTruthy();
@@ -3713,7 +3407,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
 
     // 2. Offline edit & rename the same profile -> save -> return to list
     const rowAfterDisconnect = screen.getByText('省额降级方案').closest('li')!;
-    fireEvent.click(within(rowAfterDisconnect).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(rowAfterDisconnect).getByRole('button', { name: '编辑方案' }));
     fireEvent.click(await screen.findByRole('button', { name: '编辑名称与备注' }));
     const nameInput = document.getElementById('offline-profile-name') as HTMLInputElement;
     fireEvent.change(nameInput, { target: { value: '已改名新方案' } });
@@ -3725,7 +3419,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const renamedRow = (await screen.findByText('已改名新方案')).closest('li')!;
     expect(screen.queryByText('连接中断，结果待确认')).toBeNull();
     expect(screen.queryByRole('button', { name: '重新仅保存' })).toBeNull();
-    const switchBtn = within(renamedRow).getByRole('button', { name: '切换' });
+    const switchBtn = within(renamedRow).getByRole('button', { name: '切换使用' });
 
     // Clicking Switch MUST run fresh preview (NEVER directly issue noApply: true, yes: true)
     fireEvent.click(switchBtn);
@@ -3734,109 +3428,21 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     expect(previewApplyProfile).toHaveBeenCalledTimes(2);
     expect(applyCalls).toHaveLength(1);
 
-    // 4. Trigger save-only disconnect again -> Update from current MUST also clear recovery state!
+    // 4. Trigger save-only disconnect again -> Update this profile MUST also clear recovery state!
     fireEvent.click(within(previewDlg).getByRole('button', { name: '仅保存配置' }));
     expect(await within(previewDlg).findByText('连接中断，未收到最终结果')).toBeTruthy();
-    fireEvent.click(within(previewDlg).getByRole('button', { name: '刷新核对' }));
+    fireEvent.click(within(previewDlg).getByRole('button', { name: '刷新核对状态' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(screen.getByText('连接中断，结果待确认')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /已改名新方案/ }));
-    fireEvent.click(await screen.findByRole('button', { name: '用当前配置更新' }));
+    fireEvent.click(await screen.findByRole('button', { name: '更新此方案' }));
     const updateDlg = await screen.findByRole('dialog');
-    fireEvent.click(within(updateDlg).getByRole('button', { name: '确认更新' }));
-    await waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
+    fireEvent.click(await within(updateDlg).findByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(updateProfile).toHaveBeenCalledTimes(1));
 
     expect(screen.queryByText('连接中断，结果待确认')).toBeNull();
     expect(screen.queryByRole('button', { name: '重新仅保存' })).toBeNull();
-  });
-
-  it('F4-a (A-FINAL-1): ProfileCaptureModal never falls back to global targets when configurableLayers is omitted and warns about unverified platform layers', async () => {
-    const getPluginConfig = vi.fn(
-      async (_sourceId: string, pluginName: string, _ctx: unknown, _locale: string, platform?: string) => {
-        if (pluginName === 'agent-subagent') {
-          return {
-            schema: okReceipt('plugin.config.schema', {
-              // configurableLayers intentionally omitted (e.g., deployment-preferences.json damaged)
-              fields: {
-                routingMode: { type: 'string', title: '路由模式' },
-              },
-            }),
-            get: okReceipt('plugin.config.get', {
-              // configurableLayers intentionally omitted
-              fields: [
-                {
-                  key: 'routingMode',
-                  valueState: 'configured',
-                  effectiveValue: platform ? 'stale-platform' : 'balanced',
-                  sourceLayer: platform ? 'platform' : 'common',
-                  storedSourceLayer: platform ? 'platform' : 'common',
-                  storedValue: platform ? 'stale-platform' : 'balanced',
-                },
-              ],
-            }),
-          };
-        }
-        return {
-          schema: okReceipt('plugin.config.schema', {
-            configurableLayers: ['common', 'codex'],
-            fields: {
-              reviewExecutor: { type: 'string', title: '审查执行器' },
-            },
-          }),
-          get: okReceipt('plugin.config.get', {
-            configurableLayers: ['common', 'codex'],
-            fields: [
-              {
-                key: 'reviewExecutor',
-                valueState: 'configured',
-                effectiveValue: 'codex-main',
-                sourceLayer: platform ? 'platform' : 'common',
-                storedSourceLayer: platform ? undefined : 'common',
-                storedValue: platform ? undefined : 'codex-main',
-              },
-            ],
-          }),
-        };
-      },
-    );
-    const saveProfile = vi.fn(
-      async (_req: { spec?: { selections: Array<{ pluginId: string; layers: Array<{ layer: string }> }> } }) =>
-        okReceipt('config.profile.save', {}),
-    );
-    const apiClient = createBaseMockApiClient({ getPluginConfig, saveProfile });
-
-    render(<App apiClient={apiClient} initialToken="tok-123" />);
-    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
-    fireEvent.click(await screen.findByRole('button', { name: '保存当前为方案' }));
-
-    const dialog = await screen.findByRole('dialog');
-    await within(dialog).findByText('子代理调度');
-
-    // Must show localized warning about unverified platform layers mentioning 子代理调度
-    const alert = within(dialog).getByRole('alert');
-    expect(alert.textContent).toMatch(/子代理调度/);
-    expect(alert.textContent).toMatch(/平台层|核实/);
-
-    // Must NEVER probe or show unverified global platform layers (codex/claude) for agent-subagent
-    const subagentPlatformCalls = getPluginConfig.mock.calls.filter(
-      (call) => call[1] === 'agent-subagent' && call[4] !== undefined,
-    );
-    expect(subagentPlatformCalls).toHaveLength(0);
-
-    const subagentRow = within(dialog).getByText('子代理调度').parentElement!;
-    expect(within(subagentRow).getByText(/通用设置/)).toBeTruthy();
-    expect(within(subagentRow).queryByText(/Codex/)).toBeNull();
-    expect(within(subagentRow).queryByText(/Claude/)).toBeNull();
-
-    // Submitting sends ONLY confirmed common layer for agent-subagent
-    fireEvent.change(within(dialog).getByLabelText('方案名称'), { target: { value: 'Degraded Safe' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: /保存方案/ }));
-    await waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
-    const subagentSel = saveProfile.mock.calls[0]?.[0]?.spec?.selections.find(
-      (s) => s.pluginId === 'official/agent-subagent',
-    );
-    expect(subagentSel?.layers.map((l) => l.layer)).toEqual(['common']);
   });
 
   it('F4-b (A-FINAL-1): ProfileEditorView Add Layer does not offer unverified platform layers or cache failed probes and retries cleanly on reopen', async () => {
@@ -3893,7 +3499,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     });
 
     const singlePluginDoc: ConfigProfileDocumentDto = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'no-codex',
       name: '省额降级方案',
       plugins: {
@@ -3910,7 +3516,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'no-codex',
           name: '省额降级方案',
           status: 'drifted',
-          diffCount: 1,
+          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
           document: singlePluginDoc,
           diffs: [],
         }),
@@ -3922,11 +3528,11 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
     await screen.findByText(/离线编辑模式/);
 
     // 1st open of Add Layer: dev-workflow probe fails transiently
-    fireEvent.click(await screen.findByRole('button', { name: '添加插件或层' }));
+    fireEvent.click(await screen.findByRole('button', { name: '添加插件或范围' }));
     const dialog1 = await screen.findByRole('dialog');
     await waitFor(() => expect(devWorkflowProbeCount).toBe(1));
 
@@ -3941,7 +3547,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     fireEvent.click(within(dialog1).getAllByRole('button', { name: '关闭' })[0]!);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    fireEvent.click(screen.getByRole('button', { name: '添加插件或层' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加插件或范围' }));
     const dialog2 = await screen.findByRole('dialog');
     await waitFor(() => expect(devWorkflowProbeCount).toBe(2));
 
@@ -3951,7 +3557,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     expect(within(dialog2).queryByText(/开发工作流 · Claude/)).toBeNull();
   });
 
-  it('F4-c: evicts stale cached configurableLayers on degraded active read and uses accurate partial-failure capture copy', async () => {
+  it('F4-c: evicts stale cached configurableLayers on degraded active read ', async () => {
     const base = createBaseMockApiClient();
     let degraded = false;
     let repaired = false;
@@ -3983,7 +3589,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     render(<App apiClient={apiClient} initialToken="tok-123" />);
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
     const row = (await screen.findByText('省额降级方案')).closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
     await screen.findByText(/离线编辑模式/);
 
     // Subsequent degraded read during locale switch must evict previously cached ['common', 'codex']
@@ -3992,7 +3598,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     await waitFor(() =>
       expect(probe.mock.calls.some((args) => args[1] === 'agent-subagent' && args[3] === 'en')).toBe(true),
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Add plugin or layer' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add plugin or location' }));
     const dlg = await screen.findByRole('dialog');
     await within(dlg).findByRole('alert');
     expect(within(dlg).queryByText(/Subagent Runner · Codex/)).toBeNull();
@@ -4005,8 +3611,149 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     fireEvent.click(within(dlg).getAllByRole('button', { name: 'Close' })[0]!);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    // Verify accurate capture warning wording (neither zh-CN nor en claims only shared/common layers when other confirmed layers remain)
-    expect(PROFILE_MESSAGES['zh-CN'].captureUnverifiedLayersDesc).not.toContain('仅展示已确认的通用设置');
-    expect(PROFILE_MESSAGES.en.captureUnverifiedLayersDesc).not.toContain('only confirmed shared settings');
+  });
+});
+
+it('sends v2 profile requests with preview confirmation stripped and PUT progress enabled', async () => {
+  const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init: RequestInit = {}) =>
+    new Headers(init.headers).get('Accept') === 'application/x-ndjson'
+      ? makeNdjsonResponse([
+          { event: 'progress', protocol: 'aw.progress.v1', operationId: 'id', operationKind: 'profile', stage: 'deliver', status: 'running' },
+          { event: 'result', receipt: okReceipt('config.profile.edit', {}) },
+        ])
+      : Response.json(okReceipt('config.profile.update', {})));
+  const api = createApiClient({ getToken: () => 'tok', fetchImpl });
+  const body = { from: { profileId: 'work' }, yes: true };
+  const onProgress = vi.fn();
+  await api.copyProfile('work', { newId: 'home', name: 'Home' });
+  await api.previewUpdateProfile('home', body);
+  await api.updateProfile('home', body);
+  await api.updateProfileStream('default', body, { onProgress });
+  const document: ConfigProfileDocumentDto = { schemaVersion: 2, id: 'default', name: 'Home', plugins: {} };
+  await api.editProfileStream('default', { document, yes: true }, { onProgress });
+  expect(onProgress).toHaveBeenCalledTimes(2);
+  expect(fetchImpl.mock.calls.map(([url, init]) => [url, init?.method, JSON.parse(String(init?.body))])).toEqual([
+    ['/api/profiles/work/copy', 'POST', { newId: 'home', name: 'Home' }],
+    ['/api/profiles/home/update/preview', 'POST', { from: body.from }],
+    ['/api/profiles/home/update', 'POST', body],
+    ['/api/profiles/default/update', 'POST', body],
+    ['/api/profiles/default', 'PUT', { document, yes: true }],
+  ]);
+});
+
+describe('active profiles', () => {
+  afterEach(cleanup);
+
+  it('shows structured restoration and nested array changes without flattening object values', async () => {
+    const common = { pluginId: 'official/agent-subagent', layer: 'common' };
+    const api = createBaseMockApiClient({
+      previewUpdateProfile: vi.fn(async () => okReceipt('config.profile.update', {
+        isActiveTarget: false, diffs: [
+          { ...common, fieldKey: 'policy', kind: 'unset', currentValue: { level: 'strict' },
+            effectiveAfterUnset: { validity: 'valid', sourceLayer: 'default', value: { level: 'relaxed' } } },
+          { ...common, fieldKey: 'routes', kind: 'change',
+            currentValue: [{ id: 'a', quota: 2, zone: 'unchanged-zone' }],
+            targetValue: [{ id: 'a', quota: 4, zone: 'unchanged-zone' }] },
+        ],
+      })),
+    });
+    render(<App apiClient={api} initialToken="tok" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: /省额降级方案/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '更新此方案' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(await dialog.findByText('quota')).toBeTruthy();
+    expect(dialog.getByText('4')).toBeTruthy();
+    expect(dialog.queryByText('unchanged-zone')).toBeNull();
+    expect(dialog.getByText('relaxed').closest('details')).toBeNull();
+    expect(dialog.getByText(/使用默认值/).textContent).not.toContain('{');
+    expect(dialog.getByText(/unchanged-zone/).closest('details')).toBeTruthy();
+  });
+
+  it('blocks an unavailable source and ignores the earlier current-settings preview', async () => {
+    let finish!: (receipt: CliReceipt<{ diffs: ConfigProfileFieldDiffDto[] }>) => void;
+    const earlier = new Promise<CliReceipt<{ diffs: ConfigProfileFieldDiffDto[] }>>(resolve => { finish = resolve; });
+    const previewUpdateProfile = vi.fn().mockReturnValueOnce(earlier).mockResolvedValueOnce({
+      exitCode: 3, result: { status: 'blocked', data: {}, diagnostics: [
+        { code: 'profileNotFound', message: 'Missing profile at preview time' },
+      ] },
+    });
+    const api = createBaseMockApiClient({ previewUpdateProfile, updateProfileStream: vi.fn() });
+    render(<App apiClient={api} initialToken="tok" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: /省额降级方案/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '更新此方案' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByRole('button', { name: '正在检查…' }).matches(':disabled')).toBe(true);
+    fireEvent.click(dialog.getByRole('combobox', { name: '更新来源' }));
+    expect(dialog.getByRole('option', { name: /失效来源方案/ }).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(dialog.getByRole('option', { name: /全量主力方案/ }));
+    expect(await dialog.findByRole('alert')).toBeTruthy();
+    finish(okReceipt('config.profile.update', { diffs: [] }));
+    await earlier;
+    expect(await dialog.findByText(/来源不可用，请选择其他方案/)).toBeTruthy();
+    expect(dialog.queryByRole('button', { name: '确认更新' })).toBeNull();
+    expect(api.updateProfile).not.toHaveBeenCalled();
+    expect(api.updateProfileStream).not.toHaveBeenCalled();
+  });
+
+  it('protects default, reconciles drift and retries refresh without repeating the update', async () => {
+    const api = createBaseMockApiClient({
+      listProfiles: vi.fn(async () => okReceipt('config.profile.list', {
+        activeProfileId: 'default', profiles: [
+          { id: 'default', name: 'Daily', active: true, isDefault: true, status: 'drifted', changedFieldCount: 1, pluginCount: 1 },
+          { id: 'current', name: 'Work', active: false, isDefault: false, status: 'matched', changedFieldCount: 0, pluginCount: 1 },
+        ],
+      })),
+      previewUpdateProfile: vi.fn(async (_id, { from }) => okReceipt('config.profile.update', {
+        isActiveTarget: true, diffs: from === 'current' ? [] : [{
+          pluginId: 'official/agent-subagent', layer: 'common', fieldKey: 'routingMode', kind: 'change',
+          currentValue: 'balanced', targetValue: 'conservative',
+        }],
+      })),
+      updateProfileStream: vi.fn(async () => {
+        const receipt = okReceipt('config.profile.update', { configWrite: 'succeeded', apply: { state: 'partial', nodeResults: [] } });
+        receipt.result.status = 'partial';
+        return { kind: 'receipt', receipt };
+      }),
+    });
+    render(<App apiClient={api} initialToken="tok" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = within((await screen.findByText('Daily')).closest('li')!);
+    expect(row.getByText('默认方案')).toBeTruthy();
+    expect(row.getByRole('button', { name: '删除' }).matches(':disabled')).toBe(true);
+    expect(row.getByRole('button', { name: '重新应用' })).toBeTruthy();
+    expect(within(screen.getByText('Work').closest('li')!).getByRole('button', { name: '切换使用' }).matches(':disabled')).toBe(false);
+    fireEvent.click(row.getByRole('button', { name: /Daily/ }));
+    fireEvent.click(await row.findByRole('button', { name: '更新此方案' }));
+    const modal = within(await screen.findByRole('dialog'));
+    fireEvent.click(modal.getByRole('combobox', { name: '更新来源' }));
+    fireEvent.click(await modal.findByRole('option', { name: /Work/ }));
+    expect(await modal.findByText('省额')).toBeTruthy();
+    fireEvent.click(modal.getByRole('button', { name: '确认更新' }));
+    fireEvent.click(await modal.findByRole('button', { name: '重试生效' }));
+    await waitFor(() => expect(api.applyProfileStream).toHaveBeenCalledWith('default',
+      expect.objectContaining({ applyOnly: true }), expect.anything()));
+    expect(api.updateProfileStream).toHaveBeenCalledExactlyOnceWith('default',
+      expect.objectContaining({ from: { profileId: 'current' }, yes: true }), expect.anything());
+  });
+
+  it('confirms and streams an edit to the active profile', async () => {
+    const api = createBaseMockApiClient({
+      editProfileStream: vi.fn(async () => ({ kind: 'receipt', receipt: okReceipt('config.profile.edit', { configWrite: 'succeeded' }) })),
+    });
+    render(<App apiClient={api} initialToken="tok" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('全量主力方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: '编辑名称与备注' }));
+    fireEvent.change(document.getElementById('offline-profile-name')!, { target: { value: 'Daily' } });
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]!);
+    const modal = within(await screen.findByRole('dialog'));
+    expect(api.editProfileStream).not.toHaveBeenCalled();
+    fireEvent.click(await modal.findByRole('button', { name: '保存并生效' }));
+    await waitFor(() => expect(api.editProfileStream).toHaveBeenCalledWith('full-power',
+      expect.objectContaining({ document: expect.objectContaining({ name: 'Daily' }), yes: true }), expect.anything()));
+    expect(api.editProfile).not.toHaveBeenCalled();
   });
 });

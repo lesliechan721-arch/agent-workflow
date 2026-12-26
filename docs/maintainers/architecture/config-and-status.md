@@ -230,18 +230,22 @@ CLI 的动态建议只读当前来源、配置层（layer）及非敏感配置�
   - **四种重置处置结果（Reset Disposition）**：回执中通过 `absent | clearedLayer | deletedFile | unlinkedSymlink | quarantinedDirectory` 明确处理结果。
   - 保存成功后 apply 失败不回滚；独立 apply 回执的 `configWrite` 为 `notStarted`。其它项目在下次 status/sync 时识别自己的过期输出。
 
-### 4.4 跨插件配置方案（Config Profiles）与批量切换
+### 4.4 有状态跨插件配置方案（Config Profiles v2）与批量切换
 
-跨插件配置方案由 AW Core、CLI 与 `aw ui` 提供，插件零感知、不改变 Store v6 的唯一生效配置模型：
+有状态全量工作区配置方案由 AW Core、CLI 与 `aw ui` 提供，插件零感知、仍以 Store v6 为唯一生效配置模型，并自动与当前激活方案保持同步：
 
-- **存储边界与所有权**：方案文档持久化在 `<AW_HOME>/config-profiles/<id>.json`（`schemaVersion: 1`，POSIX `0600`，同目录独占临时文件原子 `rename`），唯一写者为 `packages/cli/src/utils/plugin-config-profiles.ts`（须持 `AW_HOME` 写锁）。方案目录与 `<AW_HOME>/plugin-config/` 完全隔离，零持久化激活指针（`matched`/`drifted`/`invalid` 与差异明细均为纯派生只读视图），且不阻塞 `aw source remove`、来源重绑或状态扫描。
-- **边界解析与不变量**：
-  - 方案 ID 匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`，拒绝 Windows 保留设备名，并在扫描目录时阻断仅 ASCII 大小写不同的碰撞。读取磁盘文件拒绝符号链接、非普通文件、未知高版本（`schemaVersion > 1`）、文件名与 `doc.id` 不一致、原型污染键及 `set`/`unset` 键重叠，只读报错且绝不静默覆写或删除原文件。
-  - 每个插件条目记录与 Store v6 同构的强来源身份绑定 `binding: { kind: 'source', sourceIdentity }`；Active Catalog 缺失、来源重绑失配、插件下架或字段与当前编译 Schema 冲突时整方案报 `invalid`。
-  - 默认捕获（未传 `--plugin` 与 `--spec-stdin`）仅采集当前授权来源中已有保存配置的插件 × 已有保存值的当前活跃层（复用 `resolveActiveConfigPlatforms` 排除历史停用层；`kind: "command"` 仅允许 `common`），自动跳过当前实际层中 `sensitive: true` 的字段并在 `excludedSensitiveFields` 列示；显式点名或磁盘/草稿包含敏感字段一律 fail-fast 拒绝（`profileSensitiveFieldDenied`），未知/失效字段沿用脱敏边界。
-  - 差异投影精确区分 `add` / `change` / `unset` / `unchanged`，对 `unset` 复用有效配置解析投影真实回退状态（`validity: 'valid' | 'invalid' | 'missing'`、`sourceLayer: 'common' | 'default' | 'missing'`、`value?`、`issues?`），完整覆盖 `common` 无效或 `default` 因 `valueRef` 断裂的失效情形。
+- **存储边界与所有权**：方案文档持久化在 `<AW_HOME>/config-profiles/<id>.json`（`schemaVersion: 2`，每层仅保存 `set` 非敏感字段，无 `unset`，POSIX `0600` 同目录独占临时文件原子 `rename`），当前激活方案指针持久化在 `<AW_HOME>/config-profiles/_state.json`（`schemaVersion: 1`，`{ schemaVersion: 1, activeProfileId }`）。两者唯一写者均为 `packages/cli/src/utils/plugin-config-profiles.ts`（须持 `AwHomeMutationToken`，共用单一 `AW_HOME` 写锁，绝不新增第二把锁；`$AW_HOME/ui-state.json` 严禁保存 `activeProfileId`）。因合法方案 ID 禁止前导 `_`，`_state.json` 物理上永不与 `<id>.json` 碰撞。
+- **虚拟 `default` 与原子物化**：全新环境或磁盘尚无 `_state.json` 与 `default.json` 时，只读查询（`list`/`show default`/`diff`）零写盘、零写锁派生激活的虚拟 `default` 方案（`active: true`、`isDefault: true`、`isImplicitDefault: true`，快照与当前本机有效非敏感 Store v6 一致）；首次执行配置写或方案写时，在单一 `AW_HOME` 写锁内原子物化 `default.json` 与 `_state.json`（`activeProfileId: "default"`）。
+- **边界解析、删除保护与损坏隔离**：
+  - 方案 ID 匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`，拒绝 Windows 保留设备名，并在扫描目录时阻断仅 ASCII 大小写不同的碰撞。读取磁盘文件拒绝符号链接、非普通文件、旧版 v1 或未知高版本（`schemaVersion !== 2`）、文件名与 `doc.id` 不一致及原型污染键，fail-closed 只读报错且绝不静默覆写或删除原文件。
+  - 每个插件条目记录与 Store v6 同构的强来源身份绑定 `binding: { kind: 'source', sourceIdentity }`；Active Catalog 缺失、来源重绑失配、插件下架或字段与当前编译 Schema 冲突时该方案报 `invalid`。敏感字段（`sensitive: true`）严禁写入任何方案文件，捕获与自动同步均剥离敏感键，磁盘或输入含敏感字段一律 fail-fast 拒绝（`profileSensitiveFieldDenied`）。
+  - `default` 方案（`profileDefaultProtected`）与当前正在激活的方案（`profileActiveProtected`）均永久禁止删除。
+  - 差异投影精确区分 `add` / `change` / `unset` / `unchanged`，覆盖方案对比当前 Store 以及 `--from <current|sourceId|profile:id>` 跨方案更新预检（HTTP `from: { profileId }` 经 `--from profile:<id>` 与实时 `current` 严格消歧）；对 `unset` 项复用有效配置解析投影真实回退状态（`validity`、`sourceLayer`、`value?`、`issues?`）。
+- **写配置自动同步与恢复隔离**：
+  - 常规插件配置写入（`plugin config set/unset/patch`）在写前先核对 `_state.json` 与当前激活方案可读有效（损坏/版本不兼容则 fail-closed 拒绝且不覆写坏文件），成功原子提交本机 Store v6 后在同一 `AW_HOME` 写锁内将受影响插件最新非敏感配置同步写回 `<activeProfileId>.json`（无剩余非敏感键时移除该插件条目）。
+  - `plugin config reset` 与 `plugin config purge` 恢复命令绝不被损坏或版本不兼容的方案/状态文件阻断：方案健康时同步更新，方案损坏时完成本机 Store 恢复/清除并附非阻塞 warning 诊断（`profileAutoSyncSkipped`），保留磁盘原坏文件不动。外部手改 Store 导致与当前激活方案偏离时，列表诚实标示 `drifted` 供显式对账。
 - **写前双阶段门禁与批量提交（`plugin-config-batch-write.ts`）**：
-  1. **Phase 1（无 ALS 基线校验）**：严格在无 ALS 覆盖状态下读取真实磁盘 `beforeStores`，合成跨插件多层联合终态 `afterStores`，执行全量 Schema、`platformOnly`、敏感字段及同源全量 `valueRef` 闭包校验（保护未被方案触碰的同源消费者）。
+  1. **Phase 1（无 ALS 基线校验）**：严格在无 ALS 覆盖状态下读取真实磁盘 `beforeStores`，按完整工作区并集语义合成跨插件多层联合终态 `afterStores`（写入目标方案全部非敏感键、清空当前 Store 中目标未设的非敏感键、完整保留全部 `sensitive: true` 密钥不变），执行全量 Schema、`platformOnly`、敏感字段及同源全量 `valueRef` 闭包校验。
   2. **Phase 2（多 Store ALS 恢复准备）**：经 `withProposedPluginConfigStores(afterStores)` 注入内存目标视图，对 Native、Generic、共享片段与共享命令包执行完整恢复准备，保留既有诊断优先级（`nativeToolSyncRequired` 优先于 `configApplyVersionMismatch` 与来源摘要漂移），冻结批量计划并经 `receipt-projection.ts` 投影公开 `previewTargets`、`previewCommandPackages`、`apply`（恢复 v3）与必填 `confirmation: Confirmation | null`。
-  3. **锁内单次提交与合并刷新**：在单一 `AW_HOME` 写锁内，每个有变更插件仅做一次 `PluginConfigEnvelopeV6` 原子 `rename` 写回（所有层均清空时安全 `unlink` 删除空配置文件，不留空 Envelope）；按共享命令包合并涉及的平台集合与 `common` 快照（最多发布 1 个新 revision，保留未触及平台快照及最近 1 代 `previousRevision`），并合并执行单次产物刷新；`--progress-jsonl`（未传 `--no-progress` 时）经 `stderr` 输出带 `protocol: 'aw.progress.v1'` 的进度帧。
-- **故障边界与幂等恢复**：写盘全部成功后若刷新部分失败，已保存 Store v6 绝不回滚，返回 `status: 'partial'` 并允许经 `aw config profile apply <id> --apply-only` 在 Store 仍匹配方案时独立重试刷新；若写盘途中受控失败（`configWrite: 'partial'`）或发生无回执强杀/断流，重跑同一 `apply` 按联合目标态预检并将待写 Store 集合与待刷新产物集合解耦，确保补写未完成插件并完整对账刷新全部受影响产物。
+  3. **锁内单次提交与合并刷新**：在单一 `AW_HOME` 写锁内，对非激活目标（`save`/`copy`/非激活 `edit`/`update` 或以 `current` 对账当前方案）仅原子写目标方案文件；对 `apply` 或修改当前激活方案的 `update`/`edit`，先按插件各做一次 `PluginConfigEnvelopeV6` 原子 `rename` 写回（所有层均清空时安全 `unlink` 删除空配置文件），再原子更新 `<id>.json` / `_state.json`，随后合并刷新受影响宿主与共享命令包（保留未触及平台快照及最近 1 代 `previousRevision`）并经 `stderr` 输出含初始 `pending` 清单与 `total` 的 `aw.progress.v1` 增量进度帧。
+- **故障边界与幂等恢复**：写盘全部成功后若刷新部分失败，已保存 Store v6 与同步后的方案绝不回滚，返回 `status: 'partial'` 并允许经 `--apply-only` 在 Store 仍匹配目标态时独立重试刷新；若写盘途中受控失败（`configWrite: 'partial'`）或发生无回执强杀/断流，重跑同一命令按真实产物对账补写并全量刷新。

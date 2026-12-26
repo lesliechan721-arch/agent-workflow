@@ -176,13 +176,14 @@ export type PublicConfigProfileApplyData = {
   confirmation: Confirmation | null;
 };
 
-export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult): CommandResult<PublicConfigProfileApplyData> {
+export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult, verb: 'apply' | 'edit' | 'update' = 'apply'): CommandResult<PublicConfigProfileApplyData> {
   const { configWrite, apply, mode, profileId, confirmation } = batch;
   const diagnostics = [...batch.blockers.map((problem) => diagnostic(problem)),
     ...batch.warnings.map((problem) => diagnostic(problem, 'warning'))];
   for (const problem of configWrite.failedPlugins) diagnostics.push(diagnostic(problem, 'error', { pluginId: problem.pluginId }));
   const nested = applyResult({ ...apply, commandResults: undefined }, diagnostics);
   const data: PublicConfigProfileApplyData = {
+    ...(batch.profile && pick(batch.profile, ['document', 'targetId', 'isActiveTarget', 'diffs', 'from', 'created'])),
     ...(batch.dryRun && { dryRun: true }),
     operationId: batch.operationId, profileId, mode, configWrite: configWrite.state,
     configWriteDetails: pick(configWrite, ['writtenPlugins', 'unchangedPlugins', 'unattemptedPlugins', 'failedPlugins']),
@@ -202,7 +203,9 @@ export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult): Comm
   const status = partial ? 'partial' : interrupted || configWrite.state === 'failed' ? 'failed'
     : batch.blockers.length ? 'blocked' : 'success';
   const nextActions: NextAction[] = [];
-  if (partial || configWrite.state === 'failed') {
+  if (verb !== 'apply' && (configWrite.state === 'partial' || configWrite.state === 'failed')) {
+    nextActions.push({ kind: 'manual', message: 'Check file permissions and repeat the original profile change with the same input.' });
+  } else if (partial || configWrite.state === 'failed') {
     const retry = configWrite.state === 'succeeded' || mode === 'apply-only';
     const flags = retry ? ['--apply-only'] : mode === 'save-only' ? ['--no-apply'] : [];
     nextActions.push({ kind: 'command', argv: ['aw', 'config', 'profile', 'apply', profileId, '--context', batch.context, ...flags],
@@ -210,7 +213,7 @@ export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult): Comm
   } else if (status === 'blocked') {
     nextActions.push({ kind: 'manual', message: diagnostics[0]!.message });
   }
-  return commandResult('config.profile.apply', data, { diagnostics, nextActions, status });
+  return commandResult(`config.profile.${verb}`, data, { diagnostics, nextActions, status });
 }
 
 function sourceImpact(value: RecordValue): RecordValue {
@@ -246,7 +249,7 @@ function reviewSkills(value: RecordValue): RecordValue {
 }
 function requirementsObservations(value: RecordValue): RecordValue { return { ...pick(value, ['code', 'blocking', 'path', 'provenance', 'command', 'capability']), message: message(value.message, String(value.code)) }; }
 
-const writeCommands = new Set(['config.profile.save', 'config.profile.edit', 'config.profile.apply', 'config.profile.delete',
+const writeCommands = new Set(['config.profile.copy', 'config.profile.update', 'config.profile.save', 'config.profile.edit', 'config.profile.apply', 'config.profile.delete',
   'source.add', 'source.update', 'source.remove', 'source.sync', 'cache.prune', 'target.set', 'target.exclude', 'target.include',
   'plugin.config.set', 'plugin.config.patch', 'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply', 'command.package.sync', 'command.package.remove',
   'dev.source.activate', 'dev.source.deactivate', 'dev.plugin.create', 'dev.plugin.remove', 'dev.plugin.build', 'dev.skill.create', 'dev.skill.export', 'dev.catalog.create', 'dev.catalog.version',
@@ -255,9 +258,13 @@ export function isPublicWrite(command: string): boolean { return writeCommands.h
 
 function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'>, r: RecordValue, diagnostics: Diagnostic[]): RecordValue {
   switch (command) {
-    case 'config.profile.list': return pick(r, ['profiles']);
-    case 'config.profile.show': return pick(r, ['id', 'name', 'description', 'status', 'diffCount', 'diffs', 'redactedFields', 'code', 'message', 'document']);
-    case 'config.profile.edit': return pick(r, ['document', 'created', 'dryRun']);
+    case 'config.profile.list': return pick(r, ['activeProfileId', 'profiles']);
+    case 'config.profile.show': return pick(r, ['id', 'name', 'description', 'status', 'active', 'isDefault', 'isImplicitDefault',
+      'pluginCount', 'changedFieldCount', 'diffs', 'redactedFields', 'invalidCode', 'invalidReason', 'document']);
+    case 'config.profile.copy': return pick(r, ['sourceId', 'document']);
+    case 'config.profile.diff': return pick(r, ['targetId', 'from', 'isActiveTarget', 'diffs']);
+    case 'config.profile.update':
+    case 'config.profile.edit': return pick(r, ['document', 'created', 'dryRun', 'targetId', 'from', 'isActiveTarget', 'diffs']);
     case 'config.profile.save': return pick(r, ['document', 'excludedSensitiveFields']);
     case 'config.profile.delete': return pick(r, ['id', 'deleted']);
     case 'self.describe': return pick(r as unknown as AwSelfDescribeResult, ['awVersion', 'coreVersion', 'capabilities', 'capabilitySetDigest']);

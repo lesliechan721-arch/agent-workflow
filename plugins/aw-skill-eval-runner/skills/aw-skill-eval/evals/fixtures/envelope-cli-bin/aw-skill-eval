@@ -1,0 +1,2 @@
+#!/usr/bin/env node
+require('./core.cjs').main('aw-skill-eval', process.argv.slice(2));

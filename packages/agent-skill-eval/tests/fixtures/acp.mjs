@@ -8,8 +8,11 @@ if (process.argv.includes('--version')) {
   console.log('fake-1');
   process.exit(0);
 }
-const [mode, trace] = process.argv[2] === '--acp' ? ['copilot'] : process.argv.slice(2);
+const [mode, trace] = process.argv[2] === '--acp' ? ['copilot']
+  : path.basename(process.argv[1]) === 'agy' ? ['acp'] : process.argv.slice(2);
 const send = (data) => {
+  if (path.basename(process.argv[1]) === 'agy')
+    writeFileSync(process.argv[1] + '.args', JSON.stringify(process.argv.slice(2)));
   if (mode === 'acp') process.stdout.write('  \r\n');
   console.log(JSON.stringify({ jsonrpc: '2.0', ...data }));
 };
@@ -79,6 +82,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   const update = (sessionUpdate, fields) =>
     send({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate, ...fields } } });
   turn++;
+  if (mode === 'acp' && params.prompt[0].text !== 'go' && params.prompt[0].text !== 'again') {
+    const text = params.prompt[0].text;
+    if (text.startsWith('/demo ') && existsSync('.agents/skills/demo/SKILL.md'))
+      update('tool_call', { toolCallId: 's', status: 'completed', rawInput: { skill: 'demo' } });
+    update('agent_message_chunk', { content: { type: 'text', text } });
+    send({ id, result: { stopReason: 'end_turn' } });
+    continue;
+  }
   if (mode.startsWith('probe')) {
     const marker = readFileSync('probe.txt', 'utf8');
     update('tool_call', { toolCallId: 'read', kind: 'read', args: { path: 'probe.txt' } });

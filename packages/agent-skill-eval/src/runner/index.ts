@@ -1,6 +1,9 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { allocateDefaultRunDir, markCache, outputLocation, pluginRoots } from './cache-paths.js';
+import { getDriverCapabilities } from '../drivers/capabilities.js';
+import { usageBatch } from '../metrics/usage-cache.js';
 import { needsPricingFetch, syncPricingCache } from '../pricing/index.js';
 import { errorCategory, optionalJson, trackProgress } from './progress.js';
 import { matching, verifySnapshot } from './resume.js';
@@ -8,14 +11,14 @@ import { checkedPath, createOrdinaryTempDir, ensure, EvalError, isPathInside, pu
 import { getDriver, driverVersion, judgeCapabilities } from '../drivers/index.js';
 import { sessionEndpoint } from '../drivers/auth.js';
 import { alignRegrade, judgeBindings, readRegradeTrial, sameExecution, regrade, assertIndependentJudges, type Grade, type GradeOptions } from '../grader/index.js';
-import { materialize } from '../materialize/index.js';
-import { preparePlan, type Plan, type PlanOptions } from '../plan/index.js';
+import { materialize, type Subject } from '../materialize/index.js';
+import { preparePlan, type Plan, type PlanInput, type PlanOptions } from '../plan/index.js';
 import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
 import { environmentRedactor } from './environment.js';
 import { freezeCases } from './files.js';
 import { checkIsolation, runTrial, type TrialRef } from './trial.js';
 import { judgeAdmission } from '../grader/structured-session.js';
-import type { EvalDryRunReportV1, EvalWarning } from '../types.js';
+import type { ConfigRoleOrigin, EvalDryRunReportV1, EvalWarning, SubjectVariantSpec } from '../types.js';
 
 function targetSkills(plan: Plan, suites: ResolvedSuite[], selected: Set<ResolvedCase>, variants: Set<string>) {
   const skills = suites.flatMap((s) =>
@@ -79,6 +82,7 @@ async function inspectSimulator(
   selected: Set<ResolvedCase>,
   strictCases: Set<ResolvedCase>,
   warnings: EvalWarning[],
+  configOrigin: ConfigRoleOrigin,
 ): Promise<EvalDryRunReportV1['userSimulator']> {
   const simulated = [...selected].filter((c) => c.interaction?.mode === 'simulated-user');
   if (!simulated.length) return;
@@ -89,7 +93,7 @@ async function inspectSimulator(
       scope, severity: 'blocking', code: 'missingUserSimulator',
       message: 'Specify --user-simulator or configure userSimulator in the plan.',
     });
-    return { judgeSafety: 'missing', blocked: true };
+    return { configOrigin, judgeSafety: 'missing', blocked: true };
   }
   const { judgeSafety, readonlyFsEnforced } = judgeCapabilities(agent.driver);
   if (agent.extraArgs !== undefined)
@@ -117,13 +121,13 @@ async function inspectSimulator(
     });
   }
   const blocked = warnings.some((w) => w.scope === scope && w.severity === 'blocking');
-  return { agent, judgeSafety, isolation: level, blocked };
+  return { configOrigin, agent, judgeSafety, isolation: level, blocked };
 }
 
-export type RunOptions = Omit<GradeOptions, 'suite' | 'concurrency'> & PlanOptions & { noPricingFetch?: boolean; pricingSource?: string };
+export type RunOptions = Omit<GradeOptions, 'suite' | 'concurrency'> & PlanOptions & { noPricingFetch?: boolean; pricingSource?: string; onOutputDir?: (dir: string) => void };
 
-export async function prepareRun(file: string, options: RunOptions) {
-  const { plan, suites, cases, warnings } = await preparePlan(file, {
+export async function prepareRun(file: PlanInput, options: RunOptions) {
+  const { plan, suites, cases, warnings, targetOrigins, defaultJudgeOrigin, simulatorOrigin } = await preparePlan(file, {
     ...options, judgeOverride: options.judgeOverride ?? options.judge,
   });
   if (options.gradeId) segment(options.gradeId);
@@ -131,14 +135,16 @@ export async function prepareRun(file: string, options: RunOptions) {
   const cells = plan.cells.filter((cell) =>
     cases.some((c) => !c.applicableVariants || c.applicableVariants.includes(cell.variant)),
   );
-  const { targets, strictCases } = await inspectTargets(plan, suites, cases, cells);
+  const inspected = await inspectTargets(plan, suites, cases, cells);
+  const { strictCases } = inspected;
+  const targets = inspected.targets.map(target => ({ ...target, configOrigin: targetOrigins.get(target.id)! }));
   const selected = new Set(
     cases.filter((c) =>
       cells.some((cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant)),
     ),
   );
-  const userSimulator = await inspectSimulator(plan, suites, selected, strictCases, warnings);
-  return { plan, suites, cases, cells, targets, strictCases, selected, warnings, userSimulator };
+  const userSimulator = await inspectSimulator(plan, suites, selected, strictCases, warnings, simulatorOrigin);
+  return { defaultJudgeOrigin, plan, suites, cases, cells, targets, strictCases, selected, warnings, userSimulator };
 }
 
 type Prepared = Awaited<ReturnType<typeof prepareRun>>;
@@ -156,9 +162,10 @@ async function fingerprint(file: string, work: Prepared, options: RunOptions) {
   };
 }
 
-export async function prepareTrials(file: string, root: string, work: Prepared, options: RunOptions) {
+export async function prepareTrials(file: string, root: string, work: Prepared, options: RunOptions, cached = false) {
   const { plan, suites, cases, cells, targets, selected } = work;
   const jobs: TrialRef[] = [];
+  let checks: EvalDryRunReportV1['capabilityChecks'];
   const config = await fingerprint(file, work, options);
   if (options.resume) {
     await verifySnapshot(root, 'plan.snapshot.json', plan);
@@ -167,6 +174,7 @@ export async function prepareTrials(file: string, root: string, work: Prepared, 
   }
   async function stageTrials(stage: string) {
     const subjects = await materialize(stage, root, { ...plan, cells }, options.signal);
+    checks = await checkInjections(work, { subjects, stage });
     for (const cell of cells) {
       const target = plan.targets.find((t) => t.id === cell.target)!;
       if (targets.find(t => t.id === target.id)?.isolation.level !== 'host-shared') continue;
@@ -198,6 +206,7 @@ export async function prepareTrials(file: string, root: string, work: Prepared, 
     await save(path.join(stage, 'suites.snapshot.json'), suites);
     await save(path.join(stage, 'run.fingerprint.json'), config);
     await save(path.join(stage, 'trials.json'), refs);
+    if (cached) await markCache(stage, 'run');
   }
   if (options.resume) {
     const temp = await createOrdinaryTempDir(await fs.realpath(os.tmpdir()), 'eval-resume-');
@@ -207,7 +216,7 @@ export async function prepareTrials(file: string, root: string, work: Prepared, 
       await fs.rm(temp, { recursive: true, force: true });
     }
   } else await publish(root, stageTrials, options.signal);
-  return jobs;
+  return { jobs, checks };
 }
 
 const trialFiles = ['live-checks.json', 'trajectory.jsonl', 'final-output.md', 'workspace-diff.json', 'workspace-diff.patch'];
@@ -277,12 +286,16 @@ export async function remainingTrials(
   return { pending, gradeOptions, ungraded };
 }
 
-export async function runPlan(file: string, out: string, options: RunOptions = {}): Promise<Grade> {
-  const root = await checkedPath(options.resume ?? out);
+export async function runPlan(file: string, out?: string, options: RunOptions = {}): Promise<Grade & { outputDir: string }> {
   ensure(!options.retryErrors || options.resume, 'retryErrors requires resume');
   const work = await prepareRun(file, options);
   const { plan, cells, targets, strictCases, warnings } = work;
-  const jobs = options.resume ? await prepareTrials(file, root, work, options) : [];
+  const destination = options.resume ?? out;
+  const { defaultOutputRoot, warning } = await runLocation(plan, destination, options.config);
+  if (warning) throw new EvalError('invalidArguments', warning.message, 2);
+  const root = destination === undefined
+    ? allocateDefaultRunDir(defaultOutputRoot!, 'run') : await checkedPath(destination);
+  const resumed = options.resume ? await prepareTrials(file, root, work, options) : undefined;
   ensure(cells.length, 'empty matrix');
   const blocker = warnings.find((w) => w.scope === 'userSimulator' && w.severity === 'blocking');
   if (blocker) throw new EvalError(blocker.code, blocker.message, blocker.code === 'missingUserSimulator' ? 2 : 1);
@@ -291,7 +304,8 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
     checkIsolation(level, strictRequested, conflictingSkills);
   }
   for (const c of strictCases) await assertIndependentJudges(c, plan, plan.grader?.judgeOverride);
-  if (!options.resume) jobs.push(...await prepareTrials(file, root, work, options));
+  const { jobs } = resumed ?? await prepareTrials(file, root, work, options, !!defaultOutputRoot);
+  if (defaultOutputRoot) options.onOutputDir?.(root);
   const { pending, gradeOptions } = await remainingTrials(root, work, options, jobs, false);
   return trackProgress(root, 'run', options.signal, async progress => {
     const versions = new Map<string, string | null>();
@@ -307,6 +321,7 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
           message: 'Pricing unavailable. Evaluation continued. Check your connection and retry pricing sync.' });
       }
     }
+    const samples = usageBatch(options);
     let next = 0;
     let consecutive = 0;
     let lastCode: string | undefined;
@@ -319,7 +334,7 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
         const target = plan.targets.find(t => t.id === cell.target)!;
         const info = targets.find(t => t.id === target.id)!;
         const meta = await runTrial(root, c, job, target, info.isolation.level, versions.get(target.id)!,
-          plan.userSimulator, options.signal, info.effectiveEndpoint.channel, retry);
+          plan.userSimulator, options.signal, info.effectiveEndpoint.channel, retry, samples.record);
         const code = meta.status === 'error' ? errorCategory(meta.diagnostics) : undefined;
         consecutive = !code ? 0 : lastCode === code ? consecutive + 1 : 1;
         lastCode = code;
@@ -328,11 +343,75 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
       }
     }
     const results = await Promise.allSettled(Array.from({ length: Math.min(plan.concurrency!, pending.length) }, worker));
+    await samples.flush();
     for (const r of results) if (r.status === 'rejected') throw r.reason;
     options.signal?.throwIfAborted();
     if (stopDispatching) throw new EvalError('failFastTriggered',
       'Repeated trial errors. Check the provider, then use --resume with --retry-errors.', 1);
     const grade = await regrade(root, gradeOptions);
-    return warnings.length ? { ...grade, warnings } : grade;
+    return { ...grade, outputDir: root, ...(warnings.length && { warnings }) };
   }, options.resume ? pending.map(({ job }) => job.trialPath) : undefined);
+}
+
+export function runLocation(plan: Plan, out: string | undefined, config?: string) {
+  return outputLocation(out, pluginRoots(plan), config);
+}
+
+export function excludesSkill(subject: SubjectVariantSpec, skill: string): boolean {
+  return subject.kind === 'none' || (subject.kind === 'aw-plugins' && !!subject.ablateSkills?.includes(skill));
+}
+
+export async function checkInjections(work: Prepared, materialized?: { subjects: Map<string, Subject>; stage: string }) {
+  const checks: NonNullable<EvalDryRunReportV1['capabilityChecks']>[number][] = [];
+  const { plan, cells, cases, warnings } = work;
+  for (const cell of cells) {
+    const { subject } = plan.variants.find(v => v.id === cell.variant)!;
+    const actual = materialized?.subjects.get(cell.id);
+    ensure(!materialized || actual, 'missing materialized subject');
+    const caps = getDriverCapabilities(plan.targets.find(t => t.id === cell.target)!.agent);
+    const local = new Set<string>();
+    let instructions = actual?.instructions;
+    if (subject.kind === 'skill-dirs') {
+      const rules: string[] = [];
+      const dirs = actual && materialized
+        ? actual.skills.map(dir => path.join(materialized.stage, actual.path, 'workspace', dir)) : subject.dirs;
+      for (const dir of dirs) {
+        if ((await fs.stat(await safePath(dir, 'SKILL.md')).catch(() => undefined))?.isFile()) local.add(path.basename(dir));
+        const file = await safePath(dir, '.aw-instructions.md');
+        const text = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (text) rules.push(text);
+      }
+      if (rules.length) {
+        instructions = rules.join('\n');
+        if (actual) actual.instructions = instructions;
+      }
+    }
+    const pending = subject.kind === 'aw-plugins' && !actual;
+    const applicability = instructions ? 'verified-applicable'
+      : pending && subject.runtimeMode !== 'offline-export' ? 'pending-materialization' : 'excluded';
+    const supported = caps.instructionsInjection !== 'unsupported';
+    checks.push({ cellId: cell.id, kind: 'instructions', applicability, supported });
+    if (!supported && applicability !== 'excluded') warnings.push({
+      scope: 'target', ref: cell.id, code: 'instructionsUnsupported', severity: 'warn',
+      message: 'This driver cannot inject instructions. Choose a compatible driver or review the impact.',
+    });
+    for (const { explicitSkill, caseKey, applicableVariants } of cases) {
+      if (!explicitSkill || (applicableVariants && !applicableVariants.includes(cell.variant))) continue;
+      const excluded = excludesSkill(subject, explicitSkill);
+      const found = subject.kind === 'skill-dirs' ? local.has(explicitSkill)
+        : actual?.skills.some(dir => path.basename(dir) === explicitSkill);
+      const supported = caps.explicitSkillInjection !== 'unsupported';
+      checks.push({ cellId: cell.id, caseKey, kind: 'explicitSkill', supported,
+        applicability: excluded ? 'excluded' : pending ? 'pending-materialization' : 'verified-applicable' });
+      if (!excluded && (!supported || (!pending && !found))) {
+        const message = !supported ? 'Choose a driver supporting explicit skill invocation.'
+          : 'Explicit skill missing. Include the requested skill or explicitly ablate it.';
+        if (actual) throw new EvalError('explicitSkillUnsupported', cell.id + ' / ' + caseKey + ': ' + message, 2);
+        warnings.push({ scope: 'target', ref: cell.id + '/' + caseKey, code: 'explicitSkillUnsupported', severity: 'blocking', message });
+      }
+    }
+  }
+  return checks;
 }

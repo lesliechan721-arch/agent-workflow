@@ -466,18 +466,21 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     expect(patchPluginConfig).not.toHaveBeenCalled();
 
     // Switch adapter from 'plugin' to 'codex' -> `options` is hidden and its draft/error MUST be cleared
-    const adapterSelect = screen.getByLabelText(/^adapter/i) as HTMLSelectElement;
-    fireEvent.change(adapterSelect, { target: { value: 'codex' } });
+    const chooseAdapter = (name: string) => {
+      fireEvent.click(screen.getByRole('combobox', { name: /^adapter/i }));
+      fireEvent.click(screen.getByRole('option', { name }));
+    };
+    chooseAdapter('codex');
     expect(screen.queryByLabelText(/执行器选项 Key/i)).toBeNull();
     expect(screen.queryByText(/Key cannot be empty/i)).toBeNull();
 
     // Switch back to 'plugin' temporarily -> stale `options` draft MUST NOT resurrect
-    fireEvent.change(adapterSelect, { target: { value: 'plugin' } });
+    chooseAdapter('已安装插件');
     expect(screen.queryByLabelText(/执行器选项 Key/i)).toBeNull();
     expect(screen.queryByText(/Key cannot be empty/i)).toBeNull();
 
     // Switch to 'codex' and Save only -> succeeds with clean payload and no ghost errors
-    fireEvent.change(adapterSelect, { target: { value: 'codex' } });
+    chooseAdapter('codex');
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));

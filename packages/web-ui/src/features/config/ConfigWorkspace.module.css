@@ -25,7 +25,7 @@
   overflow-y: auto;
 }
 
-.rail > p, .rail small, .save, .recommend, .preview, .difference small {
+.rail > p, .rail small, .save, .recommend {
   font-size: var(--text-meta);
   color: var(--muted);
 }
@@ -52,7 +52,7 @@
 .layer > span { margin-left: 7px; vertical-align: middle; }
 .layer > span + small { color: var(--accent); }
 .editor { min-width: 0; }
-.editorNav, .between, .save, .toolbar, .receiptActions {
+.editorNav, .save, .toolbar, .receiptActions {
   display: flex;
   gap: 8px;
   align-items: center;
@@ -81,18 +81,42 @@
 }
 
 .json textarea[aria-invalid="true"] { border-color: var(--danger); }
-.recommend { background: var(--sidebar-bg); border-radius: 9px; padding: 11px 14px; overflow-wrap: anywhere; }
-.recommend p, .preview p { margin: 5px 0 0; }
-.recommend svg { vertical-align: middle; }
-.recommend .between > * { min-width: 0; }
-.choices { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
-.choices button { font-family: var(--font-mono); white-space: normal; text-align: left; padding-inline: 0; }
-.choices button:hover { text-decoration: underline; text-underline-offset: 3px; }
-.recommend:has(.preview) { background: var(--accent-soft); }
-.preview { color: var(--accent-press); border-radius: 10px; padding: 4px 2px; }
-.preview strong { font-size: var(--text-body); font-weight: 600; }
-.preview :global(.btn) { min-height: 29px; }
-.preview :global(.seg-btn) { white-space: normal; overflow-wrap: anywhere; }
+.copyMenu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 1000;
+  padding: 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 32px #141a1726;
+  overflow-wrap: anywhere;
+}
+.copyMenu button, .copyMenu small { display: block; width: 100%; text-align: left; padding: 8px 10px; }
+.copyMenu button { border-radius: 8px; }
+.copyMenu button:last-of-type { color: var(--accent-press); font-weight: 500; }
+.copyMenu button:enabled:is(:focus, :hover) { background: var(--accent-soft); }
+.copyMenu small { color: var(--muted); }
+
+.recommend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.recommend [role="combobox"] {
+  max-width: calc(100% - 40px);
+  color: var(--accent-press);
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+.recommend .textAction { width: 28px; min-height: 28px; justify-content: center; }
 
 .save {
   position: sticky;
@@ -111,21 +135,6 @@
   padding-bottom: 6px;
   border-bottom: 1px solid var(--line);
 }
-
-.reviewItem {
-  display: grid;
-  grid-template-columns: 100px minmax(0, 1fr);
-  align-items: baseline;
-  gap: 6px 12px;
-  padding: 9px 0;
-}
-
-.reviewItem + .reviewItem { border-top: 1px solid var(--line); }
-.reviewItem > span, .difference > span { min-width: 0; }
-.difference { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: baseline; }
-.difference > span:first-child { color: var(--muted); }
-.difference > span:last-child { color: var(--accent-press); font-weight: 500; }
-.difference small { display: block; margin-top: 3px; font-weight: 400; }
 
 @media (min-width: 1121px) and (max-height: 940px) {
   .workspace { padding: 16px 0 18px; }
@@ -161,8 +170,6 @@
 @media (max-width: 560px) {
   .toolbar { gap: 4px; }
   .toolbar :global(.btn) { padding-inline: 8px; }
-  .reviewItem { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .reviewItem > span:first-child { font-weight: 600; }
 }
 
 /* Underline Section Navigation (zero pill walls) */
@@ -265,7 +272,7 @@
 .settingRow, .settingRowStacked { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
 .settingRow { align-content: start; }
 .settingRow .settingControl, .settingRow .settingControl > * { width: 100%; }
-.settingRow :global(.seg-btn) { flex: 1; white-space: normal; overflow-wrap: anywhere; }
+.settingRow :global(.seg-btn) { flex: 1 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .settingRow .settingTitle, .settingRowStacked .settingTitle { font-size: var(--text-meta); }
 @media (min-width: 1121px) and (max-height: 940px) { .settingList { row-gap: 12px; } }
 @media (max-width: 1120px) { .settingList { row-gap: 13px; } }
@@ -466,12 +473,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-}
-
-.presetQuickRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
 }
 
 .toggleOpt {
@@ -888,4 +889,12 @@
   font-weight: 600;
   color: var(--ink);
   font-family: var(--font-mono);
+}
+
+.saveSummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

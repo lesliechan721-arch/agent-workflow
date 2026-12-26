@@ -71,7 +71,7 @@ export type EvalMaterializeDataV1 = EvalMaterializeBaseData & (
 );
 
 const errors = {
-  invalidArguments: 'Check the platform, plugins and new output directory.',
+  invalidArguments: 'Select a supported platform, valid plugin and Skill names, and a new --out directory.',
   invalidConfig: 'Check the Workspace and non-sensitive overrides keyed by plugin name.',
   sensitiveConfigRejected: 'Sensitive configuration cannot be used for evaluation.',
   ablationTargetMissing: 'An ablation target was not produced by the selected profile.',
@@ -82,23 +82,18 @@ const errors = {
 
 type Failure = keyof typeof errors;
 
-function failure(code: Failure): CommandResult<EvalMaterializeDataV1> {
+class OutputPathError extends Error {}
+
+function failure(code: Failure, message = errors[code]): CommandResult<EvalMaterializeDataV1> {
   const blocked = ['invalidConfig', 'sensitiveConfigRejected', 'ablationTargetMissing'].includes(code);
   return commandResult<EvalMaterializeDataV1>('dev.eval.materialize', {}, {
-    status: blocked ? 'blocked' : 'failed', diagnostics: [{ code, severity: 'error', message: errors[code] }],
+    status: blocked ? 'blocked' : 'failed', diagnostics: [{ code, severity: 'error', message }],
   });
 }
 
 async function assertNewOutput(target: string, cwd: string, workspaceRoot: string, env: NodeJS.ProcessEnv): Promise<void> {
   const root = path.parse(target).root;
   const segments = target.slice(root.length).split(path.sep).filter(Boolean);
-  const protectedRoots = [workspaceRoot, cwd, resolveAwHome(env),
-    ...PLATFORM_TARGETS.map((platform) => resolvePlatformConfigRoot(platform, { cwd, env }))];
-  const canonical = await canonicalizePathThroughExistingAncestor(target);
-  const roots = await Promise.all(protectedRoots.map(dir => canonicalizePathThroughExistingAncestor(dir)));
-  if (segments.length < 2 || roots.some(dir => isPathInside(dir, canonical) || isPathInside(canonical, dir))) {
-    throw new Error('Unsafe output directory.');
-  }
   let current = root;
   for (const part of segments) {
     current = path.join(current, part);
@@ -107,7 +102,16 @@ async function assertNewOutput(target: string, cwd: string, workspaceRoot: strin
       return null;
     });
     if (!stat) break;
-    if (!stat.isDirectory() || stat.isSymbolicLink() || current === target) throw new Error('Unsafe output path.');
+    if (stat.isSymbolicLink() || (!stat.isDirectory() && current !== target))
+      throw new OutputPathError('--out crosses a symlink or non-directory. Use a real directory path such as /private/tmp.');
+    if (current === target) throw new OutputPathError('--out already exists. Choose a new path that does not exist.');
+  }
+  const protectedRoots = [workspaceRoot, cwd, resolveAwHome(env),
+    ...PLATFORM_TARGETS.map((platform) => resolvePlatformConfigRoot(platform, { cwd, env }))];
+  const canonical = await canonicalizePathThroughExistingAncestor(target);
+  const roots = await Promise.all(protectedRoots.map(dir => canonicalizePathThroughExistingAncestor(dir)));
+  if (segments.length < 2 || roots.some(dir => isPathInside(dir, canonical) || isPathInside(canonical, dir))) {
+    throw new OutputPathError('Choose a new --out directory at least two levels deep, outside the plugin workspace, current directory, AW_HOME and platform configuration roots.');
   }
 }
 
@@ -354,6 +358,7 @@ export async function materializeEval(options: EvalMaterializeOptions, cwd: stri
     created.length = 0;
     return commandResult('dev.eval.materialize', data);
   } catch (error) {
+    if (error instanceof OutputPathError) return failure('invalidArguments', error.message);
     return failure(error instanceof SensitiveConfigError ? 'sensitiveConfigRejected' : errorCode);
   } finally {
     await Promise.all(prepared.map((bundle) => bundle.cleanup()));

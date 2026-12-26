@@ -115,7 +115,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     );
 
     // Step 1 -> select generic -> Step 2
-    fireEvent.click(screen.getByRole('button', { name: /Generic output/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Shared skills and commands/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByText('Step 2 of 2');
 
@@ -1015,7 +1015,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     // Only uncheck autoCheck and submit -> MUST omit both ref and defaultRef!
     const autoCheckBox = within(dialog).getByLabelText(/Enable automatic update checks/i);
     fireEvent.click(autoCheckBox);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview & save' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Check & save' }));
 
     expect(onRequestSourceMutation).toHaveBeenCalledTimes(1);
     const req = onRequestSourceMutation.mock.calls[0]?.[0] as Record<string, unknown>;

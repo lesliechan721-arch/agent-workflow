@@ -253,7 +253,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     // User clicks manual "Preview again" on A -> starts aPreview2
     previewLifecycle.mockReturnValueOnce(aPreview2.promise);
-    fireEvent.click(screen.getByRole('button', { name: 'Preview again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     expect(previewLifecycle).toHaveBeenCalledTimes(3);
     const retrySignal = previewLifecycle.mock.lastCall?.[1];
     expect(retrySignal?.aborted).toBe(false);
@@ -374,7 +374,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     });
     await waitFor(() => {
       expect(screen.queryByText('Completed')).toBeNull();
-      expect(screen.getByText('Running read-only preview…')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Checking…' }).matches(':disabled')).toBeTruthy();
     });
   });
 
@@ -1121,7 +1121,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add plugin source' }));
     fireEvent.change(screen.getByLabelText('Source ID'), { target: { value: 'my-git' } });
     fireEvent.change(screen.getByLabelText('Git URL'), { target: { value: 'https://example.com/cat.git' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Preview & add' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check & add' }));
     expect(onRequestSourceMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'add',
@@ -1137,7 +1137,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     const refInput = screen.getByLabelText(/Branch or tag/i) as HTMLInputElement;
     expect(refInput.value).toBe('main');
     fireEvent.change(refInput, { target: { value: '' } });
-    fireEvent.click(screen.getByRole('button', { name: /Preview & save/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Check & save/i }));
     expect(onRequestSourceMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'update',

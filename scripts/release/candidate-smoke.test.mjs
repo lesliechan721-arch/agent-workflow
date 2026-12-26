@@ -153,10 +153,10 @@ test('installed entrypoints require a successful JSON version result matching th
   const forwardedRoot = path.join(installed, 'aw', 'node_modules', names[1]);
   const writeEngine = (root, version, supportsCompare = true) => fs.writeFile(path.join(root, 'bin.js'), [
     '#!/usr/bin/env node',
-    'const commands = ["cases validate","drivers inspect","doctor","run","report","regrade","compare"];',
+    'const commands = ["cases validate","drivers inspect","doctor","run","report","regrade","runs clean","compare"];',
     `if (process.argv.at(-2) === "compare" && !${supportsCompare}) commands.pop();`,
     `console.log(JSON.stringify(process.argv.includes('--help') ? { commands } : ${JSON.stringify({
-      name: names[1], version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
+      name: names[1], version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'],
     })}));`,
   ].join('\n'));
   await writeEngine(evalRoot, manifest.version);

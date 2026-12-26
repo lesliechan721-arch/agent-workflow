@@ -1,3 +1,4 @@
+import { reportPackageProgress } from '../output/model.js';
 import path from 'node:path';
 import { bindReviewedAuthorScripts } from '../utils/plugin-scripts.js';
 import { unitActionId, type ActionGraph, type ActionNode } from './action-planner.js';
@@ -9,7 +10,7 @@ import type { RecoveryStatus } from './world-observer.js';
 import type { RebuildReceiptJson } from '../output/command-receipt.js';
 import { recordPreparedGrokProjectRetirement, bindReviewedMarketplaceBatches } from '../commands/rebuild-integration.js';
 import { prepareGrokRetirementProof, type CodexActivationMigration } from '../commands/rebuild-platform-integration.js';
-import { nativeOperationWriteResources, runWithInventoryReadAdmission, type RebuildCommandRuntime } from '../commands/rebuild-command.js';
+import { nativeOperationWriteResources, runWithInventoryReadAdmission, type RebuildCommandRuntime, type InstallTargetState } from '../commands/rebuild-command.js';
 import { commandPackageProviderSatisfied } from '../commands/lifecycle-command-package.js';
 import type { CommandProducerResult } from '../types.js';
 import { awHomeMutationEpoch, isActiveAwHomeMutationToken, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
@@ -400,7 +401,7 @@ export async function executeJointInstall(options: {
   const pending = new Map<PackageTarget, Promise<CommandProducerResult[]>>();
   const packageFailed = (entry: PackageTarget) => produced.get(entry)?.every(commandPackageProviderSatisfied) === false;
   const blockers = new Map<string, RecoveryDiagnostic>();
-  const states = new Map<string, { target: RecoveryTarget; group: InstallGroup; value: 'waiting' | 'running' | 'completed' }>();
+  const states = new Map<string, { target: RecoveryTarget; group: InstallGroup; value: 'waiting' | InstallTargetState }>();
   for (const group of groups) for (const target of group.targets) {
     states.set(positionKey(target), { target, group, value: 'waiting' });
   }
@@ -410,12 +411,12 @@ export async function executeJointInstall(options: {
     let completed = 0;
     let waitingForDependencies = 0;
     for (const state of states.values()) {
-      if (state.value === 'running') { running++; continue; }
-      if (state.value === 'completed') { completed++; continue; }
+      if (state.value === 'running' || state.value === 'verifying') { running++; continue; }
+      if (state.value !== 'waiting') { completed++; continue; }
       const { group, target } = state;
       const waitingForProvider = group.providerPositions.get(target)?.some((position) => {
         const provider = states.get(positionKey(position));
-        return provider && provider !== state && provider.value !== 'completed';
+        return provider && provider !== state && ['waiting', 'running', 'verifying'].includes(provider.value);
       });
       const waitingForProducer = entries.some((entry) => consumesPackage(target, entry)
         && !packageOwners.get(entry)?.includes(group) && !produced.has(entry));
@@ -425,23 +426,25 @@ export async function executeJointInstall(options: {
       waiting: states.size - running - completed - waitingForDependencies }); }
     catch { /* A progress display cannot change the outcome. */ }
   };
-  const state = (target: Position, value: 'running' | 'completed') => {
+  const state = (target: Position, value: InstallTargetState, reasonCode?: string) => {
     const previous = states.get(positionKey(target));
-    if (previous && previous.value !== value) {
+    if (previous && previous.value !== value && (['waiting', 'running', 'verifying'].includes(previous.value)
+      || value === 'failed' && previous.value !== 'skipped')) {
       previous.value = value;
       report();
       try {
-        options.runtime.onInstallTargetState?.({ pluginId: target.pluginId, platform: target.agent, scope: target.scope }, value);
+        options.runtime.onInstallTargetState?.({ pluginId: target.pluginId, platform: target.agent, scope: target.scope }, value, reasonCode);
       } catch { /* Progress observers cannot change execution. */ }
     }
   };
   const runtime: RebuildCommandRuntime = { ...options.runtime, signal, installAdmission: admission,
-    onInstallTargetState: (identity, value) => {
-      if (identity.pluginId) state({ pluginId: identity.pluginId, agent: identity.platform, scope: identity.scope }, value);
+    onInstallTargetState: (identity, value, reasonCode) => {
+      if (identity.pluginId) state({ pluginId: identity.pluginId, agent: identity.platform, scope: identity.scope }, value, reasonCode);
     } };
   function blockPackage(entry: PackageTarget, code: string): CommandProducerResult[] {
     const previous = produced.get(entry);
     if (previous) return previous;
+    reportPackageProgress(options.runtime.reporter, entry.pluginId, 'skipped', code);
     const records = packages!.blocked(entry.pluginId, entry.scope, code, entry.packageId);
     produced.set(entry, records);
     report();
@@ -478,15 +481,24 @@ export async function executeJointInstall(options: {
       if (!node || node.scope !== entry.scope || node.action !== (entry.keepRevision ? 'keep-revision' : 'sync')) {
         return blockPackage(entry, 'operationPlanStale');
       }
+      // Config package hooks publish directly, without the lifecycle producer.
+      const reporter = options.runtime.configApply ? options.runtime.reporter : undefined;
       try {
+        reportPackageProgress(reporter, entry.pluginId, 'start');
         const records = await packages!.execute(entry.pluginId, entry.scope, token, entry.packageId);
+        const failure = records.find(record => record.state !== 'completed');
+        if (!records.length || failure) reportPackageProgress(reporter, entry.pluginId, 'failure',
+          failure?.errors[0]?.code ?? 'commandPackageApplyFailed');
+        else reportPackageProgress(reporter, entry.pluginId, 'success');
         if (!records.length) return blockPackage(entry, 'commandPackageApplyFailed');
         produced.set(entry, records);
         report();
         return records;
       } catch (error) {
         const code = recoveryInterruptionCode(error, signal);
-        const records = blockPackage(entry, code ?? readSafeOperationError(error)?.code ?? 'commandPackageApplyFailed');
+        const reason = code ?? readSafeOperationError(error)?.code ?? 'commandPackageApplyFailed';
+        reportPackageProgress(reporter, entry.pluginId, 'failure', reason);
+        const records = blockPackage(entry, reason);
         if (code) {
           stop.abort(error);
           throw error;
@@ -622,7 +634,7 @@ export async function executeJointInstall(options: {
       for (const target of receipt.targetResults) {
         failed.add(positionKey(target));
         target.blockers.push(diagnostic);
-        state(target, 'completed');
+        state(target, 'skipped', code);
       }
       receipts.set(group, receipt);
     };
@@ -694,6 +706,9 @@ export async function executeJointInstall(options: {
             target.blockers.push({ code: 'commandPackageProviderNotSatisfied', message: '所需托管命令包未完成。' });
           }
         }
+        for (const target of group.targets) {
+          if (target.blockers.length) state(target, 'skipped', target.blockers[0]!.code);
+        }
         const child = group.child;
         if (!child) {
           for (const entry of group.packages) {
@@ -760,7 +775,10 @@ export async function executeJointInstall(options: {
             if (target.execution === 'failed') target.execution = 'not-run';
           }
           if (target.blockers.length || !['applied', 'no-op'].includes(target.execution)) failed.add(positionKey(target));
-          state(target, 'completed');
+          const reason = target.blockers[0]?.code ?? receipt.blockers[0]?.code;
+          if (target.execution === 'not-run') state(target, 'skipped', reason ?? 'dependencyApplyFailed');
+          else if (failed.has(positionKey(target))) state(target, 'failed', reason ?? 'targetApplyFailed');
+          else state(target, target.execution === 'no-op' ? 'unchanged' : 'completed');
         }
         // A child may skip its native callback (preflight failure or a healthy wider provider).
         for (const entry of group.packages) {
@@ -808,7 +826,7 @@ export async function executeJointInstall(options: {
       receipt.errors = [ { code, message: code } ];
       receipt.targetResults = structuredClone(group.targets);
       for (const target of receipt.targetResults) {
-        const running = states.get(positionKey(target))?.value === 'running';
+        const running = ['running', 'verifying'].includes(states.get(positionKey(target))?.value ?? '');
         target.execution = running ? 'partial' : 'not-run';
         target.observation = 'unknown';
         if (running) target.content = 'unknown';

@@ -41,6 +41,7 @@ export function PluginWorkspacePage(props: Props) {
   const [visited, setVisited] = useState(false);
   const [count, setCount] = useState(0);
   const [location, setLocation] = useState<'user' | 'project'>();
+  const syncRequested = useRef(destination === 'sync');
   const tabs = useRef<HTMLDivElement>(null);
   const page = useRef<HTMLElement>(null);
   const id = useId();
@@ -68,6 +69,13 @@ export function PluginWorkspacePage(props: Props) {
       .find(s => s.item.pluginId === pluginId) : entry;
   const failed = !!props.loadError || (!!current && !detail);
   const ready = !!(detail && summary && !failed);
+  useEffect(() => {
+    if (!syncRequested.current || !ready || !summary) return;
+    syncRequested.current = false;
+    if (!summary.installedAny || summary.cleanup || summary.visualState === 'unknown') return;
+    onOperation({ kind: 'lifecycle', level: 'L1', title: m.confirmSyncTitle, summary: summary.displayName,
+      request: { ...contextRefToQuery(activeContext), action: 'sync', plugins: [pluginId] } });
+  }, [ready, summary, onOperation, activeContext, pluginId, m]);
   const configurable = ready && !!show?.data.config?.available;
   const configOpen = configurable && tab === 1;
   useEffect(() => { if (configOpen) setVisited(true); }, [configOpen]);
@@ -131,11 +139,9 @@ export function PluginWorkspacePage(props: Props) {
           <AgentDeliveries apiClient={apiClient} activeContext={activeContext} locale={locale} summary={summary}
             location={selected} onOperation={onOperation} />}
         <DependencyGraph summary={summary} summaries={summaries} locale={locale} onOpen={props.onOpen} />
-        <details className={styles.disclose}>
-          <summary>{m.techDetails}<Icon name="chevronDown" size="sm" /></summary>
+        <TechnicalDetails locale={locale} summary={m.techDetails} value={status}>
           <p>{pluginId}</p>
-          <pre className={styles.json}>{JSON.stringify(status, null, 2)}</pre>
-        </details>
+        </TechnicalDetails>
         {!!detail.commands?.length && <details className={styles.disclose}>
           <summary>{m.cliCommandsTitle}<Icon name="chevronDown" size="sm" /></summary>
           <RecommendedCommands commands={detail.commands} locale={locale} onCopyText={props.onCopyText} />
@@ -146,7 +152,7 @@ export function PluginWorkspacePage(props: Props) {
       {(visited || configOpen) && <ConfigWorkspace pluginId={pluginId} sourceId={sourceId} pluginName={pluginName}
         pluginKind={pluginKind} pluginDisplayName={displayName} apiClient={apiClient} locale={locale}
         activeContext={activeContext} targets={props.targets} resetSignal={props.resetSignal}
-        onBack={onBack} onSaved={props.onSaved} onRefreshPlugins={onRefreshPlugins}
+        onBack={onBack} activeProfileName={props.activeProfileName} onSaved={props.onSaved} onRefreshPlugins={onRefreshPlugins}
         onChangeCount={setCount} onBusyChange={props.onBusyChange} onDirtyChange={props.onDirtyChange} />}
     </div>
   </section>;

@@ -1,16 +1,21 @@
 import { resolveAcpPreset, validModel } from '../validate.js';
-import { ensure, EvalError } from '../common.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { getDriverCapabilities } from './capabilities.js';
+import { ensure, EvalError, safePath } from '../common.js';
 import type { ConfiguredAcpPresetId, EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
 import { redactor } from '../runner/environment.js';
 import { connect } from './process.js';
 import { pendingSkills, usage } from './events.js';
 
 export const acpCommands = {
-  agy: ['agy', 'acp'],
+  // Isolate user plugins while keeping project skills. AGY can still expose application builtins.
+  agy: ['agy', 'acp', '--include-default-customizations=false', '--disable-telemetry'],
   opencode: ['opencode', 'acp'],
   copilot: ['copilot', '--acp', '--no-auto-update', '--disable-builtin-mcps', '--no-custom-instructions'],
 } as const satisfies Record<ConfiguredAcpPresetId, readonly string[]>;
 
+export type AcpSelect = (configId: string, value: string) => Promise<unknown>;
 type ConfigOption = { category?: string; id?: string; currentValue?: unknown };
 
 function confirmedModel(reply: {
@@ -30,10 +35,19 @@ function confirmedModel(reply: {
 // (permissions in particular) may interleave with its notifications.
 export async function acpSession(
   request: EvalSessionRequest,
-  onOpened?: (data: unknown) => void,
+  onOpened?: (data: unknown, select: AcpSelect) => Promise<void>,
 ): Promise<EvalSession> {
   const scrub = request.scrub ?? redactor();
   const preset = resolveAcpPreset(request);
+  const profile = getDriverCapabilities({ driver: 'acp', acpPreset: preset });
+  if (profile.instructionsInjection === 'native' && request.instructions && request.sandbox !== 'read-only' &&
+      (!request.toolPolicy || request.toolPolicy === 'default')) {
+    const home = request.isolation?.trialHomeDir;
+    ensure(home && home === request.env.HOME, 'isolated AGY home');
+    const file = await safePath(home, '.gemini/AGENTS.md');
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await fs.writeFile(file, request.instructions, { flag: 'wx', mode: 0o600 });
+  }
   const command = preset === 'custom' ? request.acpCommand : acpCommands[preset];
   ensure(command?.length, 'custom ACP command');
   const shared = preset === 'custom' ||
@@ -99,18 +113,19 @@ export async function acpSession(
     const opened = await rpc('session/new', { cwd: request.cwd, mcpServers: [] });
     const sessionId = opened.sessionId;
     ensure(typeof sessionId === 'string' && sessionId, 'ACP sessionId');
-    onOpened?.(opened);
+    const select = (configId: string, value: string) => rpc('session/set_config_option', { sessionId, configId, value });
+    await onOpened?.(opened, select);
     let model = confirmedModel(opened);
     let configOptions: ConfigOption[] | undefined = opened.configOptions;
     for (const [category, value] of [
       ['model', request.model],
       ['thought_level', request.effort],
-    ]) {
+    ] as const) {
       const option = configOptions?.find((o) => o.category === category);
       if (!value || option?.currentValue === value || (category === 'model' && model === value)) continue;
       if (!option && category !== 'model') throw new EvalError('unsupportedEffort');
       const reply = option
-        ? await rpc('session/set_config_option', { sessionId, configId: option.id, value })
+        ? await select(option.id ?? category, value)
         : await rpc('session/set_model', { sessionId, modelId: value });
       if (category === 'model' && Array.isArray(reply.configOptions)) configOptions = reply.configOptions;
       // Acknowledging a setter is not an observation of the active model.
@@ -128,8 +143,8 @@ export async function acpSession(
       sessionId,
       runtimeCapabilities: {
         actualIsolation: shared ? 'host-shared' : 'strict',
-        actualJudgeSafety: 'advisory',
-        readonlyFsEnforced: 'none',
+        actualJudgeSafety: profile.judgeSafety,
+        readonlyFsEnforced: profile.readonlyFsEnforced,
         toolTrace: 'complete',
         skillLoadObservability: 'complete',
         model,

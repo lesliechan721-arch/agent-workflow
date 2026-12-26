@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// TEST DOUBLE: masks host-injected `aw-skill-eval` shim for dev-workflow eval soft-degradation cases.
+process.stderr.write('aw-skill-eval is not installed in this project environment.\n');
+process.exit(127);

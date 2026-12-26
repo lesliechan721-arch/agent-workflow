@@ -20,6 +20,8 @@ function cli(args: string[], exit = 0, json = true, env: NodeJS.ProcessEnv = {})
       encoding: 'utf8',
       cwd: root,
       env: {
+        LOCALAPPDATA: path.join(root, 'local'),
+        XDG_CACHE_HOME: path.join(root, 'cache'),
         CLAUDE_CONFIG_DIR: path.join(root, '.claude'),
         PATH: process.env.PATH,
         SystemRoot: process.env.SystemRoot,
@@ -218,8 +220,8 @@ it('checks real judge isolation before authorizing up to twenty offline calls', 
   });
   expect(safe.humanSummary).toBe(cli(argv, 0, false));
   expect(safe.humanSummary).toMatch(/不重跑被测模型/);
-  expect(safe.humanSummary).toMatch(/最多重新评分 20 次/);
-  expect(safe.humanSummary).toContain('自动跳过');
+  expect(safe.humanSummary).toMatch(/最多评分 20 次/);
+  expect(safe.humanSummary).toContain('可跳过评分');
   expect(safe.humanSummary).not.toMatch(/跳过\s*\d+|aw\.eval|\[\]|maxJudgeCalls/);
   await update(21, false);
   const over = cli([...argv, '--suite', suite]);
@@ -228,8 +230,8 @@ it('checks real judge isolation before authorizing up to twenty offline calls', 
     canAutoAuthorizeForExplicitUserRequest: false,
     blockingReasons: ['invocationLimitExceeded'],
   });
-  expect(over.humanSummary).not.toContain('自动跳过');
-  expect(over.humanSummary).toMatch(/最多重新评分 21 次/);
+  expect(over.humanSummary).not.toContain('可跳过评分');
+  expect(over.humanSummary).toMatch(/最多评分 21 次/);
   for (const option of ['--allow-partial', '--allow-unrestricted-judge'])
     expect(cli([...argv, option]).canAutoAuthorizeForExplicitUserRequest).toBe(false);
   await fs.mkdir(path.join(root, '.claude'));
@@ -286,14 +288,19 @@ it('prints exactly the run decision card and discloses the effective tier, costs
   expect(report.humanSummary).not.toMatch(
     /aw\.eval|\[\]|targetTier|blockingReasons|estimatedCalls|sideEffects|输出到/,
   );
-  expect(report.humanSummary).toMatch(/fast.*quick/);
+  expect(report).toMatchObject({
+    targets: [{ id: 'quick', configOrigin: 'cli-override' }], defaultOutputRoot: expect.any(String),
+    estimate: { basis: 'insufficient-history' },
+  });
+  expect(report.humanSummary).toMatch(/codex.*high/);
   expect(report.humanSummary).toContain('strong');
-  expect(report.humanSummary).toContain('10 次被测');
+  expect(report.humanSummary).toContain('被测最多 10 轮');
   await write(11);
   const out = path.join(root, 'results');
   const over = cli([...argv, '--out', out]);
   expect(over).toMatchObject({ outputDir: out, blockingReasons: ['invocationLimitExceeded'] });
-  expect(over.humanSummary).toContain(out);
+  expect(over).not.toHaveProperty('defaultOutputRoot');
+  expect(over.humanSummary).toContain('合计上限 11 轮');
   expect(over.humanSummary).toContain('需要确认');
   await expect(fs.stat(out)).rejects.toMatchObject({ code: 'ENOENT' });
   for (const flags of [

@@ -85,7 +85,10 @@ function makeConfigResponse(overrides?: {
 describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save&Apply, sensitive 3-state, async suggestions, corrupt store)', () => {
   afterEach(() => cleanup());
 
-  it('preserves drafts on layer switch and handles Save only vs Save & Apply confirmation + partial retry', async () => {
+  it.each([
+    ['unconfirmed', 'Unconfirmed', 'Retry apply'],
+    ['damaged', 'Failed', 'Retry failed targets'],
+  ])('preserves drafts and limits Save & Apply retry to the %s target', async (summary, label, retryLabel) => {
     const getPluginConfig = vi.fn(async () => makeConfigResponse());
     const previewPluginConfigPatch = vi.fn(async () => ({
       exitCode: 0,
@@ -125,7 +128,7 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
               state: 'partial',
               rootResults: [
                 { pluginId: 'official/demo', requirementScope: 'user', target: 'codex', summary: 'ready', blockerCodes: [] },
-                { pluginId: 'official/demo', requirementScope: 'user', target: 'claude', summary: 'unconfirmed', blockerCodes: ['probeTimeout'] },
+                { pluginId: 'official/demo', requirementScope: 'user', target: 'claude', summary, blockerCodes: ['probeTimeout'] },
               ],
             },
           },
@@ -163,8 +166,9 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
       resetPluginConfig: vi.fn(),
     } as unknown as ApiClient;
 
+    const onSaved = vi.fn();
     render(
-      <ConfigWorkspace
+      <ConfigWorkspace activeProfileName="Work"
         pluginId="official/demo"
         sourceId="official"
         pluginName="demo"
@@ -175,7 +179,7 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
         apiClient={apiClient}
         targets={TARGETS}
         onBack={vi.fn()}
-        onSaved={vi.fn()}
+        onSaved={onSaved}
         onRefreshPlugins={vi.fn(async () => {})}
       />,
     );
@@ -190,6 +194,9 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
     fireEvent.change(endpointInput, { target: { value: 'https://staging.example.com' } });
     expect(screen.getByRole('region', { name: 'Unsaved changes' })).toBeTruthy();
 
+    const footer = within(screen.getByRole('region', { name: 'Unsaved changes' }));
+    expect(footer.getByText(/Saving will also update active profile: Work/)).toBeTruthy();
+    expect(footer.queryByRole('combobox')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /^Codex/ }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect((await screen.findByLabelText('API Endpoint') as HTMLInputElement).value).toBe('https://staging.example.com');
@@ -201,6 +208,7 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
     expect(patchPluginConfig).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     expect(await screen.findByText('Saved, not yet applied')).toBeTruthy();
+    expect(onSaved).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText('Close'));
     const banner = within((await screen.findByText('Saved, not yet applied')).parentElement!);
     expect(banner.getByRole('button', { name: 'Apply now' })).toBeTruthy();
@@ -227,14 +235,15 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
 
     expect(await within(confirmDialog).findByText('Saved, not yet applied')).toBeTruthy();
     const retryBanner = within(within(confirmDialog).getByText('Saved, not yet applied').parentElement!);
-    expect(retryBanner.getByRole('button', { name: 'Retry apply' })).toBeTruthy();
+    if (summary === 'damaged') expect(retryBanner.getByText('1 failed')).toBeTruthy();
+    expect(retryBanner.getByRole('button', { name: retryLabel })).toBeTruthy();
     expect(screen.getByText('Codex · Applied')).toBeTruthy();
-    expect(screen.getByText('Claude Code · Unconfirmed')).toBeTruthy();
+    expect(screen.getByText('Claude Code · ' + label)).toBeTruthy();
     expect(previewPluginConfigPatch).toHaveBeenCalledTimes(1);
     expect(patchPluginConfig).toHaveBeenCalledTimes(2);
 
     // Retry apply targets ONLY the failed/unconfirmed Agent (claude)
-    fireEvent.click(screen.getByRole('button', { name: 'Retry apply' }));
+    fireEvent.click(screen.getByRole('button', { name: retryLabel }));
     await waitFor(() => {
       expect(applyPluginConfig).toHaveBeenCalledWith(
         'official',
@@ -313,7 +322,7 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
     expect((screen.getByLabelText('New value') as HTMLInputElement).value).toBe('');
 
     // Clear override sends key in unset
-    fireEvent.click(screen.getByRole('button', { name: 'Clear override' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear custom setting' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm save only' }));
     await waitFor(() => {
@@ -371,7 +380,7 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
       />,
     );
 
-    await screen.findByText('Pick endpoint');
+    await screen.findByText(/Loading suggestions/);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(postPluginConfigSuggestions).toHaveBeenCalledTimes(1);
     const firstBody = postPluginConfigSuggestions.mock.calls[0]![2] as Record<string, unknown>;
@@ -418,6 +427,7 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
         nextActions: [],
       },
     });
+    fireEvent.click(await screen.findByRole('combobox', { name: /Pick endpoint/ }));
     expect(await screen.findByText('Fresh Endpoint')).toBeTruthy();
 
     // Now resolve stale request #1 late -> MUST NOT overwrite Fresh Endpoint!
@@ -513,10 +523,10 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
     expect(screen.queryByLabelText('API Endpoint')).toBeNull();
 
     // Reset layer -> confirm -> reloads clean fields
-    const resetButtons = screen.getAllByRole('button', { name: 'Reset layer' });
+    const resetButtons = screen.getAllByRole('button', { name: 'Clear settings here' });
     fireEvent.click(resetButtons[resetButtons.length - 1]!);
     const confirmModal = screen.getByRole('dialog');
-    fireEvent.click(within(confirmModal).getByRole('button', { name: 'Reset layer' }));
+    fireEvent.click(within(confirmModal).getByRole('button', { name: 'Clear settings here' }));
 
     await waitFor(() => {
       expect(resetPluginConfig).toHaveBeenCalledWith(

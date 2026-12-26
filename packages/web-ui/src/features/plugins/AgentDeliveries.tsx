@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { contextRefToQuery, type ApiClient } from '../../api/apiClient.ts';
+import { PathPopover } from '../../components/PathPopover.tsx';
 import { Icon } from '../../components/Icons.tsx';
 import { humanizeDiagnostic } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
@@ -107,6 +108,7 @@ function AgentRow({ row, target, apiClient, activeContext, locale, summary, onOp
       <span className={styles.version}>{deliveryVersion(row, locale, summary.item.version)}</span>
     </div>
     <div className={styles.deliveryActions}>
+      {row.deliveryPath && <PathPopover locale={locale} items={[{ label: agent + ' · ' + place, path: row.deliveryPath }]} />}
       <button type="button" aria-label={agent + ' · ' + action}
         className={'btn btn-' + (ready ? 'quiet' : excluded || update ? 'accent-soft' : 'amber-soft')}
         onClick={() => excluded ? setExcluded('include') : sync(ready)}>{action}</button>
@@ -127,7 +129,7 @@ function AgentRow({ row, target, apiClient, activeContext, locale, summary, onOp
       </div>
     </div>
     <div className={styles.deliveryNote}><span>{place}</span>
-      <span className={!reason && row.deliveryPath ? styles.path : undefined}>{reason || row.deliveryPath || m.deliveryUnknown}</span>
+      {(reason || !row.deliveryPath) && <span>{reason || m.deliveryUnknown}</span>}
     </div>
   </div>;
 }

@@ -289,9 +289,11 @@ function selectRoots(demand: DemandSnapshot, selectors: readonly string[], all: 
   if (all && selectors.length) throw new Error('syncSelectorConflict');
   if (all) return roots;
   if (!selectors.length) return roots;
+  // The joint planner has already bound these scoped positions to their original roots.
+  const selectable = [...new Set([...roots, ...demand.targetRequirements?.map(item => item.pluginId) ?? []])];
   return [...new Set(selectors.map((selector) => {
     const parsed = parsePluginId(selector);
-    const matches = roots.filter((id) => parsed.sourceId ? id === selector
+    const matches = selectable.filter((id) => parsed.sourceId ? id === selector
       : parsePluginId(id).pluginName === parsed.pluginName);
     if (matches.length !== 1) throw new Error('syncPluginNotDesired');
     return matches[0]!;
@@ -1318,12 +1320,12 @@ async function executeNativeGroup(plan: RecoveryPlan, group: NativeGroup, native
   const running = new Set<RecoveryTarget>();
   try {
     const result = await nativeOperation(plan, group.pluginIds, group.platform, false,
-      { ...nativeRuntime, onInstallTargetState(identity, state) {
+      { ...nativeRuntime, onInstallTargetState(identity, state, reasonCode) {
         const target = identity.scope === plan.options.scope && identity.pluginId
           ? pair(plan, identity.pluginId, identity.platform) : undefined;
         if (target && state === 'running') running.add(target);
-        else if (target) running.delete(target);
-        nativeRuntime.onInstallTargetState?.(identity, state);
+        else if (target && state !== 'verifying') running.delete(target);
+        nativeRuntime.onInstallTargetState?.(identity, state, reasonCode);
       }, reviewedNativePlan: group.preview.operationPlan, expectedPlanFingerprint: group.preview.operationPlan?.planFingerprint },
       group.command, nativeGroupTargets(group));
     receipt.outputsMayHaveChanged ||= result.rebuildResults.some((result) => result.actions.some((action) =>
@@ -1563,7 +1565,7 @@ async function executeStaticHealthyNoopTargets(
         failedProviderReasons.set(entryProviderKey, upstreamFailure);
         runtime.nativeTargetExecution?.blocked?.(targetIdentity, upstreamFailure);
         try {
-          runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope }, 'completed');
+          runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope }, 'skipped', upstreamFailure);
         } catch { /* Display callbacks don't control execution. */ }
         continue;
       }
@@ -1861,7 +1863,8 @@ async function executeStaticHealthyNoopTargets(
         runtime.nativeTargetExecution?.blocked?.(targetIdentity, code);
       } finally {
         try {
-          runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope }, 'completed');
+          runtime.onInstallTargetState?.({ pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope },
+            target.blockers.length ? 'failed' : 'unchanged', target.blockers[0]?.code);
         } catch { /* Display callbacks don't control execution. */ }
       }
     }

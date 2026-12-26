@@ -10,6 +10,7 @@ if (args.includes('--help') || args.includes('-h')) {
       'cases validate <suite...> [--suite FILE...] [--json]',
       'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
       'status DIR [--json]',
+      'runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] [--json]',
       'pricing sync [--source <url-or-preset>] [--config FILE] [--json]',
       'pricing show [--config FILE | --no-config] [--json]',
       'doctor [--probe <spec-or-preset> | --agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
@@ -18,11 +19,12 @@ if (args.includes('--help') || args.includes('-h')) {
       'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
       'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
       'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-      'run [--plan FILE] [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR | --resume DIR [--retry-errors]] [--no-pricing-fetch] [--dry-run] [--json]',
+      'run [--plan FILE|-] [--plan-base-dir DIR] [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR | --resume DIR [--retry-errors]] [--no-pricing-fetch] [--dry-run] [--json]',
       'regrade DIR [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade ID] [--dry-run] [--json]',
-      'compare [<run-dir>] [--resume <dir-or-id> [--retry-errors]] [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] (--out <new-dir> | --resume <dir> [--retry-errors] | --dry-run) [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
+      'compare [<run-dir>] [--resume <dir-or-id> [--retry-errors]] [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] [--out <new-dir> | --resume <dir> [--retry-errors]] [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
       'report DIR [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal | --breakdown <dims>...] [--json]'
-    ]
+    ],
+    caution: 'runs clean defaults to 14d. Do not run it while a cross-run compare uses an explicit --out outside the cache root.'
   }) + '\n');
   process.exit(0);
 }
@@ -33,7 +35,7 @@ const [cmd, sub] = args;
 if (cmd === 'version' || args.includes('--version')) {
   process.stdout.write(
     args.includes('--json')
-      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: [ 'aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4' ] }) + '\n'
+      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: [ 'aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5' ] }) + '\n'
       : '0.1.0\n',
   );
   process.exit(0);
@@ -54,6 +56,8 @@ const drivers = [
     credentialState: 'present',
     judgeSafety: 'os-readonly-enforced',
     readonlyFsEnforced: 'enforced',
+    explicitSkillInjection: 'native-prefix',
+    instructionsInjection: 'native',
     level: 'strict',
     detectedUserSkills: [],
     conflictingSkills: [],
@@ -80,6 +84,8 @@ const drivers = [
     credentialState: 'present',
     judgeSafety: 'zero-tool-enforced',
     readonlyFsEnforced: 'none',
+    explicitSkillInjection: 'native-prefix',
+    instructionsInjection: 'native',
     level: 'strict',
     detectedUserSkills: [],
     conflictingSkills: [],
@@ -98,6 +104,8 @@ const drivers = [
     credentialState: 'missing',
     judgeSafety: 'zero-tool-enforced',
     readonlyFsEnforced: 'none',
+    explicitSkillInjection: 'native-prefix',
+    instructionsInjection: 'native',
     level: 'project-only',
     detectedUserSkills: [],
     conflictingSkills: [],
@@ -118,6 +126,8 @@ const drivers = [
     credentialState: 'missing',
     judgeSafety: 'advisory',
     readonlyFsEnforced: 'none',
+    explicitSkillInjection: 'native-prefix',
+    instructionsInjection: 'native',
     level: 'strict',
     detectedUserSkills: [],
     conflictingSkills: [],
@@ -138,6 +148,8 @@ const drivers = [
     credentialState: 'unknown',
     judgeSafety: 'advisory',
     readonlyFsEnforced: 'none',
+    explicitSkillInjection: 'unsupported',
+    instructionsInjection: 'unsupported',
     level: 'strict',
     detectedUserSkills: [],
     conflictingSkills: [],
@@ -158,6 +170,8 @@ const drivers = [
     credentialState: 'missing',
     judgeSafety: 'advisory',
     readonlyFsEnforced: 'none',
+    explicitSkillInjection: 'unsupported',
+    instructionsInjection: 'unsupported',
     level: 'strict',
     detectedUserSkills: [],
     conflictingSkills: [],
@@ -172,6 +186,10 @@ const drivers = [
   },
 ];
 
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
 if (cmd === 'config' && sub === 'show') {
   process.stdout.write(JSON.stringify(config) + '\n');
   process.exit(0);
@@ -185,22 +203,445 @@ if (cmd === 'doctor') {
   process.exit(0);
 }
 if (cmd === 'cases' && sub === 'validate') {
-  process.stdout.write(JSON.stringify({
-    cases: [
-      {
-        caseKey: 'demo-select::case_one',
-        caseDir: 'demo-select__case_one__00000000',
-        caseExecutionDigest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
-        gradingDigest: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
-      },
-    ],
-    warnings: [],
-  }) + '\n');
+  const files = [];
+  for (let i = 2; i < args.length; i++) {
+    const token = args[i];
+    if (token === '--json') continue;
+    if (token === '--suite') { if (args[i + 1]) files.push(args[++i]); continue; }
+    if (token.startsWith('--suite=')) { files.push(token.slice('--suite='.length)); continue; }
+    if (!token.startsWith('-')) files.push(token);
+  }
+  if (!files.length) {
+    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Provide at least one suite file.' }) + '\n');
+    process.exit(2);
+  }
+  const validated = [];
+  for (const ref of files) {
+    const resolved = path.resolve(ref);
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+    } catch {
+      process.stdout.write(JSON.stringify({ code: 'invalidSuite', message: 'Unable to read suite JSON: ' + ref }) + '\n');
+      process.exit(2);
+    }
+    if (!parsed || parsed.schemaVersion !== 'aw.eval-suite.v1' || !parsed.suite?.id || !Array.isArray(parsed.cases) || !parsed.cases.length) {
+      process.stdout.write(JSON.stringify({ code: 'invalidSuite', message: 'Invalid aw.eval-suite.v1 file: ' + ref }) + '\n');
+      process.exit(2);
+    }
+    for (const c of parsed.cases) {
+      const caseKey = `${parsed.suite.id}::${c.id}`;
+      const execDigest = 'sha256:' + crypto.createHash('sha256').update(JSON.stringify({ caseKey, prompt: c.prompt, workspace: c.workspace })).digest('hex');
+      const gradeDigest = 'sha256:' + crypto.createHash('sha256').update(JSON.stringify({ caseKey, checks: c.checks })).digest('hex');
+      const suffix = execDigest.slice(7, 15);
+      validated.push({
+        caseKey,
+        caseDir: `${parsed.suite.id}__${c.id}__${suffix}`,
+        caseExecutionDigest: execDigest,
+        gradingDigest: gradeDigest,
+      });
+    }
+  }
+  process.stdout.write(JSON.stringify({ cases: validated, warnings: [] }) + '\n');
   process.exit(0);
+}
+
+function parseAgentSpec(spec) {
+  if (typeof spec !== 'string' || !spec.includes(':')) return null;
+  const colon = spec.indexOf(':');
+  const head = spec.slice(0, colon);
+  const tail = spec.slice(colon + 1);
+  if (!head || !tail) return null;
+  const [driver, acpPreset] = head.includes('/') ? head.split('/', 2) : [head, undefined];
+  const at = tail.lastIndexOf('@');
+  const model = at > 0 ? tail.slice(0, at) : tail;
+  const effort = at > 0 ? tail.slice(at + 1) : undefined;
+  return {
+    driver,
+    ...(acpPreset ? { acpPreset } : {}),
+    model,
+    ...(effort ? { effort } : {}),
+  };
+}
+
+function endpointFor(agent) {
+  const driver = agent?.driver;
+  const provider = driver === 'codex' ? 'openai' : driver === 'claude' ? 'anthropic' : driver === 'pi' ? 'pi' : driver ?? 'unknown';
+  return { provider, channel: 'unknown' };
+}
+
+function judgeSafetyFor(driver) {
+  if (driver === 'codex') return { judgeSafety: 'os-readonly-enforced', readonlyFsEnforced: 'enforced' };
+  if (driver === 'pi' || driver === 'claude') return { judgeSafety: 'zero-tool-enforced', readonlyFsEnforced: 'none' };
+  return { judgeSafety: 'advisory', readonlyFsEnforced: 'none' };
+}
+
+function formatRoleAgent(agent) {
+  const driver = agent?.acpPreset ? 'acp/' + agent.acpPreset : (agent?.driver ?? 'unknown');
+  return driver + ' / ' + (agent?.model ?? '默认模型') + (agent?.effort ? ' @ ' + agent.effort : '（未锁定思考档位）');
+}
+
+function runDryRunStub(runArgs) {
+  let planArg = null;
+  let planBaseDir = null;
+  let judgeArg = null;
+  let hasConfigFlag = false;
+  let noConfig = false;
+  let hasResume = false;
+  const cliSuites = [];
+  const jsonOutput = runArgs.includes('--json');
+
+  for (let i = 1; i < runArgs.length; i++) {
+    const token = runArgs[i];
+    const readValue = (flag) => {
+      if (token === flag) return runArgs[++i] ?? null;
+      if (token.startsWith(flag + '=')) return token.slice(flag.length + 1);
+      return undefined;
+    };
+    const planVal = readValue('--plan');
+    if (planVal !== undefined) { planArg = planVal; continue; }
+    const baseVal = readValue('--plan-base-dir');
+    if (baseVal !== undefined) { planBaseDir = baseVal; continue; }
+    const suiteVal = readValue('--suite');
+    if (suiteVal !== undefined) { if (suiteVal) cliSuites.push(suiteVal); continue; }
+    const judgeVal = readValue('--judge');
+    if (judgeVal !== undefined) { judgeArg = judgeVal; continue; }
+    const configVal = readValue('--config');
+    if (configVal !== undefined) { hasConfigFlag = true; continue; }
+    const resumeVal = readValue('--resume');
+    if (resumeVal !== undefined) { hasResume = true; continue; }
+    if (token === '--no-config') noConfig = true;
+  }
+
+  if (hasResume) return false;
+
+  let rawPlan = '';
+  if (planArg === '-') {
+    try {
+      rawPlan = fs.readFileSync(0, 'utf8');
+    } catch {
+      rawPlan = '';
+    }
+  } else if (planArg) {
+    try {
+      rawPlan = fs.readFileSync(path.resolve(planArg), 'utf8');
+    } catch {
+      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Unable to read plan file: ' + planArg }) + '\n');
+      process.exit(2);
+    }
+  } else {
+    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Missing --plan for dry-run.' }) + '\n');
+    process.exit(2);
+  }
+
+  let plan;
+  try {
+    plan = JSON.parse(rawPlan);
+  } catch {
+    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Invalid JSON plan input.' }) + '\n');
+    process.exit(2);
+  }
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
+    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Plan must be a JSON object.' }) + '\n');
+    process.exit(2);
+  }
+  if (plan.schemaVersion !== 'aw.eval-plan.v1') {
+    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Plan schemaVersion must be aw.eval-plan.v1.' }) + '\n');
+    process.exit(2);
+  }
+
+  const baseDir = planBaseDir
+    ? path.resolve(planBaseDir)
+    : planArg && planArg !== '-'
+      ? path.dirname(path.resolve(planArg))
+      : process.cwd();
+  const variants = Array.isArray(plan.variants) ? plan.variants : [];
+  const rawTargets = Array.isArray(plan.targets) ? plan.targets : [];
+  const trials = Number.isInteger(plan.trials) && plan.trials > 0 ? plan.trials : 1;
+  const cells = Array.isArray(plan.cells) && plan.cells.length > 0
+    ? plan.cells
+    : variants.flatMap((v) => rawTargets.map((t) => ({ id: `${v.id}__${t.id}`, variant: v.id, target: t.id })));
+
+  const suiteRefs = cliSuites.length > 0
+    ? cliSuites
+    : Array.isArray(plan.suite)
+      ? plan.suite
+      : typeof plan.suite === 'string' && plan.suite
+        ? [plan.suite]
+        : ['suite.json'];
+
+  const resolvedSuites = [];
+  const suiteSummaries = [];
+  const cases = [];
+  for (const ref of suiteRefs) {
+    const resolved = path.resolve(baseDir, ref);
+    resolvedSuites.push(resolved);
+    let loaded = null;
+    if (fs.existsSync(resolved)) {
+      try {
+        loaded = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+      } catch {
+        loaded = null;
+      }
+    }
+    if (loaded && loaded.suite && Array.isArray(loaded.cases) && loaded.cases.length > 0) {
+      suiteSummaries.push({
+        id: loaded.suite.id ?? path.basename(ref, path.extname(ref)),
+        ...(loaded.suite.title ? { title: loaded.suite.title } : {}),
+        ...(loaded.suite.targetSkill ? { targetSkill: loaded.suite.targetSkill } : {}),
+        ...(loaded.suite.targetTier ? { targetTier: loaded.suite.targetTier } : {}),
+        path: resolved,
+      });
+      for (const c of loaded.cases) {
+        cases.push({
+          caseKey: `${loaded.suite.id ?? 'suite'}::${c.id ?? 'case_1'}`,
+          applicableVariants: Array.isArray(c.applicableVariants) ? c.applicableVariants : undefined,
+          checks: Array.isArray(c.checks) ? c.checks : [],
+          workspace: c.workspace,
+          interaction: c.interaction,
+          maxTurns: c.maxTurns ?? loaded.suite?.defaults?.maxTurns ?? 6,
+          gradingPolicy: c.gradingPolicy,
+        });
+      }
+    } else {
+      const id = path.basename(ref, path.extname(ref)) || 'suite';
+      suiteSummaries.push({ id, path: resolved });
+      cases.push({ caseKey: `${id}::case_1`, checks: [] });
+    }
+  }
+
+  const configLoaded = { exists: false, source: noConfig ? 'disabled' : hasConfigFlag ? 'flag' : 'default' };
+  const warnings = [];
+  const reasons = new Set();
+  const cellIds = new Set();
+  const setupCommands = [];
+  const pathPrepend = [];
+  const commandChecks = [];
+  const acpCommands = [];
+  const judges = [];
+  let subjectTrials = 0;
+  let maxSubjectTurns = 0;
+  let maxUserSimulatorCalls = 0;
+  let maxJudgeCalls = 0;
+  let hasShortCircuitableRubrics = false;
+
+  const cliJudge = judgeArg ? parseAgentSpec(judgeArg) : null;
+  const planJudge = typeof plan.grader?.defaultJudge === 'string'
+    ? parseAgentSpec(plan.grader.defaultJudge)
+    : (plan.grader?.defaultJudge ?? null);
+
+  const targets = rawTargets.map((t) => {
+    const agent = t.agent;
+    if (agent && !agent.effort) {
+      warnings.push({
+        scope: 'target',
+        ref: t.id,
+        code: 'effortUnset',
+        severity: 'warn',
+        message: 'Reasoning effort is not pinned. Set @effort for reproducible comparisons.',
+      });
+    }
+    return {
+      id: t.id,
+      ...(t.label ? { label: t.label } : {}),
+      materializationPlatform: t.materializationPlatform ?? 'generic',
+      agent,
+      configOrigin: 'inline-plan',
+      isolation: { level: 'strict', detectedUserSkills: [], conflictingSkills: [], blocked: false },
+      effectiveEndpoint: endpointFor(agent),
+    };
+  });
+
+  for (const c of cases) {
+    const matched = cells.filter((cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant));
+    const count = matched.length * trials;
+    if (!count) continue;
+    for (const cell of matched) cellIds.add(cell.id);
+    subjectTrials += count;
+    let turns = 1;
+    if (c.interaction?.mode === 'scripted') turns = Math.min(c.maxTurns, (c.interaction.replies?.length ?? 0) + 1);
+    if (c.interaction?.mode === 'simulated-user') {
+      turns = c.maxTurns;
+      maxUserSimulatorCalls += (turns - 1) * count;
+    }
+    maxSubjectTurns += turns * count;
+    if (c.workspace?.setupCommands?.length) setupCommands.push({ caseKey: c.caseKey, commands: c.workspace.setupCommands });
+    if (c.workspace?.pathPrepend?.length) pathPrepend.push({ caseKey: c.caseKey, dirs: c.workspace.pathPrepend });
+    for (const check of c.checks) {
+      if (check.kind === 'command') {
+        commandChecks.push({ caseKey: c.caseKey, checkId: check.id, command: check.command, runOnFrozenSnapshot: !!check.runOnFrozenSnapshot });
+      }
+      if (check.kind !== 'judge-rubric') continue;
+      maxJudgeCalls += count;
+      hasShortCircuitableRubrics = hasShortCircuitableRubrics || (
+        c.gradingPolicy?.shortCircuitOnRequiredMechanicalFailure !== false
+        && c.checks.some((item) => item.kind !== 'judge-rubric' && item.required !== false)
+      );
+      const ref = `${c.caseKey}/${check.id}`;
+      const checkJudge = typeof check.judge === 'string' ? parseAgentSpec(check.judge) : check.judge;
+      const agent = cliJudge ?? checkJudge ?? planJudge;
+      const source = cliJudge ? 'cli' : check.judge ? 'check' : planJudge ? 'plan' : 'missing';
+      const configOrigin = cliJudge ? 'cli-override' : check.judge ? 'suite-check' : 'inline-plan';
+      if (!agent) {
+        judges.push({
+          configOrigin,
+          source: 'missing',
+          ref,
+          requiresReadonlyAgent: check.mode === 'readonly-agent',
+          judgeSafety: 'missing',
+          readonlyFsEnforced: 'none',
+          blocked: true,
+          credentialExposureRisk: false,
+        });
+        warnings.push({ scope: 'judge', ref, code: 'missingJudgeForRubric', severity: 'blocking', message: 'Choose a judge for this rubric.' });
+        continue;
+      }
+      const caps = judgeSafetyFor(agent.driver);
+      const blocked = caps.judgeSafety === 'advisory';
+      if (blocked) reasons.add('judgeSafetyInsufficient');
+      if (!agent.effort) {
+        warnings.push({
+          scope: 'judge',
+          ref,
+          code: 'effortUnset',
+          severity: 'warn',
+          message: 'Reasoning effort is not pinned. Set @effort for reproducible comparisons.',
+        });
+      }
+      judges.push({
+        configOrigin,
+        source,
+        ref,
+        agent,
+        ...caps,
+        requiresReadonlyAgent: check.mode === 'readonly-agent',
+        blocked,
+        credentialExposureRisk: false,
+        effectiveEndpoint: endpointFor(agent),
+      });
+    }
+  }
+
+  const activeVariants = variants.filter((v) => cells.some((cell) => cellIds.has(cell.id) && cell.variant === v.id));
+  const awMaterializeVariants = activeVariants.filter((v) => v.subject?.kind === 'aw-plugins').map((v) => v.id);
+  const hasAnyExternalSideEffects = [setupCommands, pathPrepend, commandChecks, acpCommands, awMaterializeVariants].some((list) => list.length > 0);
+  const maxEngineInvocations = maxSubjectTurns + maxJudgeCalls + maxUserSimulatorCalls;
+  const hasMultiTurn = maxSubjectTurns > subjectTrials;
+
+  const shortModel = (model) => {
+    const normalized = String(model ?? '').trim().toLowerCase();
+    const slash = normalized.lastIndexOf('/');
+    return slash >= 0 ? normalized.slice(slash + 1) : normalized;
+  };
+  const distinctTargetModels = new Set(targets.map((t) => shortModel(t.agent?.model)).filter(Boolean));
+  if (distinctTargetModels.size >= 2) {
+    const overlappingJudgeModels = [...new Set(
+      judges.map((j) => shortModel(j.agent?.model)).filter((m) => m && distinctTargetModels.has(m)),
+    )];
+    if (overlappingJudgeModels.length > 0 && overlappingJudgeModels.length < distinctTargetModels.size) {
+      warnings.push({
+        code: 'judgeMatchesSubsetOfTargets',
+        scope: 'judge',
+        severity: 'warn',
+        message: 'Judge model overlaps a subset of target models. Disclose self-preference risk and consider 2x2 offline regrade on critical cases.',
+      });
+    }
+  }
+
+  if (!configLoaded.exists && [...targets, ...judges].some((row) => row?.agent && (row.configOrigin === 'inline-plan' || row.configOrigin === 'suite-check'))) {
+    warnings.push({
+      code: 'unconfiguredRoleSelection',
+      scope: 'plan',
+      severity: 'warn',
+      message: 'No user config loaded. Confirm inline model choices and budget before execution.',
+    });
+    reasons.add('unconfiguredRoleSelection');
+  }
+  if (!cellIds.size) reasons.add('emptyMatrix');
+  if (maxEngineInvocations > 10) reasons.add('invocationLimitExceeded');
+  if (hasMultiTurn) reasons.add('multiTurnCostUnboundedByTurnCount');
+  if (hasAnyExternalSideEffects) reasons.add('externalSideEffects');
+  for (const w of warnings) if (w.severity === 'blocking') reasons.add(w.code);
+
+  const blocked = reasons.has('emptyMatrix')
+    || warnings.some((w) => w.severity === 'blocking')
+    || targets.some((t) => t.isolation.blocked)
+    || judges.some((j) => j.blocked);
+  const targetRoleText = [...new Set(targets.map((t) => formatRoleAgent(t.agent)))].join('、');
+  const judgeRoleText = [...new Set(judges.filter((j) => j.agent).map((j) => formatRoleAgent(j.agent)))].join('、');
+  const rolesLine = [targetRoleText && ('被测 ' + targetRoleText), judgeRoleText && ('评判 ' + judgeRoleText)].filter(Boolean).join('，') || '无需调用模型';
+  const notes = [];
+  if (reasons.has('unconfiguredRoleSelection')) notes.push('未加载用户配置，请确认内联模型和预算');
+  if (warnings.some((w) => w.code === 'judgeMatchesSubsetOfTargets')) notes.push('评判模型与部分被测目标重叠，留意自评偏差');
+  if (warnings.some((w) => w.code === 'missingJudgeForRubric')) notes.push('评分规则缺少评判器，请指定评分模型');
+  if (reasons.has('emptyMatrix')) notes.push('没有可执行的组合，请核对筛选条件和用例');
+  if (reasons.has('invocationLimitExceeded')) notes.push('超过 10 轮免确认上限，请缩小规模或确认预算');
+  if (hasAnyExternalSideEffects) notes.push('包含外部命令或物化步骤，请核对副作用');
+
+  const humanSummary = [
+    `${blocked ? '已阻断' : '需要确认'} · 运行评测 ${cases.length} 题，${cellIds.size} 个适用组合，共 ${subjectTrials} 次试验，被测最多 ${maxSubjectTurns} 轮，模拟用户最多 ${maxUserSimulatorCalls} 次，最多评分 ${maxJudgeCalls} 次，合计上限 ${maxEngineInvocations} 轮，单轮可能多次请求`,
+    rolesLine,
+    '历史样本不足，耗时与 API 等价费用、现金费用暂无参考，无需联网取定价',
+    ...(notes.length ? ['注意：' + notes.join('；')] : []),
+  ].join('\n');
+
+  const report = {
+    schemaVersion: 'aw.eval-dry-run.v1',
+    configLoaded,
+    mode: 'run',
+    autoAuthorizeLimit: 10,
+    variants: (cellIds.size ? activeVariants : variants).map(({ id, label }) => ({ id, ...(label ? { label } : {}) })),
+    suites: suiteSummaries,
+    targetResolutionSource: 'plan-targets',
+    resolvedSuites,
+    selectedCaseCount: cases.length,
+    applicableCellCount: cellIds.size,
+    trials,
+    estimatedCalls: {
+      subjectTrials,
+      maxSubjectTurns,
+      maxUserSimulatorCalls,
+      maxJudgeCalls,
+      maxEngineInvocations,
+      hasMultiTurn,
+      hasShortCircuitableRubrics,
+    },
+    sideEffects: {
+      setupCommands,
+      pathPrepend,
+      commandChecks,
+      acpCommands,
+      awMaterializeVariants,
+      hasAnyExternalSideEffects,
+    },
+    willFetchPricingCache: false,
+    targets,
+    judges,
+    warnings,
+    canAutoAuthorizeForExplicitUserRequest: false,
+    blockingReasons: [...reasons],
+    estimate: {
+      basis: 'insufficient-history',
+      minBucketSamples: 0,
+      durationMsRange: null,
+      estimatedApiCostUsdRange: null,
+      billedCostUsdRange: null,
+      pricedInvocationRatio: 0,
+      unpricedModels: [],
+    },
+    humanSummary,
+  };
+
+  process.stdout.write((jsonOutput ? JSON.stringify(report) : humanSummary) + '\n');
+  process.exit(0);
+}
+
+if (cmd === 'run' && args.includes('--dry-run')) {
+  runDryRunStub(args);
 }
 
 process.stdout.write(JSON.stringify({
   code: 'fixtureUnavailable',
-  message: 'TEST DOUBLE: only read-only config/driver/model discovery and validate are enabled.',
+  message: 'TEST DOUBLE: only read-only config/driver/model discovery, validate, and run --dry-run are enabled.',
 }) + '\n');
 process.exit(2);

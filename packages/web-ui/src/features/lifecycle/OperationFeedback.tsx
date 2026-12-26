@@ -1,17 +1,11 @@
+import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
 import type { ReactElement } from 'react';
 import { humanizeDiagnostic, humanizeEffect, isAdditionalRisk } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
-import type { ConfirmationEffect, Diagnostic, OperationProgressFrame, UiLocale } from '../../types.ts';
+import type { ConfirmationEffect, Diagnostic, LifecycleData, UiLocale } from '../../types.ts';
 import styles from './OperationProgressModal.module.css';
 
-export function TechnicalDetails({ value, locale }: { value: unknown; locale: UiLocale }): ReactElement {
-  return (
-    <details className={styles.details}>
-      <summary>{getMessages(locale).confirmTechDetails}</summary>
-      <pre>{JSON.stringify(value, null, 2)}</pre>
-    </details>
-  );
-}
+export { TechnicalDetails } from '../../components/TechnicalDetails.tsx';
 
 export function Diagnostics({ items, locale }: { items: readonly Diagnostic[]; locale: UiLocale }): ReactElement {
   return <>
@@ -49,34 +43,33 @@ export function EffectReview({ effects, locale, disclosed, pluginDisplayNames }:
   </>;
 }
 
-export function recordProgress(rows: OperationProgressFrame[], next: OperationProgressFrame): OperationProgressFrame[] {
-  const index = rows.findIndex(r => r.operationId === next.operationId && r.stage === next.stage
-    && r.pluginId === next.pluginId && r.target === next.target);
-  if (index < 0) return [...rows, next];
-  return rows.map((r, i) => i === index ? next : r);
+export function BlockedTargets({ data, locale, onResolve, pluginDisplayNames }: {
+  data: LifecycleData;
+  locale: UiLocale;
+  pluginDisplayNames?: ReadonlyMap<string, string>;
+  onResolve?: (pluginId: string, code?: string) => void;
+}) {
+  const m = getMessages(locale);
+  return <>{data.skippedBlockedTargets?.map(({ pluginId, target, blockerCode, scope }, index) => {
+    const reason = humanizeDiagnostic({ code: blockerCode }, locale);
+    return <div key={index} className={styles.risk}>
+      <div className={styles.row}>
+        <strong>{[pluginDisplayNames?.get(pluginId) ?? pluginId, target && TARGET_DISPLAY_NAMES[target][locale], scope === 'user' ? m.scopeUser : m.scopeProject].filter(Boolean).join(' · ')}</strong>
+        {onResolve && <button className="btn btn-soft" type="button" onClick={() => onResolve(pluginId, blockerCode)}>{m.resolveIssue}</button>}
+      </div>
+      <strong>{reason.title}</strong> · {reason.description}
+    </div>;
+  })}</>;
 }
 
-export function LiveProgress({ rows, locale }: { rows: OperationProgressFrame[]; locale: UiLocale }): ReactElement {
+export function CleanupLinks({ items, locale, onResolve }: {
+  items: readonly PluginSummaryView[];
+  locale: UiLocale;
+  onResolve: (pluginId: string) => void;
+}) {
   const m = getMessages(locale);
-  const stages = {
-    preflight: m.stagePreflight, 'source-sync': m.stageSource, 'config-write': m.stageWrite,
-    deliver: m.stageDeliver, cleanup: m.stageCleanup, verify: m.stageVerify,
-  };
-  const status = { pending: m.pending, running: m.running, done: m.outcomeSuccess, blocked: m.outcomeBlocked, failed: m.outcomeFailed };
-  return (
-    <div role="status">
-      <p className={styles.note}>{m.confirmRunning}</p>
-      {!rows.length && <progress className={styles.track} aria-label={m.confirmRunning} />}
-      {rows.map((row, i) => {
-        const label = [row.pluginId, row.target && TARGET_DISPLAY_NAMES[row.target]?.[locale], stages[row.stage]].filter(Boolean).join(' · ');
-        const value = row.status === 'done' ? 1 : row.status === 'pending' ? 0
-          : row.total && row.current !== undefined ? row.current / row.total : undefined;
-        return <div key={i} className={styles.job}>
-          <span>{label}</span>
-          <progress aria-label={label} className={styles.track} value={value} max={1} />
-          <small>{status[row.status]}{row.total && row.current !== undefined ? ` ${row.current}/${row.total}` : ''}</small>
-        </div>;
-      })}
-    </div>
-  );
+  return <>{items.map(p => <div key={p.item.pluginId} className={styles.row}>
+    <span>{p.displayName} · {p.cleanup === 'retired-from-source' ? m.retired : m.orphaned}</span>
+    <button className="btn btn-soft" type="button" onClick={() => onResolve(p.item.pluginId)}>{m.resolveIssue}</button>
+  </div>)}</>;
 }

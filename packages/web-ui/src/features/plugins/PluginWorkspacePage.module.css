@@ -110,7 +110,6 @@
 .deliveryNote { grid-column: 1/-1; display: flex; gap: 10px; align-items: baseline; }
 .deliveryNote span:first-child { flex: none; }
 .deliveryNote span + span { border-left: 1px solid var(--line); padding-left: 10px; }
-.path { font-family: var(--font-mono); }
 .deliveryActions :global(.btn) { min-width: 76px; padding: 0 10px; }
 .menuAnchor { position: relative; }
 .menuAnchor [aria-expanded="true"] { background: var(--surface); color: var(--ink); }

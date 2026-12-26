@@ -54,7 +54,7 @@ describe('onboarding and agents selection rules', () => {
     );
 
     const codexBtn = screen.getByRole('button', { name: /Codex/i });
-    const genericBtn = screen.getByRole('button', { name: /Generic output/i });
+    const genericBtn = screen.getByRole('button', { name: /Shared skills and commands/i });
 
     expect(codexBtn.getAttribute('aria-pressed')).toBe('true');
     expect(genericBtn.getAttribute('aria-pressed')).toBe('false');
@@ -119,7 +119,7 @@ describe('onboarding and agents selection rules', () => {
     expect(screen.queryByText(/Enable undetected Agents/i)).toBeNull();
 
     // Enabling generic does NOT pop confirm
-    const genericSwitch = screen.getByRole('switch', { name: /Generic output/i });
+    const genericSwitch = screen.getByRole('switch', { name: /Shared skills and commands/i });
     fireEvent.click(genericSwitch);
     expect(genericSwitch.getAttribute('aria-checked')).toBe('true');
     expect(screen.queryByText(/Enable undetected Agents/i)).toBeNull();
@@ -140,7 +140,7 @@ describe('onboarding and agents selection rules', () => {
     expect(apiClient.previewTargets).toHaveBeenCalledWith(request, expect.any(AbortSignal));
     expect(apiClient.setTargets).not.toHaveBeenCalled();
     fireEvent.click(approve);
-    expect(await screen.findByRole('progressbar', { name: /Claude Code/ })).toBeTruthy();
+    expect(await screen.findByText(/Updating.*Claude Code/)).toBeTruthy();
     await act(async () => finish());
     await waitFor(() => expect(onTargetsUpdated).toHaveBeenCalledTimes(1));
     expect(apiClient.setTargets).toHaveBeenCalledWith({ ...request, yes: true }, expect.any(AbortSignal), expect.any(Function));
@@ -161,11 +161,11 @@ const detected: TargetAvailabilityEntry[] = [
       entry: { kind: 'cli', executable: '/apps/codex', configRoot: '/home/me/.codex' } },
   ] },
   SAMPLE_TARGETS[1]!,
-  { ...SAMPLE_TARGETS[2]!, minimumVersion: '2.0.0', installations: [
+  { ...SAMPLE_TARGETS[2]!, minimumVersion: '2.0.0', recovery: ['更新桌面端后重启'], installations: [
     { product: 'app', version: '1.9.0', availability: 'unsupported',
       entry: { kind: 'directory', configRoot: '/home/me/.config/opencode' } },
   ] },
-  SAMPLE_TARGETS[3]!, SAMPLE_TARGETS[4]!,
+  SAMPLE_TARGETS[3]!, { ...SAMPLE_TARGETS[4]!, installations: [{ entry: { kind: 'generic', root: '/home/me/.agents' } }] },
   { id: 'grok', selected: false, availability: 'unsupported', minimumVersion: null,
     installations: [{ product: 'cli', availability: 'unsupported', reasonCodes: ['clientInstallInterfaceUnsupported'] }] },
 ];
@@ -190,26 +190,41 @@ const fill = (panel: ReturnType<typeof within>, label: string, value: string) =>
 describe('Agent cards and single-policy proxy writes', () => {
   afterEach(cleanup);
 
-  it('shows each product and real paths alongside its version, minimum and actionable recovery', async () => {
+  it('groups paths by product and shows the minimum and recovery only for outdated installations', async () => {
     renderAgents();
     expect(await screen.findAllByRole('article')).toHaveLength(detected.length);
     const codex = card('Codex');
-    for (const text of ['CLI + 桌面端', 'v0.111.0', 'v0.82.0', '/bin/codex', '/apps/codex']) {
+    for (const text of ['CLI + 桌面端', 'v0.111.0', 'v0.82.0', 'v0.90.0']) {
       expect(codex.getByText(text)).toBeTruthy();
     }
-    expect(codex.getAllByText('/home/me/.codex').length).toBeGreaterThan(0);
+    expect(document.body.textContent).not.toContain('/home/me');
+    expect(document.body.textContent).not.toContain('/bin/codex');
+    await click(codex, '查看路径');
+    const paths = within(screen.getByRole('dialog'));
+    for (const text of ['CLI · 可执行文件', '桌面端 · 可执行文件', '/bin/codex', '/apps/codex']) {
+      expect(paths.getByText(text)).toBeTruthy();
+    }
+    expect(paths.getAllByText('/home/me/.codex')).toHaveLength(2);
+    expect(paths.getAllByRole('button', { name: '复制' })).toHaveLength(4);
+    await click(codex, '查看路径');
     expect(codex.getByText(/升级.*0\.90\.0/)).toBeTruthy();
     const app = card('OpenCode');
-    expect(app.getByText('/home/me/.config/opencode')).toBeTruthy();
+    expect(app.getByText('更新桌面端后重启')).toBeTruthy();
+    await click(app, '查看路径');
+    expect(screen.getByText('/home/me/.config/opencode')).toBeTruthy();
+    await click(app, '查看路径');
     expect(app.getByText('v1.9.0')).toBeTruthy();
     expect(app.getByText(/升级.*2\.0\.0/)).toBeTruthy();
     expect(card('Claude Code').getByText(/安装.*重新检测/)).toBeTruthy();
     expect(card('Pi').getByText(/权限.*重新检测/)).toBeTruthy();
     expect(card('Grok').getByText(/插件管理接口/)).toBeTruthy();
-    const generic = card(/通用输出/);
+    const generic = card(/通用技能与命令/);
     expect(generic.getByText(/无需客户端检测/)).toBeTruthy();
     expect(generic.getByText(/无独立代理进程/)).toBeTruthy();
     expect(generic.queryByRole('button', { name: '直连' })).toBeNull();
+    expect(generic.queryByRole('button', { name: '调整' })).toBeNull();
+    await click(generic, '查看路径');
+    expect(screen.getByText('/home/me/.agents')).toBeTruthy();
   });
 
   it('distinguishes a detected desktop app below the minimum from a missing client', async () => {
@@ -230,7 +245,10 @@ describe('Agent cards and single-policy proxy writes', () => {
     expect(getProxy).toHaveBeenCalled();
     const global = globalPanel();
     const codex = card('Codex');
-    expect(codex.getByText(/沿用终端环境/)).toBeTruthy();
+    expect(codex.getByText('网络代理：跟随全局')).toBeTruthy();
+    expect(codex.queryByRole('button', { name: '直连' })).toBeNull();
+    await click(codex, '调整');
+    expect(codex.getByText(/跟随终端环境/)).toBeTruthy();
     await click(global, '自定义代理');
     const url = 'http://127.0.0.1:7890';
     fill(global, '代理地址', url);
@@ -239,7 +257,7 @@ describe('Agent cards and single-policy proxy writes', () => {
     putProxy.mockResolvedValueOnce(proxyReceipt(configured));
     await click(global, '保存代理');
     expect(putProxy.mock.calls[0]?.[0]).toEqual({ mode: 'custom', proxy: { url } });
-    expect(codex.getByText(/沿用全局.*7890/)).toBeTruthy();
+    expect(codex.getByText(/跟随全局.*7890/)).toBeTruthy();
 
     await click(codex, '直连');
     expect(codex.getByText(/忽略全局与终端/)).toBeTruthy();
@@ -247,6 +265,9 @@ describe('Agent cards and single-policy proxy writes', () => {
     await click(codex, '保存');
     expect(putProxy.mock.calls[1]?.[0]).toEqual({ agent: 'codex', mode: 'direct' });
 
+    await click(codex, '收起');
+    expect(codex.getByText('网络代理：直连')).toBeTruthy();
+    await click(codex, '调整');
     await click(codex, '自定义');
     const local = 'socks5h://localhost:1080';
     fill(codex, '代理地址', local);
@@ -255,7 +276,7 @@ describe('Agent cards and single-policy proxy writes', () => {
     }));
     await click(codex, '保存');
     expect(putProxy.mock.calls[2]?.[0]).toEqual({ agent: 'codex', mode: 'custom', proxy: { url: local } });
-    await click(codex, '沿用全局');
+    await click(codex, '跟随全局');
     putProxy.mockResolvedValueOnce(proxyReceipt(configured));
     await click(codex, '保存');
     expect(putProxy.mock.calls[3]?.[0]).toEqual({ agent: 'codex', mode: 'inherit-global' });
@@ -263,7 +284,7 @@ describe('Agent cards and single-policy proxy writes', () => {
     putProxy.mockResolvedValueOnce(proxyReceipt(initial));
     await click(global, '保存代理');
     expect(putProxy.mock.calls[4]?.[0]).toEqual({ mode: 'inherit' });
-    expect(codex.getByText(/沿用终端环境/)).toBeTruthy();
+    expect(codex.getByText(/跟随终端环境/)).toBeTruthy();
   });
 
   it('preserves masked credentials on blank input and refuses partial replacement and pasted masks', async () => {
@@ -272,10 +293,13 @@ describe('Agent cards and single-policy proxy writes', () => {
     const { putProxy } = renderAgents({ ...initial, global: saved, agents: { pi: saved } });
     await screen.findByText('全局网络代理');
     const global = globalPanel();
-    expect(global.getByText(/已保存凭据/)).toBeTruthy();
+    expect(global.getByText(/已保存密钥/)).toBeTruthy();
+    await click(card('Codex'), '调整');
     expect(card('Codex').getByText(/https:\/\/\*\*\*@example.org/)).toBeTruthy();
     await click(global, '保存代理');
     const pi = card('Pi');
+    expect(pi.getByText('网络代理：自定义')).toBeTruthy();
+    await click(pi, '调整');
     fill(pi, '代理地址', masked);
     await click(pi, '保存');
     fireEvent.click(global.getByText('高级设置'));

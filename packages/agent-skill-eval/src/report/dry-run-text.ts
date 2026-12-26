@@ -12,26 +12,29 @@ function model(agent: EvalAgentRef, endpoint?: EffectiveEndpointSummary): string
     (shared ? '，可能共享配额' : '');
 }
 
+function compact(items: readonly string[]): string {
+  const unique = [...new Set(items)];
+  return unique.slice(0, 3).join('、') + (unique.length > 3 ? '等 ' + unique.length + ' 项' : '');
+}
+
 function impact(report: Preview): string[] {
   const { setupCommands, commandChecks, pathPrepend, acpCommands, awMaterializeVariants } =
     report.sideEffects;
   const notes = new Set<string>();
-  if (report.mode === 'run') notes.add(report.willFetchPricingCache
-    ? '将尝试联网拉取一次公开定价表至本地缓存，失败时费用估算可能缺失，评测继续'
-    : '本次无需联网拉取定价表');
   const simulator = report.userSimulator;
+  if (report.capabilityChecks?.some(c => c.applicability === 'pending-materialization'))
+    notes.add('技能或指令待物化确认');
   if (report.explicitSkills?.length)
-    notes.add('在已物化对应 Skill 的变体中，首轮按宿主语法显式调用 ' +
-      [...new Set(report.explicitSkills.map(x => x.skill))].join('、'));
+    notes.add('显式技能请求（按变体核验）' + compact(report.explicitSkills.map(x => x.skill)));
   if (simulator)
     notes.add('模拟用户 ' + (simulator.agent ? model(simulator.agent, simulator.effectiveEndpoint) : '未配置') +
       '，最多额外调用 ' + report.estimatedCalls.maxUserSimulatorCalls + ' 次，含动态多轮须人工确认');
   if (report.sideEffects.localGitFixtures?.length)
     notes.add('仅在临时沙箱内初始化本地 Git 仓库');
   if (awMaterializeVariants.length)
-    notes.add('将在本地构建插件副本（' + awMaterializeVariants.join('、') + '），请核对插件来源');
+    notes.add('将在本地构建插件副本（' + compact(awMaterializeVariants) + '），请核对插件来源');
   if (pathPrepend.length)
-    notes.add('将优先从以下目录查找命令，请核对内容：' + pathPrepend.flatMap((x) => x.dirs).join('、'));
+    notes.add('将优先从以下目录查找命令，请核对内容：' + compact(pathPrepend.flatMap((x) => x.dirs)));
   const display = (text: string) => JSON.stringify(text).replace(/[\u007f-\u009f\u2028\u2029]/gu,
     (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
   const commands = [
@@ -39,11 +42,38 @@ function impact(report: Preview): string[] {
     ...commandChecks.map((x) => x.command.map(display).join(' ')),
     ...acpCommands.map((x) => x.command.map(display).join(' ')),
   ];
-  if (commands.length) notes.add('请确认本地命令：' + [...new Set(commands)].join('、'));
+  if (commands.length) notes.add('请确认本地命令：' + compact(commands));
   const conflicts = report.targets.flatMap((t) => t.isolation.conflictingSkills);
-  if (conflicts.length) notes.add('请隔离同名技能 ' + conflicts.join('、') + ' 后重试');
+  if (conflicts.length) notes.add('请隔离同名技能 ' + compact(conflicts) + ' 后重试');
   for (const w of report.warnings) {
     switch (w.code) {
+      case 'explicitSkillUnsupported':
+        notes.add('请检查显式技能是否存在且驱动支持调用');
+        break;
+      case 'instructionsUnsupported':
+        notes.add('驱动不支持注入指令');
+        break;
+      case 'unsafeOutputDirectory':
+        notes.add('请将输出移到源码及配置目录之外');
+        break;
+      case 'unconfiguredRoleSelection':
+        notes.add('未加载用户配置，请确认内联模型和预算');
+        break;
+      case 'extraArgsDisclosed':
+        notes.add('请核对被测驱动的额外参数');
+        break;
+      case 'broadCommandBanMayBlockReadOnlyShell':
+        notes.add('笼统禁令可能阻止只读命令');
+        break;
+      case 'compareMultiTurnFinalOnly':
+        notes.add('多轮仅比较首轮问题和末轮回答');
+        break;
+      case 'judgeMatchesSubsetOfTargets':
+        notes.add('评判器与部分被测模型相同，留意自评偏差');
+        break;
+      case 'ablatedRequiredTriggerPositive':
+        notes.add('必选触发检查要求加载已排除的技能');
+        break;
       case 'compareSimulatorMismatch':
         notes.add('两侧模拟用户不同，可能影响对比结果');
         break;
@@ -126,6 +156,18 @@ function impact(report: Preview): string[] {
   return [...notes];
 }
 
+function estimateLine({ estimate, estimatedCalls }: Preview): string {
+  if (!estimatedCalls.maxEngineInvocations) return '没有剩余模型调用';
+  if (!estimate || estimate.basis === 'insufficient-history') return '历史样本不足，耗时与 API 等价费用、现金费用暂无参考';
+  const range = (value: typeof estimate.durationMsRange, scale = 1) => {
+    const format = (n: number) => Number((n / scale).toPrecision(3));
+    return value ? format(value.min) + '–' + format(value.max) : '未知';
+  };
+  const partial = estimate.basis === 'partial-history' || estimate.pricedInvocationRatio < 1;
+  return (partial ? '仅已知部分' : '历史参考') + '（非上限）耗时 ' + range(estimate.durationMsRange, 1000) +
+    ' 秒，API 等价 ' + range(estimate.estimatedApiCostUsdRange) + ' 美元，现金 ' + range(estimate.billedCostUsdRange) + ' 美元';
+}
+
 export function dryRunText(report: Preview): string {
   const run = report.mode === 'run';
   const { subjectTrials, maxJudgeCalls, maxEngineInvocations, hasShortCircuitableRubrics } =
@@ -140,59 +182,29 @@ export function dryRunText(report: Preview): string {
     : report.canAutoAuthorizeForExplicitUserRequest
       ? '明确请求时可直接执行'
       : '需要确认';
-  const judges = [...new Set(report.judges.flatMap((j) => (j.agent ? [model(j.agent, j.effectiveEndpoint)] : [])))];
-  const judge = judges.length ? '，评判用 ' + judges.join('、') : '';
+  const judges = compact(report.judges.flatMap(j => j.agent ? [model(j.agent, j.effectiveEndpoint)] : []));
+  const targets = compact(report.targets.map(t => model(t.agent, t.effectiveEndpoint)));
   const compare = report.mode === 'compare';
-  const lines = [(compare ? '离线双盲对比' : run ? '运行评测' : '离线重评，不重跑被测模型') + '（' + decision + '）'];
-  if (compare) {
-    lines.push('对齐 ' + report.selectedCaseCount + ' 道用例，待评 ' + maxJudgeCalls / 2 +
-      ' 对，正反双序最多评判 ' + maxJudgeCalls + ' 次' + judge);
-    lines.push('不重跑被测模型，不发送来源标签' +
-      (report.warnings.some((w) => w.code === 'compareTrajectoryLeakRisk') ? '，附脱敏轨迹摘要' : '或轨迹'));
-  } else if (run) {
-    const suites = report.suites.map((s) => s.targetSkill ?? s.title ?? s.id).join('、');
-    const variants = report.variants.map((v) => v.label ?? v.id).join(' / ');
-    const tier = report.resolvedTargetTier ? '按 ' + report.resolvedTargetTier + ' 档选择 ' : '';
-    const targets = report.targets.map((t) => t.id + '（' + model(t.agent, t.effectiveEndpoint) + '）').join('、');
-    lines.push(
-      '评测 ' +
-        (suites || '所选套件') +
-        '（' +
-        report.selectedCaseCount +
-        ' 道用例），变体 ' +
-        variants +
-        (targets ? '，' + tier + targets : '') +
-        judge,
-    );
-    lines.push(
-      subjectTrials +
-        (report.userSimulator ? ' 次被测（最多 ' + report.estimatedCalls.maxSubjectTurns + ' 轮）' : ' 次被测') +
-        '，最多 ' +
-        maxJudgeCalls +
-        ' 次评分，共最多 ' +
-        maxEngineInvocations +
-        ' 轮（单轮内工具调用可能产生多次请求）' +
-        (report.outputDir ? '，输出到 ' + report.outputDir : '，正式执行时请指定输出目录'),
-    );
-  } else {
-    lines.push(
-      '复用 ' +
-        report.runDir +
-        ' 已冻结的 ' +
-        report.completedFrozenTrials +
-        ' 条已完成结果' +
-        judge +
-        '，最多重新评分 ' +
-        maxJudgeCalls +
-        ' 次' +
-        (hasShortCircuitableRubrics ? '（启用短路的用例中，必选机械检查未通过时会自动跳过评分）' : ''),
-    );
-  }
+  const scope = run ? '运行评测 ' + report.selectedCaseCount + ' 题，' + report.applicableCellCount +
+      ' 个适用组合，共 ' + subjectTrials + ' 次试验'
+    : compare ? '离线双盲对比 ' + report.selectedCaseCount + ' 题，待评 ' + maxJudgeCalls / 2 + ' 对，不重跑被测模型'
+    : '离线重评，复用 ' + report.completedFrozenTrials + ' 条已完成结果，不重跑被测模型';
+  const calls = (run ? '被测最多 ' + report.estimatedCalls.maxSubjectTurns + ' 轮，模拟用户最多 ' +
+    (report.estimatedCalls.maxUserSimulatorCalls ?? 0) + ' 次，' : '') +
+    (compare ? '正反双序' : '') + '最多评分 ' + maxJudgeCalls + ' 次' +
+    (hasShortCircuitableRubrics ? '（必选机械检查失败可跳过评分）' : '') +
+    (run ? '，合计上限 ' + maxEngineInvocations + ' 轮，单轮可能多次请求' : '');
+  const roles = [targets && '被测 ' + targets, judges && '评判 ' + judges].filter(Boolean).join('，');
   const redact = environmentRedactor();
   const notes = impact(scrub(report, redact));
-  const access = maxEngineInvocations ? '会访问模型接口' : '无需调用模型';
-  lines.push(
-    notes.length ? '注意：' + notes.join('；') : '使用独立临时沙箱，无额外本地命令或隔离冲突，' + access,
-  );
+  if (compare) notes.unshift(report.warnings.some(w => w.code === 'compareTrajectoryLeakRisk')
+    ? '不发送来源标签，附脱敏轨迹摘要' : '不发送来源标签或轨迹');
+  const lines = [
+    decision + ' · ' + scope + '，' + calls,
+    roles || '无需调用模型',
+    estimateLine(report) +
+      (run ? (report.willFetchPricingCache ? '，正式执行将尝试联网取定价' : '，无需联网取定价') : ''),
+    ...(notes.length ? ['注意：' + notes.join('；')] : []),
+  ];
   return redact(lines.map((line) => line.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')).join('\n'));
 }

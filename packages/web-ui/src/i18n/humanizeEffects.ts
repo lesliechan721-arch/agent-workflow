@@ -10,7 +10,7 @@ function copy(zhTitle: string, zhDescription: string, enTitle: string, enDescrip
 
 const effects = {
   writePluginConfig: copy('写入插件设置', '保存后的设置将在下次生效时使用。', 'Save plugin settings', 'The new settings will be used the next time they are applied.'),
-  refreshTarget: copy('刷新 Agent 文件', '根据当前设置重新生成所选 Agent 的受管文件。', 'Refresh Agent files', 'Regenerate managed files for the selected Agent using the current settings.'),
+  refreshTarget: copy('刷新 Agent 文件', '根据当前设置重新生成所选 Agent 的插件安装文件。', 'Refresh Agent files', 'Regenerate plugin files for the selected Agent using the current settings.'),
   changeHostPermissions: copy('更改 Agent 命令权限', 'Agent 可运行的命令将改变，请核对授权范围。', 'Change Agent permissions', 'Review which commands the Agent will be allowed to run.'),
   trustHostProject: copy(
     '信任当前项目',
@@ -24,7 +24,7 @@ const effects = {
   retainInactiveCommandRestriction: copy('保留命令限制', '命令暂不可用，原有的限制仍然有效。', 'Keep command restrictions', 'Restrictions remain in place while the command is unavailable.'),
   invocationPolicyNotApplied: copy('调用限制无法生效', '此 Agent 不支持所要求的调用限制，请检查后再继续。', 'Invocation restrictions unavailable', 'Check the requested restrictions because this Agent cannot enforce them.'),
   changeCrossScopeProvider: copy('调整全局依赖', '当前操作还会更改其他项目可能使用的全局依赖。', 'Change a global dependency', 'Other projects may use the affected dependency.'),
-  removeOwnedOutput: copy('清理受管文件', '移除或替换由 AW 管理的插件文件或注册项。', 'Clean managed files', 'Remove or replace files or registrations managed by AW.'),
+  removeOwnedOutput: copy('清理插件安装文件', '移除或替换由 AW 管理的插件文件或注册项。', 'Clean plugin files', 'Remove or replace files or registrations managed by AW.'),
   replaceSharedOutput: copy('替换共享文件', '其他使用这些文件的项目也会受到影响。', 'Replace shared files', 'This also affects other projects using these files.'),
   removeCommandPackage: copy('移除共享命令包', '依赖此命令包的入口将停止工作。', 'Remove a shared command package', 'Commands provided by this package will stop working.'),
   changeCommandRoutes: copy('调整共享命令入口', '相同的命令可能改由其他插件处理或不再可用。', 'Change shared command routing', 'Commands may use a different plugin or become unavailable.'),
@@ -33,7 +33,8 @@ const effects = {
   changeSource: copy('更改插件源', '插件来源或可用版本将改变，请核对受影响的插件。', 'Change a plugin source', 'Check which plugins depend on the changed source or version.'),
   reviewCommandPackage: copy('更新共享命令包', '请核对共享命令的版本、入口和运行设置。', 'Update shared commands', 'Review the package version, commands and settings.'),
   deletePluginConfig: copy('删除插件设置', '选定的本机设置将被永久清除。', 'Delete plugin settings', 'Selected local settings will be permanently deleted.'),
-  configPurge: copy('清理残留配置', '此插件保留的本机设置和凭据将永久删除。', 'Delete retained settings', 'Retained settings and credentials for this plugin will be permanently deleted.'),
+  configPurge: copy('清理残留配置', '此插件保留的本机设置和密钥将永久删除。', 'Delete retained settings', 'Retained settings and access keys for this plugin will be permanently deleted.'),
+  replaceConfigProfile: copy('替换方案设置', '请核对目标方案和差异，确认后原设置将被替换。', 'Replace profile settings', 'Check the target profile and changes before replacing its settings.'),
   deleteConfigProfile: copy('删除配置方案', '删除此方案，保留当前生效的设置。', 'Delete a config profile', 'Delete the profile and keep the current settings.'),
   upgradePlugin: copy('升级插件', '按启用的插件源版本更新已安装文件。', 'Upgrade plugin', 'Update installed files to the version in the enabled source.'),
   upgradeCommandPackage: copy('升级共享命令包', '依赖它的项目将一起使用新版本。', 'Upgrade shared command package', 'Dependent projects will also use the new version.'),
@@ -44,7 +45,15 @@ const effects = {
 };
 
 const diagnostics = {
-  configStoreInvalid: copy('无法读取已保存的设置', '请检查本地设置文件，必要时重置受影响的配置层。', 'Cannot read saved settings', 'Check the settings file or reset the affected layer.'),
+  profileDefaultProtected: copy('默认方案不可删除', '可以复制默认方案，再编辑副本。', 'The default profile is protected', 'Make a copy to customize it.'),
+  profileActiveProtected: copy('当前方案正在使用', '请先切换到其他方案再删除。', 'Profile in use', 'Switch to another profile before deleting this one.'),
+  profileAutoSyncSkipped: copy('本机配置已保存，方案未同步', '请修复方案后，用当前生效配置更新它。', 'Local settings saved, profile unchanged', 'Repair the profile and update it from current settings.'),
+  profileVersionUnsupported: copy('此方案文件版本不受支持', '请备份文件，再升级工具或恢复兼容版本。', 'Unsupported profile version', 'Upgrade the tool or restore a compatible backup.'),
+  profileLegacyUnsupported: copy('旧版方案无法直接使用', '请备份旧文件，再从当前配置新建方案。', 'Older profile format', 'Back up the old file and create a profile from current settings.'),
+  profileWriteFailed: copy('方案未能保存', '请检查方案文件的写入权限，再重新执行本次操作。', 'Could not save the profile', 'Check profile file permissions and repeat the operation.'),
+  profileStateInvalid: copy('无法确认当前方案', '请检查方案状态文件或从备份恢复，再刷新。', 'Cannot identify the current profile', 'Check the profile state file or restore a backup, then refresh.'),
+  profileOperationFailed: copy('方案操作失败', '请检查文件权限与插件源后重试。', 'Profile operation failed', 'Check file permissions and plugin sources, then retry.'),
+  configStoreInvalid: copy('无法读取已保存的设置', '请检查本地设置文件，必要时清除受影响范围的设置。', 'Cannot read saved settings', 'Check the settings file or clear the affected settings.'),
   configSchemaUnavailable: copy('无法读取配置字段', '请检查插件源和插件版本，刷新后重试。', 'Settings unavailable', 'Check the source and plugin version, then refresh.'),
   configInvalid: copy('设置无效', '请核对标出的字段后重新保存。', 'Invalid settings', 'Review the highlighted fields and save again.'),
   deploymentPreferencesInvalid: copy('无法读取 Agent 偏好', '请在 Agent 页核对选择并重新保存。', 'Cannot read Agent preferences', 'Check your selection in Agents and save again.'),
@@ -52,6 +61,10 @@ const diagnostics = {
   pluginManifestUnavailable: copy('无法读取插件信息', '请同步插件源后刷新。', 'Plugin information unavailable', 'Sync the source and refresh.'),
   pluginIntentStateInvalid: copy('插件安装记录异常', '请检查本地安装记录后刷新。', 'Installation records unavailable', 'Check the local installation records and refresh.'),
   targetsNotConfigured: copy('尚未启用 Agent', '请先在 Agent 页选择一个可用的 Agent。', 'No Agents enabled', 'Enable an Agent on the Agents page.'),
+  portableOutputConflict: copy('安装位置已有其他文件', '请检查插件详情中的安装位置，备份并移走冲突文件后再同步。', 'Files already exist at the installation location', 'Check the path in plugin details, back up the conflicting files and move them before syncing again.'),
+  dependencyApplyFailed: copy('依赖的插件未能生效', '请先处理依赖插件的问题，然后重新同步。', 'A required plugin could not be applied', 'Resolve the issue with the required plugin, then sync again.'),
+  commandPackageApplyFailed: copy('共享命令包未能生效', '请检查插件源和安装位置，再同步共享命令包。', 'Shared command package could not be applied', 'Check the plugin source and installation location before syncing the package again.'),
+  operationIncomplete: copy('操作未完成', '请刷新核对已安装的插件状态，再处理剩余项目。', 'Operation incomplete', 'Refresh to check installed plugins before continuing with the remaining items.'),
   targetFailed: copy('Agent 交付失败', '检查 Agent 是否可用，再重试失败项。', 'Agent delivery failed', 'Check the Agent and retry failed items.'),
   piProjectTrustDenied: copy(
     'Pi 已拒绝信任当前项目',
@@ -67,7 +80,7 @@ const diagnostics = {
   ),
   configApplyVersionMismatch: copy('版本不匹配', '请先升级插件，再重试生效。', 'Version mismatch', 'Upgrade the plugin and retry applying settings.'),
   configApplyBlocked: copy('配置暂时无法生效', '请检查插件安装状态后重试。', 'Cannot apply settings', 'Check plugin installation status and try again.'),
-  confirmationRequired: copy('需要确认变更', '请重新预检并核对影响。', 'Confirmation required', 'Preview the operation again and review the changes.'),
+  confirmationRequired: copy('需要确认变更', '请重新检查并核对影响。', 'Confirmation required', 'Check again and review the changes.'),
   writeInProgress: copy('正在写入', '请稍候再试。', 'Write in progress', 'Wait for the current operation to finish and try again.'),
   invalidRequest: copy('输入无效', '请检查填写的内容后重试。', 'Invalid input', 'Review your entries and try again.'),
   sessionShuttingDown: copy('服务正在退出', '请重新启动本地控制台。', 'Console shutting down', 'Restart the local console.'),
@@ -100,6 +113,8 @@ export function humanizeEffect(effect: ConfirmationEffect, locale: UiLocale, nam
 
 export function humanizeDiagnostic({ code }: Pick<Diagnostic, 'code'>, locale: UiLocale) {
   const aliases: Record<string, keyof typeof diagnostics> = {
+    dependencyInstallFailed: 'dependencyApplyFailed', userProviderNotSatisfied: 'dependencyApplyFailed',
+    targetApplyFailed: 'targetFailed', sourceRefreshFailed: 'catalogSourceUnavailable',
     platformMutationFailed: 'targetFailed', targetWriteFailed: 'targetFailed',
     preferencesStateInvalid: 'deploymentPreferencesInvalid', deploymentPreferencesUnavailable: 'deploymentPreferencesInvalid',
     sourceActiveUnavailable: 'catalogSourceUnavailable', sourceUnavailable: 'catalogSourceUnavailable',

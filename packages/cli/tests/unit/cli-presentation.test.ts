@@ -24,7 +24,7 @@ describe('public CLI presentation boundary', () => {
     const actual = leaves(buildProgram());
     expect(NON_RESULT_BYPASS_COMMAND_IDS.filter((id) => id.startsWith('dev.eval.')).sort()).toEqual([
       'dev.eval.cases', 'dev.eval.compare', 'dev.eval.config', 'dev.eval.doctor', 'dev.eval.drivers',
-      'dev.eval.pricing', 'dev.eval.regrade', 'dev.eval.report', 'dev.eval.run', 'dev.eval.status', 'dev.eval.version',
+      'dev.eval.pricing', 'dev.eval.regrade', 'dev.eval.report', 'dev.eval.run', 'dev.eval.runs', 'dev.eval.status', 'dev.eval.version',
     ]);
     expect(actual.sort()).toEqual([...PUBLIC_RESULT_COMMAND_IDS.filter((id) => id !== 'help' && id !== 'version'),
       ...NON_RESULT_BYPASS_COMMAND_IDS].sort());
@@ -45,7 +45,7 @@ describe('public CLI presentation boundary', () => {
   });
 
   it('advertises profile option conflicts in machine-readable help', async () => {
-    for (const [verb, flags, other] of [['save', '--spec-stdin', '--overwrite'], ['apply', '--dry-run', '--yes'],
+    for (const [verb, flags, other] of [['update', '--no-apply', '--sync'], ['edit', '--dry-run', '--yes'], ['apply', '--dry-run', '--yes'],
       ['apply', '--no-apply', '--sync']] as const) {
       const help = JSON.parse((await invoke(['config', 'profile', verb, '--help', '--json'])).stdout);
       expect.soft(help.data.options).toContainEqual(expect.objectContaining({ flags, conflicts: expect.arrayContaining([other]) }));

@@ -11,6 +11,16 @@ import { piModels } from './pi-models.js';
 
 const authEnv =
   /^(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)|CLAUDE_CODE_OAUTH_TOKEN|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS)$/i;
+// Host process credentials take precedence. Only these settings.json keys
+// can be carried into project-only sessions, and discovery omits aliases.
+const claudeSettingsAuth = new Set(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL']);
+const claudeModelAliases = new Set([
+  'ANTHROPIC_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL_NAME',
+]);
 const secretEnv = /_(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i;
 const claudeCredential = /^(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN)$/i;
 
@@ -108,25 +118,26 @@ async function claudeSettings(host: NodeJS.ProcessEnv): Promise<{
     const invalid = { dir, env, helper, level: 'host-shared' as const, diagnostic: 'Invalid Claude settings.json.' };
     if (!stat.isFile()) return invalid;
     await noLinks(file);
-    type Settings = { env?: Record<string, unknown>; apiKeyHelper?: string };
-    const settings = await json<Settings>(file).catch((error: unknown) => {
+    const settings: unknown = await json(file).catch((error: unknown) => {
       if (error instanceof SyntaxError) return null;
       throw error;
     });
-    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return invalid;
+    if (!isRecord(settings) || (settings.env !== undefined && !isRecord(settings.env)) ||
+      (settings.apiKeyHelper !== undefined && typeof settings.apiKeyHelper !== 'string')) return invalid;
     for (const [key, value] of Object.entries(settings.env ?? {})) {
-      if (authEnv.test(key) && typeof value === 'string') env[key] = value;
-      else if (/^(AWS_|ANTHROPIC_|CLAUDE_CODE_USE_)/.test(key) && typeof value === 'string') {
-        level = 'host-shared';
+      if (claudeSettingsAuth.has(key) || claudeModelAliases.has(key)) {
+        if (typeof value !== 'string') return invalid;
         env[key] = value;
-      } else if (/auth|token|key|proxy|credential/i.test(key)) level = 'host-shared';
+      } else if (/^(AWS_|ANTHROPIC_|CLAUDE_CODE_USE_)/i.test(key) || /auth|token|key|proxy|credential/i.test(key)) {
+        level = 'host-shared';
+      }
     }
     if (settings.apiKeyHelper) {
       level = 'host-shared';
       helper = settings.apiKeyHelper;
     }
   }
-  return { dir, env, helper, level: level as IsolationLevel };
+  return { dir, env, helper, level };
 }
 
 export async function authIsolation(
@@ -347,7 +358,7 @@ export async function prepareAuth(
     const helper = purpose === 'models' ? undefined : settings.helper;
     const env =
       purpose === 'models'
-        ? Object.fromEntries(Object.entries(settings.env).filter(([key]) => authEnv.test(key)))
+        ? Object.fromEntries(Object.entries(settings.env).filter(([key]) => claudeSettingsAuth.has(key)))
         : settings.env;
     if (
       purpose === 'models' &&
@@ -411,6 +422,17 @@ export async function resolveEffectiveEndpoint(
   return (await resolveEndpoint(agent, host)).effectiveEndpoint;
 }
 
+async function endpointAuth(driver: EvalAgentRef['driver'], host: NodeJS.ProcessEnv) {
+  const [dir, name] = credentialFile(driver, host);
+  const login = await loginData(dir, name).catch((): Record<string, unknown> => ({}));
+  const secrets: string[] = [];
+  collectCredentials(login, secrets);
+  for (const [key, value] of Object.entries(host))
+    if (value && allowedEnv[driver].test(key) && secretEnv.test(key)) secrets.push(value);
+  const get = (key: string) => envValue(host, key)?.trim() || undefined;
+  return { dir, login, secrets, get };
+}
+
 async function resolveEndpoint(agent: EvalAgentRef, host: NodeJS.ProcessEnv) {
   const { driver, model = '' } = agent;
   if (driver === 'acp') {
@@ -425,13 +447,8 @@ async function resolveEndpoint(agent: EvalAgentRef, host: NodeJS.ProcessEnv) {
       }
     }
   }
-  const [dir, name] = credentialFile(driver, host);
-  const login = await loginData(dir, name).catch((): Record<string, unknown> => ({}));
-  const secrets: string[] = [];
-  collectCredentials(login, secrets);
-  for (const [key, value] of Object.entries(host))
-    if (value && allowedEnv[driver].test(key) && secretEnv.test(key)) secrets.push(value);
-  const get = (key: string) => envValue(host, key)?.trim() || undefined;
+  if (driver === 'pi') return (await piEndpointResolver(host))(model);
+  const { dir, login, secrets, get } = await endpointAuth(driver, host);
   if (driver === 'codex') {
     const config = await readCodexProvider(dir, host).catch(() => undefined);
     const key = config?.credential || get('OPENAI_API_KEY') || get('CODEX_API_KEY') || login.OPENAI_API_KEY;
@@ -439,43 +456,47 @@ async function resolveEndpoint(agent: EvalAgentRef, host: NodeJS.ProcessEnv) {
     return endpoint(config?.id ?? 'openai', key ? 'api-key' : oauth ? 'oauth' : 'unknown',
       config?.baseUrl ?? get('OPENAI_BASE_URL'), secrets.concat(config?.secrets ?? []));
   }
-  if (driver === 'claude') {
-    const settings = await claudeSettings(host).catch(() => undefined);
-    const field = (name: string) => get(name) ?? envValue(settings?.env ?? {}, name);
-    const key = field('ANTHROPIC_API_KEY') || field('ANTHROPIC_AUTH_TOKEN') || settings?.helper;
-    const oauth = field('CLAUDE_CODE_OAUTH_TOKEN') || login.claudeAiOauth;
-    collectCredentials(settings?.env, secrets);
-    return endpoint('anthropic', key ? 'api-key' : oauth ? 'oauth' : 'unknown', field('ANTHROPIC_BASE_URL'), secrets);
-  }
+  const settings = await claudeSettings(host).catch(() => undefined);
+  const field = (name: string) => get(name) ?? envValue(settings?.env ?? {}, name);
+  const key = field('ANTHROPIC_API_KEY') || field('ANTHROPIC_AUTH_TOKEN') || settings?.helper;
+  const oauth = field('CLAUDE_CODE_OAUTH_TOKEN') || login.claudeAiOauth;
+  collectCredentials(settings?.env, secrets);
+  return endpoint('anthropic', key ? 'api-key' : oauth ? 'oauth' : 'unknown', field('ANTHROPIC_BASE_URL'), secrets);
+}
 
+// Load the provider directory once for the entire Pi model listing.
+export async function piEndpointResolver(host: NodeJS.ProcessEnv) {
+  const { dir, login, secrets, get } = await endpointAuth('pi', host);
   const pi = await readPiModels(dir, host).catch(() => undefined);
-  const slash = model.indexOf('/');
-  const prefix = slash > 0 ? model.slice(0, slash) : undefined;
-  const matches = [...(pi?.endpoints ?? [])].filter(([, group]) => group.models.has(model));
   const known = new Set(Object.keys(login).filter(key => isRecord(login[key])));
   for (const key of Object.keys(host)) {
     if (!allowedEnv.pi.test(key) || !host[key]?.trim()) continue;
     const vendor = key.split('_')[0].toLowerCase();
     known.add(vendor === 'gemini' ? 'google' : vendor);
   }
-  // A slash may be part of the model ID itself. Prefer a configured provider,
-  // then a unique full ID match. Never borrow an arbitrary provider's credentials.
-  const provider = prefix && pi?.endpoints.has(prefix) ? prefix
-    : matches.length === 1 ? matches[0][0] : prefix ?? (known.size === 1 ? [...known][0] : undefined);
-  const group = provider ? pi?.endpoints.get(provider) : undefined;
-  const auth = provider && Object.hasOwn(login, provider) ? login[provider] : undefined;
-  const oauth = isRecord(auth) && (auth.type === 'oauth' || auth.access);
-  const envKey = provider && provider.toUpperCase() + '_API_KEY';
-  const key = group?.credential || (isRecord(auth) && (auth.type === 'api_key' || auth.key)) ||
-    (envKey && allowedEnv.pi.test(envKey) && get(envKey)) || (provider === 'google' && get('GEMINI_API_KEY'));
-  const baseUrl = group?.models.get(provider === prefix ? model.slice(slash + 1) : model) ?? group?.baseUrl;
-  return endpoint(provider, oauth ? 'oauth' : key ? 'api-key' : 'unknown', baseUrl, secrets.concat(pi?.secrets ?? []));
+  return (model: string) => {
+    const slash = model.indexOf('/');
+    const prefix = slash > 0 ? model.slice(0, slash) : undefined;
+    const matches = [...(pi?.endpoints ?? [])].filter(([, group]) => group.models.has(model));
+    // A slash may be part of the model ID itself. Prefer a configured provider,
+    // then a unique full ID match. Never borrow an arbitrary provider's credentials.
+    const provider = prefix && pi?.endpoints.has(prefix) ? prefix
+      : matches.length === 1 ? matches[0][0] : prefix ?? (known.size === 1 ? [...known][0] : undefined);
+    const group = provider ? pi?.endpoints.get(provider) : undefined;
+    const auth = provider && Object.hasOwn(login, provider) ? login[provider] : undefined;
+    const oauth = isRecord(auth) && (auth.type === 'oauth' || auth.access);
+    const envKey = provider && provider.toUpperCase() + '_API_KEY';
+    const key = group?.credential || (isRecord(auth) && (auth.type === 'api_key' || auth.key)) ||
+      (envKey && allowedEnv.pi.test(envKey) && get(envKey)) || (provider === 'google' && get('GEMINI_API_KEY'));
+    const baseUrl = group?.models.get(provider === prefix ? model.slice(slash + 1) : model) ?? group?.baseUrl;
+    return endpoint(provider, oauth ? 'oauth' : key ? 'api-key' : 'unknown', baseUrl, secrets.concat(pi?.secrets ?? []));
+  };
 }
 
 // Codex receives the isolated provider configuration, never the host's OPENAI_BASE_URL.
-export function sessionEndpoint(agent: EvalAgentRef) {
+export function sessionEndpoint(agent: EvalAgentRef, env: NodeJS.ProcessEnv = process.env) {
   const host = agent.driver === 'codex'
-    ? Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'OPENAI_BASE_URL'))
-    : process.env;
+    ? Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== 'OPENAI_BASE_URL'))
+    : env;
   return resolveEndpoint(agent, host);
 }

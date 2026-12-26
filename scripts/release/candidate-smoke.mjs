@@ -213,9 +213,10 @@ export async function checkInstalledEntrypoints(root, env) {
     const compareArgs = index === 0 ? ['dev', 'eval', 'compare', '--help'] : ['compare', '--help'];
     const { commands } = JSON.parse((await invoke(compareArgs)).stdout);
     assert.ok(commands.some((item) => /^compare(?: |$)/u.test(item)), `${bin} compare help`);
+    assert.ok(commands.some((item) => /^runs clean(?: |$)/u.test(item)), `${bin} runs clean help`);
     const versionArgs = index === 0 ? ['dev', 'eval', 'version', '--json'] : ['--version', '--json'];
     assert.deepEqual(JSON.parse((await invoke(versionArgs)).stdout), {
-      name: PACKAGE_NAMES[1], version: metadata.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4'],
+      name: PACKAGE_NAMES[1], version: metadata.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'],
     });
     const probe = await capture(process.execPath, ['--input-type=module', '--eval', [
       "import assert from 'node:assert/strict';",

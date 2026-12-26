@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { contextRefToQuery, type ApiClient, type ProgressListener } from '../../api/apiClient.ts';
+import { PathPopover } from '../../components/PathPopover.tsx';
 import { Icon } from '../../components/Icons.tsx';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
@@ -166,7 +167,7 @@ export function PluginActions(props: Props) {
       disclosedEffects: ['removeOwnedOutput'],
       content: <>
         <p>{m.cleanSafety}</p>
-        <p className={styles.note}>{outputs.join(' · ')}</p>
+        {outputList}
         {(residual || (cleanup === 'retired-from-source' && installedAny)) &&
           <label className="check-row"><input type="checkbox" checked={erase} onChange={e => clean(e.target.checked)} />{m.eraseResidue}</label>}
         {erase && <p className={styles.warning}>{m.permanent}</p>}
@@ -194,12 +195,21 @@ export function PluginActions(props: Props) {
       <small>{disabled ? m.selectProject : direct ? m.stateInstalled : automatic ? m.viaDependency : m.stateNotInstalled}</small>
     </button>;
   }
-  const outputs = kind === 'command' ? [summary.commandEntry?.packageId ?? m.packageLabel] : [
-    ...summary.extra.map(r => [r.scope === 'user' ? m.scopeUser : m.scopeProject, r.target && TARGET_DISPLAY_NAMES[r.target][locale],
-      r.assessment?.deployments?.[0]?.platformObservation?.after.nativeIdentity?.sourceLocation].filter(Boolean).join(' · ')),
-    ...(cleanup === 'retired-from-source' ? summary.targetResults.flatMap(t => t.target
-      ? [[TARGET_DISPLAY_NAMES[t.target][locale], t.deliveryPath].filter(Boolean).join(' · ')] : []) : []),
+  const outputs = kind === 'command' ? [{ label: summary.commandEntry?.packageId ?? m.packageLabel, path: undefined }] : [
+    ...summary.extra.map(r => ({
+      label: [r.scope === 'user' ? m.scopeUser : m.scopeProject, r.target && TARGET_DISPLAY_NAMES[r.target][locale]].filter(Boolean).join(' · '),
+      path: r.assessment?.deployments?.[0]?.platformObservation?.after.nativeIdentity?.sourceLocation,
+    })),
+    ...(cleanup === 'retired-from-source' ? summary.targetResults.flatMap(t => t.target ? [{
+      label: [t.physicalScope === 'user' ? m.scopeUser : m.scopeProject, TARGET_DISPLAY_NAMES[t.target][locale]].join(' · '),
+      path: t.deliveryPath,
+    }] : []) : []),
   ];
+  const paths = outputs.flatMap(({ label, path }) => path ? [{ label, path }] : []);
+  const outputList = <>
+    {outputs.map(({ label }, i) => <p key={i} className={styles.note}>{label}</p>)}
+    {!!paths.length && <PathPopover locale={locale} items={paths} />}
+  </>;
   if (summary.visualState === 'unknown') return <p className={styles.warning} role="alert">{m.noticeStatusUnknown}</p>;
   return <>
     {cleanup ? <div className={styles.installBar}>
@@ -231,7 +241,7 @@ export function PluginActions(props: Props) {
       <button type="button" className="btn btn-danger-quiet" disabled={busy} onClick={purge}>{m.purge}</button>
     </div>}
     {cleanup && <section className={styles.section}><h2>{m.residueTitle}</h2>
-      {outputs.map((text, i) => <p key={i} className={styles.note}>{text}</p>)}
+      {outputList}
     </section>}
     {inspect && <ResidualJson {...props} onClose={() => setInspect(false)} />}
   </>;

@@ -1,0 +1,18 @@
+.diff { min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+.row, .item { padding: 8px 0; }
+.row + .row, .item + .item { border-top: 1px solid var(--line); }
+.heading, .values { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.heading strong, .values strong { font-weight: 550; }
+.heading span { font-size: var(--text-meta); color: var(--muted); }
+.heading [data-op="add"], .values strong { color: var(--accent); }
+.heading [data-op="remove"], .heading [data-op="unset"] { color: var(--danger); }
+.values { margin-top: 4px; color: var(--muted); }
+.children { margin: 4px 0 0 4px; padding-left: 12px; border-left: 2px solid var(--line); }
+.children .row:last-child { padding-bottom: 0; }
+.note, .warning { margin-top: 4px; font-size: var(--text-meta); color: var(--muted); }
+.warning, .values strong.warning {
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+  border-radius: 6px;
+  padding: 3px 7px;
+}

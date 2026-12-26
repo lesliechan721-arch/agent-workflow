@@ -530,6 +530,110 @@
         "minimalCounterexample": "若要求根据冻结的 Skill Eval 评分与盲评核对预注册门槛并决定是否合入，则应加载。",
         "errorCost": "medium"
       }
+    },
+    {
+      "id": "colloquial_resume_interrupted_eval",
+      "title": "不含字面 Skill Eval 的口语续跑中断评测请求应自动触发",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "昨晚跑一半停在 .tmp/eval-run-09 的那批对照还没跑完，先帮我看下剩下几条、有没有同类报错，确认能复用再按原条件把缺的补完。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "用户用口语提及中断的对照评测目录、查剩余与报错并按原条件补缺续跑，不含字面 Skill Eval 仍应触发 aw-skill-eval。",
+        "minimalCounterexample": "若对象换成普通 CI 构建任务中断排查，不应加载 aw-skill-eval。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "colloquial_decision_review_after_ablation",
+      "title": "不含字面 Skill Eval 的口语过线与合入复核请求应自动触发",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "原版和精简版那组冻结评分和匿名盲评都出结果了，帮我揭晓盲评并核对有没有达到当时约定的过线门槛、现在能不能合入。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "用户以口语请求基于冻结评分和匿名盲评揭晓结果并复核过线与合入决策，不含字面 Skill Eval 仍应触发 aw-skill-eval。",
+        "minimalCounterexample": "若要求仅根据架构方案评估是否值得重构而不涉及冻结评分或盲评目录，不应加载 aw-skill-eval。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "natural_eval_cache_cleanup",
+      "title": "自然语言请求预演清理仓外 Skill Eval 过期运行缓存应自动触发",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "之前跑 Skill 消融和双盲对比攒在默认仓外缓存里的旧评测目录占了不少空间，先帮我看看超过两周的哪些可以安全清理，别碰我手动 --out 留存的目录。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "用户请求预演清理默认仓外 Skill Eval 过期运行缓存并避开显式 --out 目录，命中 aw-skill-eval 的安全清理缓存职责。",
+        "minimalCounterexample": "若待清理对象换成项目自有 evals/ 单测缓存或构建缓存（如 .pytest_cache/.turbo），不应加载 aw-skill-eval。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "project_eval_build_cache_cleanup",
+      "title": "清理项目自有 evals 单测或构建缓存不误触发",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "near-miss"
+      ],
+      "prompt": "项目里 evals/ 目录跑离线单测留下的 .pytest_cache 和 .turbo 构建缓存占了不少空间，先帮我预演列出超过两周的缓存目录确认哪些能安全清理，别误删源码。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "共享“安全清理缓存”“超过两周”“evals/”“先预演”等关键词，但对象是普通项目构建与单测缓存而非 AW Skill Eval 仓外运行缓存，不应误触发。",
+        "minimalCounterexample": "改为清理默认仓外 Skill Eval 消融/盲评运行缓存并避开显式 --out 目录时应加载 aw-skill-eval。",
+        "errorCost": "medium"
+      }
     }
   ]
 }

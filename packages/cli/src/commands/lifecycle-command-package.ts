@@ -1,3 +1,4 @@
+import { reportPackageProgress } from '../output/model.js';
 import path from 'node:path';
 import { resolveAwHome } from '../utils/state-paths.js';
 import { advanceAwHomeMutationEpoch } from '../utils/aw-home-mutation-lock.js';
@@ -277,9 +278,7 @@ export async function publishLifecycleCommandPackage(action: PublicationAction, 
   const { env } = context;
   const { cwd, plugin } = target;
   const base = { packageId, producer, selector };
-  const event = (phase: 'start' | 'success' | 'failure') => context.reporter?.event({ type: 'managed-command:producer',
-    source: { plugin: producer.pluginName, scope: 'user' }, data: { selector, phase } });
-  await event('start');
+  reportPackageProgress(context.reporter, selector, 'start');
   try {
     const installed = await installedPackage(packageId, env);
     const candidate = action.kind === 'syncManagedCommandPackage' ? await context.packagePreparationCache?.get(packageId) : undefined;
@@ -290,7 +289,7 @@ export async function publishLifecycleCommandPackage(action: PublicationAction, 
     if (action.kind === 'removeManagedCommandPackage') {
       if (context.awHomeMutationToken) advanceAwHomeMutationEpoch(context.awHomeMutationToken);
       await removeManagedCommandPackage(packageId, env, { force: action.force, expectedPackage: action.expectedPackage });
-      await event('success');
+      reportPackageProgress(context.reporter, selector, 'success');
       return { ...base, state: 'completed', action: 'removed', availability: 'removed', subcommands: [], hasFallback: false, errors: [], recoveryActions: [] };
     }
     if (!plugin || !candidate || candidate.resourceDigest !== action.contentDigest || canonicalizeIdentityValue(candidate.record) !== canonicalizeIdentityValue(action.record)
@@ -319,15 +318,15 @@ export async function publishLifecycleCommandPackage(action: PublicationAction, 
     const hasFallback = !!candidate.record.routes.fallback;
     const invocationSelectors = getManagedCommandInvocationSelectors(selector, candidate.record.runtimeConfigScope === 'platform',
       candidate.record.runtimeConfigPlatforms);
-    await event(errors.length ? 'failure' : 'success');
+    reportPackageProgress(context.reporter, selector, errors.length ? 'failure' : 'success', errors[0]?.code);
     return { ...base, action: unchanged ? 'unchanged' : candidate.expectedPackage ? 'updated' : 'created', availability: subcommands.length || hasFallback ? 'ready' : 'empty',
       subcommands, hasFallback, invocationSelectors, state: errors.length ? 'partial' : 'completed', errors, recoveryActions };
   } catch (error) {
     const remaining = await installedPackage(packageId, env).catch(() => undefined);
     const recovery = action.kind === 'removeManagedCommandPackage' ? `aw command package remove ${packageId}${remaining?.availability !== 'ready' && remaining?.availability !== 'empty' ? ' --force' : ''} --yes`
       : `aw command package sync ${selector} --yes`;
-    await event('failure');
     const diagnostic = managedCommandDiagnostic(error);
+    reportPackageProgress(context.reporter, selector, 'failure', diagnostic.code);
     const partialRemoval = action.kind === 'removeManagedCommandPackage' && diagnostic.code === 'commandPackageRemovalFailed'
       && (!remaining || remaining.availability === 'unavailable');
     return { ...base, state: partialRemoval ? 'partial' : 'failed', action: 'unchanged', availability: remaining?.availability ?? 'unavailable',

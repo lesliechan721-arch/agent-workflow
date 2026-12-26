@@ -121,17 +121,21 @@ export interface EvalSession {
   }>;
 }
 
+export interface EvalDriverInspectOptions {
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly acpPreset?: EvalSessionRequest['acpPreset'];
+  readonly acpCommand?: readonly string[];
+  readonly model?: string;
+  readonly effort?: string;
+  readonly timeoutMs?: number;
+  readonly models?: boolean;
+  readonly signal?: AbortSignal;
+}
+
 export interface EvalDriver {
   readonly id: EvalDriverId;
-  inspect(options: {
-    cwd: string;
-    env: NodeJS.ProcessEnv;
-    acpPreset?: EvalSessionRequest['acpPreset'];
-    acpCommand?: readonly string[];
-    timeoutMs?: number;
-    models?: boolean;
-    signal?: AbortSignal;
-  }): Promise<EvalDriverInspection>;
+  inspect(options: EvalDriverInspectOptions): Promise<EvalDriverInspection>;
   inspectHostIsolation(options: {
     env: NodeJS.ProcessEnv;
     targetSkills: readonly string[];
@@ -196,9 +200,14 @@ export interface EvalDriverModelInfo {
   readonly defaultEffort?: string;
   readonly isDefault?: boolean;
   readonly source: 'dynamic' | 'builtin';
+  readonly effectiveEndpoint?: EffectiveEndpointSummary;
 }
 
 export interface EvalDriverInspection {
+  readonly explicitSkillInjection: 'native-prefix' | 'unsupported';
+  readonly instructionsInjection: 'native' | 'unsupported';
+  readonly requestedModel?: string;
+  readonly effectiveEndpoint?: EffectiveEndpointSummary;
   readonly driver: EvalDriverId;
   readonly acpPreset?: AcpPresetId;
   readonly available: boolean;
@@ -494,8 +503,27 @@ export interface EvalUserConfigV1 {
     >
   >;
 }
+export interface GradeComparisonFlip {
+  readonly caseKey: string;
+  readonly cellId: string;
+  readonly attempt: number;
+  readonly trialPath?: string;
+  readonly fromStatus: string;
+  readonly toStatus: string;
+  readonly changedCheckIds: readonly string[];
+}
+
 export interface EvalWarning {
   readonly code:
+    | 'explicitSkillUnsupported'
+    | 'instructionsUnsupported'
+    | 'unsafeOutputDirectory'
+    | 'unconfiguredRoleSelection'
+    | 'extraArgsDisclosed'
+    | 'compareMultiTurnFinalOnly'
+    | 'judgeMatchesSubsetOfTargets'
+    | 'ablatedRequiredTriggerPositive'
+    | 'broadCommandBanMayBlockReadOnlyShell'
     | 'effortUnset'
     | 'pricingFetchFailed'
     | 'targetTierMismatch'
@@ -523,11 +551,24 @@ export interface EvalWarning {
   readonly message: string;
 }
 
+export type ConfigRoleOrigin = 'preset' | 'inline-plan' | 'suite-check' | 'cli-override' | 'frozen-snapshot';
+export type InjectionApplicability = 'verified-applicable' | 'excluded' | 'pending-materialization';
+
 export interface EvalDryRunReportV1 {
+  readonly configLoaded: { readonly exists: boolean; readonly source: 'flag' | 'env' | 'default' | 'disabled' };
+  readonly capabilityChecks?: ReadonlyArray<{
+    readonly cellId: string;
+    readonly caseKey?: string;
+    readonly kind: 'explicitSkill' | 'instructions';
+    readonly applicability: InjectionApplicability;
+    readonly supported: boolean;
+  }>;
+  readonly estimate?: EvalDryRunEstimate;
   readonly willFetchPricingCache?: boolean;
   readonly schemaVersion: 'aw.eval-dry-run.v1';
   readonly mode: 'run' | 'regrade' | 'compare';
   readonly userSimulator?: {
+    readonly configOrigin: ConfigRoleOrigin;
     readonly agent?: EvalAgentRef;
     readonly effectiveEndpoint?: EffectiveEndpointSummary;
     readonly judgeSafety: JudgeSafetyLevel | 'missing';
@@ -544,6 +585,7 @@ export interface EvalDryRunReportV1 {
   }>;
   readonly variants: ReadonlyArray<{ readonly id: string; readonly label?: string }>;
   readonly outputDir?: string;
+  readonly defaultOutputRoot?: string;
   readonly autoAuthorizeLimit: number;
   readonly completedFrozenTrials?: number;
   readonly runDir?: string;
@@ -564,6 +606,7 @@ export interface EvalDryRunReportV1 {
     readonly hasShortCircuitableRubrics: boolean;
   };
   readonly sideEffects: {
+    readonly targetExtraArgs?: ReadonlyArray<{ targetId: string; args: readonly string[] }>;
     readonly localGitFixtures?: readonly string[];
     readonly setupCommands: ReadonlyArray<{ caseKey: string; commands: readonly string[] }>;
     readonly pathPrepend: ReadonlyArray<{ caseKey: string; dirs: readonly string[] }>;
@@ -582,6 +625,7 @@ export interface EvalDryRunReportV1 {
     readonly hasAnyExternalSideEffects: boolean;
   };
   readonly targets: ReadonlyArray<{
+    readonly configOrigin: ConfigRoleOrigin;
     readonly id: string;
     readonly materializationPlatform: PlatformTarget;
     readonly agent: EvalAgentRef;
@@ -595,6 +639,7 @@ export interface EvalDryRunReportV1 {
     };
   }>;
   readonly judges: ReadonlyArray<{
+    readonly configOrigin: ConfigRoleOrigin;
     readonly source: 'cli' | 'check' | 'plan' | 'config' | 'missing';
     readonly ref?: string;
     readonly agent?: EvalAgentRef;
@@ -679,4 +724,39 @@ export interface ComparisonItem {
   readonly revealable: boolean;
   readonly sideA: { readonly cellId?: string; readonly label?: string; readonly snippet: string };
   readonly sideB: { readonly cellId?: string; readonly label?: string; readonly snippet: string };
+}
+
+export type UsageCacheRole = 'subject' | 'grader' | 'userSimulator' | 'compareJudge';
+export interface UsageSample {
+  readonly durationMs: number;
+  readonly uncachedInputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly outputTokens: number;
+  readonly thinkingTokens: number;
+  readonly costUsd?: number; // 仅实报现金通道记录，与 OAuth 隔离
+}
+export interface UsageBucket {
+  readonly role: UsageCacheRole;
+  readonly driver: EvalDriverId;
+  readonly acpPreset?: ConfiguredAcpPresetId;
+  readonly model: string;
+  readonly effort: string; // 未指定记 'default'
+  readonly channel: EffectiveEndpointSummary['channel'];
+  readonly updatedAt: string;
+  readonly samples: readonly UsageSample[]; // 有界滑窗 <= 32
+}
+export interface EvalUsageCacheV1 {
+  readonly schemaVersion: 'aw.eval-usage-cache.v1';
+  readonly buckets: readonly UsageBucket[]; // 有界 <= 256，LRU 淘汰
+}
+
+export interface DryRunEstimateRange { readonly min: number; readonly max: number }
+export interface EvalDryRunEstimate {
+  readonly basis: 'history' | 'partial-history' | 'insufficient-history';
+  readonly minBucketSamples: number;
+  readonly durationMsRange: DryRunEstimateRange | null; // 计入 concurrency 并发折算
+  readonly estimatedApiCostUsdRange: DryRunEstimateRange | null;
+  readonly billedCostUsdRange: DryRunEstimateRange | null; // 现金实报与 API 等价分列
+  readonly pricedInvocationRatio: number; // 0..1
+  readonly unpricedModels: readonly string[];
 }
