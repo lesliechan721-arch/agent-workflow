@@ -1,8 +1,8 @@
 # Task <NN> · <Title>
 
-> 切片状态（`Status`）与 DAG 依赖（`Blocked by`）由 `plan.md` 单源维护（4 档模型选型在派发时由 `spawn-subagent` 裁定）；本文件仅记录不可变任务合同与核验后的 `Execution Record`。
+> 切片状态（`Status`）与 DAG 依赖（`Blocked by`）由 `plan.md` 单源维护；本文件仅记录不可变任务合同与核验后的 `Execution Record`。
 
-- **Write Scope**: `<允许修改的白名单文件/目录（须覆盖受改契约的全部消费者，串行且工作区干净时可按模块目录授权）；共享文件唯一集成者>`
+- **Write Scope**: `<白名单子目录或文件（覆盖受改契约跨包/测试消费者；串行干净独立子目录优先按子目录授权，点明核心目标文件并列禁改项）；共享文件唯一集成者>`
 - **Report Path**: `<任务目录绝对路径（默认 <过程根>/.dev-workflows/<task>/）下的 runs/<round>/handoffs/task-<NN>-report.md>`
 
 ## What to build

@@ -472,6 +472,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
 
     const { rerender } = render(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={op1}
         locale="en"
         apiClient={apiClient}
@@ -515,6 +516,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
 
     rerender(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={null}
         locale="en"
         apiClient={apiClient}
@@ -527,6 +529,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
 
     rerender(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={op2}
         locale="en"
         apiClient={apiClient}
@@ -573,6 +576,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
     try {
       const { container, rerender } = render(
         <OperationProgressModal
+          pluginDisplayNames={undefined}
           operation={op}
           locale="en"
           apiClient={apiClient}
@@ -609,6 +613,7 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
 
       rerender(
         <OperationProgressModal
+          pluginDisplayNames={undefined}
           operation={null}
           locale="en"
           apiClient={apiClient}

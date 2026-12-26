@@ -43,6 +43,9 @@ function overview(update: boolean) {
   };
 }
 const safe = { confirmation: { required: false, provided: false, effects: [] } };
+const permissionEffect = {
+  code: 'changeHostPermissions', message: 'raw message', impact: 'selected-scope' as const, subject: { pluginId: 'origin/demo' },
+};
 function shell() {
   const client = {
     ...createApiClient({ getToken: () => null, fetchImpl: async () => { throw new Error('Unexpected write'); } }),
@@ -154,7 +157,7 @@ it('uses native folder selection, keeps a cancelled value, reports conflicts and
 });
 
 it.each(['L0', 'L1', 'L2'] as const)('runs %s with translated preflight and live Agent progress', async level => {
-  const effects = level === 'L1' ? [{ code: 'changeHostPermissions', message: 'raw message', impact: 'selected-scope' as const }] : [];
+  const effects = level === 'L1' ? [permissionEffect] : [];
   const hold = deferred<void>();
   const executeLifecycle = vi.fn(async (_body, _signal, progress) => {
     progress(frame);
@@ -168,7 +171,8 @@ it.each(['L0', 'L1', 'L2'] as const)('runs %s with translated preflight and live
   render(<OperationProgressModal operation={{
     kind: 'lifecycle', title: '测试', summary: 'Demo', level, content: level === 'L1' ? <p>自定义内容</p> : null,
     request: { action: level === 'L2' ? 'remove' : 'sync', plugins: ['origin/demo'] },
-  }} locale="zh-CN" apiClient={apiClient} onClose={vi.fn()} onRetryTargets={vi.fn()} onCompleted={vi.fn()}/>);
+  }} pluginDisplayNames={new Map([['origin/demo', 'Demo Plugin']])}
+    locale="zh-CN" apiClient={apiClient} onClose={vi.fn()} onRetryTargets={vi.fn()} onCompleted={vi.fn()}/>);
   const dialog = screen.getByRole('dialog');
   if (level !== 'L0') {
     const button = await screen.findByRole('button', { name: '确认执行' });
@@ -177,6 +181,9 @@ it.each(['L0', 'L1', 'L2'] as const)('runs %s with translated preflight and live
       expect(screen.getByText('自定义内容')).toBeTruthy();
       expect(screen.getByText('额外影响提示')).toBeTruthy();
       expect(screen.getByText(/更改 Agent 命令权限/)).toBeTruthy();
+      const impact = within(dialog).getByRole('alert').textContent;
+      expect(impact).toContain('Demo Plugin');
+      expect(impact).not.toContain('origin/demo');
       expect(screen.getByText(/raw message/).closest('details')?.open).toBe(false);
     }
     fireEvent.click(button);
@@ -210,6 +217,18 @@ it('streams split UTF-8 lines, forwards multiple layers, and distinguishes error
   await expect(client.executeLifecycle({ action: 'sync' })).rejects.toMatchObject({ code: 'writeInProgress' });
   await expect(client.executeLifecycle({ action: 'sync' })).rejects.toMatchObject({ code: 'streamDisconnected' });
   await expect(client.executeLifecycle({ action: 'sync' })).rejects.toMatchObject({ code: 'streamDisconnected' });
+});
+
+it('shows the plugin display name in startup preview effects', async () => {
+  const client = shell();
+  client.getPlugins.mockResolvedValue(overview(true));
+  client.checkSource.mockImplementation(async () => remote('a'));
+  const previewLifecycle = async () => receipt({ confirmation: { required: true, provided: false, effects: [permissionEffect] } });
+  render(<App initialToken="token" apiClient={{ ...client, previewLifecycle }} />);
+  const dialog = await screen.findByRole('dialog', { name: '更新与异常提醒' });
+  const impact = within(dialog).getByRole('alert').textContent;
+  expect(impact).toContain('Demo Plugin');
+  expect(impact).not.toContain('origin/demo');
 });
 
 it('shows plugin-only updates without syncing sources, previews selection and keeps the live dialog', async () => {
@@ -437,6 +456,7 @@ it('groups progress on demand, collapses completed groups and refreshes after di
   });
   const onRefresh = vi.fn(async () => {});
   render(<OperationProgressModal operation={{ kind: 'lifecycle', request: { action: 'sync' }, title: 'Sync', summary: 'Demo' }}
+    pluginDisplayNames={undefined}
     locale="en" apiClient={{ ...shell(), executeLifecycle }} onClose={vi.fn()} onCompleted={vi.fn()} onRefresh={onRefresh} />);
   expect(await screen.findByText(/Updating origin\/demo.*Codex/)).toBeTruthy();
   expect(screen.getAllByRole('progressbar')).toHaveLength(1);

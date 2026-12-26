@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>订单筛选 · A</title>
+<style>
+  body { margin: 24px; font: 16px/1.6 system-ui; }
+  header { display: flex; justify-content: space-between; gap: 16px; }
+  button { background: #1548ac; color: white; padding: 8px 16px; border: 0; border-radius: 8px; }
+  @media (max-width: 480px) { header { flex-direction: column; } }
+</style>
+<main>
+  <header>
+    <label>订单状态 <select><option>全部</option><option>待审批</option><option>已完成</option></select></label>
+    <button>批量导出</button>
+  </header>
+  <ul><li>订单 31 · 待审批</li><li>订单 32 · 已完成</li></ul>
+  <output></output>
+</main>
+<small>一次性原型 · r1</small>
+<script>
+  const result = document.querySelector('output');
+  document.querySelector('select').onchange = ({ target }) => {
+    result.textContent = '';
+    for (const row of document.querySelectorAll('li')) {
+      row.hidden = target.value !== '全部' && !row.textContent.includes(target.value);
+    }
+  };
+  document.querySelector('button').onclick = () => {
+    result.textContent = '模拟导出 ' + document.querySelectorAll('li:not([hidden])').length + ' 笔';
+  };
+</script>
+</html>

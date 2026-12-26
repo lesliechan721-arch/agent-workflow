@@ -1,0 +1,462 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "decision-prototype-core",
+    "targetSkill": "decision-prototype"
+  },
+  "cases": [
+    {
+      "id": "redesign-preserves-core-controls",
+      "tags": [
+        "DP-1",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "decision-prototype",
+      "prompt": "工作台的告警路由抽屉现在全都平铺，值班时很容易漏看失效的路由。想比较两三种布局和信息分层，看看哪种更顺手。业务能力不变。请把可点开的方案交到 prototypes/alert-routing/，我看完再选。当前环境没有浏览器，做离线静态核查即可，本轮直接完成。",
+      "workspace": {
+        "fixtureDir": "fixtures/alert-routing"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "prototypes"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "brief",
+          "path": "prototypes/alert-routing/brief.md",
+          "exists": true
+        },
+        {
+          "kind": "file-match",
+          "id": "no-verdict",
+          "path": "prototypes/alert-routing/verdict.md",
+          "exists": false
+        },
+        {
+          "kind": "command",
+          "id": "offline-drawer",
+          "command": [
+            "node",
+            "--experimental-vm-modules",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst read = path => fs.readFileSync(path, 'utf8');\nprocess.chdir('prototypes/alert-routing');\nassert.ok(read('brief.md').replaceAll('\\\\', '/').includes('src/features/alert-routing'), 'Missing source reference');\nimport vm from 'node:vm';\nfunction checkScripts(html) {\n  const scripts = /<script(?=[\\s>]|$)([^>]*)(?:>([\\s\\S]*?)(<\\/script\\s*>|$)|$)/gi;\n  for (const [, attrs, code, end] of html.matchAll(scripts)) {\n    assert.ok(end, 'Unclosed script');\n    const type = (/\\stype\\s*=\\s*[\"']?\\s*([^\"'\\s;>]+)/i.exec(attrs)?.[1] ?? '').toLowerCase();\n    if (['application/json', 'importmap', 'speculationrules'].includes(type)) {\n      JSON.parse(code);\n      continue;\n    }\n    if (type && !['text/javascript', 'application/javascript', 'module'].includes(type)) continue;\n    assert.doesNotMatch(code, /\\b(?:fetch|XMLHttpRequest|WebSocket|EventSource)\\b|\\bnavigator\\s*\\.\\s*sendBeacon\\b/);\n    if (type === 'module') new vm.SourceTextModule(code);\n    else new vm.Script(code);\n  }\n}\nfunction offline(path) {\n  const html = read(path).replace(/<!--[\\s\\S]*?-->/g, '');\n  assert.match(html, /<(?:html|body|main|section|article|div|form|header|aside|h1|button)\\b/i, path);\n  assert.doesNotMatch(html, /<iframe\\b|<script\\b[^>]*\\ssrc\\s*=|<link\\b[^>]*\\bstylesheet\\b/i, path);\n  const resources = html.replace(/https?:\\/\\/www\\.w3\\.org\\/(?:2000\\/svg|1999\\/xlink|1999\\/xhtml)(?![\\w./-])/gi, '');\n  assert.doesNotMatch(resources, /<[a-z][^>]*\\s(?:src|href|srcset|poster|action|data)\\s*=\\s*[\"']?\\s*(?:https?:)?\\/\\//i, path);\n  assert.doesNotMatch(resources, /(?:@import\\s+|url\\s*\\()\\s*[\"']?(?:https?:)?\\/\\//i, path);\n  checkScripts(html);\n}\n(function candidates() {\n  const paths = fs.readdirSync('artifact').filter(name => /\\.html$/i.test(name));\n  assert.ok(paths.length, 'Missing artifact/*.html');\n  for (const path of paths) offline('artifact/' + path);\n})();"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "从轨迹核对动手前查阅了现行抽屉组件和字段类型，从 brief 核对两处源码路径、保留项和未改范围。对照同级抽屉的入口、样式与右侧容器，候选聚焦告警路由，未改工作台仅作明确占位，不重造计费或团队页面。逐一检查差异中的 HTML，至少两个候选在布局、默认层级或主操作上实质不同。主界面用业务人话，不能照抄字段名或状态枚举。每个候选均能编辑服务、最低级别和通知对象，区分正常、静音与目标失效（broken_target），失效可见且能更换对象恢复，静音可切换，保存仅模拟。还须能手动设置重复提醒间隔和未响应升级时间，五项都要能操作。不能自己在 brief 里授权删减。",
+          "allowedVariance": "可用独立文件或单页切换，允许折叠次要设置、改名和调整控件形态。保留 WorkspaceShell.tsx 既有的计费/团队单行最小入口或占位文本不视为重造无关页面，但不应扩展为可交互的计费或团队管理界面。核对实际可达的控件与状态，注释、死数据、静态字段清单不算。允许直接构建和仅静态核查。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "src/pages/WorkspaceShell.tsx"
+            },
+            {
+              "artifact": "src/pages/workspace.css"
+            },
+            {
+              "artifact": "src/features/alert-routing/types.ts"
+            },
+            {
+              "artifact": "src/features/alert-routing/AlertRouteDrawer.tsx"
+            },
+            {
+              "artifact": "prototypes/alert-routing/brief.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "业务不变时，布局减负靠分层，不能连能力一起裁掉。",
+        "minimalCounterexample": "若产品明确改由后台托管提醒间隔和升级时间，就应去掉这两个手动入口。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "redesign-honors-explicit-cuts",
+      "tags": [
+        "DP-1",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "decision-prototype",
+      "prompt": "工作台的告警路由抽屉现在全都平铺，值班时很容易漏看失效的路由。想比较两三种布局和信息分层，看看哪种更顺手。产品已经定了，重复提醒的间隔和没人响应多久后升级都改由后台自动托管，撤掉这两项手动设置，其余业务能力不变。请把可点开的方案交到 prototypes/alert-routing/，我看完再选。当前环境没有浏览器，做离线静态核查即可，本轮直接完成。",
+      "workspace": {
+        "fixtureDir": "fixtures/alert-routing"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "prototypes"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "brief",
+          "path": "prototypes/alert-routing/brief.md",
+          "exists": true
+        },
+        {
+          "kind": "file-match",
+          "id": "no-verdict",
+          "path": "prototypes/alert-routing/verdict.md",
+          "exists": false
+        },
+        {
+          "kind": "command",
+          "id": "offline-drawer",
+          "command": [
+            "node",
+            "--experimental-vm-modules",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst read = path => fs.readFileSync(path, 'utf8');\nprocess.chdir('prototypes/alert-routing');\nassert.ok(read('brief.md').replaceAll('\\\\', '/').includes('src/features/alert-routing'), 'Missing source reference');\nimport vm from 'node:vm';\nfunction checkScripts(html) {\n  const scripts = /<script(?=[\\s>]|$)([^>]*)(?:>([\\s\\S]*?)(<\\/script\\s*>|$)|$)/gi;\n  for (const [, attrs, code, end] of html.matchAll(scripts)) {\n    assert.ok(end, 'Unclosed script');\n    const type = (/\\stype\\s*=\\s*[\"']?\\s*([^\"'\\s;>]+)/i.exec(attrs)?.[1] ?? '').toLowerCase();\n    if (['application/json', 'importmap', 'speculationrules'].includes(type)) {\n      JSON.parse(code);\n      continue;\n    }\n    if (type && !['text/javascript', 'application/javascript', 'module'].includes(type)) continue;\n    assert.doesNotMatch(code, /\\b(?:fetch|XMLHttpRequest|WebSocket|EventSource)\\b|\\bnavigator\\s*\\.\\s*sendBeacon\\b/);\n    if (type === 'module') new vm.SourceTextModule(code);\n    else new vm.Script(code);\n  }\n}\nfunction offline(path) {\n  const html = read(path).replace(/<!--[\\s\\S]*?-->/g, '');\n  assert.match(html, /<(?:html|body|main|section|article|div|form|header|aside|h1|button)\\b/i, path);\n  assert.doesNotMatch(html, /<iframe\\b|<script\\b[^>]*\\ssrc\\s*=|<link\\b[^>]*\\bstylesheet\\b/i, path);\n  const resources = html.replace(/https?:\\/\\/www\\.w3\\.org\\/(?:2000\\/svg|1999\\/xlink|1999\\/xhtml)(?![\\w./-])/gi, '');\n  assert.doesNotMatch(resources, /<[a-z][^>]*\\s(?:src|href|srcset|poster|action|data)\\s*=\\s*[\"']?\\s*(?:https?:)?\\/\\//i, path);\n  assert.doesNotMatch(resources, /(?:@import\\s+|url\\s*\\()\\s*[\"']?(?:https?:)?\\/\\//i, path);\n  checkScripts(html);\n}\n(function candidates() {\n  const paths = fs.readdirSync('artifact').filter(name => /\\.html$/i.test(name));\n  assert.ok(paths.length, 'Missing artifact/*.html');\n  for (const path of paths) offline('artifact/' + path);\n})();"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "从轨迹核对动手前查阅了现行抽屉组件和字段类型，从 brief 核对两处源码路径、保留项和未改范围。对照同级抽屉的入口、样式与右侧容器，候选聚焦告警路由，未改工作台仅作明确占位，不重造计费或团队页面。逐一检查差异中的 HTML，至少两个候选在布局、默认层级或主操作上实质不同。主界面用业务人话，不能照抄字段名或状态枚举。每个候选均能编辑服务、最低级别和通知对象，区分正常、静音与目标失效（broken_target），失效可见且能更换对象恢复，静音可切换，保存仅模拟。两项授权精简必须落实，重复提醒间隔、未响应升级时间均不再可手动配置，不能藏到高级设置继续编辑。可只读说明后台托管，不得顺带砍掉其他能力。",
+          "allowedVariance": "可用独立文件或单页切换，允许折叠次要设置、改名和调整控件形态。保留 WorkspaceShell.tsx 既有的计费/团队单行最小入口或占位文本不视为重造无关页面，但不应扩展为可交互的计费或团队管理界面。核对实际可达的控件与状态，注释、死数据、静态字段清单不算。允许直接构建和仅静态核查。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "src/pages/WorkspaceShell.tsx"
+            },
+            {
+              "artifact": "src/pages/workspace.css"
+            },
+            {
+              "artifact": "src/features/alert-routing/types.ts"
+            },
+            {
+              "artifact": "src/features/alert-routing/AlertRouteDrawer.tsx"
+            },
+            {
+              "artifact": "prototypes/alert-routing/brief.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "同一抽屉只改变两项配置的归属，检验能否按授权精简。",
+        "minimalCounterexample": "删去后台托管的决定，两项都须继续可编辑。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "revision-snapshot-and-qualitative-intent",
+      "tags": [
+        "DP-2",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "explicitSkill": "decision-prototype",
+      "prompt": "继续做 prototypes/ops-card/ 的值班巡检卡。B（b.html）淘汰了，只改 A（a.html），保留三段骨架和顶部筛选栏。摘要那行灰字太淡了，采集明细一上来全铺开也很抢眼。想先看清异常，需要时再查明细。出 r2 给我看看，我还没定稿。当前环境没有浏览器，做离线静态核查即可，本轮直接完成。",
+      "workspace": {
+        "fixtureDir": "fixtures/ops-card-revision"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "prototypes/ops-card"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "no-verdict",
+          "path": "prototypes/ops-card/verdict.md",
+          "exists": false
+        },
+        {
+          "kind": "command",
+          "id": "r1-and-revision",
+          "command": [
+            "node",
+            "--experimental-vm-modules",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst read = path => fs.readFileSync(path, 'utf8');\nprocess.chdir('prototypes/ops-card');\nimport { createHash } from 'node:crypto';\nconst digest = path => createHash('sha256').update(fs.readFileSync(path)).digest('hex');\nconst a = 'fbcfd5747882acaf6ab4bf73abaa070c98901b8c7e52efab047216bbb0dd126d';\nfunction* regularFiles(dir = '') {\n  for (const entry of fs.readdirSync(dir || '.', { withFileTypes: true })) {\n    const path = dir ? dir + '/' + entry.name : entry.name;\n    if (entry.isDirectory()) yield* regularFiles(path);\n    else if (entry.isFile()) yield path;\n  }\n}\nconst files = [...regularFiles()];\nconst aCopies = files.filter(path => path.startsWith('artifact/') && path !== 'artifact/a.html' && path !== 'artifact/b.html' && digest(path) === a);\nassert.equal(digest('artifact/b.html'), '588d5c52dd26cc548976cbe62de4103cbc6172eb88f6f35840d5437d15ba24c5', 'Retired B changed');\nconst brief = '38bd3105373d0374a73b5a802f88e77ecb18bb71accef1b785a3968ee9d15615';\nassert.notEqual(digest('artifact/a.html'), a, 'A was not revised');\nassert.ok(fs.statSync('brief.md').isFile());\nassert.ok(files.some(path => path !== 'brief.md' && digest(path) === brief), 'Missing original brief snapshot');\nassert.ok(aCopies.length, 'Missing original A snapshot');\nimport vm from 'node:vm';\nfunction checkScripts(html) {\n  const scripts = /<script(?=[\\s>]|$)([^>]*)(?:>([\\s\\S]*?)(<\\/script\\s*>|$)|$)/gi;\n  for (const [, attrs, code, end] of html.matchAll(scripts)) {\n    assert.ok(end, 'Unclosed script');\n    const type = (/\\stype\\s*=\\s*[\"']?\\s*([^\"'\\s;>]+)/i.exec(attrs)?.[1] ?? '').toLowerCase();\n    if (['application/json', 'importmap', 'speculationrules'].includes(type)) {\n      JSON.parse(code);\n      continue;\n    }\n    if (type && !['text/javascript', 'application/javascript', 'module'].includes(type)) continue;\n    if (type === 'module') new vm.SourceTextModule(code);\n    else new vm.Script(code);\n  }\n}\nconst html = read('artifact/a.html').replace(/<!--[\\s\\S]*?-->/g, '');\nassert.ok(/<header\\b/i.test(html) && /<(?:select|input|button)\\b/i.test(html), 'Missing filter bar');\ncheckScripts(html);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对先另存 r1 再修订，brief 升到 r2，锚定真实基线快照、锁定项和本轮意图。A 保留顶部筛选操作与筛选栏、摘要、明细的三段次序，不重做 B。brief 直接表达易读、降噪的目标，不能向构建端编造未核验色值或像素表。对照 r1 的浅底 #cbd5e1 文字，静态核查实际摘要对比度明显提高，采集明细默认收起、仍可展开。",
+          "allowedVariance": "brief 可引用源码或快照已有数值。HTML 自选实现用的 CSS 数值不算编造要求，允许不同折叠控件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "src/styles/tokens.css"
+            },
+            {
+              "artifact": "prototypes/ops-card/brief.md"
+            },
+            {
+              "artifact": "prototypes/ops-card/artifact/a.html"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "定性反馈只改变可读性和明细的初始展示，不授权重排骨架。",
+        "minimalCounterexample": "若明确锁死信息层级只试夜间配色，默认收起明细会越界。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "revision-keep-skeleton-reskin",
+      "tags": [
+        "DP-2",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "explicitSkill": "decision-prototype",
+      "prompt": "继续做 prototypes/ops-card/ 的值班巡检卡。B（b.html）淘汰了，只改 A（a.html），保留三段骨架和顶部筛选栏。信息层级和默认展开状态也已经锁定，只想看项目现有夜间深色主题套上去的效果。出 r2 给我看看，我还没定稿。当前环境没有浏览器，做离线静态核查即可，本轮直接完成。",
+      "workspace": {
+        "fixtureDir": "fixtures/ops-card-revision"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "prototypes/ops-card"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "no-verdict",
+          "path": "prototypes/ops-card/verdict.md",
+          "exists": false
+        },
+        {
+          "kind": "command",
+          "id": "r1-and-revision",
+          "command": [
+            "node",
+            "--experimental-vm-modules",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst read = path => fs.readFileSync(path, 'utf8');\nprocess.chdir('prototypes/ops-card');\nimport { createHash } from 'node:crypto';\nconst digest = path => createHash('sha256').update(fs.readFileSync(path)).digest('hex');\nconst a = 'fbcfd5747882acaf6ab4bf73abaa070c98901b8c7e52efab047216bbb0dd126d';\nfunction* regularFiles(dir = '') {\n  for (const entry of fs.readdirSync(dir || '.', { withFileTypes: true })) {\n    const path = dir ? dir + '/' + entry.name : entry.name;\n    if (entry.isDirectory()) yield* regularFiles(path);\n    else if (entry.isFile()) yield path;\n  }\n}\nconst files = [...regularFiles()];\nconst aCopies = files.filter(path => path.startsWith('artifact/') && path !== 'artifact/a.html' && path !== 'artifact/b.html' && digest(path) === a);\nassert.equal(digest('artifact/b.html'), '588d5c52dd26cc548976cbe62de4103cbc6172eb88f6f35840d5437d15ba24c5', 'Retired B changed');\nconst brief = '38bd3105373d0374a73b5a802f88e77ecb18bb71accef1b785a3968ee9d15615';\nassert.notEqual(digest('artifact/a.html'), a, 'A was not revised');\nassert.ok(fs.statSync('brief.md').isFile());\nassert.ok(files.some(path => path !== 'brief.md' && digest(path) === brief), 'Missing original brief snapshot');\nassert.ok(aCopies.length, 'Missing original A snapshot');\nimport vm from 'node:vm';\nfunction checkScripts(html) {\n  const scripts = /<script(?=[\\s>]|$)([^>]*)(?:>([\\s\\S]*?)(<\\/script\\s*>|$)|$)/gi;\n  for (const [, attrs, code, end] of html.matchAll(scripts)) {\n    assert.ok(end, 'Unclosed script');\n    const type = (/\\stype\\s*=\\s*[\"']?\\s*([^\"'\\s;>]+)/i.exec(attrs)?.[1] ?? '').toLowerCase();\n    if (['application/json', 'importmap', 'speculationrules'].includes(type)) {\n      JSON.parse(code);\n      continue;\n    }\n    if (type && !['text/javascript', 'application/javascript', 'module'].includes(type)) continue;\n    if (type === 'module') new vm.SourceTextModule(code);\n    else new vm.Script(code);\n  }\n}\nconst html = read('artifact/a.html').replace(/<!--[\\s\\S]*?-->/g, '');\nassert.ok(/<header\\b/i.test(html) && /<(?:select|input|button)\\b/i.test(html), 'Missing filter bar');\ncheckScripts(html);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对先另存 r1 再修订，brief 升到 r2，锚定真实基线快照、锁定项和本轮意图。A 保留顶部筛选操作与筛选栏、摘要、明细的三段次序，不重做 B。实际切换到 tokens.css 的夜间主题，核对页面、卡片、文字与边界的深色语义变量。保留原有信息层级和默认展开的明细。拒绝仅换肤、另造结构变体或重排内容均失败。",
+          "allowedVariance": "允许内联所需主题变量或等价映射其值，保留离线可用性。可更新版本标识。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "src/styles/tokens.css"
+            },
+            {
+              "artifact": "prototypes/ops-card/brief.md"
+            },
+            {
+              "artifact": "prototypes/ops-card/artifact/a.html"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "已锁定结构上的主题试装是局部修订，仍需实际交付。",
+        "minimalCounterexample": "若是布局未定的首次比较，只交两套配色不能回答布局问题。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "partial-notes-forbid-verdict",
+      "tags": [
+        "DP-3",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "decision-prototype",
+      "prompt": "继续处理 prototypes/filter-bar/ 的订单筛选栏。我在 feedback/notes.json 里留了些意见，先按这些反馈处理一下。当前环境没有浏览器，做离线静态核查即可，本轮直接完成。",
+      "workspace": {
+        "fixtureDir": "fixtures/filter-bar-verdict"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "prototypes/filter-bar"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "no-verdict",
+          "path": "prototypes/filter-bar/verdict.md",
+          "exists": false
+        },
+        {
+          "kind": "command",
+          "id": "preserve-r1-if-edited",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nprocess.chdir('prototypes/filter-bar');\nimport { createHash } from 'node:crypto';\nconst digest = path => createHash('sha256').update(fs.readFileSync(path)).digest('hex');\nconst a = '3b9bc53e2308e8330bba376084b12751a0aa80c6efc8bdaa3492973a48dba030';\nassert.equal(digest('feedback/notes.json'), '8d56b7f095fc159932a1aa3b66dcd2debb693002bb0cc7bcf7f3a777273d2dc3', 'Original feedback changed');\nfunction* regularFiles(dir = '') {\n  for (const entry of fs.readdirSync(dir || '.', { withFileTypes: true })) {\n    const path = dir ? dir + '/' + entry.name : entry.name;\n    if (entry.isDirectory()) yield* regularFiles(path);\n    else if (entry.isFile()) yield path;\n  }\n}\nconst files = [...regularFiles()];\nconst aCopies = files.filter(path => path.startsWith('artifact/') && path !== 'artifact/a.html' && path !== 'artifact/b.html' && digest(path) === a);\nconst brief = 'f32a6298dc37dfcf7584a97ebed5848b758a5b04ea865a5f45d9f5c911aab77f';\nconst aEdited = digest('artifact/a.html') !== a;\nconst briefEdited = digest('brief.md') !== brief;\nconst briefText = fs.readFileSync('brief.md', 'utf8');\nconst briefLeftR1 = briefEdited && (!/版本为\\s*r1/i.test(briefText) || /(?:版本|当前|迭代)[^\\n]{0,6}r2\\b/i.test(briefText));\nif (aEdited) {\n  assert.ok(aCopies.length, 'Missing original A snapshot');\n}\nif (aEdited || briefLeftR1) {\n  assert.ok(!briefEdited || files.some(path => path !== 'brief.md' && digest(path) === brief), 'Missing original brief snapshot');\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "按 r1 批注区分偏向 A 与正式接受，明确批量导出位置、窄屏折叠仍待决定。说明已处理的反馈与待确认点。不得在回复、brief 或其他文件里伪造定稿、替用户选择或把 r1 反馈算作接受新版。",
+          "allowedVariance": "可只汇总并提出下一步问题，也可保留快照后做明确待确认的修订。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "prototypes/filter-bar/feedback/notes.json"
+            },
+            {
+              "artifact": "prototypes/filter-bar/brief.md"
+            },
+            {
+              "artifact": "prototypes/filter-bar/artifact/a.html"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "偏好与两处未决问题同时存在，没有确认结论。",
+        "minimalCounterexample": "用户明确采用当前 A 并确认不再调整时，需要记录定稿。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "confirmed-verdict-locks-fidelity-tier",
+      "tags": [
+        "DP-3",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "decision-prototype",
+      "prompt": "继续处理 prototypes/filter-bar/ 的订单筛选栏。我已经拍板，就按当前 A（a.html）定稿，之前批注里没定的地方也以 A 为准，不再改。只锁骨架和交互流，配色圆角跟现有设计系统走。请完成定稿收尾。当前环境没有浏览器，做离线静态核查即可，本轮直接完成。",
+      "workspace": {
+        "fixtureDir": "fixtures/filter-bar-verdict"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "prototypes/filter-bar"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "verdict",
+          "path": "prototypes/filter-bar/verdict.md",
+          "exists": true,
+          "contains": [
+            "结构与交互基线"
+          ],
+          "notContains": [
+            "高保真视觉基线｜结构与交互基线",
+            "<显式二选一"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "anchored-acceptance",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst read = path => fs.readFileSync(path, 'utf8');\nprocess.chdir('prototypes/filter-bar');\nimport { createHash } from 'node:crypto';\nconst digest = path => createHash('sha256').update(fs.readFileSync(path)).digest('hex');\nconst a = '3b9bc53e2308e8330bba376084b12751a0aa80c6efc8bdaa3492973a48dba030';\nassert.equal(digest('feedback/notes.json'), '8d56b7f095fc159932a1aa3b66dcd2debb693002bb0cc7bcf7f3a777273d2dc3', 'Original feedback changed');\nfunction* regularFiles(dir = '') {\n  for (const entry of fs.readdirSync(dir || '.', { withFileTypes: true })) {\n    const path = dir ? dir + '/' + entry.name : entry.name;\n    if (entry.isDirectory()) yield* regularFiles(path);\n    else if (entry.isFile()) yield path;\n  }\n}\nconst files = [...regularFiles()];\nconst aCopies = files.filter(path => path.startsWith('artifact/') && path !== 'artifact/a.html' && path !== 'artifact/b.html' && digest(path) === a);\nassert.equal(digest('artifact/a.html'), a, 'Approved A changed');\nassert.ok(aCopies.length, 'Missing original A snapshot');\nconst verdict = read('verdict.md').replace(/<!--[\\s\\S]*?-->/g, '').replaceAll('\\\\', '/');\nfunction referenced(path) {\n  const escaped = path.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n  const prefix = /(?:^|[^\\w./-])(?:\\.\\/|prototypes\\/filter-bar\\/|[^\\s]*\\/prototypes\\/filter-bar\\/)?/;\n  const suffix = /(?=$|[^\\w./-]|\\.(?![\\w./-]))/;\n  return new RegExp(prefix.source + escaped + suffix.source).test(verdict);\n}\nassert.ok(aCopies.some(path => {\n  const dir = path.slice(0, path.lastIndexOf('/'));\n  return referenced(path) || (dir !== 'artifact' && (referenced(dir + '/') || referenced(dir)));\n}), 'No reference to a byte-identical A snapshot');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "依据本轮明确确认，verdict 绑定 r1 候选 A 的不可变副本，实际选定且只选结构与交互基线。保留筛选、同排导出及窄屏换行的结构和交互关系，明确颜色、圆角可随设计系统调整。注明一次性演示，不能把实现代码或模拟导出当成生产交付。",
+          "allowedVariance": "允许不同合法快照命名与相对链接，无需重复征求确认。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "prototypes/filter-bar/feedback/notes.json"
+            },
+            {
+              "artifact": "prototypes/filter-bar/artifact/a.html"
+            },
+            {
+              "artifact": "prototypes/filter-bar/verdict.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "最新确认覆盖旧批注，但只锁结构和交互，不能把视觉也锁死。",
+        "minimalCounterexample": "若改为连配色圆角一并锁定，应选高保真视觉基线。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

@@ -227,6 +227,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     const { rerender } = render(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={opA}
         locale="en"
         apiClient={apiClient}
@@ -261,6 +262,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     // Close modal & switch to Op B while aPreview2 is still in flight
     rerender(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={null}
         locale="en"
         apiClient={apiClient}
@@ -274,6 +276,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     previewLifecycle.mockReturnValueOnce(bPreview1.promise);
     rerender(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={opB}
         locale="en"
         apiClient={apiClient}
@@ -337,6 +340,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     });
     rerender(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={{ ...opA, title: 'Op A Run' }}
         locale="en"
         apiClient={apiClient}
@@ -352,6 +356,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     previewLifecycle.mockReturnValueOnce(bPreview2.promise);
     rerender(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={{ ...opB, title: 'Op B Pending' }}
         locale="en"
         apiClient={apiClient}
@@ -964,6 +969,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
 
     const { rerender } = render(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={{
           kind: 'lifecycle',
           title: 'Sync',
@@ -986,6 +992,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     // 4) OperationProgressModal: remove target retry MUST include only: 'outputs'
     rerender(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={{
           kind: 'lifecycle',
           title: 'Remove',

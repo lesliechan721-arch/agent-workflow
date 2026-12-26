@@ -61,6 +61,7 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
 
     render(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={op}
         locale="en"
         apiClient={apiClient}
@@ -266,6 +267,7 @@ it('keeps the sync action visible during checking and isolates retries across pl
     } },
   }));
   render(<OperationProgressModal operation={{ kind: 'lifecycle', level: 'L1', title: 'Sync', summary: 'All', request: { action: 'sync' } }}
+    pluginDisplayNames={undefined}
     apiClient={{ ...createApiClient({ getToken: () => null }), previewLifecycle, executeLifecycle }}
     locale="en" onClose={vi.fn()} onCompleted={vi.fn()} />);
   expect(screen.getByRole('progressbar', { name: 'Checking…' })).toBeTruthy();

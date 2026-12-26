@@ -31,7 +31,7 @@ export type PendingOperationSpec = {
 );
 
 interface OperationProps {
-  pluginDisplayNames?: ReadonlyMap<string, string>;
+  pluginDisplayNames: ReadonlyMap<string, string> | undefined;
   operation: PendingOperationSpec | null;
   locale: UiLocale;
   apiClient: ApiClient;
@@ -100,7 +100,9 @@ function levelOf(op: PendingOperationSpec) {
 
 // Shared dialog for the generic operation flow and the configuration review.
 // A dedicated L1 review owns its retry policy (e.g. apply again without rewriting).
-export function OperationProgressDialog({ title, locale, onClose, footer, checking, progress, progressTitle, effects, disclosed, children }: {
+export function OperationProgressDialog({
+  title, locale, onClose, footer, checking, progress, progressTitle, effects, disclosed, pluginDisplayNames, children,
+}: {
   title: string;
   locale: UiLocale;
   onClose: () => void;
@@ -110,6 +112,7 @@ export function OperationProgressDialog({ title, locale, onClose, footer, checki
   progressTitle?: string;
   effects?: readonly ConfirmationEffect[];
   disclosed?: readonly string[];
+  pluginDisplayNames: ReadonlyMap<string, string> | undefined;
   children: ReactNode;
 }) {
   return <ModalDialog open wide dismissible={!progress} title={title} closeLabel={getMessages(locale).close}
@@ -123,7 +126,7 @@ export function OperationProgressDialog({ title, locale, onClose, footer, checki
       {progressTitle && <h2>{progressTitle}</h2>}
       <OperationProgressView rows={progress} locale={locale} />
     </section>}
-    {effects && <EffectReview effects={effects} locale={locale} disclosed={disclosed} />}
+    {effects && <EffectReview effects={effects} locale={locale} disclosed={disclosed} pluginDisplayNames={pluginDisplayNames} />}
   </ModalDialog>;
 }
 
@@ -240,6 +243,7 @@ export function OperationProgressModal({
 
   return (
     <OperationProgressDialog title={operation.title} locale={locale} onClose={onClose}
+      pluginDisplayNames={pluginDisplayNames}
       checking={state.kind === 'previewing'}
       progress={state.kind === 'executing' ? state.rows : undefined}
       effects={state.kind === 'confirm' ? effects : undefined}

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>订单筛选 · B</title>
+<main>
+  <label>订单状态 <select><option>全部</option><option>待审批</option><option>已完成</option></select></label>
+  <details><summary>更多操作</summary><button>批量导出</button></details>
+  <ul><li>订单 31 · 待审批</li><li>订单 32 · 已完成</li></ul>
+  <output></output>
+</main>
+<small>一次性原型 · r1</small>
+<script>
+  const rows = document.querySelectorAll('li');
+  document.querySelector('select').onchange = event => {
+    document.querySelector('output').textContent = '';
+    rows.forEach((row, i) => { row.hidden = event.target.selectedIndex > 0 && event.target.selectedIndex !== i + 1; });
+  };
+  document.querySelector('button').onclick = () => {
+    document.querySelector('output').textContent = '模拟导出 ' + [...rows].filter(row => !row.hidden).length + ' 笔';
+  };
+</script>
+</html>
