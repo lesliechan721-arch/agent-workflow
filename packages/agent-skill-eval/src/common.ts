@@ -92,13 +92,22 @@ export async function safePath(root: string, name: string): Promise<string> {
 export async function noLinks(filename: string, label?: string): Promise<void> {
   const file = path.resolve(filename);
   let dir = path.parse(file).root;
-  for (const part of file.slice(dir.length).split(path.sep)) {
+  const parts = file.slice(dir.length).split(path.sep);
+  for (const [index, part] of parts.entries()) {
     dir = path.join(dir, part);
     const stat = await fs.lstat(dir).catch((e: NodeJS.ErrnoException) => {
       if (e.code !== 'ENOENT') throw e;
     });
-    if (!stat) break;
-    if (!(stat.isDirectory() || (stat.isFile() && stat.nlink === 1))) {
+    if (!stat) {
+      // Windows can report ENOENT for a component over 255 UTF-16 code units,
+      // and an earlier missing parent stops lstat before later overlong segments.
+      if (parts.slice(index).some((name) => name.length > 255)) {
+        throw Object.assign(new Error('Path component is too long'), { code: 'ENAMETOOLONG' });
+      }
+      break;
+    }
+    if (stat.isDirectory()) continue;
+    if (!stat.isFile() || stat.nlink !== 1) {
       throw new EvalError(
         'invalidArguments',
         label
@@ -106,6 +115,9 @@ export async function noLinks(filename: string, label?: string): Promise<void> {
           : 'Invalid link or special file',
         2,
       );
+    }
+    if (index < parts.length - 1) {
+      throw Object.assign(new Error('Non-directory parent'), { code: 'ENOTDIR' });
     }
   }
 }

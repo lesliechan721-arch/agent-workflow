@@ -5,6 +5,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as drivers from '../../src/drivers/index.js';
+import { structuredSession } from '../../src/grader/structured-session.js';
 import {
   compareRuns, dryRunCompare, buildComparisonReport, buildComparisonBreakdown, parseBreakdownDims,
   exactTwoSidedSignTestPValue,
@@ -451,6 +452,60 @@ it('limits automatic approval to 20 calls and checks explicit risks, including h
   expect(allowed.judges[0].blocked).toBe(false);
   expect(allowed.warnings.map((w) => w.code)).toEqual(expect.arrayContaining(['hostSharedIsolation', 'unrestrictedJudgeCredentialRisk']));
   expect((await dryRunCompare(run, { allowUnrestrictedJudge: true, strictIsolation: true })).judges[0].blocked).toBe(true);
+});
+
+it.each([
+  ['initialize', 'judge', 'judgeSafetyInsufficient'],
+  ['session/new', 'simulated-user', 'simulatorSafetyInsufficient'],
+  ['session/set_model', 'compare', 'compareSafetyInsufficient'],
+  ['session/set_config_option', 'compare', 'compareSafetyInsufficient'],
+] as const)('rejects tool notifications during %s before reading evidence', async (method, schema, code) => {
+  const bin = path.join(root, 'custom.mjs');
+  const trace = path.join(root, 'rpc');
+  await fs.copyFile('tests/fixtures/acp.mjs', bin);
+  const agent = { driver: 'acp' as const, acpCommand: [process.execPath, bin, 'tool-' + method, trace], model: 'new' };
+  const prompt = vi.fn(() => '<untrusted_candidate>');
+  const result = await structuredSession({
+    root, agent, timeoutMs: 5000, prompt,
+    ...(schema === 'simulated-user' ? { schema, requiredSafety: 'enforced' } : { schema, requiredSafety: 'allow-advisory' }),
+  });
+  expect.soft(result).toMatchObject({ status: 'error', code, actualJudgeSafety: undefined });
+  expect.soft(prompt).not.toHaveBeenCalled();
+  const frames = await fs.readFile(trace, 'utf8');
+  expect(frames).toContain(method);
+  expect(frames).not.toContain('session/prompt');
+  const { pid, home } = await read(root, 'custom.mjs.request');
+  expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
+  await expect(fs.stat(home)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each(['compare', 'compare-foreign', 'compare-tool', 'compare-blank', 'compare-noid'])('checks tool use in both orders for an allowed advisory judge (%s)', async mode => {
+  const bin = path.join(root, 'custom.mjs');
+  await fs.copyFile('tests/fixtures/acp.mjs', bin);
+  const agent = { driver: 'acp' as const, acpCommand: [process.execPath, bin, mode],
+    ...(mode === 'compare-foreign' && { model: 'new' }) };
+  const run = await fixture('advisory', ['x', 'y']);
+  const { comparison } = await compareRuns(run, { judge: agent, allowUnrestrictedJudge: true });
+  const pair = comparison.pairs[0];
+  if (mode === 'compare' || mode === 'compare-foreign') {
+    expect(pair).toMatchObject({ winner: 'tie', abOrder: { rawWinner: 'tie' }, baOrder: { rawWinner: 'tie' } });
+    return;
+  }
+  expect(pair).toMatchObject({
+    winner: 'error', diagnostics: ['AB: compareSafetyInsufficient', 'BA: compareSafetyInsufficient'],
+  });
+  if (mode !== 'compare-tool') return;
+  // Anonymous comparison reports omit session metadata and provider diagnostics.
+  const result = await structuredSession({
+    root, schema: 'compare', agent, requiredSafety: 'allow-advisory', timeoutMs: 5000, prompt: () => 'compare',
+  });
+  expect(result).toMatchObject({
+    status: 'error', code: 'compareSafetyInsufficient', actualJudgeSafety: 'advisory', unrestricted: true,
+    diagnostic: expect.stringContaining('A zero-tool session called a tool.'),
+  });
+  const { pid, home } = await read(root, 'custom.mjs.request');
+  expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
+  await expect(fs.stat(home)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('never falls back to local defaults or incompatible frozen judges and resolves explicit presets', async () => {

@@ -142,13 +142,17 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
     let raw = '';
     let structured: unknown;
     let completed = false;
+    const rejectToolCalls = actualJudgeSafety === 'zero-tool-enforced' ||
+      (work === undefined && actualJudgeSafety === 'advisory');
     const started = performance.now();
     for await (const event of session.sendTurn(prompt, { outputSchema: schema, signal })) {
-      if (event.type === 'tool_call' && actualJudgeSafety === 'zero-tool-enforced')
+      if (event.type === 'tool_call' && rejectToolCalls)
         throw new EvalError(role + 'SafetyInsufficient', 'A zero-tool session called a tool. Choose another enforced agent.');
       if (event.type === 'usage') tokens.push(event);
       if (event.type === 'diagnostic') diagnostics.push(event.message || event.code);
       if (event.type === 'turn_end') {
+        if (rejectToolCalls && event.observedToolTrace !== 'complete')
+          throw new EvalError(role + 'SafetyInsufficient', 'Incomplete zero-tool session trace. Choose another enforced agent.');
         raw = event.finalText;
         structured = event.structuredOutput;
         completed = event.stopReason === 'completed';

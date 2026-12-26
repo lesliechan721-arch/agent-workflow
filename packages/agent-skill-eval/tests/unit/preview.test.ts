@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
 import { dryRunCompare, dryRunPlan, dryRunRegrade, loadUserConfig, readEvalStatus, runPlan } from '../../src/index.js';
+import { checkedPath, prepareCompare } from '../../src/compare/index.js';
 import * as drivers from '../../src/drivers/index.js';
 import * as materialization from '../../src/materialize/index.js';
 import * as files from '../../src/runner/files.js';
@@ -350,4 +351,61 @@ it('labels --plan-base-dir symlinks and preserves --out ENOTDIR diagnostics in C
   expect(dirsEnotdir.data).toMatchObject({ code: 'invalidArguments' });
   expect(dirsEnotdir.data.message).toContain('variants[].subject.dirs has a non-directory parent');
   expect(dirsEnotdir.data.message).not.toContain('CANARY-FILE');
+});
+
+function simulateWindowsLstat() {
+  const lstat = fs.lstat;
+  vi.spyOn(fs, 'lstat').mockImplementation((...args) =>
+    lstat(...args).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOTDIR' || error.code === 'ENAMETOOLONG') error.code = 'ENOENT';
+      throw error;
+    }),
+  );
+}
+
+it.each([
+  { input: path.join('CANARY-FILE', 'sub'), code: 'ENOTDIR', diagnostic: 'has a non-directory parent' },
+  { input: 'CANARY-LONG'.padEnd(256, 'a'), code: 'ENAMETOOLONG', diagnostic: 'path is too long' },
+  { input: path.join('missing', 'CANARY-LONG'.padEnd(256, 'a')), code: 'ENAMETOOLONG', diagnostic: 'path is too long' },
+])('recovers $code from Windows lstat ENOENT without leaking paths', async ({ input, code, diagnostic }) => {
+  const { cwd, file } = await setup();
+  await fs.writeFile(path.join(cwd, 'CANARY-FILE'), 'plain');
+  await write(cwd, 'plan.json', {
+    ...draft, variants: [{ id: 'v', subject: { kind: 'skill-dirs', dirs: [input] } }],
+  });
+  simulateWindowsLstat();
+  await expect(checkedPath(path.join(cwd, input))).rejects.toMatchObject({
+    code, message: expect.not.stringContaining('CANARY'),
+  });
+  const preview = dryRunPlan(file, { noConfig: true });
+  await expect(preview).rejects.toMatchObject({
+    code: 'invalidArguments', exit: 2,
+    message: expect.stringContaining('variants[].subject.dirs ' + diagnostic),
+  });
+  await expect(preview).rejects.not.toThrow(/CANARY/);
+});
+
+it('allows file leaves and missing 255-character names but rejects symlink parents with Windows lstat', async () => {
+  const { cwd, file } = await setup();
+  const link = path.join(cwd, 'CANARY-LINK');
+  await fs.symlink(path.join(cwd, 'demo'), link, 'junction');
+  simulateWindowsLstat();
+  const missing = path.join(cwd, 'a'.repeat(255));
+  await expect(checkedPath(missing)).resolves.toBe(missing);
+  await expect(dryRunPlan(file, { noConfig: true, suiteOverride: [path.join(cwd, 'cases.json')] }))
+    .resolves.toMatchObject({ mode: 'run' });
+  await expect(checkedPath(path.join(link, 'sub'), '--out')).rejects.toMatchObject({
+    code: 'invalidArguments', message: expect.stringContaining('--out crosses a symlink'),
+  });
+});
+
+it('keeps literal compare criteria when Windows lstat masks invalid paths', async () => {
+  const cwd = await fixture();
+  await localRun(cwd, [{ id: 'one', prompt: 'go', checks: [{ id: 'ok', kind: 'file-diff-scope', unchanged: true }] }], {
+    variants: ['a', 'b'].map(id => ({ id, subject: { kind: 'none' } })),
+  });
+  simulateWindowsLstat();
+  for (const criteria of [path.join(cwd, 'plan.json', 'sub'), 'a'.repeat(256), path.join(cwd, 'missing', 'a'.repeat(256))]) {
+    await expect(prepareCompare(path.join(cwd, 'run'), { criteria }, true)).resolves.toMatchObject({ criteria });
+  }
 });
