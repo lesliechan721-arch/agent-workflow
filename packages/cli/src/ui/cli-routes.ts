@@ -1,6 +1,10 @@
+import path from 'node:path';
+
 import { isPlatformTarget, type PlatformTarget as CorePlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { normalizeConfigProfileDocument, validateConfigProfileId } from '@lesliechan721/aw-plugin-core/manifest';
 
+import { createSafeNeutralCwd } from '../intent/scope-context.js';
+import { isRecoverableHostConfigSlot } from '../platforms/host-config-slots.js';
 import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { isProxyAgent, parseProxyEndpoint } from '../utils/network-proxy.js';
@@ -12,7 +16,8 @@ import type {
   ConfigProfileCopyData, ConfigProfileCopyRequest, ConfigProfileUpdateData, ConfigProfileUpdateRequest,
   ConfigProfileEditData, ConfigProfileEditRequest, ConfigProfileListData, ConfigProfileSaveData, ConfigProfileSaveRequest,
   ConfigProfileShowData, ConfigProfileSuggestionsRequest, ConfigProfileViewRequest,
-  ContextQuery, LifecycleData, LifecycleRequest, PlatformTarget, PluginDetailResponse, PluginListData,
+  ContextQuery, HostConfigRecoverRequest, HostConfigRevealFolderRequest, TargetRecoverConfigData,
+  LifecycleData, LifecycleRequest, PlatformTarget, PluginDetailResponse, PluginListData,
   PluginShowData, PluginsOverviewResponse, PluginStatusData, SourceMutationData, SourceMutationRequest,
   NetworkProxyView, OperationProgressFrame, PluginConfigPatchRequest, RecommendedCliCommand, SourcesResponse,
   SourceStatusData, TargetExclusionRequest, TargetListData,
@@ -43,6 +48,9 @@ const routes = [
   [/^POST \/api\/targets\/preview$/u, 'targets', 'read'],
   [/^POST \/api\/targets\/exclusion$/u, 'exclusion', 'write'],
   [/^POST \/api\/targets\/exclusion\/preview$/u, 'exclusion', 'read'],
+  [/^POST \/api\/targets\/host-config\/recover\/preview$/u, 'recoverHostConfig', 'read'],
+  [/^POST \/api\/targets\/host-config\/recover$/u, 'recoverHostConfig', 'write'],
+  [/^POST \/api\/targets\/host-config\/reveal-folder$/u, 'revealHostConfig', 'read'],
   [/^GET \/api\/sources$/u, 'sources', 'read'],
   [/^POST \/api\/sources\/([^/]+)\/check$/u, 'sourceCheck', 'read'],
   [/^POST \/api\/sources\/preview$/u, 'source', 'read'],
@@ -124,6 +132,30 @@ function confirmation(body: Fields, preview: boolean): string[] {
   const yes = flags(body, 'yes');
   check(!preview || !yes.length);
   return [...(preview ? ['--dry-run'] : yes), ...timeout(body.scriptTimeoutMs)];
+}
+
+async function readyProjectRoot(root: unknown): Promise<string> {
+  check(typeof root === 'string');
+  if (await availability(root) !== 'ready') throw new ApiError('projectRootUnavailable');
+  return root;
+}
+
+export async function hostConfigLocation(body: Fields, action: 'recoverHostConfig' | 'revealHostConfig'):
+  Promise<HostConfigRevealFolderRequest> {
+  const keys = [...contextKeys, 'target', 'scope', 'expectedPath'] satisfies (keyof HostConfigRevealFolderRequest)[];
+  only(body, action === 'revealHostConfig' ? keys
+    : [...keys, 'yes', 'apply', 'scriptTimeoutMs'] satisfies (keyof HostConfigRecoverRequest)[]);
+  const { target, scope, expectedPath, context = scope } = body;
+  check(scope === 'user' || scope === 'project');
+  check(isPlatformTarget(target) && target !== 'generic' && isRecoverableHostConfigSlot(target, scope));
+  check(expectedPath === undefined || typeof expectedPath === 'string' && !expectedPath.includes('\0')
+    && (path.posix.isAbsolute(expectedPath) || path.win32.isAbsolute(expectedPath) && path.win32.parse(expectedPath).root.length > 1));
+  if (context === 'user') {
+    check(scope === 'user' && body.projectRoot === undefined);
+    return { target, scope, context, expectedPath };
+  }
+  check(context === 'project');
+  return { target, scope, context, expectedPath, projectRoot: await readyProjectRoot(body.projectRoot) };
 }
 
 function sourceArgs(body: Fields, preview: boolean): string[] {
@@ -228,17 +260,8 @@ function proxyInput(body: Fields): Pick<CliInput, 'argv' | 'stdinText'> {
 }
 
 export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof matchRoute>, body: Fields,
-  cwd: string, signal: AbortSignal, stream?: (input: CliInput) => Promise<void>) {
+  cwd: string, signal: AbortSignal, stream?: (input: CliInput) => Promise<void>, env = process.env) {
   const { action, match, mutating } = route;
-  const context = body.context === undefined ? 'user' : body.context;
-  check(context === 'user' || context === 'project');
-  if (context === 'project') {
-    const root = body.projectRoot;
-    check(typeof root === 'string');
-    if (await availability(root) !== 'ready') throw new ApiError('projectRootUnavailable');
-    cwd = root;
-  }
-  const ctx = ['--context', context];
   const run = <T extends object = Record<string, unknown>>(argv: readonly string[], stdinText?: string) => {
     if (signal.aborted) throw new ApiError('sessionShuttingDown', 503);
     return runner.runJson<T>({ argv, cwd, mutating, signal, stdinText });
@@ -248,6 +271,25 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     if (signal.aborted) throw new ApiError('sessionShuttingDown', 503);
     return stream({ argv: [...argv, '--progress-jsonl'], cwd, mutating, signal, stdinText });
   };
+  if (action === 'recoverHostConfig') {
+    const { target, scope, context = scope, projectRoot, expectedPath } = await hostConfigLocation(body, action);
+    const argv = ['target', 'recover-config', target, '--scope', scope, '--context', context];
+    if (expectedPath !== undefined) argv.push('--expected-path=' + expectedPath);
+    argv.push(...flags(body, 'apply'), ...confirmation(body, !mutating));
+    if (projectRoot !== undefined) {
+      cwd = projectRoot;
+      return operation<TargetRecoverConfigData>(argv);
+    }
+    // The CLI resolves user slots independently. Its spawn directory must exist even before the first write.
+    const neutral = await createSafeNeutralCwd(env);
+    cwd = neutral.executionCwd;
+    try { return await operation<TargetRecoverConfigData>(argv); }
+    finally { await neutral.dispose(); }
+  }
+  const context = body.context === undefined ? 'user' : body.context;
+  check(context === 'user' || context === 'project');
+  if (context === 'project') cwd = await readyProjectRoot(body.projectRoot);
+  const ctx = ['--context', context];
   if (action === 'proxy') {
     if (!mutating) {
       only(body, []);

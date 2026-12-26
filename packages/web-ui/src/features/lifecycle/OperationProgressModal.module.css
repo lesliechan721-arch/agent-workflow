@@ -1,3 +1,4 @@
+.impact, .risk, .note { overflow-wrap: anywhere; }
 .impact {
   border-radius: 11px;
   background: var(--accent-soft);
@@ -80,4 +81,4 @@
 .target { padding: 0 0 10px 16px; }
 .target .row { padding: 0; }
 .target .track { margin: 4px 0; height: 4px; }
-.risk button { margin-left: 10px; }
+.risk button { flex: none; }

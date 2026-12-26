@@ -227,7 +227,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     } as unknown as ApiClient;
     render(<PluginsGridView locale="en" activeContext="user" apiClient={api} summaries={summaries}
       loading={false} hasNoTargets statusUnreadable={false} statusDiagnostics={zeroTargetMeta.diagnostics}
-      onOpenDetail={open} onCheckUpdates={vi.fn()} onSyncAll={vi.fn()} onGoAgents={vi.fn()} />);
+      onOperation={vi.fn()} onOpenDetail={open} onCheckUpdates={vi.fn()} onSyncAll={vi.fn()} onGoAgents={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Install' }));
     expect(open).toHaveBeenCalledWith(byId.get('example/cmd-uninstalled'), 'install');
     cleanup();

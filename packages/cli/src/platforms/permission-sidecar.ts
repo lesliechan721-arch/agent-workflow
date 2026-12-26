@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { identityDigest } from './identity.js';
+import { decodeHostConfig } from './host-config-slots.js';
 import { assertSafeFileMutationPath, atomicReplaceSafeFile } from '../utils/safe-fs.js';
 import { canonicalizePathThroughExistingAncestor, resolveAwHomeCanonical } from '../utils/state-paths.js';
 import { parseSharedOwnerToken } from '../utils/ownership.js';
@@ -54,8 +55,8 @@ export function permissionConflict(): Error {
   const code = 'permissionConfigurationConflict';
   return attachSafeOperationError(Object.assign(new Error(configConflict), { code, mutation: 'none' }), { code, safeMessage: configConflict });
 }
-async function readOptional(file: string): Promise<string | null> {
-  try { return await fs.readFile(file, 'utf8'); } catch (error) {
+async function readOptional(file: string, decode: (bytes: Buffer) => string = (bytes) => bytes.toString('utf8')): Promise<string | null> {
+  try { return decode(await fs.readFile(file)); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
@@ -122,7 +123,7 @@ type SidecarSnapshot = Awaited<ReturnType<typeof readPermissionSidecar>>;
 
 export async function readPermissionHost(target: string): Promise<string | null> {
   await assertSafeFileMutationPath({ allowedRoot: path.dirname(target), filePath: target, label: 'Host permissions' });
-  return readOptional(target);
+  return readOptional(target, decodeHostConfig);
 }
 
 /** Strip only copies contributed by AW. An ambiguous copy after an external edit stays in the manual section. */

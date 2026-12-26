@@ -2,12 +2,13 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { applyEdits, createScanner, findNodeAtLocation, getNodeValue, modify, parseTree, SyntaxKind,
   type Node as JsonNode, type ParseError } from 'jsonc-parser';
 import { canonicalizePathThroughExistingAncestor, readEnvironmentValue } from '../utils/state-paths.js';
 import { parseSkillFrontmatter } from '../utils/skill-validation.js';
 import { getOpenCodePermissionRoot } from './layout.js';
+import { checkUniqueHostFields, decodeHostConfig, extractSafeParseLocation, hostConfigError } from './host-config-slots.js';
 import type { ReadContext } from './contracts.js';
 import type { OpenCodeLayerRule } from './opencode-permissions.js';
 
@@ -15,8 +16,12 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+function conflict(): Error {
+  return new Error('permissionConfigConflict: Review and repair the OpenCode configuration, then retry.');
+}
+
 function invalid(): never {
-  throw new Error('permissionConfigConflict: Review and repair the OpenCode configuration, then retry.');
+  throw hostConfigError(conflict(), 'hostConfigSchemaInvalid');
 }
 
 const opaqueConfiguredPolicy = { configured: 'unresolved' };
@@ -39,12 +44,9 @@ function auxiliaryRules(config: Record<string, unknown>, topLevel = false): unkn
   return rules;
 }
 
-function checkUniqueFields(node: JsonNode): void {
-  if (node.type === 'object') {
-    const keys = node.children?.map((property) => property.children?.[0]?.value) ?? [];
-    if (new Set(keys).size !== keys.length) invalid();
-  }
-  node.children?.forEach(checkUniqueFields);
+function checkUniqueFields(node: JsonNode, text: string): void {
+  if (node.type === 'object') checkUniqueHostFields(node, text, conflict);
+  node.children?.forEach((child) => checkUniqueFields(child, text));
 }
 
 // Preserve every comment and the original bytes of each retained entry. Only
@@ -59,8 +61,9 @@ function withoutComma(trivia: string): string {
 export function parseOpenCodePermissionDocument(text: string, requireValidRules = true) {
   const errors: ParseError[] = [];
   const root = parseTree(text, errors, { allowTrailingComma: true });
-  if (errors.length || !root || root.type !== 'object') invalid();
-  checkUniqueFields(root);
+  if (errors.length) throw hostConfigError(conflict(), 'hostConfigSyntaxInvalid', extractSafeParseLocation(errors[0], text));
+  if (!root || root.type !== 'object') invalid();
+  checkUniqueFields(root, text);
   const config: unknown = getNodeValue(root);
   if (!record(config)) invalid();
   const array = findNodeAtLocation(root, ['permissions']);
@@ -114,11 +117,11 @@ function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
-async function readRules(file: string, parse: (bytes: string) => unknown[]): Promise<unknown[]> {
+async function readRules(file: string, parse: (bytes: Buffer) => unknown[]): Promise<unknown[]> {
   try {
     const stat = await fs.stat(file);
     if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return [null];
-    return parse(await fs.readFile(file, 'utf8'));
+    return parse(await fs.readFile(file));
   } catch (error) {
     return missing(error) ? [] : [null];
   }
@@ -164,8 +167,7 @@ export async function readOpenCodePermissionChain(ctx: ReadContext, destination:
     const ancestors: string[] = [];
     const scope = await resolveLayerPath(projectRoot);
     const working = await resolveLayerPath(ctx.invocationCwd ?? ctx.cwd);
-    const relative = path.relative(scope, working);
-    const inside = !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+    const inside = isPathInside(scope, working);
     for (let dir = inside ? working : scope; ; dir = path.dirname(dir)) {
       ancestors.unshift(dir);
       if (dir === path.dirname(dir)) break;
@@ -200,7 +202,7 @@ export async function readOpenCodePermissionChain(ctx: ReadContext, destination:
     // their enclosing configuration document is below the target.
     let agents: unknown[] = [];
     const rules = await readRules(file, (bytes) => {
-      const value = parseOpenCodePermissionDocument(bytes, false);
+      const value = parseOpenCodePermissionDocument(decodeHostConfig(bytes), false);
       agents = value.agentRules;
       return value.permissions.map((rule) => isReadableRule(rule) ? rule : null);
     });
@@ -209,8 +211,8 @@ export async function readOpenCodePermissionChain(ctx: ReadContext, destination:
   if (!userRoot) layers.push(append('OPENCODE_CONFIG_DIR', [null], 'higher'));
   for (const dir of new Set(directories)) {
     for (const file of await agentFiles(dir)) {
-      const rules = await readRules(file, (text) => {
-        const { frontmatter, errors } = parseSkillFrontmatter(text, file);
+      const rules = await readRules(file, (bytes) => {
+        const { frontmatter, errors } = parseSkillFrontmatter(bytes.toString('utf8'), file);
         return errors.length || !frontmatter ? [null] : auxiliaryRules(frontmatter);
       });
       layers.push(append(file, rules, 'higher'));

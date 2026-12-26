@@ -11,6 +11,7 @@ import { openCodeRestrictions, prepareRelatedOpenCodeProjects, readOpenCodeUserR
   type RelatedOpenCodeProject, type RelatedOpenCodeProjectBatch, type RelatedOpenCodeProjectWrites } from './opencode-related-permissions.js';
 import type { DeploymentBinding, Diagnostic, ReadContext } from './contracts.js';
 import { canonicalizePathThroughExistingAncestorSync } from '../utils/state-paths.js';
+import { hostConfigDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 import { attachSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { assertGrokPermissionPath, grokProjectPermissionsAuthorized, parseGrokPermissionDocument, readGrokPermissionLayers } from './grok-permission-config.js';
 import { grokPermissionResource, grokPrefixesOverlap, isGrokPermission, mergeGrokPermissions } from './grok-permissions.js';
@@ -151,7 +152,7 @@ export async function inspectHostPermissionDelivery(ctx: ReadContext, binding: D
     if (!destination) return finding('unknown', 'componentOutputUnconfirmed', 'The host permission configuration path could not be verified.', 'permissionOwnershipDegraded');
     const { locator } = permissionComponent(binding, destination, await getInvocationPolicyPhysicalKey(ctx, binding));
     // Never open project configuration when the native client or saved trust disallows inspection.
-    if (platform === 'grok' && scope.kind === 'project' && (grokAuthorization === 'denied' || grokAuthorization === 'unknown'
+    if (platform === 'grok' && scope.kind === 'project' && (grokAuthorization !== 'granted'
       || !await grokProjectPermissionsAuthorized(ctx, locator.hostConfigRoot, scope.projectRoot))) {
       const record = await readPermissionSidecar(ctx.env, platform, destination);
       if (!record.unreadable && (record.state ? !record.state.owners[locator.ownerKey] : record.raw === null)) return;
@@ -180,6 +181,10 @@ export async function inspectHostPermissionDelivery(ctx: ReadContext, binding: D
     return { content: 'satisfied' };
   } catch {
     ctx.signal?.throwIfAborted();
+    if (destination && (platform !== 'grok' || scope.kind === 'user' || grokAuthorization === 'granted')) {
+      const issue = await hostConfigDiagnostic(ctx, platform, scope.kind, destination, grokAuthorization);
+      if (issue) return { content: 'unknown', diagnostic: issue };
+    }
     return finding('unknown', 'componentOutputUnconfirmed', 'The host permission configuration could not be verified.', 'permissionOwnershipDegraded');
   }
 }
@@ -482,7 +487,7 @@ export async function updateHostPermissions(ctx: ReadContext, locator: Permissio
 
 const openCodePathRecovery = 'OpenCode permission rules were retained. Set an absolute OPENCODE_CONFIG_DIR and retry cleanup.';
 
-export async function missingPermissionOwnershipWarning(ctx: ReadContext, pluginId: string, scope: 'user' | 'project', settingsPath?: string, platform: PermissionHost = 'opencode', blockedProject = false): Promise<Diagnostic | undefined> {
+export async function missingPermissionOwnershipWarning(ctx: ReadContext, pluginId: string, scope: 'user' | 'project', settingsPath?: string, platform: PermissionHost = 'opencode', blockedProject?: boolean): Promise<Diagnostic | undefined> {
   if (!settingsPath) return { code: 'permissionOwnershipDegraded', severity: 'warning',
     subject: { pluginId, target: platform, scope }, detail: { reasonCode: 'permission-config-path-unconfirmed' },
     message: platform === 'opencode' ? openCodePathRecovery
@@ -491,7 +496,7 @@ export async function missingPermissionOwnershipWarning(ctx: ReadContext, plugin
   const snapshot = await readPermissionSidecar(ctx.env, platform, settingsPath);
   const hostRoot = platform === 'grok' ? resolvePlatformConfigRoot(platform, ctx) : undefined;
   const project = platform === 'grok' && scope === 'project' ? path.dirname(path.dirname(settingsPath)) : undefined;
-  if (project && hostRoot && (blockedProject || !await grokProjectPermissionsAuthorized(ctx, hostRoot, project))) {
+  if (project && (blockedProject !== false || !hostRoot || !await grokProjectPermissionsAuthorized(ctx, hostRoot, project))) {
     if (snapshot.raw === null && !snapshot.unreadable) return;
     return { code: 'permissionOwnershipDegraded', severity: 'warning', subject: { pluginId, target: platform, scope },
       detail: { reasonCode: 'grok-project-trust-required', path: settingsPath },
@@ -516,7 +521,8 @@ export async function missingPermissionOwnershipWarning(ctx: ReadContext, plugin
   if (!snapshot.unreadable && snapshot.raw === null) {
     try { if (!parse(host!).permissions.length) return; } catch { /* The host must be reviewed by the user. */ }
   }
-  return { code: 'permissionOwnershipDegraded', severity: 'warning',
+  return await hostConfigDiagnostic(ctx, platform, scope, settingsPath, project ? 'granted' : undefined)
+    ?? { code: 'permissionOwnershipDegraded', severity: 'warning',
     subject: { pluginId, target: platform, scope },
     detail: { reasonCode: 'permissionOwnershipDegraded', path: settingsPath },
     message: 'Permission ownership could not be verified. Existing rules were kept. Review the host configuration and sync to rebuild ownership.' };

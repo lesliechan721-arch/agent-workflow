@@ -10,6 +10,7 @@ import type { AgentId, PreferencesObservation } from '../intent/deployment-prefe
 import type { PublicResultCommandId } from '../output/public-command-ids.js';
 import { commandResult, type CommandResult } from '../output/public-result.js';
 import { publicDiagnostic, projectDeploymentNotices } from './public-lifecycle-result.js';
+import { uniqueLifecycleDiagnostics } from '../output/lifecycle-diagnostics.js';
 import { createCommandExecutionContext, type CommandExecutionContextInput } from './runtime.js';
 import { observeIntent } from '../intent/intent-store.js';
 import { observePreferences, normalizeAgents } from '../intent/deployment-preferences.js';
@@ -295,7 +296,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       ] : []),
       ...(surplusCopies ?? []).map((copy) => JSON.stringify([target, copy.physicalScope, copy.pluginId])),
     ]));
-    const diagnostics = [
+    const diagnostics = uniqueLifecycleDiagnostics([
       ...residual === null ? [publicDiagnostic('configInventoryUnavailable', undefined, 'warning')] : [],
       ...status.errors.map((error) => publicDiagnostic(error)),
       ...report.diagnostics.map((issue) => publicDiagnostic(issue, issue.subject, issue.severity)),
@@ -308,7 +309,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
           code.startsWith('opencode') || code === 'nativeObservationSideEffects'
         ).map((entry) => publicDiagnostic(entry, entry.subject, entry.severity))) : []),
       ]),
-    ];
+    ]);
     const configurationBlocked = status.errors.some(({ code }) =>
       ['targetsNotConfigured', 'deploymentPreferencesInvalid', 'deploymentPreferencesUnavailable'].includes(code));
     const requestComplete = inventory !== null && report.requestComplete;
@@ -325,9 +326,10 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       rootCounts: inventory === null ? countStatusRoots([]) : report.rootCounts,
       allSatisfied: inventory === null ? null : report.allSatisfied, inSync: inventory === null ? null : report.inSync } satisfies PluginStatusData & Record<string, unknown>, {
       status: configurationBlocked ? 'blocked' : incomplete || blocked ? usable ? 'partial' : 'blocked' : 'success',
-      diagnostics: [...new Map(diagnostics.map((entry) => [JSON.stringify(entry), entry])).values()],
+      diagnostics,
       nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: report.rootResults, selectedTargets: report.selectedTargets, graph: status.boundGraph,
-        diagnostics, declaredUserRoots: declarations.find(({ scope }) => scope === 'user')?.roots,
+        diagnostics: [...diagnostics, ...status.errors.filter(issue => issue.code === 'hostConfigInvalid')],
+        declaredUserRoots: declarations.find(({ scope }) => scope === 'user')?.roots,
         ...(inventory !== null ? { exclusionRecovery: { complete: !plugins.length && requestComplete,
           declaredProjectRoots: declarations.find(({ scope }) => scope === 'project')?.roots, enabledTargets: targetPolicy.targets ?? [] } } : {}),
       })).concat(

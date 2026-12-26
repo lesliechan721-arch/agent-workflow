@@ -468,6 +468,15 @@ test('retains Pi trust denial in both blockers and diagnostics', () => {
   assert.deepEqual(awReceipt.diagnostics, value.diagnostics);
 });
 
+test('retains only the public host configuration code and reason', () => {
+  const subject = { target: 'codex', scope: 'project' };
+  const value = { schemaVersion: 2, command: 'plugin.sync', status: 'blocked',
+    diagnostics: [{ code: 'hostConfigInvalid', severity: 'error', subject,
+      detail: { reasonCode: 'hostConfigSyntaxInvalid', path: '/private/project' } }] };
+  const { awReceipt } = componentReceiptEvidence(value, { command: value.command, scope: 'project', pluginIds: ['team/demo'] }, 'codex');
+  assert.deepEqual(awReceipt.diagnostics, [{ code: 'hostConfigInvalid', severity: 'error', subject, reasonCode: 'hostConfigSyntaxInvalid' }]);
+});
+
 test('retains the fixed Pi configuration notice when another component failed', () => {
   const target = 'pi', scope = 'project', pluginId = 'team/roles';
   const subject = { target, scope, pluginId };

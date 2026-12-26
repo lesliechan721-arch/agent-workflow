@@ -127,6 +127,8 @@ export interface PermissionRuleChange {
   resource: string;
 }
 
+type HostConfigFormat = 'toml' | 'json' | 'jsonc';
+
 export interface Diagnostic {
   code: string;
   severity: DiagnosticSeverity;
@@ -135,6 +137,9 @@ export interface Diagnostic {
   detail?: {
     reasonCode: string;
     path?: string;
+    format?: HostConfigFormat;
+    line?: number;
+    column?: number;
     configKey?: string;
     fieldKeys?: string[];
     skillInvocationControls?: SkillInvocationControl[];
@@ -203,6 +208,51 @@ export interface TargetAvailabilityEntry {
     reasonCodes?: string[];
   }>;
   diagnostics?: Diagnostic[];
+}
+
+type HostConfigLocation = {
+  target: Exclude<PlatformTarget, 'generic'>;
+  expectedPath?: string;
+} & (
+  | { scope: 'user'; context?: 'user'; projectRoot?: never }
+  | { scope: 'user'; context: 'project'; projectRoot: string }
+  | { scope: 'project'; context?: 'project'; projectRoot: string }
+);
+
+export type HostConfigRecoverRequest = HostConfigLocation & {
+  apply?: boolean;
+  yes?: boolean;
+  scriptTimeoutMs?: number;
+};
+export type HostConfigRevealFolderRequest = HostConfigLocation;
+export interface HostConfigRevealFolderResponse {
+  opened: boolean;
+  path: string;
+  reasonCode?: 'folderNotFound' | 'unsafePath' | 'launcherUnavailable';
+}
+
+export interface TargetRecoverConfigData {
+  schemaVersion: 1;
+  operationId: string;
+  target: HostConfigLocation['target'];
+  scope: HostConfigLocation['scope'];
+  slotPath: string;
+  format: HostConfigFormat;
+  slotStatus: 'corrupted' | 'valid' | 'absent' | 'unreadable';
+  parseError: {
+    format: HostConfigFormat;
+    reasonCode: 'hostConfigSyntaxInvalid' | 'hostConfigDuplicateKey' | 'hostConfigSchemaInvalid' | 'hostConfigEncodingInvalid';
+    line?: number;
+    column?: number;
+  } | null;
+  quarantineStatus: 'notStarted' | 'succeeded' | 'absent' | 'failed';
+  action: 'none' | 'quarantined' | 'absent' | 'moved-unverified';
+  backupPath: string | null;
+  retainedStagingPath: string | null;
+  dryRun: boolean;
+  applyRequested: boolean;
+  apply: CommandResult<LifecycleData> | null;
+  confirmation: Confirmation | null;
 }
 
 export interface TargetListData {

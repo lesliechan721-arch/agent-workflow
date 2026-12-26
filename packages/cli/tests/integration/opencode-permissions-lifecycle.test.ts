@@ -165,6 +165,25 @@ async function preparePermissionFixture(
   return setup;
 }
 
+// Each scope has its own recoverable file, even when the same plugin consumes both.
+it('reports both damaged OpenCode files in Project and only the global file in User', async () => {
+  const { projectA, userConfig, projectConfig, cli, success } = await fixture();
+  for (const scope of ['user', 'project']) {
+    await success(projectA, ['plugin', 'install', otherOwner, '--scope', scope, '--context', scope, '--yes']);
+  }
+  for (const file of [userConfig, projectConfig]) await fs.writeFile(file, '{"private-value":');
+  for (const context of ['user', 'project']) {
+    for (const args of [['status'], ['sync', '--dry-run']]) {
+      const { result } = await cli(projectA, ['plugin', ...args, '--context', context]);
+      const expected = context === 'user' ? [userConfig] : [userConfig, projectConfig];
+      const issues = result.diagnostics.filter(({ code }) => code === 'hostConfigInvalid');
+      expect(issues.map(issue => issue.detail?.path).sort(), JSON.stringify(result.diagnostics)).toEqual(expected.sort());
+      expect(result.nextActions.filter(action => action.kind === 'command' && action.argv.includes('recover-config'))).toHaveLength(expected.length);
+      expect(JSON.stringify(result)).not.toContain('private-value');
+    }
+  }
+});
+
 // Public lifecycle must write strict host config in the selected scope and release only the retiring owner's rules.
 it('merges two OpenCode owners and preserves manual rules through scoped sync and removal', async (test) => {
   const timing = createCommandTestTiming(test);

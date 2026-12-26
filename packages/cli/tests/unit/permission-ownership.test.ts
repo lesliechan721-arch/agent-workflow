@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { DeploymentBinding } from '../../src/platforms/contracts.js';
 import { getInvocationPolicyPath, getInvocationPolicyPhysicalKey } from '../../src/platforms/layout.js';
-import { missingPermissionOwnershipWarning, permissionComponent, previewOpenCodePermissions, previewPermissionBatch, relatedProjectPermissionNotices,
+import { inspectHostPermissionDelivery, missingPermissionOwnershipWarning, permissionComponent, previewOpenCodePermissions, previewPermissionBatch, relatedProjectPermissionNotices,
   reviewPermissionRemovals, updateHostPermissions, offlinePermissionComponents } from '../../src/platforms/permission-ownership.js';
 import { commitPermissionOwnership, readPermissionSidecar, type PermissionClaim } from '../../src/platforms/permission-sidecar.js';
 import * as safeFiles from '../../src/utils/safe-fs.js';
@@ -52,6 +52,18 @@ async function fixture(manual: unknown[] = []) {
     rules: async () => JSON.parse(await fs.readFile(target, 'utf8')).permissions,
     sidecar: path.join(env.AW_HOME, 'platforms/opencode/permission-ownership', createHash('sha256').update(target).digest('hex') + '.json') };
 }
+
+it('identifies a corrupt writable OpenCode file while keeping related project checks on a User restriction', async () => {
+  const f = await fixture();
+  const project = await f.owner('project', path.join(f.root, 'project'));
+  await project.sync([claim('allow', 'reports')]);
+  await fs.writeFile(project.destination, '{broken');
+  await expect(f.first.prepare([claim('deny', 'reports')])).rejects.toThrow();
+  await fs.writeFile(f.target, '{"permissions": [], "permissions": []}');
+  expect(await inspectHostPermissionDelivery(f.ctx, f.first.binding, [])).toMatchObject({ content: 'unknown',
+    diagnostic: { code: 'hostConfigInvalid', subject: { target: 'opencode', scope: 'user' },
+      detail: { path: f.target, format: 'jsonc', reasonCode: 'hostConfigDuplicateKey', line: 1, column: 21 } } });
+});
 
 it('preserves an equal manual rule and co-owned output across resync and removal in either order', async () => {
   const manual = [rule('ask', 'shell-check'), rule('deny', 'other')];

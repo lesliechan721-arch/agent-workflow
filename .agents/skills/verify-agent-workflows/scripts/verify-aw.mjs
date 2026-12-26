@@ -9115,7 +9115,7 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
             ? '清除此项设置 → 跟随通用设置（draft-turbo）'
             : 'Clear this setting → uses shared settings (draft-turbo)';
           const expectedUpdate = lang === 'zh-CN' ? '更新此方案' : 'Update this profile';
-          await waitFn(`document.documentElement.lang === ${JSON.stringify(lang)} && (document.querySelector('main')?.innerText || '').includes(${JSON.stringify(expectedUpdate)})`);
+          await waitFn(`document.documentElement.lang === ${JSON.stringify(lang)} && (document.querySelector('main')?.innerText || '').includes(${JSON.stringify(expectedUpdate)}) && (document.querySelector('main')?.innerText || '').includes(${JSON.stringify(expectedUnset)})`);
           const snap = await evalJson(`(() => {
             const text = document.querySelector('main')?.innerText || '';
             const forbidden = ['Config v5', 'Config Store v6', 'platformOnly', 'subagentCommands', '插件目录', '配置层', '沿用', '回退值', '只读预检'].filter((w) => text.includes(w));

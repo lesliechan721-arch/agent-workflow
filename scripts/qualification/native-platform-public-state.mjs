@@ -398,6 +398,7 @@ export async function readDynamicConsumerContent(ctx, cwd, revision) {
 // Public v2 diagnostics and target.blockerCodes are open strings. Publish only fixed codes
 // from lifecycle producers: backends can also forward error prefixes and system errors.
 const receiptCodes = new Set([
+  'hostConfigInvalid', 'hostConfigSyntaxInvalid', 'hostConfigDuplicateKey', 'hostConfigEncodingInvalid', 'hostConfigSchemaInvalid',
   // Public lifecycle request, intent, selection and Catalog preparation.
   'commandFailed', 'lifecycleFailed', 'operationInterrupted', 'operationCancelled', 'operationPlanStale',
   'operationReviewStale', 'operationReviewRequired', 'reviewStale', 'confirmationRequired', 'awHomeMutationLocked',
