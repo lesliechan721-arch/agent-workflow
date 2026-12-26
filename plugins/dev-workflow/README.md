@@ -35,7 +35,7 @@ aw plugin install dev-workflow --scope user
 | [`dev-research`](skills/dev-research/README.md) | 只读查证问题、评估现状，默认在对话中直接给出结论或建议，仅在需要权衡不同可行方向时对比取舍（按需落盘 `<task>/research/<topic>.md`） |
 | [`dev-design`](skills/dev-design/README.md) | 经事实摸底、需求对齐、原型优先校准与架构定形，默认落盘可快速人审与跨会话交接的轻锚点 `spec.md`，严格停在写代码前 |
 | [`dev-implement`](skills/dev-implement/README.md) | 从已确认规格或清晰需求推进实施，支持先审切片计划、暂停与续跑。续跑按剩余工作、审查阻塞按本次修复范围重新分工。多个独立切片、并行写、复杂跨模块改动、引入/改写跨 await/跨进程共享状态、锁/租约、状态机、异步取消或安全边界、跨多文件修核心阻塞、主控上下文明显受干扰、同一缺陷修后未解或前提被推翻时，须外派干净上下文实现者。其余清晰单切片默认主控直写。无法委派或你指定直做时，主控接手并说明限制。按需建 `plan.md`，是否独立验审取决于累计改动和你的要求。 |
-| [`dev-retro`](skills/dev-retro/README.md) | 与 `dev-workflow` 共用权威复盘方法与完整工程判据的快捷入口：排查 7 类环境摩擦与重复错，高风险提案前置独立复核后输出一屏行动分桶提案，获批再硬化仓库或改本仓一手 Skill |
+| [`dev-retro`](skills/dev-retro/README.md) | 与 `dev-workflow` 共用权威复盘方法与完整工程判据的快捷入口：排查 7 类环境摩擦与重复错，高风险提案前置独立复核后输出分层行动分桶提案，获批再硬化仓库或改本仓一手 Skill |
 | [`dev-guard-author`](skills/dev-guard-author/README.md) | 为历史仓或演进中项目建设并维护原生静态门禁、自缩减棘轮、带过期/移除条件的行内特例与 CI 接线；维护期巡检传感器钝化、特例健康度与验证/文档漂移线索（只探不代劳） |
 | [`dev-handoff`](skills/dev-handoff/README.md) | 把当前会话浓缩为含时间戳漂移警示、`Suggested Skills`、产物路径指针与 `<REDACTED>` 脱敏的便携交接单，默认写入系统临时目录（`$TMPDIR` / `%TEMP%`） |
 | [`dev-verify-author`](skills/dev-verify-author/README.md) | 为项目创建或维护可冷启动复跑的运行验证 Skill（五段闭环、可执行脚本与用户视角功能地图） |
@@ -103,4 +103,4 @@ aw plugin install dev-workflow --scope user
 - **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` / `dev-design` 未入 Git 追踪的 `.dev-workflows/<task>/` 过程目录默认锚定主工作树根、不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时切片 worktree 并于合回后清理；显式暂停默认不自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。
 - **外部传输边界**：遵循 `agent-subagent` 统一裁决优先级——任务明确禁止外发时绝对限定宿主原生，基座将 `routingMode` 设为 `native-only` 时同样全局限定原生。
 - **验证与防呆边界**：原生静态门禁、自缩减棘轮与 CI 接线由手动 `$dev-guard-author` 建基与常态维护（坏基线即停不改业务源码，维护期只改静态检查脚本/基线/CI，对运行/形式化验证资产与 Agent 指令文档漂移只探不代劳）；长期项目运行验证 Skill 由手动 `$dev-verify-author` 建设与维护，高危形式化验证 Skill 由手动 `$dev-formal-verify-author` 建设与维护（两者维护期均严禁修改产品源码）；`$dev-retro` 聚焦会话环境摩擦复盘与本仓一手 Skill 改进，统一两阶段审批，仅对重复出现 ≥2 次的系统性错误类启动架构级硬化；部署、删真实数据、强推共享分支、对外发信等不可逆动作仍需明确授权。
-- **跨会话双态账本**：主工作树 `.dev-workflows/backlog.md` 存放自包含 `open` / `deferred` 双态卡片——写入型开发收口对跨范围实证项在安全条件（账本已被忽略或位于非 Git 目录且已存在，且非必过门禁失败）下免确认自动记卡并附分档回执，只读入口与未忽略的 Git 仓（含已跟踪账本）仍须写前确认；统一由 `$dev-workflow` 一屏四桶整理核实并路由消费，消费落地/失效/关闭即删卡并回显，子代理禁写，常规开发启动零读取。
+- **跨会话双态账本**：主工作树 `.dev-workflows/backlog.md` 存放自包含 `open` / `deferred` 双态卡片——写入型开发收口对跨范围实证项在安全条件（账本已被忽略或位于非 Git 目录且已存在，且非必过门禁失败）下免确认自动记卡并附分档回执，只读入口与未忽略的 Git 仓（含已跟踪账本）仍须写前确认；统一由 `$dev-workflow` 四桶分层整理核实并路由消费，消费落地/失效/关闭即删卡并回显，子代理禁写，常规开发启动零读取。
