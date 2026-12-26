@@ -14,6 +14,7 @@ import styles from './AgentsView.module.css';
 interface AgentsViewProps {
   locale: UiLocale;
   targets: readonly TargetAvailabilityEntry[];
+  pluginDisplayNames: ReadonlyMap<string, string> | undefined;
   loading: boolean;
   apiClient: ApiClient;
   onBusyChange?: (busy: boolean) => void;
@@ -62,7 +63,7 @@ function Detection({ target, product, locale }: {
 }
 
 export function AgentsView({
-  locale, targets, loading, apiClient, onBusyChange, onTargetsUpdated,
+  locale, targets, pluginDisplayNames, loading, apiClient, onBusyChange, onTargetsUpdated,
 }: AgentsViewProps): ReactElement {
   const m = getMessages(locale);
   const [draft, setDraft] = useState<PlatformTarget[]>();
@@ -188,6 +189,7 @@ export function AgentsView({
         {' · '}{availabilityLabel(pending.availability, locale)}</div>}
     </ModalDialog>
     <OperationProgressModal operation={operation} locale={locale} apiClient={apiClient}
+      pluginDisplayNames={pluginDisplayNames}
       onClose={() => setOperation(null)} onExecutingChange={onBusyChange}
       onCompleted={async ({ result }) => {
         if (result.status === 'success' || result.status === 'partial') setDraft(undefined);

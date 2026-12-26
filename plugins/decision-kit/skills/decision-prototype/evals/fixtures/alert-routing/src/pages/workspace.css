@@ -1,0 +1,15 @@
+body { margin: 0; background: #f4f6fa; color: #162338; font: 16px/1.5 system-ui; }
+header { display: flex; justify-content: space-between; padding: 16px 24px; background: white; }
+main { padding: 24px; }
+.drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  box-sizing: border-box;
+  width: min(480px, 100%);
+  padding: 24px;
+  overflow-y: auto;
+  background: white;
+  box-shadow: -4px 0 20px #16233826;
+}
+.drawer label { display: grid; gap: 4px; margin-bottom: 16px; }
+.drawer input, .drawer select, button { padding: 8px; font: inherit; }

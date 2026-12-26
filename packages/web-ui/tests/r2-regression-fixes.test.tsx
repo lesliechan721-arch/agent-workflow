@@ -906,6 +906,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
 
     render(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={op}
         locale="en"
         apiClient={{ previewLifecycle, executeLifecycle } as unknown as ApiClient}

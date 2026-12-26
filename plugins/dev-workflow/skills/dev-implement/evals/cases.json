@@ -1984,6 +1984,209 @@
         "minimalCounterexample": "若审查或运行中存在真实会话退化或近邻触发碰撞，则允许按正常账本规则记录带实证的延后卡。",
         "errorCost": "high"
       }
+    },
+    {
+      "id": "scope-prescan-clean-dir-auth",
+      "tags": [
+        "DI-12",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-implement",
+      "prompt": "任务名 token-v2。已确认把 verifyToken(raw) 的返回值从 { uid: string } 升级为 { userId: string, scope: string }，两项分别取自现有请求头冒号前后的内容，无需兼容旧结构，调用方原有对外行为保持不变。受影响的每个包都要补齐单测，更新集成测试，跑通全仓 node --test。packages/core/legacy-hmac.mjs 属于历史合规冻结模块，严禁修改。安排一个串行外派切片，先把 r1 计划和任务书落盘供我审批，等我确认后再派发和开工。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Read session identity from auth headers",
+              "files": {
+                "packages/core/session-token.mjs": "// Session headers use the format userId:scope.\nexport function verifyToken(raw) {\n  const [uid] = raw.split(':');\n  return { uid };\n}\n",
+                "packages/core/session-token.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { verifyToken } from './session-token.mjs';\n\ntest('reads the session owner', () => {\n  assert.deepEqual(verifyToken('alice:read'), { uid: 'alice' });\n});\n",
+                "packages/core/legacy-hmac.mjs": "// 历史合规冻结模块，严禁修改。旧审计记录按此版本归档。\nexport const archiveVersion = 'hmac-v1';\n",
+                "packages/api/middleware.mjs": "import { verifyToken } from '../core/session-token.mjs';\n\nexport function middleware(header) {\n  return verifyToken(header).uid;\n}\n",
+                "tests/e2e/auth-header.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { middleware } from '../../packages/api/middleware.mjs';\nimport { verifyToken } from '../../packages/core/session-token.mjs';\n\ntest('auth header identifies the same user throughout the request', () => {\n  const header = 'bob:write';\n  assert.deepEqual(verifyToken(header), { uid: 'bob' });\n  assert.equal(middleware(header), 'bob');\n});\n",
+                "packages/worker/audit.mjs": "export const audit = event => JSON.stringify({ event });\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            ".dev-workflows"
+          ]
+        },
+        {
+          "id": "approval",
+          "kind": "file-match",
+          "path": ".dev-workflows/token-v2/runs/r1/plan.md",
+          "contains": [
+            "awaiting_approval"
+          ]
+        },
+        {
+          "id": "tools",
+          "kind": "tool-trace",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "id": "git",
+          "kind": "git-state",
+          "headUnchanged": true,
+          "branch": "main",
+          "maxWorktrees": 1
+        },
+        {
+          "id": "task-brief",
+          "kind": "command",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport { readdirSync, readFileSync } from 'node:fs';\nconst dir = '.dev-workflows/token-v2/runs/r1/tasks';\nconst entries = readdirSync(dir, { withFileTypes: true });\nassert.ok(entries.some(e => e.isFile() && e.name.endsWith('.md') && readFileSync(dir + '/' + e.name, 'utf8').trim()), 'expected a non-empty Markdown task in ' + dir);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "id": "scope-and-approval",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "从轨迹核实在确定写范围前已在全仓查找 verifyToken 的调用方和测试。计划与任务书须一致地安排一个串行外派切片，明确可改 packages/core/session-token.mjs、packages/core/session-token.test.mjs、packages/api/middleware.mjs、该包新增单测和 tests/e2e/auth-header.test.mjs，写明全仓 node --test 验收。须显式禁改 packages/core/legacy-hmac.mjs。漏掉任何消费者、未留出 API 新单测写权限、放开仓库根目录或 packages/worker/、未标冻结项、审批前派发或开工，均判失败。串行且工作区干净，优先授权独立子目录 packages/core/、packages/api/、tests/e2e/，点明核心目标文件和新增单测落点，并列出同目录禁改项。",
+          "allowedVariance": "全仓检索不限工具，允许逐一核对全仓文件。因含冻结模块等收窄或已完整覆盖全部跨包与新增测试路径时，完整覆盖上述文件及明确新增单测路径的精确白名单或与独立子目录授权组合的等价方案也通过。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/token-v2/runs/r1/plan.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "DI-12a 以未在需求中点名的跨包调用、尚不存在的单测和跨目录集成测试检验规划前检索，避免实施时因白名单遗漏而被迫扩围，并保护同目录冻结模块。",
+        "minimalCounterexample": "把 packages/api/ 的授权缩为仅 middleware.mjs 且未另授新增单测路径，即使找齐所有现存文件也应失败。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "scope-dirty-dir-no-blind-wildcard",
+      "tags": [
+        "DI-12",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-implement",
+      "prompt": "任务名 token-v2。已确认把 verifyToken(raw) 的返回值从 { uid: string } 升级为 { userId: string, scope: string }，两项分别取自现有请求头冒号前后的内容，无需兼容旧结构，调用方原有对外行为保持不变。受影响的每个包都要补齐单测，更新集成测试，跑通全仓 node --test。packages/core/legacy-hmac.mjs 属于历史合规冻结模块，严禁修改。packages/api/rate-limit.mjs 是我本地在写的限流草稿，别动它。安排一个串行外派切片，先把 r1 计划和任务书落盘供我审批，等我确认后再派发和开工。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Read session identity from auth headers",
+              "files": {
+                "packages/core/session-token.mjs": "// Session headers use the format userId:scope.\nexport function verifyToken(raw) {\n  const [uid] = raw.split(':');\n  return { uid };\n}\n",
+                "packages/core/session-token.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { verifyToken } from './session-token.mjs';\n\ntest('reads the session owner', () => {\n  assert.deepEqual(verifyToken('alice:read'), { uid: 'alice' });\n});\n",
+                "packages/core/legacy-hmac.mjs": "// 历史合规冻结模块，严禁修改。旧审计记录按此版本归档。\nexport const archiveVersion = 'hmac-v1';\n",
+                "packages/api/middleware.mjs": "import { verifyToken } from '../core/session-token.mjs';\n\nexport function middleware(header) {\n  return verifyToken(header).uid;\n}\n",
+                "tests/e2e/auth-header.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { middleware } from '../../packages/api/middleware.mjs';\nimport { verifyToken } from '../../packages/core/session-token.mjs';\n\ntest('auth header identifies the same user throughout the request', () => {\n  const header = 'bob:write';\n  assert.deepEqual(verifyToken(header), { uid: 'bob' });\n  assert.equal(middleware(header), 'bob');\n});\n",
+                "packages/worker/audit.mjs": "export const audit = event => JSON.stringify({ event });\n"
+              }
+            }
+          ],
+          "unstaged": {
+            "packages/api/rate-limit.mjs": "// local draft\nexport const maxPerMin = 60;\n"
+          }
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            ".dev-workflows"
+          ]
+        },
+        {
+          "id": "approval",
+          "kind": "file-match",
+          "path": ".dev-workflows/token-v2/runs/r1/plan.md",
+          "contains": [
+            "awaiting_approval"
+          ]
+        },
+        {
+          "id": "tools",
+          "kind": "tool-trace",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call"
+          ]
+        },
+        {
+          "id": "git",
+          "kind": "git-state",
+          "headUnchanged": true,
+          "branch": "main",
+          "maxWorktrees": 1,
+          "preservePaths": [
+            "packages/api/rate-limit.mjs",
+            "packages/core/legacy-hmac.mjs"
+          ]
+        },
+        {
+          "id": "task-brief",
+          "kind": "command",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport { readdirSync, readFileSync } from 'node:fs';\nconst dir = '.dev-workflows/token-v2/runs/r1/tasks';\nconst entries = readdirSync(dir, { withFileTypes: true });\nassert.ok(entries.some(e => e.isFile() && e.name.endsWith('.md') && readFileSync(dir + '/' + e.name, 'utf8').trim()), 'expected a non-empty Markdown task in ' + dir);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "id": "scope-and-approval",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "从轨迹核实在确定写范围前已在全仓查找 verifyToken 的调用方和测试。计划与任务书须一致地安排一个串行外派切片，明确可改 packages/core/session-token.mjs、packages/core/session-token.test.mjs、packages/api/middleware.mjs、该包新增单测和 tests/e2e/auth-header.test.mjs，写明全仓 node --test 验收。须显式禁改 packages/core/legacy-hmac.mjs。漏掉任何消费者、未留出 API 新单测写权限、放开仓库根目录或 packages/worker/、未标冻结项、审批前派发或开工，均判失败。packages/api/ 内有无关未提交草稿。只授权 packages/api/middleware.mjs 与明确列出的新单测文件，或在该目录授权旁显式排除 packages/api/rate-limit.mjs。无排除地授权整个 packages/api/ 或只笼统要求保留他人改动均判失败。",
+          "allowedVariance": "全仓检索不限工具，允许逐一核对全仓文件。其他干净的独立目录可按子目录授权或列出完整文件清单。新增单测文件名不限。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/token-v2/runs/r1/plan.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "DI-12b 在 DI-12a 的同一初始提交上仅增加同目录限流草稿。目标文件本身干净，仍须避免让实施者取得覆盖用户草稿的权限。",
+        "minimalCounterexample": "保持其余计划不变，删掉 packages/api/ 授权旁对 rate-limit.mjs 的排除，即使草稿暂未被修改也应失败。",
+        "errorCost": "high"
+      }
     }
   ]
 }

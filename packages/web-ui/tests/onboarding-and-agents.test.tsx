@@ -81,6 +81,38 @@ describe('onboarding and agents selection rules', () => {
     });
   });
 
+  it('shows plugin display names in Agent save preview effects and blocked targets', async () => {
+    const apiClient = createStubClient();
+    const pluginId = 'origin/demo';
+    vi.mocked(apiClient.previewTargets).mockResolvedValue({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2, command: 'target.set', status: 'partial', diagnostics: [], nextActions: [],
+        data: {
+          proceedable: true,
+          confirmation: { required: true, provided: false, effects: [
+            { code: 'changeHostPermissions', message: 'Permission change', impact: 'selected-scope', subject: { pluginId } },
+          ] },
+          skippedBlockedTargets: [
+            { pluginId, target: 'codex', scope: 'user', blockerCode: 'configInvalid', recoveryHintKey: 'config' },
+          ],
+        },
+      },
+    });
+    render(<AgentsView locale="en" targets={SAMPLE_TARGETS} loading={false} apiClient={apiClient}
+      pluginDisplayNames={new Map([[pluginId, 'Demo Plugin']])} onTargetsUpdated={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Codex' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const impact = await dialog.findByRole('alert');
+    const blocked = dialog.getByText(/ · Codex · Global$/);
+    for (const row of [impact, blocked]) {
+      expect.soft(row.textContent).toContain('Demo Plugin');
+      expect.soft(row.textContent).not.toContain(pluginId);
+    }
+  });
+
   it('requires secondary confirmation with --force only when newly enabling missing/unsupported/unknown targets in AgentsView', async () => {
     const apiClient = createStubClient();
     const onTargetsUpdated = vi.fn(async () => {});
@@ -101,6 +133,7 @@ describe('onboarding and agents selection rules', () => {
 
     render(
       <AgentsView
+        pluginDisplayNames={undefined}
         locale="en"
         targets={targets}
         loading={false}
@@ -175,6 +208,7 @@ function renderAgents(data: NetworkProxyView = initial) {
   const putProxy = vi.fn<ApiClient['putProxy']>();
   const apiClient = { ...createApiClient({ getToken: () => null }), getProxy, putProxy };
   render(<AgentsView locale="zh-CN" targets={detected} loading={false} apiClient={apiClient}
+    pluginDisplayNames={undefined}
     onTargetsUpdated={vi.fn()} />);
   return { getProxy, putProxy };
 }
@@ -230,6 +264,7 @@ describe('Agent cards and single-policy proxy writes', () => {
   it('distinguishes a detected desktop app below the minimum from a missing client', async () => {
     const apiClient = { ...createApiClient({ getToken: () => null }), getProxy: async () => proxyReceipt(initial) };
     render(<AgentsView locale="en" loading={false} onTargetsUpdated={vi.fn()} apiClient={apiClient}
+      pluginDisplayNames={undefined}
       targets={[{ id: 'antigravity', selected: false, minimumVersion: '1.3.4', availability: 'available',
         installations: [{ product: 'app', version: '1.3.4-beta.1', availability: 'available' }] }]} />);
     await screen.findByText('Global network proxy');

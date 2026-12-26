@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClientError, contextRefToQuery } from '../../api/apiClient.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type { CliReceipt, Confirmation, OperationProgressFrame, PlatformTarget, UiLocale } from '../../types.ts';
@@ -105,7 +105,7 @@ export function ConfigReceipt({ banner, locale, onApply, onDismiss }: {
   </div>;
 }
 
-type Props = Pick<ConfigWorkspaceProps, 'apiClient' | 'locale' | 'sourceId' | 'pluginName' | 'activeContext' | 'pluginDisplayName' | 'onRefreshPlugins'> & {
+type Props = Pick<ConfigWorkspaceProps, 'apiClient' | 'locale' | 'sourceId' | 'pluginId' | 'pluginName' | 'activeContext' | 'pluginDisplayName' | 'onRefreshPlugins'> & {
   action: ConfigAction;
   secrets: Map<string, string>;
   onStart: () => void;
@@ -113,10 +113,11 @@ type Props = Pick<ConfigWorkspaceProps, 'apiClient' | 'locale' | 'sourceId' | 'p
   onClose: (banner?: ConfigReceiptBanner) => void;
 };
 
-export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, pluginName, activeContext, pluginDisplayName,
+export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, pluginId, pluginName, activeContext, pluginDisplayName,
   locale, onStart, onComplete, onClose, onRefreshPlugins }: Props) {
   const m = getConfigMessages(locale);
   const g = getMessages(locale);
+  const pluginDisplayNames = useMemo(() => new Map([[pluginId, pluginDisplayName]]), [pluginId, pluginDisplayName]);
   const [operation, setOperation] = useState(action);
   const [phase, setPhase] = useState<Phase>(action.kind === 'save' && action.apply ? { kind: 'preview' } : { kind: 'review' });
   const [reentered, setReentered] = useState(new Map<string, string>());
@@ -219,6 +220,7 @@ export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, plug
   const close = () => { secrets.clear(); onClose(result); };
   const reviewing = phase.kind === 'review' || phase.kind === 'preview';
   return <OperationProgressDialog locale={locale} title={title} onClose={close}
+    pluginDisplayNames={pluginDisplayNames}
     effects={phase.kind === 'review' ? phase.confirmation?.effects : undefined} disclosed={[]}
     checking={phase.kind === 'preview'}
     progress={phase.kind === 'running' ? phase.rows : undefined} progressTitle={pluginDisplayName}
