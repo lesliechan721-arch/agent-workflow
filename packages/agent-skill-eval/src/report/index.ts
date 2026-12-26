@@ -134,7 +134,7 @@ function comparisonItem(pair: AnonymousComparisonPair, map?: RevealMap): Compari
 }
 
 async function loadComparison(directory: string, noReveal: boolean) {
-  const dir = await checkedPath(directory);
+  const dir = await checkedPath(directory, 'comparison directory');
   const data = await json<Comparison>(await safePath(dir, 'comparison.json'));
   ensure(data.schemaVersion === 'aw.eval-compare.v1' && Array.isArray(data.pairs), 'comparison version');
   assertAnonymous(data);
@@ -228,7 +228,7 @@ export async function buildBreakdownReport(
     const parent = path.dirname(dir);
     const run = runDir ?? (path.basename(parent) === 'comparisons' ? path.dirname(parent) : undefined);
     if (run) {
-      const suites = await json<ResolvedSuite[]>(await safePath(await checkedPath(run), 'suites.snapshot.json'));
+      const suites = await json<ResolvedSuite[]>(await safePath(await checkedPath(run, 'run directory'), 'suites.snapshot.json'));
       metadata = Object.fromEntries(suites.flatMap(s => s.cases.map(c => [c.caseKey, c])));
     }
   }
@@ -271,7 +271,7 @@ export async function readRunComparison(runDir: string, id: string | undefined, 
 }
 
 export async function runComparisonDirectory(runDir: string, id: string | undefined, noReveal: boolean) {
-  const root = await checkedPath(runDir);
+  const root = await checkedPath(runDir, 'run directory');
   const dir = await safePath(root, 'comparisons');
   if (id !== undefined)
     return safePath(dir, segment(id));

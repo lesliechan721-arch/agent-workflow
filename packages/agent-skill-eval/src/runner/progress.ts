@@ -101,7 +101,7 @@ export function errorCategory(diagnostics: string[]): string {
 }
 
 export async function readEvalStatus(directory: string): Promise<EvalStatus> {
-  const dir = await checkedPath(directory);
+  const dir = await checkedPath(directory, 'status directory');
   const plan = await optionalJson(dir, 'plan.snapshot.json');
   const snapshot = await optionalJson<{ total: number }>(dir, 'grade.snapshot.json');
   const comparison = await optionalJson<{ total: number }>(dir, 'compare.snapshot.json');

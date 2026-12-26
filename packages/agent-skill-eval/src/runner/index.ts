@@ -294,7 +294,7 @@ export async function runPlan(file: string, out?: string, options: RunOptions = 
   const { defaultOutputRoot, warning } = await runLocation(plan, destination, options.config);
   if (warning) throw new EvalError('invalidArguments', warning.message, 2);
   const root = destination === undefined
-    ? allocateDefaultRunDir(defaultOutputRoot!, 'run') : await checkedPath(destination);
+    ? allocateDefaultRunDir(defaultOutputRoot!, 'run') : await checkedPath(destination, options.resume ? '--resume' : '--out');
   const resumed = options.resume ? await prepareTrials(file, root, work, options) : undefined;
   ensure(cells.length, 'empty matrix');
   const blocker = warnings.find((w) => w.scope === 'userSimulator' && w.severity === 'blocking');

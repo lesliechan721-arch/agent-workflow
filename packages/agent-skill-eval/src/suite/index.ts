@@ -269,7 +269,7 @@ export async function loadSuites(files: string[], timeout = 300000): Promise<Res
   ensure(files.length, 'suite list');
   const suites: ResolvedSuite[] = [];
   for (const source of files) {
-    await noLinks(source);
+    await noLinks(source, '--suite');
     const { suite, cases, schemaVersion } = parseSuite(await json(source));
     const root = path.dirname(path.resolve(source));
     const hashTree = async (name: string) => {

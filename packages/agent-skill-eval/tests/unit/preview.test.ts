@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
-import { dryRunPlan, runPlan } from '../../src/index.js';
+import { dryRunCompare, dryRunPlan, dryRunRegrade, loadUserConfig, readEvalStatus, runPlan } from '../../src/index.js';
 import * as drivers from '../../src/drivers/index.js';
 import * as materialization from '../../src/materialize/index.js';
 import * as files from '../../src/runner/files.js';
@@ -219,4 +219,135 @@ it('blocks unsafe implicit cache roots without materializing the plan', async ()
     expect(preview.warnings).toContainEqual(expect.objectContaining({ code: 'unsafeOutputDirectory', severity: 'blocking' }));
     await expect(runPlan(file, undefined, { noConfig: true })).rejects.toMatchObject({ code: 'invalidArguments' });
   }
+});
+
+it('names the offending field or flag on symlinked paths without leaking raw path values', async () => {
+  const { cwd, file } = await setup();
+  const realDir = path.join(cwd, 'real-secret-dir');
+  await fs.mkdir(path.join(realDir, 'repo'), { recursive: true });
+  await fs.mkdir(path.join(realDir, 'demo'), { recursive: true });
+  await fs.writeFile(path.join(realDir, 'demo/SKILL.md'), 'demo');
+  await write(realDir, 'cases.json', { ...suiteDoc, cases: [item] });
+  await write(realDir, 'plan.json', draft);
+  const link = path.join(cwd, 'alias-link');
+  await fs.symlink(realDir, link, 'junction');
+
+  const expectLabeledSymlinkError = async (promise: Promise<unknown>, label: string) => {
+    try {
+      await promise;
+      expect.unreachable(`expected ${label} symlink error`);
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'invalidArguments', exit: 2 });
+      const message = (error as Error).message;
+      expect(message).toContain(label);
+      expect(message).toMatch(/symlink/i);
+      expect(message).toMatch(/\/private\/tmp/);
+      expect(message).not.toContain('real-secret-dir');
+      expect(message).not.toContain('alias-link');
+    }
+  };
+
+  await expectLabeledSymlinkError(dryRunPlan(path.join(link, 'plan.json'), { noConfig: true }), '--plan');
+
+  await write(cwd, 'plan-ws.json', {
+    ...draft,
+    variants: [{ id: 'v', subject: { kind: 'aw-plugins', workspaceRoot: path.join(link, 'repo'), plugins: { demo: {} } } }],
+  });
+  await expectLabeledSymlinkError(
+    dryRunPlan(path.join(cwd, 'plan-ws.json'), { noConfig: true }),
+    'variants[].subject.workspaceRoot',
+  );
+
+  await write(cwd, 'plan-dirs.json', {
+    ...draft,
+    variants: [{ id: 'v', subject: { kind: 'skill-dirs', dirs: [path.join(link, 'demo')] } }],
+  });
+  await expectLabeledSymlinkError(
+    dryRunPlan(path.join(cwd, 'plan-dirs.json'), { noConfig: true }),
+    'variants[].subject.dirs',
+  );
+
+  await write(cwd, 'plan-suite.json', { ...draft, suite: path.join(link, 'cases.json') });
+  await expectLabeledSymlinkError(dryRunPlan(path.join(cwd, 'plan-suite.json'), { noConfig: true }), 'suite');
+
+  await expectLabeledSymlinkError(
+    dryRunPlan(file, { noConfig: true, suiteOverride: [path.join(link, 'cases.json')] }),
+    '--suite',
+  );
+
+  await expectLabeledSymlinkError(dryRunPlan(file, { noConfig: true, resume: path.join(link, 'run') }), '--resume');
+  await expectLabeledSymlinkError(runPlan(file, path.join(link, 'run'), { noConfig: true }), '--out');
+  await expectLabeledSymlinkError(dryRunRegrade(path.join(link, 'run')), 'run directory');
+  await expectLabeledSymlinkError(dryRunCompare(path.join(link, 'run')), 'run directory');
+  await expectLabeledSymlinkError(readEvalStatus(path.join(link, 'run')), 'status directory');
+
+  await write(realDir, 'eval-config.json', { schemaVersion: 'aw.eval-config.v1', targets: {}, judges: {} });
+  await expect(loadUserConfig({ config: path.join(link, 'eval-config.json') })).rejects.toMatchObject({
+    code: 'invalidConfig',
+    exit: 3,
+  });
+});
+
+it('labels --plan-base-dir symlinks and preserves --out ENOTDIR diagnostics in CLI runs', async () => {
+  const { cwd, file } = await setup();
+  const realDir = path.join(cwd, 'real-cli-dir');
+  await fs.mkdir(realDir, { recursive: true });
+  const link = path.join(cwd, 'cli-link');
+  await fs.symlink(realDir, link, 'junction');
+  const fileParent = path.join(cwd, 'not-a-dir');
+  await fs.writeFile(fileParent, 'plain');
+
+  const stdinRun = spawnSync(
+    process.execPath,
+    [bin, 'run', '--plan', '-', '--dry-run', '--plan-base-dir', link, '--json', '--no-config'],
+    { input: JSON.stringify(draft), cwd, encoding: 'utf8', timeout: 10000 },
+  );
+  expect(stdinRun.status).toBe(2);
+  const stdinErr = JSON.parse(stdinRun.stdout);
+  expect(stdinErr).toMatchObject({ code: 'invalidArguments' });
+  expect(stdinErr.message).toContain('--plan-base-dir');
+  expect(stdinErr.message).toMatch(/symlink/i);
+  expect(stdinErr.message).not.toContain('cli-link');
+  expect(stdinErr.message).not.toContain('real-cli-dir');
+
+  const enotdir = invoke(cwd, 'run', '--plan', file, '--out', path.join(fileParent, 'run'), '--dry-run');
+  expect(enotdir.exit).toBe(2);
+  expect(enotdir.data).toMatchObject({ code: 'invalidArguments' });
+  expect(enotdir.data.message).toContain('--out has a non-directory parent');
+
+  const canaryFile = path.join(cwd, 'CANARY-FILE');
+  await fs.writeFile(canaryFile, 'plain');
+  const absDraft = { ...draft, suite: path.join(cwd, 'cases.json') };
+  const baseEnotdir = spawnSync(
+    process.execPath,
+    [bin, 'run', '--plan', '-', '--dry-run', '--plan-base-dir', path.join(canaryFile, 'x'), '--json', '--no-config'],
+    { input: JSON.stringify(absDraft), cwd, encoding: 'utf8', timeout: 10000 },
+  );
+  expect(baseEnotdir.status).toBe(2);
+  const baseEnotdirErr = JSON.parse(baseEnotdir.stdout);
+  expect(baseEnotdirErr).toMatchObject({ code: 'invalidArguments' });
+  expect(baseEnotdirErr.message).toContain('--plan-base-dir has a non-directory parent');
+  expect(baseEnotdirErr.message).not.toContain('CANARY-FILE');
+
+  const overlong = path.join(cwd, 'CANARY-LONG-' + 'a'.repeat(5000));
+  const baseTooLong = spawnSync(
+    process.execPath,
+    [bin, 'run', '--plan', '-', '--dry-run', '--plan-base-dir', overlong, '--json', '--no-config'],
+    { input: JSON.stringify(absDraft), cwd, encoding: 'utf8', timeout: 10000 },
+  );
+  expect(baseTooLong.status).toBe(2);
+  const baseTooLongErr = JSON.parse(baseTooLong.stdout);
+  expect(baseTooLongErr).toMatchObject({ code: 'invalidArguments' });
+  expect(baseTooLongErr.message).toContain('--plan-base-dir path is too long');
+  expect(baseTooLongErr.message).not.toContain('CANARY-LONG');
+
+  await write(cwd, 'plan-dirs-enotdir.json', {
+    ...draft,
+    variants: [{ id: 'v', subject: { kind: 'skill-dirs', dirs: [path.join(canaryFile, 'x')] } }],
+  });
+  const dirsEnotdir = invoke(cwd, 'run', '--plan', path.join(cwd, 'plan-dirs-enotdir.json'), '--dry-run');
+  expect(dirsEnotdir.exit).toBe(2);
+  expect(dirsEnotdir.data).toMatchObject({ code: 'invalidArguments' });
+  expect(dirsEnotdir.data.message).toContain('variants[].subject.dirs has a non-directory parent');
+  expect(dirsEnotdir.data.message).not.toContain('CANARY-FILE');
 });

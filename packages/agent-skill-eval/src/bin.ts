@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { type ConfigEdit, editUserConfig, loadUserConfig, resolveConfigPath, resolveJudgeSpecOrPreset } from './config/index.js';
 import { collectSuiteWarnings, loadSuites } from './suite/index.js';
 import { parseAgent, parseTier, resolveAcpPreset } from './validate.js';
-import { ensure, envValue, EvalError, isPathInside, noLinks } from './common.js';
+import { ensure, envValue, EvalError, isPathInside, noLinks, sanitizePathError } from './common.js';
 import type { EvalAgentRef } from './types.js';
 import { builtinDrivers, getDriver } from './drivers/index.js';
 import { checkedPath, compareRuns } from './compare/index.js';
@@ -39,7 +39,7 @@ function inspectRef(value: string): EvalAgentRef {
 
 async function defaultGrade(root: string): Promise<Grade> {
   const dir = path.resolve(root, 'grades');
-  await noLinks(dir);
+  await noLinks(dir, 'report directory');
   const ids = (await readDirectoryEntries(dir))
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
     .map((entry) => entry.name);
@@ -58,7 +58,7 @@ async function defaultGrade(root: string): Promise<Grade> {
 }
 
 async function isStandaloneComparison(root: string): Promise<boolean> {
-  const checked = await checkedPath(root);
+  const checked = await checkedPath(root, 'report directory');
   const stat = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
   });
@@ -93,12 +93,7 @@ function pathKey(target: string): string {
 }
 
 async function checkOutput(input: string, configPaths: ReadonlySet<string>) {
-  const resolved = await checkedPath(input).catch((error: NodeJS.ErrnoException) => {
-    if (error instanceof EvalError && error.message.includes('link or special file'))
-      throw new EvalError('invalidArguments', '--out crosses a symlink or special file. Use a real directory path (e.g. /private/tmp).', 2);
-    if (error.code !== 'ENOTDIR') throw error;
-    throw new EvalError('invalidArguments', '--out has a non-directory parent. Choose another path.', 2);
-  });
+  const resolved = await checkedPath(input, '--out').catch((error) => sanitizePathError(error, '--out'));
   const key = pathKey(await canonicalizeExistingAncestor(resolved));
   for (const configPath of configPaths) {
     let config: string;
@@ -115,7 +110,10 @@ async function checkOutput(input: string, configPaths: ReadonlySet<string>) {
   return true;
 }
 
-async function readDraft(baseDir = process.cwd()) {
+async function readDraft(baseDir?: string) {
+  const resolvedBaseDir = baseDir === undefined
+    ? process.cwd()
+    : await checkedPath(baseDir, '--plan-base-dir').catch((error) => sanitizePathError(error, '--plan-base-dir'));
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of process.stdin) {
@@ -125,7 +123,7 @@ async function readDraft(baseDir = process.cwd()) {
   }
   try {
     const draft: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
-    return { draft, baseDir: path.resolve(baseDir) };
+    return { draft, baseDir: resolvedBaseDir };
   } catch {
     throw new EvalError('invalidArguments', 'Provide a non-empty UTF-8 JSON plan on stdin.', 2);
   }
@@ -453,7 +451,7 @@ async function main(onOutputDir: (dir: string) => void) {
   let compareGrade: Grade | undefined;
   if (cmd === 'run') {
     ensure(!sub && (v.resume || v.plan), '--plan or --resume');
-    const planFile = v.plan ?? (await snapshot<{ planFile: string }>(await checkedPath(v.resume!), 'run.fingerprint.json')).planFile;
+    const planFile = v.plan ?? (await snapshot<{ planFile: string }>(await checkedPath(v.resume!, '--resume'), 'run.fingerprint.json')).planFile;
     ensure(typeof planFile === 'string' && planFile, 'plan path');
     ensure(!v.tier || (v.tier.length === 1 && !v.target), '--tier selection');
     const tier = v.tier ? parseTier(v.tier[0]) : undefined;

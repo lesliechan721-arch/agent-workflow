@@ -245,7 +245,7 @@ async function gradeTrial(
 }
 
 export async function alignRegrade(runDir: string, opts: GradeOptions) {
-  const root = await checkedPath(runDir);
+  const root = await checkedPath(runDir, 'run directory');
   const gradeId = segment(opts.resume ?? opts.gradeId ?? 'grade-' + Date.now());
   const plan = await json<Plan>(await safePath(root, 'plan.snapshot.json'));
   if (opts.concurrency !== undefined) integer()(opts.concurrency);

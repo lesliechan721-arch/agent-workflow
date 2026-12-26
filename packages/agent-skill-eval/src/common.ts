@@ -89,7 +89,7 @@ export async function safePath(root: string, name: string): Promise<string> {
   return file;
 }
 
-export async function noLinks(filename: string): Promise<void> {
+export async function noLinks(filename: string, label?: string): Promise<void> {
   const file = path.resolve(filename);
   let dir = path.parse(file).root;
   for (const part of file.slice(dir.length).split(path.sep)) {
@@ -98,7 +98,15 @@ export async function noLinks(filename: string): Promise<void> {
       if (e.code !== 'ENOENT') throw e;
     });
     if (!stat) break;
-    ensure(stat.isDirectory() || (stat.isFile() && stat.nlink === 1), 'link or special file');
+    if (!(stat.isDirectory() || (stat.isFile() && stat.nlink === 1))) {
+      throw new EvalError(
+        'invalidArguments',
+        label
+          ? `${label} crosses a symlink or special file. Use a real path (e.g. /private/tmp or /private/var).`
+          : 'Invalid link or special file',
+        2,
+      );
+    }
   }
 }
 
@@ -161,13 +169,32 @@ export async function publish(out: string, fill: (stage: string) => Promise<void
 }
 
 // Check each parent before a lexical ".." can erase a symlink from the path.
-export async function checkedPath(input: string): Promise<string> {
+export async function checkedPath(input: string, label?: string): Promise<string> {
   ensure(typeof input === 'string' && input.trim() && !input.includes('\0'), 'directory');
   const parts = input.split(process.platform === 'win32' ? /[\\/]/ : '/');
   for (const [index, part] of parts.entries()) {
-    if (part === '..' && index) await noLinks(parts.slice(0, index).join(path.sep));
+    if (part === '..' && index) await noLinks(parts.slice(0, index).join(path.sep), label);
   }
   const resolved = path.resolve(input);
-  await noLinks(resolved);
+  await noLinks(resolved, label);
   return resolved;
+}
+
+export function sanitizePathError(error: unknown, label: string): never {
+  if (error instanceof EvalError) throw error;
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === 'ENOTDIR') {
+    throw new EvalError('invalidArguments', `${label} has a non-directory parent. Choose another path.`, 2);
+  }
+  if (code === 'ENAMETOOLONG') {
+    throw new EvalError('invalidArguments', `${label} path is too long. Choose a shorter path.`, 2);
+  }
+  if (code === 'ELOOP') {
+    throw new EvalError(
+      'invalidArguments',
+      `${label} crosses a symlink or special file. Use a real path (e.g. /private/tmp or /private/var).`,
+      2,
+    );
+  }
+  throw error;
 }

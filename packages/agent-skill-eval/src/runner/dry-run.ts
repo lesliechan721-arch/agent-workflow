@@ -381,7 +381,7 @@ export async function dryRunPlan(
   let checks: Report['capabilityChecks'];
   if (options.resume) {
     ensure(typeof file === 'string', 'stdin resume');
-    const root = await checkedPath(options.resume);
+    const root = await checkedPath(options.resume, '--resume');
     const staged = await prepareTrials(file, root, prepared, options);
     remaining = await remainingTrials(root, prepared, options, staged.jobs, true);
     checks = staged.checks;
