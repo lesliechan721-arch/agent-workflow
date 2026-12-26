@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from './test-utils.tsx';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from './test-utils.tsx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createApiClient, type ApiClient } from '../src/api/apiClient.ts';
@@ -3755,5 +3755,56 @@ describe('active profiles', () => {
     await waitFor(() => expect(api.editProfileStream).toHaveBeenCalledWith('full-power',
       expect.objectContaining({ document: expect.objectContaining({ name: 'Daily' }), yes: true }), expect.anything()));
     expect(api.editProfile).not.toHaveBeenCalled();
+  });
+
+  it('does not refetch listProfiles or expanded getProfile when background pluginSummaries resolve, while keeping fresh display names for diagnostics', async () => {
+    const base = createBaseMockApiClient();
+    let resolvePlugins!: (value: Awaited<ReturnType<typeof base.getPlugins>>) => void;
+    const pluginsDeferred = new Promise<Awaited<ReturnType<typeof base.getPlugins>>>((resolve) => {
+      resolvePlugins = resolve;
+    });
+    const getProfile = vi.fn()
+      .mockImplementationOnce((...args: Parameters<typeof base.getProfile>) => base.getProfile(...args))
+      .mockResolvedValueOnce({
+        exitCode: 3,
+        result: {
+          schemaVersion: 2 as const,
+          command: 'config.profile.show',
+          status: 'blocked' as const,
+          data: {},
+          diagnostics: [{
+            code: 'profilePluginUnavailable',
+            severity: 'error' as const,
+            subject: { pluginId: 'official/agent-subagent' },
+            message: 'Missing official/agent-subagent',
+          }],
+          nextActions: [],
+        },
+      });
+    const api = createBaseMockApiClient({
+      getPlugins: vi.fn(() => pluginsDeferred),
+      getProfile,
+    });
+
+    render(<App apiClient={api} initialToken="tok" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: /省额降级方案/ }));
+    await waitFor(() => expect(api.getProfile).toHaveBeenCalledTimes(1));
+    const listCallsBeforePlugins = vi.mocked(api.listProfiles).mock.calls.length;
+
+    // Background plugin list resolves after ProfilesView is already mounted with an expanded row
+    const loadedPlugins = await base.getPlugins({ context: 'user' }, 'zh-CN');
+    await act(async () => {
+      resolvePlugins(loadedPlugins);
+      await pluginsDeferred;
+    });
+
+    expect(api.listProfiles).toHaveBeenCalledTimes(listCallsBeforePlugins);
+    expect(api.getProfile).toHaveBeenCalledTimes(1);
+
+    // Subsequent loadDetail diagnostic still resolves the newly loaded plugin display name ("子代理调度")
+    fireEvent.click(screen.getByRole('button', { name: /全量主力方案/ }));
+    expect(await screen.findByText(/子代理调度/)).toBeTruthy();
+    expect(api.getProfile).toHaveBeenCalledTimes(2);
   });
 });

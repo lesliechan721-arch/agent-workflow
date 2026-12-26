@@ -382,7 +382,7 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
 
     await screen.findByText(/Loading suggestions/);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(postPluginConfigSuggestions).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(postPluginConfigSuggestions).toHaveBeenCalledTimes(1));
     const firstBody = postPluginConfigSuggestions.mock.calls[0]![2] as Record<string, unknown>;
     expect(firstBody.fieldPath).toBe('endpoint');
     expect('locale' in firstBody).toBe(false);

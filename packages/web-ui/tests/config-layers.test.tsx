@@ -168,7 +168,7 @@ it('preloads only two probes, refreshes only changed dependencies at 350ms and r
     type: 'string', title: key, suggestions: { provider: 'demo', dependsOn: key === 'a' ? ['model'] : [] },
   }])) }, suggestions);
   const model = await screen.findByLabelText('Model');
-  expect(requests).toHaveLength(2);
+  await waitFor(() => expect(requests).toHaveLength(2));
   expect(model.matches(':disabled')).toBe(false);
   await act(async () => pending.shift()!());
   expect(requests).toHaveLength(3);

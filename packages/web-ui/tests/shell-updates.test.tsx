@@ -298,7 +298,7 @@ it('commits the startup check switch via preview and discards late source checks
   expect(api.previewSourceMutation).toHaveBeenCalledWith(request, expect.any(AbortSignal));
   expect(api.executeSourceMutation).toHaveBeenCalledWith(expect.objectContaining(request),
     expect.any(AbortSignal), expect.any(Function));
-  expect(api.checkSource.mock.calls.every(([, signal]) => signal?.aborted)).toBe(true);
+  await waitFor(() => expect(api.checkSource.mock.calls.every(([, signal]) => signal?.aborted)).toBe(true));
   await act(async () => pending.resolve(remote('origin')));
   expect((await screen.findByRole('switch', { name: /origin.*自动检查/ })).getAttribute('aria-checked')).toBe('false');
   expect(screen.queryByText(/发现新版本/)).toBeNull();
@@ -500,4 +500,33 @@ it('checks again when switching projects, keeps a deferred reminder and never re
   expect(await screen.findByRole('button', { name: /升级所选插件/ })).toBeTruthy();
   expect(api.executeLifecycle).toHaveBeenCalledOnce();
   expect(api.checkSource).toHaveBeenCalledTimes(6);
+});
+
+it('does not reopen the startup attention dialog if dismissed right after commit before onPresent flushes', async () => {
+  const api = shell();
+  api.checkSource.mockImplementation(async () => remote('a'));
+  api.getPlugins.mockResolvedValue(overview(true));
+  const preview = deferred<ReturnType<typeof receipt<typeof safe>>>();
+  api.previewLifecycle.mockImplementation(() => preview.promise);
+  render(<App apiClient={api} initialToken="token" />);
+  await waitFor(() => expect(api.previewLifecycle).toHaveBeenCalled());
+
+  let clicked = false;
+  const observer = new MutationObserver(() => {
+    const later = Array.from(document.querySelectorAll('button')).find((b) => b.textContent === '稍后处理');
+    if (later && !clicked) {
+      clicked = true;
+      observer.disconnect();
+      later.click();
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  try {
+    preview.resolve(receipt(safe));
+    await waitFor(() => expect(clicked).toBe(true));
+    expect(await screen.findByRole('button', { name: '查看更新与异常' })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  } finally {
+    observer.disconnect();
+  }
 });

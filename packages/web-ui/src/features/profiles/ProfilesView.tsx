@@ -155,6 +155,8 @@ export function ProfilesView({
     }
     return map;
   }, [pluginSummaries]);
+  const pluginDisplayNamesRef = useRef(pluginDisplayNames);
+  pluginDisplayNamesRef.current = pluginDisplayNames;
 
   const invalidateDetailCache = useCallback((id: string) => {
     setDetailsById((prev) => {
@@ -201,7 +203,7 @@ export function ProfilesView({
           const firstDiag = res.result.diagnostics?.[0];
           const errState: ActionErrorState = {
             message: firstDiag
-              ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+              ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNamesRef.current)
               : gm.errRequestFailed,
             rawDetails: firstDiag?.message,
           };
@@ -243,7 +245,7 @@ export function ProfilesView({
         }
       }
     },
-    [apiClient, contextQuery, gm.errRequestFailed, gm.errWriteInProgress, locale, pluginDisplayNames],
+    [apiClient, contextQuery, gm.errRequestFailed, gm.errWriteInProgress, locale],
   );
 
   const loadProfiles = useCallback(
@@ -258,7 +260,7 @@ export function ProfilesView({
           const firstDiag = res.result.diagnostics?.[0];
           setListError({
             message: firstDiag
-              ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+              ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNamesRef.current)
               : gm.errRequestFailed,
             rawDetails: firstDiag?.message,
           });
@@ -281,7 +283,7 @@ export function ProfilesView({
         }
       }
     },
-    [apiClient, contextQuery, gm.errRequestFailed, gm.errWriteInProgress, locale, loadDetail, pluginDisplayNames],
+    [apiClient, contextQuery, gm.errRequestFailed, gm.errWriteInProgress, locale, loadDetail],
   );
 
   useEffect(() => {

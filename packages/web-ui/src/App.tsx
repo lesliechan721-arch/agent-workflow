@@ -486,6 +486,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     setProfilesBusy(busy);
     void controllers.current?.locale.setWriteBusy('profiles', busy);
   }, []);
+  const handlePresentWizard = useCallback(() => {
+    setWizard((prev) => (prev === 'auto' ? 'open' : prev));
+  }, []);
 
   async function handleToggleLocale(): Promise<void> {
     const next: UiLocale = locale === 'zh-CN' ? 'en' : 'zh-CN';
@@ -972,7 +975,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       {(wizard === 'open' || (wizard === 'auto' && canPresent)) && (
         <StartupAttentionModal pluginDisplayNames={pluginDisplayNames}
           key={activeContextKey} locale={locale} apiClient={apiClient} activeContext={activeContext}
-          automatic={wizard === 'auto'} onPresent={() => setWizard('open')} onResolve={resolveIssue}
+          automatic={wizard === 'auto'} onPresent={handlePresentWizard} onResolve={resolveIssue}
           updates={updates ?? []} attention={attention} onBusyChange={handleOperationBusy}
           onActivated={activated} onRefresh={refreshUpdates} onClose={() => setWizard('later')} />
       )}
