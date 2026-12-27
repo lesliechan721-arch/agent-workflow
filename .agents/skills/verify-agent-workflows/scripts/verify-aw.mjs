@@ -1766,6 +1766,138 @@ async function runCliLifecycle(ctx) {
       'plugin', 'remove', depParentId, indepPeerId, '--scope', 'project', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
 
+    // S24a-S24g2: Cross-host configuration corruption recovery (`aw target recover-config`, 5faae1d5b)
+    const recoverHelp = execStep('S24a-recover-config-help', [
+      'target', 'recover-config', '--help', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'help' });
+    const recoverOptFlags = (recoverHelp.json.data?.options ?? []).map((o) => String(o.flags ?? ''));
+    const recoverTargetChoices = recoverHelp.json.data?.arguments?.find((a) => a.name === 'target')?.choices ?? [];
+    if (recoverHelp.json.data?.command !== 'target.recover-config'
+      || recoverTargetChoices.join(',') !== 'codex,claude,antigravity,opencode,pi,copilot,grok'
+      || !['--scope', '--context', '--expected-path', '--apply', '--dry-run', '--yes', '--progress-jsonl']
+        .every((flag) => recoverOptFlags.some((f) => f.includes(flag)))) {
+      throw new AssertionFailure('S24a target recover-config --help --json missing expected target choices or flags', recoverHelp.json.data);
+    }
+
+    const hostCfgSecret = 'aw-verify-host-cfg-secret-7319';
+    const corruptCodexDir = path.join(sandbox.project, '.codex');
+    const corruptCodexPath = path.join(corruptCodexDir, 'config.toml');
+    const corruptCodexBytes = `\naw[plugins."${hostCfgSecret}"]\n`;
+    fs.mkdirSync(corruptCodexDir, { recursive: true });
+    fs.writeFileSync(corruptCodexPath, corruptCodexBytes, 'utf8');
+
+    execStep('S24b1-recover-config-generic-reject', [
+      'target', 'recover-config', 'generic', '--scope', 'user', '--yes', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed' });
+    execStep('S24b2-recover-config-antigravity-project-reject', [
+      'target', 'recover-config', 'antigravity', '--scope', 'project', '--yes', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed' });
+    execStep('S24b3-recover-config-dry-run-yes-conflict', [
+      'target', 'recover-config', 'codex', '--scope', 'project', '--dry-run', '--yes', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed' });
+    if (fs.readFileSync(corruptCodexPath, 'utf8') !== corruptCodexBytes) {
+      throw new AssertionFailure('S24b invalid target recover-config calls modified corrupted file');
+    }
+
+    const wrongExpectedPath = path.join(corruptCodexDir, 'wrong.toml');
+    const mismatchRes = execStep('S24c-recover-config-path-mismatch', [
+      'target', 'recover-config', 'codex', '--scope', 'project', '--expected-path', wrongExpectedPath, '--yes', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'target.recover-config' });
+    if (!mismatchRes.json.diagnostics.some((d) => d.code === 'hostConfigPathMismatch')
+      || fs.readFileSync(corruptCodexPath, 'utf8') !== corruptCodexBytes) {
+      throw new AssertionFailure('S24c wrong --expected-path did not block with hostConfigPathMismatch or modified file', mismatchRes.json);
+    }
+
+    const recoverPreview = execStep('S24d-recover-config-dry-run', [
+      'target', 'recover-config', 'codex', '--scope', 'project', '--apply', '--dry-run', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.recover-config' });
+    const recoverPreviewData = recoverPreview.json.data ?? {};
+    if (recoverPreviewData.slotStatus !== 'corrupted'
+      || recoverPreviewData.format !== 'toml'
+      || recoverPreviewData.parseError?.line !== 2
+      || recoverPreviewData.quarantineStatus !== 'notStarted'
+      || recoverPreviewData.action !== 'none'
+      || recoverPreviewData.dryRun !== true
+      || recoverPreviewData.applyRequested !== true
+      || recoverPreviewData.confirmation?.required !== true
+      || !recoverPreviewData.confirmation?.effects?.some((e) => e.code === 'recoverHostConfig')
+      || (recoverPreview.res.stdout + recoverPreview.res.stderr).includes(hostCfgSecret)
+      || fs.readFileSync(corruptCodexPath, 'utf8') !== corruptCodexBytes) {
+      throw new AssertionFailure('S24d target recover-config --dry-run violated preview/redaction/zero-write contract', recoverPreview.json);
+    }
+
+    const recoverNoYes = execStep('S24e-recover-config-needs-confirm', [
+      'target', 'recover-config', 'codex', '--scope', 'project', '--expected-path', corruptCodexPath, '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'target.recover-config' });
+    const recoverRetryAction = (recoverNoYes.json.nextActions ?? []).find((a) => a.kind === 'command');
+    if (!recoverNoYes.json.diagnostics.some((d) => d.code === 'confirmationRequired')
+      || recoverRetryAction?.requiresConfirmation !== true
+      || !Array.isArray(recoverRetryAction?.argv)
+      || recoverRetryAction.argv.includes('--yes')
+      || fs.readFileSync(corruptCodexPath, 'utf8') !== corruptCodexBytes) {
+      throw new AssertionFailure('S24e target recover-config without --yes violated confirmation gate', recoverNoYes.json);
+    }
+
+    const recoverApplied = execStep('S24f-recover-config-quarantine-apply-progress', [
+      'target', 'recover-config', 'codex', '--scope', 'project',
+      '--expected-path', corruptCodexPath, '--apply', '--yes', '--json', '--progress-jsonl',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.recover-config' });
+    const recoverAppliedData = recoverApplied.json.data ?? {};
+    const quarantineRoot = path.join(sandbox.env.AW_HOME, 'quarantine', 'host-config');
+    const backupPath = recoverAppliedData.backupPath;
+    const backupInQuarantine = typeof backupPath === 'string'
+      && path.resolve(backupPath).startsWith(path.resolve(quarantineRoot) + path.sep);
+    const recoverFrames = recoverApplied.res.stderr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => JSON.parse(line));
+    const recoverStages = [...new Set(recoverFrames.map((f) => f.stage))];
+    const hasQuarantineDone = recoverFrames.some((f) =>
+      f.protocol === 'aw.progress.v1'
+      && f.operationKind === 'target'
+      && f.operationId === recoverAppliedData.operationId
+      && f.stage === 'config-write'
+      && f.detailKey === 'host-config-quarantine'
+      && f.status === 'done');
+    const backupModeOk = process.platform === 'win32'
+      || (typeof backupPath === 'string' && fs.existsSync(backupPath) && (fs.statSync(backupPath).mode & 0o777) === 0o600);
+    if (recoverAppliedData.quarantineStatus !== 'succeeded'
+      || recoverAppliedData.action !== 'quarantined'
+      || !backupInQuarantine
+      || !fs.existsSync(backupPath)
+      || fs.readFileSync(backupPath, 'utf8') !== corruptCodexBytes
+      || !backupModeOk
+      || fs.existsSync(corruptCodexPath)
+      || recoverAppliedData.apply?.command !== 'plugin.sync'
+      || recoverAppliedData.apply?.status !== 'success'
+      || !hasQuarantineDone
+      || !['preflight', 'config-write', 'deliver', 'verify'].every((s) => recoverStages.includes(s))
+      || (recoverApplied.res.stdout + recoverApplied.res.stderr).includes(hostCfgSecret)) {
+      throw new AssertionFailure('S24f target recover-config --apply --yes --progress-jsonl failed quarantine/0600/progress/redaction checks', {
+        data: recoverAppliedData,
+        recoverStages,
+        backupModeOk,
+      });
+    }
+
+    const recoverAbsent = execStep('S24g1-recover-config-absent', [
+      'target', 'recover-config', 'codex', '--scope', 'project', '--dry-run', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.recover-config' });
+    if (recoverAbsent.json.data?.slotStatus !== 'absent'
+      || recoverAbsent.json.data?.quarantineStatus !== 'absent'
+      || recoverAbsent.json.data?.action !== 'absent') {
+      throw new AssertionFailure('S24g1 absent slot dry-run did not return absent status', recoverAbsent.json);
+    }
+
+    const validCodexBytes = 'model = "gpt-5"\n';
+    fs.mkdirSync(corruptCodexDir, { recursive: true });
+    fs.writeFileSync(corruptCodexPath, validCodexBytes, 'utf8');
+    const recoverHealthy = execStep('S24g2-recover-config-healthy-blocked', [
+      'target', 'recover-config', 'codex', '--scope', 'project', '--yes', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'target.recover-config' });
+    if (!recoverHealthy.json.diagnostics.some((d) => d.code === 'hostConfigNotCorrupted')
+      || fs.readFileSync(corruptCodexPath, 'utf8') !== validCodexBytes) {
+      throw new AssertionFailure('S24g2 healthy host config must block with hostConfigNotCorrupted without modifying file', recoverHealthy.json);
+    }
+    fs.rmSync(corruptCodexDir, { recursive: true, force: true });
+
     cleanupResult = cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
     const report = {
       status: 'pass',
@@ -1776,6 +1908,7 @@ async function runCliLifecycle(ctx) {
       omittedProjectOutputCleanupVerified: true,
       genericHostManagedCommandVerified: true,
       syncGapContractsVerified: true,
+      hostConfigRecoveryVerified: true,
       sandboxCleanup: cleanupResult,
     };
     writeJson(path.join(evidenceSubdir, 'cli-lifecycle.json'), report);
@@ -7068,6 +7201,48 @@ async function runEvalSurface(ctx) {
       });
     }
 
+    // E15i1-E15i2: Non-eval JSON guard (no foreign key enumeration / zero secret echo) and nested field path reporting without echoing input values (0de69a1e6).
+    const foreignJsonCfg = path.join(sandbox.root, 'eval-foreign-non-config.json');
+    const foreignSecretKey = 'foreignCanaryKey9981';
+    const foreignSecretVal = 'sk-non-eval-canary-9981';
+    writeJson(foreignJsonCfg, { [foreignSecretKey]: foreignSecretVal });
+    const foreignCfgRes = execNode('E15i1-dev-eval-config-non-eval-json-guard', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'show', '--config', foreignJsonCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 3 });
+    const foreignCfgJson = JSON.parse(foreignCfgRes.res.stdout);
+    if (foreignCfgJson.code !== 'invalidConfig'
+      || (foreignCfgRes.res.stdout + foreignCfgRes.res.stderr).includes(foreignSecretKey)
+      || (foreignCfgRes.res.stdout + foreignCfgRes.res.stderr).includes(foreignSecretVal)) {
+      throw new AssertionFailure('E15i1 non-eval JSON must fail with invalidConfig without echoing foreign keys or secrets', {
+        foreignCfgJson,
+        stderr: foreignCfgRes.res.stderr,
+      });
+    }
+
+    const nestedBadCfg = path.join(sandbox.root, 'eval-nested-invalid-config.json');
+    const nestedSecretVal = 'private-platform-canary-7721';
+    writeJson(nestedBadCfg, {
+      schemaVersion: 'aw.eval-config.v1',
+      targets: {
+        'demo-target': {
+          materializationPlatform: nestedSecretVal,
+          agent: { driver: 'pi', model: 'fixture-fast' },
+        },
+      },
+    });
+    const nestedBadRes = execNode('E15i2-dev-eval-config-nested-path-no-value-echo', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'show', '--config', nestedBadCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 3 });
+    const nestedBadJson = JSON.parse(nestedBadRes.res.stdout);
+    if (nestedBadJson.code !== 'invalidConfig'
+      || !String(nestedBadJson.message ?? '').includes('targets.demo-target.materializationPlatform')
+      || (nestedBadRes.res.stdout + nestedBadRes.res.stderr).includes(nestedSecretVal)) {
+      throw new AssertionFailure('E15i2 invalid nested eval config must report nested field path without echoing input value', {
+        nestedBadJson,
+        stderr: nestedBadRes.res.stderr,
+      });
+    }
+
     // E16a-E16d: Deterministic --tier expansion, humanSummary single source of truth, targetTierMismatch & unknownTierTarget.
     const tierSuitePath = path.join(sandbox.root, 'tier-suite.json');
     writeJson(tierSuitePath, {
@@ -7161,6 +7336,36 @@ async function runEvalSurface(ctx) {
     ], { env: emptyPathEnv, input: stdinPlanPayload, expectedExit: 2 }).res.stdout);
     if (stdinPlanNoDry.code !== 'invalidArguments') {
       throw new AssertionFailure('E16g --plan - without --dry-run must exit 2 invalidArguments', stdinPlanNoDry);
+    }
+
+    // E16h1-E16h2: Sanitized labeled path errors on --plan-base-dir symlink & non-directory parent without echoing path canaries (fc104703f / c899e37fe).
+    const baseDirTarget = path.join(sandbox.root, 'CANARY-BASE-REAL-DIR');
+    const baseDirLink = path.join(sandbox.root, 'CANARY-BASE-SYMLINK');
+    fs.mkdirSync(baseDirTarget, { recursive: true });
+    fs.symlinkSync(baseDirTarget, baseDirLink, 'junction');
+    const baseLinkRes = execNode('E16h1-dev-eval-plan-base-dir-symlink-redacted', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', '-', '--plan-base-dir', baseDirLink,
+      '--no-config', '--no-pricing-fetch', '--dry-run', '--json',
+    ], { env: emptyPathEnv, input: stdinPlanPayload, expectedExit: 2 });
+    const baseLinkJson = JSON.parse(baseLinkRes.res.stdout);
+    if (baseLinkJson.code !== 'invalidArguments'
+      || !String(baseLinkJson.message ?? '').includes('--plan-base-dir')
+      || !/symlink/i.test(String(baseLinkJson.message ?? ''))
+      || (baseLinkRes.res.stdout + baseLinkRes.res.stderr).includes('CANARY-BASE')) {
+      throw new AssertionFailure('E16h1 --plan-base-dir symlink must fail with sanitized static label and zero path canary leak', baseLinkJson);
+    }
+
+    const baseNotDirFile = path.join(sandbox.root, 'CANARY-FILE-NOT-DIR');
+    fs.writeFileSync(baseNotDirFile, 'plain-file\n', 'utf8');
+    const baseEnotdirRes = execNode('E16h2-dev-eval-plan-base-dir-enotdir-redacted', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', '-', '--plan-base-dir', path.join(baseNotDirFile, 'sub'),
+      '--no-config', '--no-pricing-fetch', '--dry-run', '--json',
+    ], { env: emptyPathEnv, input: stdinPlanPayload, expectedExit: 2 });
+    const baseEnotdirJson = JSON.parse(baseEnotdirRes.res.stdout);
+    if (baseEnotdirJson.code !== 'invalidArguments'
+      || !String(baseEnotdirJson.message ?? '').includes('--plan-base-dir has a non-directory parent')
+      || (baseEnotdirRes.res.stdout + baseEnotdirRes.res.stderr).includes('CANARY-FILE-NOT-DIR')) {
+      throw new AssertionFailure('E16h2 --plan-base-dir non-directory parent must return sanitized ENOTDIR message without echoing canary', baseEnotdirJson);
     }
 
     // E17a-E17d: 20-call safe offline regrade threshold, humanSummary parity, 21-call confirm gate & host-shared judge boundary.
@@ -7506,7 +7711,13 @@ if (process.argv.includes('--version')) {
     const single = path.join(evalOutputs, 'single');
     const cross = ['left', 'right'].map((parent) => path.join(evalOutputs, parent, 'same-run'));
     writeJson(interactionSuite, { ...probeSuite, cases: [scriptedCase] });
-    writeJson(interactionPlan, { ...probePlan, variants: [...probePlan.variants, { id: 'other', subject: { kind: 'none' } }] });
+    writeJson(interactionPlan, {
+      ...probePlan,
+      variants: [
+        { id: 'plain', label: '基线对照', subject: { kind: 'none' } },
+        { id: 'other', label: '候选方案', subject: { kind: 'none' } },
+      ],
+    });
     devEval('E21a-scripted-run', ['run', '--plan', interactionPlan, '--no-pricing-fetch', '--out', single], 0, shimEnv);
     const readJson = (dir, file) => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
     const trialRefs = readJson(single, 'trials.json');
@@ -7523,9 +7734,11 @@ if (process.argv.includes('--version')) {
     const summaryCells = Object.values(singleReport.cells ?? {});
     const primaryMetric = singleReport.summary?.primaryMetric;
     if (primaryMetric !== 'itt' || summaryCells.length !== 2
+      || singleReport.cellLabels?.plain__offline !== '基线对照'
+      || singleReport.cellLabels?.other__offline !== '候选方案'
       || !summaryCells.every((cell) => cell.plannedCount === 1 && cell.completionRate === 1
         && typeof cell.ittPassRate === 'number' && cell.usage?.subject && cell.usage?.grader)) {
-      throw new AssertionFailure('E21b single run report missing ITT primary metric, completionRate or usage buckets', singleReport);
+      throw new AssertionFailure('E21b single run report missing ITT primary metric, cellLabels, completionRate or usage buckets', singleReport);
     }
     for (const dir of cross) {
       createFrozenRunFixture(dir, 1);
@@ -8683,6 +8896,127 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       throw new AssertionFailure('U06d4 PUT /api/proxy inherit reset failed', proxyResetJson);
     }
     steps.push({ id: 'U06d4-api-proxy-reset-inherit', status: 'pass' });
+
+    // U06d5-U06d8: Loopback HTTP host-config recovery & reveal-folder fail-closed routes (5faae1d5b)
+    const uiHostCfgSecret = 'aw-verify-ui-host-cfg-secret-8421';
+    const uiCodexDir = path.join(sandbox.project, '.codex');
+    const uiCodexPath = path.join(uiCodexDir, 'config.toml');
+    const uiCodexBytes = `\naw[plugins."${uiHostCfgSecret}"]\n`;
+    const uiCodexStalePath = path.join(uiCodexDir, 'stale.toml');
+    fs.mkdirSync(uiCodexDir, { recursive: true });
+    fs.writeFileSync(uiCodexPath, uiCodexBytes, 'utf8');
+    try {
+      const revealUnauth = await fetch(uiSession.url.origin + '/api/targets/host-config/reveal-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'codex', scope: 'project', context: 'project', projectRoot: sandbox.project, expectedPath: uiCodexStalePath }),
+      });
+      const revealBadOrigin = await fetch(uiSession.url.origin + '/api/targets/host-config/reveal-folder', {
+        method: 'POST',
+        headers: { ...authHeaders, Origin: 'null', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'codex', scope: 'project', context: 'project', projectRoot: sandbox.project, expectedPath: uiCodexStalePath }),
+      });
+      const revealGeneric = await fetch(uiSession.url.origin + '/api/targets/host-config/reveal-folder', {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'generic', scope: 'user' }),
+      });
+      const revealStale = await fetch(uiSession.url.origin + '/api/targets/host-config/reveal-folder', {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'codex', scope: 'project', context: 'project', projectRoot: sandbox.project, expectedPath: uiCodexStalePath }),
+      });
+      const revealStaleJson = await revealStale.json();
+      if (revealUnauth.status !== 401
+        || revealBadOrigin.status !== 403
+        || revealGeneric.status !== 400
+        || revealStale.status !== 409
+        || revealStaleJson?.code !== 'hostConfigPathMismatch') {
+        throw new AssertionFailure('U06d5 /api/targets/host-config/reveal-folder auth/validation/stale boundaries failed', {
+          unauth: revealUnauth.status,
+          badOrigin: revealBadOrigin.status,
+          generic: revealGeneric.status,
+          stale: revealStale.status,
+          revealStaleJson,
+        });
+      }
+      steps.push({ id: 'U06d5-api-host-config-reveal-boundaries', status: 'pass' });
+
+      const recoverPreviewRes = await fetch(uiSession.url.origin + '/api/targets/host-config/recover/preview', {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'codex', scope: 'project', context: 'project', projectRoot: sandbox.project, expectedPath: uiCodexPath }),
+      });
+      const recoverPreviewText = await recoverPreviewRes.text();
+      const recoverPreviewJson = JSON.parse(recoverPreviewText);
+      const previewData = recoverPreviewJson?.result?.data ?? {};
+      if (recoverPreviewRes.status !== 200
+        || recoverPreviewJson?.exitCode !== 0
+        || recoverPreviewJson?.result?.status !== 'success'
+        || previewData.slotStatus !== 'corrupted'
+        || previewData.parseError?.line !== 2
+        || !previewData.confirmation?.effects?.some((e) => e.code === 'recoverHostConfig')
+        || recoverPreviewText.includes(uiHostCfgSecret)
+        || fs.readFileSync(uiCodexPath, 'utf8') !== uiCodexBytes) {
+        throw new AssertionFailure('U06d6 POST /api/targets/host-config/recover/preview failed or leaked secret', {
+          status: recoverPreviewRes.status,
+          recoverPreviewJson,
+        });
+      }
+      steps.push({ id: 'U06d6-api-host-config-recover-preview', status: 'pass' });
+
+      const recoverStaleRes = await fetch(uiSession.url.origin + '/api/targets/host-config/recover', {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'codex', scope: 'project', context: 'project', projectRoot: sandbox.project, expectedPath: uiCodexStalePath, yes: true }),
+      });
+      const recoverStaleJson = await recoverStaleRes.json();
+      if (recoverStaleRes.status !== 200
+        || recoverStaleJson?.exitCode !== 3
+        || recoverStaleJson?.result?.status !== 'blocked'
+        || !recoverStaleJson?.result?.diagnostics?.some((d) => d.code === 'hostConfigPathMismatch')
+        || fs.readFileSync(uiCodexPath, 'utf8') !== uiCodexBytes) {
+        throw new AssertionFailure('U06d7 POST /api/targets/host-config/recover stale expectedPath must block without modifying file', {
+          status: recoverStaleRes.status,
+          recoverStaleJson,
+        });
+      }
+      steps.push({ id: 'U06d7-api-host-config-recover-stale-blocked', status: 'pass' });
+
+      const recoverExecRes = await fetch(uiSession.url.origin + '/api/targets/host-config/recover', {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'codex', scope: 'project', context: 'project', projectRoot: sandbox.project, expectedPath: uiCodexPath, yes: true }),
+      });
+      const recoverExecText = await recoverExecRes.text();
+      const recoverExecJson = JSON.parse(recoverExecText);
+      const execData = recoverExecJson?.result?.data ?? {};
+      const uiQuarantineRoot = path.join(sandbox.env.AW_HOME, 'quarantine', 'host-config');
+      const uiBackupPath = execData.backupPath;
+      const uiBackupInQuarantine = typeof uiBackupPath === 'string'
+        && path.resolve(uiBackupPath).startsWith(path.resolve(uiQuarantineRoot) + path.sep);
+      const uiBackupModeOk = process.platform === 'win32'
+        || (typeof uiBackupPath === 'string' && fs.existsSync(uiBackupPath) && (fs.statSync(uiBackupPath).mode & 0o777) === 0o600);
+      if (recoverExecRes.status !== 200
+        || recoverExecJson?.exitCode !== 0
+        || recoverExecJson?.result?.status !== 'success'
+        || execData.quarantineStatus !== 'succeeded'
+        || !uiBackupInQuarantine
+        || !fs.existsSync(uiBackupPath)
+        || fs.readFileSync(uiBackupPath, 'utf8') !== uiCodexBytes
+        || !uiBackupModeOk
+        || fs.existsSync(uiCodexPath)
+        || recoverExecText.includes(uiHostCfgSecret)) {
+        throw new AssertionFailure('U06d8 POST /api/targets/host-config/recover failed quarantine/0600/redaction verification', {
+          status: recoverExecRes.status,
+          recoverExecJson,
+          uiBackupModeOk,
+        });
+      }
+      steps.push({ id: 'U06d8-api-host-config-recover-quarantine', status: 'pass' });
+    } finally {
+      fs.rmSync(uiCodexDir, { recursive: true, force: true });
+    }
 
     // Optional Part B: Real headless Chromium E2E via agent-browser (matching web-feedback precedent)
     if (ctx.opts.browser) {
