@@ -1,7 +1,7 @@
 ---
 name: verify-formal-process-lock
 description: 检查 AW_HOME 进程写锁与 Stale 锁回收协议的形式化不变量（并发互斥、绝不形成活进程永久死锁、绝不跨代误删新建锁目录）。改动触及 process-lock.ts 或 aw-home-mutation-lock.ts 时用于一键复跑 TLC 模型检查并验证不变量。
-compatibility: Node.js >=22、Java >=11（脚本自动探测本机 JDK 11+）与固定版 TLA+ TLC（tlaplus v1.7.4 / TLC 2.19，SHA-256 校验，首次运行可自动缓存至 .tmp/verify-formal-process-lock/tools/）。
+compatibility: Node.js >=22.12.0、Java >=11（脚本自动探测本机 JDK 11+）与固定版 TLA+ TLC（tlaplus v1.7.4 / TLC 2.19，SHA-256 校验，首次运行可自动缓存至 .tmp/verify-formal-process-lock/tools/）。
 metadata:
   short-description: 一键复跑 AW_HOME 进程写锁 TLA+/TLC 形式化属性检查并追踪代码同步基准
 ---
@@ -25,7 +25,7 @@ metadata:
 
 ## 覆盖范围与同步基准
 
-- **Sync Commit**：`81fc53ff77aaf05a578a9fedc7071b3ea11005e8`（已同步至该已提交 `HEAD`，受覆盖的 `process-lock.ts` 与 `aw-home-mutation-lock.ts` 无未提交改动，全 3 组 profile / 6 项不变量 TLC 穷举通过）。
+- **Sync Commit**：`c782788bb24bae7c43ea402a1af9399999cc7007`（已同步至该已提交 `HEAD`，受覆盖的 `process-lock.ts` 与 `aw-home-mutation-lock.ts` 无未提交改动，全 3 组 profile / 6 项不变量 TLC 穷举通过）。
 - **覆盖文件与符号**：
   - `<repo>/packages/cli/src/utils/process-lock.ts:defaultFileSystem.rename`（L70-L72）— 原生 `fsPromises.rename` 原子发布边界（绕过 `fs-extra`/`graceful-fs` 60 秒重试与 symlink 跟随回退）
   - `<repo>/packages/cli/src/utils/process-lock.ts:readProcessStartIdentity` & `ownerIsRecoverable`（L121-L205）— 模型 `OwnerIsRecoverable`（跨环境固定的 `darwin` `lstart`、经 `@lesliechan721/aw-process-runtime` 读取的 Windows 原生启动时间与进程退出/PID 复用判定）

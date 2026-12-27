@@ -920,7 +920,7 @@ WorkerMaybeDrain ==
 
 (* ==================== 5. ADAPTER EXIT, STOP, CLOSING, CLEANUP & CRASH ==================== *)
 
-\* worker.mjs:457-460 child.once('exit'): sets exited=true and synchronously closes bridge
+\* worker.mjs:461-464 child.once('exit'): sets exited=true and synchronously closes bridge
 \* (even while a descendant keeps stdio pipes open so closed=false and loop continues briefly).
 WorkerAdapterExit ==
   /\ workerAlive /\ ~adapterExited
@@ -951,7 +951,7 @@ WorkerAdapterExit ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* worker.mjs:469-478 parent stop.json / deadline detected in main loop (can happen before or after ready)
+\* worker.mjs:473-482 parent stop.json / deadline detected in main loop (can happen before or after ready)
 WorkerRequestStop ==
   /\ workerAlive /\ ~stopReason
   /\ workerPhase \in {"starting", "ready_binding", "ready_activate", "running"}
@@ -982,7 +982,7 @@ WorkerRequestStop ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* Adapter closing/result frame (worker.mjs:366-386) or post-exit/pre-ready loop break (worker.mjs:499,508)
+\* Adapter closing/result frame (worker.mjs:366-388) or post-exit/pre-ready loop break (worker.mjs:507,516)
 \* Closes bridge: unattempted in_queue entries immediately settle as notSubmitted (adapter-channel.mjs:88);
 \* in_adapter entries remain open for late delivery frame (worker.mjs:159-162).
 WorkerBeginClosing ==
@@ -1015,7 +1015,7 @@ WorkerBeginClosing ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* worker.mjs:511-515 post-loop: remaining unresolved adapter deliveries become unknown;
+\* worker.mjs:517-521 post-loop: remaining unresolved adapter deliveries become unknown;
 \* any delivering_recv interrupted by close timeout becomes unknown (adapter-channel.mjs:91).
 WorkerResolveUnsettledOnExit ==
   /\ workerAlive /\ workerPhase = "closing"
@@ -1045,7 +1045,7 @@ WorkerResolveUnsettledOnExit ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* worker.mjs:550-560 final outbox sweep once writes, closeBridge (inFlightScan) & outboxSettles finish
+\* worker.mjs:556-566 final outbox sweep once writes, closeBridge (inFlightScan) & outboxSettles finish
 WorkerFinalOutboxSweep ==
   /\ workerAlive /\ workerPhase = "closing"
   /\ ~scanInFlight /\ ~HasInAdapter /\ ~HasActiveSettle
@@ -1069,7 +1069,7 @@ WorkerFinalOutboxSweep ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* worker.mjs:583-591 publish final.json, update snapshot.json, and exit cleanly
+\* worker.mjs:589-598 publish final.json, update snapshot.json, and exit cleanly
 WorkerPublishFinal ==
   /\ workerAlive /\ workerPhase = "cleanup"
   /\ finalExists' = TRUE
@@ -1113,7 +1113,7 @@ WorkerCrash ==
        submitCount, drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* store.mjs:605-607 observeRun(readOnly=false) Step 1: atomically publish final.json (workerLost) FIRST
+\* store.mjs:608 observeRun(readOnly=false) Step 1: atomically publish final.json (workerLost) FIRST
 ObserveRunWriteFinal ==
   /\ ~workerAlive /\ ~finalExists
   /\ finalExists' = TRUE
@@ -1131,7 +1131,7 @@ ObserveRunWriteFinal ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* store.mjs:610-617 observeRun(readOnly=false) Step 2: drain remaining outbox/ entries into gaps/ AFTER final.json exists
+\* store.mjs:612-618 observeRun(readOnly=false) Step 2: drain remaining outbox/ entries into gaps/ AFTER final.json exists
 ObserveRunDrainOutbox(m) ==
   /\ ~workerAlive /\ finalExists
   /\ outboxPhase[m] \in {"queued", "writing"}

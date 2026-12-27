@@ -37,7 +37,7 @@ Symmetry == Permutations(Recoverers)
 
 Turns == {1, 2}
 
-\* commands.mjs:416,430,470: all observeRun calls in stopRun pass { allowExpired: true }
+\* commands.mjs:416,430,475: all observeRun calls in stopRun pass { allowExpired: true }
 StopObserveAllowExpired == TRUE
 
 VARIABLES
@@ -82,7 +82,7 @@ VARIABLES
   e2Started,           \* BOOLEAN: resumed Execution 2 launched
   crashesLeft,         \* 0..MaxCrashes
 
-  \* ---- Two-step openRun -> observeRun reader (store.mjs:573-625) ----
+  \* ---- Two-step openRun -> observeRun reader (store.mjs:574-626) ----
   obsPc,               \* "idle" | "opened" | "check_alive" | "refresh1"
                        \* | "fix_lost" | "read_final2" | "refresh2"
   obsAllowExp,         \* BOOLEAN: observeRun({ allowExpired })
@@ -91,7 +91,7 @@ VARIABLES
   obsLocalStopped,     \* BOOLEAN: cached meta.localTreeStopped from openRun / refresh
   obsExpired,          \* BOOLEAN: cached expired(meta) from openRun / refresh
 
-  \* ---- Multi-step stopRun caller (commands.mjs:407-514) ----
+  \* ---- Multi-step stopRun caller (commands.mjs:407-522) ----
   stopPc,              \* "idle" | "opened" | "loop" | "win_stop_worker" | "win_recheck_alive"
                        \* | "post_dead_refresh" | "cleanup_gate" | "cleanup_tree"
                        \* | "posix_recheck_alive" | "posix_after_kill"
@@ -100,12 +100,12 @@ VARIABLES
   stopMetaLocalStopped,\* BOOLEAN: cached run.meta.localTreeStopped
   stopMetaProcState,   \* "empty" | "unscoped" | "scoped": cached run.meta.processes
   stopMetaLaunchStarted,\* BOOLEAN: cached run.meta.processLaunchStarted === true
-  stopSawAlive,        \* BOOLEAN: alive variable in stopRun (commands.mjs:434, 452, 487-489)
-  stopUnrecDesc,       \* BOOLEAN: unrecordedWindowsDescendants.length > 0 (commands.mjs:435, 443, 454-459)
+  stopSawAlive,        \* BOOLEAN: alive variable in stopRun (commands.mjs:434, 452, 493-496)
+  stopUnrecDesc,       \* BOOLEAN: unrecordedWindowsDescendants.length > 0 (commands.mjs:435, 443, 454-465)
   stopWorkerStopErr,   \* BOOLEAN: workerStopError !== null (commands.mjs:444-453)
-  stopUsePosixRoot,    \* BOOLEAN: usePosixWorkerRoot (commands.mjs:475-476)
-  stopRootHasScope,    \* BOOLEAN: Boolean(root?.scope) (commands.mjs:477, 494)
-  stopCleanupStopped,  \* BOOLEAN: primary stopOwnedTree cleanup.stopped (commands.mjs:483)
+  stopUsePosixRoot,    \* BOOLEAN: usePosixWorkerRoot (commands.mjs:480-483)
+  stopRootHasScope,    \* BOOLEAN: Boolean(root?.scope) (commands.mjs:484, 501)
+  stopCleanupStopped,  \* BOOLEAN: primary stopOwnedTree cleanup.stopped (commands.mjs:489)
 
   \* ---- Ghost observers ----
   invalidatedForTurn2,             \* BOOLEAN: Turn 1 answer/draft unlinked because Turn 2 superseded Turn 1
@@ -168,11 +168,11 @@ ClearStop ==
 \* expired(run.meta, Date.now(), context) for stopRun's cached run.meta
 StopMetaExpired == stopMetaTermSet /\ ownerExpired
 
-\* store.mjs:388-390 needsOwnerRefresh(meta, result)
+\* store.mjs:389-391 needsOwnerRefresh(meta, result)
 NeedsOwnerRefresh(metaTermSet, metaLocalStopped, resLocalStopped) ==
   (~metaTermSet) \/ (resLocalStopped /\ ~metaLocalStopped)
 
-\* store.mjs:489-502 readExecutionAnswer priority: answer.md > (recovered.md + recovery.json) > draft.md > missing
+\* store.mjs:490-503 readExecutionAnswer priority: answer.md > (recovered.md + recovery.json) > draft.md > missing
 EffectiveAnswerKind ==
   IF answerFile # 0 THEN "complete"
   ELSE IF recBodyPresent /\ recMetaPresent THEN "complete"
@@ -251,9 +251,9 @@ Init ==
   /\ stopDroppedLiveScope = FALSE
   /\ stopWinTreeWhileWorkerAlive = FALSE
 
-(* ==================== 0. WORKER CHILD LAUNCH & OWNER.JSON REGISTRATION (worker.mjs:430-465, 491-499) ==================== *)
+(* ==================== 0. WORKER CHILD LAUNCH & OWNER.JSON REGISTRATION (worker.mjs:434-468, 494-505) ==================== *)
 
-\* worker.mjs:430-431 persist processLaunchStarted=true to owner.json BEFORE calling safeSpawn
+\* worker.mjs:434-435 persist processLaunchStarted=true to owner.json BEFORE calling safeSpawn
 WorkerMarkLaunchStarted ==
   /\ EnableObserveAndStop
   /\ e1WorkerAlive /\ wPc = "booting" /\ ~ownerLaunchStarted
@@ -270,7 +270,7 @@ WorkerMarkLaunchStarted ==
        obsVars, stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:432 safeSpawn: adapter child becomes live in OS AFTER ownerLaunchStarted=true, BEFORE atomicJson(processes) at L467
+\* worker.mjs:436 safeSpawn: adapter child becomes live in OS AFTER ownerLaunchStarted=true, BEFORE atomicJson(processes) at L468
 WorkerSpawnChild ==
   /\ EnableObserveAndStop
   /\ e1WorkerAlive /\ wPc = "spawning_child" /\ ~e1TreeAlive
@@ -287,7 +287,7 @@ WorkerSpawnChild ==
        obsVars, stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:463-465 await child.identityReady -> if (identity) run.meta.processes = [identity] -> atomicJson(owner.json)
+\* worker.mjs:466-468 await child.identityReady -> if (identity) run.meta.processes = [identity] -> atomicJson(owner.json)
 WorkerRecordChild(procState) ==
   /\ EnableObserveAndStop
   /\ e1WorkerAlive /\ wPc = "recording_child"
@@ -305,7 +305,7 @@ WorkerRecordChild(procState) ==
        obsVars, stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:491-499 periodic observeTree records child process scope into owner.json while running
+\* worker.mjs:494-505 periodic observeTree records child process scope into owner.json while running
 WorkerObserveTreeRecordScope ==
   /\ EnableObserveAndStop
   /\ e1WorkerAlive /\ e1TreeAlive /\ wPc \in {"turn1", "turn2"}
@@ -525,7 +525,7 @@ WorkerBeginShutdown ==
        obsVars, stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:513-518 stopOwnedTree (if !child?.pid => stopped=true; else honors Boolean(scope))
+\* worker.mjs:524-527 stopOwnedTree (if !child?.pid => stopped=true; else honors Boolean(scope))
 WorkerStopTree(succeeded) ==
   /\ e1WorkerAlive /\ wPc = "stopping_tree"
   /\ succeeded \in {TRUE, FALSE}
@@ -549,7 +549,7 @@ WorkerStopTree(succeeded) ==
        obsVars, stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:564-585 Step 1: commit owner.json (localTreeStopped + terminalAt) BEFORE final.json
+\* worker.mjs:568-589 Step 1: commit owner.json (localTreeStopped + terminalAt) BEFORE final.json
 WorkerWriteOwner ==
   /\ e1WorkerAlive /\ wPc = "write_owner"
   /\ ownerLocalStopped' = workerStoppedTree
@@ -566,7 +566,7 @@ WorkerWriteOwner ==
        obsVars, stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:535-586 Step 2: publish final.json AFTER owner.json (worker still alive until exit)
+\* worker.mjs:538-590 Step 2: publish final.json AFTER owner.json (worker still alive until exit)
 WorkerWriteFinal ==
   /\ e1WorkerAlive /\ wPc = "write_final_file"
   /\ LET canComplete == (~faultOccurred) /\ workerStoppedTree /\ (~stopRequested) /\ (answerFile # 0)
@@ -587,7 +587,7 @@ WorkerWriteFinal ==
        obsVars, stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:587-598 Step 3: worker finishes terminal snapshot and exits
+\* worker.mjs:591-600 Step 3: worker finishes terminal snapshot and exits
 WorkerExit ==
   /\ e1WorkerAlive /\ wPc = "exiting"
   /\ e1WorkerAlive' = FALSE
@@ -654,9 +654,9 @@ ObserveRunWorkerLostAbstract ==
        obsVars, stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-(* ==================== 4. TWO-STEP OPEN -> OBSERVE (store.mjs:573-625) ==================== *)
+(* ==================== 4. TWO-STEP OPEN -> OBSERVE (store.mjs:574-626) ==================== *)
 
-\* Step 1 (openRun + store.mjs:574): read owner.json and check initial expiry when !allowExpired
+\* Step 1 (openRun + store.mjs:575): read owner.json and check initial expiry when !allowExpired
 ObsOpen(allowExp) ==
   /\ EnableObserveAndStop
   /\ obsPc = "idle"
@@ -679,7 +679,7 @@ ObsOpen(allowExp) ==
        stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* Step 2 (store.mjs:580-585): first readFinal; if present and needsOwnerRefresh, proceed to refreshOwner
+\* Step 2 (store.mjs:581-587): first readFinal; if present and needsOwnerRefresh, proceed to refreshOwner
 ObsReadFinal1 ==
   /\ obsPc = "opened"
   /\ IF finalState # "none" THEN
@@ -710,7 +710,7 @@ ObsReadFinal1 ==
        missedPublishedFinalOnAllowExp, stopAbortedExpired, stopFalseConfirmed,
        stopOverwroteLiveWorkerOwner, stopDroppedLiveScope, stopWinTreeWhileWorkerAlive>>
 
-\* Step 2b (store.mjs:585-586): refreshOwner after first readFinal, then enforce expiry if !allowExpired
+\* Step 2b (store.mjs:586-587): refreshOwner after first readFinal, then enforce expiry if !allowExpired
 ObsRefresh1 ==
   /\ obsPc = "refresh1"
   /\ IF ~obsAllowExp /\ ownerExpired THEN
@@ -734,7 +734,7 @@ ObsRefresh1 ==
        missedPublishedFinalOnAllowExp, stopAbortedExpired, stopFalseConfirmed,
        stopOverwroteLiveWorkerOwner, stopDroppedLiveScope, stopWinTreeWhileWorkerAlive>>
 
-\* Step 3 (store.mjs:588): !result && !expired(current.meta) && !isWorkerAlive()
+\* Step 3 (store.mjs:589): !result && !expired(current.meta) && !isWorkerAlive()
 ObsCheckAlive(readOnly) ==
   /\ obsPc = "check_alive"
   /\ readOnly \in {FALSE, TRUE}
@@ -756,7 +756,7 @@ ObsCheckAlive(readOnly) ==
        stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* Step 4 (store.mjs:392-402, 589-590): fixLostTime (non-mutating) + checkExpiry if !allowExpired
+\* Step 4 (store.mjs:393-403, 590-591): fixLostTime (non-mutating) + checkExpiry if !allowExpired
 ObsFixLostTime ==
   /\ obsPc = "fix_lost"
   /\ LET refreshed == ~obsTerminalSet
@@ -785,7 +785,7 @@ ObsFixLostTime ==
        stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* Step 5 (store.mjs:592-617): unconditional post-exit readFinal (even under allowExpired + expired),
+\* Step 5 (store.mjs:593-619): unconditional post-exit readFinal (even under allowExpired + expired),
 \* conditional second refreshOwner, or workerLost synthesis / disk publication when !readOnly && !expired
 ObsReadFinal2 ==
   /\ obsPc = "read_final2"
@@ -827,7 +827,7 @@ ObsReadFinal2 ==
        stopAbortedExpired, stopFalseConfirmed, stopOverwroteLiveWorkerOwner,
        stopDroppedLiveScope, stopWinTreeWhileWorkerAlive>>
 
-\* Step 5b (store.mjs:593-595): refreshOwner after second readFinal
+\* Step 5b (store.mjs:594-597): refreshOwner after second readFinal
 ObsRefresh2 ==
   /\ obsPc = "refresh2"
   /\ IF ~obsAllowExp /\ ownerExpired THEN
@@ -851,7 +851,7 @@ ObsRefresh2 ==
        missedPublishedFinalOnAllowExp, stopAbortedExpired, stopFalseConfirmed,
        stopOverwroteLiveWorkerOwner, stopDroppedLiveScope, stopWinTreeWhileWorkerAlive>>
 
-(* ==================== 5. READ --RECOVER (commands.mjs:293-339, store.mjs:504-531) ==================== *)
+(* ==================== 5. READ --RECOVER (commands.mjs:293-339, store.mjs:505-532) ==================== *)
 
 RecoverQueryBackend(r) ==
   /\ recPc[r] = "idle"
@@ -923,7 +923,7 @@ RecoverCrash(r) ==
        obsVars, stopVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-(* ==================== 6. MULTI-STEP STOP RUN & RUN --RESUME (commands.mjs:102-125, 407-514; processes.mjs:219-313) ==================== *)
+(* ==================== 6. MULTI-STEP STOP RUN & RUN --RESUME (commands.mjs:102-125, 407-522; processes.mjs:223-313) ==================== *)
 
 \* Used when EnableObserveAndStop = FALSE (abstract orphan tree cleanup in core/recovery profiles)
 StopCleanupOrphanTreeAbstract(succeeded) ==
@@ -1188,7 +1188,7 @@ StopWinRecheckAlive(pidReused) ==
        obsVars,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* commands.mjs:461-471 post-exit refreshOwner, Windows unrecorded-descendant pre-persist to owner.json,
+\* commands.mjs:466-476 post-exit refreshOwner, Windows unrecorded-descendant pre-persist to owner.json,
 \* and optional non-expired observeRun({ allowExpired: true })
 StopPostDeadRefresh ==
   /\ stopPc = "post_dead_refresh"
@@ -1229,11 +1229,11 @@ StopPostDeadRefresh ==
        staleTerminalOwnerRead, missedPublishedFinalOnAllowExp,
        stopAbortedExpired, stopFalseConfirmed, stopWinTreeWhileWorkerAlive>>
 
-\* commands.mjs:472-479, 502-507 confirmedTreeStopped & cleanup root selection gate
+\* commands.mjs:477-485, 510-515 confirmedTreeStopped & cleanup root selection gate
 StopCleanupGate ==
   /\ stopPc = "cleanup_gate"
   /\ LET isExp == StopMetaExpired
-         \* store.mjs:371-380 confirmedTreeStopped checks localTreeStopped & [meta.worker, ...meta.processes]
+         \* store.mjs:372-381 confirmedTreeStopped checks localTreeStopped & [meta.worker, ...meta.processes]
          confirmed == (~stopSawAlive) /\ stopMetaLocalStopped
                       /\ (stopMetaProcState = "empty" \/ ~e1TreeAlive)
          canEnterCleanup == (~confirmed) /\ ((~stopSawAlive) \/ (isExp /\ StopPlatform = "posix"))
@@ -1282,7 +1282,7 @@ StopCleanupGate ==
        staleTerminalOwnerRead, missedPublishedFinalOnAllowExp,
        stopAbortedExpired, stopDroppedLiveScope>>
 
-\* commands.mjs:482-506 primary stopOwnedTree execution (processes.mjs:250-313)
+\* commands.mjs:486-514 primary stopOwnedTree execution (processes.mjs:249-313)
 StopCleanupPrimary(killedWorker, killedTree, threwNativeErr) ==
   /\ stopPc = "cleanup_tree"
   /\ killedWorker \in {FALSE, TRUE}
@@ -1299,13 +1299,13 @@ StopCleanupPrimary(killedWorker, killedTree, threwNativeErr) ==
      ELSE
        LET newWorkerAlive == IF killedWorker THEN FALSE ELSE e1WorkerAlive
            newTreeAlive == IF killedTree THEN FALSE ELSE e1TreeAlive
-           \* processes.mjs:271,304 Boolean(scope) honesty: never confirms stopped without authoritative scope
+           \* processes.mjs:272,305 Boolean(scope) honesty: never confirms stopped without authoritative scope
            cleanupStopped == stopRootHasScope /\ (~newWorkerAlive) /\ (~newTreeAlive)
        IN /\ e1WorkerAlive' = newWorkerAlive
           /\ e1TreeAlive' = newTreeAlive
           /\ wPc' = IF killedWorker /\ wPc \notin {"done", "crashed"} THEN "crashed" ELSE wPc
           /\ IF stopSawAlive THEN
-               \* commands.mjs:485-492 alive was true before stopOwnedTree -> recheck alive / refreshOwner next
+               \* commands.mjs:491-499 alive was true before stopOwnedTree -> recheck alive / refreshOwner next
                /\ stopPc' = IF cleanupStopped THEN "posix_after_kill" ELSE "posix_recheck_alive"
                /\ stopCleanupStopped' = cleanupStopped
                /\ UNCHANGED <<ownerLocalStopped, ownerProcState,
@@ -1314,7 +1314,7 @@ StopCleanupPrimary(killedWorker, killedTree, threwNativeErr) ==
                               stopUsePosixRoot, stopRootHasScope,
                               stopFalseConfirmed, stopOverwroteLiveWorkerOwner, stopDroppedLiveScope>>
              ELSE
-               \* Worker was already dead (!alive): persist owner.json immediately (commands.mjs:493-506)
+               \* Worker was already dead (!alive): persist owner.json immediately (commands.mjs:500-514)
                LET overwriteProcs == cleanupStopped \/ (~stopUsePosixRoot) \/ (stopMetaProcState # "scoped")
                    nextProcState == IF overwriteProcs
                                     THEN (IF stopRootHasScope THEN "scoped" ELSE "unscoped")
@@ -1337,7 +1337,7 @@ StopCleanupPrimary(killedWorker, killedTree, threwNativeErr) ==
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr,
        staleTerminalOwnerRead, missedPublishedFinalOnAllowExp, stopAbortedExpired, stopWinTreeWhileWorkerAlive>>
 
-\* commands.mjs:485-506 POSIX post-kill workerAlive recheck, refreshOwner, optional processes[0].scope fallback & persist
+\* commands.mjs:491-514 POSIX post-kill workerAlive recheck, refreshOwner, optional processes[0].scope fallback & persist
 StopPosixFinalize(fallbackKilledTree) ==
   /\ stopPc \in {"posix_recheck_alive", "posix_after_kill"}
   /\ fallbackKilledTree \in {FALSE, TRUE}
@@ -1351,7 +1351,7 @@ StopPosixFinalize(fallbackKilledTree) ==
              /\ UNCHANGED <<e1TreeAlive, ownerLocalStopped, ownerProcState,
                             stopFalseConfirmed, stopOverwroteLiveWorkerOwner, stopDroppedLiveScope>>
            ELSE IF doFallback THEN
-             \* commands.mjs:494-497 scopeless worker dead + refreshed processes[0] has posix-group scope
+             \* commands.mjs:501-504 scopeless worker dead + refreshed processes[0] has posix-group scope
              LET newTreeAlive == IF fallbackKilledTree THEN FALSE ELSE e1TreeAlive
                  finalStopped == ~newTreeAlive
              IN /\ e1TreeAlive' = newTreeAlive
@@ -1362,7 +1362,7 @@ StopPosixFinalize(fallbackKilledTree) ==
                 /\ UNCHANGED stopDroppedLiveScope
                 /\ ClearStop
            ELSE
-             \* commands.mjs:498-506 update processes only when stopped, !usePosixWorkerRoot, or !processes[0].scope
+             \* commands.mjs:505-514 update processes only when stopped, !usePosixWorkerRoot, or !processes[0].scope
              LET finalStopped == stopCleanupStopped
                  overwriteProcs == finalStopped \/ (~stopUsePosixRoot) \/ (ownerProcState # "scoped")
                  nextProcState == IF overwriteProcs
