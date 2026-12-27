@@ -437,3 +437,14 @@ describe('codex-config', () => {
     await fs.remove(root);
   });
 });
+
+it('reports safe TOML coordinates and refuses to rewrite invalid UTF-8', async () => {
+  expect(() => parseCodexConfig('\naw[plugins."private-value"]')).toThrow(expect.objectContaining({
+    line: 2, column: 3, reasonCode: 'hostConfigSyntaxInvalid', message: expect.not.stringContaining('private-value'),
+  }));
+  const file = path.join(process.cwd(), 'config.toml');
+  const bytes = Buffer.from([35, 255]);
+  await fs.writeFile(file, bytes);
+  await expect(applyCodexConfigTransactionFile(file, {})).rejects.toMatchObject({ reasonCode: 'hostConfigEncodingInvalid' });
+  expect(await fs.readFile(file)).toEqual(bytes);
+});

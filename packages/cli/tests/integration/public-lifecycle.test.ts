@@ -21,6 +21,7 @@ import { publishCatalogStoreEntry, resolveCatalogStoreLocation } from '../../src
 import { readCatalogGenerationState, resolveCatalogGenerationStatePath } from '../../src/utils/catalog-generation-state.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { applyCodexConfigTransactionFile } from '../../src/utils/codex-config.js';
+import { writeOwnedTextFile } from '../../src/utils/ownership.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';
 import { createAwPluginRequirementsReceipt, readPluginManifest } from '../../src/utils/manifest.js';
@@ -150,6 +151,95 @@ describe('public plugin lifecycle', () => {
     isolation.env.PATH = `${bin}${path.delimiter}${isolation.env.PATH ?? ''}`;
   });
   const projectOutputs = ['plugin', 'remove', '--only', 'outputs', '--scope', 'project'];
+  it('isolates a shared project config without dropping foreign platform source evidence', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { env, layout: { fixtureCwd: cwd } } = isolation;
+    await fs.ensureDir(path.join(cwd, '.git'));
+    const source = path.join(cwd, 'multi-host');
+    const names = ['one', 'two'];
+    for (const name of names) {
+      const root = path.join(source, 'plugins', name, 'skills', name);
+      await fs.outputFile(path.join(root, 'SKILL.md'), '---\nname: ' + name + '\ndescription: Example skill\n---\nUse the skill.\n');
+      await fs.outputFile(path.join(root, 'README.md'), 'Example skill.\n');
+    }
+    await createDependencyCatalogSnapshotFixture(source, names.map(name => ({
+      name, configureManifest(manifest) { manifest.platforms = ['codex', 'antigravity']; manifest.skills = './skills'; delete manifest.extensions; },
+    })));
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', primary: true, path: source }] },
+      expectedDigest: config.digest, env });
+    const generation = await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    expect(generation.outcome).toBe('activated');
+    const { nativeCliRunner } = await createCodexNativeTestRuntime(isolation);
+    await setTargets({ env, cwd, scope: 'user' }, ['codex', 'antigravity']);
+    const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner });
+    const installed = await run('install', 'team/one', 'team/two', '--scope', 'project', '--yes');
+    expect(installed.exitCode, installed.stdout).toBe(0);
+    const file = path.join(cwd, '.codex/config.toml');
+    const malformed = '\naw[plugins."private-value"]\nenabled = true\n';
+    await fs.outputFile(file, malformed);
+    const sync = (...args: string[]) => run('sync', '--context', 'project', '--dry-run', ...args);
+    const healthy = await sync('--target', 'antigravity');
+    expect(healthy.exitCode, healthy.stdout).toBe(0);
+    const preview = await sync();
+    expect(preview.exitCode, preview.stdout).toBe(4);
+    const blocked = await sync('--target', 'codex');
+    expect(blocked.exitCode, blocked.stdout).toBe(3);
+    for (const result of [preview, blocked]) {
+      const receipt = result.parseJsonStdout<CommandResult<LifecycleData>>();
+      expect(receipt.data.proceedable).toBe(result === preview);
+      expect(receipt.data.skippedBlockedTargets).toMatchObject(['one', 'two'].map(name =>
+        ({ pluginId: 'team/' + name, target: 'codex', blockerCode: 'hostConfigInvalid' })));
+      for (const rows of [receipt.data.nodeResults, receipt.data.rootResults]) {
+        expect(rows.filter(row => row.target === 'codex')).toMatchObject(['one', 'two'].map(name =>
+          ({ pluginId: 'team/' + name, blockerCodes: expect.arrayContaining(['hostConfigInvalid']) })));
+      }
+    }
+    for (const result of [preview, blocked, await run('status', '--context', 'project')]) {
+      const receipt = result.parseJsonStdout<CommandResult>();
+      expect(receipt.diagnostics.filter(({ code }) => code === 'hostConfigInvalid')).toEqual([expect.objectContaining({
+        subject: { target: 'codex', scope: 'project' },
+        detail: { path: file, format: 'toml', reasonCode: 'hostConfigSyntaxInvalid', line: 2, column: 3 },
+      })]);
+      expect(receipt.nextActions.filter(action => action.kind === 'command' && action.argv.includes('recover-config'))).toHaveLength(1);
+      expect(result.stdout).not.toMatch(/private-value|stateInventoryFailed|nativeStateUnreadable|scan location/u);
+    }
+    expect(await fs.readFile(file, 'utf8')).toBe(malformed);
+    const healthyStatus = await runPublicPluginStatus([], { cwd, env, context: 'project', targets: ['antigravity'] }, { nativeCliRunner });
+    expect(healthyStatus.status, JSON.stringify(healthyStatus)).toBe('success');
+    expect(healthyStatus.diagnostics).toEqual([]);
+    for (const result of [await run('status', '--context', 'user'), await run('sync', '--context', 'user', '--dry-run')]) {
+      expect(result.parseJsonStdout<CommandResult>().command).toMatch(/^plugin\.(sync|status)$/u);
+      expect(result.stdout).not.toMatch(/hostConfigInvalid|recover-config|nativeStateUnreadable|stateInventoryFailed/u);
+    }
+    const teamFile = path.join(cwd, '.claude/settings.json');
+    await fs.outputFile(teamFile, '{');
+    const sharedError = await sync('--target', 'antigravity');
+    expect(sharedError.exitCode, sharedError.stdout).toBe(3);
+    expect(sharedError.stdout).not.toMatch(/hostConfigInvalid|recover-config/u);
+    await fs.writeJson(teamFile, {});
+    const agents = path.join(cwd, '.codex/agents');
+    const supplement = path.join(agents, 'aw-team-other-role.toml');
+    await writeOwnedTextFile({ path: supplement, allowedRoot: agents, content: 'description = "Fixture role"\n',
+      identity: { owner: 'agent-workflows', sourceId: 'team', sourceIdentity: `sha256:${'a'.repeat(64)}`,
+        pluginId: 'team/other', plugin: 'other', platform: 'codex', scope: 'project',
+        physicalKey: `sha256:${'b'.repeat(64)}`, artifactKey: path.basename(supplement) } });
+    const changed = await sync('--target', 'antigravity');
+    expect(changed.exitCode, changed.stdout).toBe(3);
+    expect(changed.parseJsonStdout<CommandResult>().diagnostics).toContainEqual(expect.objectContaining({ code: 'sourceChanged' }));
+  });
+  it('blocks Pi sync on a damaged project settings file and identifies the recoverable slot', async () => {
+    const { location } = await fixture({ targets: ['pi'], platforms: ['pi'] });
+    const installed = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true });
+    expect(installed.status, JSON.stringify(installed)).toBe('success');
+    const file = path.join(location.cwd, '.pi/settings.json');
+    await fs.outputFile(file, '{"private-value":');
+    const result = await runPublicLifecycle('sync', ['team/demo'], { ...location, dryRun: true });
+    expect(result.status, JSON.stringify(result)).toBe('blocked');
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'hostConfigInvalid',
+      subject: { target: 'pi', scope: 'project' }, detail: expect.objectContaining({ path: file }) }));
+    expect(JSON.stringify(result)).not.toContain('private-value');
+  });
   it.each([
     { mode: 'ordinary', clearActivation: false },
     { mode: 'outputs-only', clearActivation: false },

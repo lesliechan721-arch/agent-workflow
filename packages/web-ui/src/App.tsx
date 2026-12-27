@@ -16,7 +16,8 @@ import { ModalDialog } from './components/ModalDialog.tsx';
 import { AgentsView } from './features/agents/AgentsView.tsx';
 import { TokenGate } from './features/auth/TokenGate.tsx';
 import { getConfigMessages } from './features/config/configMessages.ts';
-import { Diagnostics, TechnicalDetails } from './features/lifecycle/OperationFeedback.tsx';
+import { Diagnostics, TechnicalDetails, type ResolveIssue } from './features/lifecycle/OperationFeedback.js';
+import { hostConfigRecovery } from './features/lifecycle/HostConfigRecoveryCard.js';
 import { StartupAttentionModal } from './features/lifecycle/StartupAttentionModal.tsx';
 import { attentionSummary, updateSummary } from './features/lifecycle/attention.ts';
 import { useStartupUpdates } from './features/lifecycle/useStartupUpdates.ts';
@@ -444,9 +445,14 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     };
   }
 
-  function resolveIssue(pluginId: string, code?: string) {
+  function resolveIssue(issue: ResolveIssue) {
+    const { pluginId, code } = issue;
     setWizard('later');
     setSyncOpen(false);
+    if ('path' in issue) {
+      setPendingOp(hostConfigRecovery(issue, activeContext, locale) ?? null);
+      return;
+    }
     setPendingOp(null);
     const plugin = pluginSummaries.find(p => p.item.pluginId === pluginId);
     if (!plugin || ['targetsNotConfigured', 'localTargetsRequired', 'noTargetsEnabled', 'targetUnavailable'].includes(code ?? '')) {
@@ -905,6 +911,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               statusDiagnostics={effectivePluginStatusMeta?.diagnostics ?? []}
               onRefreshStatus={() => void loadPlugins()}
               onOpenDetail={openPlugin}
+              onOperation={setPendingOp}
               onSyncAll={() => setSyncOpen(true)}
               onGoAgents={() => setActiveNav('agents')}
             />

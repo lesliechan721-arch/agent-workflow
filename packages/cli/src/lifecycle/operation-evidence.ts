@@ -132,7 +132,7 @@ export function finalStatusReadFailure(status: RecoveryStatus, receipt: Recovery
     const failure = root?.blockers.find((entry) => root.sourceState !== 'ready' || entry.code === 'pluginManifestUnavailable')
       ?? root?.targetResults.find(matches)?.blockers.find((entry) => entry.code === 'pluginManifestUnavailable' || entry.code === 'jointDemandUnknown')
       ?? status.observedTargets?.find(matches)?.blockers.find(isTargetObservationReadError);
-    if (failure) return { ...failure, subject: { pluginId, scope, target: agent } };
+    if (failure) return failure.code === 'hostConfigInvalid' ? failure : { ...failure, subject: { pluginId, scope, target: agent } };
   }
   return undefined;
 }

@@ -347,12 +347,12 @@ it('uses known names and falls back to IDs without changing the blocked target a
   const onResolve = vi.fn();
   const blocked = { scope: 'user', target: 'codex', blockerCode: 'configInvalid', recoveryHintKey: 'config' } as const;
   render(<BlockedTargets locale="zh-CN" onResolve={onResolve} pluginDisplayNames={new Map([[root.pluginId, 'Dev Workflow']])}
-    data={{ skippedBlockedTargets: [root.pluginId, 'gone/unknown'].map(pluginId => ({ ...blocked, pluginId })) }} />);
+    result={{ ...safe.result, data: { skippedBlockedTargets: [root.pluginId, 'gone/unknown'].map(pluginId => ({ ...blocked, pluginId })) } }} />);
   expect(screen.queryByText(/^team\/root · /)).toBeNull();
   expect(screen.getByText(/^Dev Workflow · /)).toBeTruthy();
   expect(screen.getByText(/^gone\/unknown · /)).toBeTruthy();
   fireEvent.click(screen.getAllByRole('button', { name: '去处理' })[0]);
-  expect(onResolve).toHaveBeenCalledWith(root.pluginId, 'configInvalid');
+  expect(onResolve).toHaveBeenCalledWith({ pluginId: root.pluginId, target: 'codex', scope: 'user', code: 'configInvalid' });
 });
 
 it('can skip a blocked target or go directly to the affected plugin from sync', async () => {

@@ -8,11 +8,13 @@ import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import { resolveCliPackageRoot } from '../utils/paths.js';
+import { resolveAbsoluteAwHome } from '../utils/state-paths.js';
 import { createAwCliRunner, type AwCliRunner, type CliInput } from './cli-runner.js';
-import { cliRoute, matchRoute } from './cli-routes.js';
+import { cliRoute, hostConfigLocation, matchRoute } from './cli-routes.js';
 import { pickDirectory, type SpawnPicker } from './os-folder-picker.js';
 import { directory, listDirectories } from './fs-browse.js';
 import { ApiError, check, only, readBody } from './request.js';
+import { revealHostConfigFolder, type SpawnLauncher } from './reveal-folder.js';
 import { openUiState } from './ui-state-store.js';
 
 function json(res: ServerResponse, status: number, data: unknown): void {
@@ -75,6 +77,7 @@ async function serveStatic(res: ServerResponse, pathname: string, realWebRoot: s
 
 export async function startUiServer(options: {
   cwd: string; port: number; env: NodeJS.ProcessEnv; version: string; runner?: AwCliRunner; spawnPicker?: SpawnPicker;
+  spawnLauncher?: SpawnLauncher;
 }) {
   const realWebRoot = await realpath(path.join(resolveCliPackageRoot(), 'dist', 'web')).catch(() => null);
   const token = randomBytes(32).toString('base64url');
@@ -164,6 +167,14 @@ export async function startUiServer(options: {
     if (res.destroyed) disconnected.abort();
     const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
     try {
+      if (route.action === 'revealHostConfig') {
+        const location = await hostConfigLocation(body, route.action);
+        // Match recover-config's logical user base even if this folder has never been created.
+        const cwd = location.projectRoot ?? path.join(resolveAbsoluteAwHome(options.env), 'runtime', 'user');
+        const result = await revealHostConfigFolder({ ...location, cwd, env: options.env, signal, spawnLauncher: options.spawnLauncher });
+        if (!res.destroyed) json(res, 200, result);
+        return;
+      }
       if (route.action === 'pickDirectory') {
         only(body, ['prompt', 'initialDirectory']);
         const { prompt, initialDirectory } = body;
@@ -181,7 +192,7 @@ export async function startUiServer(options: {
         ? (input: CliInput) => streamOperation(res, runner, input) : undefined;
       const data = route.action === 'state'
         ? await state.update(method, url.pathname, body)
-        : await cliRoute(runner, route, body, options.cwd, signal, stream);
+        : await cliRoute(runner, route, body, options.cwd, signal, stream, options.env);
       if (!res.destroyed && !res.headersSent) json(res, 200, data);
     } finally {
       if (mutating) {

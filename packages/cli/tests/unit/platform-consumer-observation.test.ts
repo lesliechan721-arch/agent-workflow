@@ -275,6 +275,17 @@ describe('public native consumer observation', () => {
     expect(await inspectDeployment(item.ctx, item.binding)).toMatchObject({ registration: 'unknown', configuration: { activation } });
   });
 
+  it('separates corrupt Pi settings from discovery limits while retaining native evidence', async () => {
+    const item = await fixture('pi');
+    await fs.outputJson(item.layout.activationPath, { packages: [{ source: 'private-value', extensions: null }] });
+    const broken = await inspectDeployment(item.ctx, item.binding);
+    expect(broken.registration).toBe('absent');
+    expect(broken.diagnostics).toEqual([expect.objectContaining({ code: 'hostConfigInvalid', subject: { target: 'pi', scope: 'user' },
+      detail: { path: item.layout.activationPath, reasonCode: 'hostConfigSchemaInvalid', format: 'json' } })]);
+    await fs.outputJson(item.layout.activationPath, { extensions: Array(257).fill('x') });
+    expect((await inspectDeployment(item.ctx, item.binding)).diagnostics.map(item => item.code)).toEqual(['piConfigurationUnconfirmed']);
+  });
+
   it('observes Pi project decisions independently of list visibility and fingerprints raw trust changes', async () => {
     const item = await fixture('pi', true);
     const observe = () => inspectDeployment(item.ctx, item.binding);
@@ -714,6 +725,14 @@ describe('public native consumer observation', () => {
     expect(observation.registration).toBe('not-applicable');
     expect(observation.consumers[0]).toMatchObject({ activation: 'enabled', load: 'observed' });
     expect(observation.configuration).toMatchObject({ scope: 'project', activation: 'unknown', reasonCodes: ['grokConfigurationUnconfirmed'] });
+    expect(observation.diagnostics.map(({ code }) => code)).not.toContain('hostConfigInvalid');
+    await fs.ensureDir(path.join(item.ctx.cwd, '.git'));
+    await fs.outputFile(path.join(item.host, 'trusted_folders.toml'),
+      '[folders.' + JSON.stringify(item.ctx.cwd) + ']\ntrusted = true\ndecided_at = 1\n');
+    expect((await inspectDeployment(item.ctx, item.binding)).diagnostics).toContainEqual(expect.objectContaining({
+      code: 'hostConfigInvalid', subject: { target: 'grok', scope: 'project' },
+      detail: expect.objectContaining({ format: 'toml', path: path.join(item.ctx.cwd, '.grok/config.toml') }),
+    }));
     expect(observation.prerequisites.nativeSources).toMatchObject({ observation: 'unknown', sources: [
       { path: item.layout.packageRoot, effectiveComponents: ['skills:native-skill'] }, { path: compatibility, origin: 'unknown' },
     ] });

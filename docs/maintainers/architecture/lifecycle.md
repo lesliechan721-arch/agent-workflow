@@ -19,6 +19,8 @@
 
 恢复回执分别报告执行节点、根状态，以及声明、偏好、配置、来源与输出的变化。部分完成、unknown、blocked 和 failed 不报全部成功。status 严格只读，不运行 renderer 或来源刷新；coverage 明确用户与当前项目范围，未选 targets 时有需求不等于已满足。cleanup、reinstall、source sync 或新版本始终保留至少一个可用恢复路径。
 
+确定性宿主配置损坏按平台隔离。全平台盘点继续保留来源身份与共享引用，只有定位到其他平台的 `hostConfigInvalid` 才能在本目标检查中忽略。全局、未知或归属读取错误继续阻断。公开诊断按平台、范围与路径去重，受影响的节点和根仍保留阻断码。用户上下文不扫描调用项目，已登记的 OpenCode 关联项目权限复核仍然生效。
+
 ## Ownership 与删除权限
 
 live ownership 和实际平台组件是输出清理和 status 的现场证据；Intent 表示需求，不是 installed ledger。原生安装、启用和加载状态采用原生命令/API，配置只补充声明与 scope 信息；完整状态规则见[状态与配置](config-and-status.md#22-平台产品面与组件事实)。补充证据可阻止危险写入或删除，不能将原生已安装改为未安装。普通恢复和清理不改声明、偏好或插件配置。不得新增安装合同存储、第二套安装状态或持久依赖图。
@@ -88,6 +90,12 @@ Review 冻结 Active snapshot、两份声明、部署偏好、配置、目标和
 执行期间，每个子组另绑定强输入与相应平台的变更序号。强输入变化、不透明脚本或本平台写入使该组重新准备，已知无关宿主（含 Portable 输出）的写入与经过单独核验的命令包发布不废弃其它子组的暂存产物。每组仍在执行入口复检本次所需来源绑定、实时磁盘清单与实际依赖闭包（移除还复核权限文件与计划指纹，并用当前执行上下文与取消信号刷新对应平台独立的 `PlatformRebuildSession`），逐目标在执行窗口写前独立检查一次宿主现场（含单作用域 Project 目标将写回的个人激活项，且 `verifyBeforeExecution` 避免外层与写驱动重复校验）；句柄不授权跳过这些检查。直接确认的单根同步成功消费子组后，仍独立枚举全局 owner、来源、共享及 foreign 路径并检查安全性；只对实际触及的原生包重做完整字节摘要。释放计划或写锁时一并清理资源。公开 Review 和回执只携带描述与指纹。
 
 用户确认后才开始写执行。配置保存和 apply 是两个结果；配置已经提交时，后续准备、执行或 status 失败仍保留已保存值，精确回执见[配置提交与应用](config-and-status.md)。配置写入、生命周期和平台写入各自保留最小本地恢复，不组成跨第三方系统的事务。
+
+**损坏宿主配置的隔离与重建**。普通同步和清理不改写坏文件。只有 [`target recover-config`](../../reference/cli.md#11-本机-target-选择) 可以显式移出它。`platforms/host-config-slots.ts` 负责七个平台的 13 个可写槽位和严格字节校验。内部登记库、信任库和团队只读文件不参与重置。Grok 项目必须同时获得 `trusted_folders.toml` 与实时宿主的明确授权，才允许读取项目配置。
+
+`commands/host-config-recovery.ts` 独占隔离写入。预览不取锁。执行在单次 `AW_HOME` 写锁内重新解析路径、核对预期路径、拒绝链接和项目与用户别名，并复验损坏。移出前记录 SHA-256。同卷先原子移入私有备份目录，设为 `0600` 并同步文件，按实际字节摘要独占发布。遇 `EXDEV` 时先在原父目录原子改名，再独占写入备份并同步。读回摘要相符后才删除暂存，失败保留副本并报告路径。若移出的内容已经变化或原路径已被重新创建，停止同步并保留两个版本，不向原路径回写。
+
+隔离提交后推进写入序号，持同一令牌准备并执行 `sync`。按当前范围的宿主插件声明根和目标筛选贡献，项目为空时不向联合计划传入代表全部需求的空选择器。免确认的计划可执行。需确认时仅允许权限宿主在同平台、同范围内已披露的 `changeHostPermissions`、`retainInactiveCommandRestriction` 和 `invocationPolicyNotApplied`。其余影响在同步前停止并返回预览。无论同步结果或中断如何，已核验的隔离结果始终保留。
 
 ## 依赖与部分成功
 
@@ -171,7 +179,7 @@ discover、prepare、materialize、原生 mutation 与 postcheck 的错误只阻
 
 移除某个 owner 后若会恢复其他插件的权限，Review 先列出受影响的插件和恢复规则。写入成功后回执标明恢复的插件和位置。OpenCode User 限制的变更也可能恢复 AW 已知 Project 的规则，按[平台权限投影](platforms.md#opencode-v2)中的项目 Review 一并确认。
 
-OpenCode User 批次按已提交的 owner 推进经确认的 Project 改动。批次结束时，回执逐项目列出已写入的改动以及仍需复核的配置。若只有部分 User owner 完成，超出原 Review 的 Project 改动保留待复核。`permissionRelatedProjectUpdateIncomplete` 或项目写入中断时，先重试回执列出的失败 User 目标，再到每个未完成的项目根运行 `aw plugin sync --context project --target opencode`，审阅本项目当前规则后重试。如果需要保持 User 输出已移除，先在对应项目运行 `aw plugin status --context project --target opencode` 核对项目位置状态，再决定是否执行联合同步（`--only outputs` 保留 User 需求，联合 CLI 同步可能重新部署该位置）。失败项目仍保存用于同步的 owner 声明。
+OpenCode User 批次按已提交的 owner 推进经确认的 Project 改动。批次结束时，回执逐项目列出已写入的改动以及仍需复核的配置。若只有部分 User owner 完成，超出原 Review 的 Project 改动保留待复核。`permissionRelatedProjectUpdateIncomplete` 或项目写入中断时，先重试回执列出的失败 User 目标，再到每个未完成的项目根运行 `aw plugin sync --context project --target opencode`，审阅本项目当前规则后重试。如果需要保持 User 输出已移除，先在对应项目运行 `aw plugin status --context project` 核对项目位置状态，再决定是否执行联合同步（`--only outputs` 保留 User 需求，联合 CLI 同步可能重新部署该位置）。失败项目仍保存用于同步的 owner 声明。
 
 宿主文件不可解析或检查后被修改时，权限写入以 `permissionConfigurationConflict` 停止。确认或修复文件后重新准备 Review。若回执为 `permissionOwnershipWriteFailed`，宿主规则可能已经交付，先检查当前文件再同步，避免假定写入已回滚。相对 `OPENCODE_CONFIG_DIR` 导致路径无法确认时，设置客户端实际使用的绝对路径后重试。诊断含义见[CLI 回执](../../reference/cli.md#4-业务-payload-的边界)。
 

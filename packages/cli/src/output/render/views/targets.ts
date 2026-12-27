@@ -1,5 +1,7 @@
 import type { LifecycleData } from '../../../commands/public-lifecycle-result.js';
 import type { Scope } from '../../../types.js';
+import type { TargetRecoverConfigData } from '../../../ui/ui-contract.js';
+import { diagnosticLocation } from '../../public-result.js';
 import type { TargetAvailabilityView, Availability, ProductInstallation } from '../../../platforms/discovery.js';
 import type { DeploymentPreferences } from '../../../intent/deployment-preferences.js';
 import type { PublicCommandProducerResult } from '../../public-result.js';
@@ -46,6 +48,25 @@ function installationDetails(product: ProductInstallation): string[] {
   else if (product.entry?.kind === 'generic') lines.push(`  Root: ${product.entry.root}`);
   return lines;
 }
+
+export const hostConfigRecoveryView: ViewProjector = (result) => {
+  const data = result.data as Partial<TargetRecoverConfigData>;
+  if (!data.slotPath || !data.slotStatus || !data.quarantineStatus) return { sections: [] };
+  const summary: KeyValue[] = [
+    { label: 'Target', value: data.target + ' / ' + data.scope },
+    { label: 'Location', value: data.parseError ? diagnosticLocation({ ...data.parseError, path: data.slotPath })! : data.slotPath },
+    { label: 'File', value: data.slotStatus },
+    { label: 'Quarantine', value: data.quarantineStatus },
+  ];
+  if (data.backupPath) summary.push({ label: 'Backup', value: data.backupPath });
+  if (data.retainedStagingPath) summary.push({ label: 'Retained copy', value: data.retainedStagingPath });
+  if (data.apply) summary.push({ label: 'Sync', value: data.apply.status });
+  const review = data.apply?.data.confirmation;
+  const sections: DocumentSection[] = [];
+  if (review?.required && !review.provided) sections.push({ title: 'Sync requires separate confirmation',
+    blocks: [{ kind: 'list', items: review.effects.map(effect => ({ marker: '[' + effect.impact + ']', text: effect.message })) }] });
+  return { summary, sections };
+};
 
 export const targetsView: ViewProjector = (result, options) => {
   const data = result.data as TargetData;

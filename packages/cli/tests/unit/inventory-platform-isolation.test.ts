@@ -14,6 +14,7 @@ import {
 } from '../../src/commands/rebuild-command.js';
 import { assertNoHostOutputs } from '../../src/lifecycle/command-plugins.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
+import { inventoryRecoveryDiagnostic } from '../../src/utils/inventory-recovery-diagnostic.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { commitPermissionOwnership, readPermissionSidecar } from '../../src/platforms/permission-sidecar.js';
 import { createSharedOwnerToken } from '../../src/utils/ownership.js';
@@ -22,6 +23,36 @@ import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 describe('inventory platform isolation and fail-safe config root handling', () => {
+  it('skips project hosts in User and only identifies writable activation files in Project', async () => {
+    const { layout, env } = getCurrentSourceTestIsolation();
+    const cwd = await fs.realpath(layout.fixtureCwd);
+    await fs.ensureDir(path.join(cwd, '.git'));
+    const codex = path.join(cwd, '.codex/config.toml');
+    const claude = path.join(cwd, '.claude/settings.local.json');
+    const team = path.join(cwd, '.claude/settings.json');
+    const copilot = path.join(cwd, '.github/copilot/settings.local.json');
+    await fs.outputFile(codex, '\naw[plugins."private-value"]\n');
+    await fs.outputJson(claude, { enabledPlugins: { other: 1 } });
+    await fs.outputFile(team, '{private-value');
+    await fs.outputFile(copilot, Buffer.from([123, 34, 255, 34, 58, 49, 125]));
+    const scan = (scope: 'user' | 'project') => inventoryCatalogSourceReferences({ cwd, env, scope, platforms: 'all' });
+    expect((await scan('user')).errors).toEqual([]);
+    const diagnostics = (await scan('project')).errors.map(inventoryRecoveryDiagnostic);
+    const corrupt = diagnostics.filter(({ code }) => code === 'hostConfigInvalid');
+    expect(corrupt).toHaveLength(3);
+    expect(corrupt).toEqual(expect.arrayContaining([
+      expect.objectContaining({ subject: { target: 'codex', scope: 'project' },
+        detail: { reasonCode: 'hostConfigSyntaxInvalid', path: codex, format: 'toml', line: 2, column: 3 } }),
+      expect.objectContaining({ subject: { target: 'claude', scope: 'project' },
+        detail: { reasonCode: 'hostConfigSchemaInvalid', path: claude, format: 'json' } }),
+      expect.objectContaining({ subject: { target: 'copilot', scope: 'project' },
+        detail: { reasonCode: 'hostConfigEncodingInvalid', path: copilot, format: 'json' } }),
+    ]));
+    expect(diagnostics.filter(({ code }) => code !== 'hostConfigInvalid').map(({ detail }) => detail?.path))
+      .toEqual([team]);
+    expect(JSON.stringify(diagnostics)).not.toContain('private-value');
+  });
+
   // Test Value Gate: an invalid host config env var on one platform must never crash full
   // state inventory or hide healthy platforms; it must surface once as a platform-scoped error
   // with zero duplicate permissionOwnershipRead errors.

@@ -1,3 +1,4 @@
+import { hostConfigFile, hostConfigFiles } from './hostConfig.js';
 import type {
   CommandPluginStatusEntry,
   CommandResult,
@@ -46,7 +47,8 @@ const ZERO_TARGET_BLOCKER_CODES = new Set([
 ]);
 
 function hasReadableRequirements(status: PluginStatusPayload | undefined): boolean {
-  if (!status) return false;
+  if (!status || status.targetPolicy?.targets === null || (status.targetPolicy
+    && !['valid', 'absent'].includes(status.targetPolicy.state))) return false;
   if (
     status.requirements?.state
     && status.requirements.state !== 'valid'
@@ -66,19 +68,6 @@ function hasReadableRequirements(status: PluginStatusPayload | undefined): boole
   return true;
 }
 
-function isZeroTargetBlockedOnly(
-  status: PluginStatusPayload | undefined,
-  meta?: PluginStatusMeta,
-): boolean {
-  if (meta?.status !== 'blocked') return false;
-  if (!status || status.inventory === null || !hasReadableRequirements(status)) return false;
-  const diagnostics = meta.diagnostics ?? [];
-  if (diagnostics.some((d) => UNREADABLE_DIAGNOSTIC_CODES.has(d.code))) return false;
-  const errorDiagnostics = diagnostics.filter((d) => d.severity === 'error');
-  if (errorDiagnostics.length === 0) return false;
-  return errorDiagnostics.every((d) => ZERO_TARGET_BLOCKER_CODES.has(d.code));
-}
-
 export function isPluginStatusUnreadable(
   status: PluginStatusPayload | undefined,
   meta?: PluginStatusMeta,
@@ -90,12 +79,15 @@ export function isPluginStatusUnreadable(
   if (!status) {
     return meta?.status === 'blocked';
   }
-  if (status.inventory === null) return true;
+  if (!Array.isArray(status.inventory)) return true;
   if (!hasReadableRequirements(status)) return true;
-  if (meta?.status === 'blocked') {
-    return !isZeroTargetBlockedOnly(status, meta);
+  const errors = meta?.diagnostics?.filter(d => d.severity === 'error') ?? [];
+  if (!status.requirements && errors.some(d => d.code === 'hostConfigInvalid')) return true;
+  if (meta?.status !== 'blocked') return false;
+  if (!errors.length) {
+    return !status.requirements || !hostConfigFiles([], status.inventory.flatMap(row => row.targetResults)).length;
   }
-  return false;
+  return errors.some(d => !ZERO_TARGET_BLOCKER_CODES.has(d.code) && !hostConfigFile(d));
 }
 
 export interface PluginSummaryView {
@@ -169,6 +161,8 @@ export function buildPluginSummaries(
   statusMeta?: PluginStatusMeta,
 ): PluginSummaryView[] {
   const statusUnreadable = isPluginStatusUnreadable(status, statusMeta);
+  const noTargets = !statusUnreadable && statusMeta?.status === 'blocked'
+    && statusMeta.diagnostics?.some(d => d.severity === 'error' && ZERO_TARGET_BLOCKER_CODES.has(d.code));
   const userRoots = new Set<string>(
     status?.requirements?.declarations?.find((d) => d.scope === 'user')?.roots ?? [],
   );
@@ -255,7 +249,7 @@ export function buildPluginSummaries(
       for (const diag of statusMeta?.diagnostics ?? []) {
         if (diag.subject?.pluginId === pluginId && ZERO_TARGET_BLOCKER_CODES.has(diag.code)) blockers.add(diag.code);
       }
-      if (!targetResults.length && !blockers.size && isZeroTargetBlockedOnly(status, statusMeta)) {
+      if (!targetResults.length && !blockers.size && noTargets) {
         blockers.add('localTargetsRequired');
       }
     }

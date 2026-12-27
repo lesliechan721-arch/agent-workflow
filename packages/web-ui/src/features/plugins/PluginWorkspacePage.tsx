@@ -137,7 +137,7 @@ export function PluginWorkspacePage(props: Props) {
         aria-labelledby={configurable ? id + '-tab0' : undefined}>
         {(!summary.cleanup || (summary.installedAny && summary.cleanup === 'orphaned-output')) && summary.visualState !== 'unknown' &&
           <AgentDeliveries apiClient={apiClient} activeContext={activeContext} locale={locale} summary={summary}
-            location={selected} onOperation={onOperation} />}
+            location={selected} diagnostics={status?.diagnostics ?? []} onOperation={onOperation} />}
         <DependencyGraph summary={summary} summaries={summaries} locale={locale} onOpen={props.onOpen} />
         <TechnicalDetails locale={locale} summary={m.techDetails} value={status}>
           <p>{pluginId}</p>

@@ -4,6 +4,9 @@ import fs from 'fs-extra';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import type { DeploymentBinding, DeploymentObservation, GrokOrderEntry, ReadContext } from './contracts.js';
 import { grokProjectPermissionsAuthorized } from './grok-permission-config.js';
+import { parseGrokPermissionDocument } from './grok-permission-document.js';
+import { decodeHostConfig } from './host-config-slots.js';
+import { hostConfigDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
 import { assertSafeFileMutationPath } from '../utils/safe-fs.js';
 import type { DeploymentLayout } from './layout.js';
@@ -202,7 +205,8 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
         await assertSafeFileMutationPath({ allowedRoot: projectRoot, filePath: file, label: 'Grok configuration' });
       }
       if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('grokConfigLimit');
-      const text = await fs.readFile(file, 'utf8');
+      const text = decodeHostConfig(await fs.readFile(file));
+      parseGrokPermissionDocument(text, { validatePlugins: true });
       evidence.push([file, text]);
       const config = object(getStaticTOMLValue(parseTOML(text)));
       permissionConfigs.push({ path: permissionPath(file), digest: crypto.createHash('sha256').update(text).digest('hex') });
@@ -210,9 +214,9 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
       nativeRuleCounts.set(file, Array.isArray(rules) ? rules.length : 0);
       const section = config.plugins === undefined ? {} : object(config.plugins);
       const enabled = section.enabled ?? []; const disabled = section.disabled ?? [];
-      if (![enabled, disabled].every((values) => Array.isArray(values) && values.every((value) => typeof value === 'string'))) throw new Error('grokConfigInvalid');
       if (file === scopedConfig) {
-        const on = (enabled as string[]).includes(name); const off = (disabled as string[]).includes(name);
+        const on = Array.isArray(enabled) && enabled.includes(name);
+        const off = Array.isArray(disabled) && disabled.includes(name);
         result.configuration.activation = on && off ? 'unknown' : off ? 'disabled' : on ? 'enabled' : 'absent';
         if (on && off) result.configuration.reasonCodes.push('configurationActivationConflict');
       }
@@ -225,8 +229,10 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
         evidence.push([file, 'configurationUnreadable']);
         if (!permissionConfigs.some((config) => config.path === permissionPath(file))) permissionConfigs.push({ path: permissionPath(file), digest: 'unreadable' });
         if (file === scopedConfig) result.configuration.activation = 'unknown';
-        result.configuration.reasonCodes.push('grokConfigurationUnconfirmed');
-        result.diagnostics.push({ code: 'grokConfigurationUnconfirmed', severity: 'warning',
+        const issue = await hostConfigDiagnostic(ctx, 'grok', file === configPaths[0] ? 'user' : 'project', file,
+          result.grokScopeAuthorization);
+        result.configuration.reasonCodes.push(issue?.code ?? 'grokConfigurationUnconfirmed');
+        result.diagnostics.push(issue ?? { code: 'grokConfigurationUnconfirmed', severity: 'warning',
           message: 'Grok supplemental configuration could not be read.', subject: { target: 'grok', scope: binding.scope.kind } });
       }
     }

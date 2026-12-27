@@ -249,20 +249,25 @@ it.each(['missing', 'corrupt'] as const)('retains Antigravity settings during cl
   expect(await fs.pathExists(path.join(nativeCopies, installedPackage!))).toBe(false);
 });
 
-// Test Value Gate: permission read failures require permission-specific recovery
-// advice in public status, while preserving the existing host settings.
-it('advises manual permission ownership review when Antigravity settings cannot be read', async () => {
+// Test Value Gate: a malformed host document has a different recovery path than lost ownership.
+it('identifies damaged Antigravity settings in status and sync without rewriting them', async () => {
   const { global, cli, success } = await fixture();
   await success(['plugin', 'install', 'local/probe', ...user, '--yes']);
   await fs.writeFile(global, '{');
 
-  const { result } = await cli(['plugin', 'status', 'local/probe', '--context', 'user']);
-  expect(result.nextActions, JSON.stringify(result.diagnostics)).toContainEqual(expect.objectContaining({
-    kind: 'manual', message: expect.stringContaining('Inspect the host permission rules and their ownership'),
-  }));
-  expect(result.nextActions).not.toContainEqual(expect.objectContaining({
-    kind: 'manual', message: expect.stringContaining('Restore access to the host output and recheck the provider'),
-  }));
+  for (const args of [['status'], ['sync', '--dry-run']]) {
+    const { result } = await cli(['plugin', ...args, 'local/probe', '--context', 'user']);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'hostConfigInvalid', subject: { target: 'antigravity', scope: 'user' },
+      detail: expect.objectContaining({ path: global, format: 'json' }),
+    }));
+    expect(result.nextActions).toContainEqual(expect.objectContaining({
+      kind: 'manual', message: expect.stringContaining(global),
+    }));
+    expect(result.nextActions).not.toContainEqual(expect.objectContaining({
+      kind: 'manual', message: expect.stringContaining('Restore access to the host output and recheck the provider'),
+    }));
+  }
   expect(await fs.readFile(global, 'utf8')).toBe('{');
 });
 
@@ -272,7 +277,9 @@ it('keeps malformed settings and rejects concurrent edits until a safe retry', a
   await fs.outputFile(global, broken);
   const install = ['plugin', 'install', 'local/probe', ...user, '--yes'];
   const diagnostic = expect.objectContaining({ code: 'permissionConfigurationConflict' });
-  expect((await cli(install)).result.diagnostics).toContainEqual(diagnostic);
+  expect((await cli(install)).result.diagnostics).toContainEqual(expect.objectContaining({
+    code: 'hostConfigInvalid', detail: expect.objectContaining({ reasonCode: 'hostConfigDuplicateKey', path: global }),
+  }));
   expect(await fs.readFile(global, 'utf8')).toBe(broken);
 
   await fs.writeJson(global, { permissions: { allow: [manualAllow] } });

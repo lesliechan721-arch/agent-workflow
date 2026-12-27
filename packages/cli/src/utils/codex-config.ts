@@ -1,7 +1,8 @@
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { ParseError, parseTOML, type AST } from 'toml-eslint-parser';
+import type { AST } from 'toml-eslint-parser';
+import { decodeHostConfig, parseHostToml } from '../platforms/host-config-slots.js';
 
 import {
   atomicReplaceConfigFile,
@@ -157,21 +158,9 @@ function detectNewline(content: string): string {
   return content.includes('\r\n') ? '\r\n' : '\n';
 }
 
-function parseTomlDocument(content: string): CodexTomlDocument {
-  try {
-    const ast = parseTOML(content);
-    return {
-      content,
-      ast,
-      topLevel: ast.body[0],
-      newline: detectNewline(content),
-    };
-  } catch (error) {
-    if (error instanceof ParseError) {
-      throw new Error(`Unable to parse Codex config TOML: ${error.message}`);
-    }
-    throw error;
-  }
+export function parseTomlDocument(content: string): CodexTomlDocument {
+  const ast = parseHostToml(content, 'Unable to parse Codex config TOML. Check the file syntax.');
+  return { content, ast, topLevel: ast.body[0], newline: detectNewline(content) };
 }
 
 function keySegments(key: AST.TOMLKey): string[] {
@@ -1458,12 +1447,18 @@ export function removeManagedDeveloperInstructions(
   return applyPatches(document.content, [{ start, end, text: '' }]);
 }
 
+async function readCodexText(configPath: string): Promise<string | null> {
+  try { return decodeHostConfig(await fs.readFile(configPath)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 export async function readCodexConfigFile(
   configPath: string,
 ): Promise<{ content: string; snapshot: CodexConfigSnapshot }> {
-  const content = (await fs.pathExists(configPath))
-    ? await fs.readFile(configPath, 'utf8')
-    : '';
+  const content = await readCodexText(configPath) ?? '';
   return {
     content,
     snapshot: parseCodexConfig(content),
@@ -1547,9 +1542,7 @@ async function updateCodexConfigFile(
     filePath: configPath,
     allowedRoot: path.dirname(configPath),
     action: async () => {
-      const current = (await fs.pathExists(configPath))
-        ? await fs.readFile(configPath, 'utf8')
-        : '';
+      const current = await readCodexText(configPath) ?? '';
       const next = update(current);
       await replaceCodexConfigFile(configPath, next);
       return parseCodexConfig(next);
@@ -1565,10 +1558,7 @@ export async function applyCodexConfigTransactionFile(
     filePath: configPath,
     allowedRoot: path.dirname(configPath),
     action: async () => {
-      const baselineExists = await fs.pathExists(configPath);
-      const baselineContent = baselineExists
-        ? await fs.readFile(configPath, 'utf8')
-        : null;
+      const baselineContent = await readCodexText(configPath);
       const baselineText = baselineContent ?? '';
       const nextContent = applyCodexConfigTransaction(baselineText, transaction);
       const baselineWithTerminalNewline = ensureTerminalNewline(baselineText);
@@ -1599,10 +1589,7 @@ export async function applyConditionalCodexConfigTransactionFile(
     filePath: configPath,
     allowedRoot: path.dirname(configPath),
     action: async () => {
-      const baselineExists = await fs.pathExists(configPath);
-      const baselineContent = baselineExists
-        ? await fs.readFile(configPath, 'utf8')
-        : null;
+      const baselineContent = await readCodexText(configPath);
       const baselineText = baselineContent ?? '';
       const baselineSnapshot = parseCodexConfig(baselineText);
       const transaction = await resolveTransaction(baselineSnapshot, baselineText);

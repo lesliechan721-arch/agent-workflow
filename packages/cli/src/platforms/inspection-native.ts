@@ -1,6 +1,8 @@
 import path from 'node:path';
 import fs from 'fs-extra';
 
+import { hostConfigDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
+import { decodeHostConfig } from './host-config-slots.js';
 import { isCanonicalCodexMarketplaceRegistration } from '../utils/codex-shared-native.js';
 import { readCodexConfigFile, readCodexPluginTable, type CodexMarketplaceSnapshot } from '../utils/codex-config.js';
 import { canonicalMarketplaceRegistrationPath } from '../utils/local-marketplace.js';
@@ -24,6 +26,24 @@ function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('nativeObservationInvalid');
   return value as Record<string, unknown>;
 }
+export async function readActivationSettings(location: string, target: 'claude' | 'copilot'): Promise<Record<string, unknown> | null> {
+  const bytes = await fs.readFile(location).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  });
+  if (!bytes) return null;
+  const text = decodeHostConfig(bytes);
+  let value: unknown;
+  try { value = JSON.parse(text); }
+  catch { throw new Error('Native settings contain invalid JSON.'); }
+  const settings = object(value);
+  if (settings.enabledPlugins !== undefined && Object.values(object(settings.enabledPlugins)).some((enabled) => typeof enabled !== 'boolean'
+    && !(target === 'claude' && Array.isArray(enabled) && enabled.every(item => typeof item === 'string')))) {
+    throw new Error('Native settings enabledPlugins entries are invalid.');
+  }
+  return settings;
+}
+
 async function jsonFile(file: string): Promise<Record<string, unknown>> {
   try { return object(JSON.parse(await fs.readFile(file, 'utf8'))); }
   catch (error) { if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return {}; throw error; }
@@ -50,14 +70,32 @@ function marketplaceReadDiagnostic(binding: DeploymentBinding, error: unknown): 
     subject: { target: binding.platform, pluginId: binding.plugin.pluginId, scope: binding.scope.kind },
     ...(reasonCode ? { detail: { reasonCode } } : {}) };
 }
-async function inspectConfiguration(ctx: ReadContext, binding: DeploymentBinding, result: DeploymentObservation,
+async function configurationFailure(ctx: ReadContext, binding: DeploymentBinding, layout: DeploymentLayout,
+  result: DeploymentObservation, message: string): Promise<string> {
+  const { platform } = binding;
+  const userFile = platform === 'codex' ? 'config.toml' : 'settings.json';
+  const issues = platform === 'generic' ? [] : await Promise.all([
+    hostConfigDiagnostic(ctx, platform, 'user', path.join(layout.physicalIdentity.namespaceRoot, userFile)),
+    binding.scope.kind === 'project' && hostConfigDiagnostic(ctx, platform, 'project',
+      path.join(layout.activationPath, platform === 'codex' ? userFile : 'settings.local.json')),
+  ]);
+  for (const issue of issues) {
+    if (issue && !result.diagnostics.some(({ code, detail }) => code === issue.code && detail?.path === issue.detail.path)) {
+      result.diagnostics.push(issue);
+    }
+  }
+  if (issues.some(Boolean)) return 'hostConfigInvalid';
+  diagnostic(result, binding, 'nativeConfigurationUnreadable', message);
+  return 'nativeConfigurationUnreadable';
+}
+async function inspectConfiguration(ctx: ReadContext, binding: DeploymentBinding, layout: DeploymentLayout, result: DeploymentObservation,
   read: () => Promise<Omit<DeploymentConfigurationObservation, 'scope' | 'reasonCodes'>>): Promise<void> {
   try { result.configuration = { scope: binding.scope.kind, ...await read(), reasonCodes: [] }; }
   catch (error) {
     rethrowFatalError(error); ctx.signal?.throwIfAborted();
-    result.configuration = { scope: binding.scope.kind, activation: 'unknown', reasonCodes: ['nativeConfigurationUnreadable'] };
+    const reason = await configurationFailure(ctx, binding, layout, result, 'Local configuration could not be read. Native observations are retained.');
+    result.configuration = { scope: binding.scope.kind, activation: 'unknown', reasonCodes: [reason] };
     if (!['foreign', 'shared'].includes(result.ownership)) result.ownership = 'unknown';
-    diagnostic(result, binding, 'nativeConfigurationUnreadable', 'Local configuration could not be read. Native observations are retained.');
   }
 }
 function configuredActivation(value: unknown, allowServerList = false): DeploymentConfigurationObservation['activation'] {
@@ -67,7 +105,7 @@ function configuredActivation(value: unknown, allowServerList = false): Deployme
   throw new Error('nativeActivationInvalid');
 }
 async function copilotConfiguredActivation(file: string, nativeId: string): Promise<DeploymentConfigurationObservation['activation']> {
-  const settings = await jsonFile(file);
+  const settings = await readActivationSettings(file, 'copilot') ?? {};
   return configuredActivation(settings.enabledPlugins === undefined ? undefined : object(settings.enabledPlugins)[nativeId]);
 }
 function nativeSourceMatches(source: unknown, expected: string): boolean {
@@ -107,7 +145,8 @@ async function claudeKnownMarketplace(binding: DeploymentBinding, layout: Deploy
   }
   for (const { file, allowedRoot } of settingsFiles) {
     await assertSafeFileMutationPath({ filePath: file, allowedRoot, label: 'Claude retirement settings' });
-    const settings = await jsonFile(file);
+    const settings = allowedRoot === root || path.basename(file) === 'settings.local.json'
+      ? await readActivationSettings(file, 'claude') ?? {} : await jsonFile(file);
     const declaration = settings.extraKnownMarketplaces === undefined ? undefined : object(settings.extraKnownMarketplaces)[name];
     if (declaration !== undefined && !matches(declaration)) return 'foreign';
   }
@@ -161,7 +200,8 @@ async function readRetirementConfiguration(binding: DeploymentBinding, layout: D
       }
       return installed ?? [];
     }
-    const config = await jsonFile(filePath);
+    const config = filePath === path.join(hostRoot, 'settings.json') || path.basename(filePath) === 'settings.local.json'
+      ? await readActivationSettings(filePath, binding.platform === 'claude' ? 'claude' : 'copilot') ?? {} : await jsonFile(filePath);
     if (path.basename(filePath) === 'known_marketplaces.json') {
       return [config[market], section(config.marketplaces, market)].map((value) => {
         if (value === null || value === undefined) return null;
@@ -296,12 +336,12 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
     } catch (error) {
       rethrowFatalError(error); ctx.signal?.throwIfAborted();
       if (result.ownership !== 'foreign' && result.ownership !== 'shared') result.ownership = 'unknown';
-      diagnostic(result, binding, 'nativeConfigurationUnreadable', 'Retirement configuration could not be verified.');
+      await configurationFailure(ctx, binding, layout, result, 'Retirement configuration could not be verified.');
     }
   }
   switch (binding.route) {
     case 'codex-marketplace': {
-      await inspectConfiguration(ctx, binding, result, async () => {
+      await inspectConfiguration(ctx, binding, layout, result, async () => {
         const config = await readCodexConfigFile(path.join(layout.activationPath, 'config.toml'));
         const host = binding.scope.kind === 'user' ? config : await readCodexConfigFile(path.join(layout.physicalIdentity.namespaceRoot, 'config.toml'));
         const marketplaces = [host.snapshot, config.snapshot].map((snapshot) => snapshot.marketplaces[layout.marketplaceName!]).filter((entry) => entry !== undefined);
@@ -363,12 +403,12 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
     }
     case 'claude-marketplace': {
       result.scopeRegistration = 'unknown';
-      await inspectConfiguration(ctx, binding, result, async () => {
+      await inspectConfiguration(ctx, binding, layout, result, async () => {
         if (retirement) {
           retirement.claudeKnownMarketplace = await claudeKnownMarketplace(binding, layout, pathMatches);
           if (retirement.claudeKnownMarketplace === 'foreign') result.ownership = 'foreign';
         }
-        const settings = await jsonFile(path.join(layout.activationPath, binding.scope.kind === 'project' ? 'settings.local.json' : 'settings.json'));
+        const settings = await readActivationSettings(path.join(layout.activationPath, binding.scope.kind === 'project' ? 'settings.local.json' : 'settings.json'), 'claude') ?? {};
         return { activation: configuredActivation(settings.enabledPlugins === undefined ? undefined : object(settings.enabledPlugins)[nativeId], true) };
       });
       const [marketplaceRead, pluginsRead] = await Promise.allSettled([
@@ -448,7 +488,7 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
     }
     case 'copilot-marketplace': {
       const settingsPath = path.join(layout.activationPath, binding.scope.kind === 'project' ? 'settings.local.json' : 'settings.json');
-      await inspectConfiguration(ctx, binding, result, async () => {
+      await inspectConfiguration(ctx, binding, layout, result, async () => {
         if (retirement) {
           retirement.userActivation = await copilotConfiguredActivation(path.join(layout.physicalIdentity.namespaceRoot, 'settings.json'), nativeId);
         }
@@ -499,11 +539,11 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
           const otherActivations = await Promise.all([
             copilotConfiguredActivation(path.join(layout.physicalIdentity.namespaceRoot, 'settings.json'), nativeId),
             copilotConfiguredActivation(path.join(layout.activationPath, 'settings.json'), nativeId),
-          ]).catch((error) => {
+          ]).catch(async (error) => {
             rethrowFatalError(error); ctx.signal?.throwIfAborted();
             result.registration = 'unknown';
             result.ownership = 'unknown';
-            diagnostic(result, binding, 'nativeConfigurationUnreadable', 'The other Copilot settings layers could not be read. Registration is unknown.');
+            await configurationFailure(ctx, binding, layout, result, 'The other Copilot settings layers could not be read. Registration is unknown.');
             return null;
           });
           if (!otherActivations) break;

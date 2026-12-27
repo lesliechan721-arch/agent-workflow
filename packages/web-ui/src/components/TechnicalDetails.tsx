@@ -4,7 +4,7 @@ import type { UiLocale } from '../types.ts';
 import { Icon } from './Icons.tsx';
 import styles from './TechnicalDetails.module.css';
 
-export function CopyButton({ text, locale }: { text: string; locale: UiLocale }) {
+export function CopyButton({ text, locale, label }: { text: string; locale: UiLocale; label?: string }) {
   const m = getMessages(locale);
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const attempt = useRef(0);
@@ -33,7 +33,7 @@ export function CopyButton({ text, locale }: { text: string; locale: UiLocale })
   return <button type="button" className={styles.copy} aria-live="polite"
     onClick={event => { event.stopPropagation(); void copy(); }}>
     <Icon name={status === 'copied' ? 'check' : 'copy'} size="xs" />
-    {status === 'copied' ? m.copied : status === 'failed' ? m.copyManually : m.copyCommand}
+    {status === 'copied' ? m.copied : status === 'failed' ? m.copyManually : label ?? m.copyCommand}
   </button>;
 }
 

@@ -10,7 +10,7 @@
 
 普通 CLI 不选择、输入、询问密码或弹出确认。参数不完整时返回错误；stdin 仅用于显式 `--url-stdin`、`--value-stdin`、`--profile-draft-stdin` 或子程序透传。插件敏感配置只通过 `--value-stdin` 输入（单键 `config set` 读取 UTF-8 到 EOF 不 trim；批量 `config patch` 读取 UTF-8 JSON 补丁对象）。原始配置、路径和插件内容不翻译。
 
-**只读预检（`--dry-run`，能力 `aw.cli-dry-run.v1`）**：`plugin install`、`plugin remove`、`plugin sync`、`source add`、`source update`、`source remove`、`source sync`、`command package sync`、`target set|exclude|include --apply`、`plugin config patch --value-stdin [--apply]`、`plugin config purge` 及 `config profile edit`/`update`/`apply` 支持 `--dry-run`（与 `--yes` 互斥，同时传入返回退出码 `2`；生命周期与来源命令支持透传 `--script-timeout`）。`--dry-run` 零持久业务写入、零 `AW_HOME` 写锁获取、零 Active 来源激活（允许在 `$AW_HOME/tmp` 准备临时候选并在结束前清理），按命令返回确认影响和规划结果。方案应用/更新预检包含 `previewTargets`/`previewCommandPackages` 与差异明细。生命周期预检包含 `dryRun: true`、全为 `none` 的 `changes`、`nodeResults`/`commandResults`/`nativeToolChanges`、`proceedable` 与 `skippedBlockedTargets`；来源预检包含 `impact`。全部目标无阻断时退出 `0`（`status: "success"`）；存在局部目标硬受阻但至少有 1 个可执行目标时退出 `4`（`status: "partial"`，`proceedable: true` 且列出 `skippedBlockedTargets`）；全局阻断或可执行目标数为 `0` 时返回 `status: "blocked"`（退出码 `3`，`proceedable: false`）。
+**只读预检（`--dry-run`，能力 `aw.cli-dry-run.v1`）**：`plugin install`、`plugin remove`、`plugin sync`、`source add`、`source update`、`source remove`、`source sync`、`command package sync`、`target set|exclude|include --apply`、`target recover-config`、`plugin config patch --value-stdin [--apply]`、`plugin config purge` 及 `config profile edit`/`update`/`apply` 支持 `--dry-run`（与 `--yes` 互斥，同时传入返回退出码 `2`；生命周期与来源命令支持透传 `--script-timeout`）。`--dry-run` 零持久业务写入、零 `AW_HOME` 写锁获取、零 Active 来源激活（允许在 `$AW_HOME/tmp` 准备临时候选并在结束前清理），按命令返回确认影响和规划结果。方案应用/更新预检包含 `previewTargets`/`previewCommandPackages` 与差异明细。生命周期预检包含 `dryRun: true`、全为 `none` 的 `changes`、`nodeResults`/`commandResults`/`nativeToolChanges`、`proceedable` 与 `skippedBlockedTargets`；来源预检包含 `impact`。全部目标无阻断时退出 `0`（`status: "success"`）；存在局部目标硬受阻但至少有 1 个可执行目标时退出 `4`（`status: "partial"`，`proceedable: true` 且列出 `skippedBlockedTargets`）；全局阻断或可执行目标数为 `0` 时返回 `status: "blocked"`（退出码 `3`，`proceedable: false`）。
 
 **原子批量配置改写（`aw plugin config patch <plugin> --value-stdin`）** 从 stdin 读取单个 UTF-8 JSON 对象。加 `--dry-run` 校验单层或多层候选，返回 `configWrite: "notStarted"`，与 `--apply` 合用时还会预览刷新影响。单层补丁（`aw.plugin-config-patch.v1`）使用 `{ set?: Record<string, unknown>, unset?: string[] }`，默认写通用层，可用 `--platform <target>` 选定平台。多层补丁（`aw.plugin-config-multilayer-patch.v1`）以 `layers` 为唯一顶层键，可包含 `common` 和按目标名索引的 `platforms`，每层均使用单层补丁格式。例如一次保存通用值和 Codex 覆盖值可传入以下内容。
 
@@ -84,6 +84,25 @@ aw plugin remove official/agent-subagent --scope user --only requirements
 
 探测只读、有时限、限制输出，不检查登录或调用模型。一项失败不丢其他结果；unknown 不能当 missing。Claude/Copilot 仅识别 CLI，其余纳入 App 的平台按真实身份和入口判断。版本、OS 与具体路径条件见[平台边界](../maintainers/architecture/platforms.md)。
 
+**恢复损坏的宿主配置**。运行 `aw target recover-config <target> --scope <user|project> [--context <user|project>] [--expected-path <path>] [--apply] [--dry-run | --yes] [--script-timeout <ms>] [--json] [--progress-jsonl]`。目标限上述七个原生平台，Antigravity 只支持 user。`generic`、非法枚举、项目范围配用户上下文、预览与确认并用均退出 2。
+
+- `scope` 指定要恢复的那一份文件。项目范围必须有当前仓库根，否则返回 `projectRootUnavailable` 并退出 3。用户范围默认按中立工作目录解析，显式 `--context project` 时从项目根解析相对配置路径（例如 Pi 的 `PI_CODING_AGENT_DIR`），同步仍限用户范围。`--expected-path` 只核对推导出的绝对路径，失配返回 `hostConfigPathMismatch` 并退出 3，无权指定其他读写目标。
+- 多硬链接文件、与用户配置同址的项目文件，以及与其他仓库的项目配置或团队只读文件同址的用户文件，均以 `unsafePath` 阻断。用户主目录本身是仓库时，仍允许恢复该目录的正常用户配置。
+- `--dry-run` 只读检查损坏与隔离影响。确定损坏时返回成功及 `confirmation.effects` 中的 `recoverHostConfig`，用户范围为 `user-wide`，项目范围为 `selected-scope`。未预览且未确认时返回 `confirmationRequired` 并退出 3。健康文件报 `hostConfigNotCorrupted`。路径不安全、文件不可读、超出大小或条目数限制、Grok 项目授权不确定时也会阻断。
+- `--yes` 将原文件完整移入 `$AW_HOME/quarantine/host-config/`，备份不自动清理。自定义设置、手工权限及 Pi 的 `defaultProjectTrust` 留在备份中。默认只移走文件。`--apply` 继续按平台同步所选范围的声明根与必要依赖，只重建 AW 条目。OpenCode、Antigravity 与 Grok 可能重施该范围的 AW 命令权限。新增项目信任、共享包替换等额外影响须单独审阅 `apply.data.confirmation` 并通过普通同步确认。
+- 文件原本缺失时，`--apply --yes` 仍会在需要确认权限变更等影响时返回同步预览。所选范围没有宿主插件声明，或本机已启用其他目标但未启用当前目标时，同步直接成功，不写入交付内容。有宿主插件声明但本机偏好缺失或目标列表为空时，同步分别以 `targetsNotConfigured` 或 `noTargetsEnabled` 阻断，先用 `aw target set` 选择目标。
+- `data.schemaVersion` 为 1。`operationId` 关联进度，隔离阶段为 `config-write`，`detailKey` 为 `host-config-quarantine`。`target/scope/slotPath/format` 标识文件，`slotStatus` 记录检查时的 `corrupted | valid | absent | unreadable`，`parseError` 为 `null` 或 `{ format, reasonCode, line?, column? }`，行列从 1 开始。`dryRun/applyRequested/confirmation` 表示请求与确认，`apply` 为完整的 `plugin.sync` 结果或 `null`。
+
+| `quarantineStatus` / `action` | 结果与后续操作 |
+| --- | --- |
+| `notStarted / none` | 预览或前置检查停止，未移出文件。 |
+| `absent / absent` | 文件或父目录缺失，无备份。未要求同步时成功，执行同步时状态和退出码随 `apply`。 |
+| `failed / none` | 移出前失败，退出 1 或 3。 |
+| `failed / moved-unverified` | 移出后验证未完成，退出 4。先保全 `retainedStagingPath` 指向的副本，禁止自动同步。 |
+| `succeeded / quarantined` | `backupPath` 为已核验的备份。移出时文件变化报 `operationReviewStale`，停止同步。同步受阻、部分完成或失败均保留备份并返回 `partial`，通常退出 4。受控信号与清理失败按[退出码合同](#3-状态与进程退出码)优先处理。 |
+
+未生成的 `backupPath` 和 `retainedStagingPath` 均为 `null`。手工恢复步骤见[排障指南](../guide/troubleshooting.md#3-现场状态异常blocked-pending-unconfirmed-或底层-needssync-orphaned)。
+
 ### 1.2 网络代理
 
 `aw proxy show|set|unset` 均支持 `--json`。成功时 `data` 返回完整策略，含 `schemaVersion: 1`、`kind: "aw-network-proxy"`、`global` 和按平台 ID 索引的 `agents`。每项有 `mode`，仅 `custom` 带 `proxy`。其中 `hasCredentials` 表示该端点组是否含凭据，账号密码统一显示为 `scheme://***@host:port`。显示值不能用于还原密码。
@@ -117,6 +136,9 @@ type Diagnostic = {
   detail?: {
     reasonCode: string;
     path?: string;
+    format?: 'toml' | 'json' | 'jsonc';
+    line?: number;
+    column?: number;
     configKey?: string;
     fieldKeys?: string[];
     skippedPermissionActions?: Array<'allow' | 'ask' | 'deny' | 'sandbox'>;
@@ -160,6 +182,7 @@ type Confirmation = {
 - `data` 始终是对象。不同业务有明确的类型；列表通常使用 `items`。请求尚未完成归一化、且未执行业务变更时，允许使用严格的空对象 `{}`，即使命令 ID 已经识别。已完成的空列表才输出 `[]`，不能用它替代尚未取得的事实。
 - `status` 描述这次调用是否完成；`data` 描述插件、来源、配置等业务事实。插件尚未就绪不等于 status 查询执行失败。
 - `diagnostics` 与 `nextActions` 始终存在，可为空。诊断使用稳定 code 和英文 message；自动化按 code/status/typed data 判断，不解析英文句子。可选 detail 包含可信细分 reasonCode 以及适用的安全文件位置 path、配置键 configKey、该平台缺失或无效的字段列表 fieldKeys、Skill 调用控制或跳过的命令权限动作。调用控制来自固定 feature 和取值，其中两个 invocation feature 使用 `true` 或 `false`，visibility 使用 `visible` 或 `hidden`。诊断不回显配置值、凭据、原生 stderr 或异常栈。subject 承载相关插件、来源、target、scope 与字段。
+- `hostConfigInvalid` 表示宿主配置存在确定的编码、语法或结构错误。顶层诊断按 `subject.target`、`subject.scope` 和 `detail.path` 去重。`detail.format` 标明文件格式，`detail.reasonCode` 给出原因。仅在解析器能可靠定位时提供从 1 开始的正整数 `detail.line` 和可选的 `detail.column`，不返回原文片段。需要保留自定义设置时可按路径手工修正。使用 `nextActions` 建议的恢复命令时，若用户文件依赖项目相对路径，须在原项目执行并保留 `--context project --expected-path <path>`。
 - 业务对象自身的 schemaVersion、Manifest schema 和配置定义版本位于相应 data 内，与顶层输出协议版本分别管理。
 - data 使用显式投影，不直接 JSON.stringify 内部 backend、Error、renderer context 或整个服务对象。单次请求内部的锁、进程句柄和授权对象不属于输出协议。
 
@@ -320,7 +343,7 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 
 独立运行 `plugin config apply` 时，`configWrite` 为 `notStarted`。中断回执保留当时已解析的请求、已完成的确认以及已有的应用结果。收到 SIGINT 或 SIGTERM 后等待清理并分别退出 130 或 143，清理无法确认时退出 1。如果所有目标已完成并通过核验，收尾时收到信号仍保留成功回执和已交付 Skill 的警告。
 
-配置应用的文本回执按插件、平台和范围列出每个位置的状态和已有错误码，也列出共享命令包的选择器、动作和可用状态。命令包回执字段见[命令管理与 JSON](managed-commands.md#命令管理与-json)。同一目标若有部分输出已读回、其余输出仍失败，`data.apply.nodeResults[]` 保留失败原因和 `partialDelivery: true`。已交付 Skill 的提示保留在对应的 `diagnostics` 中。此时回执引导用户检查未完成的输出。仅需恢复项目位置、公开同步命令会重跑已完成的个人位置时，回执以 manual 动作提示先通过 `aw plugin status --context project --target <target>` 核对项目位置，再决定是否执行项目上下文同步。
+配置应用的文本回执按插件、平台和范围列出每个位置的状态和已有错误码，也列出共享命令包的选择器、动作和可用状态。命令包回执字段见[命令管理与 JSON](managed-commands.md#命令管理与-json)。同一目标若有部分输出已读回、其余输出仍失败，`data.apply.nodeResults[]` 保留失败原因和 `partialDelivery: true`。已交付 Skill 的提示保留在对应的 `diagnostics` 中。此时回执引导用户检查未完成的输出。仅需恢复项目位置、公开同步命令会重跑已完成的个人位置时，回执以 manual 动作提示先通过 `aw plugin status --context project` 核对项目位置，再决定是否执行项目上下文同步。
 
 生命周期数据中，`target` 表示目标平台，`requirements` 表示需求；state、roots、合法性和空值含义由对应领域定义。`blockerCodes` 关联顶层含同 subject 的完整诊断；节点保留交付类别和依赖关系，根结果保留需求范围和提供范围。
 
@@ -340,7 +363,7 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 
 安装或同步收到进程中断信号时，回执保留已保存的声明、偏好以及各目标的执行结果。已验证节点保留 `execution` 和可用的 `postAssessment`，尚未派发的目标显示 `not-run`，已启动但效果无法确认的目标保留不确定影响。等待写锁时也可以中断。若直接确认的安装或同步尚未取得写锁、尚未准备计划，回执只提供 `data.schemaVersion: 3` 与各项为 `none` 的 `changes`。已有计划时保留其未派发目标。`remainingTargets` 和重试命令仅列出本次尚未完成的已知位置。进程树清理无法确认时，诊断包含 `processCleanupUnconfirmed`，退出码为 1。
 
-安装或同步在首次写入前发现整批确认依据已改变时，回执按原顺序列出目标和依赖，标记各个待执行位置为 `not-run`。恢复提示要求按原插件、范围、平台和选项重新准备。声明或偏好已保存但读回不符时，回执保留已提交的事实与待观察位置，先提示在原检查范围查看状态。部分执行后，已经核实无需修改的目标也算有效结果。恢复命令使用入口支持的范围、选择器和目标。依赖修复先于消费者重试。如果只有 Project 待恢复，且普通同步还会执行 User 声明，回执以 manual 动作提示先通过 `aw plugin status --context project --target <target>` 核对项目位置，再决定是否执行项目上下文同步或重建。
+安装或同步在首次写入前发现整批确认依据已改变时，回执按原顺序列出目标和依赖，标记各个待执行位置为 `not-run`。恢复提示要求按原插件、范围、平台和选项重新准备。声明或偏好已保存但读回不符时，回执保留已提交的事实与待观察位置，先提示在原检查范围查看状态。部分执行后，已经核实无需修改的目标也算有效结果。恢复命令使用入口支持的范围、选择器和目标。依赖修复先于消费者重试。如果只有 Project 待恢复，且普通同步还会执行 User 声明，回执以 manual 动作提示先通过 `aw plugin status --context project` 核对项目位置，再决定是否执行项目上下文同步或重建。
 
 联合安装已完成写入，但最终读取本次目标状态失败时，回执返回 `partial` 和 `statusUnavailable`，保留已确认的变更。若全部目标已写完，`remainingTargets` 为空。`nextActions` 提供 `aw plugin status --context <user|project> --json` 供调用方只读复查。
 
@@ -362,10 +385,12 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 
 ## 6. stdout、stderr 与英文文本
 
+含 `detail.path` 的诊断（如 `hostConfigInvalid`）在文本中显示 `Location: <path>[:<line>[:<column>]]`。仅有可靠行号时显示路径和行号，无可靠行号时只显示路径。
+
 - 默认输出面向人的文本；`--json` / `-j` 固定 JSON 协议，不随终端、管道或 CI 改变 schema、业务字段与退出码。自动化应读取 JSON，而不是解析人工文本或以 stderr 是否为空判断成功。
 - 非 JSON stdout 是一份完整的英文结果文档：状态徽章 → Context / Summary → 结构化逐项结果 → Confirmation 与 Errors / Warnings / Notes → Next。所有公开诊断（包括 info）在 Next 前分组展示：默认（非 verbose）按 `(code, severity, message)` 跨不同主体折叠合并（同主体重复诊断先合并元数据而不虚增计数，多主体展示去重后的主体计数与样本），保留去重后的安全定位、`Config key`、`Config fields` 与 `Reason`（error、warning 与 info 默认均展示 `detail.reasonCode`）；`--verbose` 按主体逐条展开。`Next` 区块中每条命令独占一行（需确认时标注 `(requires --yes)`），下行缩进展示 `reason`。stderr 不重复打印结果诊断。
 - 默认文本收拢详细部署证据，健康目标单行；组件缺口及跳过的产品面仍显示（跳过产品面按产品面与原因码汇总受影响部署数，`--verbose` 展开具体部署）。`--verbose` / `-v` 展开组件 ID、逐产品部署观测、回执、安装路径和原因码等；不使用内部对象 dump 代替友好文本。stdout 非 TTY 时不做两行 `…` 截断，也不按 100 列强制劈断中文、URL 或标识符；交互 TTY 仅对明确可摘要的描述列在非 verbose 下截断。`cache status` 与 `cache prune` 的非 JSON 文本（含 TTY 与非 TTY）默认显示两段缩写 `storeKey`（`…/…`），`--verbose` 与 `--json` 保留完整 `storeKey`。
-- `--progress-jsonl`（`aw.cli-progress.v1`）适用于 `plugin install/sync/remove`、`source add/update/remove/sync`、`plugin config patch/apply/reset/purge`、`config profile apply/update/edit`、`target set/exclude/include` 和 `command package sync`。该选项隐含 JSON 输出。stderr 实时逐行发送 `protocol: "aw.progress.v1"`、`event: "progress"`、`operationId`、`operationKind`、`stage`、`status`，按需附带 `pluginId/target/current/total/detailKey/reasonCode`。操作类别为 `lifecycle | source | config | profile | target | command-package`，阶段为 `preflight | source-sync | config-write | deliver | cleanup | verify`，状态为 `pending | running | verifying | done | failed | blocked | skipped`。进入执行后以 `preflight/running` 开始，锁内冻结计划后立即发射初始 `pending` 目标清单帧（含 `total`），执行过程中逐目标实时发射 `running` → `verifying`（进入延迟后检）/ `done`（无延迟后检或后检通过）/ `failed` / `skipped`（附稳定 `reasonCode`，绝不含敏感值或自由报错原文），共享命令包成对发射 `running` 与终态帧，最后以 `verify` 收尾，部分成功以 `failed` 和 `detailKey: "partial"` 提示核对结果。stdout 仅返回一份 Schema v2 回执，`data.operationId` 与进度对应。诊断保留在回执中，最终状态和退出码以回执为准。解析参数失败时可能没有进度帧。
+- `--progress-jsonl`（`aw.cli-progress.v1`）适用于 `plugin install/sync/remove`、`source add/update/remove/sync`、`plugin config patch/apply/reset/purge`、`config profile apply/update/edit`、`target set/exclude/include/recover-config` 和 `command package sync`。该选项隐含 JSON 输出。stderr 实时逐行发送 `protocol: "aw.progress.v1"`、`event: "progress"`、`operationId`、`operationKind`、`stage`、`status`，按需附带 `pluginId/target/current/total/detailKey/reasonCode`。操作类别为 `lifecycle | source | config | profile | target | command-package`，阶段为 `preflight | source-sync | config-write | deliver | cleanup | verify`，状态为 `pending | running | verifying | done | failed | blocked | skipped`。进入执行后以 `preflight/running` 开始，锁内冻结计划后立即发射初始 `pending` 目标清单帧（含 `total`），执行过程中逐目标实时发射 `running` → `verifying`（进入延迟后检）/ `done`（无延迟后检或后检通过）/ `failed` / `skipped`（附稳定 `reasonCode`，绝不含敏感值或自由报错原文），共享命令包成对发射 `running` 与终态帧，最后以 `verify` 收尾，部分成功以 `failed` 和 `detailKey: "partial"` 提示核对结果。stdout 仅返回一份 Schema v2 回执，`data.operationId` 与进度对应。诊断保留在回执中，最终状态和退出码以回执为准。解析参数失败时可能没有进度帧。
 - JSON 模式 stdout 在受控结束时只有一个完整 schemaVersion 2 JSON 文档和结尾换行。保留既有 stderr 的诊断（code: message）和 `dev plugin test` 脱敏测试日志回放。默认 JSON 无中间进度；`--json --verbose` 允许 stderr 英文里程碑。`--verbose` 不改变 JSON 业务字段，`--debug` / `--log-file` 沿用脱敏调试用途。
 - 非 JSON 在交互 stderr TTY（非 CI、非 TERM=dumb）中显示延迟 200ms、节流的实时进度，最多两行，结束或受控中断前清行且不隐藏光标；非 TTY、CI 或 `TERM=dumb` 默认静默不输出中间进度，显式传入 `--verbose`（且未传 `--no-progress`）时使用无 ANSI、无回车的英文里程碑。只读查询在 200ms 内完成不输出进度，空扫描不刷屏。进度只使用安全公开标识与计数，不输出内部路径、凭据或异常原文。stderr 管道读端关闭（EPIPE）后停止写入 stderr，不改变命令退出码或 stdout 结果。非 JSON stderr 还保留 `dev plugin test` 的脱敏测试日志回放及 verbose 缓冲运行日志。
 - 全局 `--no-color` 禁用结果和进度的 ANSI SGR 配色（不禁用 TTY 进度清行）；JSON 始终无配色。未显式关闭时，`FORCE_COLOR=0` 禁用颜色，非零且非空的 `FORCE_COLOR` 优先于非空 `NO_COLOR`，否则仅非 dumb TTY 启用配色。`--no-progress` 禁用所有中间进度（包括 JSON+verbose 与 `--progress-jsonl` 的 JSONL 进度帧），不抑制诊断或测试/verbose 日志。两项均为全局选项，适用于 `--help` 与所有统一结果命令（不适用于 `command run` 的 `--` 之前）。

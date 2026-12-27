@@ -10,7 +10,8 @@ import {
   preflightRequiredPluginConfigs,
   writePluginConfigStore,
 } from '../../src/utils/plugin-config.js';
-import { registerCurrentTestWritableStateRoot } from '../setup/test-isolation.js';
+import { runCliEntry } from '../helpers/cli-entry.js';
+import { getCurrentSourceTestIsolation, registerCurrentTestWritableStateRoot } from '../setup/test-isolation.js';
 
 const tempDirs: string[] = [];
 const sourceIdentity = `sha256:${'a'.repeat(64)}`;
@@ -103,4 +104,27 @@ describe('config recovery commands', () => {
     expect(error.message).not.toContain('--value-json');
     expect(error.message).not.toContain('--preset');
   });
+});
+
+it('recovers the project and user files independently and preserves the plugin configuration store', async () => {
+  const { layout, env } = getCurrentSourceTestIsolation();
+  const cwd = await fs.realpath(layout.fixtureCwd);
+  await fs.ensureDir(path.join(cwd, '.git'));
+  const user = path.join(env.CODEX_HOME!, 'config.toml');
+  const project = path.join(cwd, '.codex/config.toml');
+  const store = path.join(env.AW_HOME!, 'plugin-config/team/demo/config.json');
+  await fs.outputFile(store, 'personal-settings');
+  await fs.outputFile(user, 'invalid[');
+  await fs.outputFile(project, 'broken[');
+  for (const [scope, file] of [['project', project], ['user', user]] as const) {
+    const result = await runCliEntry(['target', 'recover-config', 'codex', '--scope', scope, '--yes', '--json'], { cwd, env });
+    expect(result.exitCode).toBe(0);
+    const receipt = JSON.parse(result.stdout);
+    expect(receipt.data.confirmation.effects[0].impact).toBe(scope === 'project' ? 'selected-scope' : 'user-wide');
+    expect(await fs.readFile(receipt.data.backupPath, 'utf8')).toBe(scope === 'project' ? 'broken[' : 'invalid[');
+    expect(await fs.pathExists(file)).toBe(false);
+    if (scope === 'project') expect(await fs.readFile(user, 'utf8')).toBe('invalid[');
+    else expect(receipt.nextActions[0].argv).toEqual(['aw', 'plugin', 'sync', '--context', 'user', '--target', 'codex']);
+  }
+  expect(await fs.readFile(store, 'utf8')).toBe('personal-settings');
 });

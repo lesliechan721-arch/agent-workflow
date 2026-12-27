@@ -5,7 +5,7 @@ import { normalizeRenderOptions, type RenderOptions } from '../style.js';
 import { fallbackView } from './fallback.js';
 import { lifecycleView, pluginStatusView, pluginListView, pluginShowView } from './lifecycle.js';
 import { proxyResultView } from './proxy.js';
-import { targetsView } from './targets.js';
+import { hostConfigRecoveryView, targetsView } from './targets.js';
 import { configView } from './config.js';
 import { sourcesView, cacheView } from './sources-cache.js';
 import { commandsView, selfView, helpView, versionView } from './commands-self.js';
@@ -24,6 +24,7 @@ const views: Record<PublicResultCommandId, ViewProjector> = {
   'proxy.set': proxyResultView,
   'proxy.unset': proxyResultView,
   'target.list': targetsView,
+  'target.recover-config': hostConfigRecoveryView,
   'target.set': targetsView,
   'target.exclude': targetsView,
   'target.include': targetsView,

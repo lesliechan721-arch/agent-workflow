@@ -14,7 +14,7 @@ export type { InstallTaskProgress } from '../recovery/install-concurrency.js';
 import { withNativeObservationBatch, type NativeObservationBatch } from '../platforms/inspection-query.js';
 import { LockedPreparedExecution, type PreparedRebuildGroup } from '../lifecycle/locked-preparation.js';
 import { RebuildInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
-import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
+import { inventoryBlocksPlatform, inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 
 import fs from 'fs-extra';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
@@ -458,17 +458,11 @@ export function setRebuildCommandTestHooksForTests(
 function assertRebuildCatalogSourceInventoryComplete(
   inventory: CatalogSourceReferenceInventory,
   targetScope: Scope,
+  platforms: readonly PlatformName[],
 ): void {
-  if (targetScope !== 'user') {
-    assertCatalogSourceInventoryComplete(inventory);
-    return;
-  }
   assertCatalogSourceInventoryComplete({
     ...inventory,
-    errors: inventory.errors.filter((error) =>
-      error.relevance.global
-      || error.relevance.scope !== 'project'
-      || !error.kind.startsWith('config')),
+    errors: inventory.errors.filter((error) => inventoryBlocksPlatform(error, targetScope, platforms)),
   });
 }
 
@@ -2524,7 +2518,7 @@ async function runRebuildCommandInSession(
   if (options.all) {
     const inventory = await readOrdinaryInventory();
     if (options.command !== 'cleanup') {
-      assertRebuildCatalogSourceInventoryComplete(inventory, options.commandOptions.scope);
+      assertRebuildCatalogSourceInventoryComplete(inventory, options.commandOptions.scope, selectedPlatforms(options.commandOptions.platform));
     }
     const requestedPlatforms = new Set(selectedPlatforms(options.commandOptions.platform));
     legacyLiveTargets = projectLegacyTargets(selectedLegacyLiveReferences(
@@ -3541,7 +3535,7 @@ async function runRebuildCommandInSession(
                 !isExpectedSkillMarkerError(error)
                 && !isExpectedOwnedTextHeaderError(error)),
             }
-          : inventory, options.commandOptions.scope);
+          : inventory, options.commandOptions.scope, requestedPlatforms);
       };
       const checked = options.command === 'uninstall'
         ? omitSelectedPluginConfigErrors(stateInventory, preflightTargets)

@@ -8,6 +8,7 @@ import { resolveUserHome } from '../utils/state-paths.js';
 import { assertTestReadablePath } from '../utils/test-path-fence.js';
 import type { DeploymentBinding, ReadContext } from './contracts.js';
 import { canonicalNamespaceRoot } from './identity.js';
+import { checkUniqueHostFields, extractSafeParseLocation, hostConfigError } from './host-config-slots.js';
 import { permissionConflict, readPermissionHost, type HostPermissionAdjustment, type PermissionClaim } from './permission-sidecar.js';
 
 const actions = ['allow', 'ask', 'deny'] as const;
@@ -58,22 +59,25 @@ export function isAntigravityPermission(value: unknown): value is AntigravityPer
 export function parseAntigravityPermissionDocument(text: string) {
   const errors: ParseError[] = [];
   const root = parseTree(text, errors, { disallowComments: true });
-  if (!root || root.type !== 'object' || errors.length) throw permissionConflict();
+  const invalid = () => hostConfigError(permissionConflict(), 'hostConfigSchemaInvalid');
+  if (errors.length) throw hostConfigError(permissionConflict(), 'hostConfigSyntaxInvalid', extractSafeParseLocation(errors[0], text));
+  if (!root || root.type !== 'object') throw invalid();
   for (const node of [root, findNodeAtLocation(root, ['permissions'])]) {
     if (node?.type !== 'object') continue;
-    const keys = node.children?.map((item) => item.children?.[0]?.value) ?? [];
-    if (new Set(keys).size !== keys.length) throw permissionConflict();
+    checkUniqueHostFields(node, text, permissionConflict);
   }
 
-  const settings = JSON.parse(text) as Record<string, unknown>;
-  if (settings.permissions !== undefined && !record(settings.permissions)) throw permissionConflict();
+  let settings: Record<string, unknown>;
+  try { settings = JSON.parse(text); }
+  catch { throw hostConfigError(permissionConflict(), 'hostConfigSyntaxInvalid'); }
+  if (settings.permissions !== undefined && !record(settings.permissions)) throw invalid();
   if (settings.toolPermission !== undefined && (typeof settings.toolPermission !== 'string'
-    || !['request-review', 'proceed-in-sandbox', 'always-proceed', 'strict'].includes(settings.toolPermission))) throw permissionConflict();
+    || !['request-review', 'proceed-in-sandbox', 'always-proceed', 'strict'].includes(settings.toolPermission))) throw invalid();
   const lists: Record<string, unknown> = settings.permissions ?? {};
   const permissions = actions.flatMap((effect) => {
     const resources = lists[effect];
     if (resources === undefined) return [];
-    if (!Array.isArray(resources) || resources.some((value) => typeof value !== 'string')) throw permissionConflict();
+    if (!Array.isArray(resources) || resources.some((value) => typeof value !== 'string')) throw invalid();
     return resources.map((resource: string, index: number): Rule => {
       const node = findNodeAtLocation(root, ['permissions', effect, index])!;
       const literal = text.slice(node.offset, node.offset + node.length);

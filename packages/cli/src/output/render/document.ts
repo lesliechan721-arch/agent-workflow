@@ -1,5 +1,5 @@
 import stringWidth from 'string-width';
-import type { CommandResult, Confirmation, Diagnostic } from '../public-result.js';
+import { diagnosticLocation, type CommandResult, type Confirmation, type Diagnostic } from '../public-result.js';
 import { HOST_PERMISSION_ADDITIONAL_IMPACT } from '../component-delivery.js';
 import { renderShellCommand } from '../equivalent-command.js';
 import {
@@ -137,7 +137,7 @@ function diagnosticCauseKey(diagnostic: Diagnostic): string {
 function diagnosticMetadata(details: readonly NonNullable<Diagnostic['detail']>[]): string[] {
   const metadata = new Set<string>();
   for (const detail of details) {
-    if (detail.path) metadata.add('Location: ' + detail.path);
+    if (detail.path) metadata.add('Location: ' + diagnosticLocation(detail));
     if (detail.configKey) metadata.add('Config key: ' + detail.configKey);
     if (detail.fieldKeys?.length) metadata.add('Config fields: ' + [...detail.fieldKeys].sort().join(', '));
     if (detail.reasonCode) metadata.add('Reason: ' + detail.reasonCode);

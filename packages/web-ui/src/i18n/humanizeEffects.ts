@@ -8,7 +8,13 @@ function copy(zhTitle: string, zhDescription: string, enTitle: string, enDescrip
   };
 }
 
+const backupZh = 'AW 会将原文件完整移至 $AW_HOME 备份，只自动重建 AW 管理的插件条目。自定义设置、手工权限规则和 Pi 默认信任策略仅保留在备份中，需自行恢复。';
+const backupEn = 'AW moves the entire file to a backup in $AW_HOME and rebuilds only AW plugin entries. Restore custom settings, manual permission rules and the Pi default trust policy manually from the backup.';
+
 const effects = {
+  recoverHostConfig: copy('重置当前项目的 Agent 配置', backupZh, 'Reset Agent settings for the current project', backupEn),
+  recoverGlobalHostConfig: copy('重置全局配置将影响整台机器上使用此 Agent 的项目', backupZh,
+    'Resetting global settings affects this Agent across the entire machine', backupEn),
   writePluginConfig: copy('写入插件设置', '保存后的设置将在下次生效时使用。', 'Save plugin settings', 'The new settings will be used the next time they are applied.'),
   refreshTarget: copy('刷新 Agent 文件', '根据当前设置重新生成所选 Agent 的插件安装文件。', 'Refresh Agent files', 'Regenerate plugin files for the selected Agent using the current settings.'),
   changeHostPermissions: copy('更改 Agent 命令权限', 'Agent 可运行的命令将改变，请核对授权范围。', 'Change Agent permissions', 'Review which commands the Agent will be allowed to run.'),
@@ -45,6 +51,19 @@ const effects = {
 };
 
 const diagnostics = {
+  hostConfigInvalid: copy('Agent 配置文件损坏', '请在外部修复后刷新，或备份并重置恢复。', 'Damaged Agent settings file', 'Repair it in an editor and refresh, or back up and reset.'),
+  hostConfigNotCorrupted: copy('配置文件已有效', '文件已保留，请刷新后核对状态。', 'Settings file is valid', 'The file was left intact. Refresh to check its status.'),
+  hostConfigPathMismatch: copy('配置路径已改变', '请核对当前项目和文件路径后刷新。', 'Settings path changed', 'Check the current project and file path, then refresh.'),
+  hostConfigQuarantineFailed: copy('未能完成备份', '请先保全原文件，再检查可用空间与写入权限。', 'Backup incomplete', 'Secure the original file and check disk space and write permissions.'),
+  hostConfigRecoveryFailed: copy('未能恢复配置', '请核对 Agent 配置和 AW 备份文件夹后刷新。', 'Could not recover settings', 'Check the Agent settings and AW backup folder, then refresh.'),
+  hostConfigSyncFailed: copy('同步未完成', '请先核对插件状态，再继续同步。', 'Sync incomplete', 'Check plugin status before continuing the sync.'),
+  operationReviewStale: copy('配置已变更', '请核对当前文件及已有备份后再同步。', 'Settings changed', 'Compare the current file with any backup before syncing.'),
+  stateInventoryFailed: copy('无法核对安装状态', '请检查安装文件夹和读取权限后刷新。', 'Could not check installations', 'Check the installation folder and read permissions, then refresh.'),
+  nativeStateUnreadable: copy('无法读取 Agent 状态', '请检查 Agent 安装记录和读取权限后刷新。', 'Cannot read Agent state', 'Check the Agent installation records and read permissions, then refresh.'),
+  nativeConfigurationUnreadable: copy('无法读取 Agent 配置', '请检查配置文件的路径、大小和读取权限后刷新。', 'Cannot read Agent settings', 'Check the file path, size and read permissions, then refresh.'),
+  nativeObservationFailed: copy('无法核对 Agent 状态', '请确认 Agent 可正常启动后刷新。', 'Could not verify Agent state', 'Check that the Agent starts correctly, then refresh.'),
+  grokConfigurationUnconfirmed: copy('Grok 配置未确认', '请在 Grok 中核对项目授权和设置后刷新。', 'Grok settings unconfirmed', 'Check project permissions and settings in Grok, then refresh.'),
+  piConfigurationUnconfirmed: copy('Pi 配置未确认', '请在 Pi 中核对信任策略和设置后刷新。', 'Pi settings unconfirmed', 'Check trust and settings in Pi, then refresh.'),
   profileDefaultProtected: copy('默认方案不可删除', '可以复制默认方案，再编辑副本。', 'The default profile is protected', 'Make a copy to customize it.'),
   profileActiveProtected: copy('当前方案正在使用', '请先切换到其他方案再删除。', 'Profile in use', 'Switch to another profile before deleting this one.'),
   profileAutoSyncSkipped: copy('本机配置已保存，方案未同步', '请修复方案后，用当前生效配置更新它。', 'Local settings saved, profile unchanged', 'Repair the profile and update it from current settings.'),
@@ -98,7 +117,9 @@ const effectAliases: Record<string, keyof typeof effects> = {
 };
 
 export function humanizeEffect(effect: ConfirmationEffect, locale: UiLocale, names?: ReadonlyMap<string, string>) {
-  const text = lookup(effects, effectAliases[effect.code] ?? effect.code, locale);
+  const code = effect.code === 'recoverHostConfig' && effect.impact === 'user-wide'
+    ? 'recoverGlobalHostConfig' : effectAliases[effect.code] ?? effect.code;
+  const text = lookup(effects, code, locale);
   const { versionChange, subject } = effect;
   const target = Object.entries(TARGET_DISPLAY_NAMES).find(([key]) => key === subject?.target)?.[1][locale];
   const m = getMessages(locale);
@@ -111,7 +132,7 @@ export function humanizeEffect(effect: ConfirmationEffect, locale: UiLocale, nam
   return { ...text, context };
 }
 
-export function humanizeDiagnostic({ code }: Pick<Diagnostic, 'code'>, locale: UiLocale) {
+export function humanizeDiagnostic({ code, detail }: Pick<Diagnostic, 'code' | 'detail'>, locale: UiLocale) {
   const aliases: Record<string, keyof typeof diagnostics> = {
     dependencyInstallFailed: 'dependencyApplyFailed', userProviderNotSatisfied: 'dependencyApplyFailed',
     targetApplyFailed: 'targetFailed', sourceRefreshFailed: 'catalogSourceUnavailable',
@@ -123,7 +144,18 @@ export function humanizeDiagnostic({ code }: Pick<Diagnostic, 'code'>, locale: U
     noTargetsEnabled: 'targetsNotConfigured', stale: 'confirmationRequired', invalidArguments: 'invalidRequest',
     configApplyRequiresExistingOutput: 'configApplyBlocked', targetUnavailable: 'targetFailed',
   };
-  return lookup(diagnostics, aliases[code] ?? code, locale);
+  const text = lookup(diagnostics, aliases[code] ?? code, locale);
+  if (!detail) return text;
+  const m = getMessages(locale);
+  const { path, line, column, reasonCode } = detail;
+  const reason = code !== 'hostConfigInvalid' ? undefined : new Map([
+    ['hostConfigSyntaxInvalid', m.syntaxInvalid], ['hostConfigDuplicateKey', m.duplicateKey],
+    ['hostConfigSchemaInvalid', m.schemaInvalid], ['hostConfigEncodingInvalid', m.encodingInvalid],
+  ]).get(reasonCode);
+  const location = line && Number.isSafeInteger(line) && line > 0
+    ? m.errorLine.replace('{line}', String(line)) + (column && Number.isSafeInteger(column) && column > 0
+      ? m.errorColumn.replace('{column}', String(column)) : '') : undefined;
+  return { title: text.title, description: [path, location, reason, text.description].filter(Boolean).join(' · ') };
 }
 
 export function isAdditionalRisk(effect: ConfirmationEffect, disclosed: readonly string[] = []): boolean {

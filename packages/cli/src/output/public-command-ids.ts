@@ -23,6 +23,7 @@ export const PROJECTED_COMMAND_IDS = [
 ] as const;
 
 export const DIRECT_RESULT_COMMAND_IDS = [
+  'target.recover-config',
   'proxy.show', 'proxy.set', 'proxy.unset',
   'plugin.install', 'plugin.remove', 'plugin.sync',
   'plugin.list', 'plugin.show', 'plugin.status', 'plugin.guide',
@@ -58,7 +59,7 @@ export const PROGRESS_COMMANDS: Partial<Record<PublicResultCommandId, ProgressKi
   'source.add': 'source', 'source.update': 'source', 'source.remove': 'source', 'source.sync': 'source',
   'plugin.config.patch': 'config', 'plugin.config.apply': 'config', 'plugin.config.reset': 'config',
   'plugin.config.purge': 'config', 'config.profile.apply': 'profile', 'config.profile.update': 'profile', 'config.profile.edit': 'profile',
-  'target.set': 'target', 'target.exclude': 'target', 'target.include': 'target',
+  'target.set': 'target', 'target.exclude': 'target', 'target.include': 'target', 'target.recover-config': 'target',
   'command.package.sync': 'command-package',
 };
 

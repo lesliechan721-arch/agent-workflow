@@ -4,7 +4,9 @@ import { PathPopover } from '../../components/PathPopover.tsx';
 import { Icon } from '../../components/Icons.tsx';
 import { humanizeDiagnostic } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
-import type { ActiveWorkContextRef, PlatformTarget, UiLocale } from '../../types.ts';
+import { HostConfigRecoveryCard } from '../lifecycle/HostConfigRecoveryCard.js';
+import { hostConfigFiles } from '../../utils/hostConfig.js';
+import type { ActiveWorkContextRef, Diagnostic, PlatformTarget, UiLocale } from '../../types.ts';
 import type { Delivery, PluginSummaryView } from '../../utils/pluginStatus.ts';
 import type { PendingOperationSpec } from '../lifecycle/OperationProgressModal.tsx';
 import styles from './PluginWorkspacePage.module.css';
@@ -14,6 +16,7 @@ interface AgentProps {
   activeContext: ActiveWorkContextRef;
   locale: UiLocale;
   summary: PluginSummaryView;
+  diagnostics: readonly Diagnostic[];
   location: 'user' | 'project';
   onOperation: (op: PendingOperationSpec) => void;
 }
@@ -25,7 +28,7 @@ export function deliveryVersion(row: Delivery, locale: UiLocale, fallback: strin
   return 'v' + row.installedVersion + (to && row.installedVersion !== to ? ' → v' + to : '');
 }
 
-function AgentRow({ row, target, apiClient, activeContext, locale, summary, onOperation }: AgentProps & {
+function AgentRow({ row, target, diagnostics, apiClient, activeContext, locale, summary, onOperation }: AgentProps & {
   row: Delivery; target: PlatformTarget;
 }) {
   const [menu, setMenu] = useState(false);
@@ -41,6 +44,9 @@ function AgentRow({ row, target, apiClient, activeContext, locale, summary, onOp
   const ready = row.summary === 'ready';
   const excluded = row.summary === 'excluded';
   const update = row.summary === 'update-available' || row.summary === 'dependency-update-needed';
+  const files = ready || excluded || update ? []
+    : hostConfigFiles(row.blockerCodes.includes('hostConfigInvalid') ? diagnostics : [], [row])
+      .filter(file => file.target === target && (row.requirementScope === 'project' || file.scope === 'user'));
   const action = ready ? m.resync : excluded ? m.include : update ? m.actionUpdate : m.recover;
   const state = {
     ready: m.deliveryReady, excluded: m.stateExcluded, 'update-available': m.pendingUpdate,
@@ -109,15 +115,15 @@ function AgentRow({ row, target, apiClient, activeContext, locale, summary, onOp
     </div>
     <div className={styles.deliveryActions}>
       {row.deliveryPath && <PathPopover locale={locale} items={[{ label: agent + ' · ' + place, path: row.deliveryPath }]} />}
-      <button type="button" aria-label={agent + ' · ' + action}
+      {!files.length && <button type="button" aria-label={agent + ' · ' + action}
         className={'btn btn-' + (ready ? 'quiet' : excluded || update ? 'accent-soft' : 'amber-soft')}
-        onClick={() => excluded ? setExcluded('include') : sync(ready)}>{action}</button>
+        onClick={() => excluded ? setExcluded('include') : sync(ready)}>{action}</button>}
       <div className={styles.menuAnchor} ref={anchor}>
         <button type="button" className="icon-btn" aria-label={agent + ' · ' + m.moreActions}
           ref={trigger} aria-haspopup="menu" aria-controls={menu ? menuId : undefined} aria-expanded={menu}
           onClick={() => setMenu(!menu)}><Icon name="more" /></button>
         {menu && <div className={styles.menu} role="menu" id={menuId} aria-label={agent}>
-          <button type="button" role="menuitem" disabled={excluded} onClick={() => sync(true)}>{m.resync}</button>
+          <button type="button" role="menuitem" disabled={excluded || files.length > 0} onClick={() => sync(true)}>{m.resync}</button>
           <button type="button" role="menuitem" disabled={excluded || row.summary === 'not-installed'} className={styles.danger}
             onClick={() => run({ kind: 'lifecycle', title: m.clearAgent, summary: text, content: <p>{m.keepIntent}</p>,
               confirmLabel: m.confirmClean, request: { action: 'remove', ...ctx, scope: row.physicalScope,
@@ -129,8 +135,10 @@ function AgentRow({ row, target, apiClient, activeContext, locale, summary, onOp
       </div>
     </div>
     <div className={styles.deliveryNote}><span>{place}</span>
-      {(reason || !row.deliveryPath) && <span>{reason || m.deliveryUnknown}</span>}
+      {!files.length && (reason || !row.deliveryPath) && <span>{reason || m.deliveryUnknown}</span>}
     </div>
+    {files.map(file => <HostConfigRecoveryCard compact key={file.key} file={file} locale={locale}
+      activeContext={activeContext} apiClient={apiClient} onOperation={onOperation} />)}
   </div>;
 }
 

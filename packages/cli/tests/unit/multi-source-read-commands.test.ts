@@ -1044,7 +1044,7 @@ describe('multi-source read commands', () => {
       expect(payload).toMatchObject({
         schemaVersion: 2,
         command: 'plugin.status', status: 'blocked',
-        diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'nativeStateUnreadable' })]),
+        diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'hostConfigInvalid' })]),
       });
       expect(payload.data.inventory).toEqual(expect.arrayContaining([
         expect.objectContaining({ pluginId: 'good/demo', targetResults: [expect.objectContaining({
@@ -1053,9 +1053,10 @@ describe('multi-source read commands', () => {
         })] }),
       ]));
       expect(captured.readStdout().trim().split('\n').filter(Boolean).length).toBeGreaterThan(0);
-      expect(payload.diagnostics).toContainEqual(expect.objectContaining({ code: 'nativeStateUnreadable',
-        detail: expect.objectContaining({ reasonCode: 'nativeStateRead', path: invalidPath }) }));
-      expect(captured.readStderr()).toContain('nativeStateUnreadable');
+      expect(payload.diagnostics.filter(({ code }) => code === 'hostConfigInvalid')).toEqual([expect.objectContaining({
+        subject: { target: platform, scope: 'user' },
+        detail: expect.objectContaining({ reasonCode: 'hostConfigSyntaxInvalid', path: invalidPath }) })]);
+      expect(captured.readStderr()).toContain('hostConfigInvalid');
       expect(captured.readStderr()).not.toContain(invalidPath);
     },
   );

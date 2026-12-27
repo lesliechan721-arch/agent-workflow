@@ -13,6 +13,10 @@ import type {
   PickDirectoryResult,
   PluginConfigPatchRequest,
   TargetExclusionRequest,
+  HostConfigRecoverRequest,
+  HostConfigRevealFolderRequest,
+  HostConfigRevealFolderResponse,
+  TargetRecoverConfigData,
   ConfigProfileCopyData,
   ConfigProfileCopyRequest,
   ConfigProfileUpdateData,
@@ -269,6 +273,18 @@ export function createApiClient(options: ApiClientOptions) {
 
     setTargets(body: TargetsRequest, signal?: AbortSignal, onProgress?: ProgressListener) {
       return streamNdjson<TargetListData & LifecycleData>('/targets', body, signal, onProgress);
+    },
+
+    previewHostConfigRecovery(body: HostConfigRecoverRequest, signal?: AbortSignal) {
+      return preview<TargetRecoverConfigData>('/targets/host-config/recover', body, signal);
+    },
+
+    executeHostConfigRecovery(body: HostConfigRecoverRequest, signal?: AbortSignal, onProgress?: ProgressListener) {
+      return streamNdjson<TargetRecoverConfigData>('/targets/host-config/recover', body, signal, onProgress);
+    },
+
+    revealHostConfigFolder(body: HostConfigRevealFolderRequest, signal?: AbortSignal) {
+      return request<HostConfigRevealFolderResponse>('/targets/host-config/reveal-folder', { method: 'POST', body, signal });
     },
 
     previewTargetExclusion(body: TargetExclusionRequest, signal?: AbortSignal) {

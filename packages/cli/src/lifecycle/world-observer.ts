@@ -180,7 +180,7 @@ function createStatusDispatchGate(): StatusDispatchGate {
   return { promise, resolve: release };
 }
 
-const NATIVE_READ_ERRORS = new Set(['nativeStateUnreadable', 'stateInventoryFailed', 'configReadFailed', 'componentInspectionFailed', 'targetInspectionFailed', 'codexNativeObservationFailed',
+const NATIVE_READ_ERRORS = new Set(['hostConfigInvalid', 'nativeStateUnreadable', 'stateInventoryFailed', 'configReadFailed', 'componentInspectionFailed', 'targetInspectionFailed', 'codexNativeObservationFailed',
   'nativeObservationFailed', 'nativeObservationUnavailable']);
 function isNativeReadError({ code, detail }: RecoveryDiagnostic, needsOwnership = true): boolean {
   return NATIVE_READ_ERRORS.has(code) || (code === 'configInvalid' && detail?.reasonCode === 'configReadFailed')
@@ -598,7 +598,8 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
                 if (permissions?.content === 'satisfied') live.permissionsVerified = true;
                 else if (permissions) {
                   permissionStates.push(permissions.content);
-                  observation.reasons!.push(permissions.diagnostic);
+                  if (permissions.diagnostic.severity === 'error') observation.blockers.push(permissions.diagnostic);
+                  else observation.reasons!.push(permissions.diagnostic);
                 }
               }
             }
@@ -789,7 +790,8 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
               const needsOwnership = live.ownership === 'unknown' && live.package !== 'absent' && live.registration !== 'absent';
               const destination = entry.severity === 'error' || (hasPackageExpectation || confirmedEmpty || confirmedEmptyPackage) && isNativeReadError(entry, needsOwnership)
                 ? observation.blockers : observation.reasons!;
-              destination.push({ code: entry.code, message: entry.message, subject: { ...subject, ...entry.subject }, detail: entry.detail });
+              destination.push({ code: entry.code, message: entry.message,
+                subject: entry.code === 'hostConfigInvalid' ? entry.subject : { ...subject, ...entry.subject }, detail: entry.detail });
             }
             const legacyAntigravityPackage = live.antigravityLegacyProjectPackage;
             if (legacyAntigravityPackage?.state === 'owned') observation.reasons!.push({
@@ -1535,7 +1537,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       }
     }
     result.coverage.requestComplete = result.coverage.native && result.coverage.portable;
-    result.coverage.native &&= ownerInventory.errors.length === 0;
+    result.coverage.native &&= relevantErrors.length === 0;
     // The project scan includes User Intent. Demand accounts for its effect on
     // shared providers, while this loop attributes failures to local outputs.
     const userIntentPath = options.scope === 'project' && relevantErrors.some((error) => error.kind === 'lifecycleIntentRead')

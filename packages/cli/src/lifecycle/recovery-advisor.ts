@@ -1,7 +1,9 @@
 import path from 'node:path';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import { PREVIOUS_DEPLOYMENT_RETAINED } from '../output/component-delivery.js';
-import { commandPackageRecoveryActions, type Diagnostic, type NextAction } from '../output/public-result.js';
+import { isPlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
+import { commandPackageRecoveryActions, diagnosticLocation, type Diagnostic, type NextAction } from '../output/public-result.js';
+import { extractSafeParseLocation, isRecoverableHostConfigSlot } from '../platforms/host-config-slots.js';
 import { redactString } from '../output/redact.js';
 import {
   isRecoveryReviewStaleBeforeExecution, recoveryRetryDispositions, recoveryRootDisposition, recoveryStatusContext,
@@ -17,6 +19,8 @@ export function safeRecoveryDetail(detail: Diagnostic['detail']): Diagnostic['de
   const safe = (value: unknown): value is string => typeof value === 'string' && !/[\u0000-\u001f\u007f-\u009f]/u.test(value) && redactString(value) === value;
   const fieldKeys = Array.isArray(detail.fieldKeys) ? [...new Set(detail.fieldKeys.filter((key) => typeof key === 'string' && key.length > 0 && safe(key)))].sort() : [];
   return { reasonCode: detail.reasonCode,
+    ...extractSafeParseLocation({ line: detail.line, column: detail.column }),
+    ...(['toml', 'json', 'jsonc'].includes(detail.format ?? '') ? { format: detail.format } : {}),
     ...(fieldKeys.length ? { fieldKeys } : {}),
     ...(detail.path && safe(detail.path) && (path.isAbsolute(detail.path) || path.win32.isAbsolute(detail.path))
       ? { path: detail.path } : {}),
@@ -35,7 +39,7 @@ function retryCommand(root: RecoveryRetryDisposition): string[] {
 }
 
 function exactProjectRetry(root: RecoveryRetryDisposition): string {
-  return `Inspect the Project location for ${root.pluginId} on ${root.agent} with aw plugin status --context project --target ${root.agent} before deciding whether to run a project-context sync.`;
+  return `Inspect the Project location for ${root.pluginId} on ${root.agent} with aw plugin status --context project before deciding whether to run a project-context sync.`;
 }
 
 /** Native permissions belong to the physical provider. Only pending declared roots can authorize an AW retry. */
@@ -223,7 +227,7 @@ function inventoryCandidate(issue: RecoveryIssue, issues: readonly RecoveryIssue
       && ['platformMutationFailed', 'providerPostcheckFailed', 'nativeMutationPostcheckFailed', 'nativeInstallContentPostcheckFailed',
         'deploymentPostcheckFailed', 'permissionOwnershipWriteFailed', 'permissionConfigurationConflict',
         'dependencyApplyFailed', 'dependencyInstallFailed'].includes(entry.code));
-    return manual(`OpenCode: ${retryUserFirst ? 'Retry the failed User OpenCode targets first. ' : ''}Review ${JSON.stringify(detail.path)}. In that project, inspect the Project OpenCode location with aw plugin status --context project --target opencode or run aw plugin sync --context project --target opencode if the User outputs should also be visited.`, code, subject);
+    return manual(`OpenCode: ${retryUserFirst ? 'Retry the failed User OpenCode targets first. ' : ''}Review ${JSON.stringify(detail.path)}. In that project, inspect the Project OpenCode location with aw plugin status --context project or run aw plugin sync --context project --target opencode if the User outputs should also be visited.`, code, subject);
   }
 }
 
@@ -231,7 +235,7 @@ const suppressedRetry = new Set([
   'stateInventoryFailed', 'forceCleanupPathUnavailable', 'sourceIdentityMismatch', 'intentUnreadable',
   'dependencyContractInvalid', 'deliveryUnsupported', 'providerUnobserved', 'nativeStateUnreadable', 'awCapabilityUnsupported',
   'codexSystemCliUnsupported', 'codexCliNotFound', 'sourceMissing', 'sourceActiveUnavailable', 'grokProjectAuthorizationDenied',
-  'piProjectTrustDenied',
+  'piProjectTrustDenied', 'hostConfigInvalid',
 ]);
 
 function permissionOwnershipDegraded({ code, detail }: RecoveryIssue): boolean {
@@ -249,6 +253,25 @@ function isSourceRefreshFailed(issue: RecoveryIssue): boolean {
 
 function recoveryCandidates(issue: RecoveryIssue, issues: readonly RecoveryIssue[]): RecoveryCandidate[] {
   const { code, subject } = issue;
+  if (code === 'hostConfigInvalid') {
+    const { target, scope } = subject ?? {};
+    const detail = safeRecoveryDetail(issue.detail);
+    if (!detail?.path || !target || !isPlatformTarget(target) || !scope || !isRecoverableHostConfigSlot(target, scope)) return [];
+    const slot = { target, scope };
+    const key = JSON.stringify([code, target, scope, detail.path]);
+    // The same fault can arrive first as a public assessment, then as a raw blocker.
+    const anchored = scope === 'user' && issues.some(item => item.code === code && item.subject?.target === target
+      && item.subject.scope === scope && item.detail?.path === detail.path && item.detail
+      && 'recoveryContext' in item.detail && item.detail.recoveryContext === 'project');
+    return [
+      { ...command(['aw', 'target', 'recover-config', target, '--scope', scope, '--apply',
+        ...(anchored ? ['--context', 'project', '--expected-path', detail.path] : [])],
+        'Back up and reset the host configuration, then rebuild AW entries. Custom settings remain in the backup.', code, true, slot),
+        canonicalKey: 'command:' + key },
+      { ...manual(`To keep custom settings, repair ${diagnosticLocation(detail)} in an external editor, then run aw plugin status --context ${anchored ? 'project' : scope}.`,
+        code, slot), canonicalKey: 'manual:' + key },
+    ];
+  }
   if (isConfigDiagnostic(issue) || code === 'config-missing') return configCandidates(issue);
   const inventory = inventoryCandidate(issue, issues);
   if (inventory) return [inventory];
@@ -360,7 +383,7 @@ function trustIssue({ code, detail }: RecoveryIssue): boolean {
 
 function retryCandidate(root: RecoveryRetryDisposition, code: string, reason: string, rebuild = false): RecoveryCandidate {
   const action = root.kind === 'exact-project' ? manual(rebuild
-    ? `Inspect the Project location of ${root.pluginId} on ${root.agent} with aw plugin status --context project --target ${root.agent} before preparing a fresh rebuild.`
+    ? `Inspect the Project location of ${root.pluginId} on ${root.agent} with aw plugin status --context project before preparing a fresh rebuild.`
     : exactProjectRetry(root), code, subjectFor(root))
     : command(['aw', 'plugin', 'sync', root.pluginId, '--context', root.scope, '--target', root.agent,
         ...(rebuild ? ['--rebuild'] : [])], reason, code, true, subjectFor(root));
@@ -436,7 +459,8 @@ export function configRecoveryActions(diagnostics: readonly RecoveryIssue[]): Ne
 }
 
 export function inventoryRecoveryActions(values: readonly RecoveryIssue[]): NextAction[] {
-  return projectPublicNextAction(orderedActions(values.flatMap((issue) => inventoryCandidate(issue, values) ?? [])));
+  return projectPublicNextAction(orderedActions(values.flatMap((issue) => issue.code === 'hostConfigInvalid'
+    ? recoveryCandidates(issue, values) : inventoryCandidate(issue, values) ?? [])));
 }
 interface StatusRecoveryEvidence {
   rootResults: readonly RootTargetStatus[];

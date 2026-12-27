@@ -2,9 +2,12 @@ import { Readable } from 'node:stream';
 import { setProcessLockTestHooksForTests } from '../../src/utils/process-lock.js';
 import path from 'node:path';
 import fs from 'fs-extra';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { runCli } from '../../src/index.js';
+import { cliRoute, matchRoute } from '../../src/ui/cli-routes.js';
+import { createAwCliRunner } from '../../src/ui/cli-runner.js';
+import type { HostConfigRecoverRequest } from '../../src/ui/ui-contract.js';
 import type { CommandResult, PluginListData, PluginStatusData, SourceStatusData } from '../../src/ui/ui-contract.js';
 import { buildPluginSummaries, isPluginStatusUnreadable } from '../../../web-ui/src/utils/pluginStatus.js';
 import { sourceEditPolicy, sourceRefPatch } from '../../../web-ui/src/utils/sourcePolicy.js';
@@ -43,6 +46,25 @@ async function activateCatalog() {
 }
 
 describe('CLI JSON consumed by the Web UI', () => {
+  it('forwards host config options as separate arguments from a neutral user directory', async () => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const signal = new AbortController().signal;
+    const runner = createAwCliRunner(env, signal);
+    const run = vi.spyOn(runner, 'runJson');
+    const route = matchRoute('POST', '/api/targets/host-config/recover');
+    const expectedPath = 'D:\\reviewed path\\--yes';
+    const request: HostConfigRecoverRequest = {
+      target: 'codex', scope: 'user', context: 'user', expectedPath, apply: true, yes: true, scriptTimeoutMs: 5000,
+    };
+    const result = await cliRoute(runner, route, request, layout.fixtureCwd, signal);
+    expect(result).toMatchObject({ exitCode: 3, result: { command: 'target.recover-config', status: 'blocked',
+      diagnostics: [{ code: 'hostConfigPathMismatch' }], data: { applyRequested: true, quarantineStatus: 'notStarted' } } });
+    const [input] = run.mock.calls[0];
+    expect(input.cwd).not.toBe(layout.fixtureCwd);
+    expect(input.argv).toEqual(['target', 'recover-config', 'codex', '--scope', 'user', '--context', 'user',
+      '--expected-path=' + expectedPath, '--apply', '--yes', '--script-timeout', '5000']);
+  });
+
   it('shows a readable blocked host requirement when no targets are enabled', async () => {
     const items = await activateCatalog();
     await json(['plugin', 'install', 'team/demo', '--scope', 'user', '--only', 'requirements', '--yes']);

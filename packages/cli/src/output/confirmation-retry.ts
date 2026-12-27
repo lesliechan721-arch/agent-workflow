@@ -92,6 +92,10 @@ export function verifiedConfirmationRetrySpec(
       return withOptions([['--replace-damaged', raw.replaceDamaged]], { requiresSameCwd: true });
     case 'cache.prune':
       return withOptions([]);
+    case 'target.recover-config':
+      return withOptions([['--scope', raw.scope], context, ['--expected-path', raw.expectedPath], ['--apply', raw.apply],
+        ['--script-timeout', raw.scriptTimeout], ['--progress-jsonl', raw.progressJsonl]],
+      { requiresSameCwd: raw.scope === 'project' || raw.context === 'project' });
     case 'target.set':
     case 'target.exclude':
     case 'target.include':

@@ -207,7 +207,17 @@ describe('scoped recovery integration', () => {
     const checked = await checkRecovery(['team/alpha'], { ...setup.options(), all: false });
     expect(checked.ok).toBe(false);
     expect(checked.requestedRoots).toEqual(['team/alpha']);
-    expect(checked.errors).toContainEqual(expect.objectContaining({ code: 'nativeStateUnreadable' }));
+    expect(checked.errors).toContainEqual(expect.objectContaining({
+      code: 'hostConfigInvalid',
+      subject: { target: 'claude', scope: 'user' },
+      detail: expect.objectContaining({
+        path: settings,
+        format: 'json',
+        reasonCode: 'hostConfigSyntaxInvalid',
+        line: 1,
+        column: 2,
+      }),
+    }));
     expect(checked.coverage).toMatchObject({ scopes: ['user'] });
     expect(checked.targetResults).toContainEqual(expect.objectContaining({ pluginId: 'team/alpha',
       agent: 'claude', scope: 'user', delivery: { kind: 'native', platform: 'claude' } }));

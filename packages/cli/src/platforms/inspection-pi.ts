@@ -6,6 +6,8 @@ import fs from 'fs-extra';
 import { minimatch } from 'minimatch';
 import type { AgentConsumerObservation, DeploymentBinding, DeploymentObservation, Diagnostic, ReadContext, ScopeRef } from './contracts.js';
 import { resolvePlatformConfigRoot } from './discovery.js';
+import { decodeHostConfig } from './host-config-slots.js';
+import { hostConfigDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 import { getPhysicalKey } from './identity.js';
 import type { DeploymentLayout } from './layout.js';
 import { queryNativeDeployment } from './inspection-query.js';
@@ -158,9 +160,15 @@ export async function inspectPiDeployment(ctx: ReadContext, binding: DeploymentB
   catch (error) {
     rethrowFatalError(error); ctx.signal?.throwIfAborted();
     if (binding.scope.kind === 'project') result.piProjectTrust = 'unknown';
-    result.configuration ??= { scope: binding.scope.kind, activation: 'unknown', reasonCodes: ['piConfigurationUnconfirmed'] };
-    result.prerequisites.agentConsumers = { observation: 'unknown', candidates: [], reasonCodes: ['agentConsumerDiscoveryUnverified', 'piConfigurationUnconfirmed'] };
-    result.diagnostics.push({ code: 'piConfigurationUnconfirmed', severity: 'warning',
+    const issues = await Promise.all([
+      hostConfigDiagnostic(ctx, 'pi', 'user', path.join(agentRoot, 'settings.json')),
+      ...(binding.scope.kind === 'project' ? [hostConfigDiagnostic(ctx, 'pi', 'project', layout.activationPath)] : []),
+    ]);
+    const reason = issues.some(Boolean) ? 'hostConfigInvalid' : 'piConfigurationUnconfirmed';
+    result.configuration ??= { scope: binding.scope.kind, activation: 'unknown', reasonCodes: [reason] };
+    result.prerequisites.agentConsumers = { observation: 'unknown', candidates: [], reasonCodes: ['agentConsumerDiscoveryUnverified', reason] };
+    for (const issue of issues) if (issue) result.diagnostics.push(issue);
+    if (reason === 'piConfigurationUnconfirmed') result.diagnostics.push({ code: reason, severity: 'warning',
       message: 'Pi supplemental configuration or Agent consumer settings could not be read.', subject: { target: 'pi', scope: binding.scope.kind } });
   }
 }
@@ -317,7 +325,9 @@ async function inspectPiConfiguration(ctx: ReadContext, binding: DeploymentBindi
     try {
       const stat = projectRoot && file === userSettingsFile ? await fs.lstat(file) : await fs.stat(file);
       if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('piObservationLimit');
-      const text = await fs.readFile(file, 'utf8'); if (record) evidence.push([file, text]);
+      const text = file === userSettingsFile || file === layout.activationPath
+        ? decodeHostConfig(await fs.readFile(file)) : await fs.readFile(file, 'utf8');
+      if (record) evidence.push([file, text]);
       return object(JSON.parse(text));
     } catch (error) {
       if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) { if (record) evidence.push([file, null]); return {}; }

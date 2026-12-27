@@ -13,7 +13,7 @@ import type { NativeToolChange } from '../utils/native-tool-review.js';
 import type { CommandResult, Confirmation, Diagnostic } from '../output/public-result.js';
 import type { PublicResultCommandId } from '../output/public-command-ids.js';
 import { commandResult, type PublicCommandProducerResult } from '../output/public-result.js';
-import { publicDiagnostic } from '../output/lifecycle-diagnostics.js';
+import { publicDiagnostic, uniqueLifecycleDiagnostics } from '../output/lifecycle-diagnostics.js';
 import { skillInvocationDiagnostics } from '../output/skill-invocation-notices.js';
 import { HOST_PERMISSION_ADDITIONAL_IMPACT, isDeliveryNoticeCode, projectComponentDelivery, projectComponentGap, type ComponentDelivery } from '../output/component-delivery.js';
 import { SKILL_INVOCATION_NOTICE } from '../utils/skill-invocation-warning.js';
@@ -275,7 +275,7 @@ export function receiptResult(command: PublicResultCommandId, data: LifecycleDat
     && target.satisfaction !== 'not-applicable');
   const status = receipt.ok ? 'success' : changed || completedOutput ? 'partial' : 'blocked';
   const result = commandResult(command, data, { status,
-    diagnostics: [...new Map(preferLocatedOwnershipConflicts(diagnostics).map((entry) => [JSON.stringify(entry), entry])).values()] });
+    diagnostics: uniqueLifecycleDiagnostics(preferLocatedOwnershipConflicts(diagnostics)) });
   if (data.request.mode === 'outputs-only') result.diagnostics.push(publicDiagnostic('outputsRetainedRequirements', undefined, 'info'));
   result.nextActions = projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt, { diagnostics: result.diagnostics,
     includeDeploymentExclusions: data.request.mode === 'apply' && (command === 'plugin.install' || command === 'plugin.sync'),

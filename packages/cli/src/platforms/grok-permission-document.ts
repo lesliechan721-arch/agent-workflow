@@ -1,4 +1,5 @@
-import { getStaticTOMLValue, parseTOML, type AST } from 'toml-eslint-parser';
+import { getStaticTOMLValue, type AST } from 'toml-eslint-parser';
+import { hostConfigError, parseHostToml } from './host-config-slots.js';
 import { identityDigest } from './identity.js';
 import type { HostPermissionRule } from './host-permission-policy.js';
 import { isGrokPermission } from './grok-permissions.js';
@@ -21,11 +22,15 @@ function permissionEntry(value: unknown): unknown {
   return value;
 }
 
+function invalid(): Error {
+  return hostConfigError(new Error('grokPermissionConfigInvalid'), 'hostConfigSchemaInvalid');
+}
+
 function compactRules(permission: Record<string, unknown> | undefined): HostPermissionRule[] {
   return actions.flatMap((effect) => {
     const list = permission?.[effect];
     if (list === undefined) return [];
-    if (!Array.isArray(list) || list.some((entry) => typeof entry !== 'string')) throw new Error('grokPermissionConfigInvalid');
+    if (!Array.isArray(list) || list.some((entry) => typeof entry !== 'string')) throw invalid();
     return list.flatMap((entry: string) => {
       const pattern = /^([^()]+)(?:\(([\s\S]*)\))?$/u.exec(entry.trim());
       return pattern && (shellTool.test(pattern[1]!) || pattern[0] === '*')
@@ -55,17 +60,22 @@ function applyEdits(source: string, edits: Edit[]): string {
 }
 
 function parseDocument(source: string) {
-  const ast = parseTOML(source);
+  const ast = parseHostToml(source, 'Unable to parse Grok config TOML. Check the file syntax.');
   const config = object(getStaticTOMLValue(ast));
   const permission = object(config?.permission);
-  if (config?.permission !== undefined && !permission) throw new Error('grokPermissionConfigInvalid');
+  if (config?.permission !== undefined && !permission) throw invalid();
   const rules = permission?.rules ?? [];
-  if (!Array.isArray(rules) || rules.some((entry) => !object(entry))) throw new Error('grokPermissionConfigInvalid');
-  return { ast, permissions: rules.map(permissionEntry), compactRules: compactRules(permission) };
+  if (!Array.isArray(rules) || rules.some((entry) => !object(entry))) throw invalid();
+  return { ast, plugins: config?.plugins, permissions: rules.map(permissionEntry), compactRules: compactRules(permission) };
 }
 
-export function parseGrokPermissionDocument(source: string): PermissionDocument & { compactRules: unknown[] } {
-  const { ast, permissions, compactRules: compact } = parseDocument(source);
+export function parseGrokPermissionDocument(source: string, options?: { validatePlugins: boolean }): PermissionDocument & { compactRules: unknown[] } {
+  const { ast, plugins, permissions, compactRules: compact } = parseDocument(source);
+  if (options?.validatePlugins && plugins !== undefined) {
+    const section = object(plugins);
+    if (!section || [section.enabled, section.disabled].some((value) =>
+      value !== undefined && (!Array.isArray(value) || value.some((item) => typeof item !== 'string')))) throw invalid();
+  }
   const root = ast.body[0]!.body;
   const rootEntries = root.filter((entry): entry is AST.TOMLKeyValue => entry.type === 'TOMLKeyValue');
   const tables = root.filter((entry): entry is AST.TOMLTable => entry.type === 'TOMLTable');

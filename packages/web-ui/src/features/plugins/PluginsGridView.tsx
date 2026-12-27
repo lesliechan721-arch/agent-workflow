@@ -5,6 +5,9 @@ import { formatOriginalLanguageNote, getMessages, shouldShowOriginalLanguageNote
 import type { ActiveWorkContextRef, Diagnostic, UiLocale } from '../../types.ts';
 import { runWithConcurrencyLimit } from '../../utils/concurrency.ts';
 import { categories, type PluginSummaryView } from '../../utils/pluginStatus.ts';
+import { hostConfigFile, hostConfigFiles } from '../../utils/hostConfig.js';
+import { HostConfigRecoveryCard } from '../lifecycle/HostConfigRecoveryCard.js';
+import type { PendingOperationSpec } from '../lifecycle/OperationProgressModal.js';
 import { Diagnostics, TechnicalDetails } from '../lifecycle/OperationFeedback.tsx';
 import { GlobalDependencyGraph } from './GlobalDependencyGraph.tsx';
 import styles from './PluginsGridView.module.css';
@@ -23,6 +26,7 @@ interface GridProps {
   statusDiagnostics?: readonly Diagnostic[];
   onRefreshStatus?: () => void;
   onOpenDetail: (summary: PluginSummaryView, destination: PluginDestination) => void;
+  onOperation: (operation: PendingOperationSpec) => void;
   onSyncAll: () => void;
   onCheckUpdates: () => void;
   checking?: boolean;
@@ -53,7 +57,7 @@ type Dimension = 'status' | 'category' | 'location' | 'source';
 
 export function PluginsGridView({
   locale, apiClient, activeContext, project, summaries, loading, loadError, hasNoTargets,
-  statusUnreadable, statusDiagnostics = [], onRefreshStatus, onOpenDetail, onSyncAll,
+  statusUnreadable, statusDiagnostics = [], onRefreshStatus, onOpenDetail, onSyncAll, onOperation,
   onCheckUpdates, checking, updates, onGoAgents,
 }: GridProps) {
   const m = getMessages(locale);
@@ -178,10 +182,13 @@ export function PluginsGridView({
         </button>
       </div>
     </header>
+    {hostConfigFiles(statusDiagnostics, summaries.flatMap(s => s.targetResults)).map(file =>
+      <HostConfigRecoveryCard key={file.key} file={file} locale={locale} activeContext={activeContext}
+        apiClient={apiClient} onOperation={onOperation} />)}
     {updates}
     {(statusUnreadable || loadError) && <div className="notice-line notice-line-warn" role="alert">
       <div className="notice-line-text">{loadError ? loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed : m.noticeStatusUnknown}
-        <Diagnostics items={statusDiagnostics} locale={locale} />
+        <Diagnostics items={statusDiagnostics.filter(d => !hostConfigFile(d))} locale={locale} />
         {!!statusDiagnostics.length && <TechnicalDetails value={statusDiagnostics} locale={locale} />}
       </div>
       <button type="button" className="notice-action" onClick={onRefreshStatus}>{m.refresh}</button>

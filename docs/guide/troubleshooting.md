@@ -191,7 +191,16 @@ AW 严格区分**公开恢复状态回执**与**底层放置事实**两层模型
      aw plugin status --context project --verbose
      ```
    - 若因缺少 capability 依赖：检查是否需升级 AW CLI。
-   - 若因配置值非法：根据报错修正配置（`aw plugin config set`）。
+   - 若插件配置值非法，根据报错用 `aw plugin config set` 修正。
+   - 若出现 `hostConfigInvalid`，先看 `Location` 中的文件路径和行列号。要保留当前设置，可以在外部编辑器修好后再查状态。全局和项目文件同时损坏时，按每条诊断的实际范围分别处理。
+   - 若准备重置，先关闭正在写该文件的编辑器，再预览影响。以当前项目的 Codex 为例，核对路径和备份提示后再执行第二条命令。
+     ```bash
+     aw target recover-config codex --scope project --apply --dry-run
+     aw target recover-config codex --scope project --apply --yes
+     ```
+     全局文件使用 `--scope user`，会影响这台机器上当前用户的所有项目。相对路径的 Pi 全局配置若是在项目中发现，保留 `--context project` 并用 `--expected-path` 核对诊断中的绝对路径。Grok 项目须先在宿主中确认授信。
+   - 记下 `Backup` 路径，按需从备份拷回自定义设置、手工权限或 Pi 默认信任设置。AW 只重建自己管理的条目。备份可能含密钥，请妥善保管。若只显示 `Retained copy`，先将该副本复制到安全位置并核对内容。
+   - 若文件在恢复时发生变化，先比较原位置与备份。若隔离成功但同步未完成，先用 `aw plugin status --context project`（全局用 `user`）复查，再按回执给出的插件名单预览和确认同步。无需再次重置。
 4. **针对 `unconfirmed` / `unknown`**：
    - 检查现场详细诊断输出：
      ```bash

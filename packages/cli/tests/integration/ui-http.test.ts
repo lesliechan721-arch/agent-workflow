@@ -696,3 +696,145 @@ it('previews exclusions and atomic layer changes, streams every operation and pu
     expect((await stream(packageSync, {}, 'command-package')).result.command).toBe('command.package.sync');
   } finally { await stop(); }
 }, 45000);
+
+const recover = '/api/targets/host-config/recover';
+const reveal = '/api/targets/host-config/reveal-folder';
+
+it('authenticates exact host config routes and rejects ambiguous slots, contexts and assertions', async () => {
+  const projectRoot = path.resolve('startup');
+  await fs.mkdir(path.join(projectRoot, '.git'), { recursive: true });
+  const { api, stop } = await launch(['--no-open', '--cwd', projectRoot]);
+  const user = { scope: 'user', target: 'codex' };
+  const project = { scope: 'project', target: 'codex', projectRoot };
+  const invalid = { status: 400, text: '{"code":"invalidRequest"}' };
+  try {
+    for (const route of [recover, recover + '/preview', reveal]) {
+      expect((await api(route, 'POST', project, { Authorization: '' })).status).toBe(401);
+      expect((await api(route, 'POST', project, { Origin: 'null' })).status).toBe(403);
+      expect((await api(route)).status).toBe(404);
+      expect((await api(route + '/extra', 'POST', project)).status).toBe(404);
+      for (const body of [
+        { target: 'codex' }, { ...user, target: 'generic' }, { ...user, target: 'unknown' },
+        { ...project, target: 'antigravity' }, { ...user, scope: 'local' }, { ...user, context: null },
+        { ...project, projectRoot: undefined }, { ...project, context: 'user' }, { ...user, context: 'project' },
+        { ...user, projectRoot }, { ...user, projectRoot, context: 'user' }, { ...project, path: projectRoot },
+        ...['', '--yes', 'C:relative', '\\root-relative', '/bad\0path', false].map(expectedPath => ({ ...user, expectedPath })),
+      ]) expect(await api(route, 'POST', body), JSON.stringify({ route, body })).toMatchObject(invalid);
+      for (const scope of ['project', 'user']) {
+        const body = { ...project, scope, context: 'project', projectRoot: path.join(projectRoot, '.git') };
+        expect(await api(route, 'POST', body)).toMatchObject({ status: 400, text: '{"code":"projectRootUnavailable"}' });
+      }
+    }
+    expect(await api(recover + '/preview', 'POST', { ...user, yes: true })).toMatchObject(invalid);
+    for (const extra of [{ yes: false }, { apply: true }, { scriptTimeoutMs: 5000 }]) {
+      expect(await api(reveal, 'POST', { ...user, ...extra })).toMatchObject(invalid);
+    }
+    for (const extra of [{ yes: 'true' }, { apply: 1 }, { scriptTimeoutMs: -1 }]) {
+      expect(await api(recover, 'POST', { ...user, ...extra })).toMatchObject(invalid);
+    }
+  } finally { await stop(); }
+});
+
+it('binds all host config actions to the same relative Pi user root and blocks stale paths', async () => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const projectRoot = path.resolve('project');
+  const relative = 'pi agent';
+  const expectedPath = path.join(projectRoot, relative, 'settings.json');
+  const neutralPath = path.join(layout.awHomeDir, 'runtime', 'user', relative, 'settings.json');
+  const secret = 'private-config-fragment';
+  await fs.mkdir(path.join(projectRoot, '.git'), { recursive: true });
+  for (const file of [expectedPath, neutralPath]) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, secret);
+  }
+  const spawnLauncher = vi.fn(() => {
+    const child = Object.assign(new EventEmitter(), { kill: vi.fn() });
+    queueMicrotask(() => child.emit('close', 0));
+    return child;
+  });
+  const session = await startUiServer({ cwd: layout.fixtureCwd, port: 0, version: '1', spawnLauncher,
+    env: { ...env, DISPLAY: ':0', PI_CODING_AGENT_DIR: relative } });
+  const api = client(new URL(session.url));
+  const user = { target: 'pi', scope: 'user' };
+  const body = { ...user, context: 'project', projectRoot, expectedPath };
+  const stale = { ...body, expectedPath: neutralPath };
+  try {
+    expect(await api(reveal, 'POST', stale)).toMatchObject({ status: 409, text: '{"code":"hostConfigPathMismatch"}' });
+    expect(spawnLauncher).not.toHaveBeenCalled();
+    for (const request of [body, { ...user, expectedPath: neutralPath }]) {
+      const response = await api(reveal, 'POST', request);
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.text)).toEqual({ opened: true,
+        path: process.platform === 'linux' ? path.dirname(request.expectedPath) : request.expectedPath });
+      const preview = await api(recover + '/preview', 'POST', { ...request, apply: true }, ndjson);
+      expect(preview.text).not.toContain(secret);
+      expect(JSON.parse(preview.text)).toMatchObject({ exitCode: 0, result: { status: 'success',
+        data: { dryRun: true, applyRequested: true, slotStatus: 'corrupted', slotPath: request.expectedPath } } });
+    }
+    expect(spawnLauncher).toHaveBeenCalledTimes(2);
+    for (const route of [recover + '/preview', recover]) {
+      const response = await api(route, 'POST', { ...stale, yes: route === recover });
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.text)).toMatchObject({ exitCode: 3, result: { status: 'blocked',
+        diagnostics: [{ code: 'hostConfigPathMismatch' }], data: { slotPath: expectedPath } } });
+    }
+    const result = await api(recover, 'POST', { ...body, yes: true });
+    expect(result.text).not.toContain(secret);
+    expect(JSON.parse(result.text)).toMatchObject({ exitCode: 0, result: { data: {
+      scope: 'user', slotPath: expectedPath, quarantineStatus: 'succeeded',
+    } } });
+    expect(existsSync(expectedPath)).toBe(false);
+    expect(await fs.readFile(neutralPath, 'utf8')).toBe(secret);
+  } finally {
+    await api('/api/session/shutdown', 'POST');
+    await session.closed;
+  }
+}, 20000);
+
+it('streams host config recovery and drains the guarded project write during shutdown', async () => {
+  const projectRoot = path.resolve('selected');
+  const expectedPath = path.join(projectRoot, '.codex', 'config.toml');
+  await fs.mkdir(path.join(projectRoot, '.git'), { recursive: true });
+  await fs.mkdir(path.dirname(expectedPath));
+  const secret = 'broken[private-content';
+  await fs.writeFile(expectedPath, secret);
+  const { url, api, done } = await launch(['--no-open']);
+  const body = { target: 'codex', scope: 'project', projectRoot, expectedPath };
+  try {
+    const lines: string[] = [];
+    await withAwHomeMutationLock({ action: async () => {
+      const req = request(new URL(recover, url), { method: 'POST', headers: {
+        ...ndjson, Authorization: 'Bearer ' + url.hash.slice(7), 'Content-Type': 'application/json',
+      }, signal: AbortSignal.timeout(15000) });
+      const response = once(req, 'response');
+      req.end(JSON.stringify({ ...body, yes: true, scriptTimeoutMs: 5000 }));
+      const [res] = await response;
+      expect(res.headers['content-type']).toContain('application/x-ndjson');
+      const frames = createInterface({ input: res });
+      frames.on('line', line => lines.push(line));
+      await vi.waitFor(() => expect(lines.length).toBeGreaterThan(0), { timeout: 6000 });
+      expect(JSON.parse(lines[0])).toMatchObject({ event: 'progress', operationKind: 'target', stage: 'preflight' });
+      expect(await api(recover, 'POST', body)).toMatchObject({ status: 409, text: '{"code":"writeInProgress"}' });
+      expect(await api('/api/targets', 'POST', {})).toMatchObject({ status: 409, text: '{"code":"writeInProgress"}' });
+      const preview = await api(recover + '/preview', 'POST', body);
+      expect(JSON.parse(preview.text)).toMatchObject({ result: { data: { dryRun: true, slotPath: expectedPath } } });
+      expect(JSON.parse((await api('/api/session/shutdown', 'POST')).text)).toEqual({ accepted: true, waitingForWrite: true });
+      expect((await api('/api/bootstrap')).status).toBe(503);
+    } });
+    expect((await done).exitCode).toBe(0);
+    await vi.waitFor(() => expect(JSON.parse(lines.at(-1)!).event).toBe('result'));
+    expect(lines.join('')).not.toContain(secret);
+    const frames = lines.map(line => JSON.parse(line));
+    const terminal = frames.pop();
+    expect(terminal).toMatchObject({ receipt: { exitCode: 0, result: { command: 'target.recover-config',
+      status: 'success', data: { slotPath: expectedPath, quarantineStatus: 'succeeded' } } } });
+    const { operationId, backupPath } = terminal.receipt.result.data;
+    expect(frames).toContainEqual(expect.objectContaining({ event: 'progress', operationId,
+      stage: 'config-write', detailKey: 'host-config-quarantine', status: 'done' }));
+    expect(await fs.readFile(backupPath, 'utf8')).toBe(secret);
+    expect(existsSync(expectedPath)).toBe(false);
+  } finally {
+    await api('/api/session/shutdown', 'POST').catch(() => {});
+    await done;
+  }
+}, 20000);
