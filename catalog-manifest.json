@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.176",
+  "catalogVersion": "0.1.0-beta.177",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "5fde18c31b0e2de42fbcd10da14c3a029f0468cc"
+    "sourceHead": "d44707232445025bb9de0e9ea1fab871188d7646"
   },
   "entries": [
     {
@@ -297,7 +297,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.51",
+      "version": "0.1.0-beta.52",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -313,9 +313,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:8fe8b3fb35ee38855da5a7bab73f17cd132824b6508b8239cbf183a73cea8f99",
-      "manifestDigest": "sha256:3116e0c0afc2b6ae14d1a1873b0d87d967126f12a56453387e4dbd579776b668",
-      "contentDigest": "sha256:416fffb710d3dcee0df7b107f1c046123a097698a5666c161f45c03b3e733f1d"
+      "artifactDigest": "sha256:0277eefe387543f5c8014b85f034bc48567637d5f7e80e59f95e4dffb31f90e0",
+      "manifestDigest": "sha256:f180ec17b94d1ba006e8a441ebd3a9eeda5a8a600bbe33bbd654c165ea4bc6b5",
+      "contentDigest": "sha256:f5563a7c2bafacbf428800c0c8dd62ca413d6c1d4e448a1b5462353cc4ff69df"
     },
     {
       "name": "agent-subagent",
@@ -518,7 +518,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.27",
+      "version": "0.1.0-beta.28",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -536,9 +536,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:1d3eb8cbf08375f4c6c9610484a5de111a654fa706e037c25002291bd3fd72d3",
-      "manifestDigest": "sha256:482a5b995b38048aa9959a509b5d830c79b501a59fb2ba9aea362754e470b23f",
-      "contentDigest": "sha256:2e3a7a71a86ed966665151ceb5120b3cf54b11909bbd1210e1b35825914f8a0d"
+      "artifactDigest": "sha256:62398bcdd17098c60ba73de721f9cd8c2015053a2166efe3cff108d88935a4be",
+      "manifestDigest": "sha256:7454bc57066e408756fe5d2fc83abf3e1d0055b8fc021e1b4bda1cc29175b63a",
+      "contentDigest": "sha256:c209168718f74b9e456ac0ef77898952993b10d619f5dd4a5ab4ce27d071d4ed"
     },
     {
       "name": "browser-use",
