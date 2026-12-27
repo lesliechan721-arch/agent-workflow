@@ -14,7 +14,7 @@ metadata:
 
 {{aw.include:core-rules}}
 - **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义机械修正的 Agent-Facing 内容（指令、触发 `description`、工具/参数启用条件或示例、路由/门禁、跨 Skill 边界/引用，以及裁决用 Eval 用例/fixture/Oracle，如 `cases.json`）哪怕只有 1 行也不豁免。界内非阻塞微修按同文 Phase 4.3 判定并复验。
-- **延后线索与旧债**：常规**开发**启动零读取 `.dev-workflows/backlog.md`。仅在写入型收口发现实证跨范围/延后线索（本入口启用免确认直记，无发现静默）或点名卡片 `ID` 时，按 `references/feedback-backlog.md` 处理（需仓库复盘切 `playbooks/retro.md`）。
+- **延后线索与旧债**。常规开发启动不读 `.dev-workflows/backlog.md`。写入型开发交付收口（显式审批路线除外）有实证跨范围或延后线索时，回复前先读 `references/feedback-backlog.md` 判权去重，符合条件免确认直记并附 ⚡/📦 回执，否则询问。无发现静默，需仓库复盘切 `playbooks/retro.md`。
 
 {{aw.include:decision-gate}}
 

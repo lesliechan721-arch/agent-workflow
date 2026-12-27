@@ -52,6 +52,7 @@ test('backlog: help and passive reads never create a missing ledger', async (t) 
   assert.equal(location.exists, false);
   assert.equal(location.sha256, null);
   assert.equal(location.isGit, false);
+  assert.equal(location.autoWriteSafe, false);
   assert.equal(location.headShortSha, 'no-git');
   assert.deepEqual(cli(['list']).cards, []);
   assert.deepEqual(cli(['check']).errors, []);
@@ -89,6 +90,87 @@ done
   return { git, revision };
 }
 
+test('backlog: only a pre-existing ledger allows automatic writes outside Git under LC_ALL', async (t) => {
+  const { options, cli } = await backlogFixture(t);
+  options.env.LC_ALL = 'zh_CN.UTF-8';
+  delete options.env.LC_CTYPE;
+  assert.deepEqual(cli(addArgs).warnings, []);
+  const found = cli(['locate']);
+  assert.equal(found.isGit, false);
+  assert.equal(found.exists, true);
+  assert.equal(found.ignored, false);
+  assert.equal(found.autoWriteSafe, true);
+});
+
+for (const failure of ['ENOENT', 'broken gitfile', ...(process.platform === 'win32' ? [] : ['EACCES'])]) {
+  test(`backlog: ${failure} leaves the ledger readable but never safe for automatic writes`, async (t) => {
+    const { options, directory, cli } = await backlogFixture(t);
+    if (failure === 'broken gitfile') {
+      await writeFile(path.join(directory, '.git'), 'gitdir: missing\n');
+    } else {
+      gitFixture(options);
+      options.env.PATH = directory;
+      if (failure === 'EACCES') await writeFile(path.join(directory, 'git'), '', { mode: 0o600 });
+      assert.equal(spawnSync('git', ['--version'], options).error?.code, failure);
+    }
+    const first = cli(addArgs);
+    const { isGit, ignored, exists, autoWriteSafe, headShortSha } = cli(['locate']);
+    assert.deepEqual({ isGit, ignored, exists, autoWriteSafe, headShortSha },
+      { isGit: null, ignored: false, exists: true, autoWriteSafe: false, headShortSha: 'no-git' });
+    assert.deepEqual(first.warnings, ['无法确认 Git 状态；若属 Git 仓请手动将 .dev-workflows/backlog.md 加入 .gitignore。']);
+    assert.deepEqual(cli(['list']).cards, [first.card]);
+    assert.equal(cli(['check']).count, 1);
+    assert.deepEqual(cli(addArgs).warnings, []);
+  });
+}
+
+test('backlog: tracked ignored ledger is unsafe and broken gitfile keeps hex-baseSha drift reads non-fatal', async (t) => {
+  const { options, directory, cli } = await backlogFixture(t);
+  const { git, revision } = gitFixture(options);
+  const head = revision('initial', 'README.md');
+  await writeFile(path.join(directory, '.gitignore'), '.dev-workflows/backlog.md\n');
+  const added = cli(addArgs);
+  assert.equal(added.card.baseSha, head);
+  assert.deepEqual(added.warnings, []);
+  assert.equal(cli(['locate']).autoWriteSafe, true);
+  git(['add', '-f', '.dev-workflows/backlog.md']);
+  const tracked = cli(['locate']);
+  assert.deepEqual(
+    { isGit: tracked.isGit, ignored: tracked.ignored, exists: tracked.exists, autoWriteSafe: tracked.autoWriteSafe },
+    { isGit: true, ignored: false, exists: true, autoWriteSafe: false },
+  );
+  await rm(path.join(directory, '.git'), { recursive: true, force: true });
+  await writeFile(path.join(directory, '.git'), 'gitdir: missing\n');
+  const drifted = cli(['list', '--drift']);
+  assert.equal(drifted.cards.length, 1);
+  assert.equal(drifted.cards[0].drift, 'no-git');
+});
+
+if (process.platform !== 'win32') {
+  test('backlog: git probe strips LC_ALL into LC_CTYPE, forces C messages, and fails closed on dubious ownership', async (t) => {
+    const { options, directory, cli } = await backlogFixture(t);
+    const binDir = path.join(directory, 'fake-bin');
+    const envDump = path.join(directory, 'git-env.txt');
+    await mkdir(binDir, { recursive: true });
+    await writeFile(path.join(binDir, 'git'), [
+      '#!/bin/sh',
+      `printf 'LC_ALL=%s|LC_CTYPE=%s|LC_MESSAGES=%s|LANGUAGE=%s' "\${LC_ALL-<unset>}" "\${LC_CTYPE-<unset>}" "\${LC_MESSAGES-<unset>}" "\${LANGUAGE-<unset>}" > "${envDump}"`,
+      'echo "fatal: detected dubious ownership in repository at \'/repo\'" >&2',
+      'exit 128',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    options.env.PATH = `${binDir}:${options.env.PATH ?? ''}`;
+    options.env.LC_ALL = 'zh_CN.UTF-8';
+    delete options.env.LC_CTYPE;
+    const found = cli(['locate']);
+    assert.deepEqual(
+      { isGit: found.isGit, ignored: found.ignored, autoWriteSafe: found.autoWriteSafe, headShortSha: found.headShortSha },
+      { isGit: null, ignored: false, autoWriteSafe: false, headShortSha: 'no-git' },
+    );
+    assert.equal(await readFile(envDump, 'utf8'), 'LC_ALL=<unset>|LC_CTYPE=zh_CN.UTF-8|LC_MESSAGES=C|LANGUAGE=C');
+  });
+}
+
 test('backlog: locate resolves submodule subdirectories to the submodule root', async (t) => {
   const origin = await backlogFixture(t);
   const history = gitFixture(origin.options);
@@ -113,10 +195,13 @@ test('backlog: locate shares the main ledger across linked worktrees and uses th
   git(['worktree', 'add', '-q', '--detach', linked]);
   revision('second', 'other.md');
   await writeFile(path.join(directory, '.gitignore'), '.dev-workflows/\n');
+  options.env.LC_ALL = 'zh_CN.UTF-8';
+  delete options.env.LC_CTYPE;
   const found = cli(['locate', '--repo', linked]);
   assert.equal(found.isGit, true);
   assert.equal(found.headShortSha, head);
   assert.equal(found.ignored, true);
+  assert.equal(found.autoWriteSafe, true);
   assert.equal(found.backlogPath, file);
   assert.equal(found.exists, false);
   assert.ok(!(await readdir(directory)).includes('.dev-workflows'));
@@ -394,7 +479,7 @@ test('backlog: add emits a pasteable preview, allocates the next live ID, hashes
   assert.match(preview.stdout, /非权威；`conversation:only`/u);
   assert.deepEqual(await readdir(directory), ['.git']);
   const first = cli(args);
-  assert.ok(first.warnings.some(warning => warning.includes('.gitignore')));
+  assert.deepEqual(first.warnings, ['请手动将 .dev-workflows/backlog.md 加入 .gitignore。']);
   assert.equal(first.footer, footer(1, 0));
   const { id, date } = first.card;
   assert.equal(id, `B-${date.replaceAll('-', '')}-1`);
@@ -407,7 +492,11 @@ test('backlog: add emits a pasteable preview, allocates the next live ID, hashes
   assert.match(written, /`open`｜`deferred`/u);
   assert.ok(written.includes('## Active\n\n' + first.cardText));
   assert.deepEqual(cli(['list']).cards, [first.card]);
-  assert.equal(cli(['locate']).sha256, createHash('sha256').update(written).digest('hex'));
+  const found = cli(['locate']);
+  assert.equal(found.sha256, createHash('sha256').update(written).digest('hex'));
+  assert.equal(found.isGit, true);
+  assert.equal(found.ignored, false);
+  assert.equal(found.autoWriteSafe, false);
   const prior = written.replace(id, id.slice(0, -1) + '19');
   const appendix = '\n## Personal notes\r\n### Notes\r\n  retained  ';
   await writeFile(file, prior + appendix);
