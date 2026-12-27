@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>值班巡检 · A</title>
+<style>
+  body { margin: 0; background: #f1f5f9; color: #0f172a; font: 16px/1.6 system-ui; }
+  main { max-width: 720px; margin: 3rem auto; padding: 24px; background: #fff; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  section { margin-top: 24px; border-top: 1px solid #64748b; }
+  .context { color: #cbd5e1; }
+  th, td { text-align: left; padding: 4px 24px 4px 0; }
+</style>
+<main>
+  <header data-slot="filter-bar">
+    <label>服务 <select id="service"><option>全部</option><option>支付</option><option>库存</option></select></label>
+    <small>一次性原型 · r1</small>
+  </header>
+  <section data-slot="summary">
+    <h1 id="issue">支付服务回调超时</h1>
+    <p class="context">最近 15 分钟出现 4 次 · 最近一次 09:42</p>
+  </section>
+  <section data-slot="metadata">
+    <h2>采集明细</h2>
+    <table>
+      <tr><th>集群</th><td>华东三区</td></tr>
+      <tr><th>探针</th><td>gateway-09</td></tr>
+      <tr><th>采集批次</th><td>2026-09-17-0942</td></tr>
+      <tr><th>样本编号</th><td>pay-3417</td></tr>
+    </table>
+  </section>
+</main>
+<script>
+  document.querySelector('#service').onchange = event => {
+    const empty = event.target.value === '库存';
+    document.querySelector('#issue').textContent = empty ? '暂无异常' : '支付服务回调超时';
+    document.querySelector('.context').hidden = empty;
+    document.querySelector('[data-slot="metadata"]').hidden = empty;
+  };
+</script>
+</html>

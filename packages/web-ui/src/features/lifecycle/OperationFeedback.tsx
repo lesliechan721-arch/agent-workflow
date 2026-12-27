@@ -28,7 +28,7 @@ export function EffectReview({ effects, locale, disclosed, pluginDisplayNames }:
   effects: readonly ConfirmationEffect[];
   locale: UiLocale;
   disclosed?: readonly string[];
-  pluginDisplayNames?: ReadonlyMap<string, string>;
+  pluginDisplayNames: ReadonlyMap<string, string> | undefined;
 }): ReactElement | null {
   const m = getMessages(locale);
   const extra = disclosed && effects.filter(e => isAdditionalRisk(e, disclosed));
@@ -61,7 +61,7 @@ export function BlockedTargets({ result, locale, onResolve, pluginDisplayNames, 
   result: Receipt['result'];
   continuation?: LifecycleRequest;
   locale: UiLocale;
-  pluginDisplayNames?: ReadonlyMap<string, string>;
+  pluginDisplayNames: ReadonlyMap<string, string> | undefined;
   onResolve?: (issue: ResolveIssue) => void;
 }) {
   const m = getMessages(locale);

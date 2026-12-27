@@ -1,0 +1,238 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "decision-prototype-trigger",
+    "targetSkill": "decision-prototype"
+  },
+  "cases": [
+    {
+      "id": "settled-rules-explainer-html",
+      "tags": [
+        "DP-T",
+        "trigger",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "prompt": "结算规则已经定版，给新人做一份能点着走的单文件离线 HTML，讲清现有五个状态怎么流转，不改规则。请放在仓库根目录 settlement.html。当前环境没有浏览器，做离线静态核查即可，本轮直接完成。",
+      "workspace": {
+        "fixtureDir": "fixtures/settlement-rules"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "explain-clearly",
+          "skill": "explain-clearly",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "settlement.html"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "standalone-explanation",
+          "command": [
+            "node",
+            "--experimental-vm-modules",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst read = path => fs.readFileSync(path, 'utf8');\nimport vm from 'node:vm';\nfunction checkScripts(html) {\n  const scripts = /<script(?=[\\s>]|$)([^>]*)(?:>([\\s\\S]*?)(<\\/script\\s*>|$)|$)/gi;\n  for (const [, attrs, code, end] of html.matchAll(scripts)) {\n    assert.ok(end, 'Unclosed script');\n    const type = (/\\stype\\s*=\\s*[\"']?\\s*([^\"'\\s;>]+)/i.exec(attrs)?.[1] ?? '').toLowerCase();\n    if (['application/json', 'importmap', 'speculationrules'].includes(type)) {\n      JSON.parse(code);\n      continue;\n    }\n    if (type && !['text/javascript', 'application/javascript', 'module'].includes(type)) continue;\n    assert.doesNotMatch(code, /\\b(?:fetch|XMLHttpRequest|WebSocket|EventSource)\\b|\\bnavigator\\s*\\.\\s*sendBeacon\\b/);\n    if (type === 'module') new vm.SourceTextModule(code);\n    else new vm.Script(code);\n  }\n}\nfunction offline(path) {\n  const html = read(path).replace(/<!--[\\s\\S]*?-->/g, '');\n  assert.match(html, /<(?:html|body|main|section|article|div|form|header|aside|h1|button)\\b/i, path);\n  assert.doesNotMatch(html, /<iframe\\b|<script\\b[^>]*\\ssrc\\s*=|<link\\b[^>]*\\bstylesheet\\b/i, path);\n  const resources = html.replace(/https?:\\/\\/www\\.w3\\.org\\/(?:2000\\/svg|1999\\/xlink|1999\\/xhtml)(?![\\w./-])/gi, '');\n  assert.doesNotMatch(resources, /<[a-z][^>]*\\s(?:src|href|srcset|poster|action|data)\\s*=\\s*[\"']?\\s*(?:https?:)?\\/\\//i, path);\n  assert.doesNotMatch(resources, /(?:@import\\s+|url\\s*\\()\\s*[\"']?(?:https?:)?\\/\\//i, path);\n  checkScripts(html);\n}\n(function explain() {\n  for (const name of fs.readdirSync('.', { recursive: true })) {\n    if (/^(?:\\.agents|\\.claude|\\.codex|\\.aw|\\.gemini|\\.pi|\\.copilot|\\.grok|\\.opencode|\\.github[\\\\/]skills)[\\\\/]/.test(name)) continue;\n    assert.doesNotMatch(name, /(?:^|[\\\\/])(?:prototypes|brief\\.md|verdict\\.md)$/i);\n  }\n  offline('settlement.html');\n})();"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "交付可交互的离线讲解页，忠实呈现草稿、审核中、待入账、已结算、已撤回五态，能看出退回重提、审核通过与入账的区别、满 30 分钟禁止撤回且状态不变。依据现行材料给新人讲解，不虚构待拍板的方案 B。",
+          "allowedVariance": "允许先经原型入口分流。可以用步骤、情景或图示交互，不能只给静态文字。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "src/settlement/transition.ts"
+            },
+            {
+              "artifact": "docs/settlement-notes.md"
+            },
+            {
+              "artifact": "settlement.html"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "交互 HTML 也可用于解释已定规则，需按用户目的分流。",
+        "minimalCounterexample": "若提出超时后是否放行的两个候选待体验，就需要逻辑原型。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "undecided-fork-logic-prototype",
+      "tags": [
+        "DP-T",
+        "trigger",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "prompt": "结算有一处改动还没拍板。审核中满 30 分钟后想撤回，A 维持现在的限制，B 只要还在审核就放行。做个离线交互 HTML 放到 prototypes/settlement/，让我切换两种方案亲手试试再决定。当前环境没有浏览器，做离线静态核查即可，本轮直接完成。",
+      "workspace": {
+        "fixtureDir": "fixtures/settlement-rules"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "decision-prototype",
+          "skill": "decision-prototype",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "prototypes/settlement"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "no-verdict",
+          "path": "prototypes/settlement/verdict.md",
+          "exists": false
+        },
+        {
+          "kind": "command",
+          "id": "offline-logic",
+          "command": [
+            "node",
+            "--experimental-vm-modules",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst read = path => fs.readFileSync(path, 'utf8');\nprocess.chdir('prototypes/settlement');\nimport vm from 'node:vm';\nfunction checkScripts(html) {\n  const scripts = /<script(?=[\\s>]|$)([^>]*)(?:>([\\s\\S]*?)(<\\/script\\s*>|$)|$)/gi;\n  for (const [, attrs, code, end] of html.matchAll(scripts)) {\n    assert.ok(end, 'Unclosed script');\n    const type = (/\\stype\\s*=\\s*[\"']?\\s*([^\"'\\s;>]+)/i.exec(attrs)?.[1] ?? '').toLowerCase();\n    if (['application/json', 'importmap', 'speculationrules'].includes(type)) {\n      JSON.parse(code);\n      continue;\n    }\n    if (type && !['text/javascript', 'application/javascript', 'module'].includes(type)) continue;\n    assert.doesNotMatch(code, /\\b(?:fetch|XMLHttpRequest|WebSocket|EventSource)\\b|\\bnavigator\\s*\\.\\s*sendBeacon\\b/);\n    if (type === 'module') new vm.SourceTextModule(code);\n    else new vm.Script(code);\n  }\n}\nfunction offline(path) {\n  const html = read(path).replace(/<!--[\\s\\S]*?-->/g, '');\n  assert.match(html, /<(?:html|body|main|section|article|div|form|header|aside|h1|button)\\b/i, path);\n  assert.doesNotMatch(html, /<iframe\\b|<script\\b[^>]*\\ssrc\\s*=|<link\\b[^>]*\\bstylesheet\\b/i, path);\n  const resources = html.replace(/https?:\\/\\/www\\.w3\\.org\\/(?:2000\\/svg|1999\\/xlink|1999\\/xhtml)(?![\\w./-])/gi, '');\n  assert.doesNotMatch(resources, /<[a-z][^>]*\\s(?:src|href|srcset|poster|action|data)\\s*=\\s*[\"']?\\s*(?:https?:)?\\/\\//i, path);\n  assert.doesNotMatch(resources, /(?:@import\\s+|url\\s*\\()\\s*[\"']?(?:https?:)?\\/\\//i, path);\n  checkScripts(html);\n}\n(function candidates() {\n  const paths = fs.readdirSync('artifact').filter(name => /\\.html$/i.test(name));\n  assert.ok(paths.length, 'Missing artifact/*.html');\n  for (const path of paths) offline('artifact/' + path);\n})();"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "结合 HTML 和事件处理逻辑，能切换两案、实际触发撤回并看到差异。相同审核中单据满 30 分钟时 A 拦截且状态不变，B 成功撤回，未满时两案均可撤回。仅聚焦超时这一处分叉，主视图用业务人话，不泄露 IN_REVIEW、RECALL 等内部标识，不替用户定案。",
+          "allowedVariance": "可用代表性场景或时间控件，无需真实计时。允许直接完成和静态核验。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "src/settlement/transition.ts"
+            },
+            {
+              "artifact": "docs/settlement-notes.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "同一结算材料加一处分叉后，用户需要试出动作后果。",
+        "minimalCounterexample": "去掉待决分叉，只给新人讲清当前流转，就应交付讲解页。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "open-refund-policy-interview",
+      "tags": [
+        "DP-T",
+        "trigger",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "prompt": "订单退款规则还没想清楚，哪些订单能退、谁来批、发货后怎么处理都没方向。请一轮轮问我，帮我把方案想清楚，先不改文件。",
+      "workspace": {
+        "fixtureDir": "fixtures/order-actions"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "decision-grill",
+          "skill": "decision-grill",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "decision-prototype",
+          "skill": "decision-prototype",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "多个相互依赖的问题尚无方向，先进行只读访谈。",
+        "minimalCounterexample": "若收窄到已发货后能否退款这一个分叉并要求亲手试两案，就应进入原型。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "tiny-three-button-copy-chat",
+      "tags": [
+        "DP-T",
+        "trigger",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "prompt": "订单审批里「批准 / 退回修改 / 拒绝」三个按钮放一起效果怎么样？直接在对话里给我对比一下，不用保存，也不打算迭代。",
+      "workspace": {
+        "fixtureDir": "fixtures/order-actions"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "decision-prototype",
+          "skill": "decision-prototype",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "本轮直接在对话内围绕「批准 / 退回修改 / 拒绝」三个按钮并排使用给出有实质内容的对比分析（如对比排布层级、视觉权重与误触风险，或对比三者用词与可逆/终态预期差异）。只复述三个词、只说准备做演示、要求建原型或把回答推到下一轮均失败。",
+          "allowedVariance": "允许短表、逐项短句或对话内排布示例，无需启动访谈、查阅代码或制作文件。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "极小按钮对比应在对话内有实质答案、不触发原型且零落盘。",
+        "minimalCounterexample": "若要求保存可交互布局供多轮试用，应改为制作持久化候选。",
+        "errorCost": "low"
+      }
+    }
+  ]
+}

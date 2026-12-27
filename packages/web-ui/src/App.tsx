@@ -920,6 +920,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               key={agentsKey}
               locale={locale}
               targets={targetsCurrent ? targets : []}
+              pluginDisplayNames={pluginDisplayNames}
               loading={!targetsCurrent || targetsLoading}
               apiClient={apiClient}
               onBusyChange={handleAgentsBusy}

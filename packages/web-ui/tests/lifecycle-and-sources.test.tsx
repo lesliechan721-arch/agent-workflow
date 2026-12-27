@@ -65,6 +65,7 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
 
     render(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={op}
         locale="en"
         apiClient={apiClient}
@@ -270,6 +271,7 @@ it('keeps the sync action visible during checking and isolates retries across pl
     } },
   }));
   render(<OperationProgressModal operation={{ kind: 'lifecycle', level: 'L1', title: 'Sync', summary: 'All', request: { action: 'sync' } }}
+    pluginDisplayNames={undefined}
     apiClient={{ ...createApiClient({ getToken: () => null }), previewLifecycle, executeLifecycle }}
     locale="en" onClose={vi.fn()} onCompleted={vi.fn()} />);
   expect(screen.getByRole('progressbar', { name: 'Checking…' })).toBeTruthy();
@@ -326,14 +328,19 @@ describe('Agent settings recovery', () => {
         { pluginId, requirementScope: 'project', target: 'pi', summary: 'blocked', blockerCodes: [issue.code] },
       ] }],
     }, 'project');
+    const displayNames = new Map([[pluginId, 'Demo Plugin']]);
     render(entry === 'startup'
       ? <StartupAttentionModal apiClient={apiClient} activeContext={{ kind: 'project', projectRoot: '/project' }}
+        pluginDisplayNames={displayNames}
         updates={[]} locale="en" automatic={false} attention={attentionSummary(summaries, false)} onResolve={onResolve}
         onPresent={vi.fn()} onActivated={vi.fn()} onClose={vi.fn()} onBusyChange={vi.fn()} onRefresh={vi.fn()} />
       : <OperationProgressModal apiClient={apiClient} operation={{ kind: 'lifecycle', title: 'Sync', summary: 'All',
         request: { action: 'sync', context: 'project', projectRoot: '/project' } }}
+        pluginDisplayNames={displayNames}
         locale="en" onResolve={onResolve} onClose={vi.fn()} onCompleted={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Recover settings/ }));
+    const recover = await screen.findByRole('button', { name: /Demo Plugin · Pi · Global · Recover settings/ });
+    expect(recover.getAttribute('aria-label')).not.toContain(pluginId);
+    fireEvent.click(recover);
     expect(onResolve).toHaveBeenCalledWith({ pluginId, target: 'pi', scope: 'user', path, code: issue.code });
     expect(screen.getByText('Review the file in your editor.')).toBeTruthy();
     expect(screen.getByText('aw plugin status')).toBeTruthy();
@@ -379,6 +386,7 @@ describe('Agent settings recovery', () => {
       } }), { headers: { 'content-type': 'application/x-ndjson' } });
     });
     render(<OperationProgressModal operation={{ kind: 'host-config', title: 'Recover', summary: 'Pi', request }}
+      pluginDisplayNames={undefined}
       apiClient={createApiClient({ getToken: () => null, fetchImpl })} locale="en" onClose={vi.fn()} onCompleted={vi.fn()} />);
     const confirm = await screen.findByRole('button', { name: 'Confirm & run' });
     expect(screen.getByRole('dialog').textContent).toMatch(/line 2, column 3/i);

@@ -83,6 +83,10 @@ export function OnboardingFlow({
     () => recommendedPlugins.slice(0, 4),
     [recommendedPlugins],
   );
+  const pluginDisplayNames = useMemo(
+    () => new Map(recommendedPlugins.map((plugin) => [plugin.pluginId, getPluginDisplayName(plugin)])),
+    [recommendedPlugins],
+  );
 
   function toggleTarget(entry: TargetAvailabilityEntry): void {
     const exists = selectedTargets.includes(entry.id);
@@ -461,11 +465,11 @@ export function OnboardingFlow({
         {pendingInstallConfirm?.plugins.length ? (
           <ul className={styles.list}>
             {pendingInstallConfirm.plugins.map((pluginId) => {
-              const matched = recommendedPlugins.find((p) => p.pluginId === pluginId);
+              const displayName = pluginDisplayNames.get(pluginId);
               return (
                 <li key={pluginId} className={styles.row}>
                   <span className={styles.rowTitle}>
-                    {matched ? `${getPluginDisplayName(matched)} (${pluginId})` : pluginId}
+                    {displayName ? `${displayName} (${pluginId})` : pluginId}
                   </span>
                 </li>
               );
@@ -473,7 +477,7 @@ export function OnboardingFlow({
           </ul>
         ) : null}
         {pendingInstallConfirm?.effects.length ? (
-          <EffectReview effects={pendingInstallConfirm.effects} locale={locale} disclosed={[]} />
+          <EffectReview effects={pendingInstallConfirm.effects} locale={locale} disclosed={[]} pluginDisplayNames={pluginDisplayNames} />
         ) : (
           <p className="field-hint">{m.confirmNoDestructiveEffects}</p>
         )}
