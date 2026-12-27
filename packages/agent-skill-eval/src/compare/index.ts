@@ -7,7 +7,7 @@ import {
 } from '../common.js';
 import { sessionEndpoint } from '../drivers/auth.js';
 import { allocateDefaultRunDir, canonicalizeExistingAncestor, markCache, outputLocation, pluginRoots } from '../runner/cache-paths.js';
-import { optionalJson, trackProgress } from '../runner/progress.js';
+import { comparePairErrorCode, optionalJson, trackProgress } from '../runner/progress.js';
 import { clearCheckpoints, matching, snapshot } from '../runner/resume.js';
 import { judgeCapabilities } from '../drivers/index.js';
 import { alignRegrade, judgeIdentity, readTrialMeta, sharedJudge, strictJudging } from '../grader/index.js';
@@ -550,7 +550,7 @@ export async function compareRuns(runDir: string, options: CompareOptions = {}) 
       pairs[index] = result;
       await progress.append({
         phase: 'compare', key: pairId, status: result.status, durationMs: Date.now() - start,
-        ...(result.status === 'error' && { code: 'compareFailed' }),
+        ...(result.status === 'error' && { code: comparePairErrorCode(result.diagnostics) }),
       });
     }).finally(samples.flush);
     const reveal: RevealMap = {

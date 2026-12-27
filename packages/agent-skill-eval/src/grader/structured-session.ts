@@ -91,8 +91,15 @@ type Result<K extends SchemaName> = {
   | { status: 'error'; code: string; diagnostic: string }
 );
 
+function isTimeoutReason(reason: unknown): boolean {
+  return typeof reason === 'object' && reason !== null && 'name' in reason && reason.name === 'TimeoutError';
+}
+
 export async function structuredSession<K extends SchemaName>(req: Request<K>): Promise<Result<K>> {
-  const signal = AbortSignal.any([AbortSignal.timeout(req.timeoutMs), ...(req.signal ? [req.signal] : [])]);
+  const timeoutSignal = AbortSignal.timeout(req.timeoutMs);
+  const signal = AbortSignal.any([timeoutSignal, ...(req.signal ? [req.signal] : [])]);
+  // The simulator shares the trial deadline, which starts before its own session.
+  const timedOut = () => (timeoutSignal.aborted && !req.signal?.aborted) || isTimeoutReason(req.signal?.reason);
   const box = await sandbox(req.root);
   const secrets: string[] = [];
   const redact = redactor(secrets);
@@ -159,6 +166,7 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
         if (completed && event.streamComplete) durationMs = performance.now() - started;
       }
     }
+    signal.throwIfAborted();
     if (!completed) throw new Error(role + ' turn did not complete.');
     try {
       output = parseStructuredOutput<K>(req.schema, structured === undefined ? parseText(raw) : structured);
@@ -166,9 +174,18 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
       throw new EvalError(role + 'InvalidStructuredOutput', structured === undefined ? raw : JSON.stringify(structured));
     }
   } catch (error) {
-    if (error instanceof EvalError && !['driverClosed', 'acpClosed', 'acpRequestFailed'].includes(error.code))
+    const expired = timedOut();
+    if (error instanceof EvalError && !['driverClosed', 'acpClosed', 'acpRequestFailed'].includes(error.code)) {
       code = error.code === 'judgeSafetyInsufficient' ? role + 'SafetyInsufficient' : error.code;
-    diagnostics.push(error instanceof Error ? error.message : String(error));
+    } else if (expired) {
+      code = role + 'TimedOut';
+      const message = `${role} timed out after ${req.timeoutMs}ms.`;
+      if (!diagnostics.includes(message)) diagnostics.unshift(message);
+    }
+    if (!expired || error !== signal.reason) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (!diagnostics.includes(detail)) diagnostics.push(detail);
+    }
   } finally {
     try {
       if (session) {

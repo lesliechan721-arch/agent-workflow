@@ -180,7 +180,7 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
   ```bash
   pnpm test:dist:contracts
   ```
-  该命令对 `@lesliechan721/agent-skill-eval`、`@lesliechan721/aw-plugin-core` 和 `@lesliechan721/aw` 分别运行 `test:dist`，执行 `test:smoke:build`，并校验 `browser-use` 的 Eval 契约（`plugins/browser-use/scripts/check-evals.mjs`）。
+  该命令对 `@lesliechan721/agent-skill-eval`（含全仓 `plugins/*/skills/*/evals/*.json` 中全部 `aw.eval-suite.v1` 套件的无告警校验与跨套件唯一性检查）、`@lesliechan721/aw-plugin-core` 和 `@lesliechan721/aw` 分别运行 `test:dist`，并执行 `test:smoke:build`。
 
 ### 5.3 CI 诊断目录与脱敏收集
 

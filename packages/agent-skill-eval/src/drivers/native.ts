@@ -173,7 +173,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
     const pipe = await connect([id, ...(await args(schema))], { ...r, signal }, r.scrub);
     if (judge && id === 'claude') {
       try {
-        const exposedTools = await admitClaude(pipe);
+        const exposedTools = await admitClaude(pipe, signal);
         Object.assign(caps, { exposedTools });
       } catch (error) {
         Object.assign(caps, { actualJudgeSafety: 'advisory' });

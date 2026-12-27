@@ -25,7 +25,7 @@
     "check:test-wiring": "node scripts/check-test-wiring.mjs",
     "check:static": "pnpm check:plugin-esm && pnpm check:plugin-skill-deps && pnpm check:cross-os-paths && pnpm check:orphan-src && pnpm check:repo-skills && pnpm check:secret-literals && pnpm check:test-wiring",
     "plugins:install": "node scripts/dev/install-plugin-deps.mjs",
-    "test:dist:contracts": "pnpm --filter @lesliechan721/agent-skill-eval test:dist && pnpm --filter @lesliechan721/aw-plugin-core test:dist && pnpm --filter @lesliechan721/aw test:dist && pnpm --filter @lesliechan721/aw test:smoke:build && node plugins/browser-use/scripts/check-evals.mjs --module packages/agent-skill-eval/dist/index.js",
+    "test:dist:contracts": "pnpm --filter @lesliechan721/agent-skill-eval test:dist && pnpm --filter @lesliechan721/aw-plugin-core test:dist && pnpm --filter @lesliechan721/aw test:dist && pnpm --filter @lesliechan721/aw test:smoke:build",
     "test:dist": "node scripts/test/run-dist.mjs",
     "test:dist:dev": "node scripts/test/run-dist.mjs --dev",
     "test:integration": "pnpm --filter @lesliechan721/aw test:integration",

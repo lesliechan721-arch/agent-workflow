@@ -100,6 +100,20 @@ export function errorCategory(diagnostics: string[]): string {
   return /^[\w.-]{1,80}$/.test(diagnostics[0] ?? '') ? diagnostics[0] : 'executionFailed';
 }
 
+const compareErrorPriority = [
+  'processCleanupUnconfirmed', 'compareSafetyInsufficient', 'compareTimedOut',
+  'compareInvalidStructuredOutput', 'compareSessionFailed',
+];
+
+export function comparePairErrorCode(diagnostics?: readonly string[]): string {
+  const codes: string[] = [];
+  for (const entry of diagnostics ?? []) {
+    const code = /^(?:AB|BA):\s*(\S+)$/.exec(entry)?.[1];
+    if (code && /^[\w.-]{1,80}$/.test(code)) codes.push(code);
+  }
+  return compareErrorPriority.find(code => codes.includes(code)) ?? codes[0] ?? 'compareFailed';
+}
+
 export async function readEvalStatus(directory: string): Promise<EvalStatus> {
   const dir = await checkedPath(directory, 'status directory');
   const plan = await optionalJson(dir, 'plan.snapshot.json');
@@ -196,7 +210,7 @@ export async function readEvalStatus(directory: string): Promise<EvalStatus> {
   } else if (pairs) {
     for (const pair of pairs.pairs) {
       if (!usePublished(pair.pairId)) continue;
-      count(pair.status, 'compareFailed');
+      count(pair.status, pair.status === 'error' ? comparePairErrorCode(pair.diagnostics) : undefined);
       done++;
     }
   }
