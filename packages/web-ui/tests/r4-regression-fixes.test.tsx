@@ -189,6 +189,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
 
     render(
       <OperationProgressModal
+        pluginDisplayNames={undefined}
         operation={op}
         locale="en"
         apiClient={{ previewLifecycle, executeLifecycle } as unknown as ApiClient}

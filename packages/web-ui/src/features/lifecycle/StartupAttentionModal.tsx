@@ -26,7 +26,7 @@ interface Props {
   locale: UiLocale;
   activeContext: ActiveWorkContextRef;
   updates: SourceUpdate[];
-  pluginDisplayNames?: ReadonlyMap<string, string>;
+  pluginDisplayNames: ReadonlyMap<string, string> | undefined;
   attention: Attention;
   automatic: boolean;
   onPresent: () => void;
@@ -262,7 +262,7 @@ export function StartupAttentionModal({
         data={receipt.result.data} locale={locale} onResolve={onResolve} />)}
       {outcome && <Diagnostics items={outcome.result.diagnostics} locale={locale} />}
       <EffectReview locale={locale} effects={previews.flatMap(r => r.result.data.confirmation?.effects ?? [])}
-        disclosed={sources ? ['changeSource'] : ['upgradePlugin']} />
+        pluginDisplayNames={displayNames} disclosed={sources ? ['changeSource'] : ['upgradePlugin']} />
     </>}
     {!busy && <TechnicalDetails locale={locale} value={{ previews, receipts, error: phase.kind === 'error' ? phase : undefined }} />}
   </ModalDialog>;
