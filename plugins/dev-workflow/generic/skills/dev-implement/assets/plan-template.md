@@ -1,6 +1,6 @@
 # Implementation Plan · <task> (<round>)
 
-> 填写提示（生成 `plan.md` 后可删本段）：主协调者独占写，本文件是 `Stage`、`Budget`、切片 DAG 与状态的唯一真相源（模型选型由 `spawn-subagent` 裁定）。有独立规格时只留精确章节指针、写范围与验收命令，不抄写规格正文；无独立规格时将精确规则、边界与每片验收无损写入下方 `Locked Contract` 或 `tasks/<NN>`（禁贴源码）。
+> 填写提示（生成 `plan.md` 后可删本段）：主协调者独占写，本文件是 `Stage`、`Budget`、切片 DAG 与状态的唯一真相源。有独立规格时只留精确章节指针、写范围与验收命令，不抄写规格正文；无独立规格时将精确规则、边界与每片验收无损写入下方 `Locked Contract` 或 `tasks/<NN>`（禁贴源码）。
 
 - **Spec / Anchor**: `<已确认规格（spec.md/设计文档/任务单）| 来源路线锚点 | 无独立规格（详见下方 Locked Contract）>`
 - **Required Reads**: `<开工/派发核对、上下文压缩或续跑前必读原文路径：spec.md Part I+II（§4–§6）、prototypes/<topic>/verdict.md、当前切片 tasks/<NN>、本文件 Locked Contract & Invariants（按实际存在填入并保留本行，禁凭压缩摘要派发或施工）>`
@@ -18,7 +18,7 @@
 
 ## Tasks
 
-状态枚举：`ready` | `in_progress` | `blocked` | `verified` | `dropped`。第 3 列必填契约条目或任务书指针、写范围与验收命令，外派标 `[serial · domain]` 或 `[worktree · domain]`。并发 worktree 派发前按 `references/parallel-worktree.md` 建卡，用户要求审任务书时另按 `assets/task-template.md` 在开工前建 `tasks/<NN>-<slug>.md`。共享工作区未提交时第 6 列写实测命令与结果摘要。
+状态枚举：`ready` | `in_progress` | `blocked` | `verified` | `dropped`。第 3 列必填契约条目或任务书指针、写范围（改共享契约先检索全仓含跨包/测试消费者；串行且独立模块/测试子目录无无关脏改动时优先按子目录授权，仍点明核心目标文件并列同目录禁改项）与验收命令，外派标 `[serial · domain]` 或 `[worktree · domain]`。并发 worktree 派发前按 `references/parallel-worktree.md` 建卡，用户要求审任务书时另按 `assets/task-template.md` 在开工前建 `tasks/<NN>-<slug>.md`。共享工作区未提交时第 6 列写实测命令与结果摘要。
 
 | ID | Title | Contract, Scope & Verify | Blocked by | Status | Evidence / Commit |
 | --- | --- | --- | --- | --- | --- |
