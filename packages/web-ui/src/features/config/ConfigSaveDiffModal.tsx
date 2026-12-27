@@ -105,7 +105,7 @@ export function ConfigReceipt({ banner, locale, onApply, onDismiss }: {
   </div>;
 }
 
-type Props = Pick<ConfigWorkspaceProps, 'apiClient' | 'locale' | 'sourceId' | 'pluginId' | 'pluginName' | 'activeContext' | 'pluginDisplayName' | 'onRefreshPlugins'> & {
+type Props = Pick<ConfigWorkspaceProps, 'apiClient' | 'locale' | 'sourceId' | 'pluginId' | 'pluginName' | 'activeContext' | 'pluginDisplayName' | 'pluginDisplayNames' | 'onRefreshPlugins'> & {
   action: ConfigAction;
   secrets: Map<string, string>;
   onStart: () => void;
@@ -114,10 +114,14 @@ type Props = Pick<ConfigWorkspaceProps, 'apiClient' | 'locale' | 'sourceId' | 'p
 };
 
 export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, pluginId, pluginName, activeContext, pluginDisplayName,
-  locale, onStart, onComplete, onClose, onRefreshPlugins }: Props) {
+  pluginDisplayNames: allPluginDisplayNames, locale, onStart, onComplete, onClose, onRefreshPlugins }: Props) {
   const m = getConfigMessages(locale);
   const g = getMessages(locale);
-  const pluginDisplayNames = useMemo(() => new Map([[pluginId, pluginDisplayName]]), [pluginId, pluginDisplayName]);
+  const pluginDisplayNames = useMemo(() => {
+    const names = new Map(allPluginDisplayNames);
+    names.set(pluginId, pluginDisplayName);
+    return names;
+  }, [allPluginDisplayNames, pluginId, pluginDisplayName]);
   const [operation, setOperation] = useState(action);
   const [phase, setPhase] = useState<Phase>(action.kind === 'save' && action.apply ? { kind: 'preview' } : { kind: 'review' });
   const [reentered, setReentered] = useState(new Map<string, string>());

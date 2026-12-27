@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from './test-utils.tsx';
 import { buildPluginSummaries } from '../src/utils/pluginStatus.ts';
 import { BlockedTargets } from '../src/features/lifecycle/OperationFeedback.tsx';
+import { PluginsGridView } from '../src/features/plugins/PluginsGridView.tsx';
+import { PluginWorkspacePage } from '../src/features/plugins/PluginWorkspacePage.tsx';
 import { App } from '../src/App.tsx';
 import { createApiClient, type ApiClient } from '../src/api/apiClient.ts';
 import type { PluginCatalogItem, PluginStatusData, RootSummaryState } from '../src/types.ts';
@@ -16,8 +18,8 @@ const safe = receipt({ confirmation: { required: false, provided: false, effects
 function plugin(name: string, displayName: string, category: string, dependencies: string[] = []): PluginCatalogItem {
   return { pluginId: 'team/' + name, sourceId: 'team', name, displayName, version: '2.0', category, shortDescription: 'About ' + name, dependencies };
 }
-const root = plugin('root', 'Dev Workflow', 'workflow', ['team/child']);
-const child = plugin('child', 'Decision Kit', 'workflow');
+const root = { ...plugin('root', 'Dev Workflow', 'workflow', ['team/child']), configurable: true };
+const child = { ...plugin('child', 'Decision Kit', 'workflow'), configurable: false };
 const free = plugin('browser', 'Independent', 'legacy');
 function status(summary: RootSummaryState = 'ready'): PluginStatusData {
   return {
@@ -413,10 +415,23 @@ it.each(['not-installed', 'blocked', 'action-required', 'unconfirmed'] as const)
   expect(modal.getByRole('button', { name: /更新与修复/ }).matches(':enabled')).toBe(true);
 });
 
+it('renders card actions on the first render without any detail requests', () => {
+  const apiClient = { ...createApiClient({ getToken: () => null }), getPluginDetail: vi.fn<ApiClient['getPluginDetail']>() };
+  const summaries = buildPluginSummaries([root, child, { ...free, configurable: true }], status(), 'user');
+  render(<PluginsGridView locale="zh-CN" activeContext="user" apiClient={apiClient} summaries={summaries}
+    loading={false} hasNoTargets={false} onOperation={vi.fn()} onOpenDetail={vi.fn()}
+    onCheckUpdates={vi.fn()} onSyncAll={vi.fn()} onGoAgents={vi.fn()} />);
+  expect(apiClient.getPluginDetail).toHaveBeenCalledTimes(0);
+  for (const [name, action] of [['Dev Workflow', '配置'], ['Decision Kit', '查看'], ['Independent', '安装']]) {
+    const card = screen.getByRole('button', { name }).closest('article')!;
+    expect(within(card).getByRole('button', { name: action })).toBeTruthy();
+  }
+});
+
 it('global graph highlights matches, crops on request and opens configuration without extra graph reads', async () => {
   const client = setup();
   await screen.findByRole('button', { name: '配置' });
-  const reads = client.getPluginDetail.mock.calls.length;
+  expect(client.getPluginDetail).toHaveBeenCalledTimes(0);
   await click('依赖关系图');
   const graph = screen.getByRole('region', { name: '依赖关系图' });
   const node = (name: RegExp) => within(graph).getByRole('button', { name });
@@ -441,7 +456,7 @@ it('global graph highlights matches, crops on request and opens configuration wi
   expect(node(/Decision Kit/).getAttribute('aria-current')).toBe('true');
   fireEvent.click(preview().getByRole('button', { name: 'Dev Workflow' }));
   expect(preview().getByRole('button', { name: '查看详情' })).toBeTruthy();
-  expect(client.getPluginDetail).toHaveBeenCalledTimes(reads);
+  expect(client.getPluginDetail).toHaveBeenCalledTimes(0);
   fireEvent.click(preview().getByRole('button', { name: '配置' }));
   expect(await screen.findByLabelText('Endpoint')).toBeTruthy();
 });
@@ -486,4 +501,68 @@ it('global graph orders crossed pairs by their providers, tolerates cycles and r
   expect(within(graph).getByText('全局 + 项目')).toBeTruthy();
   await click('卡片视图');
   expect(screen.getAllByRole('article')).toHaveLength(6);
+});
+
+it('renders downstream plugin display names from full summaries in the config save diff modal', async () => {
+  const data = status();
+  const summaries = buildPluginSummaries([root, child], data, 'user');
+  const apiClient = {
+    ...createApiClient({ getToken: () => null }),
+    getPluginDetail: vi.fn<ApiClient['getPluginDetail']>(async () => ({
+      show: receipt({ ...root, config: { available: true } }),
+      status: receipt(data),
+      commands: [],
+    })),
+    getPluginConfig: vi.fn<ApiClient['getPluginConfig']>(async () => ({
+      schema: receipt({ fields: { endpoint: { type: 'string', title: 'Endpoint' } } }),
+      get: receipt({ fields: [{ key: 'endpoint', valueState: 'configured', effectiveValue: 'before', sourceLayer: 'common', canUnset: true }] }),
+    })),
+    previewPluginConfigPatch: vi.fn<ApiClient['previewPluginConfigPatch']>(async () =>
+      receipt({
+        confirmation: {
+          required: true,
+          provided: false,
+          effects: [{
+            code: 'replaceSharedOutput',
+            actionLevel: 'update-shared-package' as const,
+            impact: 'shared' as const,
+            message: 'Updates shared package used by local consumers.',
+            subject: { pluginId: root.pluginId, target: 'codex' as const, scope: 'user' as const },
+            affectedLocalConsumers: [child.pluginId, 'team/unlisted'],
+          }, {
+            code: 'refreshTarget',
+            impact: 'selected-scope' as const,
+            message: 'Refreshes downstream consumer files.',
+            subject: { pluginId: child.pluginId, target: 'codex' as const, scope: 'user' as const },
+          }],
+        },
+      }),
+    ),
+  };
+
+  render(
+    <PluginWorkspacePage
+      route={{ pluginId: root.pluginId, sourceId: root.sourceId, pluginName: root.name, pluginKind: 'host', destination: 'configure' }}
+      summaries={summaries}
+      apiClient={apiClient}
+      activeContext="user"
+      locale="zh-CN"
+      targets={[{ id: 'codex', selected: true, availability: 'available' }]}
+      onBack={vi.fn()}
+      onSaved={vi.fn()}
+      onRefreshPlugins={vi.fn(async () => {})}
+      onOpen={vi.fn()}
+      onCopyText={vi.fn()}
+      onOperation={vi.fn()}
+    />,
+  );
+
+  fireEvent.change(await screen.findByLabelText('Endpoint'), { target: { value: 'after' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存并生效' }));
+
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(await dialog.findByText(/Dev Workflow · Codex · 全局 · Decision Kit, team\/unlisted/)).toBeTruthy();
+  const risk = within(dialog.getByRole('alert'));
+  expect(risk.getByText(/Decision Kit · Codex · 全局/)).toBeTruthy();
+  expect(risk.queryByText(/team\/child/)).toBeNull();
 });

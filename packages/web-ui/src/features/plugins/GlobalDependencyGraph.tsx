@@ -13,7 +13,6 @@ interface Props {
   summaries: readonly PluginSummaryView[];
   matches: readonly PluginSummaryView[];
   filtered: boolean;
-  configurable: ReadonlySet<string>;
   showAll: boolean;
   onShowAll: (value: boolean) => void;
   onOpenDetail: (summary: PluginSummaryView, destination: PluginDestination) => void;
@@ -47,7 +46,7 @@ function reasonFor(node: GraphNode, locale: UiLocale) {
 }
 
 export function GlobalDependencyGraph({
-  locale, summaries, matches, filtered, configurable, showAll, onShowAll, onOpenDetail,
+  locale, summaries, matches, filtered, showAll, onShowAll, onOpenDetail,
 }: Props) {
   const m = getMessages(locale);
   const [onlyMatching, setOnlyMatching] = useState(false);
@@ -155,7 +154,7 @@ export function GlobalDependencyGraph({
       {!node.dependencies.size && !node.consumers.size && <p>{m.noRelations}</p>}
       <div className={styles.actions}>
         <button type="button" className="btn btn-soft" onClick={() => onOpenDetail(s, 'overview')}>{m.graphDetails}</button>
-        {actionable && configurable.has(node.id) &&
+        {actionable && s.installedAny && s.inCatalog && s.item.configurable === true &&
           <button type="button" className="btn btn-accent-soft" onClick={() => onOpenDetail(s, 'configure')}>{m.actionConfigure}</button>}
         {actionable && s.installedAny && <button type="button" className="btn btn-primary"
           onClick={() => onOpenDetail(s, 'sync')}>{abnormal(node) ? m.graphRepair : m.actionSync}</button>}

@@ -34,7 +34,7 @@
 - `aw config profile delete <id> [-y|--yes] [--json]`：需 `--yes` 确认（`deleteConfigProfile`），永久拒绝删除 `default`（`profileDefaultProtected`）与当前激活方案（`profileActiveProtected`），返回 `blocked`（退出码 `3`）并保持文件完好；允许删除其他非激活方案，仅原子删除 `<id>.json` 且不改动 Store v6。
 - `aw plugin config get <plugin>` 与 `aw plugin config suggestions <plugin> <field-path>` 额外支持互斥只读选项 `--profile <id>` 与 `--profile-draft-stdin`，基于「当前 Store v6 + 目标 v2 方案或未保存跨插件草稿」内存合成视图读取字段与计算动态建议，零持久业务写入且保持敏感值脱敏。
 
-**配置展示元数据投影与多语言查询（`--locale <tag>`）**：`aw plugin config schema <plugin> --json` 公开投影当前配置层（`layer`）的 `presentation`（`groups`、构建期已展开的 `summaries` 与 `fieldViews`）。`plugin list`、`plugin show <plugin>` 与 `plugin config schema <plugin>` 支持可选 `--locale <tag>`（合法 BCP-47 短标签，非法返回退出码 `2`）：省略时保持默认行为；传入时从已校验本地 Active 插件 bundle 的 `./.agents-plugin/i18n/<locale>.json` 按 `requestedLocale → 语言主标签 → manifest 原文` 逐项回退投影展示文本并附 `i18n: { requestedLocale, resolvedLocale, defaultLocale, fallbackUsed }`；词典缺失或损坏时 fail-open 回退原文并发出非阻塞 `pluginLocaleUnavailable` 警告。
+**配置展示元数据投影与多语言查询（`--locale <tag>`）**：`aw plugin config schema <plugin> --json` 公开投影当前配置层（`layer`）的 `presentation`（`groups`、构建期已展开的 `summaries` 与 `fieldViews`）。`plugin list`、`plugin show <plugin>` 与 `plugin config schema <plugin>` 支持可选 `--locale <tag>`（合法 BCP-47 短标签，非法返回退出码 `2`）：省略时保持默认行为；传入时从已校验本地 Active 插件 bundle 的 `./.agents-plugin/i18n/<locale>.json` 按 `requestedLocale → 语言主标签 → manifest 原文` 逐项回退投影展示文本并附 `i18n: { requestedLocale, resolvedLocale, defaultLocale, fallbackUsed }`；词典缺失或损坏时 fail-open 回退原文并发出非阻塞 `pluginLocaleUnavailable` 警告。对于 `plugin list` 中声明了当前 AW 不支持能力的未来条目，列表会跳过其 bundle 清单解析，保留原始 Catalog 元数据并同时省略 `configurable` 与 `i18n`。
 
 `plugin install <plugins...>` 要求非空插件列表及 `--scope user|project`；`plugin remove [plugins...]` 同样要求 `--scope user|project`，仅在 `--only outputs --scope project` 时允许省略插件列表以一键清理当前项目根（含 linked worktree）下可证实归属 AW 的项目级宿主输出（其他模式或 `--scope user` 省略插件列表报 `missingArgument`，退出码 `2`）。两者均没有 `--all` 或 `--offline`。`--context` 控制读取 User 或 User/当前 Project 联合需求，不能将 `--scope project` 与 `--context user` 组合。`--target` 只过滤本次执行，不修改本机偏好。未指定 context 时保留项目发现规则，结果报告实际 coverage。
 
@@ -223,7 +223,7 @@ macOS 和 Linux 上，默认处理 `SIGINT` 或 `SIGTERM` 时，CLI 先清理当
 | --- | --- |
 | plugin install/remove/sync | 请求根、需求提交事实、实际变化、执行节点及根状态、未完成目标与 coverage |
 | plugin status | 需求、目标策略、inventory、额外残留、coverage、两套互斥计数及满足情况 |
-| plugin list/show | 来源限定身份、可用版本、插件公开元数据（传 `--locale` 时附 `i18n` 解析元数据）；requested 模式明确只列直接需求 |
+| plugin list/show | 来源限定身份、可用版本、插件公开元数据（传 `--locale` 时对当前 AW 支持能力的条目附 `i18n` 解析元数据）；`plugin list` 对当前 AW 支持能力的条目返回布尔字段 `configurable`（表示清单是否声明 `config`，与是否传入 `--locale` 无关），对含当前 AW 不支持能力而跳过清单解析的未来条目保留原始 Catalog 元数据并同时省略 `configurable` 与 `i18n`；`--requested` 仅列直接需求，不含该字段；`plugin show` 通过 `config.available` 提供此信息 |
 | plugin config | 读取层（`layer`，本机部署偏好可读时 `plugin.config.get` 和 `plugin.config.schema` 附带可选字段 `configurableLayers`）、字段定义与 `presentation`（`groups`/`summaries`/`fieldViews`，传 `--locale` 时附 `i18n` 元数据）、有效值来源、脱敏后的值状态（`get`/`suggestions` 支持 `--profile`/`--profile-draft-stdin` 离线视图）；写入结果（`set`/`patch`/`unset`/`reset`）与输出 apply 结果分开，`purge` 返回文件存在及删除结果 |
 | config profile | `activeProfileId`、方案摘要列表（`active`/`isDefault`/`isImplicitDefault?`/`status`/`pluginCount`/`changedFieldCount`）、逐字段实时与跨方案差异（含 `unset` 真实回退投影）、捕获跳过敏感字段清单、复制与更新/编辑回执，以及批量切换/激活更新的 `operationId`、`configWrite`/`configWriteDetails`、`previewTargets`/`previewCommandPackages`、恢复 v3 `apply`、`upgradeBlockers` 与 `confirmation` |
 | source/cache | 配置与 Active 的区别、版本/健康/影响、检查是否完整、逐项保留/删除结果；缓存大小未知不写成 0 |

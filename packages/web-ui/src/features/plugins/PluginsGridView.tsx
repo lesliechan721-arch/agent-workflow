@@ -1,9 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { contextRefToQuery, type ApiClient } from '../../api/apiClient.ts';
+import { useState, type ReactNode } from 'react';
+import type { ApiClient } from '../../api/apiClient.ts';
 import { Icon, iconForPlugin } from '../../components/Icons.tsx';
 import { formatOriginalLanguageNote, getMessages, shouldShowOriginalLanguageNote } from '../../i18n/messages.ts';
 import type { ActiveWorkContextRef, Diagnostic, UiLocale } from '../../types.ts';
-import { runWithConcurrencyLimit } from '../../utils/concurrency.ts';
 import { categories, type PluginSummaryView } from '../../utils/pluginStatus.ts';
 import { hostConfigFile, hostConfigFiles } from '../../utils/hostConfig.js';
 import { HostConfigRecoveryCard } from '../lifecycle/HostConfigRecoveryCard.js';
@@ -65,20 +64,6 @@ export function PluginsGridView({
   const [showAll, setShowAll] = useState(false);
   const [filters, setFilters] = useState<Partial<Record<Dimension, string>>>({});
   const [query, setQuery] = useState('');
-  const [configurable, setConfigurable] = useState(new Set<string>());
-  useEffect(() => {
-    // Only plugin.show exposes config.available. Keep the first paint independent of these reads.
-    const controller = new AbortController();
-    setConfigurable(new Set());
-    const installed = summaries.filter(s => s.installedAny && s.inCatalog && !s.cleanup);
-    void runWithConcurrencyLimit(installed, 2, async ({ item }, signal) => {
-      const { show } = await apiClient.getPluginDetail(item.sourceId, item.name, contextRefToQuery(activeContext), locale, signal);
-      if (!signal.aborted && show.result.data.config?.available && show.result.data.pluginId === item.pluginId) {
-        setConfigurable(prev => new Set(prev).add(item.pluginId));
-      }
-    }, controller.signal);
-    return () => controller.abort();
-  }, [summaries, apiClient, activeContext, locale]);
 
   const dimensions: Record<Dimension, Map<string, Choice>> = {
     status: new Map<string, Choice>([
@@ -131,7 +116,7 @@ export function PluginsGridView({
     const { item, displayName, shortDescription, visualState, cleanup, installedAny, requiredBy } = s;
     const unknown = visualState === 'unknown';
     const install = !installedAny && !cleanup && !unknown && s.inCatalog;
-    const configure = !cleanup && !unknown && configurable.has(item.pluginId);
+    const configure = installedAny && s.inCatalog && !cleanup && !unknown && item.configurable === true;
     const label = unknown ? m.stateStatusUnknown : cleanup ? m.clean : install ? m.actionInstall : configure ? m.actionConfigure : m.actionView;
     const tone = unknown || cleanup ? 'amber-soft' : install ? 'accent-soft' : configure ? 'soft' : 'quiet';
     const owners = requiredBy.map(id => names.get(id) ?? id).join(locale === 'en' ? ', ' : '、');
@@ -217,7 +202,7 @@ export function PluginsGridView({
           </div>
         </div>
         {graph ? <GlobalDependencyGraph locale={locale} summaries={summaries} matches={visible}
-          filtered={!!search || Object.values(filters).some(Boolean)} configurable={configurable}
+          filtered={!!search || Object.values(filters).some(Boolean)}
           showAll={showAll} onShowAll={value => {
             if (!value && filters.status === 'new') setFilters({ ...filters, status: '' });
             setShowAll(value);

@@ -18,7 +18,8 @@ import { resolveWorkContext } from '../intent/work-context.js';
 import { CatalogPreparationReadScope, resolvePartialCatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { readPluginLocale } from '../utils/plugin-locale.js';
-import { readPluginManifest } from '../utils/manifest.js';
+import { checkAwCapabilitySupport, readPluginManifest } from '../utils/manifest.js';
+import { IMPLEMENTED_AW_CAPABILITIES } from './aw-capabilities.js';
 import { resolveSupportedPlatforms } from '../utils/platform-support.js';
 import { readRecoveryStatus, type RecoveryStatus } from '../lifecycle/world-observer.js';
 import { countStatusRoots, countStatusTargets, evaluateObservedStatus, matchesStatusPlugin, projectProviderAssessment } from '../lifecycle/status-evaluator.js';
@@ -83,11 +84,16 @@ export async function runPublicPluginList(options: PublicPluginQueryOptions, inp
       try {
         for (const entry of resolution.manifest.entries) {
           const original = item(sourceId, entry);
-          if (!options.locale) { sourceItems.push(original); continue; }
+          if (!checkAwCapabilitySupport(entry.requires?.aw?.capabilities ?? [], IMPLEMENTED_AW_CAPABILITIES).supported) {
+            sourceItems.push(original);
+            continue;
+          }
           const plugin = await CatalogPreparationReadScope.readConfigPluginManifest(scope, resolution, entry.name);
+          const withConfig = { ...original, configurable: Boolean(plugin.manifest.config) };
+          if (!options.locale) { sourceItems.push(withConfig); continue; }
           const { display, i18n, warnings: notices } = await readPluginLocale(plugin, options.locale);
           sourceWarnings.push(...notices);
-          sourceItems.push({ ...original, ...display, i18n });
+          sourceItems.push({ ...withConfig, ...display, i18n });
         }
       } catch {
         diagnostics.push(publicDiagnostic('sourceActiveUnavailable', { sourceId }));

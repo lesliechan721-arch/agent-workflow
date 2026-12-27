@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { contextRefToQuery } from '../../api/apiClient.ts';
 import { Icon, iconForPlugin } from '../../components/Icons.tsx';
 import { RecommendedCommands } from '../../components/RecommendedCommands.tsx';
@@ -18,7 +18,7 @@ import styles from './PluginWorkspacePage.module.css';
 export type PluginRoute = Pick<ConfigWorkspaceProps, 'pluginId' | 'sourceId' | 'pluginName' | 'pluginKind'> & {
   destination: PluginDestination;
 };
-type Props = Omit<ConfigWorkspaceProps, keyof PluginRoute | 'pluginDisplayName'> & {
+type Props = Omit<ConfigWorkspaceProps, keyof PluginRoute | 'pluginDisplayName' | 'pluginDisplayNames'> & {
   route: PluginRoute;
   summaries: readonly PluginSummaryView[];
   loading?: boolean;
@@ -80,6 +80,10 @@ export function PluginWorkspacePage(props: Props) {
   const configOpen = configurable && tab === 1;
   useEffect(() => { if (configOpen) setVisited(true); }, [configOpen]);
   const displayName = summary?.displayName ?? pluginName;
+  const pluginDisplayNames = useMemo(
+    () => new Map(summaries.map(s => [s.item.pluginId, s.displayName])),
+    [summaries],
+  );
   const fallback = show?.data.i18n ?? summary?.item.i18n;
   const defaultLocation = summary?.installedInUser || summary?.targetResults.some(t => t.requirementScope === 'user')
     ? 'user' : summary?.installedInProject || summary?.targetResults.some(t => t.requirementScope === 'project') ? 'project' : 'user';
@@ -150,7 +154,7 @@ export function PluginWorkspacePage(props: Props) {
     </>}
     <div hidden={!configOpen} role="tabpanel" id={id + '-panel1'} aria-labelledby={id + '-tab1'}>
       {(visited || configOpen) && <ConfigWorkspace pluginId={pluginId} sourceId={sourceId} pluginName={pluginName}
-        pluginKind={pluginKind} pluginDisplayName={displayName} apiClient={apiClient} locale={locale}
+        pluginKind={pluginKind} pluginDisplayName={displayName} pluginDisplayNames={pluginDisplayNames} apiClient={apiClient} locale={locale}
         activeContext={activeContext} targets={props.targets} resetSignal={props.resetSignal}
         onBack={onBack} activeProfileName={props.activeProfileName} onSaved={props.onSaved} onRefreshPlugins={onRefreshPlugins}
         onChangeCount={setCount} onBusyChange={props.onBusyChange} onDirtyChange={props.onDirtyChange} />}

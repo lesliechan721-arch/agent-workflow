@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createApiClient, type ApiClient } from '../src/api/apiClient.ts';
 import { App } from '../src/App.tsx';
+import { ProfileSwitchFooter } from '../src/features/profiles/ProfileSwitchFooter.tsx';
+import { getMessages } from '../src/i18n/messages.ts';
 import type {
   CliReceipt,
   ConfigProfileApplyData,
@@ -3806,5 +3808,27 @@ describe('active profiles', () => {
     fireEvent.click(screen.getByRole('button', { name: /全量主力方案/ }));
     expect(await screen.findByText(/子代理调度/)).toBeTruthy();
     expect(api.getProfile).toHaveBeenCalledTimes(2);
+  });
+
+  it('sets explicit type="button" on the disabled previewing loading button in ProfileSwitchFooter', () => {
+    render(
+      <ProfileSwitchFooter
+        locale="zh-CN"
+        phase="previewing"
+        lastApplyMode="apply"
+        sourceInvalid={false}
+        onClose={vi.fn()}
+        onPreview={vi.fn()}
+        onApply={vi.fn()}
+        onPreviewUpgrade={vi.fn()}
+        onConfirmUpgrade={vi.fn()}
+        onBack={vi.fn()}
+        onRefreshCheck={vi.fn()}
+      />,
+    );
+
+    const loadingBtn = screen.getByRole('button', { name: getMessages('zh-CN').previewLoading }) as HTMLButtonElement;
+    expect(loadingBtn.disabled).toBe(true);
+    expect(loadingBtn.getAttribute('type')).toBe('button');
   });
 });

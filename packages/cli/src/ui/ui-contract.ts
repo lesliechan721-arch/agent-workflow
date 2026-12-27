@@ -278,6 +278,7 @@ export interface LocaleResolutionMeta {
 
 export interface PluginCatalogItem {
   pluginId: string;
+  configurable?: boolean;
   sourceId: string;
   name: string;
   kind?: 'host' | 'command';

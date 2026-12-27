@@ -36,7 +36,7 @@ export function ProfileSwitchFooter({
     case 'previewing':
       return <>
         {cancel}
-        <button className="btn btn-primary" disabled>{gm.previewLoading}</button>
+        <button type="button" className="btn btn-primary" disabled>{gm.previewLoading}</button>
       </>;
     case 'preview-error':
     case 'preview-blocked':

@@ -127,7 +127,7 @@ export function humanizeEffect(effect: ConfirmationEffect, locale: UiLocale, nam
     subject?.pluginId ? names?.get(subject.pluginId) ?? subject.pluginId : subject?.sourceId, target, subject?.field,
     subject?.scope === 'user' ? m.scopeUser : subject?.scope === 'project' ? m.scopeProject : null,
     [versionChange?.from, versionChange?.to].filter(Boolean).join(' → '),
-    effect.affectedLocalConsumers?.join(', '),
+    effect.affectedLocalConsumers?.map(id => names?.get(id) ?? id).join(', '),
   ].filter(Boolean).join(' · ');
   return { ...text, context };
 }

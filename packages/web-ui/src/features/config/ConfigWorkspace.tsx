@@ -24,6 +24,7 @@ export interface ConfigWorkspaceProps {
   sourceId: string;
   pluginName: string;
   pluginDisplayName: string;
+  pluginDisplayNames?: ReadonlyMap<string, string>;
   pluginKind: 'host' | 'command';
   activeContext: ActiveWorkContextRef;
   locale: UiLocale;

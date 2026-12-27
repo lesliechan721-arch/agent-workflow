@@ -303,6 +303,23 @@ it.skipIf(process.platform === 'win32')('previews and activates a local source, 
   } finally { await stop(); }
 }, 30000);
 
+it('returns configuration availability in the plugin list', async () => {
+  const catalog = path.resolve('catalog');
+  await createCatalogSnapshotFixture(catalog, 'demo', [], 'demo', manifest => {
+    manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
+  });
+  const { api, stop } = await launch(['--no-open']);
+  try {
+    for (const body of [{ action: 'add', path: catalog, primary: true, autoCheck: false }, { action: 'sync' }]) {
+      const response = await api('/api/sources/execute', 'POST', { ...body, id: 'team', yes: true });
+      expect(JSON.parse(response.text).exitCode).toBe(0);
+    }
+    const response = await api('/api/plugins');
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.text).list.result.data.items).toMatchObject([{ pluginId: 'team/demo', configurable: true }]);
+  } finally { await stop(); }
+});
+
 const profiles = '/api/profiles';
 const profile = profiles + '/fast';
 const packageSync = '/api/commands/team/demo/sync';
