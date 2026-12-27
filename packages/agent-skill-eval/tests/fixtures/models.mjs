@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
-import { existsSync, appendFileSync } from 'node:fs';
+import { existsSync, appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const id = path.basename(process.argv[1]);
@@ -12,12 +12,42 @@ const env = process.env;
 const trace = (method) => appendFileSync(process.argv[1] + '.log', JSON.stringify([env.HOME, method]) + '\n');
 const send = (data) => console.log(JSON.stringify(data));
 const agy = existsSync(path.join(env.HOME, '.gemini/antigravity-cli/antigravity-oauth-token'));
+const expectedAgyArgs = ['acp', '--include-default-customizations=false', '--disable-telemetry', '--agent', 'aw-eval-judge'];
+const requiredAgyDeny = ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'];
+function validAgyDenyFiles(home) {
+  const settingsPath = path.join(home, '.gemini/antigravity-cli/settings.json');
+  const agentPath = path.join(home, '.gemini/config/agents/aw-eval-judge.md');
+  if (!existsSync(settingsPath) || !existsSync(agentPath)) return false;
+  try {
+    const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    const perms = settings?.permissions;
+    const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(readFileSync(agentPath, 'utf8'))?.[1];
+    return settings?.toolPermission === 'strict' &&
+      settings?.allowNonWorkspaceAccess === false &&
+      Array.isArray(perms?.allow) && perms.allow.length === 0 &&
+      Array.isArray(perms?.ask) && perms.ask.length === 0 &&
+      Array.isArray(perms?.deny) &&
+      perms.deny.every(item => typeof item === 'string' && item.trim()) &&
+      requiredAgyDeny.every(rule => perms.deny.includes(rule)) &&
+      Boolean(frontmatter) &&
+      /^tools:\s*\[\]\r?$/m.test(frontmatter) &&
+      /^excludeDefaultComponents:\s*true\r?$/m.test(frontmatter);
+  } catch {
+    return false;
+  }
+}
 if (
   id === 'custom' &&
   (agy || env.OPENAI_API_KEY || env.ANTHROPIC_API_KEY || !process.argv.includes('--stdio'))
 )
   process.exit(2);
-if (id === 'agy' && !agy) process.exit(3);
+if (id === 'agy' && (
+  !agy ||
+  process.argv.slice(2).length !== expectedAgyArgs.length ||
+  expectedAgyArgs.some((arg, i) => process.argv[i + 2] !== arg) ||
+  !validAgyDenyFiles(env.HOME)
+))
+  process.exit(3);
 if (id === 'opencode' && (agy || process.argv.slice(2).join(' ') !== 'acp')) process.exit(7);
 if (id === 'copilot' && (
   process.argv.slice(2).join(' ') !== '--acp --no-auto-update --disable-builtin-mcps --no-custom-instructions' ||

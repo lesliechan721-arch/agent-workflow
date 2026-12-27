@@ -3,6 +3,7 @@ import path from 'node:path';
 import { expect, it } from 'vitest';
 import { openRollout } from '../../src/drivers/codex-rollout.js';
 import { pendingSkills } from '../../src/drivers/events.js';
+import * as transport from '../../src/drivers/process.js';
 import { eventCheck } from '../../src/grader/mechanical.js';
 import { aggregate } from '../../src/grader/results.js';
 import type { EvalDriverEvent } from '../../src/types.js';
@@ -115,6 +116,61 @@ it.skipIf(process.platform === 'win32')('pairs Codex built-in tools with rollout
     expect(events.filter(e => e.type === 'tool_result' && e.name === 'view_image')).toMatchObject([
       { callId: 'one', isError: false }, { callId: 'two', isError: true },
     ]);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.for(['codex', 'claude', 'pi'] as const)(
+  'rejects a relative %s auth root before writing from the parent cwd', async (driver, { skip }) => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const root = path.relative(process.cwd(), box.auth);
+      if (path.isAbsolute(root)) skip(); // The Windows temp drive differs from the parent drive.
+      const cwd = path.join(box.cwd, ...root.split(path.sep).filter(part => part === '..').map(() => 'd'));
+      await fs.mkdir(cwd, { recursive: true });
+      expect(path.resolve(cwd, root)).not.toBe(box.auth);
+      await expect(getDriver(driver).openSession({
+        cwd, permissionMode: 'auto', instructions: 'subject',
+        isolation: { ...box.isolation, ephemeralAuthDir: root },
+        env: { ...box.env, CODEX_HOME: path.join(root, 'codex') },
+      }).then(session => session.close())).rejects.toMatchObject({ code: 'invalidArguments', exit: 2 });
+      expect(await fs.readdir(box.auth)).toEqual([]);
+      expect(await fs.readdir(cwd)).toEqual([]);
+      await expect(fs.stat(path.resolve(cwd, root))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it('allows custom or absent CODEX_HOME only when no Codex files need writing', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    for (const CODEX_HOME of [undefined, box.cwd]) {
+      const env = { ...box.env, CODEX_HOME };
+      if (!CODEX_HOME) delete env.CODEX_HOME;
+      const request = { cwd: box.cwd, permissionMode: 'auto', env, isolation: box.isolation } as const;
+      const driver = getDriver('codex');
+      await (await driver.openSession(request)).close();
+      await expect(driver.openSession({ ...request, instructions: 'subject' }))
+        .rejects.toMatchObject({ code: 'invalidArguments', exit: 2 });
+    }
+    expect(await fs.readdir(box.auth)).toEqual([]);
+    expect(await fs.readdir(box.cwd)).toEqual([]);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.runIf(process.platform === 'win32')('rejects conflicting CODEX_HOME aliases before writing on Windows', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const request = { cwd: box.cwd, permissionMode: 'auto', isolation: box.isolation,
+      env: { ...box.env, Codex_Home: box.cwd } } as const;
+    for (const files of [{ instructions: 'subject' }, { codexRules: [{ name: 'demo.rules', content: 'test' }] }])
+      await expect(getDriver('codex').openSession({ ...request, ...files })).rejects.toMatchObject({ code: 'invalidArguments' });
+    expect(await fs.readdir(box.auth)).toEqual([]);
   } finally {
     await box.dispose();
   }
@@ -515,6 +571,102 @@ async function installAcp(box: Sandbox, name: string) {
 const agyArgs = ['acp', '--include-default-customizations=false', '--disable-telemetry'];
 const agySettings = '.gemini/antigravity-cli/settings.json';
 const agyAgent = '.gemini/config/agents/aw-eval-judge.md';
+
+// Keep the built-in preset and real ACP handshake, even without HOME or a POSIX executable shim.
+function useAcpFixture() {
+  const connect = transport.connect;
+  return vi.spyOn(transport, 'connect').mockImplementation((_, ctx, scrub) =>
+    connect([process.execPath, fake, 'acp'], ctx, scrub));
+}
+
+it.each(['AGY home', 'native home', 'native auth'] as const)(
+  'checks each raw parent segment before writing under %s', async target => {
+    const box = await sandbox(path.resolve('evidence'));
+    const launch = useAcpFixture();
+    try {
+      const real = path.join(box.root, 'real');
+      await fs.mkdir(real);
+      await fs.writeFile(path.join(box.root, 'file'), 'fixture');
+      const nested = path.join(box.cwd, 'nested');
+      await fs.mkdir(nested);
+      await fs.symlink(nested, path.join(box.root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+      const open = (dir: string) => {
+        const home = target === 'native auth' ? box.home : dir;
+        const auth = target === 'native auth' ? dir : box.auth;
+        return getDriver(target === 'AGY home' ? 'acp' : 'claude').openSession({
+          cwd: box.cwd, permissionMode: 'auto', instructions: 'subject', signal: AbortSignal.timeout(5000),
+          env: { ...box.env, HOME: home, USERPROFILE: home },
+          isolation: { trialHomeDir: home, ephemeralAuthDir: auth },
+        }).then(session => session.close());
+      };
+      const parent = real + path.sep + '..';
+      for (const name of ['alias', 'missing', 'file']) {
+        const prefix = [parent, name, '..'].join(path.sep);
+        if (name === 'alias') {
+          const resolved = process.platform === 'win32' ? box.root : box.cwd;
+          expect(await fs.realpath(prefix)).toBe(await fs.realpath(resolved));
+        }
+        const dir = prefix + path.sep + 'out';
+        await expect(open(dir), name).rejects.toMatchObject({ code: 'invalidArguments', exit: 2 });
+        await expect(fs.stat(path.join(box.root, 'out'))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await fs.readdir(box.auth)).toEqual([]);
+        expect(await fs.readdir(box.cwd)).toEqual(['nested']);
+        expect(launch).not.toHaveBeenCalled();
+      }
+      await open(target === 'native home' ? parent : parent + path.sep + '..foo');
+      const file = target === 'AGY home' ? path.join(box.root, '..foo/.gemini/AGENTS.md')
+        : path.join(target === 'native auth' ? path.join(box.root, '..foo') : box.auth, 'instructions.md');
+      expect(await fs.readFile(file, 'utf8')).toBe('subject');
+    } finally {
+      launch.mockRestore();
+      await box.dispose();
+    }
+  },
+);
+
+it('preserves unexpected filesystem errors when verifying parent segments', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  const real = path.join(box.root, 'real');
+  await fs.mkdir(real);
+  const original = fs.lstat.bind(fs);
+  const spy = vi.spyOn(fs, 'lstat').mockImplementation(async (target, ...args) => {
+    if (String(target) === real) throw Object.assign(new Error('I/O failure'), { code: 'EIO' });
+    return original(target, ...args);
+  });
+  try {
+    await expect(getDriver('claude').openSession({
+      cwd: box.cwd, permissionMode: 'auto', env: box.env,
+      isolation: { ...box.isolation, ephemeralAuthDir: real + path.sep + '..' },
+    })).rejects.toMatchObject({ code: 'EIO' });
+  } finally {
+    spy.mockRestore();
+    await box.dispose();
+  }
+});
+
+it('reports host-shared for Copilot without a bound effective HOME', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  const launch = useAcpFixture();
+  try {
+    delete box.env.HOME;
+    for (const [env, isolation, expected] of [
+      [box.env, undefined, 'host-shared'],
+      [{ ...box.env, HOME: '' }, { trialHomeDir: '' }, 'host-shared'],
+      [Object.assign(Object.create({ HOME: box.home }), box.env), box.isolation, 'host-shared'],
+      [{ ...box.env, Home: box.home }, box.isolation, process.platform === 'win32' ? 'strict' : 'host-shared'],
+      [{ ...box.env, Home: box.cwd, HOME: box.home }, box.isolation, 'strict'],
+    ] as const) {
+      const session = await getDriver('acp').openSession({
+        cwd: box.cwd, acpPreset: 'copilot', permissionMode: 'default', env, isolation, signal: AbortSignal.timeout(5000),
+      });
+      await session.close();
+      expect(session.runtimeCapabilities.actualIsolation).toBe(expected);
+    }
+  } finally {
+    launch.mockRestore();
+    await box.dispose();
+  }
+});
 
 it.skipIf(process.platform === 'win32').each(['judge', 'judge-tool', 'judge-blank', 'judge-noid', 'probe'])(
   'isolates AGY judge restrictions from the read-only probe (%s)', async mode => {

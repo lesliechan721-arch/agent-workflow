@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { createOrdinaryTempDir, ensure, isPathInside, noLinks } from '../common.js';
+import { createOrdinaryTempDir, effectiveEnvKeys, ensure, isPathInside, noLinks } from '../common.js';
 import { redactCredentials, sensitiveField, sensitiveFlag } from '../secrets.js';
 
 export function isolatedEnv(
@@ -11,13 +11,14 @@ export function isolatedEnv(
   auth: string,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(host)) {
+  for (const [name, key] of effectiveEnvKeys(host)) {
     if (
       /^(PATH|PATHEXT|SYSTEMROOT|COMSPEC|WINDIR|LANG|LC_\w+|TERM|TZ|HTTPS?_PROXY|NO_PROXY|ALL_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS)$/i.test(
         key,
       )
     ) {
-      env[key.toUpperCase()] = value;
+      const value = host[key];
+      if (value !== undefined) env[name] = value;
     }
   }
   return Object.assign(env, {

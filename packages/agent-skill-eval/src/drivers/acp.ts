@@ -2,7 +2,7 @@ import { resolveAcpPreset, validModel } from '../validate.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getDriverCapabilities } from './capabilities.js';
-import { ensure, EvalError, safePath } from '../common.js';
+import { assertNoParentSegmentDivergence, ensure, envValue, EvalError, safePath, validateIsolatedAgyHome } from '../common.js';
 import type { ConfiguredAcpPresetId, EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
 import { redactor } from '../runner/environment.js';
 import { connect } from './process.js';
@@ -20,14 +20,9 @@ type ConfigOption = { category?: string; id?: string; currentValue?: unknown };
 
 async function prepareAgyHome(request: EvalSessionRequest, files: Record<string, string>) {
   const home = request.isolation?.trialHomeDir;
-  const windows = process.platform === 'win32';
   const env = { ...request.env };
-  const matches = (key: RegExp, required: boolean) => {
-    const aliases = Object.keys(env).filter(name => key.test(name));
-    return (!required || aliases.length > 0) && aliases.every(name => env[name] === home);
-  };
-  ensure(home && path.isAbsolute(home) && (!windows || /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(home)) &&
-    matches(/^home$/i, true) && matches(/^userprofile$/i, windows), 'isolated AGY home');
+  validateIsolatedAgyHome(home, env);
+  await assertNoParentSegmentDivergence(home, 'isolated AGY home');
 
   const created: string[] = [];
   try {
@@ -112,8 +107,8 @@ Evaluate the provided input strictly according to the user prompt. Do not call a
     env = await prepareAgyHome(request, { '.gemini/AGENTS.md': request.instructions });
   }
   args.push(...(request.extraArgs ?? []));
-  const shared = preset === 'custom' ||
-    (preset === 'copilot' && request.env.HOME !== request.isolation?.trialHomeDir);
+  const home = request.isolation?.trialHomeDir;
+  const shared = preset === 'custom' || (preset === 'copilot' && (!home || envValue(env, 'HOME') !== home));
   const channel = await connect(args, { ...request, env }, request.scrub);
   async function failed(error: unknown): Promise<EvalError> {
     const closed = await channel.close();

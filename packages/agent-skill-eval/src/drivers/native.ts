@@ -1,7 +1,9 @@
 import { outputSchema } from '../schemas.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { ensure, EvalError, save, safePath } from '../common.js';
+import {
+  assertNoParentSegmentDivergence, ensure, envAliasesMatch, envValue, EvalError, save, safePath, validateNativeIsolation,
+} from '../common.js';
 import type { EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
 import { redactor } from '../runner/environment.js';
 import { sumUsage } from '../metrics/index.js';
@@ -26,28 +28,33 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
   }
   const profile = getDriverCapabilities({ driver: id });
   const judge = r.toolPolicy === 'zero-tool';
-  const root = r.isolation?.ephemeralAuthDir;
-  ensure(root && r.isolation && r.env.HOME === r.isolation.trialHomeDir, 'isolated home');
+  const { root, home } = validateNativeIsolation(r.isolation?.ephemeralAuthDir, r.isolation?.trialHomeDir, r.env);
+  await assertNoParentSegmentDivergence(root, 'isolated auth directory');
+  await assertNoParentSegmentDivergence(home, 'isolated home');
   const promptArgs: string[] = [];
   const writableSubject = !judge && r.sandbox !== 'read-only';
-  const rollout = id === 'codex' && r.env.CODEX_HOME === path.join(root, 'codex')
-    ? await openRollout(r.env.CODEX_HOME, r) : undefined;
-  if (id === 'codex' && writableSubject && r.codexRules?.length) {
-    const home = path.join(root, 'codex');
-    ensure(r.env.CODEX_HOME === home, 'isolated CODEX_HOME');
-    const dir = await safePath(home, 'rules');
+  const instructions = writableSubject && profile.instructionsInjection === 'native' ? r.instructions : undefined;
+  const rules = writableSubject && id === 'codex' ? r.codexRules : undefined;
+  const expected = path.join(root, 'codex');
+  const codexHome = id === 'codex' ? envValue(r.env, 'CODEX_HOME') : undefined;
+  if (id === 'codex' && (rules?.length || instructions)) {
+    ensure(codexHome === expected && (path.sep !== '\\' || envAliasesMatch(r.env, 'CODEX_HOME', expected)),
+      'isolated CODEX_HOME');
+  }
+  const rollout = codexHome === expected ? await openRollout(codexHome, r) : undefined;
+  if (rules?.length) {
+    const dir = await safePath(expected, 'rules');
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-    for (const { name, content } of r.codexRules) {
+    for (const { name, content } of rules) {
       ensure(name.endsWith('.rules') && !name.includes('/'), 'Codex rule filename');
       await fs.writeFile(await safePath(dir, name), content, { flag: 'wx', mode: 0o600 });
     }
   }
-  if (writableSubject && r.instructions && profile.instructionsInjection === 'native') {
-    const file = id === 'codex' ? path.join(root, 'codex', 'AGENTS.md') : path.join(root, 'instructions.md');
-    if (id === 'codex') ensure(r.env.CODEX_HOME === path.dirname(file), 'isolated CODEX_HOME');
-    else promptArgs.push(id === 'claude' ? '--append-system-prompt-file' : '--append-system-prompt', file);
+  if (instructions) {
+    const file = id === 'codex' ? path.join(expected, 'AGENTS.md') : path.join(root, 'instructions.md');
+    if (id !== 'codex') promptArgs.push(id === 'claude' ? '--append-system-prompt-file' : '--append-system-prompt', file);
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    await fs.writeFile(file, r.instructions, { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(file, instructions, { flag: 'wx', mode: 0o600 });
   }
   const settings = path.join(root, 'settings.json');
   const configured = id === 'claude' && (await fs.stat(settings).catch(() => null));
@@ -92,7 +99,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
     if (id === 'codex') {
       const format: string[] = [];
       if (schema) {
-        const file = path.join(root!, 'output-schema.json');
+        const file = path.join(root, 'output-schema.json');
         await save(file, schema);
         format.push('--output-schema', file);
       }
@@ -112,15 +119,16 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       ];
     }
     if (id === 'pi') {
-      ensure(r.env.PI_CODING_AGENT_DIR, 'Pi agent directory');
+      const piAgentDir = envValue(r.env, 'PI_CODING_AGENT_DIR');
+      ensure(piAgentDir, 'Pi agent directory');
       return [
         '--mode',
         'json',
         '-p',
         '--session',
-        path.join(root!, 'session.jsonl'),
+        path.join(root, 'session.jsonl'),
         '--agent-dir',
-        r.env.PI_CODING_AGENT_DIR,
+        piAgentDir,
         '--no-extensions',
         '--no-mcp',
         '--no-context-files',

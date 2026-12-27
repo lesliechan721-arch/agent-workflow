@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
-import { ensure, envValue, EvalError, noLinks, publishPrivateJson, segment } from '../common.js';
+import { ensure, envValue, EvalError, isStrictAbsolutePath, noLinks, publishPrivateJson, segment } from '../common.js';
 import { redactCredentials, sensitiveConfigKey, sensitiveText } from '../secrets.js';
 import {
   agent,
@@ -40,21 +40,20 @@ export function resolveConfigPath(
   if (noConfig) return { source: 'disabled', configPath: null };
   const windows = pathApi.sep === '\\';
   const get = (name: string) => envValue(env, name, windows);
-  const absolute = (s?: string): s is string =>
-    !!s && pathApi.isAbsolute(s) && (!windows || /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(s));
   const checkPath = (value: string) =>
     ensure(!value.split(windows ? /[\\/]/ : '/').includes('..'), 'config path');
   const file = config ?? get('AW_SKILL_EVAL_CONFIG');
   if (config !== undefined || file) {
-    ensure(absolute(file), 'absolute config path');
+    ensure(isStrictAbsolutePath(file, pathApi), 'absolute config path');
     checkPath(file);
     return { source: config === undefined ? 'env' : 'flag', configPath: pathApi.normalize(file) };
   }
   const xdg = get('XDG_CONFIG_HOME');
   const home = get(windows ? 'APPDATA' : 'HOME');
   if (xdg) checkPath(xdg);
-  if (!absolute(xdg) && home) checkPath(home);
-  const base = absolute(xdg) ? xdg : absolute(home) ? (windows ? home : pathApi.join(home, '.config')) : null;
+  const useXdg = isStrictAbsolutePath(xdg, pathApi);
+  if (!useXdg && home) checkPath(home);
+  const base = useXdg ? xdg : isStrictAbsolutePath(home, pathApi) ? (windows ? home : pathApi.join(home, '.config')) : null;
   return { source: 'default', configPath: base && pathApi.join(base, 'aw-skill-eval', 'config.json') };
 }
 

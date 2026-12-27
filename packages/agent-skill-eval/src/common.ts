@@ -24,8 +24,59 @@ export function clipDiagnostic(text: string, limit: number, tail = false): strin
   return (tail ? text.slice(-limit) : text.slice(0, limit)).replace(/[\ud800-\udfff]/gu, '');
 }
 
-export function envValue(env: NodeJS.ProcessEnv, name: string, windows = process.platform === 'win32') {
-  return windows ? Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1] : env[name];
+// Windows child processes select the first sorted spelling before dropping undefined values.
+export function* effectiveEnvKeys(env: NodeJS.ProcessEnv): Generator<[string, string]> {
+  const seen = new Set<string>();
+  for (const key of Object.keys(env).sort()) {
+    const name = key.toUpperCase();
+    if (seen.has(name)) continue;
+    seen.add(name);
+    yield [name, key];
+  }
+}
+
+export function envValue(
+  env: NodeJS.ProcessEnv, name: string, windows = process.platform === 'win32',
+): string | undefined {
+  if (!windows) return Object.hasOwn(env, name) ? env[name] : undefined;
+  const upper = name.toUpperCase();
+  for (const [candidate, key] of effectiveEnvKeys(env)) if (candidate === upper) return env[key];
+}
+
+type PathApi = Pick<typeof path, 'isAbsolute' | 'sep'>;
+
+export function isStrictAbsolutePath(value: string | undefined, pathApi: PathApi = path): value is string {
+  const windows = pathApi.sep === '\\';
+  return !!value && pathApi.isAbsolute(value) &&
+    (!windows || /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(value));
+}
+
+export function envAliasesMatch(
+  env: NodeJS.ProcessEnv, name: string, expected: string, required = true,
+): boolean {
+  const upper = name.toUpperCase();
+  const aliases = Object.keys(env).filter(key => key.toUpperCase() === upper);
+  return (!required || aliases.length > 0) && aliases.every(key => env[key] === expected);
+}
+
+export function validateIsolatedAgyHome(
+  home: string | undefined, env: NodeJS.ProcessEnv, pathApi: PathApi = path,
+): asserts home is string {
+  const windows = pathApi.sep === '\\';
+  ensure(isStrictAbsolutePath(home, pathApi) && envAliasesMatch(env, 'HOME', home) &&
+    envAliasesMatch(env, 'USERPROFILE', home, windows), 'isolated AGY home');
+}
+
+export function validateNativeIsolation(
+  root: string | undefined, home: string | undefined, env: NodeJS.ProcessEnv, pathApi: PathApi = path,
+): { root: string; home: string } {
+  const windows = pathApi.sep === '\\';
+  ensure(isStrictAbsolutePath(root, pathApi) && isStrictAbsolutePath(home, pathApi), 'isolated home');
+  // On Windows require every spelling, including the effective child key, to agree.
+  ensure(windows
+    ? envAliasesMatch(env, 'HOME', home) && envAliasesMatch(env, 'USERPROFILE', home)
+    : envValue(env, 'HOME', windows) === home, 'isolated home');
+  return { root, home };
 }
 
 export const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
@@ -177,6 +228,29 @@ export async function publish(out: string, fill: (stage: string) => Promise<void
     await fs.rename(stage, out);
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
+  }
+}
+
+// A driver and its caller must reach the same directory even if one normalizes ".." first.
+export async function assertNoParentSegmentDivergence(dir: string, label: string): Promise<void> {
+  if (!dir.includes('..')) return;
+  const parts = dir.split(path.sep === '\\' ? /[\\/]/ : '/');
+  for (const [index, part] of parts.entries()) {
+    if (part !== '..') continue;
+    const raw = parts.slice(0, index + 1).join(path.sep);
+    const prefix = path.dirname(raw);
+    try {
+      await noLinks(prefix);
+      const stat = await fs.lstat(prefix);
+      ensure(stat.isDirectory() && !stat.isSymbolicLink(), label);
+      ensure(await fs.realpath(raw) === await fs.realpath(path.resolve(raw)), label);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (error instanceof EvalError || code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENAMETOOLONG') {
+        throw new EvalError('invalidArguments', 'Invalid ' + label, 2);
+      }
+      throw error;
+    }
   }
 }
 

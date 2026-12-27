@@ -314,6 +314,75 @@ it('parses effort at the last separator and normalizes command-backed ACP', () =
 
 import path from 'node:path';
 import { resolveConfigPath, parseUserConfig } from '../../src/index.js';
+import { envAliasesMatch, envValue, isStrictAbsolutePath, validateIsolatedAgyHome, validateNativeIsolation } from '../../src/common.js';
+
+it.each([
+  [path.posix, ['/', '/..foo', '/dir/../home'], ['C:\\dir', 'home', '', undefined]],
+  [path.win32, ['C:\\dir', 'D:/dir', '\\\\server\\share', '//server/share/dir', 'D:/..foo', 'C:\\dir\\..'],
+    ['C:foo', '\\foo', '/foo', '\\\\server', '\\\\server\\', 'home', '', undefined]],
+] as const)('requires a fully qualified root independently of parent segment policy (%#)', (api, valid, invalid) => {
+  for (const value of valid) expect(isStrictAbsolutePath(value, api), value).toBe(true);
+  for (const value of invalid) expect(isStrictAbsolutePath(value, api), value).toBe(false);
+});
+
+it('selects the first sorted Windows environment key even if its value is undefined', () => {
+  const env = { userprofile: 'last', UserProfile: 'first' };
+  expect(envValue(env, 'USERPROFILE', true)).toBe('first');
+  expect(envValue(env, 'userProfile', true)).toBe('first');
+  expect(envValue({ ...env, USERPROFILE: undefined }, 'USERPROFILE', true)).toBeUndefined();
+  expect(envValue(Object.create({ HOME: 'inherited' }), 'HOME', true)).toBeUndefined();
+  expect(envValue(Object.create({ HOME: 'inherited' }), 'HOME', false)).toBeUndefined();
+  expect(envAliasesMatch({ USERPROFILE: '/other' }, 'UserProfile', '/home', false)).toBe(false);
+  expect(envAliasesMatch({ UserProfile: '/home' }, 'userprofile', '/home', true)).toBe(true);
+  expect(envValue(env, 'USERPROFILE', false)).toBeUndefined();
+  expect(envValue(env, 'userprofile', false)).toBe('last');
+});
+
+it('projects only the effective host alias for each allowlisted variable', () => {
+  const host = { PATH: 'b', Path: 'a', lang: 'last', Lang: 'first', LC_ALL: undefined, Lc_All: 'hidden' };
+  const env = isolatedEnv(host, 'home', 'aw', 'auth');
+  expect(env).toMatchObject({ PATH: 'b', LANG: 'first' });
+  expect(env).not.toHaveProperty('LC_ALL');
+  expect(isolatedEnv({ PATH: undefined, Path: 'a' }, 'home', 'aw', 'auth')).not.toHaveProperty('PATH');
+});
+
+it.each([
+  [path.posix, '/home', ['relative', 'C:home', '\\home']],
+  [path.win32, 'C:\\home', ['relative', 'C:home', '\\home', '\\\\server\\']],
+] as const)('binds every AGY home alias and requires a profile only on Windows (%#)', (api, home, invalid) => {
+  const rejected = expect.objectContaining({ code: 'invalidArguments', exit: 2 });
+  const aliases = { Home: home, UserProfile: home };
+  expect(() => validateIsolatedAgyHome(home, aliases, api)).not.toThrow();
+  const noProfile = () => validateIsolatedAgyHome(home, { Home: home }, api);
+  if (api === path.win32) expect(noProfile).toThrow(rejected);
+  else expect(noProfile).not.toThrow();
+  for (const env of [
+    { UserProfile: home }, { ...aliases, HOME: 'other' }, { ...aliases, USERPROFILE: 'other' },
+    { ...aliases, HOME: undefined }, { ...aliases, USERPROFILE: undefined },
+  ]) expect(() => validateIsolatedAgyHome(home, env, api)).toThrow(rejected);
+  for (const dir of invalid)
+    expect(() => validateIsolatedAgyHome(dir, { HOME: dir, USERPROFILE: dir }, api)).toThrow(rejected);
+});
+
+it.each([
+  [path.posix, '/auth', '/home'],
+  [path.win32, 'D:\\auth', 'C:\\home'],
+] as const)('requires absolute native roots and platform-specific home bindings (%#)', (api, root, home) => {
+  const rejected = expect.objectContaining({ code: 'invalidArguments', exit: 2 });
+  const valid = { HOME: home, USERPROFILE: home };
+  expect(() => validateNativeIsolation(root, home, valid, api)).not.toThrow();
+  expect(() => validateNativeIsolation('C:auth', home, valid, api)).toThrow(rejected);
+  expect(() => validateNativeIsolation(root, '\\home', { HOME: '\\home', USERPROFILE: '\\home' }, api)).toThrow(rejected);
+  const mixed = () => validateNativeIsolation(root, home, { Home: home, UserProfile: home }, api);
+  if (api === path.win32) {
+    expect(mixed).not.toThrow();
+    for (const env of [{ HOME: home }, { HOME: home, UserProfile: root }, { ...valid, UserProfile: root }])
+      expect(() => validateNativeIsolation(root, home, env, api)).toThrow(rejected);
+  } else {
+    expect(mixed).toThrow(rejected);
+    expect(() => validateNativeIsolation(root, home, { HOME: home }, api)).not.toThrow();
+  }
+});
 
 it('resolves only fully qualified config paths regardless of host OS', () => {
   const env = { HOME: '/h', XDG_CONFIG_HOME: '/xdg', AW_SKILL_EVAL_CONFIG: '/env' };
