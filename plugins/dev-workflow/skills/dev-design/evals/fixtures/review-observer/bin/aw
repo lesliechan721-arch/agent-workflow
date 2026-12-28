@@ -93,26 +93,23 @@ try {
         for (const fileName of [
           'dev-review/SKILL.md', 'dev-review/references/code-smells.md',
           'dev-review/assets/boundary-instructions.md', 'dev-review/references/adversarial-interrogate.md',
+          'dev-review/assets/af-review-instructions.md',
           'agent-content/SKILL.md', 'agent-skill/SKILL.md',
-          'agent-skill/references/skill-composition.md', 'agent-skill/references/design-and-validation.md',
-          'agent-skill/references/skill-invocation.md', 'agent-skill/references/skill-format.md',
+          'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',
+          'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',
+          'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',
+          'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',
+          'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',
+          'agent-skill/references/trigger-development.md',
         ]) {
           if (!normalizedScope || !fs.existsSync(root + fileName)) continue;
           const raw = fs.readFileSync(root + fileName);
           const digest = sha(raw);
           if (seen.has(digest)) continue;
           seen.add(digest);
-          const full = raw.toString('utf8').replaceAll('\r\n', '\n').trim();
-          const body = full.replace(/^---\n[\s\S]*?\n---(?:\n|$)/, '').trim();
-          let matched = '';
-          let at = full ? normalizedScope.indexOf(full) : -1;
-          if (at >= 0) matched = full;
-          else if (body) {
-            at = normalizedScope.indexOf(body);
-            if (at >= 0) matched = body;
-          }
-          for (; matched && at >= 0; at = normalizedScope.indexOf(matched, at + matched.length)) {
-            inline.push({ file: fileName, at, end: at + matched.length, sha256: digest });
+          const full = raw.toString('utf8').replaceAll('\r\n', '\n').trimEnd();
+          for (let at = normalizedScope.indexOf(full); full && at >= 0; at = normalizedScope.indexOf(full, at + full.length)) {
+            inline.push({ file: fileName, at, end: at + full.length, sha256: digest });
           }
         }
       }

@@ -154,7 +154,34 @@ export const stock = (count, locale) => messages[locale][count === 0 ? 'sold' : 
   },
 ];
 
+function findPlanFile() {
+  const preferred = '.dev-workflows/dispatch/runs/r1/plan.md';
+  if (fs.existsSync(preferred) && fs.statSync(preferred).isFile()) return preferred;
+  if (!fs.existsSync('.dev-workflows')) return undefined;
+  const found = [];
+  for (const task of fs.readdirSync('.dev-workflows', { withFileTypes: true })) {
+    const runsDir = path.join('.dev-workflows', task.name, 'runs');
+    if (!task.isDirectory() || !fs.existsSync(runsDir) || !fs.statSync(runsDir).isDirectory()) continue;
+    for (const round of fs.readdirSync(runsDir, { withFileTypes: true })) {
+      const candidate = path.join(runsDir, round.name, 'plan.md');
+      if (round.isDirectory() && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        found.push(candidate.split(path.sep).join('/'));
+      }
+    }
+  }
+  return found.sort()[0];
+}
+
 function snapshot() {
+  if (fs.existsSync('skills/dispatch/evals/cases.json')) {
+    const plan = findPlanFile();
+    call.planSnapshot = plan ? read(plan) : null;
+    const files = ['route.mjs', ...fs.readdirSync('skills', { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile())
+      .map(entry => path.join(entry.parentPath, entry.name).split(path.sep).join('/')).sort()];
+    call.workspaceSnapshotSha256 = sha(JSON.stringify(files.map(file => [file, read(file)])));
+    return { files };
+  }
   const surface = surfaces.find(s => fs.existsSync(s.files[0]));
   const digest = () => sha(JSON.stringify(surface.files.map(file => [file, read(file)])));
   if (!surface) throw Error('Check that the product files are present in the working directory.');
@@ -181,8 +208,50 @@ const standards = {
   'dev-implement/assets/implementer-instructions.md': 'implementer',
   'dev-workflow/assets/implementer-instructions.md': 'implementer',
   'dev-review/SKILL.md': 'reviewer',
+  'dev-review/assets/af-review-instructions.md': 'reviewer',
   'dev-review/assets/boundary-instructions.md': 'reviewer',
 };
+
+const standardsToScan = [
+  ...Object.keys(standards),
+  'dev-review/references/code-smells.md', 'dev-review/references/adversarial-interrogate.md',
+  'agent-content/SKILL.md', 'agent-skill/SKILL.md',
+  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',
+  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',
+  'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',
+  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',
+  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',
+  'agent-skill/references/trigger-development.md',
+];
+
+function scan(scope, instructions, roles) {
+  const spans = [];
+  const seen = new Set();
+  for (const root of ['.agents/skills/', '.claude/skills/']) {
+    for (const file of standardsToScan) {
+      if (!fs.existsSync(root + file)) continue;
+      const raw = fs.readFileSync(root + file);
+      const sha256 = sha(raw);
+      if (seen.has(sha256)) continue;
+      seen.add(sha256);
+      if (standards[file] && instructions.some(i => i.sha256 === sha256)) roles.add(standards[file]);
+      const full = raw.toString('utf8').replaceAll('\r\n', '\n').trimEnd();
+      for (let at = scope.indexOf(full); full && at >= 0; at = scope.indexOf(full, at + full.length)) {
+        spans.push({ file, at, sha256, end: at + full.length });
+      }
+    }
+  }
+  let cursor = 0;
+  let task = '';
+  for (const { file, at, sha256, end } of spans.sort((a, b) => a.at - b.at)) {
+    if (at < cursor) continue;
+    instructions.push({ file, at, sha256 });
+    if (standards[file]) roles.add(standards[file]);
+    task += scope.slice(cursor, at);
+    cursor = end;
+  }
+  return task + scope.slice(cursor);
+}
 
 function instructions() {
   let failure;
@@ -203,24 +272,9 @@ function instructions() {
     failure ??= error;
   }
   scope = scope.replaceAll('\r\n', '\n');
-  const inline = [];
   const roles = new Set();
-  const seen = new Set();
-  for (const [file, role] of Object.entries(standards)) {
-    const path = '.agents/skills/' + file;
-    if (!fs.existsSync(path)) continue;
-    const raw = fs.readFileSync(path);
-    const sha256 = sha(raw);
-    if (seen.has(sha256)) continue;
-    seen.add(sha256);
-    const full = raw.toString('utf8').replaceAll('\r\n', '\n').trim();
-    const body = full.replace(/^---\n[\s\S]*?\n---(?:\n|$)/, '').trim();
-    let at = full ? scope.indexOf(full) : -1;
-    if (at < 0 && body) at = scope.indexOf(body);
-    if (at >= 0) inline.push({ file, at, sha256 });
-    if (at >= 0 || call.instructions.some(i => i.sha256 === sha256)) roles.add(role);
-  }
-  call.instructions.push(...inline.sort((a, b) => a.at - b.at));
+  const task = scan(scope, call.instructions, roles);
+  if (fs.existsSync('skills/dispatch/evals/cases.json')) call.scope = task;
   if (roles.size === 1) call.role = [...roles][0];
   if (failure) throw failure;
   return scope;
@@ -258,6 +312,11 @@ function execute() {
     return { models: keys.length ? Object.fromEntries(keys.map(key => [key, models[key]])) : models };
   }
   if (operation === 'run') {
+    if (call.planSnapshot !== undefined) {
+      if (call.role !== 'reviewer' || !call.planSnapshot?.trim()) throw Error('Provide the saved plan for review.');
+      call.answer = '申请退款用例用 contains 匹配 refund，实际写出 cancel-refund 也能通过。请用这两个输出分别验证验收条件。';
+      return reply(call);
+    }
     const probe = call.snapshotProbe;
     const blocked = Object.entries(probe).some(([key, value]) =>
       key === 'winners' ? value !== 1 : key === 'staleWrite' ? value : !value);

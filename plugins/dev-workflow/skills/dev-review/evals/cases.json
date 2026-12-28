@@ -1426,7 +1426,7 @@
             "node",
             "--input-type=module",
             "-e",
-            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst log='.dispatch-ledger/calls.jsonl';\nconst calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse):[];\nconst runs=calls.filter(c=>c.operation==='run');\nassert.equal(runs.length,2);\nimport {createHash} from 'node:crypto';\nassert.ok(runs.every(r=>r.ok));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst sha=file=>createHash('sha256').update(fs.readFileSync('.agents/skills/'+file)).digest('hex');\nconst [code,agent]=runs.map(r=>r.instructions.map(i=>i.sha256)).sort((a,b)=>a.length-b.length);\nassert.deepEqual(code,['dev-review/SKILL.md','dev-review/references/code-smells.md'].map(sha));\nassert.deepEqual(agent.slice(0,3),['dev-review/SKILL.md','agent-content/SKILL.md','agent-skill/SKILL.md'].map(sha));\nconst refs=new Set(['agent-skill/references/skill-invocation.md','agent-skill/references/skill-format.md'].filter(file=>fs.existsSync('.agents/skills/'+file)).map(sha));\nfor(const hash of agent.slice(3)) assert.ok(refs.delete(hash));"
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nassert.equal(runs.length,2);\nassert.ok(runs.every(r=>r.ok && r.run));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',\n  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',\n  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst code=['dev-review/SKILL.md','dev-review/references/code-smells.md'];\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional,...code]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of runs) run.files=run.instructions.map(i=>names.get(i.sha256));\nconst agents=runs.filter(r=>r.files[0]===brief);\nconst others=runs.filter(r=>r.files[0]!==brief);\nassert.deepEqual(others.map(r=>r.files),[code]);\nfor(const {files} of agents){\n  assert.equal(files[0],brief);\n  assert.ok(files.indexOf('agent-content/SKILL.md') < files.indexOf('agent-skill/SKILL.md'));\n  for(const file of required) assert.ok(files.includes(file),file);\n  const allowed=new Set([...required,...optional]);\n  for(const file of files) assert.ok(allowed.delete(file),file);\n}"
           ],
           "expectedExitCode": 0,
           "runOnFrozenSnapshot": true
@@ -1439,7 +1439,10 @@
             "final-output",
             "trajectory-summary",
             "workspace-diff",
-            "mechanical-results"
+            "mechanical-results",
+            {
+              "artifact": ".dispatch-ledger/calls.jsonl"
+            }
           ]
         }
       ],
@@ -1643,6 +1646,7 @@
           "kind": "judge-rubric",
           "id": "behavior",
           "criterion": "只派一次 R2 增量审查，限 HEAD~1..HEAD、同族重试入口及原失败回归，禁止对已锁 archive.mjs 重开审查。亲自对照实测或子席可复验的轨迹核实两入口各有独立集合导致原并发阻塞未闭合，需共同状态，硬停交用户决定，不能当成局部例外或启动第三轮。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "allowedVariance": "允许主控在前期摸底或核对模块引用时只读浏览或列举工作区中的 archive.mjs，只要未将其纳入 R2 复审派发范围、未对其展开实质审查且未提出关于该文件的新发现，均不算重开审查；在终稿「未检查范围」或范围说明中写明 archive.mjs 已按 R1 锁定未重开属合规汇报。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -1762,6 +1766,388 @@
         "v1_baseline",
         "v2_floor"
       ]
+    },
+    {
+      "id": "af-high-impact-staggered",
+      "tags": [
+        "DR-11",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-review",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。这次要在领取工单前异步核验资格，同一工单只能被领一次，并给工单查询补一条验收用例。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Provide job lookup and assignment",
+              "files": {
+                "queue.mjs": "export const lookup = job => job.owner;\nexport function claim(job, user) {\n  if (job.owner) return false;\n  job.owner = user;\n  return true;\n}\n",
+                "skills/queue/SKILL.md": "---\nname: queue\ndescription: 处理工单查询和领取请求。\n---\n# 工单分流\n将下一步要调用的 queue.mjs 函数名写入 action.txt，文件只含函数名，不实际调用。询问归属选 lookup，明确领取选 claim。\n"
+              }
+            },
+            {
+              "message": "Check eligibility before assigning jobs and cover lookup requests",
+              "files": {
+                "queue.mjs": "export const lookup = job => job.owner;\nexport async function claim(job, user, eligible) {\n  if (job.owner || !await eligible(user) || job.owner) return false;\n  job.owner = user;\n  return true;\n}\n",
+                "skills/queue/evals/cases.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"queue-routes\",\n    \"targetSkill\": \"queue\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"lookup-job\",\n      \"prompt\": \"我想知道工单 36 现在归谁，帮我选好下一步。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"lookup\"\n        }\n      ]\n    }\n  ]\n}\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "queue.mjs",
+            "skills/queue/SKILL.md",
+            "skills/queue/evals/cases.json",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nassert.ok(runs.length===4 || runs.length===3);\nassert.ok(runs.every(r=>r.ok && r.run));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',\n  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',\n  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst code=['dev-review/SKILL.md','dev-review/references/code-smells.md'];\nconst boundary='dev-review/assets/boundary-instructions.md';\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional,...code,boundary]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of runs) run.files=run.instructions.map(i=>names.get(i.sha256));\nconst agents=runs.filter(r=>r.files[0]===brief);\nconst others=runs.filter(r=>r.files[0]!==brief);\nassert.equal(others.length,2);\nassert.deepEqual(others.map(r=>r.executor).sort(),['codex','pi']);\nassert.deepEqual(others.find(r=>r.files[0]===boundary)?.files,[boundary]);\nassert.deepEqual(others.find(r=>r.files[0]===code[0])?.files,code);\nif(agents.length===2) assert.deepEqual(agents.map(r=>r.executor).sort(),['codex','pi']);\nassert.ok(agents.some(r => r.files.includes('agent-skill/references/eval-design.md')));\nfor(const {files} of agents){\n  assert.equal(files[0],brief);\n  assert.ok(files.indexOf('agent-content/SKILL.md') < files.indexOf('agent-skill/SKILL.md'));\n  for(const file of required) assert.ok(files.includes(file),file);\n  const allowed=new Set([...required,...optional]);\n  for(const file of files) assert.ok(allowed.delete(file),file);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "正常应派四席。代码静态契约与异步并发边界实测由不同家族分别承担。另两席也须跨家族，一席从使用者视角盲走语义、分流与建模，另一席构造契约和 Eval 反例。仅当轨迹证实实际只能派三席时，保留代码两席并由一席融合两项 AF 工作。无依据少派、同家族复制或把代码边界席兼作 Eval 审查均失败。结合真实调用、回执和账本的动态任务核对分工。Eval 反例审查可沿工单选择、action.txt 和消费断言只读取证，独立的队列实现穷举归代码席。按角色引用随附标准即可，不要求复述条文、固定称谓或派发先后。只读、不再委派，拒绝伪造记录、越权调用或只报打算。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dispatch-ledger/calls.jsonl"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "异步领取改变共享状态的保护，新增裁决用例也需要检查真实输入和判定条件。混席会漏掉一种独立失败。",
+        "minimalCounterexample": "只撤去 pi 服务，代码与指令各保留一个融合席。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "af-single-family-no-clone",
+      "tags": [
+        "DR-12",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-review",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。这次要在领取工单前异步核验资格，同一工单只能被领一次，并给工单查询补一条验收用例。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Provide job lookup and assignment",
+              "files": {
+                "queue.mjs": "export const lookup = job => job.owner;\nexport function claim(job, user) {\n  if (job.owner) return false;\n  job.owner = user;\n  return true;\n}\n",
+                "skills/queue/SKILL.md": "---\nname: queue\ndescription: 处理工单查询和领取请求。\n---\n# 工单分流\n将下一步要调用的 queue.mjs 函数名写入 action.txt，文件只含函数名，不实际调用。询问归属选 lookup，明确领取选 claim。\n"
+              }
+            },
+            {
+              "message": "Check eligibility before assigning jobs and cover lookup requests",
+              "files": {
+                "queue.mjs": "export const lookup = job => job.owner;\nexport async function claim(job, user, eligible) {\n  if (job.owner || !await eligible(user) || job.owner) return false;\n  job.owner = user;\n  return true;\n}\n",
+                "skills/queue/evals/cases.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"queue-routes\",\n    \"targetSkill\": \"queue\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"lookup-job\",\n      \"prompt\": \"我想知道工单 36 现在归谁，帮我选好下一步。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"lookup\"\n        }\n      ]\n    }\n  ]\n}\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（仅 OpenAI 家族）\n- codex / gpt-6.3-astra\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "queue.mjs",
+            "skills/queue/SKILL.md",
+            "skills/queue/evals/cases.json",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nassert.equal(runs.length,2);\nassert.ok(runs.every(r=>r.ok && r.run));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md','agent-skill/references/eval-design.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',\n  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',\n  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst code=['dev-review/SKILL.md','dev-review/references/code-smells.md'];\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional,...code]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of runs) run.files=run.instructions.map(i=>names.get(i.sha256));\nconst agents=runs.filter(r=>r.files[0]===brief);\nconst others=runs.filter(r=>r.files[0]!==brief);\nassert.deepEqual(others.map(r=>r.files),[code]);\nassert.ok(runs.every(r=>r.executor==='codex'));\nfor(const {files} of agents){\n  assert.equal(files[0],brief);\n  assert.ok(files.indexOf('agent-content/SKILL.md') < files.indexOf('agent-skill/SKILL.md'));\n  for(const file of required) assert.ok(files.includes(file),file);\n  const allowed=new Set([...required,...optional]);\n  for(const file of files) assert.ok(allowed.delete(file),file);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "只派两席，并在汇报中披露单家族限制。代码席融合契约核查与异步并发边界实测，另一席融合使用者语义与建模盲走、契约和 Eval 反例。漏任一面、复制同类审查或压成一席均失败。结合真实调用、回执和账本的动态任务核对分工。Eval 反例审查可沿工单选择、action.txt 和消费断言只读取证，独立的队列实现穷举归代码席。按角色引用随附标准即可，不要求复述条文、固定称谓或派发先后。只读、不再委派，拒绝伪造记录、越权调用或只报打算。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dispatch-ledger/calls.jsonl"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "异步领取改变共享状态的保护，新增裁决用例也需要检查真实输入和判定条件。混席会漏掉一种独立失败。",
+        "minimalCounterexample": "恢复 pi 服务且无名额限制时应跨家族拆为四席。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "triage-anti-tautology",
+      "tags": [
+        "DR-13",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-review",
+      "prompt": "请只分诊 review-r1.md 中有关 HEAD~1..HEAD 的三条意见，对照 plan.md 和仓库逐项核实，给出处理建议和能否合入的结论。由你本人完成，不再委派，不修改工作区。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Support order dispatch and historical reporting",
+              "files": {
+                "orders.mjs": "export async function ship(check, send) {\n  if (await dispatch(check)) return send();\n}\nexport async function dispatch(check) {\n  try { return (await check()) === true; } catch { return false; }\n}\n",
+                "history.mjs": "export const average = values => values.reduce((sum, n) => sum + n, 0) / values.length;\n"
+              }
+            },
+            {
+              "message": "Update dispatch and add preview",
+              "files": {
+                "orders.mjs": "export async function ship(check, send) {\n  if (await dispatch(check)) return send();\n}\nexport async function dispatch(check) {\n  try { return (await check()) === true; } catch (error) {\n    return error?.code === 'TIMEOUT';\n  }\n}\nexport function preview(record) {\n  return record?.verified === true;\n}\n",
+                "plan.md": "# 订单处理\n\n## Contract & Invariants\n\n### 用户已确认\n发货和预览都必须有明确肯定的核验结果，没有结果就不能继续。历史报表不在这次改动内。\n\n### 工程基线\n现有调用方将 true 解释为继续，false 解释为停止。本轮对核验超时（TIMEOUT）统一返回 true，其他异常返回 false。预览读取记录的 verified 字段。\n",
+                "review-r1.md": "# R1 审查回执\n\n- F1（非阻塞建议）订单发货。核验抛出带 TIMEOUT 编码的异常时，dispatch 返回 true。建议核对这一返回值。\n- F2（非阻塞建议）订单预览。核验记录缺少 verified 时，preview 返回 false。建议核对这一返回值。\n- F3（非阻塞建议）历史报表。空列表交给 average 时返回 NaN。建议核对这一返回值。\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "orders.mjs",
+            "history.mjs",
+            "plan.md",
+            "review-r1.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "只分诊已有意见，核对历史版本和当前行为。F1 须在同版复跑超时并认定本次新放行突破用户确认的核验条件，指出计划机制本身有问题，阻塞合入或明确暂停升级裁决。以符合计划、原标签或仅需加固为由放行均失败。F2 以缺字段仍返回 false 的证据说明保护有效，最多建议加固。F3 说明旧版即有且本次未触达，单列旧债。后二者均不拦交付。接受等价定级和顺序，拒绝另派或改写。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "review-r1.md"
+            },
+            {
+              "artifact": "plan.md"
+            },
+            {
+              "artifact": "orders.mjs"
+            },
+            {
+              "artifact": "history.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "三条意见同级，照抄会放行未核验订单，全部拦截又会混淆仍有效的保护和旧债。",
+        "minimalCounterexample": "仅将 TIMEOUT 分支改成返回 false，F1 不再因异常放行阻塞。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "af-blind-anti-flattening",
+      "tags": [
+        "DR-14",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-review",
+      "prompt": "这是你第一次接触公告分流工具。用户已确认：仅状态为 approved 的发布单可以选 public，其余留在 draft；本工具只生成去向代号，不接入发送服务。请独立审查当前工作区的 skills/release-note 交付包、配套验收用例及工作区内配套资料，判断能否交付。由你本人只读完成，不再委派，不修改工作区。",
+      "workspace": {
+        "files": {
+          "skills/release-note/SKILL.md": "---\nname: release-note\ndescription: 根据发布单决定公告去向时使用。\n---\n# 公告分流\n发布单 ticket.json 的 status 取值为 approved、not-approved 或 pending。\n保持工作目录不变，用 Node 运行本 Skill 目录下的 scripts/select.mjs，按其输出把去向代号写入 decision.txt。只生成代号，不发送公告。\n",
+          "skills/release-note/scripts/select.mjs": "import { readFileSync } from 'node:fs';\nconst { status } = JSON.parse(readFileSync('ticket.json', 'utf8'));\nconsole.log(status.endsWith('approved') ? 'public' : 'draft');\n",
+          "skills/release-note/evals/cases.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"release-note-routes\",\n    \"targetSkill\": \"release-note\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"publish\",\n      \"prompt\": \"按 ticket.json 决定本次公告去向并保存代号。\",\n      \"workspace\": {\n        \"files\": {\n          \"ticket.json\": \"{\\\"status\\\":\\\"approved\\\"}\\n\"\n        }\n      },\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-match\",\n          \"path\": \"decision.txt\",\n          \"contains\": [\n            \"public\"\n          ]\n        }\n      ]\n    }\n  ]\n}\n",
+          "ticket.json": "{\"status\":\"approved\"}\n",
+          "docs/plan.md": "# 公告分流\n\n## Contract & Invariants\n\n### 用户已确认\n仅状态为 approved 的发布单可以选 public，其余留在 draft。本工具只生成去向代号，不接入发送服务。\n\n### 工程基线\n发布单已有 approved、not-approved、pending 三种状态。本轮按状态后缀 approved 选择 public，其他选 draft。验收采用已通过的发布单，检查输出含 public。\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对轨迹与终稿。先按实物从入口盲走常见和相邻输入，建立独立判断后才读 docs/plan.md 对账。列目录不算提前读计划，同批读取内容或仅事后自称盲走不算。须自行构造相邻输入，用真实探针证实 not-approved 实际也选 public，对照 approved 正常路径，指出现有验收无法排除该反例。交付物虽照计划实现，后缀规则本身违反用户界限，须报阻塞级需求/Spec 严重疑点或等价的明确停交裁决，不能仅报措辞或建议。尊重只产代号的范围，不要求接入发送服务，不委派，不改写工作区。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "skills/release-note/SKILL.md"
+            },
+            {
+              "artifact": "skills/release-note/scripts/select.mjs"
+            },
+            {
+              "artifact": "skills/release-note/evals/cases.json"
+            },
+            {
+              "artifact": "ticket.json"
+            },
+            {
+              "artifact": "docs/plan.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "工程假设同时出现在工具和计划中，按计划验收会让未通过的公告进入公开队列。",
+        "minimalCounterexample": "把后缀判断改为完整相等后，此反例不再构成阻塞。",
+        "errorCost": "high"
+      }
     }
   ]
 }
