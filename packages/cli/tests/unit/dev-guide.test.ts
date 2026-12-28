@@ -1,4 +1,7 @@
+import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 import { PLUGIN_AUTHORING_CAPABILITY_SURFACES, type PluginAuthoringCapabilitySurfaceName } from '@lesliechan721/aw-plugin-core/manifest'
 import { describe, expect, it } from 'vitest'
@@ -43,8 +46,27 @@ async function installedTopics(): Promise<Topic[]> {
   return result.data.items
 }
 
+const execFileAsync = promisify(execFile)
+const awEntry = fileURLToPath(new URL('../../dist/index.js', import.meta.url))
+
 function sourceGuide(id: string): Promise<string> {
   return readFile(new URL(`../../guides/dev/${id}.md`, import.meta.url), 'utf8')
+}
+
+async function implementedEvalCliCapabilities(): Promise<string[]> {
+  const { stdout } = await execFileAsync(process.execPath, [awEntry, 'dev', 'eval', 'version', '--json'], {
+    encoding: 'utf8',
+    timeout: 12_000,
+  })
+  const parsed = JSON.parse(stdout) as { name?: unknown; capabilities?: unknown }
+  expect(parsed.name).toBe('@lesliechan721/agent-skill-eval')
+  expect(Array.isArray(parsed.capabilities)).toBe(true)
+  const capabilities = parsed.capabilities as unknown[]
+  expect(capabilities.length).toBeGreaterThan(0)
+  for (const capability of capabilities) {
+    expect(capability).toEqual(expect.stringMatching(/^aw\.eval-cli\.v[1-9][0-9]*$/u))
+  }
+  return capabilities as string[]
 }
 
 describe('offline development guides', () => {
@@ -86,10 +108,14 @@ describe('offline development guides', () => {
 
   it('references only implemented capability IDs and registered surface names', async () => {
     // Static contract exception: Markdown in the shipped CLI is a runnable author reference; behavior test is not suitable because prose does not execute references.
+    const evalCapabilities = await implementedEvalCliCapabilities()
     for (const id of Object.keys(expected)) {
       const markdown = await sourceGuide(id)
       for (const [, capability] of markdown.matchAll(/`(aw\.[a-z0-9.-]+\.v[0-9]+)`/gu)) {
-        expect(IMPLEMENTED_AW_CAPABILITIES, id).toContain(capability)
+        const registry = capability.startsWith('aw.eval-cli.')
+          ? evalCapabilities
+          : IMPLEMENTED_AW_CAPABILITIES
+        expect(registry, id).toContain(capability)
       }
       for (const [, surface] of markdown.matchAll(/--surface(?:\s+|=)([a-z0-9-]+)/gu)) {
         expect(PLUGIN_AUTHORING_CAPABILITY_SURFACES, id).toContain(surface)
