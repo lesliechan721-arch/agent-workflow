@@ -136,26 +136,43 @@ export function relative(name: string, workspace = true): string {
 export async function safePath(root: string, name: string): Promise<string> {
   const file = path.resolve(root, relative(name, false));
   ensure(isPathInside(root, file, { allowEqual: false }), 'path containment');
-  await noLinks(file);
-  return file;
+  return argumentPath(file, 'relative path', 'file');
 }
 
-export async function noLinks(filename: string, label?: string): Promise<void> {
-  const file = path.resolve(filename);
-  let dir = path.parse(file).root;
-  const parts = file.slice(dir.length).split(path.sep);
+// Resolve only the root (including Windows drive-relative and UNC roots).
+// Empty and dot components after a filename still require it to be a directory.
+function pathComponents(input: string, baseDir: string, pathApi: typeof path) {
+  const inputRoot = pathApi.parse(input).root;
+  const anchor = pathApi.resolve(baseDir, inputRoot);
+  const root = pathApi.parse(anchor).root;
+  const prefix = anchor.slice(root.length);
+  const parts = input.slice(inputRoot.length).split(pathApi.sep === '\\' ? /[\\/]/ : '/');
+  return { root, parts: prefix ? [...prefix.split(pathApi.sep), ...parts] : parts };
+}
+
+interface PathOptions {
+  baseDir?: string;
+  pathApi?: typeof path;
+  directory?: boolean;
+}
+
+export async function noLinks(
+  filename: string, label?: string, { baseDir = process.cwd(), pathApi = path, directory }: PathOptions = {},
+): Promise<void> {
+  const { root, parts } = pathComponents(filename, baseDir, pathApi);
+  let dir = root;
   for (const [index, part] of parts.entries()) {
-    dir = path.join(dir, part);
+    if (!part || part === '.') continue;
+    dir = pathApi.join(dir, part);
+    if (part === '..') continue;
     const stat = await fs.lstat(dir).catch((e: NodeJS.ErrnoException) => {
       if (e.code !== 'ENOENT') throw e;
     });
     if (!stat) {
-      // Windows can report ENOENT for a component over 255 UTF-16 code units,
-      // and an earlier missing parent stops lstat before later overlong segments.
-      if (parts.slice(index).some((name) => name.length > 255)) {
-        throw Object.assign(new Error('Path component is too long'), { code: 'ENAMETOOLONG' });
-      }
-      break;
+      // Windows can report ENOENT for a component over 255 UTF-16 code units.
+      if (part.length > 255) throw Object.assign(new Error('Path component is too long'), { code: 'ENAMETOOLONG' });
+      // Continue for total path length errors and ".." back to an existing parent.
+      continue;
     }
     if (stat.isDirectory()) continue;
     if (!stat.isFile() || stat.nlink !== 1) {
@@ -167,7 +184,7 @@ export async function noLinks(filename: string, label?: string): Promise<void> {
         2,
       );
     }
-    if (index < parts.length - 1) {
+    if (directory || index < parts.length - 1) {
       throw Object.assign(new Error('Non-directory parent'), { code: 'ENOTDIR' });
     }
   }
@@ -179,10 +196,12 @@ export async function walk(
   options: { skipTopLevelGit?: boolean; skipTopLevelAw?: boolean } = {},
   prefix = '',
 ): Promise<void> {
-  if (!prefix) await noLinks(root);
-  for (const entry of await readDirectoryEntries(path.join(root, prefix), { osMetadata: 'include' })) {
+  const onError = (error: unknown) => sanitizePathError(error, 'directory');
+  if (!prefix) await noLinks(root, undefined, { directory: true }).catch(onError);
+  const entries = await readDirectoryEntries(path.join(root, prefix), { osMetadata: 'include' }).catch(onError);
+  for (const entry of entries) {
     const name = relative(prefix + entry.name, false);
-    const stat = await fs.lstat(path.join(root, name));
+    const stat = await fs.lstat(path.join(root, name)).catch(onError);
     ensure(stat.isDirectory() || (stat.isFile() && stat.nlink === 1), 'snapshot node');
     if (options.skipTopLevelAw && name.toLowerCase() === '.aw') continue;
     if (options.skipTopLevelGit && entry.name.toLowerCase() === '.git') {
@@ -254,16 +273,19 @@ export async function assertNoParentSegmentDivergence(dir: string, label: string
   }
 }
 
-// Check each parent before a lexical ".." can erase a symlink from the path.
-export async function checkedPath(input: string, label?: string): Promise<string> {
+export async function checkedPath(
+  input: string, label?: string, { baseDir = process.cwd(), pathApi = path, directory }: PathOptions = {},
+): Promise<string> {
   ensure(typeof input === 'string' && input.trim() && !input.includes('\0'), 'directory');
-  const parts = input.split(process.platform === 'win32' ? /[\\/]/ : '/');
-  for (const [index, part] of parts.entries()) {
-    if (part === '..' && index) await noLinks(parts.slice(0, index).join(path.sep), label);
-  }
-  const resolved = path.resolve(input);
-  await noLinks(resolved, label);
-  return resolved;
+  await noLinks(input, label, { baseDir, pathApi, directory });
+  return pathApi.resolve(baseDir, input);
+}
+
+export function argumentPath(
+  input: string, label: string, kind: 'file' | 'directory', baseDir?: string,
+): Promise<string> {
+  return checkedPath(input, label, { baseDir, directory: kind === 'directory' })
+    .catch(error => sanitizePathError(error, label));
 }
 
 export function sanitizePathError(error: unknown, label: string): never {

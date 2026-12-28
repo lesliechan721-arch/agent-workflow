@@ -121,7 +121,7 @@ Evaluate the provided input strictly according to the user prompt. Do not call a
   let serial = 0;
   let turnIndex = 0;
   const send = (message: object) => channel.write(JSON.stringify({ jsonrpc: '2.0', ...message }));
-  async function* exchange(method: string, params: object) {
+  async function* exchange(method: string, params: Record<string, unknown>) {
     const id = ++serial;
     send({ id, method, params });
     for (;;) {
@@ -145,7 +145,11 @@ Evaluate the provided input strictly according to the user prompt. Do not call a
           });
         } else send({ id: msg.id, error: { code: -32601, message: 'Unsupported method' } });
       } else if (msg.method === 'session/update') {
-        yield { update: msg.params.update, session: msg.params.sessionId };
+        const { update, sessionId } = msg.params;
+        if (denyTools && isToolUpdate(update?.sessionUpdate) &&
+            (method === 'session/prompt' || !params.sessionId || !sessionId || sessionId === params.sessionId))
+          throw new EvalError('judgeSafetyInsufficient', 'A zero-tool session called a tool. Choose another enforced agent.');
+        yield { update, session: sessionId };
       } else if (msg.id === id) {
         if (msg.error || !msg.result) {
           const reason = typeof msg.error?.message === 'string' ? msg.error.message : 'missing result';
@@ -160,9 +164,6 @@ Evaluate the provided input strictly according to the user prompt. Do not call a
   async function rpc(method: string, params: Record<string, unknown>) {
     for await (const msg of exchange(method, params)) {
       if (msg.result) return msg.result;
-      if (denyTools && isToolUpdate(msg.update?.sessionUpdate) &&
-          (!params.sessionId || !msg.session || msg.session === params.sessionId))
-        throw new EvalError('judgeSafetyInsufficient', 'ACP reported tool use during setup. Choose an enforced agent.');
     }
   }
   try {

@@ -11,7 +11,7 @@ aw target set codex
 aw plugin install aw-skill-eval-runner --scope user
 ```
 
-也支持 Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build 和通用 Skills（`generic`）。无需其他插件。请使用具备 `aw.skill-eval.v4` 至 `aw.skill-eval.v9` 和 `aw.cli-output.v2` 能力的 AW。`aw dev eval` 会调用配套引擎。未安装 AW 时，可用支持 `aw.eval-cli.v6` 的独立 `aw-skill-eval`，但无法物化插件或运行 `aw-plugins` 变体。
+也支持 Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build 和通用 Skills（`generic`）。无需其他插件。请使用具备 `aw.skill-eval.v4` 至 `aw.skill-eval.v10` 和 `aw.cli-output.v2` 能力的 AW。`aw dev eval` 会调用配套引擎。未安装 AW 时，可用支持 `aw.eval-cli.v7` 的独立 `aw-skill-eval`，但无法物化插件或运行 `aw-plugins` 变体。
 
 ## 可以这样问
 

@@ -11,6 +11,8 @@ export const integer =
   (min = 1): Rule =>
   (x) =>
     ensure(typeof x === 'number' && Number.isSafeInteger(x) && x >= min, 'integer');
+export const timeoutMs: Rule = (x) =>
+  ensure(typeof x === 'number' && Number.isSafeInteger(x) && x > 0 && x <= 2_147_483_647, 'timeoutMs (1..2147483647)');
 export const one =
   (...values: readonly string[]): Rule =>
   (x) =>

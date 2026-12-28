@@ -1,9 +1,9 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
-import { digest, ensure, json, noLinks, relative, safePath, sha, walk } from '../common.js';
-import { agent, bool, content, dict, integer, isRecord, list, one, parseTier, shape, string, unique } from '../validate.js';
-import type { EvalCaseV1, EvalSuiteV1, EvalWarning } from '../types.js';
+import { argumentPath, digest, ensure, json, relative, safePath, sanitizePathError, sha, walk } from '../common.js';
+import { agent, bool, content, dict, integer, isRecord, list, one, parseTier, shape, string, timeoutMs, unique } from '../validate.js';
+import type { EvalCaseV1, EvalSuiteV1, EvalWarning, ScriptedReplyStep } from '../types.js';
 
 export type ResolvedCase = EvalCaseV1 & {
   caseKey: string;
@@ -148,6 +148,8 @@ function check(value: unknown): void {
           1,
         ),
       })(c);
+      const evidenceKeys = c.evidence.map(item => typeof item === 'string' ? item : 'artifact:' + item.artifact);
+      ensure(new Set(evidenceKeys).size === evidenceKeys.length, 'duplicate rubric evidence');
       c.mode ??= 'zero-tool';
       c.scale ??= 'binary';
       c.passThreshold ??= c.scale === 'binary' ? 1 : 4;
@@ -159,8 +161,13 @@ function check(value: unknown): void {
   if (c.required === undefined) Object.assign(c, { required: true });
 }
 
+export function isCompact(step: ScriptedReplyStep): step is Extract<ScriptedReplyStep, { action: 'compact' }> {
+  return typeof step !== 'string' && 'action' in step;
+}
+
 function scriptedStep(step: unknown) {
   if (typeof step === 'string') return string(step);
+  if (isRecord(step) && 'action' in step) return shape({ action: one('compact') })(step);
   if (step && typeof step === 'object' && 'branches' in step)
     return shape({
       branches: list(shape({ matchPattern: pattern, reply: string }), 1),
@@ -202,7 +209,7 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
       'targetSkill?': string,
       'targetTier?': parseTier,
       'defaults?': shape({
-        'timeoutMs?': integer(),
+        'timeoutMs?': timeoutMs,
         'maxTurns?': integer(),
         'shortCircuitOnRequiredMechanicalFailure?': bool,
       }),
@@ -211,6 +218,7 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
       shape({
         id: caseKeyPart,
         prompt: string,
+        'timeoutMs?': timeoutMs,
         'explicitSkill?': x => ensure(typeof x === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(x), 'explicitSkill'),
         checks: list(check, 1),
         'title?': string,
@@ -248,6 +256,21 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
       const maxTurns = interaction.maxTurns ?? suite.suite.defaults?.maxTurns ?? 6;
       if (interaction.mode === 'simulated-user')
         ensure(maxTurns >= 2 && maxTurns <= 20, 'simulated-user maxTurns (expected 2..20)');
+      else {
+        let turns = 1;
+        for (const [index, step] of interaction.replies.entries()) {
+          if (!isCompact(step)) {
+            turns++;
+            continue;
+          }
+          const next = interaction.replies[index + 1];
+          ensure(next !== undefined && !isCompact(next) && (typeof next === 'string' ||
+            ('branches' in next ? next.defaultReply !== undefined : next.matchPattern === undefined)),
+            'compact must be followed by an unconditional reply');
+          ensure(turns < maxTurns, 'increase maxTurns to allow a reply after compact');
+          ensure(c.stopPolicy?.kind !== 'after-first-skill-load', 'compact requires turn-complete');
+        }
+      }
       c.interaction = { ...interaction, maxTurns };
     }
     ensure(
@@ -268,16 +291,16 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
 export async function loadSuites(files: string[], timeout = 300000): Promise<ResolvedSuite[]> {
   ensure(files.length, 'suite list');
   const suites: ResolvedSuite[] = [];
-  for (const source of files) {
-    await noLinks(source, '--suite');
-    const { suite, cases, schemaVersion } = parseSuite(await json(source));
-    const root = path.dirname(path.resolve(source));
+  for (const file of files) {
+    const source = await argumentPath(file, '--suite', 'file');
+    const { suite, cases, schemaVersion } = parseSuite(await json(source).catch(error => sanitizePathError(error, '--suite')));
+    const root = path.dirname(source);
     const hashTree = async (name: string) => {
       const dir = await safePath(root, name);
       await walk(dir, async (entry) => {
         relative(entry);
       });
-      return computeCanonicalDirectoryDigest(dir);
+      return computeCanonicalDirectoryDigest(dir).catch(error => sanitizePathError(error, 'suite directory'));
     };
     const resolved: ResolvedCase[] = [];
     for (const c of cases) {
@@ -288,11 +311,12 @@ export async function loadSuites(files: string[], timeout = 300000): Promise<Res
       const expectedHashes: Record<string, string> = Object.create(null);
       for (const x of checks)
         if (x.kind === 'file-exact' && x.expectedFile) {
-          expectedHashes[x.expectedFile] = sha(await fs.readFile(await safePath(root, x.expectedFile)));
+          const expected = await safePath(root, x.expectedFile);
+          expectedHashes[x.expectedFile] = sha(await fs.readFile(expected).catch(error => sanitizePathError(error, 'expected file')));
         }
       const interaction = c.interaction ?? { mode: 'single-turn' };
       const maxTurns = interaction.mode === 'single-turn' ? (suite.defaults?.maxTurns ?? 6) : interaction.maxTurns!;
-      const timeoutMs = suite.defaults?.timeoutMs ?? timeout;
+      const timeoutMs = c.timeoutMs ?? suite.defaults?.timeoutMs ?? timeout;
       const stopPolicy = c.stopPolicy ?? { kind: 'turn-complete' };
       const gradingPolicy = {
         shortCircuitOnRequiredMechanicalFailure:

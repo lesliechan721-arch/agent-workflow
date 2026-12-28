@@ -7,10 +7,10 @@ import { parseArgs } from 'node:util';
 import { type ConfigEdit, editUserConfig, loadUserConfig, resolveConfigPath, resolveJudgeSpecOrPreset } from './config/index.js';
 import { collectSuiteWarnings, loadSuites } from './suite/index.js';
 import { parseAgent, parseTier, resolveAcpPreset } from './validate.js';
-import { ensure, envValue, EvalError, isPathInside, noLinks, sanitizePathError } from './common.js';
+import { argumentPath, ensure, envValue, EvalError, isPathInside, sanitizePathError } from './common.js';
 import type { EvalAgentRef } from './types.js';
 import { builtinDrivers, getDriver } from './drivers/index.js';
-import { checkedPath, compareRuns } from './compare/index.js';
+import { compareRuns } from './compare/index.js';
 import { dryRunCompare, dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
 import { readEvalStatus } from './runner/progress.js';
 import { probeAgent } from './runner/probe.js';
@@ -38,9 +38,8 @@ function inspectRef(value: string): EvalAgentRef {
 }
 
 async function defaultGrade(root: string): Promise<Grade> {
-  const dir = path.resolve(root, 'grades');
-  await noLinks(dir, 'report directory');
-  const ids = (await readDirectoryEntries(dir))
+  const dir = await argumentPath('grades', 'report directory', 'directory', root);
+  const ids = (await readDirectoryEntries(dir).catch(error => sanitizePathError(error, 'report directory')))
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
     .map((entry) => entry.name);
 
@@ -58,9 +57,9 @@ async function defaultGrade(root: string): Promise<Grade> {
 }
 
 async function isStandaloneComparison(root: string): Promise<boolean> {
-  const checked = await checkedPath(root, 'report directory');
+  const checked = await argumentPath(root, 'report directory', 'directory');
   const stat = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code !== 'ENOENT') sanitizePathError(error, 'report directory');
   });
   const [comparison, grades] = await Promise.all([
     stat(path.join(checked, 'comparison.json')),
@@ -93,7 +92,7 @@ function pathKey(target: string): string {
 }
 
 async function checkOutput(input: string, configPaths: ReadonlySet<string>) {
-  const resolved = await checkedPath(input, '--out').catch((error) => sanitizePathError(error, '--out'));
+  const resolved = await argumentPath(input, '--out', 'directory');
   const key = pathKey(await canonicalizeExistingAncestor(resolved));
   for (const configPath of configPaths) {
     let config: string;
@@ -111,9 +110,6 @@ async function checkOutput(input: string, configPaths: ReadonlySet<string>) {
 }
 
 async function readDraft(baseDir?: string) {
-  const resolvedBaseDir = baseDir === undefined
-    ? process.cwd()
-    : await checkedPath(baseDir, '--plan-base-dir').catch((error) => sanitizePathError(error, '--plan-base-dir'));
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of process.stdin) {
@@ -123,7 +119,7 @@ async function readDraft(baseDir?: string) {
   }
   try {
     const draft: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
-    return { draft, baseDir: resolvedBaseDir };
+    return { draft, baseDir: baseDir ?? process.cwd() };
   } catch {
     throw new EvalError('invalidArguments', 'Provide a non-empty UTF-8 JSON plan on stdin.', 2);
   }
@@ -291,7 +287,7 @@ async function main(onOutputDir: (dir: string) => void) {
   if (cmd === 'version' || v.version) {
     ensure(v.version ? cmd === undefined : sub === undefined, 'version arguments');
     const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
-    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'] } : version;
+    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'] } : version;
   }
   if (cmd === 'config') {
     const allowed = ['config', 'no-config', 'json'];
@@ -386,7 +382,8 @@ async function main(onOutputDir: (dir: string) => void) {
     allowUnrestrictedJudge: v['allow-unrestricted-judge'],
   };
   const out = cmd === 'run' || cmd === 'compare' ? v.out : undefined;
-  const safeOutput = out === undefined || await checkOutput(out, protectedConfigPaths(v.config));
+  const safeOutput = out === undefined || await checkOutput(out, protectedConfigPaths(v.config))
+    .catch(error => sanitizePathError(error, '--out'));
   const overlap = '--out overlaps Eval config. Choose another path.';
   ensure(safeOutput || v['dry-run'], overlap);
   const offlineConfig = (cmd === 'compare' || cmd === 'regrade') &&
@@ -451,7 +448,9 @@ async function main(onOutputDir: (dir: string) => void) {
   let compareGrade: Grade | undefined;
   if (cmd === 'run') {
     ensure(!sub && (v.resume || v.plan), '--plan or --resume');
-    const planFile = v.plan ?? (await snapshot<{ planFile: string }>(await checkedPath(v.resume!, '--resume'), 'run.fingerprint.json')).planFile;
+    const planFile = v.plan ?? (await snapshot<{ planFile: string }>(
+      await argumentPath(v.resume!, '--resume', 'directory'), 'run.fingerprint.json',
+    )).planFile;
     ensure(typeof planFile === 'string' && planFile, 'plan path');
     ensure(!v.tier || (v.tier.length === 1 && !v.target), '--tier selection');
     const tier = v.tier ? parseTier(v.tier[0]) : undefined;

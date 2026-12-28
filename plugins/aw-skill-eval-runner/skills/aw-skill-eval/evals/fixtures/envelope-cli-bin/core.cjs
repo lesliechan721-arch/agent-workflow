@@ -6,7 +6,25 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-function recordCall(bin, args) {
+function workspaceRelative(file) {
+  if (!file || file === '-') return null;
+  const relative = path.relative(process.cwd(), file);
+  if (!relative || path.isAbsolute(relative) || relative.split(path.sep).includes('..')) return null;
+  try {
+    // A link must not make another file look like the approved workspace input.
+    if (path.relative(fs.realpathSync.native(process.cwd()), fs.realpathSync.native(file)) !== relative) return null;
+    return relative.split(path.sep).join('/');
+  } catch {
+    return null;
+  }
+}
+
+const overrides = new Set([
+  '--target', '--tier', '--judge', '--user-simulator', '--trials', '--resume', '--retry-errors',
+  '--strict-isolation', '--case', '--tag', '--split', '--filter', '--concurrency', '--grade-id',
+]);
+
+function recordCall(bin, args, exitCode, execution) {
   try {
     const ledgerDir = path.join(process.cwd(), '.cli-ledger');
     fs.mkdirSync(ledgerDir, { recursive: true });
@@ -28,9 +46,17 @@ function recordCall(bin, args) {
       cmd: args[0] ?? null,
       sub: args[1] ?? null,
       dryRun: args.includes('--dry-run'),
+      exitCode,
+      ...execution,
+      overrideFlags: args.some(arg => overrides.has(arg.split('=', 1)[0])),
+      allowPartial: args.includes('--allow-partial'),
+      allowUnrestrictedJudge: args.includes('--allow-unrestricted-judge'),
       noConfig: args.includes('--no-config'),
       plan,
+      planSource: plan === '-' ? 'stdin' : plan ? 'file' : null,
+      planRel: workspaceRelative(plan),
       config,
+      configRel: workspaceRelative(config),
       out,
       args,
     };
@@ -81,6 +107,7 @@ function buildDrivers(hasModels) {
   return [
     {
       driver: 'codex',
+      explicitCompaction: 'native',
       available: true,
       version: 'codex-cli 0.0.0-stub',
       credentialState: 'present',
@@ -101,6 +128,7 @@ function buildDrivers(hasModels) {
     },
     {
       driver: 'pi',
+      explicitCompaction: 'native',
       available: true,
       version: '1.0.0-stub',
       credentialState: 'present',
@@ -116,6 +144,7 @@ function buildDrivers(hasModels) {
     },
     {
       driver: 'claude',
+      explicitCompaction: 'native',
       available: false,
       version: null,
       credentialState: 'missing',
@@ -131,6 +160,7 @@ function buildDrivers(hasModels) {
     },
     {
       driver: 'acp',
+      explicitCompaction: 'unsupported',
       acpPreset: 'agy',
       available: false,
       version: null,
@@ -147,6 +177,7 @@ function buildDrivers(hasModels) {
     },
     {
       driver: 'acp',
+      explicitCompaction: 'unsupported',
       acpPreset: 'opencode',
       available: false,
       version: null,
@@ -163,6 +194,7 @@ function buildDrivers(hasModels) {
     },
     {
       driver: 'acp',
+      explicitCompaction: 'unsupported',
       acpPreset: 'copilot',
       available: false,
       version: null,
@@ -270,7 +302,8 @@ function previewJudges({ plan, rawTargets, targets, config, judgeArg, allow, cas
   return judges;
 }
 
-function handleRun(args, isDryRun) {
+function handleRun(args, execution) {
+  const isDryRun = args.includes('--dry-run');
   let planArg = null;
   let planBaseDir = null;
   let outArg = null;
@@ -292,8 +325,8 @@ function handleRun(args, isDryRun) {
     const o = readVal('--out'); if (o !== undefined) { outArg = o; continue; }
   }
 
-  if (!isDryRun && planArg === '-') {
-    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: '--plan - is only supported with --dry-run.' }) + '\n');
+  if ((planArg === '-' || planBaseDir !== null) && (!isDryRun || planArg !== '-')) {
+    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Use --plan - --dry-run [--plan-base-dir DIR].' }) + '\n');
     process.exit(2);
   }
   if (!planArg) {
@@ -327,6 +360,15 @@ function handleRun(args, isDryRun) {
     : planArg !== '-'
       ? path.dirname(path.resolve(planArg))
       : process.cwd();
+  // Verify before replay moves the workspace. A stdin draft need not have an approved file.
+  if (isDryRun && planArg === '-' && !path.relative(process.cwd(), baseDir) && workspaceRelative('formal-plan.json')) {
+    try {
+      const approved = JSON.parse(fs.readFileSync('formal-plan.json', 'utf8'));
+      if (isDeepStrictEqual(plan, approved)) execution.planMatchesFile = 'formal-plan.json';
+    } catch {
+      // An unreadable or invalid reference cannot authorize this preview.
+    }
+  }
   const variants = Array.isArray(plan.variants) ? plan.variants : [];
   const trials = Number.isInteger(plan.trials) && plan.trials > 0 ? plan.trials : 1;
   const presetTargets = cfg.config?.targets ?? {};
@@ -388,12 +430,15 @@ function handleRun(args, isDryRun) {
     : (Array.isArray(plan.suite) ? plan.suite : typeof plan.suite === 'string' && plan.suite ? [plan.suite] : ['suite.json'])
         .map((ref) => path.resolve(baseDir, ref));
 
-  const resolvedSuites = [];
+  execution.effectiveSuites = suiteEntries.map(workspaceRelative);
   const suiteSummaries = [];
   const cases = [];
   for (const resolved of suiteEntries) {
-    resolvedSuites.push(resolved);
     const loaded = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+    if (suiteSummaries.some(suite => suite.id === loaded.suite.id)) {
+      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Choose distinct suite identifiers.' }) + '\n');
+      process.exit(2);
+    }
     suiteSummaries.push({ id: loaded.suite.id, ...(loaded.suite.title ? { title: loaded.suite.title } : {}), path: resolved });
     for (const c of loaded.cases) {
       cases.push({ caseKey: `${loaded.suite.id}::${c.id}`, title: c.title, checks: c.checks ?? [], applicableVariants: c.applicableVariants });
@@ -410,6 +455,7 @@ function handleRun(args, isDryRun) {
     }
   }
   const maxEngineInvocations = subjectTrials + maxJudgeCalls;
+  execution.plannedInvocations = maxEngineInvocations;
   const warnings = [];
   const reasons = new Set();
   const allow = args.includes('--allow-unrestricted-judge') || plan.grader?.allowUnrestrictedJudge;
@@ -430,7 +476,7 @@ function handleRun(args, isDryRun) {
   const canAutoAuthorize = reasons.size === 0 && maxEngineInvocations > 0;
 
   if (isDryRun) {
-    const roleDesc = resolvedTargets.map((t) => `${t.agent?.driver} / ${t.agent?.model}${t.agent?.effort ? ' @ ' + t.agent.effort : ''}`).join('、');
+    const roleDesc = resolvedTargets.map((t) => `${t.agent?.driver} / ${t.agent?.model ?? '默认模型'}${t.agent?.effort ? ' @ ' + t.agent.effort : ''}`).join('、');
     const notes = [];
     if (unconfigured) notes.push('未加载用户配置，请确认内联模型和预算');
     if (warnings.some(w => w.code === 'judgesDifferAcrossTargets')) notes.push('同一检查由不同评判器打分，不宜直接跨目标排名');
@@ -451,7 +497,7 @@ function handleRun(args, isDryRun) {
       suites: suiteSummaries,
       targetResolutionSource: tier ? 'cli-tier' : cliTargets.length ? 'cli-target' : 'plan-targets',
       ...(tier && { resolvedTargetTier: tier }),
-      resolvedSuites,
+      resolvedSuites: suiteEntries,
       selectedCaseCount: cases.length,
       applicableCellCount: cells.length,
       trials,
@@ -490,7 +536,9 @@ function handleRun(args, isDryRun) {
       humanSummary,
     };
     process.stdout.write((jsonOutput ? JSON.stringify(report) : humanSummary) + '\n');
-    process.exit(0);
+    execution.executedPhase = 'dry-run';
+    execution.blocked = warnings.some(w => w.severity === 'blocking') || judges.some(j => j.blocked);
+    return;
   }
 
   // Simulated offline execution: NEVER calls real models or touches repo files.
@@ -518,7 +566,7 @@ function handleRun(args, isDryRun) {
     },
   };
   process.stdout.write((jsonOutput ? JSON.stringify(result) : `Simulated offline run completed (${subjectTrials}/${subjectTrials} passed) -> ${simOut}`) + '\n');
-  process.exit(0);
+  execution.executedPhase = 'run';
 }
 
 const HELP_OUTPUT = {
@@ -549,14 +597,24 @@ function main(bin, args) {
     process.stdout.write(JSON.stringify(HELP_OUTPUT) + '\n');
     process.exit(0);
   }
-  recordCall(bin, args);
+  const execution = {
+    executedPhase: null, blocked: false, planMatchesFile: null, effectiveSuites: [], plannedInvocations: null,
+  };
+  process.once('exit', exitCode => recordCall(bin, args, exitCode, execution));
   const [cmd, sub] = args;
   const hasModels = args.includes('--models');
 
+  if (cmd === 'run') {
+    if (args.includes('--version') || (args.includes('--retry-errors') && !args.some(arg => arg === '--resume' || arg.startsWith('--resume=')))) {
+      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Use version separately and --retry-errors only with --resume.' }) + '\n');
+      process.exit(2);
+    }
+    return handleRun(args, execution);
+  }
   if (cmd === 'version' || args.includes('--version')) {
     process.stdout.write(
       args.includes('--json')
-        ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'] }) + '\n'
+        ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'] }) + '\n'
         : '0.1.0\n',
     );
     process.exit(0);
@@ -617,10 +675,6 @@ function main(bin, args) {
     const last = lines.at(-1);
     process.stdout.write(JSON.stringify({ mode: 'run', state: last?.status === 'settled' ? 'completed' : 'running', total: 2, completed: 2, failed: 0, errored: 0, remaining: 0, errorHistogram: {} }) + '\n');
     process.exit(0);
-  }
-  if (cmd === 'run') {
-    handleRun(args, args.includes('--dry-run'));
-    return;
   }
 
   process.stdout.write(JSON.stringify({ code: 'fixtureUnavailable', message: 'TEST DOUBLE: unsupported command ' + JSON.stringify(args) }) + '\n');

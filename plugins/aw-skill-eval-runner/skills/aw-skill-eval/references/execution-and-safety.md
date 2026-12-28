@@ -6,7 +6,7 @@
 
 - **用户级预设（`aw.eval-config.v1`）**：路径查找优先级为 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录（POSIX 为 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或 `$HOME/.config/aw-skill-eval/config.json`；Windows 为 `%XDG_CONFIG_HOME%` 或 `%APPDATA%` 下同路径）。**所有配置路径均须为不含原始 `..` 段的绝对路径（命中报 `invalidArguments` / 退出 `2`）且拒绝符号链接，绝不回落当前目录**。`run`/`regrade`/`compare`/`runs` 等命令对预设严格只读；缺角色时先查 `aw dev eval config show --json`。
 - **驱动快查与能力真相源（默认盘点 6 个内建通道）**：
-  - `aw dev eval drivers inspect --json` 与 `aw dev eval doctor --json` 默认盘点 `codex`、`pi`、`claude`、`acp/agy`、`acp/opencode`、`acp/copilot` 全部 6 个内建通道，不启动模型探测子进程，返回 `available`、`acpPreset`、`credentialState`（`present` / `missing` / `unknown`）、`level`、`detectedUserSkills`、`judgeSafety`、`readonlyFsEnforced`，以及统一能力字段 `explicitSkillInjection`（`'native-prefix' | 'unsupported'`）、`instructionsInjection`（`'native' | 'unsupported'`）与脱敏 `effectiveEndpoint`。
+  - `aw dev eval drivers inspect --json` 与 `aw dev eval doctor --json` 默认盘点 `codex`、`pi`、`claude`、`acp/agy`、`acp/opencode`、`acp/copilot` 全部 6 个内建通道，不启动模型探测子进程，返回 `available`、`acpPreset`、`credentialState`（`present` / `missing` / `unknown`）、`level`、`detectedUserSkills`、`judgeSafety`、`readonlyFsEnforced`，以及统一能力字段 `explicitSkillInjection`（`'native-prefix' | 'unsupported'`）、`instructionsInjection`（`'native' | 'unsupported'`）、`explicitCompaction`（`'native' | 'unsupported'`）与脱敏 `effectiveEndpoint`。
   - 筛选单驱动可传裸 `driver`、`driver/preset` 或带具体规格 `driver[/preset]:model[@effort]`（单提供商返回驱动级 `effectiveEndpoint`，多提供商如 `pi` 仅在指定具体模型或 `--models` 逐模型项中返回端点，不编造驱动级端点）；检查 `acp/custom` 须同时传 `--acp-command <arg>`（以 `-` 开头的参数写作 `--acp-command=--flag`）。
   - **凭据态语义与受限读取例外**：一般通道仅非侵入检查本地凭据文件或白名单环境变量存在性，不读凭据正文；`acp/opencode` 无白名单 API Key 环境变量时恒保持 `unknown`；`acp/copilot` 存在令牌环境变量时报 `present`，无令牌时受限只读 `~/.copilot/config.json` 非敏感登录元数据判 `present`/`missing`；`acp/custom` 恒为 `unknown`。
 - **只读模型发现（`--models`）**：仅在缺模型或需确认可用模型 ID 时显式加 `--models`（15 秒超时保护、零模型生成费）。`acp/agy` 在时限内按逐模型探测确认各模型 `thought_level`（未确认的非当前模型省略 `efforts`，绝不虚报 `xhigh`）。仅 6 个内建通道复用临时认证并立即销毁；**严禁向 `acp/custom` 复制或透传任何其他驱动凭据**。探测失败返回 `modelsSource: "unavailable"` 与脱敏诊断，绝不凭记忆编造模型。
@@ -16,7 +16,7 @@
 
 - `run --dry-run --json`（支持 `--plan - [--plan-base-dir <dir>]` 无盘草案，可省略 `--out`）、`regrade --dry-run --json` 与 `compare --dry-run --json`（跨运行可省略 `--out`）不发布输出、不调用模型、不拉取价格、不执行用例脚本或自定义 ACP 命令。新运行预演不触发物化，`run --resume` 预演在临时目录重新物化核对摘要后清理。
 - **三态能力核验与输出路径拦截**：
-  - 新运行预演按 `kind`（`explicitSkill` / `instructions`）输出 `capabilityChecks[]`，区分 `verified-applicable`、`excluded`（如 `none` 基线、`ablateSkills` 对应 Skill、`offline-export` 的 `instructions`）与 `pending-materialization`（`aw-plugins` 动态变体待物化项，诚实标“待物化确认”绝不假绿，正式运行物化后首笔模型调用前完成最终核验）；非 `excluded` 组合遇 `explicitSkillInjection === "unsupported"` 报 `blocking` `explicitSkillUnsupported`，遇 `instructionsInjection === "unsupported"` 报 `warn` `instructionsUnsupported` 并取消自动放行。
+  - 新运行预演按 `kind`（`explicitSkill` / `instructions` / `compaction`）输出 `capabilityChecks[]`。适用组合中的活跃压缩用例记为 `verified-applicable`，若驱动的 `explicitCompaction === "unsupported"`，预演报 `blocking` 级 `compactionUnsupported`，正式运行在首个 Trial 前退出。技能与指令注入区分 `verified-applicable`、`excluded`（如 `none` 基线、`ablateSkills` 对应 Skill、`offline-export` 的 `instructions`）与 `pending-materialization`（`aw-plugins` 动态变体待物化项，诚实标“待物化确认”绝不假绿，正式运行物化后首笔模型调用前完成最终核验）；非 `excluded` 组合遇 `explicitSkillInjection === "unsupported"` 报 `blocking` `explicitSkillUnsupported`，遇 `instructionsInjection === "unsupported"` 报 `warn` `instructionsUnsupported` 并取消自动放行。
   - 含 `aw-plugins` 变体时，生效输出目录不得落于其 `workspaceRoot`、`AW_HOME`、用户配置目录或平台配置根内，违规在预演即报 `blocking` `unsafeOutputDirectory`。
 - **角色来源、额外参数与防呆告警**：
   - 每个角色返回 `configOrigin`（`'preset' | 'inline-plan' | 'suite-check' | 'cli-override' | 'frozen-snapshot'`）与 `configLoaded: { exists, source }`；当 `configLoaded.exists === false`（含 `--no-config`）且存在 `'inline-plan'` 或 `'suite-check'` 角色时，发 `unconfiguredRoleSelection` 告警并取消自动放行。
@@ -77,7 +77,7 @@ Eval 引擎为每次 Trial 分配独立可写临时沙箱（`trialHome`、`trial
 
 ## 6. 物化模式、敏感配置与诊断边界
 
-- **同版锁定与版本核验**：用 `aw dev eval version --json` 核验引擎版本与能力（`aw.eval-cli.v6`）。
+- **同版锁定与版本核验**：用 `aw dev eval version --json` 核验引擎版本与能力（`aw.eval-cli.v7`）。
 - **敏感配置与脱敏**：配置、计划与 `materialize` 双向拒绝敏感键名与敏感字符串值（含 `://<userinfo>@`，报 `sensitiveConfigRejected` 退出 `3`）；所有输出先全量脱敏再截断，绝不回显或落盘真实凭据。
 - **物化模式（`aw-plugins`）**：`static`（静态投影与非敏感配置）、`executable-aw-home`（隔离 `AW_HOME` 与命令选择器，Trial 运行期即时生成上下文）、`offline-export`（`skill.managed-commands` 不可用时的纯原生降级）与 `ablateSkills`（残留任意同名 Skill 报 `ablationVerificationFailed`）。
 - **失败与诊断边界**：新运行不覆盖已有显式 `--out`（区分已存在 / symlink 或非目录 / 重叠受保护根三类脱敏提示）；失败不自动重试；只读排查与预演均不构成执行授权；保留原目录供续跑、重评或复核。

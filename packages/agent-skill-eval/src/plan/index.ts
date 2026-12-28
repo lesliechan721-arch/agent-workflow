@@ -1,8 +1,8 @@
 import path from 'node:path';
 import { hasSensitivePluginOverrides } from '@lesliechan721/aw-plugin-core/sensitive-config';
 import { PLATFORM_TARGETS, findNearestCatalogWorkspaceRoot } from '@lesliechan721/aw-plugin-core';
-import { ensure, EvalError, json, noLinks, sanitizePathError, segment } from '../common.js';
-import { agent, bool, dict, integer, list, one, parseTier, shape, string, unique } from '../validate.js';
+import { argumentPath, ensure, EvalError, json, sanitizePathError, segment } from '../common.js';
+import { agent, bool, dict, integer, list, one, parseTier, shape, string, timeoutMs, unique } from '../validate.js';
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import { resolveTargetPreset, resolveJudgeSpecOrPreset } from '../config/index.js';
 import type {
@@ -145,7 +145,7 @@ function readPlan(input: unknown, { suiteOverride, targetOverrides, tier }: Plan
     'cells?': list(shape({ ...optionalLabel, variant: identifier, target: identifier }), 1),
     trials: integer(),
     'concurrency?': integer(),
-    'timeoutMs?': integer(),
+    'timeoutMs?': timeoutMs,
     'userSimulator?': agentOrPreset,
     'grader?': shape({
       'defaultJudge?': agentOrPreset,
@@ -252,13 +252,13 @@ export async function loadPlan(file: string, options: PlanOptions = {}): Promise
 export type PlanInput = string | { draft: unknown; baseDir: string };
 
 export async function preparePlan(file: PlanInput, options: PlanOptions) {
-  if (typeof file === 'string') await noLinks(file, '--plan');
-  const raw = readPlan(typeof file === 'string' ? await json(file) : file.draft, options);
-  const base = typeof file === 'string' ? path.dirname(file) : file.baseDir;
-  const resolve = (name: string) => path.resolve(base, name);
-  raw.suite = [raw.suite].flat().map((s) => (options.suiteOverride ? path.resolve(s) : resolve(s)));
+  const input = typeof file === 'string' ? await argumentPath(file, '--plan', 'file') : file;
+  const raw = readPlan(typeof input === 'string'
+    ? await json(input).catch(error => sanitizePathError(error, '--plan')) : input.draft, options);
+  const base = typeof input === 'string' ? path.dirname(input) : await argumentPath(input.baseDir, '--plan-base-dir', 'directory');
   const suiteLabel = options.suiteOverride ? '--suite' : 'suite';
-  for (const s of raw.suite) await noLinks(s, suiteLabel);
+  raw.suite = await Promise.all([raw.suite].flat().map(name =>
+    argumentPath(name, suiteLabel, 'file', options.suiteOverride ? undefined : base)));
   const suites = await loadSuites(raw.suite, raw.timeoutMs ?? 300000);
   const cases = selectedCases(suites, raw.filter);
   const selected = new Set(cases);
@@ -270,18 +270,12 @@ export async function preparePlan(file: PlanInput, options: PlanOptions) {
   const plan = expandPlan(raw, options, selection);
   for (const { subject } of plan.variants) {
     if (subject.kind === 'skill-dirs') {
-      subject.dirs = subject.dirs.map(resolve);
-      for (const dir of subject.dirs) {
-        await noLinks(dir, 'variants[].subject.dirs').catch((error) =>
-          sanitizePathError(error, 'variants[].subject.dirs'),
-        );
-      }
+      subject.dirs = await Promise.all(subject.dirs.map(dir => argumentPath(dir, 'variants[].subject.dirs', 'directory', base)));
     }
     if (subject.kind !== 'aw-plugins') continue;
-    subject.workspaceRoot = subject.workspaceRoot
-      ? resolve(subject.workspaceRoot)
-      : ((await findNearestCatalogWorkspaceRoot({ from: base })) ?? (typeof file === 'string' ? process.cwd() : base));
-    await noLinks(subject.workspaceRoot, 'variants[].subject.workspaceRoot');
+    const workspace = subject.workspaceRoot ??
+      (await findNearestCatalogWorkspaceRoot({ from: base })) ?? (typeof file === 'string' ? process.cwd() : base);
+    subject.workspaceRoot = await argumentPath(workspace, 'variants[].subject.workspaceRoot', 'directory', base);
     for (const platform of new Set(plan.targets.map((target) => target.materializationPlatform))) {
       if (await hasSensitivePluginOverrides(subject.workspaceRoot, platform, subject.plugins)) {
         throw new EvalError('sensitiveConfigRejected', 'Remove sensitive plugin settings.', 3);

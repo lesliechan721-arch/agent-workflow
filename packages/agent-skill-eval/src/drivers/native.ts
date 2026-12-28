@@ -1,3 +1,5 @@
+import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
+import { compactSession } from './compaction.js';
 import { outputSchema } from '../schemas.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -70,7 +72,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
   };
   let sessionId: string | null = null;
   let turnIndex = 0;
-  let active: Channel | undefined;
+  let active: Promise<Channel> | undefined;
   let initialized: Channel | undefined;
   let last: Closure = { cleanupConfirmed: true, diagnostics: [], exitCode: null, signal: null };
   let previous: Channel | undefined;
@@ -90,13 +92,15 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
     closed = true;
     controller.abort();
     if (initialized) await finish(initialized);
-    if (active) await finish(active);
+    const pipe = await active?.catch(() => undefined);
+    if (pipe) await finish(pipe);
     return last;
   };
-  async function args(schema?: Record<string, unknown>) {
+  async function args(schema?: Record<string, unknown>, compact = false) {
     const model = r.model ? ['--model', r.model] : [];
     const extra = judge || readonly ? [] : (r.extraArgs ?? []);
     if (id === 'codex') {
+      if (compact) return ['app-server', '--listen', 'stdio://'];
       const format: string[] = [];
       if (schema) {
         const file = path.join(root, 'output-schema.json');
@@ -123,8 +127,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       ensure(piAgentDir, 'Pi agent directory');
       return [
         '--mode',
-        'json',
-        '-p',
+        ...(compact ? ['rpc'] : ['json', '-p']),
         '--session',
         path.join(root, 'session.jsonl'),
         '--agent-dir',
@@ -189,6 +192,22 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
     return pipe;
   }
 
+  function operationSignal(signal?: AbortSignal) {
+    return AbortSignal.any([controller.signal, ...(r.signal ? [r.signal] : []), ...(signal ? [signal] : [])]);
+  }
+
+  // Keep ownership through startup, rollout enrichment and the last yielded event.
+  function exclusive<Args extends unknown[]>(operation: (...args: Args) => AsyncIterable<EvalDriverEvent>) {
+    return async function* (...args: Args) {
+      ensure(!closed && !active, 'session state');
+      try {
+        yield* operation(...args);
+      } finally {
+        active = undefined;
+      }
+    };
+  }
+
   // Admission must finish before structuredSession even reads the evidence.
   if (judge) initialized = await start(r.signal, r.outputSchema ?? outputSchema('judge'));
   return {
@@ -200,16 +219,36 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
     interrupt: async () => {
       await close();
     },
-    async *sendTurn(input, options): AsyncGenerator<EvalDriverEvent> {
-      ensure(!closed && !active, 'session state');
+    compact: exclusive(async function* (options?: { signal?: AbortSignal }): AsyncGenerator<EvalDriverEvent> {
+      const signal = operationSignal(options?.signal);
+      let pipe: Channel | undefined;
+      let events: EvalDriverEvent[];
+      try {
+        signal.throwIfAborted();
+        if (judge || !turnIndex || typeof sessionId !== 'string' || !sessionId.trim() ||
+            (id === 'codex' && codexHome !== expected) ||
+            (id === 'pi' && envValue(r.env, 'PI_CODING_AGENT_DIR') !== path.join(root, 'pi')))
+          throw new EvalError('compactionFailed', 'Start a turn in an isolated subject session first.');
+        active = args(undefined, true).then(argv => connect([id, ...argv], { ...r, signal }, scrub));
+        pipe = await active;
+        signal.throwIfAborted();
+        events = await compactSession(id, pipe, sessionId, turnIndex);
+      } catch (error) {
+        if (error instanceof ProviderProcessCleanupError || error instanceof EvalError &&
+          ['processCleanupUnconfirmed', 'compactionFailed'].includes(error.code)) throw error;
+        throw new EvalError('compactionFailed', 'Check the session, timeout and driver protocol.');
+      } finally {
+        if (pipe) await finish(pipe);
+        if (!last.cleanupConfirmed) throw new EvalError('processCleanupUnconfirmed');
+      }
+      if (signal.aborted) throw new EvalError('compactionFailed');
+      yield* events;
+    }),
+    sendTurn: exclusive(async function* (input, options): AsyncGenerator<EvalDriverEvent> {
       if (turnIndex && !sessionId && id !== 'pi') throw new EvalError('missingSessionId');
-      const signal = AbortSignal.any([
-        controller.signal,
-        ...(r.signal ? [r.signal] : []),
-        ...(options?.signal ? [options.signal] : []),
-      ]);
-      const pipe = (active =
-        initialized ?? (await start(signal, r.outputSchema ?? options?.outputSchema)));
+      const signal = operationSignal(options?.signal);
+      active = initialized ? Promise.resolve(initialized) : start(signal, r.outputSchema ?? options?.outputSchema);
+      const pipe = await active;
       initialized = undefined;
       const cancel = () => {
         void pipe.close();
@@ -248,6 +287,17 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
             continue;
           }
           const { type, item, message } = event;
+          // Resume must continue the original conversation, including on the first turn after compaction.
+          const reportedId: unknown = id === 'codex' ? event.thread_id
+            : id === 'claude' ? event.session_id : type === 'session' ? event.id : undefined;
+          if (reportedId !== undefined) {
+            if (sessionId !== null && reportedId !== sessionId) {
+              failed = true;
+              yield diagnostic('sessionMismatch', 'Driver returned a different session. Check resume support.');
+              break;
+            }
+            if (typeof reportedId === 'string' && reportedId.trim()) sessionId ??= reportedId;
+          }
           const observed = message?.model ?? event.model;
           if (typeof observed === 'string') Object.assign(caps, { model: observed });
           let text: string | undefined;
@@ -261,7 +311,6 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
             isError?: boolean;
           }[] = [];
           if (id === 'codex') {
-            if (type === 'thread.started') sessionId = event.thread_id;
             if (type === 'turn.completed') {
               done = true;
               tokens = usage(event.usage, id);
@@ -311,7 +360,6 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
               });
             }
           } else if (id === 'pi') {
-            if (type === 'session') sessionId = event.id;
             if (type === 'message_end' && message?.role === 'user') {
               const content = message.content;
               const text = Array.isArray(content) ? content.find(block => block?.type === 'text')?.text : content;
@@ -347,8 +395,13 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
                 isError: event.isError,
               });
           } else {
+            if ((type === 'system' && event.subtype === 'compact_boundary') ||
+                (type === 'result' && !event.is_error && event.num_turns === 0)) {
+              failed = true;
+              yield diagnostic('missingTurn', 'Expected a conversation turn. Use a scripted compact action for compaction.');
+              break;
+            }
             if (type === 'system' && event.subtype === 'init') {
-              sessionId = event.session_id;
               Object.assign(caps, { discoveredSkills: event.skills, exposedTools: event.tools });
               if (judge) {
                 try {
@@ -413,7 +466,6 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       } finally {
         signal.removeEventListener('abort', cancel);
         await finish(pipe);
-        active = undefined;
       }
       // Inspect merged stdout arguments before rollout enrichment can fill an empty placeholder.
       if (hasCommand && deferred && execCalls.size) {
@@ -448,6 +500,6 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         observedSkillLoadObservability: skillsComplete ? 'complete' : 'partial',
         stopReason: ok ? 'completed' : signal.aborted ? 'cancelled' : 'failed',
       };
-    },
+    }),
   };
 }

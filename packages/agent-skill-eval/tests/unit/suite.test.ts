@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
+import { parseSuite } from '../../src/suite/index.js';
 import { editUserConfig, parseUserConfig, loadSuites, dryRunPlan, dryRunRegrade, parsePlan } from '../../src/index.js';
 
 it('binds external bytes to the correct domain and rejects linked fixture inputs', async () => {
@@ -466,4 +467,14 @@ it('locates invalid plan and suite fields through nested lists without echoing v
   expect(() => parseSuite({
     schemaVersion: 'aw.eval-suite.v1', suite: { id: 's' }, cases: [{ id: 'a', prompt: 'go', checks }],
   })).toThrow(invalid('Invalid field cases[0].checks[1].evidence (non-empty list)'));
+});
+
+it('rejects duplicate rubric evidence by kind or artifact path within a check', () => {
+  const parse = (evidence: unknown[]) => parseSuite({
+    schemaVersion: 'aw.eval-suite.v1', suite: { id: 's' },
+    cases: [{ id: 'c', prompt: 'go', checks: [{ id: 'j', kind: 'judge-rubric', criterion: 'ok', evidence }] }],
+  });
+  for (const key of ['trajectory-summary', 'final-output', { artifact: 'result.txt' }])
+    expect.soft(() => parse([key, structuredClone(key)])).toThrowError(expect.objectContaining({ code: 'invalidArguments', exit: 2 }));
+  expect(() => parse(['final-output', { artifact: 'final-output' }, { artifact: 'other' }])).not.toThrow();
 });

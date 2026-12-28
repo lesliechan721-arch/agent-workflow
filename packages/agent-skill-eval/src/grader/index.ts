@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { checkedPath, digest, ensure, EvalError, json, publish, publishPrivateJson, safePath, save, segment } from '../common.js';
+import { argumentPath, digest, ensure, EvalError, json, publish, publishPrivateJson, safePath, save, segment } from '../common.js';
 import { selectedCases, type Plan, type PlanOptions } from '../plan/index.js';
 import type { ConfigOptions } from '../config/index.js';
 import { loadPricingCache, resolvePricingCachePath } from '../pricing/index.js';
@@ -265,7 +265,7 @@ async function gradeTrial(
 }
 
 export async function alignRegrade(runDir: string, opts: GradeOptions) {
-  const root = await checkedPath(runDir, 'run directory');
+  const root = await argumentPath(runDir, 'run directory', 'directory');
   const gradeId = segment(opts.resume ?? opts.gradeId ?? 'grade-' + Date.now());
   const plan = await json<Plan>(await safePath(root, 'plan.snapshot.json'));
   if (opts.concurrency !== undefined) integer()(opts.concurrency);

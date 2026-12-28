@@ -893,3 +893,33 @@ it('uses the frozen cell judge for same-target pairs and requires a common judge
   expect((await read(result.outputDir, 'summary.json')).warnings.map((w: { code: string }) => w.code))
     .toEqual(['compareMultiTurnFinalOnly']);
 });
+
+it('sanitizes cross-run paths and comparison resume before selecting or publishing a comparison', async () => {
+  const a = await fixture('a');
+  const runDirB = await fixture('b');
+  const marker = path.join(root, 'CANARY');
+  await fs.writeFile(marker, 'plain');
+  for (const options of [{ runDirB: marker + '/child' }, { runDirB, out: marker + '/.' },
+    { runDirB, out: marker + 'a'.repeat(5000) }, { resume: marker + '/child' }]) {
+    await expect.soft(dryRunCompare(a, options)).rejects.toMatchObject({
+      ...invalid, message: expect.not.stringContaining('CANARY'),
+    });
+  }
+});
+
+it.each(['ELOOP', 'EACCES'])('sanitizes criteria lookup or read errors (%s) without using the path as criteria', async code => {
+  const run = await fixture('a', ['a', 'b']);
+  const criteria = path.join(root, 'CANARY');
+  await fs.writeFile(criteria, 'judge clarity');
+  const error = Object.assign(new Error(code + ' ' + criteria), { code, path: criteria });
+  if (code === 'ELOOP') {
+    const lstat = fs.lstat;
+    vi.spyOn(fs, 'lstat').mockImplementation((...args) => args[0] === criteria ? Promise.reject(error) : lstat(...args));
+  } else {
+    const readFile = fs.readFile;
+    vi.spyOn(fs, 'readFile').mockImplementation((...args) => args[0] === criteria ? Promise.reject(error) : readFile(...args));
+  }
+  await expect(dryRunCompare(run, { criteria })).rejects.toMatchObject({
+    ...invalid, message: expect.not.stringContaining('CANARY'),
+  });
+});

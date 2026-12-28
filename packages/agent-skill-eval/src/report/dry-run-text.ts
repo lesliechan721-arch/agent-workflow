@@ -47,6 +47,9 @@ function impact(report: Preview): string[] {
   if (conflicts.length) notes.add('请隔离同名技能 ' + compact(conflicts) + ' 后重试');
   for (const w of report.warnings) {
     switch (w.code) {
+      case 'compactionUnsupported':
+        notes.add('驱动不支持显式压缩，请更换驱动或移除压缩步');
+        break;
       case 'explicitSkillUnsupported':
         notes.add('请检查显式技能是否存在且驱动支持调用');
         break;
@@ -194,6 +197,7 @@ export function dryRunText(report: Preview): string {
     : '离线重评，复用 ' + report.completedFrozenTrials + ' 条已完成结果，不重跑被测模型';
   const calls = (run ? '被测最多 ' + report.estimatedCalls.maxSubjectTurns + ' 轮，模拟用户最多 ' +
     (report.estimatedCalls.maxUserSimulatorCalls ?? 0) + ' 次，' : '') +
+    (report.estimatedCalls.maxCompactionCalls ? '显式压缩最多 ' + report.estimatedCalls.maxCompactionCalls + ' 次，' : '') +
     (compare ? '正反双序' : '') + '最多评分 ' + maxJudgeCalls + ' 次' +
     (hasShortCircuitableRubrics ? '（必选机械检查失败可跳过评分）' : '') +
     (run ? '，合计上限 ' + maxEngineInvocations + ' 轮，单轮可能多次请求' : '');

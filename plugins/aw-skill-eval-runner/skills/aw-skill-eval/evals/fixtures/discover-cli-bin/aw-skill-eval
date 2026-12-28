@@ -36,7 +36,7 @@ const [cmd, sub] = args;
 if (cmd === 'version' || args.includes('--version')) {
   process.stdout.write(
     args.includes('--json')
-      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: [ 'aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6' ] }) + '\n'
+      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: [ 'aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7' ] }) + '\n'
       : '0.1.0\n',
   );
   process.exit(0);
@@ -69,6 +69,7 @@ function loadConfig(args) {
 const drivers = [
   {
     driver: 'codex',
+    explicitCompaction: 'native',
     available: true,
     version: 'codex-cli 0.0.0-stub',
     credentialState: 'present',
@@ -97,6 +98,7 @@ const drivers = [
   },
   {
     driver: 'pi',
+    explicitCompaction: 'native',
     available: true,
     version: '1.0.0-stub',
     credentialState: 'present',
@@ -117,6 +119,7 @@ const drivers = [
   },
   {
     driver: 'claude',
+    explicitCompaction: 'native',
     available: false,
     version: null,
     credentialState: 'missing',
@@ -138,6 +141,7 @@ const drivers = [
   },
   {
     driver: 'acp',
+    explicitCompaction: 'unsupported',
     acpPreset: 'agy',
     available: false,
     version: null,
@@ -160,6 +164,7 @@ const drivers = [
   },
   {
     driver: 'acp',
+    explicitCompaction: 'unsupported',
     acpPreset: 'opencode',
     available: false,
     version: null,
@@ -182,6 +187,7 @@ const drivers = [
   },
   {
     driver: 'acp',
+    explicitCompaction: 'unsupported',
     acpPreset: 'copilot',
     available: false,
     version: null,
@@ -543,11 +549,13 @@ function runDryRunStub(runArgs) {
       for (const c of loaded.cases) {
         cases.push({
           caseKey: `${loaded.suite.id ?? 'suite'}::${c.id ?? 'case_1'}`,
+          split: c.split,
+          tags: Array.isArray(c.tags) ? c.tags : undefined,
           applicableVariants: Array.isArray(c.applicableVariants) ? c.applicableVariants : undefined,
           checks: Array.isArray(c.checks) ? c.checks : [],
           workspace: c.workspace,
           interaction: c.interaction,
-          maxTurns: c.maxTurns ?? loaded.suite?.defaults?.maxTurns ?? 6,
+          maxTurns: c.interaction?.maxTurns ?? c.maxTurns ?? loaded.suite?.defaults?.maxTurns ?? 6,
           gradingPolicy: c.gradingPolicy,
         });
       }
@@ -558,16 +566,26 @@ function runDryRunStub(runArgs) {
     }
   }
 
+  const filter = plan.filter && typeof plan.filter === 'object' ? plan.filter : undefined;
+  const activeCases = cases.filter((c) =>
+    (!filter?.caseKeys || filter.caseKeys.includes(c.caseKey))
+    && (!filter?.splits || filter.splits.includes(c.split ?? ''))
+    && (!filter?.tags || filter.tags.some((t) => c.tags?.includes(t))),
+  );
   const configLoaded = { exists: cfg.exists, source: cfg.source };
   const warnings = [];
+  const capabilityChecks = [];
   const reasons = new Set();
   const cellIds = new Set();
   const setupCommands = [];
   const pathPrepend = [];
   const commandChecks = [];
   const acpCommands = [];
+  const isCompactStep = (step) => !!step && typeof step === 'object' && step.action === 'compact';
+  const supportsCompaction = (agent) => !!agent && ['codex', 'pi', 'claude'].includes(agent.driver);
   let subjectTrials = 0;
   let maxSubjectTurns = 0;
+  let maxCompactionCalls = 0;
   let maxUserSimulatorCalls = 0;
   let maxJudgeCalls = 0;
   let hasShortCircuitableRubrics = false;
@@ -577,19 +595,47 @@ function runDryRunStub(runArgs) {
       message: 'Reasoning effort is not pinned. Set @effort for reproducible comparisons.' });
   }
 
-  for (const c of cases) {
+  for (const c of activeCases) {
     const matched = cells.filter((cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant));
     const count = matched.length * trials;
     if (!count) continue;
     for (const cell of matched) cellIds.add(cell.id);
     subjectTrials += count;
     let turns = 1;
-    if (c.interaction?.mode === 'scripted') turns = Math.min(c.maxTurns, (c.interaction.replies?.length ?? 0) + 1);
+    let compactions = 0;
+    if (c.interaction?.mode === 'scripted') {
+      const replies = Array.isArray(c.interaction.replies) ? c.interaction.replies : [];
+      compactions = replies.filter(isCompactStep).length;
+      turns = Math.min(c.maxTurns, (replies.length - compactions) + 1);
+    }
     if (c.interaction?.mode === 'simulated-user') {
       turns = c.maxTurns;
       maxUserSimulatorCalls += (turns - 1) * count;
     }
     maxSubjectTurns += turns * count;
+    if (compactions > 0) {
+      maxCompactionCalls += compactions * count;
+      for (const cell of matched) {
+        const target = targets.find((t) => t.id === cell.target);
+        const supported = supportsCompaction(target?.agent);
+        capabilityChecks.push({
+          cellId: cell.id,
+          caseKey: c.caseKey,
+          kind: 'compaction',
+          applicability: 'verified-applicable',
+          supported,
+        });
+        if (!supported) {
+          warnings.push({
+            scope: 'target',
+            ref: `${cell.id}/${c.caseKey}`,
+            code: 'compactionUnsupported',
+            severity: 'blocking',
+            message: 'Use a driver supporting explicit compaction or remove the compact step.',
+          });
+        }
+      }
+    }
     if (c.workspace?.setupCommands?.length) setupCommands.push({ caseKey: c.caseKey, commands: c.workspace.setupCommands });
     if (c.workspace?.pathPrepend?.length) pathPrepend.push({ caseKey: c.caseKey, dirs: c.workspace.pathPrepend });
     for (const check of c.checks) {
@@ -608,12 +654,12 @@ function runDryRunStub(runArgs) {
   const activeVariants = variants.filter((v) => cells.some((cell) => cellIds.has(cell.id) && cell.variant === v.id));
   const awMaterializeVariants = activeVariants.filter((v) => v.subject?.kind === 'aw-plugins').map((v) => v.id);
   const hasAnyExternalSideEffects = [setupCommands, pathPrepend, commandChecks, acpCommands, awMaterializeVariants].some((list) => list.length > 0);
-  const maxEngineInvocations = maxSubjectTurns + maxJudgeCalls + maxUserSimulatorCalls;
+  const maxEngineInvocations = maxSubjectTurns + maxCompactionCalls + maxJudgeCalls + maxUserSimulatorCalls;
   const hasMultiTurn = maxSubjectTurns > subjectTrials;
 
   const allow = runArgs.includes('--allow-unrestricted-judge') || plan.grader?.allowUnrestrictedJudge;
   if (allow) reasons.add('allowUnrestrictedJudge');
-  const judges = previewJudges({ plan, rawTargets, targets, config: cfg.config, judgeArg, allow, cases, cells, warnings, reasons });
+  const judges = previewJudges({ plan, rawTargets, targets, config: cfg.config, judgeArg, allow, cases: activeCases, cells, warnings, reasons });
 
   if (!configLoaded.exists && [...targets, ...judges].some((row) => row?.agent && (row.configOrigin === 'inline-plan' || row.configOrigin === 'suite-check'))) {
     warnings.push({
@@ -638,6 +684,7 @@ function runDryRunStub(runArgs) {
   const judgeRoleText = [...new Set(judges.filter((j) => j.agent).map((j) => formatRoleAgent(j.agent)))].join('、');
   const rolesLine = [targetRoleText && ('被测 ' + targetRoleText), judgeRoleText && ('评判 ' + judgeRoleText)].filter(Boolean).join('，') || '无需调用模型';
   const notes = [];
+  if (warnings.some((w) => w.code === 'compactionUnsupported')) notes.push('驱动不支持显式压缩，请更换驱动或移除压缩步');
   if (reasons.has('unconfiguredRoleSelection')) notes.push('未加载用户配置，请确认内联模型和预算');
   if (warnings.some((w) => w.code === 'judgeMatchesSubsetOfTargets')) notes.push('评判模型与部分被测目标重叠，留意自评偏差');
   if (warnings.some(w => w.code === 'judgesDifferAcrossTargets')) notes.push('同一检查由不同评判器打分，不宜直接跨目标排名');
@@ -647,7 +694,7 @@ function runDryRunStub(runArgs) {
   if (hasAnyExternalSideEffects) notes.push('包含外部命令或物化步骤，请核对副作用');
 
   const humanSummary = [
-    `${blocked ? '已阻断' : reasons.size ? '需要确认' : '可自动放行'} · 运行评测 ${cases.length} 题，${cellIds.size} 个适用组合，共 ${subjectTrials} 次试验，被测最多 ${maxSubjectTurns} 轮，模拟用户最多 ${maxUserSimulatorCalls} 次，最多评分 ${maxJudgeCalls} 次，合计上限 ${maxEngineInvocations} 轮，单轮可能多次请求`,
+    `${blocked ? '已阻断' : reasons.size ? '需要确认' : '可自动放行'} · 运行评测 ${activeCases.length} 题，${cellIds.size} 个适用组合，共 ${subjectTrials} 次试验，被测最多 ${maxSubjectTurns} 轮，模拟用户最多 ${maxUserSimulatorCalls} 次，${maxCompactionCalls ? `显式压缩最多 ${maxCompactionCalls} 次，` : ''}最多评分 ${maxJudgeCalls} 次，合计上限 ${maxEngineInvocations} 轮，单轮可能多次请求`,
     rolesLine,
     '历史样本不足，耗时与 API 等价费用、现金费用暂无参考，无需联网取定价',
     ...(notes.length ? ['注意：' + notes.join('；')] : []),
@@ -663,18 +710,20 @@ function runDryRunStub(runArgs) {
     targetResolutionSource: tier ? 'cli-tier' : cliTargets.length ? 'cli-target' : 'plan-targets',
     ...(tier && { resolvedTargetTier: tier }),
     resolvedSuites,
-    selectedCaseCount: cases.length,
+    selectedCaseCount: activeCases.length,
     applicableCellCount: cellIds.size,
     trials,
     estimatedCalls: {
       subjectTrials,
       maxSubjectTurns,
+      ...(maxCompactionCalls ? { maxCompactionCalls } : {}),
       maxUserSimulatorCalls,
       maxJudgeCalls,
       maxEngineInvocations,
       hasMultiTurn,
       hasShortCircuitableRubrics,
     },
+    ...(capabilityChecks.length ? { capabilityChecks } : {}),
     sideEffects: {
       setupCommands,
       pathPrepend,

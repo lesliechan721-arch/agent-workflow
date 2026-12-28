@@ -2,7 +2,7 @@
 name: aw-skill-eval
 description: >-
   校验 aw.eval-suite.v1 套件、物化或排查 Eval 插件变体与单 Skill 消融、查看/管理 Skill Eval 预设或诊断评测驱动、执行或续跑跨宿主 Skill 评测、分档消融对照、离线重评、匿名盲评与安全清理缓存，查询评测进度与费用，或解读冻结结果、归因异常与复核评测决策时使用。不用于运行普通单元/集成测试或项目自有 evals 目录离线单测、验证评测 CLI 自身构建与运行面，也不用于编写、修改或只读评审 Skill 与 Eval 用例资产。
-compatibility: 需要支持 aw.skill-eval.v9 的 aw（配套内置 @lesliechan721/agent-skill-eval >=0.1.0），或在无 AW 环境中独立安装支持 aw.eval-cli.v6 的 aw-skill-eval。
+compatibility: 需要支持 aw.skill-eval.v10 的 aw（配套内置 @lesliechan721/agent-skill-eval >=0.1.0），或在无 AW 环境中独立安装支持 aw.eval-cli.v7 的 aw-skill-eval。
 metadata:
   short-description: 预演、执行与续跑 Skill Eval，查评测进度与费用，离线重评、匿名盲评、异常归因与决策复核
 ---

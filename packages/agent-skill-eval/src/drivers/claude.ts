@@ -2,13 +2,28 @@ import { ensure, EvalError } from '../common.js';
 import { isRecord } from '../validate.js';
 import type { Channel } from './process.js';
 
+function aborted(): never {
+  throw new EvalError('driverClosed', 'Claude initialization aborted.');
+}
+
 async function frame(pipe: Channel, signal?: AbortSignal) {
   for (;;) {
+    if (signal?.aborted) aborted();
     const line = await pipe.read();
-    if (line === null && signal?.aborted) throw new EvalError('driverClosed', 'Claude initialization aborted.');
+    if (line === null && signal?.aborted) aborted();
     ensure(line !== null, 'Claude initialization EOF');
     if (!line.trim()) continue;
-    const message: unknown = JSON.parse(line);
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch (error) {
+      // JSONL emits an unterminated tail at EOF. Only a parse failure at
+      // the end of that tail can be attributed to cancellation.
+      if (signal?.aborted && error instanceof SyntaxError &&
+          (error.message === 'Unexpected end of JSON input' ||
+            Number(/at position (\d+)/.exec(error.message)?.[1]) === line.length)) aborted();
+      throw error;
+    }
     ensure(isRecord(message), 'Claude initialization frame');
     if (message.type === 'result' && message.is_error === true) {
       // This is a terminal provider failure before admission. End stdin without
@@ -39,10 +54,11 @@ export function claudeUser(content: string): string {
 }
 
 const empty = (value: unknown) => Array.isArray(value) && value.length === 0;
+const absentOrEmpty = (value: unknown) => value === undefined || empty(value);
 
 export function verifiedClaudeTools(init: Record<string, unknown>): string[] {
   if (!Array.isArray(init.tools) || init.tools.some(tool => tool !== 'StructuredOutput') ||
-      !empty(init.slash_commands ?? []) || !empty(init.commands ?? []))
+      !absentOrEmpty(init.slash_commands) || !absentOrEmpty(init.commands))
     throw new EvalError('judgeSafetyInsufficient', 'Unexpected Claude tools or commands. Choose an enforced judge.');
   return init.tools;
 }
@@ -50,7 +66,7 @@ export function verifiedClaudeTools(init: Record<string, unknown>): string[] {
 export async function admitClaude(pipe: Channel, signal?: AbortSignal) {
   try {
     const info = await initializeClaude(pipe, signal);
-    if (!empty(info.commands) || !empty(info.slash_commands ?? []))
+    if (!empty(info.commands) || !absentOrEmpty(info.slash_commands))
       throw new EvalError('judgeSafetyInsufficient', 'Unexpected Claude tools or commands. Choose an enforced judge.');
     if (info.tools !== undefined) verifiedClaudeTools(info);
     // Claude Code 2.1.347 lists commands on initialize, but emits system/init only
@@ -69,9 +85,9 @@ export async function admitClaude(pipe: Channel, signal?: AbortSignal) {
       if (message.subtype === 'init') tools = verifiedClaudeTools(message);
     }
   } catch (error) {
-    if (error instanceof EvalError && (error.code === 'driverClosed' || error.code === 'judgeSafetyInsufficient'))
+    if (error instanceof EvalError && (error.code === 'driverClosed' || error.code === 'judgeSafetyInsufficient' ||
+        error.code === 'processCleanupUnconfirmed'))
       throw error;
-    if (signal?.aborted) throw new EvalError('driverClosed', 'Claude initialization aborted.');
     throw new EvalError('judgeSafetyInsufficient', 'Cannot verify Claude zero-tool mode. Check CLI support or choose another enforced judge.');
   }
 }

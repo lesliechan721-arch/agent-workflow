@@ -87,7 +87,7 @@ function initialization(response: Record<string, unknown>) {
   });
 }
 
-function claudePipe(read: transport.Channel['read'], onClose?: () => Promise<void>): transport.Channel {
+function testPipe(read: transport.Channel['read'], onClose?: () => Promise<void>): transport.Channel {
   return {
     write() {}, read,
     async close() {
@@ -102,7 +102,7 @@ it.each([
   ['cancel', 'driverClosed', 'judgeFailed'],
   ['early exit', 'judgeSafetyInsufficient', 'judgeSafetyInsufficient'],
 ] as const)('classifies Claude handshake EOF on %s', async (cause, admissionCode, code) => {
-  const pipe = (signal: AbortSignal, outer: AbortController) => claudePipe(async () => {
+  const pipe = (signal: AbortSignal, outer: AbortController) => testPipe(async () => {
     if (cause === 'timeout') await waitForAbort(signal);
     if (cause === 'cancel') outer.abort();
     return null;
@@ -127,7 +127,7 @@ it.each([
   ['slash commands', initialization({ commands: [], slash_commands: ['run'] }), 'judgeSafetyInsufficient'],
 ] as const)('distinguishes %s in a buffered Claude frame during abort', async (_, line, code) => {
   const outer = new AbortController();
-  const pipe = claudePipe(async () => {
+  const pipe = testPipe(async () => {
     if (outer.signal.aborted) return null;
     outer.abort();
     return line;
@@ -150,7 +150,7 @@ it.each([
   ];
   const cleanup = vi.fn(waitForAbort);
   vi.spyOn(transport, 'connect').mockImplementation(async (_, { signal }) =>
-    claudePipe(async () => frames.shift() ?? null, () => cleanup(signal!)));
+    testPipe(async () => frames.shift() ?? null, () => cleanup(signal!)));
   const result = await structuredSession({
     schema, root, agent: { driver: 'claude' }, requiredSafety: 'enforced', timeoutMs: 50, prompt,
   });
@@ -273,4 +273,95 @@ it('selects one comparison error by priority in either order and only accepts co
   expect(comparePairErrorCode(['AC: bad', 'AB: invalid detail', 'BA: a/b', 'BA: ' + 'x'.repeat(81)]))
     .toBe('compareFailed');
   expect(comparePairErrorCode()).toBe('compareFailed');
+});
+
+it('groups structured failures by code despite HTTP-like durations and provider details', () => {
+  for (const code of ['simulatorTimedOut', 'judgeTimedOut', 'compactionFailed', 'compactionNotExecuted', 'processCleanupUnconfirmed']) {
+    for (const detail of ['waiting 500 ms', 'deadline 400 ms', 'fetch failed', 'thought_signature'])
+      expect.soft(errorCategory([code, detail])).toBe(code);
+  }
+});
+
+it.each([
+  ['429', 'http429'], ['500', 'http500'], ['HTTP: 503 unavailable', 'http503'],
+  ['ECONNREFUSED', 'providerUnreachable'], ['ENOTFOUND', 'providerUnreachable'],
+  ['EHOSTUNREACH', 'providerUnreachable'], ['thought_signature', 'thoughtSignature'],
+  ['unknown failure', 'executionFailed'],
+])('retains heuristic classification of %s', (detail, code) => {
+  expect(errorCategory([detail])).toBe(code);
+});
+
+const ready = initialization({ commands: [] });
+const initialized = JSON.stringify({ type: 'system', subtype: 'init', tools: [] });
+it.each([
+  ['invalid envelope', ['[]']],
+  ['failed control response', [JSON.stringify({ type: 'control_response', response: { subtype: 'error' } })]],
+  ['missing initialize body', [JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'initialize' } })]],
+  ['malformed commands', [initialization({ commands: [], slash_commands: null })]],
+  ['assistant', [ready, JSON.stringify({ type: 'assistant' })]],
+  ['tool use', [ready, JSON.stringify({ type: 'tool_use' })]],
+  ['unverified result', [ready, JSON.stringify({ type: 'result', subtype: 'success', num_turns: 0 })]],
+  ['nonzero turn count', [ready, initialized, JSON.stringify({ type: 'result', subtype: 'success', num_turns: 1 })]],
+] as const)('preserves a complete Claude protocol violation racing with abort (%s)', async (_, frames) => {
+  const controller = new AbortController();
+  let index = 0;
+  const pipe = testPipe(async () => {
+    const line = frames[index++];
+    if (index === frames.length) controller.abort();
+    return line ?? null;
+  });
+  await expect(admitClaude(pipe, controller.signal)).rejects.toMatchObject({ code: 'judgeSafetyInsufficient' });
+});
+
+it('does not wait for a Claude frame when already aborted', async () => {
+  const read = vi.fn(async () => null);
+  await expect(admitClaude(testPipe(read), AbortSignal.abort())).rejects.toMatchObject({ code: 'driverClosed' });
+  expect(read).not.toHaveBeenCalled();
+});
+
+function acpPipe(update: object, expire?: () => void): transport.Channel {
+  const replies = [
+    { id: 1, result: { protocolVersion: 1 } },
+    { id: 2, result: { sessionId: 's' } },
+    { method: 'session/update', params: { sessionId: 's', update } },
+  ];
+  return testPipe(async () => {
+    const reply = replies.shift();
+    if (reply) return JSON.stringify({ jsonrpc: '2.0', ...reply });
+    if (expire) {
+      expire();
+      return null;
+    }
+    return JSON.stringify({ jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } });
+  });
+}
+
+it.each([
+  ['judge', { sessionUpdate: 'tool_call_update', toolCallId: 'x' }, 'judgeSafetyInsufficient'],
+  ['compare', { sessionUpdate: 'tool_call', name: 'read' }, 'compareSafetyInsufficient'],
+  ['compare', { sessionUpdate: 'tool_call_update' }, 'compareSafetyInsufficient'],
+] as const)('rejects %s tool updates before waiting for another ACP message', async (schema, update, code) => {
+  const outer = new AbortController();
+  const expire = vi.fn(() => outer.abort({ name: 'TimeoutError' }));
+  vi.spyOn(transport, 'connect').mockResolvedValue(acpPipe(update, expire));
+  const result = await structuredSession({
+    schema, root, agent: { driver: 'acp', acpCommand: [process.execPath] }, requiredSafety: 'allow-advisory',
+    timeoutMs: 5000, signal: outer.signal, prompt: () => 'grade',
+  });
+  expect.soft(result).toMatchObject({ status: 'error', code });
+  expect(expire).not.toHaveBeenCalled();
+});
+
+it('marks incomplete ACP tool updates as partial in ordinary trials', async () => {
+  vi.spyOn(transport, 'connect').mockResolvedValue(acpPipe({ sessionUpdate: 'tool_call_update' }));
+  const trial = await drivers.getDriver('acp').openSession({
+    cwd: root, env: {}, acpCommand: [process.execPath], sandbox: 'read-only', permissionMode: 'default',
+  });
+  try {
+    expect((await Array.fromAsync(trial.sendTurn('go'))).at(-1)).toMatchObject({
+      type: 'turn_end', observedToolTrace: 'partial', streamComplete: false,
+    });
+  } finally {
+    await trial.close();
+  }
 });

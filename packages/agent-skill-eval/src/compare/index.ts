@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  checkedPath, clipDiagnostic, digest, ensure, EvalError, isPathInside, publish, publishPrivateJson, safePath, save, segment, sha,
+  argumentPath, checkedPath, clipDiagnostic, digest, ensure, EvalError, isPathInside, publish,
+  publishPrivateJson, safePath, sanitizePathError, save, segment, sha,
 } from '../common.js';
 import { sessionEndpoint } from '../drivers/auth.js';
 import { allocateDefaultRunDir, canonicalizeExistingAncestor, markCache, outputLocation, pluginRoots } from '../runner/cache-paths.js';
@@ -102,8 +103,6 @@ function pick(run: Run, id: string | undefined, flag: string): Cell {
   return selected;
 }
 
-export { checkedPath } from '../common.js';
-
 async function statIfPresent(file: string) {
   try {
     return await fs.lstat(file);
@@ -124,9 +123,12 @@ async function criteriaText(input?: string): Promise<string | undefined> {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENAMETOOLONG' || code === 'ENOTDIR') return input;
-    throw error;
+    if (error instanceof EvalError) throw error;
+    throw new EvalError('invalidArguments', 'Cannot inspect --criteria. Use plain text or a readable regular file.', 2);
   }
-  return fs.readFile(file, 'utf8');
+  return fs.readFile(file, 'utf8').catch(() => {
+    throw new EvalError('invalidArguments', 'Cannot read --criteria. Use plain text or a readable regular file.', 2);
+  });
 }
 
 function normalized(ref?: EvalAgentRef) {
@@ -200,8 +202,8 @@ async function selectInputs(runDir: string, opts: CompareOptions, dry: boolean) 
   } else {
     ensure(opts.cellA === undefined && opts.cellB === undefined && opts.out === undefined, 'single-run options. Use --cells and --compare-id.');
   }
-  const a = await alignRegrade(await checkedPath(runDir, 'run directory'), {});
-  const b = cross ? await alignRegrade(await checkedPath(opts.runDirB!, 'run directory'), {}) : a;
+  const a = await alignRegrade(runDir, {});
+  const b = cross ? await alignRegrade(opts.runDirB!, {}) : a;
   let first: Cell, second: Cell;
   if (cross) {
     ensure(await fs.realpath(a.root) !== await fs.realpath(b.root), 'duplicate run directory. Use --cells.');
@@ -217,14 +219,15 @@ async function selectInputs(runDir: string, opts: CompareOptions, dry: boolean) 
   const destination = opts.resume ?? (cross ? opts.out : path.join(a.root, 'comparisons', segment(opts.compareId ?? 'c1')));
   const protectedRoots = cross ? [...pluginRoots(a.plan), ...pluginRoots(b.plan)] : [];
   if (destination === undefined) protectedRoots.push(a.root, b.root);
-  const { warning, defaultOutputRoot } = cross ? await outputLocation(destination, protectedRoots, opts.config) : {};
+  const checked = destination === undefined ? undefined
+    : await argumentPath(destination, opts.resume ? '--resume' : cross ? '--out' : 'run directory', 'directory');
+  const { warning, defaultOutputRoot } = cross ? await outputLocation(checked, protectedRoots, opts.config) : {};
   if (warning && !dry) throw new EvalError('invalidArguments', warning.message, 2);
-  const outputDir = destination !== undefined ? await checkedPath(destination, opts.resume ? '--resume' : cross ? '--out' : 'run directory')
-    : dry ? undefined : allocateDefaultRunDir(defaultOutputRoot!, 'compare');
+  const outputDir = checked ?? (dry ? undefined : allocateDefaultRunDir(defaultOutputRoot!, 'compare'));
   if (outputDir && !warning) {
     if (!opts.resume) ensure(!(await statIfPresent(outputDir)), 'existing comparison. Use a new output directory or comparison ID.');
     if (cross) {
-      const resolved = await canonicalizeExistingAncestor(outputDir);
+      const resolved = await canonicalizeExistingAncestor(outputDir).catch(error => sanitizePathError(error, '--out'));
       for (const run of [a, b])
         ensure(!isPathInside(await fs.realpath(run.root), resolved), '--out. Choose a directory outside both runs.');
     }
@@ -245,14 +248,15 @@ export async function prepareCompare(runDir: string, opts: CompareOptions, dry: 
   if (!opts.resume) return alignCompare(runDir, opts, dry);
   ensure(!opts.compareId && !opts.out, '--resume with new destination');
   const dir = runDir && !opts.runDirB && !path.isAbsolute(opts.resume) && !/[\\/]/.test(opts.resume)
-    ? await safePath(await checkedPath(runDir, 'run directory'), 'comparisons/' + segment(opts.resume)) : await checkedPath(opts.resume, '--resume');
+    ? await safePath(await argumentPath(runDir, 'run directory', 'directory'), 'comparisons/' + segment(opts.resume))
+    : await argumentPath(opts.resume, '--resume', 'directory');
   const old = await snapshot<ComparisonSnapshot>(dir, 'compare.snapshot.json');
   matching(old && typeof old.root === 'string' && typeof old.other === 'string' &&
     Array.isArray(old.cells) && Array.isArray(old.swaps) && old.swaps.length === old.total &&
     old.swaps.every(value => value === 0 || value === 1));
   const cross = old.root !== old.other;
-  if (runDir) matching(await checkedPath(runDir, 'run directory') === old.root);
-  if (opts.runDirB) matching(cross && await checkedPath(opts.runDirB, 'run directory') === old.other);
+  if (runDir) matching(await argumentPath(runDir, 'run directory', 'directory') === old.root);
+  if (opts.runDirB) matching(cross && await argumentPath(opts.runDirB, 'run directory', 'directory') === old.other);
   const selection = cross
     ? { runDirB: old.other, cellA: opts.cellA ?? old.cells[0], cellB: opts.cellB ?? old.cells[1] }
     : { cells: opts.cells ?? old.cells };
