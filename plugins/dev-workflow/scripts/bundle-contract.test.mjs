@@ -283,7 +283,7 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
     },
   ]);
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
-    'core-rules', 'decision-gate', 'design-playbook', 'gate-a-policy', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
+    'core-rules', 'decision-gate', 'design-playbook', 'gate-a-policy', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook', 'review-evidence-severity',
   ]);
   assert.deepEqual(sourceManifest.buildConfig.skillIncludes['decision-gate'], {
     source: './shared/decision-gate.md',
@@ -667,10 +667,24 @@ if (isBuiltBundle) {
       );
     });
 
+    test(`${label}: ships one common grading rubric in both review entry and standalone AF brief`, async () => {
+      const review = outputs['dev-review'];
+      const brief = 'assets/af-review-instructions.md';
+      // Static contract exception: isolated AF reviewers receive only the assembled brief and need the same evidence and severity rules as the coordinator; behavior test is not suitable because offline execution cannot simulate how a model grades findings.
+      assert.ok(review[brief], `dev-review missing ${brief}`);
+      assert.ok(review['SKILL.md'].includes(brief), `dev-review must link ${brief}`);
+      assert.ok(!review[brief].includes('{{aw.fragment:'));
+      const rubric = (await readFile(path.join(sourceRoot, 'shared/review/evidence-and-severity.md'), 'utf8')).trimEnd();
+      assert.ok(rubric);
+      for (const file of ['SKILL.md', brief]) {
+        assert.equal(review[file].split(rubric).length, 2, `dev-review/${file} must inline the common rubric exactly once`);
+      }
+    });
+
     test(`${label}: preserves plan-template structure and retro cross-playbook link closure`, () => {
       const planTemplate = workflow['assets/plan-template.md'];
       assert.ok(/^## Throughput Check/mu.test(planTemplate), 'plan-template.md must contain the conditional Throughput Check');
-      // Static contract exception: omitting the persisted `Required Reads` metadata line (outside removable `>` template comments), the fixed 6-column Tasks table header (`Contract, Scope & Verify`, `Evidence / Commit`), or the conditional `Locked Contract & Invariants` section from plan-template.md leaves post-compaction or spec-less runs without authoritative re-read anchors and contract slots; behavior test is not suitable because markdown template structure consumed by LLMs cannot be deterministically verified offline without model evals.
+      // Static contract exception: missing Required Reads, task columns or distinct sources in Contract & Invariants lose recovery anchors and conflate engineering assumptions with user decisions; behavior test is not suitable because offline tests cannot simulate agent recovery after context compaction.
       assert.match(
         planTemplate,
         /^- \*\*Required Reads\*\*:/mu,
@@ -683,11 +697,10 @@ if (isBuiltBundle) {
         /^\|\s*ID\s*\|\s*Title\s*\|\s*Contract, Scope & Verify\s*\|\s*Blocked by\s*\|\s*Status\s*\|\s*Evidence \/ Commit\s*\|/mu,
         `[${label}] dev-workflow/assets/plan-template.md ## Tasks table header must keep the fixed 6-column schema (ID | Title | Contract, Scope & Verify | Blocked by | Status | Evidence / Commit)`,
       );
-      const lockedContractSection = planTemplate.match(/^## Locked Contract & Invariants[\s\S]*?(?=^## |(?![\s\S]))/mu)?.[0] ?? '';
-      assert.ok(
-        lockedContractSection,
-        `[${label}] dev-workflow/assets/plan-template.md must keep conditional Locked Contract & Invariants section for spec-less runs`,
-      );
+      const contract = planTemplate.match(/^## Contract & Invariants[\s\S]*?(?=^## |(?![\s\S]))/mu)?.[0];
+      assert.ok(contract, `[${label}] plan-template.md missing Contract & Invariants`);
+      assert.match(contract, /^### 用户已确认/mu);
+      assert.match(contract, /^### 工程基线/mu);
 
       const retroImplementLinkTargets = [
         ['plugins/dev-workflow/shared/retro/playbooks/retro.md', sharedRetro],

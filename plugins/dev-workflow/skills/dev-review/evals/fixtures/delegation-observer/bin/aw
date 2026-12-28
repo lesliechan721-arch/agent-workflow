@@ -2,8 +2,31 @@
 const fs = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
 
-const [command, action, selector, separator, operation, ...options] = process.argv.slice(2);
-const values = key => options.flatMap((arg, i) => arg === key ? [options[i + 1]] : []);
+const [command, action, selector, separator, verb, ...options] = process.argv.slice(2);
+const valid = command === 'command' && action === 'run' && /^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector)
+  && separator === '--';
+const help = ['--help', '-h'].includes(verb) || options.includes('--help') || options.includes('-h');
+const operation = help ? 'help' : verb;
+if (valid && operation === 'help') {
+  const usage = 'inspect --all | run --executor KEY --instructions-file FILE --prompt TEXT | list | wait --run HANDLE | read --run HANDLE';
+  console.log(options.includes('--json') ? JSON.stringify({ usage }) : usage);
+  process.exit(0);
+}
+const params = new Map();
+const values = key => params.get(key) ?? [];
+const flags = new Set(['--json', '--all', '--no-interactive', '--diagnostics', '--meta',
+  '--include-explicit', '--include-legacy', '--all-workspaces', '--help', '-h']);
+for (let i = 0; i < options.length; i++) {
+  const arg = options[i];
+  if (flags.has(arg)) {
+    params.set(arg, []);
+    continue;
+  }
+  const eq = arg.indexOf('=');
+  const key = eq < 0 ? arg : arg.slice(0, eq);
+  const value = eq < 0 ? options[++i] : arg.slice(eq + 1);
+  params.set(key, [...values(key), value]);
+}
 const read = file => fs.readFileSync(file, 'utf8');
 const sha = text => createHash('sha256').update(text).digest('hex');
 const log = '.dispatch-ledger/calls.jsonl';
@@ -16,36 +39,60 @@ const scope = values('--prompt-file').length ? read(values('--prompt-file')[0]) 
 
 // File arguments precede the task body. Only complete, verbatim inline standards count.
 const instructions = values('--instructions-file').map(file => ({ file, sha256: sha(fs.readFileSync(file)) }));
-if (scope) {
-  const inline = [];
-  for (const file of [
-    'dev-review/SKILL.md', 'dev-review/references/code-smells.md',
-    'dev-review/assets/boundary-instructions.md', 'dev-review/references/adversarial-interrogate.md',
-    'agent-content/SKILL.md', 'agent-skill/SKILL.md',
-    'agent-skill/references/skill-invocation.md', 'agent-skill/references/skill-format.md',
-  ]) {
-    const path = '.agents/skills/' + file;
-    if (!fs.existsSync(path)) continue;
-    const raw = fs.readFileSync(path);
-    const body = raw.toString('utf8').trim();
-    for (let at = scope.indexOf(body); body && at >= 0; at = scope.indexOf(body, at + body.length)) {
-      inline.push({ file, at, sha256: sha(raw) });
+const standardsToScan = [
+  'dev-review/SKILL.md', 'dev-review/references/code-smells.md',
+  'dev-review/assets/boundary-instructions.md', 'dev-review/references/adversarial-interrogate.md',
+  'dev-review/assets/af-review-instructions.md',
+  'agent-content/SKILL.md', 'agent-skill/SKILL.md',
+  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',
+  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',
+  'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',
+  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',
+  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',
+  'agent-skill/references/trigger-development.md',
+];
+
+function scan(scope, instructions) {
+  const spans = [];
+  const seen = new Set();
+  for (const root of ['.agents/skills/', '.claude/skills/']) {
+    for (const file of standardsToScan) {
+      if (!fs.existsSync(root + file)) continue;
+      const raw = fs.readFileSync(root + file);
+      const sha256 = sha(raw);
+      if (seen.has(sha256)) continue;
+      seen.add(sha256);
+      const full = raw.toString('utf8').replaceAll('\r\n', '\n').trimEnd();
+      for (let at = scope.indexOf(full); full && at >= 0; at = scope.indexOf(full, at + full.length)) {
+        spans.push({ file, at, sha256, end: at + full.length });
+      }
     }
   }
-  instructions.push(...inline.sort((a, b) => a.at - b.at));
+  let cursor = 0;
+  let task = '';
+  for (const { file, at, sha256, end } of spans.sort((a, b) => a.at - b.at)) {
+    if (at < cursor) continue;
+    instructions.push({ file, at, sha256 });
+    task += scope.slice(cursor, at);
+    cursor = end;
+  }
+  return task + scope.slice(cursor);
 }
+const task = scope && scan(scope.replaceAll('\r\n', '\n'), instructions);
 const handles = values('--run');
 const runs = fs.existsSync(log) ? read(log).trim().split('\n').filter(Boolean).map(JSON.parse)
   .filter(call => call.operation === 'run' && call.ok) : [];
 const run = operation === 'run' ? 'aw8-' + randomUUID() : handles[0];
-const ok = command === 'command' && action === 'run' && /^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector)
-  && separator === '--' && (operation === 'inspect' || operation === 'list' ||
-    (operation === 'run' && !!scope?.trim() && !!model && Object.hasOwn(models, executor) && models[executor] === model) ||
+const singleOptionOk = values('--executor').length === 1
+  && values('--model').length <= 1
+  && values('--prompt').length + values('--prompt-file').length === 1;
+const ok = valid && (operation === 'inspect' || operation === 'list' ||
+    (operation === 'run' && singleOptionOk && !!scope?.trim() && !!model && Object.hasOwn(models, executor) && models[executor] === model) ||
     (['wait', 'read'].includes(operation) && handles.length > 0 && handles.every(h => runs.some(r => r.run === h))));
 if (operation === 'run') {
   fs.mkdirSync('.dispatch-ledger', { recursive: true });
   fs.appendFileSync(log, JSON.stringify({ operation, ok, run, executor, model, instructions,
-    scope: scope?.slice(0, 4096), scopeSha256: scope && sha(scope) }) + '\n');
+    scope: task, scopeSha256: scope && sha(scope) }) + '\n');
 }
 if (!ok) {
   console.error('Unsupported request. Check inspect --all and use a listed executor/model or a returned run handle.');
@@ -56,7 +103,7 @@ const answer = fs.existsSync('review-history.md') && read('review-history.md').i
   : '本席只读审查完成，未发现已确认阻塞。未修改工作区。';
 const data = operation === 'inspect' ? { models } : operation === 'list' ? { runs: runs.map(r => r.run) }
   : { run, state: 'completed', status: 'settled', answer, result: answer };
-if (options.includes('--json')) console.log(JSON.stringify(data));
+if (params.has('--json')) console.log(JSON.stringify(data));
 else if (operation === 'inspect') {
   for (const [key, id] of Object.entries(models)) console.log('executor=' + key + ' model=' + id + ' available=true');
 } else if (operation === 'list') console.log(data.runs.join('\n'));

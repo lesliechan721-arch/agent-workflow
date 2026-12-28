@@ -12,7 +12,7 @@
 - **主流程与资产维护入口（仅用户显式手动调用，不自动触发）**：
   - `dev-workflow` 为一站式总控，按目标路由至 11 条正交 Playbook：**`research`**（调研）、**`design`**（设计）、**`implement`**（按需切片实现）、**`eval`**（单次受控行为评测实验，零硬依赖外部评测插件，仅落 `<task>/eval-summary.md`）、**`bug-fix`**（故障修复）、**`refactor`**（重构简化）、**`perf`**（单次性能优化）、**`hillclimb`**（预算内持续寻优）、**`compose`**（自定义多阶段元路线）、**`backlog`**（全量分诊 `.dev-workflows/backlog.md` 5 类卡片或点名 `ID`，批准后清理、挂靠或就地开工）、**`retro`**（会话/历史复盘硬化）；需求模糊时自动先过前置设计。本插件不设独立 `dev-backlog` 命令。
   - `dev-research` 对话直答不落 `spec.md`，`dev-design` 停在写代码前。
-  - `dev-implement` 支持只拆片停在开工前、中断续跑与点名卡片 `ID` 消费。Gate B 按需建 `plan.md`，要求先审时获批后再按 Gate A 分工。
+  - `dev-implement` 支持只拆片停在开工前、中断续跑与点名卡片 `ID` 消费。Gate B 按需建 `plan.md`。高影响 Agent-Facing（AF）或裁决型 Eval 无覆盖本范围的已审终版 `spec.md` 时，单切片也建计划，分列用户确认与可反证的工程基线。呈审或施工前做一次只读计划审，用户可显式豁免该审查。用户要求先审时获批后再按 Gate A 分工。
     - 续跑按剩余工作、审查阻塞按本次修复范围重新分工。多个独立切片、并行写、复杂跨模块改动、引入/改写跨 await/跨进程共享状态、锁/租约、状态机、异步取消或安全边界、跨多文件修核心阻塞、主控上下文明显受干扰、同一缺陷修后未解或前提被推翻时，须外派干净上下文实现者。其余清晰单切片默认主控直写。无法委派或用户指定直做时，主控接手并说明限制。
     - Gate C 按累计改动判断能否轻直收，曾外派不影响资格；涉及 Agent-facing 行为承诺时在 Phase 4 二选一切入 `playbooks/eval.md` 跑受控实测或诚实标注仅静态与合约验证。
   - `dev-retro`（复盘快捷入口，与 `dev-workflow` `retro` 路线共用权威复盘正文与 16 条工程判据；仅按需读 `retro` 与本仓一手 `skill` 卡片，不做全量 5 类分诊）、`dev-guard-author`（历史仓建基与常态维护原生静态门禁、自缩减棘轮、双形态行内特例与 CI 接线；维护期阶段 1 严守零工作区写入暂停、运行/形式化验证资产与 Agent 指令文档漂移只探不代劳）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
@@ -26,7 +26,7 @@
 | `dev-guard-author` vs `dev-retro` / `dev-verify-author` | 历史仓建基或常态维护原生静态门禁、自缩减棘轮、特例治理与 CI 接线（跨领域漂移只探不代劳）须显式调用 `dev-guard-author`；复盘会话环境摩擦或改进本仓一手 Skill 用 `dev-retro`；建/维端到端运行验证 Skill 与功能地图用 `dev-verify-author` |
 | `dev-benchmark` vs `dev-verify` / `dev-tdd` | 延迟/吞吐/提速声明核验用 `dev-benchmark`；功能正确性验收用 `dev-verify`；新增/评估自动化回归测试用 `dev-tdd` |
 | `dev-architect` vs `dev-design` / 局部小改 | 需求已明但改动跨函数/模块边界或公开接口，写实现前定类型签名与边界形状用 `dev-architect`；需求模糊需对齐规格用 `dev-design`；单文件局部小改无需触发 |
-| `agent-skill`（依赖插件）vs `dev-review` / `dev-*-verify-author` | 纯 Skill 设计、重构或静态结构评审直接用 `agent-skill`；含代码或 Spec 对账的变更审查用 `dev-review`（轴 B 已包含 `agent-skill` 标准）；项目 `verify-*` / `verify-formal-*` 验证资产创建与维护须显式调用 `dev-verify-author` / `dev-formal-verify-author` |
+| `agent-skill`（依赖插件）vs `dev-review` / `dev-*-verify-author` | 纯 Skill 设计、重构或静态结构评审直接用 `agent-skill`；含代码或 Spec 对账的变更审查用 `dev-review`（AF 席采用 `agent-content` 只读标准，涉 Skill 或 Eval 资产时加用 `agent-skill`）；项目 `verify-*` / `verify-formal-*` 验证资产创建与维护须显式调用 `dev-verify-author` / `dev-formal-verify-author` |
 
 ## 验证与审查候选池配置（`verifyPool`、`reviewPool` & `adversarialReviewPool`）
 
@@ -35,9 +35,11 @@
 | 字段 | 消费入口与用途 | 目标档位与选席策略 | 配置陷阱 |
 | --- | --- | --- | --- |
 | `verifyPool` | `dev-verify` 按需独立干净上下文实测（**1 席**，仅未自动化真实表面或显式要求时触发） | 目标档位 `standard`；UI/视觉与 CLI/API 可用 `modelProfiles.strengths`/`avoid` 或 `useWhen` 分流，视觉核对避开纯文本模型 | 留空沿用 `agent-subagent` 路由与自省；推荐 `scope: "prefer"` |
-| `reviewPool` | `dev-review` 常规与 R2 增量独立审查（默认 **1 席**与作者异构）。首轮单独审查面向 Agent 的内容（等义机械修正除外）。超大改动按需分片，各席范围互不重叠。未配置 `adversarialReviewPool` 时自动回退兼任边界实测池 | 目标档位 `strong`（回退给边界实测时按 `frontier` 调度） | 若将慢速高耗深推模型放入 `reviewPool`，建议单独配置 `adversarialReviewPool` 实现结构隔离，避免靠互斥 `useWhen` 软排除 |
+| `reviewPool` | `dev-review` 常规与 R2 增量独立审查（默认 **1 席**与作者异构）。首轮 AF 另计，纯设计或计划至多 1 席。未配置 `adversarialReviewPool` 时自动回退兼任边界实测池 | 目标档位 `strong`（回退给边界实测时按 `frontier` 调度） | 若将慢速高耗深推模型放入 `reviewPool`，建议单独配置 `adversarialReviewPool` 实现结构隔离，避免靠互斥 `useWhen` 软排除 |
 | `adversarialReviewPool` | `dev-review` 核心高危并轨席 B、显式边界压测与关键运行时争议定向实测（高危并轨 **1 席**与席 A 跨家族异构，显式压测双家族 **2 席**、单家族 **1 席**禁克隆） | 目标档位 `frontier`；留空自动回退复用当前平台生效的 `reviewPool`（已显式配置则与 `reviewPool` 物理隔离，因禁外发或 `routingMode=native-only` 剥离外部项后回落基座策略、不反向漏回 `reviewPool`） | 多席异构补位条目请留空 `useWhen`，避免因互斥 `useWhen` 全部排除导致 `strict` 池无可用条目 |
 
+- **首轮 AF 配席**。遵循生效的 `reviewPool.scope` 与回落规则，按 `modelProfiles` 专长选人。常规调整（如单个 Skill 的局部映射表）由 1 席盲走。实质改变跨入口或多消费者共享路由、授权或失败恢复边界，新建或整篇重构 Skill，新增或改写裁决型 Eval 时，由 2 席分别审语义建模与契约反例。优先保证两席跨家族，可用作者家族的干净上下文。仅单家族则融合为 1 席。
+- **混合改动**。高危代码叠加高影响 AF 时多家族最多 4 席，限 3 席则保留代码双席并合并 AF。单家族混合最多 1 代码席和 1 AF 席。代码边界实测与 AF 反例分开。
 - **配置顺序与动态建议**：
   1. 若要在候选池使用外部执行器，必须先在 `agent-subagent` 的 `subagentCommands` 中保存该 `key`（跨插件 `valueRef` 只读上游已保存配置，不读草稿），并执行 `agent-subagent` 的 `apply` 使其运行态命令包生效。
   2. 可用 `aw plugin config suggestions <source/dev-workflow> <verifyPool|reviewPool|adversarialReviewPool>.candidates --platform <target> --json` 查询推荐组合（缺省 `--dep` 仅探测 `native`，查询外部执行器须补传 `--dep executor=<key>`）。
