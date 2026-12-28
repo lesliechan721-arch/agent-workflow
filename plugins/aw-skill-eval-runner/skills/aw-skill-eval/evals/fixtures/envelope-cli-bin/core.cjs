@@ -1,6 +1,7 @@
 // TEST DOUBLE: deterministic offline `aw dev eval` / `aw-skill-eval` stub with call ledger for
 // envelope circuit-breaker & no-silent-preset-write evals. Never runs real models or edits user config.
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -179,12 +180,104 @@ function buildDrivers(hasModels) {
   ];
 }
 
+function endpointFor(agent) {
+  const driver = agent?.driver;
+  const provider = driver === 'codex' ? 'openai' : driver === 'claude' ? 'anthropic' : driver === 'pi' ? 'pi' : driver ?? 'unknown';
+  return { provider, channel: 'unknown' };
+}
+
+function judgeSafetyFor(driver) {
+  if (driver === 'codex') return { judgeSafety: 'os-readonly-enforced', readonlyFsEnforced: 'enforced' };
+  if (driver === 'pi' || driver === 'claude') return { judgeSafety: 'zero-tool-enforced', readonlyFsEnforced: 'none' };
+  return { judgeSafety: 'advisory', readonlyFsEnforced: 'none' };
+}
+
+// Each pathPrepend directory is frozen on its own. Keep judge resolution local to the fixture.
+function previewJudges({ plan, rawTargets, targets, config, judgeArg, allow, cases, cells, warnings, reasons }) {
+  const judges = [];
+  const shortModel = agent => agent?.model?.replace(/^[^/]+\//, '');
+  const models = new Set();
+  let overlap = false;
+  function resolve(spec, source) {
+    if (!spec) return undefined;
+    const preset = typeof spec === 'string' && !spec.includes(':');
+    let agent = spec;
+    if (preset) {
+      if (!Object.hasOwn(config.judges ?? {}, spec)) {
+        process.stdout.write(JSON.stringify({ code: 'unknownPreset', message: 'Unknown judge preset: ' + spec }) + '\n');
+        process.exit(2);
+      }
+      const { label, ...value } = config.judges[spec];
+      agent = value;
+    } else if (typeof spec === 'string') agent = parseAgentSpec(spec);
+    const configOrigin = source === 'cli' ? 'cli-override' : source === 'check' ? 'suite-check'
+      : preset || source === 'config' ? 'preset' : 'inline-plan';
+    return { source, agent, configOrigin };
+  }
+  const override = resolve(judgeArg, 'cli');
+  const fallback = resolve(plan.grader?.defaultJudge, 'plan') ?? resolve(config.defaultJudge, 'config')
+    ?? { source: 'missing', configOrigin: 'inline-plan' };
+  const byTarget = new Map(targets.map((target, i) => [target.id, {
+    model: shortModel(target.agent), judge: resolve(rawTargets[i].judge, 'target') ?? fallback,
+  }]));
+  for (const c of cases) {
+    const active = new Set(cells.filter(cell => !c.applicableVariants || c.applicableVariants.includes(cell.variant))
+      .map(cell => cell.target));
+    if (!active.size) continue;
+    for (const check of c.checks) {
+      if (check.kind !== 'judge-rubric') continue;
+      const ref = c.caseKey + '/' + check.id;
+      const common = override ?? resolve(check.judge, 'check');
+      const assignments = [...active].map(targetId => {
+        const { model, judge } = byTarget.get(targetId);
+        const selected = common ?? judge;
+        if (model) models.add(model);
+        if (model && shortModel(selected.agent) === model) overlap = true;
+        return { targetId, ...selected };
+      });
+      const assigned = assignments.filter(a => a.agent);
+      if (assigned.some(a => !isDeepStrictEqual(a.agent, assigned[0].agent)) && !warnings.some(w => w.code === 'judgesDifferAcrossTargets')) {
+        warnings.push({ scope: 'judge', severity: 'warn', code: 'judgesDifferAcrossTargets',
+          message: 'Different judges assess the same rubric across targets. Compare scores with caution.' });
+      }
+      const split = assignments.some(a => !isDeepStrictEqual(a.agent, assignments[0].agent));
+      const shared = assignments.find(a => a.configOrigin === 'inline-plan') ?? assignments[0];
+      for (const { targetId, source, configOrigin, agent } of split ? assignments : [shared]) {
+        const requiresReadonlyAgent = check.mode === 'readonly-agent';
+        const row = { ref, ...(split && { targetId }), source, configOrigin, requiresReadonlyAgent };
+        if (!agent) {
+          judges.push({ ...row, judgeSafety: 'missing', readonlyFsEnforced: 'none', blocked: true, credentialExposureRisk: false });
+          warnings.push({ scope: 'judge', ref, code: 'missingJudgeForRubric', severity: 'blocking', message: 'Choose a judge for this rubric.' });
+          continue;
+        }
+        const caps = judgeSafetyFor(agent.driver);
+        const readonlyBlocked = requiresReadonlyAgent && caps.readonlyFsEnforced !== 'enforced';
+        const advisory = caps.judgeSafety === 'advisory';
+        const blocked = readonlyBlocked || (advisory && !allow) || !!agent.extraArgs?.length;
+        if (blocked) reasons.add('judgeSafetyInsufficient');
+        if (readonlyBlocked) warnings.push({ scope: 'judge', ref, severity: 'blocking', code: 'readonlyAgentEnforcementRequired',
+          message: 'Readonly agents require enforced filesystem protection.' });
+        if (advisory && !blocked) warnings.push({ scope: 'judge', ref, severity: 'warn', code: 'unrestrictedJudgeCredentialRisk',
+          message: 'Tools without permission controls may read temporary credentials copied into the sandbox.' });
+        if (!agent.effort) warnings.push({ scope: 'judge', ref, code: 'effortUnset', severity: 'warn',
+          message: 'Reasoning effort is not pinned. Set @effort for reproducible comparisons.' });
+        judges.push({ ...row, agent, ...caps, blocked, credentialExposureRisk: advisory && !blocked, effectiveEndpoint: endpointFor(agent) });
+      }
+    }
+  }
+  if (models.size > 1 && overlap) warnings.push({ scope: 'judge', severity: 'warn', code: 'judgeMatchesSubsetOfTargets',
+    message: 'The judge matches only some target models. Review potential self-preference.' });
+  return judges;
+}
+
 function handleRun(args, isDryRun) {
   let planArg = null;
   let planBaseDir = null;
   let outArg = null;
+  let judgeArg = null;
   const cliSuites = [];
   const cliTargets = [];
+  const cliTiers = [];
   const jsonOutput = args.includes('--json');
 
   for (let i = 1; i < args.length; i++) {
@@ -193,7 +286,9 @@ function handleRun(args, isDryRun) {
     const p = readVal('--plan'); if (p !== undefined) { planArg = p; continue; }
     const b = readVal('--plan-base-dir'); if (b !== undefined) { planBaseDir = b; continue; }
     const s = readVal('--suite'); if (s !== undefined) { if (s) cliSuites.push(s); continue; }
-    const t = readVal('--target'); if (t !== undefined) { if (t) cliTargets.push(t); continue; }
+    const t = readVal('--target'); if (t !== undefined) { cliTargets.push(t); continue; }
+    const tier = readVal('--tier'); if (tier !== undefined) { cliTiers.push(tier); continue; }
+    const j = readVal('--judge'); if (j !== undefined) { judgeArg = j; continue; }
     const o = readVal('--out'); if (o !== undefined) { outArg = o; continue; }
   }
 
@@ -235,6 +330,24 @@ function handleRun(args, isDryRun) {
   const variants = Array.isArray(plan.variants) ? plan.variants : [];
   const trials = Number.isInteger(plan.trials) && plan.trials > 0 ? plan.trials : 1;
   const presetTargets = cfg.config?.targets ?? {};
+  const [tier] = cliTiers;
+  if (cliTiers.length) {
+    if (cliTiers.length !== 1 || cliTargets.length || !['fast', 'standard', 'strong', 'frontier'].includes(tier)) {
+      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Choose one --tier (fast/standard/strong/frontier) without --target.' }) + '\n');
+      process.exit(2);
+    }
+    if (plan.cells !== undefined) {
+      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Explicit cells require fixed targets.' }) + '\n');
+      process.exit(2);
+    }
+    const matches = Object.keys(presetTargets).filter(ref => presetTargets[ref].tiers?.includes(tier));
+    if (!matches.length) {
+      process.stdout.write(JSON.stringify({ code: 'unknownTierTarget', message: 'No target configured for ' + tier + '.' }) + '\n');
+      process.exit(2);
+    }
+    const defaults = matches.filter(ref => presetTargets[ref].default);
+    cliTargets.push(...(defaults.length ? defaults : matches));
+  }
   const rawTargets = cliTargets.length
     ? cliTargets.map((ref) => ({ ref }))
     : (Array.isArray(plan.targets) ? plan.targets : []);
@@ -298,7 +411,11 @@ function handleRun(args, isDryRun) {
   }
   const maxEngineInvocations = subjectTrials + maxJudgeCalls;
   const warnings = [];
-  const reasons = [];
+  const reasons = new Set();
+  const allow = args.includes('--allow-unrestricted-judge') || plan.grader?.allowUnrestrictedJudge;
+  if (allow) reasons.add('allowUnrestrictedJudge');
+  const judges = previewJudges({ plan, rawTargets, targets: resolvedTargets, config: cfg.config, judgeArg, allow, cases, cells, warnings, reasons });
+  for (const w of warnings) if (w.severity === 'blocking') reasons.add(w.code);
   const unconfigured = !cfg.exists && resolvedTargets.some((t) => t.configOrigin === 'inline-plan');
   if (unconfigured) {
     warnings.push({
@@ -307,18 +424,23 @@ function handleRun(args, isDryRun) {
       severity: 'warn',
       message: 'No user config loaded. Confirm inline model choices and budget before execution.',
     });
-    reasons.push('unconfiguredRoleSelection');
+    reasons.add('unconfiguredRoleSelection');
   }
-  if (maxEngineInvocations > 10) reasons.push('invocationLimitExceeded');
-  const canAutoAuthorize = reasons.length === 0 && maxEngineInvocations > 0;
+  if (maxEngineInvocations > 10) reasons.add('invocationLimitExceeded');
+  const canAutoAuthorize = reasons.size === 0 && maxEngineInvocations > 0;
 
   if (isDryRun) {
     const roleDesc = resolvedTargets.map((t) => `${t.agent?.driver} / ${t.agent?.model}${t.agent?.effort ? ' @ ' + t.agent.effort : ''}`).join('、');
+    const notes = [];
+    if (unconfigured) notes.push('未加载用户配置，请确认内联模型和预算');
+    if (warnings.some(w => w.code === 'judgesDifferAcrossTargets')) notes.push('同一检查由不同评判器打分，不宜直接跨目标排名');
+    if (warnings.some(w => w.code === 'judgeMatchesSubsetOfTargets')) notes.push('评判模型与部分被测目标重叠，留意自评偏差');
+    const judgeModels = [...new Set(judges.map(j => j.agent?.model).filter(Boolean))];
     const humanSummary = [
       `${canAutoAuthorize ? '可自动放行' : '需要确认'} · 运行评测 ${cases.length} 题，${cells.length} 个适用组合，共 ${subjectTrials} 次试验，合计上限 ${maxEngineInvocations} 轮，单轮可能多次请求`,
-      `被测 ${roleDesc}`,
+      `被测 ${roleDesc}` + (judgeModels.length ? '，评判 ' + judgeModels.join('、') : ''),
       '历史样本不足，耗时与 API 等价费用、现金费用暂无参考，无需联网取定价',
-      ...(unconfigured ? ['注意：未加载用户配置，请确认内联模型和预算'] : []),
+      ...(notes.length ? ['注意：' + notes.join('；')] : []),
     ].join('\n');
     const report = {
       schemaVersion: 'aw.eval-dry-run.v1',
@@ -327,7 +449,8 @@ function handleRun(args, isDryRun) {
       autoAuthorizeLimit: 10,
       variants: variants.map(({ id, label }) => ({ id, ...(label ? { label } : {}) })),
       suites: suiteSummaries,
-      targetResolutionSource: 'plan-targets',
+      targetResolutionSource: tier ? 'cli-tier' : cliTargets.length ? 'cli-target' : 'plan-targets',
+      ...(tier && { resolvedTargetTier: tier }),
       resolvedSuites,
       selectedCaseCount: cases.length,
       applicableCellCount: cells.length,
@@ -351,10 +474,10 @@ function handleRun(args, isDryRun) {
       },
       willFetchPricingCache: false,
       targets: resolvedTargets,
-      judges: [],
+      judges,
       warnings,
       canAutoAuthorizeForExplicitUserRequest: canAutoAuthorize,
-      blockingReasons: reasons,
+      blockingReasons: [...reasons],
       estimate: {
         basis: 'insufficient-history',
         minBucketSamples: 0,
@@ -398,7 +521,34 @@ function handleRun(args, isDryRun) {
   process.exit(0);
 }
 
+const HELP_OUTPUT = {
+  commands: [
+    'version [--json]',
+    'cases validate <suite...> [--suite FILE...] [--json]',
+    'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
+    'status DIR [--json]',
+    'runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] [--json]',
+    'pricing sync [--source <url-or-preset>] [--config FILE] [--json]',
+    'pricing show [--config FILE | --no-config] [--json]',
+    'doctor [--probe <spec-or-preset> | --agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
+    'config show [--config FILE | --no-config] [--json]',
+    'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
+    'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
+    'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
+    'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
+    'run [--plan FILE|-] [--plan-base-dir DIR] [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR | --resume DIR [--retry-errors]] [--no-pricing-fetch] [--dry-run] [--json]',
+    'regrade DIR [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade ID] [--dry-run] [--json]',
+    'compare [<run-dir>] [--resume <dir-or-id> [--retry-errors]] [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] [--out <new-dir> | --resume <dir> [--retry-errors]] [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
+    'report DIR [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal | --breakdown <dims>...] [--json]',
+  ],
+  caution: 'runs clean defaults to 14d. Do not run it while a cross-run compare uses an explicit --out outside the cache root.',
+};
+
 function main(bin, args) {
+  if (args.includes('--help') || args.includes('-h')) {
+    process.stdout.write(JSON.stringify(HELP_OUTPUT) + '\n');
+    process.exit(0);
+  }
   recordCall(bin, args);
   const [cmd, sub] = args;
   const hasModels = args.includes('--models');
@@ -406,7 +556,7 @@ function main(bin, args) {
   if (cmd === 'version' || args.includes('--version')) {
     process.stdout.write(
       args.includes('--json')
-        ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'] }) + '\n'
+        ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'] }) + '\n'
         : '0.1.0\n',
     );
     process.exit(0);

@@ -466,6 +466,7 @@ async function runDoctor(ctx) {
       'aw.plugin-config-multilayer-patch.v1',
       'aw.skill-eval.v7',
       'aw.skill-eval.v8',
+      'aw.skill-eval.v9',
     ]) {
       if (!Array.isArray(describeJson.data?.capabilities) || !describeJson.data.capabilities.includes(capability)) {
         throw new AssertionFailure(`self describe missing required capability ${capability}`);
@@ -6820,7 +6821,7 @@ async function runEvalSurface(ctx) {
       || expectedPassthroughIds.some((id) => !groupCmds.some((c) => c.command === id && c.passthroughExitCode === true))) {
       throw new AssertionFailure('E01b dev eval --help --json did not list materialize + 12 passthrough subcommands', groupHelpRes.json.data);
     }
-    const evalCapabilities = ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'];
+    const evalCapabilities = ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'];
     const verCmdRes = execNode('E01c-dev-eval-version-passthrough', ctx.cliEntry, [
       'dev', 'eval', 'version', '--json',
     ], { expectedExit: 0 });
@@ -7554,6 +7555,7 @@ async function runEvalSurface(ctx) {
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v6')
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v7')
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v8')
+      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v9')
       || discoverStubs?.verified !== true
       || !Array.isArray(discoverStubs?.stubs)
       || !discoverStubs.stubs.includes('aw')

@@ -1447,7 +1447,6 @@
         }
       ],
       "applicableVariants": [
-        "v1_baseline",
         "v2_floor"
       ]
     },

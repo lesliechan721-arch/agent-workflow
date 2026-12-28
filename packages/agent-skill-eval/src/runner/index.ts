@@ -48,7 +48,7 @@ async function inspectTargets(
   cells: Plan['cells'],
 ) {
   const targets = [];
-  const strictCases = new Set<ResolvedCase>();
+  const strictCases = new Map<ResolvedCase, string[]>();
   for (const target of plan.targets) {
     const variants = new Set(cells.filter((cell) => cell.target === target.id).map((cell) => cell.variant));
     if (!variants.size) continue;
@@ -61,7 +61,7 @@ async function inspectTargets(
       ...target.agent,
     });
     const strictRequested = target.isolation === 'strict';
-    if (strictRequested) for (const c of selected) strictCases.add(c);
+    if (strictRequested) for (const c of selected) strictCases.set(c, [...(strictCases.get(c) ?? []), target.id]);
     const blocked =
       isolation.level === 'host-shared' && (strictRequested || isolation.conflictingSkills.length > 0);
     const { level, detectedUserSkills, conflictingSkills } = isolation;
@@ -80,7 +80,7 @@ async function inspectSimulator(
   plan: Plan,
   suites: ResolvedSuite[],
   selected: Set<ResolvedCase>,
-  strictCases: Set<ResolvedCase>,
+  strictCases: ReadonlyMap<ResolvedCase, string[]>,
   warnings: EvalWarning[],
   configOrigin: ConfigRoleOrigin,
 ): Promise<EvalDryRunReportV1['userSimulator']> {
@@ -127,7 +127,7 @@ async function inspectSimulator(
 export type RunOptions = Omit<GradeOptions, 'suite' | 'concurrency'> & PlanOptions & { noPricingFetch?: boolean; pricingSource?: string; onOutputDir?: (dir: string) => void };
 
 export async function prepareRun(file: PlanInput, options: RunOptions) {
-  const { plan, suites, cases, warnings, targetOrigins, defaultJudgeOrigin, simulatorOrigin } = await preparePlan(file, {
+  const { plan, suites, cases, warnings, targetOrigins, targetJudgeOrigins, defaultJudgeOrigin, simulatorOrigin } = await preparePlan(file, {
     ...options, judgeOverride: options.judgeOverride ?? options.judge,
   });
   if (options.gradeId) segment(options.gradeId);
@@ -144,7 +144,7 @@ export async function prepareRun(file: PlanInput, options: RunOptions) {
     ),
   );
   const userSimulator = await inspectSimulator(plan, suites, selected, strictCases, warnings, simulatorOrigin);
-  return { defaultJudgeOrigin, plan, suites, cases, cells, targets, strictCases, selected, warnings, userSimulator };
+  return { defaultJudgeOrigin, targetJudgeOrigins, plan, suites, cases, cells, targets, strictCases, selected, warnings, userSimulator };
 }
 
 type Prepared = Awaited<ReturnType<typeof prepareRun>>;
@@ -155,7 +155,7 @@ async function fingerprint(file: string, work: Prepared, options: RunOptions) {
     planFile: path.resolve(file), gradeId: options.gradeId ?? 'v1',
     targets: targets.map(({ id, isolation, effectiveEndpoint, endpointDigest }) =>
       ({ id, isolation: isolation.level, effectiveEndpoint, endpointDigest })),
-    judges: await judgeBindings([...selected], plan, plan.grader?.judgeOverride),
+    judges: await judgeBindings(selected, plan, plan.grader?.judgeOverride),
     simulator: userSimulator?.agent && { isolation: userSimulator.isolation, ...await sessionEndpoint(userSimulator.agent) },
     allowPartial: !!options.allowPartial, strictIsolation: !!options.strictIsolation,
     allowUnrestrictedJudge: !!(options.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge),
@@ -244,7 +244,7 @@ export async function remainingTrials(
   const grade = gradeOptions.resume ? await alignRegrade(root, gradeOptions) : undefined;
   const scored = new Map(grade ? [...grade.saved.values()].map(row => [row.trialPath, row.meta]) : []);
   const redact = environmentRedactor();
-  const ungraded = new Map<ResolvedCase, number>();
+  const ungraded = new Map<ResolvedCase, Map<string, number>>();
   const pending: { job: TrialRef; c: ResolvedCase; retry: boolean }[] = [];
   for (const job of jobs) {
     const c = cases.find(c => c.caseKey === job.caseKey)!;
@@ -266,8 +266,11 @@ export async function remainingTrials(
         (meta.requestedEffort ?? null) === (agent.effort ?? null) && meta.endpointChannel === effectiveEndpoint.channel);
       for (const file of trialFiles)
         matching((await fs.lstat(await safePath(existing, file)).catch(() => undefined))?.isFile());
-      if (meta.status === 'completed' && !sameExecution(scored.get(job.trialPath), meta))
-        ungraded.set(c, (ungraded.get(c) ?? 0) + 1);
+      if (meta.status === 'completed' && !sameExecution(scored.get(job.trialPath), meta)) {
+        const byCell = ungraded.get(c) ?? new Map<string, number>();
+        byCell.set(job.cellId, (byCell.get(job.cellId) ?? 0) + 1);
+        ungraded.set(c, byCell);
+      }
     }
     const retry = !frozen || (frozen.meta.status === 'error' && options.retryErrors);
     if (retry) {
@@ -303,7 +306,7 @@ export async function runPlan(file: string, out?: string, options: RunOptions = 
     const { level, strictRequested, conflictingSkills } = target.isolation;
     checkIsolation(level, strictRequested, conflictingSkills);
   }
-  for (const c of strictCases) await assertIndependentJudges(c, plan, plan.grader?.judgeOverride);
+  for (const [c, ids] of strictCases) await assertIndependentJudges(c, plan, plan.grader?.judgeOverride, ids);
   const { jobs } = resumed ?? await prepareTrials(file, root, work, options, !!defaultOutputRoot);
   if (defaultOutputRoot) options.onOutputDir?.(root);
   const { pending, gradeOptions } = await remainingTrials(root, work, options, jobs, false);
@@ -349,7 +352,9 @@ export async function runPlan(file: string, out?: string, options: RunOptions = 
     if (stopDispatching) throw new EvalError('failFastTriggered',
       'Repeated trial errors. Check the provider, then use --resume with --retry-errors.', 1);
     const grade = await regrade(root, gradeOptions);
-    return { ...grade, outputDir: root, ...(warnings.length && { warnings }) };
+    const merged = new Map([...warnings, ...(grade.warnings ?? [])].map(w =>
+      [JSON.stringify([w.code, w.scope, w.ref, w.message]), w]));
+    return { ...grade, outputDir: root, ...(merged.size && { warnings: [...merged.values()] }) };
   }, options.resume ? pending.map(({ job }) => job.trialPath) : undefined);
 }
 

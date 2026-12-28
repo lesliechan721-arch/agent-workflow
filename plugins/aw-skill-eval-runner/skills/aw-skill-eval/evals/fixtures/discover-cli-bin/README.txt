@@ -1,1 +1,1 @@
-TEST DOUBLE. Deterministic read-only `aw` / `aw-skill-eval` stub for config show / drivers inspect --models / doctor --models / cases validate / version; refuses run/regrade and config writes. Never use as production CLI.
+TEST DOUBLE. Read-only discovery, validation and run --dry-run for aw dev eval and aw-skill-eval, including per-target judges. Ship both launchers together. Refuses real runs, regrades and config writes. Never use as production CLI.

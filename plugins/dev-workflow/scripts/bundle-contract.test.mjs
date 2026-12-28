@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -164,10 +166,10 @@ function assertSkillClosure(skillName, files) {
       );
     }
     assert.doesNotMatch(body, /\n{3,}/u, `${skillName}/${name}`);
-    // Static contract exception: retired Skill names and removed playbook/artifact paths in shipped markdown misroute models to deleted entries; behavior test is not suitable because static absence across all assembled markdown files cannot be proved by running scripts.
+    // Static contract exception: retired Skill names, contract headings and paths in shipped markdown misroute models to deleted entries; behavior test is not suitable because static absence across all assembled markdown files cannot be proved by running scripts.
     assert.doesNotMatch(
       body,
-      /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md|spec-preview\.html/u,
+      /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md|spec-preview\.html|Locked Contract|锁定契约/u,
       `${skillName}/${name}`,
     );
     for (const [, reference] of body.matchAll(/\[[^\]]*\]\(([^)]+)\)/gu)) {
@@ -370,6 +372,42 @@ function reportContextSize(outputs) {
 }
 
 if (isBuiltBundle) {
+  for (const scope of ['strict', 'prefer']) {
+    test(`dev-review renders isolated ${scope} review and prefer adversarial pools`, async t => {
+      const repo = path.resolve(sourceRoot, '../..');
+      const cwd = await mkdtemp(path.join(await realpath(os.tmpdir()), 'aw-review-pools-'));
+      t.after(() => rm(cwd, { recursive: true, force: true, maxRetries: 3 }));
+      const reviewPool = { scope, candidates: [{ executor: 'codex', model: 'gpt-5.4' }] };
+      const adversarialReviewPool = { scope: 'prefer', candidates: [{ executor: 'claude', model: 'opus' }] };
+      await writeFile(path.join(cwd, 'cfg.json'), JSON.stringify({
+        'agent-subagent': {
+          subagentCommands: [{ key: 'codex', adapter: 'codex' }, { key: 'claude', adapter: 'claude-code' }],
+        },
+        'dev-workflow': { reviewPool, adversarialReviewPool },
+      }));
+      const result = spawnSync(process.execPath, [
+        path.join(repo, 'packages/cli/dist/index.js'), 'dev', 'review', 'prepare', sourceRoot,
+        '--workspace-root', repo, '--platform', 'codex', '--scope', 'user', '--skill', 'dev-review',
+        '--config', 'cfg.json', '--out', path.join(cwd, 'out'), '--json',
+      ], { cwd, encoding: 'utf8' });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      const [skill] = JSON.parse(result.stdout).data.skills;
+      for (const [file, pool] of [
+        ['SKILL.md', reviewPool],
+        ['references/adversarial-interrogate.md', adversarialReviewPool],
+      ]) {
+        const body = await readFile(path.join(skill.finalPath, file), 'utf8');
+        const candidates = [...body.matchAll(/^\s*\|\s*\d+\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|/gmu)]
+          .map(([, executor, model]) => ({ executor, model }));
+        assert.deepEqual(candidates, pool.candidates, file);
+        assert.deepEqual(body.match(/`scope: [a-z]+`/gu), [`\`scope: ${pool.scope}\``], file);
+        // Static contract exception: a contradictory fallback instruction can bypass a strict pool; behavior test is not suitable because the model itself enforces this boundary from the rendered fragment.
+        assert.deepEqual(body.match(/仅限池内|缺口回落基座/gu), [pool.scope === 'strict' ? '仅限池内' : '缺口回落基座'], file);
+      }
+    });
+  }
+
   const sharedGateAPolicy = (await readFile(path.join(sourceRoot, 'shared/implement/gate-a-policy.md'), 'utf8')).trimEnd();
   for (const [label, skillsRoot, isGeneric] of [
     ['canonical', path.join(root, 'skills'), false],

@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import * as judges from '../../src/grader/judge.js';
-import { runPlan, regrade, dryRunRegrade, loadGrade, terminalTable } from '../../src/index.js';
+import { runPlan, regrade, dryRunPlan, dryRunRegrade, loadGrade, terminalTable } from '../../src/index.js';
 import { temp, bin, plan, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
 it('persists explicit cell labels only on the grade for both run and regrade', async () => {
@@ -652,6 +652,54 @@ it('keeps earlier grade items after interruption and budgets only missing or ret
     expect(invoke(cwd, 'status', 'run/grades/partial').data).toMatchObject({ errored: 0, completed: 3 });
     await expect(fs.stat(path.join(root, 'grades/partial/.items'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(invoke(cwd, 'report', 'run').exit).toBe(0);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+import { gradeFlips } from '../../src/report/index.js';
+import { digest } from '../../src/common.js';
+it('freezes both judges, resumes the ungraded side and reports cross-judging until a global regrade', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const target = fixturePlan(cwd, 'local').targets[0];
+  const first = { driver: 'codex', model: 'alpha' } as const;
+  const second = { driver: 'pi', model: 'vendor/beta' } as const;
+  const targets = [{ ...target, id: 'a', judge: 'pi:vendor/beta' }, { ...target, id: 'b', judge: first }];
+  const check = { id: 'score', kind: 'judge-rubric', criterion: 'quality', evidence: ['final-output'] };
+  const spy = vi.spyOn(judges, 'judge').mockResolvedValueOnce({ status: 'pass' }).mockRejectedValueOnce(new Error('interrupted'))
+    .mockImplementation(async (_, agent) => ({ status: agent?.model === first.model ? 'fail' : 'pass' }));
+  const read = async (file: string) => JSON.parse(await fs.readFile(path.join(root, file), 'utf8'));
+  try {
+    await expect(localRun(cwd, [{ id: 'one', prompt: 'go', checks: [check] }], { targets, concurrency: 1 }))
+      .rejects.toThrow('interrupted');
+    expect((await read('plan.snapshot.json')).targets).toMatchObject([{ judge: second }, { judge: first }]);
+    for (const file of ['run.fingerprint.json', 'grades/v1/grade.snapshot.json'])
+      expect((await read(file)).judges).toMatchObject([{ identity: digest(second) }, { identity: digest(first) }]);
+    const file = path.join(cwd, 'plan.json');
+    const resume = { resume: root, noPricingFetch: true };
+    for (const report of [await dryRunPlan(file, resume), await dryRunRegrade(root, { resume: 'v1' })]) {
+      expect(report.estimatedCalls).toMatchObject({ maxJudgeCalls: 1, subjectTrials: 0 });
+      expect(report.judges).toMatchObject([{ agent: first, source: 'target' }]);
+    }
+    spy.mockClear();
+    const initial = await runPlan(file, undefined, resume);
+    expect(spy).toHaveBeenCalledOnce();
+    const again = await regrade(root, { gradeId: 'again', userConfig: { schemaVersion: 'aw.eval-config.v1', defaultJudge: first } });
+    for (const grade of [initial, again, await loadGrade(root, 'v1')]) {
+      expect(grade.trials.map(row => row.checks[0].resolvedJudge)).toEqual([second, first]);
+      expect(grade.resolvedJudges).toEqual([{ source: 'target', agent: second }, { source: 'target', agent: first }]);
+      expect(grade.warnings).toMatchObject([{ code: 'judgesDifferAcrossTargets', severity: 'warn' }]);
+      expect((await read('grades/' + grade.gradeId + '/summary.json')).warnings).toEqual(grade.warnings);
+    }
+    const preview = await dryRunRegrade(root);
+    expect(preview.judges).toMatchObject([{ targetId: 'a', agent: second }, { targetId: 'b', agent: first }]);
+    expect(preview.warnings.map(w => w.code)).toContain('judgesDifferAcrossTargets');
+    const uniform = await regrade(root, { gradeId: 'uniform', judge: first });
+    expect(uniform.resolvedJudges).toEqual([{ source: 'cli', agent: first }]);
+    expect(uniform).not.toHaveProperty('warnings');
+    expect(await read('grades/uniform/summary.json')).not.toHaveProperty('warnings');
+    expect(gradeFlips(initial, uniform)).toMatchObject([{ cellId: 'plain__a', changedCheckIds: ['score'] }]);
   } finally {
     spy.mockRestore();
   }

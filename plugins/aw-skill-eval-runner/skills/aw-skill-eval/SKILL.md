@@ -2,7 +2,7 @@
 name: aw-skill-eval
 description: >-
   校验 aw.eval-suite.v1 套件、物化或排查 Eval 插件变体与单 Skill 消融、查看/管理 Skill Eval 预设或诊断评测驱动、执行或续跑跨宿主 Skill 评测、分档消融对照、离线重评、匿名盲评与安全清理缓存，查询评测进度与费用，或解读冻结结果、归因异常与复核评测决策时使用。不用于运行普通单元/集成测试或项目自有 evals 目录离线单测、验证评测 CLI 自身构建与运行面，也不用于编写、修改或只读评审 Skill 与 Eval 用例资产。
-compatibility: 需要支持 aw.skill-eval.v8 的 aw（配套内置 @lesliechan721/agent-skill-eval >=0.1.0），或在无 AW 环境中独立安装支持 aw.eval-cli.v5 的 aw-skill-eval。
+compatibility: 需要支持 aw.skill-eval.v9 的 aw（配套内置 @lesliechan721/agent-skill-eval >=0.1.0），或在无 AW 环境中独立安装支持 aw.eval-cli.v6 的 aw-skill-eval。
 metadata:
   short-description: 预演、执行与续跑 Skill Eval，查评测进度与费用，离线重评、匿名盲评、异常归因与决策复核
 ---
@@ -54,7 +54,7 @@ aw dev eval materialize --help
 
 - **`--config <file>` 路径约束**：区别于接受相对路径的 `--plan` / `--suite`，`--config <file>` 须为不含 `..` 且无符号链接的绝对路径（详见 `references/execution-and-safety.md`）。
 - **合并选型核对与无盘草案预演**：模型 ID 只能来自用户当轮指定、计划文件、用户预设或带 `--models` 的只读探测输出，严禁凭记忆编造。计划或请求缺少锁定的目标、评判或模拟用户时，先只读查 `aw dev eval config show --json`，无可用预设再查 `aw dev eval drivers inspect --models --json`；随后直接构造内存计划草案，通过标准输入执行 `aw dev eval run --plan - --plan-base-dir <dir> --dry-run --json` 完成零落盘预演，与角色选型合并呈一屏白话拍板卡（不为角色选型单独暂停一次）。
-  - **双目标评判选型策略**：优先选第 3 厂商严格安全评判器；当本机仅 2 家可用厂商且均作为被测目标时，统一采用单一高档严格评判器跑主矩阵并在拍板卡明确披露模型重叠（严禁拆两套计划交叉互评破坏可比性），临界或争议用例跑后再对同一冻结目录做零被测重跑的 2×2 离线重评（详见 `references/suite-and-plan.md` 与 `references/analysis-and-comparison.md`）。
+  - **双目标始终用一份计划，严禁拆两套互评**。优先选第 3 家严格安全的评判器。只有两家时，跨目标排名或仅一方可安全评判，用单一高档 `grader.defaultJudge`，披露自评重叠。要零自评地对照同目标变体或分别过线，且双方都有合格高档评判器，用 `targets[].judge` 交叉互评，披露评分尺度不同、不可直接跨目标排名。非受限驱动须无 `readonly-agent` 且获批 `--allow-unrestricted-judge`。按 `references/suite-and-plan.md` 核实实际分配，跑后按 `references/analysis-and-comparison.md` 核算同目录复核。
 - **持久写配置授权边界**：仅当用户明确要求保存、修改或删除预设时，才按 `references/suite-and-plan.md` 调用 `config set-*` / `unset`；单次运行评测缺预设时不得静默写入用户配置文件或私改 `defaultJudge`。
 - 单独排查多平台物化、单 Skill 消融或可执行托管命令模板时，先查 `aw dev eval materialize --help`；要求 JSON 外壳 `schemaVersion: 2` 且 `status: "success"`。
 
@@ -71,10 +71,10 @@ aw dev eval materialize --help
 
 **结构化阻断与授权判定（严格依据 JSON 字段，不从自然语言 `humanSummary` 反推）**：
 - **硬阻断**：存在 `warnings[].severity === "blocking"`、`targets[].isolation.blocked`、`judges[].blocked`、`userSimulator?.blocked` 或 `blockingReasons` 包含 `"emptyMatrix"` 时，先报告阻断原因与修复选项并停止，不请求按原样开跑。
-- **自动放行**：无硬阻断时，仅当同时满足全部 3 项才可直接执行：① 机器返回 `canAutoAuthorizeForExplicitUserRequest === true`；② 用户本人在当前轮直接明示执行；③ 全部活跃角色均来自用户指定或已存预设（非 Agent 临场拟定；无预设内联角色触发 `unconfiguredRoleSelection` 必暂停待批）。
+- **自动放行**：无硬阻断时，仅当同时满足全部 3 项才可直接执行：① 机器返回 `canAutoAuthorizeForExplicitUserRequest === true`；② 用户本人在当前轮直接明示执行；③ 全部活跃角色及单评/互评配对均来自用户指定、既定计划或默认预设自动展开（Agent 临场代选预设或评判策略，或触发 `unconfiguredRoleSelection` 时均暂停待批）。
 - **显式确认与预算包络**：其余情形（含 `canAutoAuthorizeForExplicitUserRequest === false`、Agent 临场拟定角色、动态多轮、外部副作用、或上游工作流/其他 Skill 组合触发）一律先展示拍板卡并取得当轮明确授权。
   - **承接上游预算包络**：仅当本会话已向用户展示 `--dry-run` 拍板卡并获当轮明确批准（上游泛泛任务指令不算，严守组合调用显式授权红线）才构成有效包络；包络内各预注册步执行前仍须跑 `--dry-run --json` 核验零 `blocking`、无新 `hostSharedIsolation`、无未披露 `sideEffects`/`extraArgs`/`--include-trajectory`/`--allow-unrestricted-judge`/`--allow-partial` 且累计调用轮数不超批准上限。
-  - **冒烟后直推条件**：已批包络内冒烟完成后，仅当**冒烟通过率达到拍板卡预注册阈值且目标 `skill_load > 0`（核对 `report --json` 的 `trials[].meta.loadedSkills`，旧存档缺省改查轨迹）** 时才自动推进后续预注册批次；未达标、遇连续错误或拟突破包络追加付费轮次一律熔断停下，须重新拍板并按第 4 节复核。
+  - **冒烟后直推条件**：已批包络内冒烟完成后，仅当**冒烟通过率达到拍板卡预注册阈值且目标 `skill_load > 0`（核对 `report --json` 的 `trials[].meta.loadedSkills`，旧存档缺省改查轨迹）** 时才自动推进后续预注册批次；未达标、遇连续错误或拟突破包络追加付费轮次一律熔断停下，按 `references/triage.md` 独立复核，修正与再验证须重新拍板。
 - 隔离冲突、20 次安全离线重评/盲评门槛、受控模拟用户双闸门与非受限评判凭据风险见 `references/execution-and-safety.md`。
 
 **零写盘与中性留存边界**：仅预演或未获正式执行授权前零写入；正式执行默认在对话输出紧凑摘要（或写入调用方指定路径），仅多批正式消融或用户明确要求留档时按 `references/suite-and-plan.md` 落极简实验卡 `EXPERIMENT.md`（仓外或 Git 已忽略专属目录）。不得改动被测 Git 跟踪文件、写脏工作树或写入共享根目录。

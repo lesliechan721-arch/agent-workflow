@@ -869,3 +869,27 @@ it('samples each completed order once, excluding failed and reused calls', async
     estimate: { basis: 'history', estimatedApiCostUsdRange: { min: 14, max: 14 }, pricedInvocationRatio: 1 },
   });
 });
+
+it('uses the frozen cell judge for same-target pairs and requires a common judge across targets', async () => {
+  const other = { ...judge, model: 'other' };
+  const ids = ['first', 'second', 'third'];
+  const dir = await fixture('pair', ids, 1, undefined, {
+    cells: ids.map((id, i) => ({ id, variant: id, target: i === 2 ? 'b' : 'a' })),
+    targets: [{ id: 'a', agent: judge, judge: other }, { id: 'b', agent: other, judge }],
+  });
+  const same = { cells: ids.slice(0, 2), noConfig: true };
+  const cross = { ...same, cells: ['first', 'third'] };
+  const { requests } = provider();
+  for (const compare of [dryRunCompare, compareRuns])
+    await expect(compare(dir, cross)).rejects.toMatchObject({ code: 'judgeMissing' });
+  expect(requests).toHaveLength(0);
+  expect((await dryRunCompare(dir, same)).judges).toMatchObject([
+    { source: 'target', configOrigin: 'frozen-snapshot', agent: other },
+  ]);
+  expect((await compareRuns(dir, same)).summary.resolvedJudge).toMatchObject(other);
+  const explicit = { ...cross, judge, compareId: 'explicit' };
+  expect((await dryRunCompare(dir, explicit)).warnings.map(w => w.code)).toContain('judgeMatchesSubsetOfTargets');
+  const result = await compareRuns(dir, explicit);
+  expect((await read(result.outputDir, 'summary.json')).warnings.map((w: { code: string }) => w.code))
+    .toEqual(['compareMultiTurnFinalOnly']);
+});

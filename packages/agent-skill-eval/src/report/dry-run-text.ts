@@ -68,6 +68,9 @@ function impact(report: Preview): string[] {
       case 'compareMultiTurnFinalOnly':
         notes.add('多轮仅比较首轮问题和末轮回答');
         break;
+      case 'judgesDifferAcrossTargets':
+        notes.add('不同目标由不同评判器打分，横向比较时请留意评分尺度差异');
+        break;
       case 'judgeMatchesSubsetOfTargets':
         notes.add('评判器与部分被测模型相同，留意自评偏差');
         break;

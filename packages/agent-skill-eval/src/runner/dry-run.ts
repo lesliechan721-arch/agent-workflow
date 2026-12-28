@@ -1,16 +1,17 @@
 import path from 'node:path';
 import { loadUserConfig, resolveConfigPath, type ConfigOptions } from '../config/index.js';
 import { scrub, environmentRedactor } from './environment.js';
-import { checkedPath, ensure } from '../common.js';
+import { checkedPath, digest, ensure } from '../common.js';
 import { sessionEndpoint } from '../drivers/auth.js';
 import { estimateDryRun, type EstimateStage } from '../metrics/usage-cache.js';
 import { needsPricingFetch } from '../pricing/index.js';
-import type { EffectiveEndpointSummary, EvalAgentRef } from '../types.js';
+import type { ConfigRoleOrigin, EffectiveEndpointSummary, EvalAgentRef, JudgeRubricCheck } from '../types.js';
 import { comparisonJobs, prepareCompare, type CompareOptions } from '../compare/index.js';
 import { judgeCapabilities } from '../drivers/index.js';
 import { credentialRisk, judgeAdmission } from '../grader/judge.js';
 import {
   alignRegrade,
+  differentJudgesWarning,
   incompleteFrozenRunMessage,
   readRegradeTrial,
   sameExecution,
@@ -51,14 +52,38 @@ async function offlinePreviewOptions(options: GradeOptions & { configLoaded?: Re
   return { ...options, configLoaded: { source, exists }, userConfig: { schemaVersion, pricingOverrides } };
 }
 
-function warnOverlap(agents: readonly EvalAgentRef[], judges: Report['judges'], warnings: EvalWarning[]) {
+type JudgePair = { target: EvalAgentRef; judge?: EvalAgentRef };
+
+function warnOverlap(pairs: JudgePair[], warnings: EvalWarning[]) {
   const short = (agent?: EvalAgentRef) => agent?.model?.replace(/^[^/]+\//, '');
-  const targets = agents.map(short);
-  if (judges.some(({ agent }) => {
-    const model = short(agent);
-    return model && targets.includes(model) && targets.some(t => t && t !== model);
-  })) warnings.push({ code: 'judgeMatchesSubsetOfTargets', severity: 'warn', scope: 'judge',
-    message: 'The judge matches only some target models. Review potential self-preference.' });
+  const models = new Set(pairs.map(({ target }) => short(target)).filter(Boolean));
+  if (models.size > 1 && pairs.some(({ target, judge }) => short(judge) && short(judge) === short(target)))
+    warnings.push({
+      code: 'judgeMatchesSubsetOfTargets', severity: 'warn', scope: 'judge',
+      message: 'The judge matches only some target models. Review potential self-preference.',
+    });
+}
+
+type JudgeOrigins = Pick<Awaited<ReturnType<typeof prepareRun>>, 'defaultJudgeOrigin' | 'targetJudgeOrigins'>;
+
+function rubricAssignments(
+  check: JudgeRubricCheck, plan: Plan, cells: Plan['cells'], override: EvalAgentRef | undefined,
+  origins: Partial<JudgeOrigins> | undefined,
+) {
+  const assignments = [...new Set(cells.map(cell => cell.target))].map(id => {
+    const selected = selectJudge(check, plan, override, id);
+    const { source } = selected;
+    const configOrigin: ConfigRoleOrigin = source === 'cli' ? 'cli-override'
+      : source === 'check' ? 'suite-check' : !origins ? 'frozen-snapshot'
+      : source === 'target' ? origins.targetJudgeOrigins?.get(id) ?? 'inline-plan'
+      : origins.defaultJudgeOrigin ?? 'inline-plan';
+    return { id, target: plan.targets.find(t => t.id === id)!.agent, selected, configOrigin };
+  });
+  // Missing assignments need their own blocking row, but are not a second judge.
+  const identities = new Set(assignments.map(({ selected }) => selected.agent && digest(selected.agent)));
+  const split = identities.size > 1;
+  identities.delete(undefined);
+  return { assignments, split, differ: identities.size > 1 };
 }
 
 interface Work {
@@ -67,8 +92,7 @@ interface Work {
     'checks' | 'caseKey' | 'workspace' | 'interaction' | 'maxTurns' | 'gradingPolicy' | 'applicableVariants' | 'explicitSkill'
   >;
   cells: Plan['cells'];
-  count: number;
-  ungraded?: number;
+  ungradedByCell?: Map<string, number>;
   pendingByCell?: Map<string, number>;
 }
 
@@ -82,13 +106,13 @@ export async function preview(
   alignment: EvalWarning[],
   directory?: string,
   userSimulator?: Report['userSimulator'],
-  defaultJudgeOrigin: Report['judges'][number]['configOrigin'] = 'inline-plan',
+  origins?: JudgeOrigins,
   capabilityChecks?: Report['capabilityChecks'],
 ): Promise<Report> {
   const run = mode === 'run';
   const allow = options.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge ?? false;
   const override = run ? plan.grader?.judgeOverride : options.judge;
-  const judges: Report['judges'][number][] = [];
+  const judges: (Report['judges'][number] & { calls: number })[] = [];
   const localGitFixtures: string[] = [];
   const targetExtraArgs: NonNullable<Report['sideEffects']['targetExtraArgs']>[number][] = [];
   const configLoaded = configStatus(options);
@@ -102,7 +126,8 @@ export async function preview(
   const cellIds = new Set<string>();
   const subjectCalls = new Map<string, number>();
   const gradeStage: EstimateStage = { units: 0, calls: [] };
-  const judgeCalls = new Map<string, number>();
+  const pairs: JudgePair[] = [];
+  let completedFrozenTrials = 0;
   let maxSubjectTurns = 0;
   let maxUserSimulatorCalls = 0;
   let maxJudgeCalls = 0;
@@ -136,7 +161,7 @@ export async function preview(
     }
     if (isolation.conflictingSkills.length) reasons.add('hostIsolationConflict');
   }
-  for (const { c, cells, count, pendingByCell, ungraded = 0 } of work) {
+  for (const { c, cells: matched, pendingByCell, ungradedByCell } of work) {
     const { caseKey, applicableVariants } = c;
     if (applicableVariants && !plan.cells.some((cell) => applicableVariants.includes(cell.variant)))
       warnings.push({
@@ -146,7 +171,13 @@ export async function preview(
         ref: caseKey,
         message: 'No cell matches the applicable variants.',
       });
-    if (!count && !ungraded) continue;
+    const pending = (id: string) => pendingByCell ? pendingByCell.get(id) ?? 0 : plan.trials;
+    const grading = (id: string) => pending(id) + (ungradedByCell?.get(id) ?? 0);
+    const cells = matched.filter(cell => grading(cell.id) > 0);
+    if (!cells.length) continue;
+    const count = cells.reduce((sum, cell) => sum + pending(cell.id), 0);
+    const gradeCount = cells.reduce((sum, cell) => sum + grading(cell.id), 0);
+    if (!run) completedFrozenTrials += count;
     for (const cell of cells) cellIds.add(cell.id);
     const replay = c.checks.some((x) => x.kind === 'command' && x.runOnFrozenSnapshot);
     if (run) {
@@ -167,15 +198,14 @@ export async function preview(
       }
       maxSubjectTurns += turns * count;
       for (const cell of cells) {
-        const pending = pendingByCell ? pendingByCell.get(cell.id) ?? 0 : plan.trials;
-        subjectCalls.set(cell.target, (subjectCalls.get(cell.target) ?? 0) + turns * pending);
+        subjectCalls.set(cell.target, (subjectCalls.get(cell.target) ?? 0) + turns * pending(cell.id));
       }
       if (c.workspace?.setupCommands?.length)
         setupCommands.push({ caseKey, commands: c.workspace.setupCommands });
     }
     if ((run || replay) && c.workspace?.pathPrepend?.length)
       pathPrepend.push({ caseKey, dirs: c.workspace.pathPrepend });
-    if (c.checks.some(x => x.kind === 'judge-rubric')) gradeStage.units += count + ungraded;
+    if (c.checks.some(x => x.kind === 'judge-rubric')) gradeStage.units += gradeCount;
     for (const x of c.checks) {
       if (x.kind === 'command' && (run || x.runOnFrozenSnapshot))
         commandChecks.push({
@@ -185,84 +215,87 @@ export async function preview(
           runOnFrozenSnapshot: !!x.runOnFrozenSnapshot,
         });
       if (x.kind !== 'judge-rubric') continue;
-      maxJudgeCalls += count + ungraded;
+      maxJudgeCalls += gradeCount;
       hasShortCircuitableRubrics ||=
         c.gradingPolicy?.shortCircuitOnRequiredMechanicalFailure !== false &&
         c.checks.some((check) => check.kind !== 'judge-rubric' && check.required !== false);
       const ref = caseKey + '/' + x.id;
-      judgeCalls.set(ref, count + ungraded);
       const requiresReadonlyAgent = x.mode === 'readonly-agent';
-      const { agent, source } = selectJudge(x, plan, override);
-      const configOrigin = source === 'cli' ? 'cli-override'
-        : source === 'check' ? 'suite-check' : !run ? 'frozen-snapshot' : defaultJudgeOrigin;
-      if (!agent) {
-        judges.push({
-          configOrigin,
-          source: 'missing',
-          ref,
+      const { assignments, split, differ } = rubricAssignments(x, plan, cells, override, run ? origins ?? {} : undefined);
+      if (differ && !warnings.some(w => w.code === differentJudgesWarning.code)) warnings.push(differentJudgesWarning);
+      for (const { target, selected } of assignments) pairs.push({ target, judge: selected.agent });
+      // Preserve inline authorization checks even when a preset resolves to the same agent.
+      const common = assignments.find(a => a.configOrigin === 'inline-plan') ?? assignments[0];
+      for (const { id, selected: { agent, source }, configOrigin } of split ? assignments : [common]) {
+        const assigned = split ? cells.filter(cell => cell.target === id) : cells;
+        const entry = { ref, configOrigin, requiresReadonlyAgent, ...(split && { targetId: id }) };
+        if (!agent) {
+          judges.push({
+            ...entry,
+            source: 'missing', calls: 0,
+            judgeSafety: 'missing',
+            readonlyFsEnforced: 'none',
+            blocked: true,
+            credentialExposureRisk: false,
+          });
+          warnings.push({
+            scope: 'judge',
+            ref,
+            code: 'missingJudgeForRubric',
+            severity: 'blocking',
+            message: 'Choose a judge for this rubric.',
+          });
+          continue;
+        }
+        const caps = judgeCapabilities(agent.driver);
+        const admission = judgeAdmission(
+          caps.judgeSafety,
+          caps.readonlyFsEnforced,
           requiresReadonlyAgent,
-          judgeSafety: 'missing',
-          readonlyFsEnforced: 'none',
-          blocked: true,
-          credentialExposureRisk: false,
-        });
-        warnings.push({
-          scope: 'judge',
-          ref,
-          code: 'missingJudgeForRubric',
-          severity: 'blocking',
-          message: 'Choose a judge for this rubric.',
-        });
-        continue;
+          allow,
+        );
+        const unsafe = admission.blocked || !!agent.extraArgs?.length;
+        const shared = await sharedJudge(agent);
+        const strict = shared && strictJudging(plan, assigned, options);
+        if (shared) {
+          warnings.push({
+            scope: 'judge',
+            ref,
+            code: 'hostSharedIsolation',
+            severity: strict ? 'blocking' : 'warn',
+            message: 'Judge authentication depends on host settings.',
+          });
+          reasons.add('hostSharedIsolation');
+        }
+        const blocked = unsafe || strict;
+        const credentialExposureRisk = admission.unrestricted && !blocked;
+        const calls = assigned.reduce((sum, cell) => sum + grading(cell.id), 0);
+        judges.push({ ...entry, source, agent, ...caps, blocked, credentialExposureRisk, calls });
+        if (agent.acpCommand)
+          acpCommands.push({ role: 'judge', ref, command: [...agent.acpCommand, ...(agent.extraArgs ?? [])] });
+        if (admission.readonlyBlocked)
+          warnings.push({
+            scope: 'judge',
+            ref,
+            code: 'readonlyAgentEnforcementRequired',
+            severity: 'blocking',
+            message: 'Readonly agents require enforced filesystem protection.',
+          });
+        if (unsafe) reasons.add('judgeSafetyInsufficient');
+        if (credentialExposureRisk)
+          warnings.push({
+            scope: 'judge',
+            ref,
+            code: 'unrestrictedJudgeCredentialRisk',
+            severity: 'warn',
+            message: credentialRisk,
+          });
       }
-      const caps = judgeCapabilities(agent.driver);
-      const admission = judgeAdmission(
-        caps.judgeSafety,
-        caps.readonlyFsEnforced,
-        requiresReadonlyAgent,
-        allow,
-      );
-      const unsafe = admission.blocked || !!agent.extraArgs?.length;
-      const shared = await sharedJudge(agent);
-      const strict = shared && strictJudging(plan, cells, options);
-      if (shared) {
-        warnings.push({
-          scope: 'judge',
-          ref,
-          code: 'hostSharedIsolation',
-          severity: strict ? 'blocking' : 'warn',
-          message: 'Judge authentication depends on host settings.',
-        });
-        reasons.add('hostSharedIsolation');
-      }
-      const blocked = unsafe || strict;
-      const credentialExposureRisk = admission.unrestricted && !blocked;
-      judges.push({ configOrigin, source, ref, agent, ...caps, requiresReadonlyAgent, blocked, credentialExposureRisk });
-      if (agent.acpCommand)
-        acpCommands.push({ role: 'judge', ref, command: [...agent.acpCommand, ...(agent.extraArgs ?? [])] });
-      if (admission.readonlyBlocked)
-        warnings.push({
-          scope: 'judge',
-          ref,
-          code: 'readonlyAgentEnforcementRequired',
-          severity: 'blocking',
-          message: 'Readonly agents require enforced filesystem protection.',
-        });
-      if (unsafe) reasons.add('judgeSafetyInsufficient');
-      if (credentialExposureRisk)
-        warnings.push({
-          scope: 'judge',
-          ref,
-          code: 'unrestrictedJudgeCredentialRisk',
-          severity: 'warn',
-          message: credentialRisk,
-        });
     }
   }
   for (const ref of ablated) warnings.push({ code: 'ablatedRequiredTriggerPositive', scope: 'plan', ref, severity: 'warn',
     message: 'A required trigger check expects a skill excluded from this variant. Check the intended baseline.' });
-  if (run) warnOverlap(targets.map(t => t.agent), judges, warnings);
-  else warnOverlap(plan.targets.filter(t => plan.cells.some(cell => cell.target === t.id && cellIds.has(cell.id))).map(t => t.agent), judges, warnings);
+  warnOverlap(pairs, warnings);
   if (!configLoaded.exists && [...targets, ...judges, userSimulator].some(row =>
     row?.agent && (row.configOrigin === 'inline-plan' || row.configOrigin === 'suite-check'))) {
     warnings.push({ code: 'unconfiguredRoleSelection', scope: 'plan', severity: 'warn',
@@ -312,7 +345,7 @@ export async function preview(
       ? directory
         ? { outputDir: path.resolve(directory) }
         : {}
-      : { runDir: directory, completedFrozenTrials: work.reduce((sum, item) => sum + item.count, 0) }),
+      : { runDir: directory, completedFrozenTrials }),
     variants: (cellIds.size ? activeVariants : plan.variants).map(({ id, label }) => ({ id, label })),
     suites: suites.flatMap(({ suite: { id, title, targetSkill, targetTier }, cases }, i) =>
       cases.some((c) => selected.has(id + '::' + c.id))
@@ -347,7 +380,7 @@ export async function preview(
     },
     ...(run && { willFetchPricingCache: await needsPricingFetch(options) }),
     targets: await Promise.all(targets.map(t => disclose(t, 'target', t.id, warnings))),
-    judges: await Promise.all(judges.map(j => disclose(j, 'judge', j.ref!, warnings))),
+    judges: await Promise.all(judges.map(({ calls, ...j }) => disclose(j, 'judge', j.ref!, warnings))),
     ...(userSimulator && { userSimulator: await disclose(userSimulator, 'userSimulator', 'userSimulator', warnings) }),
     warnings,
     canAutoAuthorizeForExplicitUserRequest: reasons.size === 0,
@@ -360,11 +393,11 @@ export async function preview(
     role: 'userSimulator', agent: report.userSimulator.agent, channel: report.userSimulator.effectiveEndpoint?.channel ?? 'unknown',
     count: maxUserSimulatorCalls,
   });
-  for (const { agent, effectiveEndpoint, ref } of report.judges)
-    if (agent && ref) gradeStage.calls.push({ role: 'grader', agent, channel: effectiveEndpoint?.channel ?? 'unknown',
-      count: judgeCalls.get(ref) ?? 0 });
+  for (const [index, { agent, effectiveEndpoint }] of report.judges.entries())
+    if (agent) gradeStage.calls.push({ role: 'grader', agent, channel: effectiveEndpoint?.channel ?? 'unknown',
+      count: judges[index].calls });
   const estimate = await estimateDryRun([execution, gradeStage], options.concurrency ?? plan.concurrency ?? 1, options);
-  const safe = targetExtraArgs.length ? scrub(report, environmentRedactor()) : report;
+  const safe = scrub(report, environmentRedactor());
   return { ...safe, estimate, humanSummary: dryRunText({ ...safe, estimate }) };
 }
 
@@ -394,11 +427,11 @@ export async function dryRunPlan(
     const pendingByCell = pending && new Map<string, number>();
     if (pendingByCell && pending) for (const { job } of pending)
       pendingByCell.set(job.cellId, (pendingByCell.get(job.cellId) ?? 0) + 1);
-    return { c, cells: matched, count: pending?.length ?? matched.length * plan.trials, pendingByCell, ungraded: remaining?.ungraded.get(c) };
+    return { c, cells: matched, pendingByCell, ungradedByCell: remaining?.ungraded.get(c) };
   });
   const publicTargets = targets.map(({ endpointDigest, ...target }) => target);
-  const report = await preview('run', plan, suites, work, publicTargets, options, warnings, destination, userSimulator, prepared.defaultJudgeOrigin, checks);
-  return defaultOutputRoot ? { ...report, defaultOutputRoot } : report;
+  const report = await preview('run', plan, suites, work, publicTargets, options, warnings, destination, userSimulator, prepared, checks);
+  return defaultOutputRoot ? { ...report, defaultOutputRoot: environmentRedactor()(defaultOutputRoot) } : report;
 }
 
 export async function dryRunRegrade(root: string, options: GradeOptions & { configLoaded?: Report['configLoaded'] } = {}): Promise<Report> {
@@ -423,8 +456,7 @@ export async function dryRunRegrade(root: string, options: GradeOptions & { conf
         severity: 'warn',
         message: 'No matching frozen trial.',
       });
-    const completed = new Set<string>();
-    let count = 0;
+    const pendingByCell = new Map<string, number>();
     if (!changed) {
       for (const ref of refs) {
         const frozen = await readRegradeTrial(root, c, ref);
@@ -438,12 +470,10 @@ export async function dryRunRegrade(root: string, options: GradeOptions & { conf
           continue;
         }
         if (frozen.meta.status !== 'completed' || sameExecution(saved.get(ref)?.meta, frozen.meta)) continue;
-        completed.add(ref.cellId);
-        count++;
+        pendingByCell.set(ref.cellId, (pendingByCell.get(ref.cellId) ?? 0) + 1);
       }
     }
-    const cells = refs.length && !changed ? applicable.filter((cell) => completed.has(cell.id)) : applicable;
-    work.push({ c, cells, count });
+    work.push({ c, cells: applicable, pendingByCell });
   }
   return preview('regrade', plan, suites, work, [], await offlinePreviewOptions(options), warnings, path.resolve(root));
 }
@@ -469,7 +499,7 @@ export async function dryRunCompare(
   if (options.allowUnrestrictedJudge) reasons.add('allowUnrestrictedJudge');
   if (options.includeTrajectory) reasons.add('compareTrajectoryLeakRisk');
   for (const w of alignment.warnings) if (w.severity === 'blocking') reasons.add(w.code);
-  warnOverlap(work.targetAgents, [policy.info], alignment.warnings);
+  warnOverlap(work.targetAgents.map(target => ({ target, judge: policy.judge })), alignment.warnings);
   const command = policy.judge.acpCommand;
   if (command) reasons.add('externalSideEffects');
   const report: Omit<ComparePreview, 'humanSummary'> = {
@@ -492,5 +522,6 @@ export async function dryRunCompare(
     },
     blockingReasons: [...reasons], canAutoAuthorizeForExplicitUserRequest: !reasons.size,
   };
-  return { ...report, humanSummary: dryRunText(report) };
+  const safe = scrub(report, environmentRedactor());
+  return { ...safe, humanSummary: dryRunText(safe) };
 }
