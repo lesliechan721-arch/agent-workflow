@@ -248,3 +248,78 @@ test('run-vitest supports leading --cwd with pnpm -- forwarding and rejects miss
   assert.equal(missingCwd.status, 2);
   assert.match(missingCwd.stderr, /--cwd/u);
 });
+
+test('real @lesliechan721/aw-web-ui vitest.config.ts honors default, AW_TEST_WORKERS, and explicit worker limits', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-web-ui-workers-'));
+  roots.push(root);
+  const webUiConfigPath = path.join(repoRoot, 'packages/web-ui/vitest.config.ts');
+  const probeConfigPath = path.join(root, 'vitest.web-ui-probe.config.mts');
+  await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+  await fs.writeFile(probeConfigPath, [
+    `import base from ${JSON.stringify(webUiConfigPath)};`,
+    'export default {',
+    '  ...base,',
+    '  test: {',
+    '    ...base.test,',
+    "    environment: 'node',",
+    '    setupFiles: [],',
+    `    root: ${JSON.stringify(root)},`,
+    "    include: ['*.probe.test.mjs'],",
+    '  },',
+    '};',
+  ].join('\n'));
+  for (let id = 0; id < 4; id += 1) {
+    await fs.writeFile(path.join(root, `${id}.probe.test.mjs`), [
+      "import { test } from 'vitest';",
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      "test('records web-ui config file concurrency', async () => {",
+      `  fs.writeFileSync(path.join(process.env.PROBE_ROOT, 'started-${id}'), '');`,
+      `  fs.appendFileSync(path.join(process.env.PROBE_ROOT, 'events'), 'start ${id}\\n');`,
+      '  const deadline = Date.now() + 5000;',
+      "  while (fs.readdirSync(process.env.PROBE_ROOT).filter((name) => name.startsWith('started-')).length < Number(process.env.EXPECT_PARALLEL)) {",
+      "    if (Date.now() > deadline) throw new Error('Workers did not run in parallel');",
+      '    await new Promise((resolve) => setTimeout(resolve, 10));',
+      '  }',
+      '  await new Promise((resolve) => setTimeout(resolve, 150));',
+      `  fs.appendFileSync(path.join(process.env.PROBE_ROOT, 'events'), 'end ${id}\\n');`,
+      '});',
+    ].join('\n'));
+  }
+
+  const runProbe = async ({ workers = '', args = [], expected, source }) => {
+    const probe = await fs.mkdtemp(path.join(root, 'probe-'));
+    const result = spawnSync(process.execPath, [
+      path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
+      '--cwd', path.join(repoRoot, 'packages/web-ui'),
+      'run', '--config', probeConfigPath, ...args,
+    ], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        AW_TEST_WORKERS: workers,
+        AW_TEST_METRICS_DIR: '',
+        PROBE_ROOT: probe,
+        EXPECT_PARALLEL: String(expected),
+      },
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stderr, new RegExp(`"maxWorkers":${expected},"source":"${source}"`, 'u'));
+    const events = await fs.readFile(path.join(probe, 'events'), 'utf8').catch(() => '');
+    let active = 0;
+    let peak = 0;
+    for (const line of events.trim().split('\n').filter(Boolean)) {
+      active += line.startsWith('start') ? 1 : -1;
+      peak = Math.max(peak, active);
+    }
+    assert.equal(peak, expected, `expected peak concurrency ${expected}, got ${peak}\n${events}`);
+  };
+
+  await runProbe({ expected: 2, source: 'default' });
+  await runProbe({ workers: '1', expected: 1, source: 'environment' });
+  await runProbe({ workers: '4', expected: 4, source: 'environment' });
+  await runProbe({ workers: '4', args: ['--maxWorkers=2', '--minWorkers=1'], expected: 2, source: 'explicit parameter' });
+});

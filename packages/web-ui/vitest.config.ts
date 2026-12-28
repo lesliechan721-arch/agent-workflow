@@ -1,9 +1,12 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
+import { vitestWorkerOptions } from '../cli/scripts/test-workers.mjs';
+
 export default defineConfig({
   plugins: [react()],
   test: {
+    ...vitestWorkerOptions(),
     environment: 'jsdom',
     setupFiles: ['./tests/setup.ts'],
     include: ['tests/**/*.test.{ts,tsx}'],

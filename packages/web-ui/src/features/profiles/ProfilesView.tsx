@@ -704,7 +704,7 @@ export function ProfilesView({
                 {profile.active && profile.status === 'drifted' && !isInvalid &&
                   <div className={styles.drift}>
                     {pm.drift}
-                    <button className="btn btn-amber-soft" onClick={() => openModal({ kind: 'update', profile })}>
+                    <button type="button" className="btn btn-amber-soft" onClick={() => openModal({ kind: 'update', profile })}>
                       {pm.reconcile}
                     </button>
                   </div>}

@@ -55,7 +55,7 @@ export function ProfileCreateModal({ source, activeContext, apiClient, locale, o
 
   return <ModalDialog open title={source ? pm.copyTitle : pm.captureTitle} closeLabel={pm.close}
     dismissible={!saving} onClose={onClose} footer={<>
-      <button className="btn btn-quiet" disabled={saving} onClick={onClose}>{pm.cancel}</button>
+      <button type="button" className="btn btn-quiet" disabled={saving} onClick={onClose}>{pm.cancel}</button>
       <button type="submit" form="new-profile" className="btn btn-primary" disabled={saving}>
         {saving ? pm.captureSubmitting : source ? pm.copySubmit : pm.captureSubmit}
       </button>

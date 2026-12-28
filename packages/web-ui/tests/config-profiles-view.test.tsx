@@ -857,6 +857,8 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
     const form = within(await screen.findByRole('dialog'));
     expect(form.getByText(/密钥/)).toBeTruthy();
     expect(form.queryByRole('checkbox')).toBeNull();
+    expect(form.getByRole('button', { name: '取消' }).getAttribute('type')).toBe('button');
+    expect(form.getByRole('button', { name: '保存方案' }).getAttribute('type')).toBe('submit');
     fireEvent.change(form.getByLabelText('方案名称'), { target: { value: '日常省额' } });
     fireEvent.change(form.getByLabelText('方案标识'), { target: { value: 'daily-save' } });
     fireEvent.click(form.getByRole('button', { name: '保存方案' }));
@@ -864,6 +866,8 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
     fireEvent.click(await screen.findByRole('button', { name: /省额降级方案/ }));
     fireEvent.click(await screen.findByRole('button', { name: '复制方案' }));
     const copy = within(await screen.findByRole('dialog'));
+    expect(copy.getByRole('button', { name: '取消' }).getAttribute('type')).toBe('button');
+    expect(copy.getByRole('button', { name: '确认复制' }).getAttribute('type')).toBe('submit');
     fireEvent.change(copy.getByLabelText('方案名称'), { target: { value: 'Testing' } });
     fireEvent.change(copy.getByLabelText('方案标识'), { target: { value: 'test' } });
     fireEvent.click(copy.getByRole('button', { name: '确认复制' }));
@@ -3725,6 +3729,7 @@ describe('active profiles', () => {
     expect(row.getByText('默认方案')).toBeTruthy();
     expect(row.getByRole('button', { name: '删除' }).matches(':disabled')).toBe(true);
     expect(row.getByRole('button', { name: '重新应用' })).toBeTruthy();
+    expect(row.getByRole('button', { name: '用当前配置对账' }).getAttribute('type')).toBe('button');
     expect(within(screen.getByText('Work').closest('li')!).getByRole('button', { name: '切换使用' }).matches(':disabled')).toBe(false);
     fireEvent.click(row.getByRole('button', { name: /Daily/ }));
     fireEvent.click(await row.findByRole('button', { name: '更新此方案' }));
