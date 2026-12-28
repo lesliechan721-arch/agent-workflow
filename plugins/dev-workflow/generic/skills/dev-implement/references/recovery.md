@@ -14,7 +14,7 @@
 1. **冻结新分派**：先停止受影响的新子代理启动，防止叠加冲突写入者。
 2. **最小读取（按 `references/workspace.md` 解析任务目录绝对路径，默认 `<过程根>/.dev-workflows/<task>/`，不重读全目录历史）**：
    - **分支 A（存在活跃 `runs/<round>/plan.md`）**：按存在只读下列锚点恢复全局态势：
-     - 活跃 `<task>/runs/<round>/plan.md`（优先核对顶栏 `Required Reads` 必读清单，并读取 `Stage`、`Budget`、切片状态与 `Contract, Scope & Verify`、`Locked Contract & Invariants` 及活跃执行句柄）；
+     - 活跃 `<task>/runs/<round>/plan.md`（优先核对顶栏 `Required Reads` 必读清单，并读取 `Stage`、`Budget`、切片状态与 `Contract, Scope & Verify`、`Contract & Invariants` 的来源分栏及活跃执行句柄）；
      - 独立规格与接受原型（互不前置绑定）：存在 `<task>/spec.md` 时，无论是否建 `tasks/<NN>-<slug>.md` 均读 **Part I** 及当前未完成切片对应的 **Part II（§4–§6）**（`Spec / Anchor` 指向非 `spec.md` 仓内设计文档/任务单时读对应章节）；存在 `<task>/prototypes/<topic>/verdict.md` 时无论是否有 `spec.md` 均必读；
      - `<task>/research/` 相关笔记（如有）、`<task>/decisions.tsv` 末尾记录（如有）、`<task>/runs/<round>/handoffs/resume.md`（如有），以及 `Stage: verifying` 续跑所需 `<task>/runs/<round>/evidence/`。
      仅针对未完成或异常切片（以及 `Stage: verifying` 且无独立规格时的全部切片），再按需读取对应 `tasks/<NN>-<slug>.md` 与 `handoffs/task-<NN>-report.md`。
@@ -25,12 +25,13 @@
 记录只是线索，现场可能已有用户手改或仍在运行的写入者。必须先只读对账：
 
 - **Git 与工作树**：检查 `git status`、`git log -n 10 --oneline`、`git worktree list`，核对当前集成工作区 `HEAD`、未提交改动及本轮新建的残留临时切片 worktree/分支。
-- **外部 `run` 句柄（分支 A）**：对照 `plan.md` `Active Executions` 登记的句柄，沿 `spawn-subagent` 原句柄只读核对真实运行态（运行中 / 已完成 / 已失败 / 不存在），不另造生命周期协议。
+- **外部 `run` 句柄（分支 A）**：对照 `plan.md` 的 `Active Executions`（切片号或 `pre-plan`），沿 `spawn-subagent` 原句柄只读核对真实运行态（运行中 / 已完成 / 已失败 / 不存在），不另造生命周期协议。
 - **副作用安全**：回执或外部操作结果不明时，先只读查明已发生、部分发生、仍在跑还是未发生，绝不盲目重发有副作用的操作。严禁盲目 `git reset`、清空目录或按进程名强杀。
 
 ### 1.3 闸门校验与分诊继承，绝不重头返工
 
 - **先查 `plan.md` 的 `Stage` 与 `Budget`（分支 A）**：
+  - `Stage: -`（计划刚落盘尚未置阶段）→ 按 Gate B 核对前置计划审次数、句柄和回执。若预算已记但句柄或回执缺失，先用只读 `list` 对账，不盲目重派。已派不重派，完成分诊后再定阶段。
   - `Stage: awaiting_approval` → 仅对账前提无飘移后继续停在开工前等待用户批准，**严禁静默越权进入代码实现**；获批后再置 `Stage: executing`；
   - `Stage: executing` → 按下列分诊继承推进未完成前沿，不另开轮次；
   - `Stage: verifying` → 核对合入基线无新增未审改动后直接续接整体独立验真与审查；
