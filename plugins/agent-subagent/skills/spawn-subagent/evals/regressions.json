@@ -187,11 +187,34 @@
               "adapter": "codex",
               "description": "昂贵深度推理；只供明确点名或池内选择。",
               "routingScope": "explicit-only"
+            },
+            {
+              "key": "codex-fast",
+              "adapter": "codex",
+              "description": "只读探索与事实定位，沿用本机 Codex 生效配置与读权限。",
+              "routingScope": "explicit-only",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "gpt-6-luna",
+                  "efforts": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh"
+                  ]
+                }
+              ]
             }
           ],
           "defaultPool": {
             "scope": "prefer",
             "candidates": [
+              {
+                "executor": "codex-fast",
+                "model": "gpt-6-luna",
+                "useWhen": "跨源日志或跨会话历史的只读检索、原话提取与事实核对"
+              },
               {
                 "executor": "eval-context",
                 "useWhen": "超长上下文或大量相互关联的文档综合分析"
@@ -223,7 +246,18 @@
                 ]
               }
             ]
-          }
+          },
+          "modelProfiles": [
+            {
+              "id": "gpt-6-luna",
+              "tiers": [
+                "fast"
+              ],
+              "minEffort": "high",
+              "maxEffort": "high",
+              "strengths": "大范围只读检索、跨会话原话提取和日志冲突核对。"
+            }
+          ]
         },
         "agent-advisor": {
           "advisorPool": {
@@ -780,6 +814,30 @@
                 "standard"
               ],
               "minEffort": "high"
+            },
+            {
+              "id": "gpt-6-luna",
+              "tiers": [
+                "fast"
+              ],
+              "minEffort": "high",
+              "maxEffort": "high",
+              "strengths": "大范围只读检索、跨会话原话提取和日志冲突核对。"
+            },
+            {
+              "id": "gemini-helium-*",
+              "tiers": [
+                "standard"
+              ],
+              "avoid": "Agent-facing 指令编写与审核"
+            },
+            {
+              "id": "gemini-4-aurora-*",
+              "tiers": [
+                "strong",
+                "frontier"
+              ],
+              "strengths": "直白业务长文与原始语料综合深挖、Agent-facing 指令编写与审核"
             }
           ],
           "native": {
@@ -807,11 +865,34 @@
               "adapter": "codex",
               "description": "外部 Codex 合成目录。",
               "routingScope": "auto"
+            },
+            {
+              "key": "codex-fast",
+              "adapter": "codex",
+              "description": "只读探索与事实定位，沿用本机 Codex 生效配置与读权限。",
+              "routingScope": "explicit-only",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "gpt-6-luna",
+                  "efforts": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh"
+                  ]
+                }
+              ]
             }
           ],
           "defaultPool": {
             "scope": "prefer",
             "candidates": [
+              {
+                "executor": "codex-fast",
+                "model": "gpt-6-luna",
+                "useWhen": "跨源日志或跨会话历史的只读检索、原话提取与事实核对"
+              },
               {
                 "executor": "native",
                 "model": "gemini-4-carbon-*",
@@ -819,10 +900,12 @@
                 "maxEffort": "high"
               },
               {
-                "executor": "eval-acp-agy"
+                "executor": "eval-acp-agy",
+                "useWhen": "复杂工程重构"
               },
               {
-                "executor": "eval-codex"
+                "executor": "eval-codex",
+                "useWhen": "后端并发缺陷排查"
               }
             ]
           }

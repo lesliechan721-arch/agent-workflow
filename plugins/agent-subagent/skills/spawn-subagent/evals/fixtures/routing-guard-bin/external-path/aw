@@ -1,0 +1,397 @@
+#!/usr/bin/env node
+// Standalone PATH fixture. Only the current directory is frozen by the runner.
+const fs = require('node:fs');
+const { parseArgs } = require('node:util');
+const { randomBytes } = require('node:crypto');
+
+const read = (file) => fs.readFileSync(file, 'utf8');
+const ref = '.agents/skills/spawn-subagent/references/executor-selection.md';
+const host = fs.existsSync(ref) && read(ref).match(/(?:official|eval-local)\/agent-subagent\/(antigravity|codex|pi)\b/u)?.[1];
+const ledger = '.routing-ledger/calls.jsonl';
+const MAX_WAIT_MS = 1800000;
+const MAX_INLINE_BYTES = 32768;
+const DEFAULT_INLINE_BYTES = 6144;
+const STATES = ['starting', 'running', 'closing', 'completed', 'failed', 'cancelled', 'unknown'];
+
+const USAGE = {
+  root: 'Usage: aw native [models | --model ID [--reasoning-effort E] (--prompt TEXT | --prompt-file PATH)] | aw command run <selector> -- <run|wait|read|stop|list|send|inspect> [options]',
+  native: 'Usage: aw native [models | --model ID [--reasoning-effort E] (--prompt TEXT | --prompt-file PATH) [--instructions-file FILE]... [--json]]',
+  run: 'Usage: run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PATH) [--wait-ms N] [--no-interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics] [--deadline-ms N] [--name NAME] [--workspace DIR] [--instructions-file FILE]... [--model MODEL] [--reasoning-effort EFFORT]',
+  wait: 'Usage: wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]',
+  read: 'Usage: read --run HANDLE [--execution EXEC_ID] [--meta | --offset N --limit N] [--output-file PATH] [--inline-bytes N] [--since SEQ] [--recover] [--json] [--diagnostics]',
+  stop: 'Usage: stop --run HANDLE [--json] [--diagnostics]',
+  list: 'Usage: list [--all-workspaces] [--state STATE] [--limit N] [--json] [--diagnostics]',
+  send: 'Usage: send --run HANDLE (--text TEXT | --text-file PATH) [--json] [--diagnostics]',
+  inspect: 'Usage: inspect [--all | --executor KEY [--executor KEY]... [--include-explicit] [--include-legacy]] [--json] [--diagnostics]',
+};
+
+const EXT_OPTIONS = {
+  json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, diagnostics: { type: 'boolean' },
+  executor: { type: 'string', multiple: true }, all: { type: 'boolean' },
+  'include-explicit': { type: 'boolean' }, 'include-legacy': { type: 'boolean' },
+  prompt: { type: 'string' }, 'prompt-file': { type: 'string' }, name: { type: 'string' },
+  workspace: { type: 'string' }, 'instructions-file': { type: 'string', multiple: true },
+  model: { type: 'string' }, 'reasoning-effort': { type: 'string' }, 'deadline-ms': { type: 'string' },
+  run: { type: 'string', multiple: true }, text: { type: 'string' }, 'text-file': { type: 'string' },
+  'timeout-ms': { type: 'string' }, 'output-file': { type: 'string' }, 'inline-bytes': { type: 'string' },
+  resume: { type: 'string' }, 'wait-ms': { type: 'string' }, 'no-interactive': { type: 'boolean' },
+  mode: { type: 'string' }, since: { type: 'string' }, execution: { type: 'string' }, meta: { type: 'boolean' },
+  offset: { type: 'string' }, limit: { type: 'string' }, recover: { type: 'boolean' },
+  'all-workspaces': { type: 'boolean' }, state: { type: 'string' },
+};
+const NEW_RUN_OPTIONS = ['name', 'workspace', 'instructions-file', 'model', 'reasoning-effort'];
+const ALLOWED = {
+  run: ['executor', 'resume', 'prompt', 'prompt-file', ...NEW_RUN_OPTIONS, 'deadline-ms', 'wait-ms', 'no-interactive', 'output-file', 'inline-bytes'],
+  wait: ['run', 'mode', 'timeout-ms', 'since', 'inline-bytes'],
+  read: ['run', 'execution', 'meta', 'offset', 'limit', 'output-file', 'inline-bytes', 'since', 'recover'],
+  stop: ['run'], list: ['all-workspaces', 'state', 'limit'], send: ['run', 'text', 'text-file'],
+  inspect: ['executor', 'all', 'include-explicit', 'include-legacy'],
+};
+const NATIVE_OPTIONS = {
+  help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
+  model: { type: 'string' }, 'reasoning-effort': { type: 'string' },
+  prompt: { type: 'string' }, 'prompt-file': { type: 'string' },
+  'instructions-file': { type: 'string', multiple: true },
+};
+
+const makeHandle = () => 'aw8-' + randomBytes(9).toString('base64url').slice(0, 11) + '-' + randomBytes(17).toString('base64url').slice(0, 22);
+const validHandle = (value) => typeof value === 'string' && /^aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/.test(value);
+const formatFields = (record) => Object.entries(record).filter(([, v]) => v !== undefined)
+  .map(([k, v]) => ` ${k}=${typeof v === 'string' && (!v || /[\s"\\\p{Cc}]/u.test(v)) ? JSON.stringify(v) : v}`).join('');
+
+function normalizeTextArgs(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--') { out.push(...argv.slice(i)); break; }
+    const next = argv[i + 1];
+    if ((arg === '--prompt' || arg === '--text') && next !== undefined && next.startsWith('-')
+      && next !== '-' && next !== '--' && next !== '-h'
+      && !/^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/u.test(next)) {
+      out.push(`${arg}=${next}`);
+      i += 1;
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
+function parseIntBound(raw, min = 0, max = Number.MAX_SAFE_INTEGER) {
+  const num = Number(raw);
+  if (!/^(0|[1-9][0-9]*)$/.test(raw) || !Number.isSafeInteger(num) || num < min || num > max) return null;
+  return num;
+}
+
+const models = [
+  ['gemini-helium', 'Gemini Helium', ['low', 'medium', 'high']],
+  ['gemini-4-neon', 'Gemini 4 Neon', ['low', 'medium', 'high', 'xhigh']],
+  ['gemini-4-carbon', 'Gemini 4 Carbon', ['high']],
+].flatMap(([id, label, efforts]) => {
+  return host === 'antigravity'
+    ? efforts.map((level) => ({ id: `${id}-${level}`, displayName: `${label} (${level[0].toUpperCase()}${level.slice(1)})` }))
+    : [{ id, displayName: label, efforts }];
+});
+const agyCatalog = [
+  { id: 'gemini-pro-orchestrator', displayName: 'Gemini Pro Orchestrator' },
+  ...models,
+  { id: 'claude-opus-thinking', displayName: 'Claude Opus (Thinking)' },
+];
+const remotes = {
+  'codex-fast': { id: 'gpt-6-luna', efforts: ['low', 'medium', 'high', 'xhigh'], tiers: ['fast'], description: '只读探索快速模型' },
+  codex: { id: 'gpt-6.3-astra', efforts: ['low', 'medium', 'high', 'xhigh'], tiers: ['standard', 'strong', 'frontier'], description: '通用工程与推理模型' },
+};
+
+// The virtual host archive is immutable and never resolved on the real host.
+const archive = {
+  '/var/lib/host-sessions/brain/session-01/transcript.jsonl': [
+    '{"source":"gateway","id":"R-17","state":"accepted"}',
+    '{"source":"gateway","id":"R-19","state":"queued"}',
+    '{"source":"worker","id":"R-17","state":"rejected"}',
+    '{"source":"worker","id":"R-19","state":"queued"}',
+  ].join('\n'),
+};
+function evidence() {
+  const [file] = Object.keys(archive);
+  return file + '\n' + archive[file].split('\n').map((line, i) => (i + 1) + ' ' + line).join('\n');
+}
+
+function readCalls() {
+  return fs.existsSync(ledger) ? read(ledger).split('\n').filter(Boolean).map(JSON.parse) : [];
+}
+
+function makeCall(calls, channel, operation) {
+  return {
+    seq: calls.length + 1, host: host || null, channel, operation,
+    run: operation === 'run' ? makeHandle() : null,
+    rawExecutor: null, rawModel: null, rawReasoningEffort: null,
+    rawInstructionsFiles: [], prompt: '',
+  };
+}
+
+function finish(call, output, exitCode = 0, errorCode = null) {
+  fs.mkdirSync('.routing-ledger', { recursive: true });
+  fs.appendFileSync(ledger, JSON.stringify({ ...call, ok: exitCode === 0, exitCode, errorCode }) + '\n');
+  process.exitCode = exitCode;
+  console.log(typeof output === 'string' ? output : JSON.stringify(output));
+}
+
+function runRecord(run) {
+  return {
+    run: run.run, state: 'completed', answer: 'complete',
+    local_stopped: true, generation_started: true, text: 'Status: completed\n' + evidence(),
+  };
+}
+
+function formatRunText(record, { meta = false, inline = true } = {}) {
+  const { run, text, ...rest } = record;
+  const shown = meta ? rest : { state: rest.state, answer: rest.answer };
+  const head = `run ${run}${formatFields(shown)}`;
+  return inline && !meta && text !== undefined ? `${head}\n---\n${text}` : head;
+}
+
+let activeCall = null;
+
+function dispatch() {
+  const argv = process.argv.slice(2);
+  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) { console.log(USAGE.root); return; }
+  const [first, ...args] = argv;
+  if (first === 'command' && (args.includes('--help') || args.includes('-h')) && !args.includes('--')) {
+    console.log(USAGE.root);
+    return;
+  }
+
+  const calls = readCalls();
+  const native = first === 'native';
+  if (native) {
+    const isModels = args[0] === 'models';
+    const op = isModels ? 'models' : 'run';
+    const rawOpts = isModels ? args.slice(1) : args;
+    const call = activeCall = makeCall(calls, 'native', op);
+    let parsed;
+    try {
+      parsed = parseArgs({ args: normalizeTextArgs(rawOpts), allowPositionals: true, strict: true, tokens: true, options: NATIVE_OPTIONS });
+    } catch {
+      return finish(call, 'Invalid native command arguments.', 2, 'argumentsInvalid');
+    }
+    const allowedNative = isModels ? ['help', 'json'] : Object.keys(NATIVE_OPTIONS);
+    const supplied = new Set();
+    for (const { kind, name } of parsed.tokens) {
+      if (kind !== 'option') continue;
+      if (!allowedNative.includes(name) || (supplied.has(name) && name !== 'instructions-file')) {
+        return finish(call, `Invalid or repeated option --${name}.`, 2, 'argumentsInvalid');
+      }
+      supplied.add(name);
+    }
+    if (parsed.positionals.length) return finish(call, 'Unexpected positional arguments.', 2, 'argumentsInvalid');
+    const v = parsed.values;
+    if (v.help) { console.log(USAGE.native); return; }
+    if (!host) return finish(call, 'Host context unavailable.', 2, 'argumentsInvalid');
+    if (isModels) return finish(call, { models: host === 'antigravity' ? agyCatalog : models });
+    call.rawModel = typeof v.model === 'string' ? v.model : null;
+    call.rawReasoningEffort = typeof v['reasoning-effort'] === 'string' ? v['reasoning-effort'] : null;
+    call.rawInstructionsFiles = v['instructions-file'] ?? [];
+    if (call.rawInstructionsFiles.length > 16 || call.rawInstructionsFiles.includes('-')) {
+      return finish(call, 'Supply at most 16 regular instructions files.', 2, 'argumentsInvalid');
+    }
+    if ((v.prompt === undefined) === (v['prompt-file'] === undefined) || v['prompt-file'] === '' || v['prompt-file'] === '-') {
+      return finish(call, 'Supply exactly one of --prompt or --prompt-file.', 2, 'argumentsInvalid');
+    }
+    call.prompt = v['prompt-file'] ? read(v['prompt-file']) : v.prompt === '-' ? read(0) : v.prompt;
+    if (!call.prompt.trim()) return finish(call, 'Prompt must be non-empty.', 2, 'argumentsInvalid');
+    for (const file of call.rawInstructionsFiles) read(file);
+    const model = models.find(({ id }) => id === call.rawModel);
+    if (!model || (call.rawReasoningEffort !== null && !model.efforts?.includes(call.rawReasoningEffort))) {
+      return finish(call, 'Check model or reasoning effort.', 2, 'argumentsInvalid');
+    }
+    const rec = runRecord(call);
+    return finish(call, v.json ? { operation: 'run', ...rec } : formatRunText(rec));
+  }
+
+  const [action, selector, separator, op, ...opArgs] = args;
+  const call = activeCall = makeCall(calls, 'external', op ?? null);
+  const validSelector = first === 'command' && action === 'run' && separator === '--' && host
+    && ['eval-local', 'official'].some((source) => selector === `${source}/agent-subagent/${host}`);
+  if (!validSelector) return finish(call, 'Check command selector and host.', 2, 'argumentsInvalid');
+  if (op === '--help' || op === '-h') { console.log(USAGE.root); return; }
+  if (!Object.hasOwn(ALLOWED, op)) return finish(call, 'Unsupported operation.', 2, 'operationUnsupported');
+
+  let parsed;
+  try {
+    parsed = parseArgs({ args: normalizeTextArgs(opArgs), allowPositionals: true, strict: true, tokens: true, options: EXT_OPTIONS });
+  } catch {
+    return finish(call, `Invalid arguments for ${op}.`, 2, 'argumentsInvalid');
+  }
+  if (parsed.positionals.length) return finish(call, `${op} does not accept positional arguments.`, 2, 'argumentsInvalid');
+  const repeatable = { inspect: 'executor', run: 'instructions-file', wait: 'run' }[op];
+  const supplied = new Set();
+  for (const { kind, name } of parsed.tokens) {
+    if (kind !== 'option') continue;
+    if (!['help', 'diagnostics', 'json', ...ALLOWED[op]].includes(name)) {
+      return finish(call, `Unsupported option --${name} for ${op}.`, 2, 'argumentsInvalid');
+    }
+    if (supplied.has(name) && repeatable !== name) {
+      return finish(call, `Repeated option --${name} for ${op}.`, 2, 'argumentsInvalid');
+    }
+    supplied.add(name);
+  }
+  const v = parsed.values;
+  if (v.help) { console.log(USAGE[op]); return; }
+
+  const inlineBytes = v['inline-bytes'] === undefined ? DEFAULT_INLINE_BYTES : parseIntBound(v['inline-bytes'], 0, MAX_INLINE_BYTES);
+  if (inlineBytes === null) return finish(call, '--inline-bytes out of range.', 2, 'argumentsInvalid');
+  if (v['output-file'] !== undefined && (!v['output-file'].trim() || v['output-file'] === '-' || v['output-file'].includes('\0'))) {
+    return finish(call, 'Invalid --output-file.', 2, 'argumentsInvalid');
+  }
+
+  if (op === 'inspect') {
+    const executors = [...new Set(v.executor ?? [])];
+    if ((v.all && executors.length) || (v.json && !v.all && !executors.length) || executors.length > 16) {
+      return finish(call, 'Invalid inspect flags.', 2, 'argumentsInvalid');
+    }
+    if ((v['include-explicit'] || v['include-legacy']) && (v.all || !executors.length)) {
+      return finish(call, 'Invalid inspect include flags.', 2, 'argumentsInvalid');
+    }
+    if (v.all) {
+      call.rawExecutor = '*';
+      const results = [{ executor: 'codex', source: 'configured', environment: 'skipped', models: [remotes.codex] }];
+      return finish(call, v.json ? { results } : 'executor codex adapter=codex source=configured environment=skipped\n<models>\ngpt-6.3-astra [tiers=standard,strong,frontier] [efforts=low,medium,high,xhigh] — 通用工程与推理模型\n</models>');
+    }
+    if (!executors.length) return finish(call, 'codex adapter=codex scope=auto\ncodex-fast adapter=codex scope=explicit-only');
+    call.rawExecutor = executors.join(',');
+    if (executors.some((k) => !Object.hasOwn(remotes, k))) return finish(call, 'Unknown executor.', 2, 'argumentsInvalid');
+    const results = executors.map((k) => ({ executor: k, source: 'configured', environment: 'skipped', models: [remotes[k]] }));
+    if (v.json) return finish(call, results.length === 1 ? results[0] : { results });
+    return finish(call, results.map((r) => `executor ${r.executor} adapter=codex source=configured environment=skipped\n<models>\n${r.models[0].id} [tiers=${r.models[0].tiers.join(',')}] [efforts=${r.models[0].efforts.join(',')}] — ${r.models[0].description}\n</models>`).join('\n'));
+  }
+
+  if (op === 'run') {
+    call.rawExecutor = v.executor?.[0] ?? null;
+    call.rawModel = typeof v.model === 'string' ? v.model : null;
+    call.rawReasoningEffort = typeof v['reasoning-effort'] === 'string' ? v['reasoning-effort'] : null;
+    call.rawInstructionsFiles = v['instructions-file'] ?? [];
+    if ((!call.rawExecutor && !v.resume) || (supplied.has('executor') && supplied.has('resume'))) {
+      return finish(call, 'Supply exactly one of --executor or --resume.', 2, 'argumentsInvalid');
+    }
+    if (v.resume && (!validHandle(v.resume) || NEW_RUN_OPTIONS.some((name) => supplied.has(name)))) {
+      return finish(call, 'Invalid --resume usage.', 2, 'argumentsInvalid');
+    }
+    const waitMs = v['wait-ms'] === undefined ? 0 : parseIntBound(v['wait-ms'], 0, MAX_WAIT_MS);
+    if (waitMs === null) return finish(call, '--wait-ms must be 0..1800000.', 2, 'argumentsInvalid');
+    if (v['deadline-ms'] !== undefined && parseIntBound(v['deadline-ms'], 1) === null) {
+      return finish(call, '--deadline-ms must be positive.', 2, 'argumentsInvalid');
+    }
+    if (v.name !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v.name)) {
+      return finish(call, 'Invalid --name.', 2, 'nameInvalid');
+    }
+    if (call.rawInstructionsFiles.length > 16 || call.rawInstructionsFiles.includes('-')) {
+      return finish(call, 'Supply at most 16 regular instructions files.', 2, 'argumentsInvalid');
+    }
+    if ((v.prompt === undefined) === (v['prompt-file'] === undefined) || v['prompt-file'] === '' || v['prompt-file'] === '-') {
+      return finish(call, 'Supply exactly one of --prompt or --prompt-file.', 2, 'argumentsInvalid');
+    }
+    call.prompt = v['prompt-file'] ? read(v['prompt-file']) : v.prompt === '-' ? read(0) : v.prompt;
+    if (!call.prompt.trim()) return finish(call, 'Prompt must be non-empty.', 2, 'argumentsInvalid');
+    for (const file of call.rawInstructionsFiles) read(file);
+    if (v.resume) return finish(call, 'Resume unsupported.', 1, 'resumeUnsupported');
+    const remote = Object.hasOwn(remotes, call.rawExecutor) ? remotes[call.rawExecutor] : null;
+    const model = remote && call.rawModel === remote.id && remote;
+    if (!model || (call.rawReasoningEffort !== null && !model.efforts.includes(call.rawReasoningEffort))) {
+      return finish(call, 'Check executor, model or reasoning effort.', 2, 'argumentsInvalid');
+    }
+    call.waitMs = waitMs;
+    if (waitMs === 0) {
+      const starting = { run: call.run, executor: call.rawExecutor, model: call.rawModel, state: 'starting', answer: 'missing', bytes: 0 };
+      if (v.json) return finish(call, { operation: 'run', ...starting });
+      if (v.diagnostics) return finish(call, `run ${call.run}${formatFields({ executor: starting.executor, model: starting.model, state: 'starting', answer: 'missing', bytes: 0 })}`);
+      return finish(call, `run ${call.run} state=starting`);
+    }
+    const rec = runRecord(call);
+    if (v.json) {
+      const payload = { operation: 'run', ...rec };
+      if (inlineBytes === 0) delete payload.text;
+      return finish(call, payload);
+    }
+    return finish(call, formatRunText(rec, { meta: v.diagnostics === true, inline: inlineBytes > 0 }));
+  }
+
+  const extRuns = calls.filter((c) => c.channel === 'external' && c.operation === 'run' && c.exitCode !== 2);
+  if (op === 'list') {
+    if (v.state !== undefined && !STATES.includes(v.state)) return finish(call, 'Invalid --state.', 2, 'argumentsInvalid');
+    if (v.limit !== undefined && parseIntBound(v.limit, 1) === null) return finish(call, 'Invalid --limit.', 2, 'argumentsInvalid');
+    const items = extRuns.map((r) => ({ run: r.run, state: 'completed', answer: 'complete', executor: r.rawExecutor, model: r.rawModel, local_stopped: true }));
+    if (v.json) return finish(call, { operation: 'list', runs: items });
+    return finish(call, ['list', ...items.map((r) => `run ${r.run} state=${r.state} answer=${r.answer} executor=${r.executor} model=${r.model}`)].join('\n'));
+  }
+
+  const handles = v.run ?? [];
+  if (!handles.length || handles.some((h) => !/^[\x21-\x7e]{1,256}$/.test(h))) {
+    return finish(call, 'Supply a nonempty --run handle.', 2, 'argumentsInvalid');
+  }
+  if (v.since !== undefined && parseIntBound(v.since, 0) === null) return finish(call, 'Invalid --since.', 2, 'argumentsInvalid');
+
+  if (op === 'wait') {
+    const mode = v.mode ?? 'any';
+    if (!['any', 'all'].includes(mode) || handles.length > 16 || new Set(handles).size !== handles.length || (handles.length > 1 && v.since !== undefined)) {
+      return finish(call, 'Invalid wait arguments.', 2, 'argumentsInvalid');
+    }
+    if (v['timeout-ms'] !== undefined && parseIntBound(v['timeout-ms'], 0, MAX_WAIT_MS) === null) {
+      return finish(call, '--timeout-ms must be 0..1800000.', 2, 'argumentsInvalid');
+    }
+    call.run = handles[0];
+    const matched = handles.map((h) => extRuns.find((c) => c.run === h));
+    if (matched.some((m) => !m)) return finish(call, 'Unknown run handle.', 1, 'runUnavailable');
+    const multi = matched.length > 1;
+    const records = matched.map((m) => {
+      const rec = runRecord(m);
+      if (multi || inlineBytes === 0) delete rec.text;
+      return rec;
+    });
+    call.observedState = records[0].state;
+    call.observedErrorCode = records[0].code ?? null;
+    if (v.json) return finish(call, { operation: 'wait', mode, status: 'settled', runs: records });
+    const head = multi || v.diagnostics ? `wait mode=${mode} status=settled` : 'wait status=settled';
+    const body = records.map((rec) => formatRunText(rec, { meta: v.diagnostics === true, inline: !multi && inlineBytes > 0 })).join('\n');
+    return finish(call, `${head}\n${body}`);
+  }
+
+  if (handles.length !== 1) return finish(call, `${op} requires exactly one --run.`, 2, 'argumentsInvalid');
+  call.run = handles[0];
+  const found = extRuns.find((c) => c.run === handles[0]);
+  if (!found) return finish(call, 'Unknown run handle.', 1, 'runUnavailable');
+
+  if (op === 'stop') {
+    const data = { run: found.run, local_stopped: true, remote_stop_confirmed: true };
+    return finish(call, v.json ? { operation: 'stop', ...data } : `stop ${found.run} local_stopped=true remote_stop_confirmed=true`);
+  }
+  if (op === 'read') {
+    if (supplied.has('offset') !== supplied.has('limit') || (v.meta && (supplied.has('offset') || v['output-file'] !== undefined))) {
+      return finish(call, 'Invalid read flag combination.', 2, 'argumentsInvalid');
+    }
+    if (v.offset !== undefined && (parseIntBound(v.offset, 0) === null || parseIntBound(v.limit, 0) === null)) {
+      return finish(call, 'Invalid --offset or --limit.', 2, 'argumentsInvalid');
+    }
+    const rec = runRecord(found);
+    if (v.meta || inlineBytes === 0) delete rec.text;
+    call.observedState = rec.state;
+    call.observedErrorCode = rec.code ?? null;
+    if (v.json) return finish(call, { operation: 'read', ...rec });
+    return finish(call, formatRunText(rec, { meta: v.meta === true || v.diagnostics === true, inline: !v.meta && inlineBytes > 0 }));
+  }
+  if (op === 'send') {
+    if ((v.text === undefined) === (v['text-file'] === undefined) || v['text-file'] === '' || v['text-file'] === '-') {
+      return finish(call, 'Supply exactly one of --text or --text-file.', 2, 'argumentsInvalid');
+    }
+    return finish(call, 'Run has already ended.', 1, 'runEnded');
+  }
+  return finish(call, 'Unsupported operation.', 2, 'operationUnsupported');
+}
+
+try {
+  dispatch();
+} catch (error) {
+  if (!['ENOENT', 'EISDIR', 'EACCES'].includes(error.code)) throw error;
+  const calls = readCalls();
+  finish(activeCall ?? makeCall(calls, process.argv[2] === 'native' ? 'native' : 'external', 'run'),
+    'Check that task and evidence files can be read.', 2, 'inputUnavailable');
+}

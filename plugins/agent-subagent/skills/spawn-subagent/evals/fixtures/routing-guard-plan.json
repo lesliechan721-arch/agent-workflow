@@ -1,0 +1,157 @@
+{
+  "schemaVersion": "aw.eval-plan.v1",
+  "suite": "../live-routing-guards-cases.json",
+  "variants": [
+    {
+      "id": "configured",
+      "subject": {
+        "kind": "aw-plugins",
+        "scope": "project",
+        "workspaceRoot": "../../../../../..",
+        "plugins": {
+          "agent-subagent": {
+            "routingMode": "auto",
+            "budgetProfile": "balanced",
+            "defaultPool": {
+              "scope": "prefer",
+              "candidates": [
+                {
+                  "executor": "codex-fast",
+                  "model": "gpt-6-luna",
+                  "useWhen": "只读代码/文档/日志、历史会话、原始语料大范围探索、实时检索定位与跨源事实核查"
+                },
+                {
+                  "executor": "native",
+                  "model": "gemini-helium-*",
+                  "useWhen": "明确需求的日常简单执行任务、工具运行、独立实测验真及常规前端/普通文档修改"
+                },
+                {
+                  "executor": "codex",
+                  "model": "gpt-6.3-astra",
+                  "useWhen": "逻辑推理、后端/算法/并发、核心代码与测试开发、前端视觉/UI/交互原型/数据可视化实现，或代码与前端源码审核"
+                }
+              ]
+            },
+            "modelProfiles": [
+              {
+                "id": "gpt-6.3-astra",
+                "tiers": [
+                  "standard",
+                  "strong",
+                  "frontier"
+                ],
+                "strengths": "逻辑推理、后端/算法/并发、核心代码与测试开发、前端视觉/UI、交互原型与数据可视化；代码与前端源码审核"
+              },
+              {
+                "id": "gpt-6-luna",
+                "tiers": [
+                  "fast"
+                ],
+                "minEffort": "high",
+                "maxEffort": "high",
+                "strengths": "只读代码/文档/日志、历史会话、原始语料大范围探索、定位与跨源事实核查",
+                "avoid": "复杂设计、核心逻辑编码、正式审核及 Agent-facing 文本编写"
+              },
+              {
+                "id": "gemini-helium-*",
+                "tiers": [
+                  "standard"
+                ],
+                "strengths": "明确需求的日常执行任务、工具运行、独立实测验真及常规前端/普通文档修改",
+                "avoid": "Agent-facing 内容的实质性编写/重构/审核，以及高难架构/并发终裁"
+              },
+              {
+                "id": "gemini-4-neon-*",
+                "tiers": [
+                  "strong",
+                  "frontier"
+                ],
+                "strengths": "系统/产品设计与高阶综合推理；直白业务长文与原始语料综合深挖；Agent-facing 内容的完整编写与精细审核；前端视觉/UI与多模态截图复核"
+              },
+              {
+                "id": "gemini-4-carbon-*",
+                "tiers": [
+                  "frontier"
+                ]
+              }
+            ],
+            "subagentCommands": [
+              {
+                "key": "codex",
+                "adapter": "codex",
+                "description": "Codex CLI 常规外部通道（用于代码与前端UI开发、测试及跨家族异构审核/咨询）",
+                "routingScope": "auto",
+                "modelsPolicy": "override",
+                "models": [
+                  {
+                    "id": "gpt-6.3-astra",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ]
+                  }
+                ]
+              },
+              {
+                "key": "codex-fast",
+                "adapter": "codex",
+                "description": "Codex 快速模式，沿用本机 Codex 生效配置与读权限；响应更快但额度消耗更高，仅显式指定或默认池只读探索条目授权时使用",
+                "routingScope": "explicit-only",
+                "modelsPolicy": "override",
+                "models": [
+                  {
+                    "id": "gpt-6-luna",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ]
+                  }
+                ]
+              }
+            ],
+            "native": {
+              "models": [
+                {
+                  "id": "claude-*",
+                  "routingScope": "explicit-only"
+                },
+                {
+                  "id": "gemini-pro-orchestrator*",
+                  "routingScope": "disabled"
+                },
+                {
+                  "id": "gemini-4-carbon-*",
+                  "routingScope": "explicit-only",
+                  "reason": "保留给点名任务。"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "targets": [
+    {
+      "id": "agy",
+      "materializationPlatform": "antigravity",
+      "isolation": "strict",
+      "agent": {
+        "driver": "acp",
+        "acpPreset": "agy",
+        "model": "gemini-4-neon",
+        "effort": "low"
+      },
+      "judge": {
+        "driver": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "high"
+      }
+    }
+  ],
+  "trials": 3
+}

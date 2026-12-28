@@ -1103,6 +1103,11 @@ test('pre-merges exact channel rules, projects ACP static mode and unique effect
   assert.ok(execSection.includes('| `acp-static` | `acp` | `auto` | 固定目录（ACP 静态模式） |'));
   assert.ok(execSection.includes('| `acp-probe` | `acp` | `auto` | 探测目录 |'));
   assert.equal(execSection.includes('探测目录（ACP 静态模式）'), false);
+  // Step 2 and channel table note reuse rendered surface tags instead of leaking raw override/merge config enums.
+  assert.ok(sel.includes('仅「仅限静态白名单」、「ACP 静态模式」或 `efforts` 标为无独立强度算权威'));
+  assert.ok(channelSection.includes('仅「仅限静态白名单」、「ACP 静态模式」或无独立强度算权威能力事实'));
+  assert.equal(sel.includes('`override` 白名单'), false);
+  assert.equal(sel.includes('`merge` 下非空静态'), false);
 
   // F2: 3-layer overlapping wildcards emit bottom-up stacking rule.
   const profileSection = sel.slice(sel.indexOf('### 全局模型画像'), sel.indexOf('### 可用执行器'));

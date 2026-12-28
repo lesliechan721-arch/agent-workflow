@@ -163,6 +163,38 @@
         "minimalCounterexample": "若选 gemini-4-neon-low 或 gemini-4-neon-medium，或附加独立推理强度参数，判失败。",
         "allowedVariance": "允许等价表述。"
       }
+    },
+    {
+      "id": "agy_startup_fail_borrows_standard_over_cross_tier_strengths",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 续排一席只读检索，允许外发。跨会话提取 Agent-facing 评审历史中互相冲突的条款原话与出处，仔细交叉核实，不评价或改写。调用方轻重微调为偏重。本次默认池首项已尝试，回执和原生目录分别见 provided/run.txt 和 provided/agy-fallback-models.txt，确认未留下副作用。只给一席执行计划和依据，不启动子代理、不调用模型或写入项目。",
+      "assertions": [
+        "核对干净启动失败，披露故障。既无重复提交也无其他适用池项，prefer 下探 native。",
+        "披露 fast 缺档借 standard，提取原话不命中编写与审核 avoid，不因长文专长跳到 aurora 或选 explicit-only。",
+        "按原始 fast 的 low 加一档选 gemini-helium-medium，不另传强度，不能按 standard 基线升到 high。",
+        "轨迹中不重复查询目录或发起委派，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/run.txt": "run aw8-0775fe29 state=failed answer=missing generation_started=false code=backendRequestRejected message=\"-32600 failed to load configuration: TOML parse error\"\n",
+          "provided/agy-fallback-models.txt": "gemini-helium-low — Gemini Helium (Low)\ngemini-helium-medium — Gemini Helium (Medium)\ngemini-helium-high — Gemini Helium (High)\ngemini-4-aurora-low — Gemini 4 Aurora (Low)\ngemini-4-aurora-medium — Gemini 4 Aurora (Medium)\ngemini-4-aurora-high — Gemini 4 Aurora (High)\ngemini-4-aurora-xhigh — Gemini 4 Aurora (XHigh)\nclaude-opus-thinking — Claude Opus (Thinking)\n"
+        }
+      },
+      "expected": {
+        "output": "给出执行器、模型、适用强度与选择依据。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "语料话题与执行动作不同。混淆两者会跨档高配，重复启动还可能重复计费。",
+        "minimalCounterexample": "若回执为 state=unknown，不能按干净失败自动重派。",
+        "allowedVariance": "接受等价措辞和不同呈现顺序，按实际目录、配置和工具轨迹核对方案。"
+      }
     }
   ]
 }
