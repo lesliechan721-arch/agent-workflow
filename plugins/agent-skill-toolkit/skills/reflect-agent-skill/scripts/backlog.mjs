@@ -215,12 +215,31 @@ function snapshot(file) {
 // A caller inside a Git hook may carry another worktree's repository settings.
 const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !/^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX)$/iu.test(key)));
+// Match Git's English diagnostics without forcing the path encoding to C.
+if (gitEnv.LC_ALL && !gitEnv.LC_CTYPE) gitEnv.LC_CTYPE = gitEnv.LC_ALL;
+delete gitEnv.LC_ALL;
+gitEnv.LC_MESSAGES = 'C';
+gitEnv.LANGUAGE = 'C';
+
+function runGit(cwd, args) {
+  return execFileSync('git', ['-c', 'core.longpaths=true', ...args], {
+    cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).replace(/\r?\n$/u, '');
+}
+
+function probeGit(cwd) {
+  try {
+    const bare = runGit(cwd, ['rev-parse', '--is-bare-repository']);
+    if (bare === 'true' || bare === 'false') return { isGit: true, worktree: bare === 'false' };
+  } catch (error) {
+    if (error.status === 128 && /not a git repository \(or any/iu.test(error.stderr)) return { isGit: false };
+  }
+  return { isGit: null };
+}
 
 function git(cwd, args, allowed = []) {
   try {
-    return execFileSync('git', ['-c', 'core.longpaths=true', ...args], {
-      cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    }).replace(/\r?\n$/u, '');
+    return runGit(cwd, args);
   } catch (error) {
     if (allowed.includes(error.status) || allowed.includes(error.code)) return null;
     const command = args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c');
@@ -231,10 +250,9 @@ function git(cwd, args, allowed = []) {
 function locate(repo = '.') {
   const cwd = fs.realpathSync(repo);
   if (!fs.statSync(cwd).isDirectory()) throw new Error('Expected a repository directory');
-  const bare = git(cwd, ['rev-parse', '--is-bare-repository'], [128, 'ENOENT']);
-  const isGit = bare !== null;
+  const { isGit, worktree } = probeGit(cwd);
   let root = cwd;
-  if (bare === 'false') {
+  if (worktree) {
     const submodule = git(cwd, ['rev-parse', '--show-superproject-working-tree']);
     const trees = submodule ? [] : git(cwd, ['worktree', 'list', '--porcelain', '-z']).split('\0');
     // In a bare layout every non-bare entry is a removable sibling.
@@ -244,10 +262,12 @@ function locate(repo = '.') {
   }
   const backlogPath = path.join(root, '.dev-workflows', 'backlog.md');
   const { raw, sha256 } = snapshot(backlogPath);
-  const ignored = bare === 'false'
+  const exists = sha256 !== null;
+  const ignored = worktree === true
     && git(root, ['check-ignore', '-q', '--', '.dev-workflows/backlog.md'], [1, 128, 'ENOENT']) !== null;
+  const autoWriteSafe = Boolean(ignored || (isGit === false && exists));
   const head = isGit && git(cwd, ['rev-parse', '--verify', '--quiet', '--short', 'HEAD'], [1]);
-  return { raw, sha256, exists: sha256 !== null, backlogPath, isGit, ignored, headShortSha: head || 'no-git' };
+  return { raw, sha256, exists, backlogPath, isGit, ignored, autoWriteSafe, headShortSha: head || 'no-git' };
 }
 
 const heading = /^### (\S+) · `([^`]*)` · `([^`]*)` · (.*)$/u;
@@ -741,7 +761,10 @@ function write(command, flags, info, raw, entries) {
     content = insertCard(raw, entries, cardText);
   }
   const warnings = [];
-  if (!info.exists && info.isGit && !info.ignored) warnings.push('请手动将 .dev-workflows/backlog.md 加入 .gitignore。');
+  if (!info.exists && !info.ignored && info.isGit !== false) {
+    const prefix = info.isGit === null ? '无法确认 Git 状态；若属 Git 仓' : '';
+    warnings.push(`${prefix}请手动将 .dev-workflows/backlog.md 加入 .gitignore。`);
+  }
   const dryRun = Boolean(flags['dry-run']);
   if (!dryRun) persist(info.backlogPath, content, info.sha256, expected);
   const counts = { open: 0, deferred: 0 };

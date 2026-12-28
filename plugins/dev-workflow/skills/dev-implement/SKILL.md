@@ -26,7 +26,7 @@ metadata:
 - **所有写入路线**。只在获准范围内做最小修复，禁静默改界外文件、公开旧债或收口后补改。在 Git 仓动笔前核对 `git status` 与暂存区，非 Git 目录核对目标文件现状。拟改文件含无关脏改动时零写入，先请用户确认隔离方式。用户要求先审或续跑时，先只读核对审批状态、已有产物和副作用。
 - **共享集成工作区**严禁自动 `git commit`。回滚仅精确撤回本轮自有改动，禁广域 `git restore`、`git reset`、`git checkout` 或 `git stash` 覆盖或移走无关改动。
 - **收口**。按下文 Gate C 以累计改动判定独立验审。非等义机械修正的 Agent-Facing 内容哪怕只有 1 行也不豁免。
-- **延后线索与旧债**：常规启动零读取 `.dev-workflows/backlog.md`。仅在收口发现实证跨范围/延后线索（本入口启用免确认直记，无发现静默）或点名卡片 `ID` 时，按 `references/feedback-backlog.md` 处理（高风险 `retro`/`skill` 卡或仓库复盘提示切 `dev-retro` / `dev-workflow`）。
+- **延后线索与旧债**。常规启动不读 `.dev-workflows/backlog.md`。点名卡片 `ID` 或交付收口有实证跨范围或延后线索时，回复前先读 `references/feedback-backlog.md` 判权去重。收口符合条件免确认直记并附 ⚡/📦 回执，否则询问，无发现静默。高风险 `retro`/`skill` 卡或仓库复盘提示切 `dev-retro` / `dev-workflow`。
 
 ## 拍板停点表达
 
@@ -165,11 +165,12 @@ Phase 4 `阻塞` 只按本次待修单元重判，跨多文件修核心阻塞也
 
 1. 复核完成谓词与来源门禁。多卡批次中单卡受阻，精确撤净该卡未验改动，保留原卡并标切片 `dropped`，放行其余已验切片。已 `VERIFIED` 的获批卡逐卡调 `scripts/backlog.mjs remove --reason landed` 删卡回显。
 2. **Agent-facing 行为实测出口**。改动涉及 Agent-facing 行为承诺时明确二选一：按需切入 `playbooks/eval.md` 跑受控模型实测，或在交付回复中诚实标注“仅静态与合约验证，行为未经模型实测”。
-3. 核对 `git worktree list` 与分支，确认无本轮新建的临时切片残留。严禁误删用户或宿主自建的任务 worktree。存在 `plan.md` 则置 `Stage: delivered`。
-4. 保留 `.dev-workflows/<task>/`，不自动 `git add` 或提交，绝不自动 `git push` 或建 PR。沙箱降级落盘 `<wt>` 时，醒目提醒删树前无损回迁主工作树并核对一致。实证延后线索按入口与 `references/feedback-backlog.md` 处理。
+3. **核对延后线索**。对源码或实测核实的跨范围 `基线旧债`、核心漏测、防线缺口或 `dev-verify` 沉淀需求与 `Stale` 项，回复前先读 `references/feedback-backlog.md` 判权去重，按入口授权直记并附 ⚡/📦 回执或询问确认。排除未核实建议、纯防御项、风格偏好及常规 Skill 未跑付费 Eval。无实证线索不读账本、不提示记账。
+4. 核对 `git worktree list` 与分支，确认无本轮新建的临时切片残留。严禁误删用户或宿主自建的任务 worktree。存在 `plan.md` 则置 `Stage: delivered`。
+5. 保留 `.dev-workflows/<task>/`，不自动 `git add` 或提交，绝不自动 `git push` 或建 PR。沙箱降级落盘 `<wt>` 时，醒目提醒删树前无损回迁主工作树并核对一致。
 
 ## 安全暂停与回复
 
 用户喊停、预算耗尽、审查达上限仍阻塞、不可逆动作待授权或产品前提被推翻时，按 `references/recovery.md` 第 2 节及入口「拍板停点表达」暂停，在最终回复自包含汇报目标、基线、阻塞原因、取舍后果、推荐（含理由与反转条件）及获批改/不动范围（提问工具不替代最终回复正文）；压缩后先回读落盘原文再问，不要求翻旧对话。
 
-回复给出实际变化与关键取舍，附计划中的吞吐检查（如有）、实测结果与盲区、双轴分诊与限制、过程文件路径和未决项。非阻塞防御项及 `dev-verify` 沉淀或 `Stale` 建议各用一句提示。
+回复给出实际变化与关键取舍，附计划中的吞吐检查（如有）、实测结果与盲区、双轴分诊与限制、过程文件路径和未决项。未入账的纯防御项或未核实非阻塞观察各用一句提示。
