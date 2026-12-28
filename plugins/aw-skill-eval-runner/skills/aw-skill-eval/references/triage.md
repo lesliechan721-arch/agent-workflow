@@ -28,7 +28,7 @@
 2. **全部目录**。列出每个相关运行、评分版本与盲评目录，附套件、计划、fixture、评判器和冻结证据路径。不要只选支持某一方的批次。
 3. **运行期用量与费用**。按评分摘要的被测（`usage.subject`）、评判（`usage.grader`）、模拟用户（`usage.userSimulator`）与盲评（`summary.usage`）分列未缓存输入、缓存读取、输出、思考 Token 及驱动实报现金（`costUsd`）。
    - 仅评分摘要针对被测聚合输出 API 等价估算（`estimatedCostUsd`）、计价渠道（`pricingChannel`）、取价时间（`pricingFetchedAt`）与中位耗时（`medianDurationMs`）。估算与实报现金分列，不混加，重评复用的历史用量不重复计费。
-   - 单题被测工具调用数见 `trial-meta.json` 的 `toolCallCount`。缺项（含评判、模拟用户与盲评未提供的等价估算或工具调用汇总）标未知或未采集，不填零，严禁手写算费脚本补造。
+   - 单题被测工具调用数与已核验加载技能列表见 `trial-meta.json`（或 `report --json` 的 `trials[].meta`）的 `toolCallCount`、`loadedSkills`（旧存档缺省视作未采集，改查 `trajectory.jsonl`）。缺项（含评判、模拟用户与盲评未提供的等价估算或工具调用汇总）标未知或未采集，不填零，严禁手写算费脚本补造。
 
 ## 2. 冻结产物分层排错顺序
 
