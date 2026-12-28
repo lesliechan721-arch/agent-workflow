@@ -291,7 +291,7 @@ async function main(onOutputDir: (dir: string) => void) {
   if (cmd === 'version' || v.version) {
     ensure(v.version ? cmd === undefined : sub === undefined, 'version arguments');
     const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
-    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'] } : version;
+    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'] } : version;
   }
   if (cmd === 'config') {
     const allowed = ['config', 'no-config', 'json'];

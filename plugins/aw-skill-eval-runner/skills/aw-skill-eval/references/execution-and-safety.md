@@ -21,7 +21,7 @@
 - **角色来源、额外参数与防呆告警**：
   - 每个角色返回 `configOrigin`（`'preset' | 'inline-plan' | 'suite-check' | 'cli-override' | 'frozen-snapshot'`）与 `configLoaded: { exists, source }`；当 `configLoaded.exists === false`（含 `--no-config`）且存在 `'inline-plan'` 或 `'suite-check'` 角色时，发 `unconfiguredRoleSelection` 告警并取消自动放行。
   - 目标含内联 `extraArgs` 时经脱敏写入 `sideEffects.targetExtraArgs`、发 `extraArgsDisclosed` 并取消自动放行。
-  - 防呆非阻断告警：`judgeMatchesSubsetOfTargets`（多目标评判命中部分目标提示自评偏差，盲评仅预演提示不落盘匿名 `summary.json`）、`ablatedRequiredTriggerPositive`（基线/消融变体命中必选正例触发检查）、`compareMultiTurnFinalOnly`（盲评多轮仅比首轮问题与末轮回答）、`effortUnset`（未锁思考档位）。
+  - 防呆非阻断告警：`judgeMatchesSubsetOfTargets`（实际配对存在同模型自评且另有不同模型目标）、`judgesDifferAcrossTargets`（同题同检查跨目标使用不同裁判，纯交叉互评只触发此项，两类告警都不写入匿名盲评摘要）、`ablatedRequiredTriggerPositive`（基线/消融变体命中必选正例触发检查）、`compareMultiTurnFinalOnly`（盲评多轮仅比首轮问题与末轮回答）、`effortUnset`（未锁思考档位）。
 - **无锁弱缓存耗时与费用参考（`usage-cache.json`）**：与 `pricing-cache.json` 同目录（`--no-config` 禁用），按 `(role, driver, acpPreset?, model, effort, channel)` 隔离缓存单次新增调用样本（每桶滑窗 ≤32 条，满 3 条样本才输出参考区间）；`EvalDryRunReportV1.estimate` 给出 `basis`（`'history' | 'partial-history' | 'insufficient-history'`）、并发折算后的 `durationMsRange`、分列的 `estimatedApiCostUsdRange` 与 `billedCostUsdRange`、`pricedInvocationRatio` 与 `unpricedModels`。缺失或损坏时自动降级标冷启动未知，绝不阻断运行；`humanSummary` 保持 3–5 行核心人话摘要。
 - **取价披露**：`run --dry-run --json` 返回 `willFetchPricingCache: true` 时说明正式运行将联网尝试一次（超时 10 秒，失败仅告警 `pricingFetchFailed`）；有可用缓存不自动刷新，`--no-pricing-fetch` 禁用自动拉取，`--no-config` 同时禁用预设、价格缓存与弱估算缓存。仅用户单独要求时用 `pricing show` / `pricing sync`。
 - **三模式免确认上限**：
@@ -77,7 +77,7 @@ Eval 引擎为每次 Trial 分配独立可写临时沙箱（`trialHome`、`trial
 
 ## 6. 物化模式、敏感配置与诊断边界
 
-- **同版锁定与版本核验**：用 `aw dev eval version --json` 核验引擎版本与能力（`aw.eval-cli.v5`）。
+- **同版锁定与版本核验**：用 `aw dev eval version --json` 核验引擎版本与能力（`aw.eval-cli.v6`）。
 - **敏感配置与脱敏**：配置、计划与 `materialize` 双向拒绝敏感键名与敏感字符串值（含 `://<userinfo>@`，报 `sensitiveConfigRejected` 退出 `3`）；所有输出先全量脱敏再截断，绝不回显或落盘真实凭据。
 - **物化模式（`aw-plugins`）**：`static`（静态投影与非敏感配置）、`executable-aw-home`（隔离 `AW_HOME` 与命令选择器，Trial 运行期即时生成上下文）、`offline-export`（`skill.managed-commands` 不可用时的纯原生降级）与 `ablateSkills`（残留任意同名 Skill 报 `ablationVerificationFailed`）。
 - **失败与诊断边界**：新运行不覆盖已有显式 `--out`（区分已存在 / symlink 或非目录 / 重叠受保护根三类脱敏提示）；失败不自动重试；只读排查与预演均不构成执行授权；保留原目录供续跑、重评或复核。

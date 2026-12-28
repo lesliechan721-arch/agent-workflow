@@ -564,7 +564,7 @@ it('counts custom commands per role and drops the subject entirely from regrade 
       { kind: 'judge-rubric' as const, id: 'check', criterion: 'ok', evidence: ['final-output'] as const },
     ],
   };
-  const work = [{ c, count: 1, cells: plan.cells }];
+  const work = [{ c, cells: plan.cells }];
   const isolation = {
     level: 'host-shared' as const,
     strictRequested: true,
@@ -978,4 +978,26 @@ it('separates priced subject tokens and driver cash across endpoint channels', (
   for (const row of summary.cases.slice(1))
     expect(row).toMatchObject({ costUsd: null, estimatedCostUsd: 1.5, pricingChannel: 'quota-equivalent' });
   expect(summarize(rows, 1)).toMatchObject({ costUsd: 3, estimatedCostUsd: null, pricingFetchedAt: null, pricingChannel: 'unpriced' });
+});
+
+it('expands per-target judges only in plan entries and discards them on target reselection', () => {
+  const target = { materializationPlatform: 'generic', agent: { driver: 'codex', model: 'one' } };
+  const raw = { schemaVersion: 'aw.eval-config.v1', targets: { main: { ...target, tiers: ['fast'] } },
+    judges: { reviewer: { driver: 'pi', model: 'vendor/two', label: 'Second' } } };
+  const userConfig = parseUserConfig(raw);
+  const input = {
+    schemaVersion: 'aw.eval-plan.v1', suite: 's', trials: 1, variants: [{ id: 'base', subject: { kind: 'none' } }],
+    targets: [{ ref: 'main', judge: 'reviewer' }, { ...target, id: 'b', judge: 'codex:one@high' },
+      { ...target, id: 'c', judge: { driver: 'acp', model: 'three' } }],
+  };
+  expect(parsePlan(input, { userConfig }).targets.map(t => t.judge)).toEqual([
+    parseAgent('pi:vendor/two'), parseAgent('codex:one@high'), parseAgent('acp/agy:three'),
+  ]);
+  for (const options of [{ targetOverrides: ['main'] }, { tier: 'fast' as const }])
+    expect(parsePlan(input, { userConfig, ...options }).targets).toEqual([{ ...target, id: 'main' }]);
+  for (const judge of ['unknown', '', null, { driver: 'bad' }, { driver: 'pi', unknown: true }])
+    expect(() => parsePlan({ ...input, targets: [{ ref: 'main', judge }] }, { userConfig })).toThrowError(
+      expect.objectContaining({ code: judge === 'unknown' ? 'unknownPreset' : 'invalidArguments' }));
+  expect(() => parseUserConfig({ ...raw, targets: { main: { ...target, judge: 'reviewer' } } }))
+    .toThrowError(expect.objectContaining({ code: 'invalidConfig' }));
 });

@@ -43,11 +43,11 @@ metadata:
 
 **按席转发**（禁传作者私有推理）：
 
-- 纯边界实测按 `references/adversarial-interrogate.md` 仅发 `assets/boundary-instructions.md`，不用下方提示。
+- 纯边界实测席（只要求边界压测、多家族高危席 B、定向争议实测）按 `references/adversarial-interrogate.md` 仅发 `assets/boundary-instructions.md`，不用下方提示。
 - AF 席及涉 AF/Eval 的设计或计划审依次发 `assets/af-review-instructions.md`、`agent-content/SKILL.md`（重构加 `agent-content/references/refactoring-methods.md`）。禁附 `dev-review/SKILL.md` 或 `references/code-smells.md`。
   - 涉 Skill 或 Eval 资产时再顺发 `agent-skill/SKILL.md` 及 `agent-skill/references/` 下的命中参考。新增规则加 `design-and-validation.md`，跨 Skill 加 `skill-composition.md`，Eval 加 `eval-design.md`。
   - 触发或 `description` 加 `skill-invocation.md`，脚本加 `script-authoring.md`，其余按 `agent-skill` 单跳表补齐。
-- 其余双轴席发 `dev-review/SKILL.md`，代码附 `references/code-smells.md`。R2 只派一席，纯 AF 用 AF 清单，混合增量由双轴增量席兼读 AF 清单，AF 方法仅用于本次触及的 AF 面。
+- 其余双轴席（含单家族高危代码融合席）发 `dev-review/SKILL.md`，代码附 `references/code-smells.md`，禁附 `assets/boundary-instructions.md`。R2 只派一席，纯 AF 用 AF 清单，混合增量由双轴增量席兼读 AF 清单，AF 方法仅用于本次触及的 AF 面。
 - 外部经文件通道按序原样传全文。原生按序给绝对路径要求通读，不可达则原样内联，缺项记限制。
 
 > 只读审查，不再委派。临时探针仅在系统临时目录运行并清理，严禁写入产品工作区或干扰并行实例。

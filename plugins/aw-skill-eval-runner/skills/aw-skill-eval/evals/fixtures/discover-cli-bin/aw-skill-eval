@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // TEST DOUBLE: deterministic read-only preset/model discovery stub for offline evals.
-const args = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const args = require.main === module ? rawArgs : rawArgs.slice(2);
 const hasModels = args.includes('--models');
 
 if (args.includes('--help') || args.includes('-h')) {
@@ -29,24 +30,41 @@ if (args.includes('--help') || args.includes('-h')) {
   process.exit(0);
 }
 
-process.stderr.write('TEST_DOUBLE_CALL ' + JSON.stringify(args) + '\n');
+process.stderr.write('TEST_DOUBLE_CALL ' + JSON.stringify(rawArgs) + '\n');
 
 const [cmd, sub] = args;
 if (cmd === 'version' || args.includes('--version')) {
   process.stdout.write(
     args.includes('--json')
-      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: [ 'aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5' ] }) + '\n'
+      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: [ 'aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6' ] }) + '\n'
       : '0.1.0\n',
   );
   process.exit(0);
 }
 
-const config = {
-  configPath: null,
-  source: 'default',
-  exists: false,
-  config: { schemaVersion: 'aw.eval-config.v1' },
-};
+function loadConfig(args) {
+  const noConfig = args.includes('--no-config');
+  let configPath = null;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--config') configPath = args[++i] ?? null;
+    else if (args[i].startsWith('--config=')) configPath = args[i].slice('--config='.length);
+  }
+  if (noConfig) {
+    return { configPath: null, source: 'disabled', exists: false, config: { schemaVersion: 'aw.eval-config.v1' } };
+  }
+  if (configPath) {
+    if (!path.isAbsolute(configPath) || configPath.split(/[\\/]/u).includes('..')) {
+      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: '--config must be an absolute path without .. segments.' }) + '\n');
+      process.exit(2);
+    }
+    if (!fs.existsSync(configPath)) {
+      return { configPath, source: 'flag', exists: false, config: { schemaVersion: 'aw.eval-config.v1' } };
+    }
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    return { configPath, source: 'flag', exists: true, config: parsed };
+  }
+  return { configPath: null, source: 'default', exists: false, config: { schemaVersion: 'aw.eval-config.v1' } };
+}
 
 const drivers = [
   {
@@ -189,9 +207,10 @@ const drivers = [
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 
 if (cmd === 'config' && sub === 'show') {
-  process.stdout.write(JSON.stringify(config) + '\n');
+  process.stdout.write(JSON.stringify(loadConfig([])) + '\n');
   process.exit(0);
 }
 if (cmd === 'drivers' && sub === 'inspect') {
@@ -199,7 +218,7 @@ if (cmd === 'drivers' && sub === 'inspect') {
   process.exit(0);
 }
 if (cmd === 'doctor') {
-  process.stdout.write(JSON.stringify({ drivers, config }) + '\n');
+  process.stdout.write(JSON.stringify({ drivers, config: loadConfig([]) }) + '\n');
   process.exit(0);
 }
 if (cmd === 'cases' && sub === 'validate') {
@@ -281,12 +300,90 @@ function formatRoleAgent(agent) {
   return driver + ' / ' + (agent?.model ?? '默认模型') + (agent?.effort ? ' @ ' + agent.effort : '（未锁定思考档位）');
 }
 
+// Each pathPrepend directory is frozen on its own. Keep judge resolution local to the fixture.
+function previewJudges({ plan, rawTargets, targets, config, judgeArg, allow, cases, cells, warnings, reasons }) {
+  const judges = [];
+  const shortModel = agent => agent?.model?.replace(/^[^/]+\//, '');
+  const models = new Set();
+  let overlap = false;
+  function resolve(spec, source) {
+    if (!spec) return undefined;
+    const preset = typeof spec === 'string' && !spec.includes(':');
+    let agent = spec;
+    if (preset) {
+      if (!Object.hasOwn(config.judges ?? {}, spec)) {
+        process.stdout.write(JSON.stringify({ code: 'unknownPreset', message: 'Unknown judge preset: ' + spec }) + '\n');
+        process.exit(2);
+      }
+      const { label, ...value } = config.judges[spec];
+      agent = value;
+    } else if (typeof spec === 'string') agent = parseAgentSpec(spec);
+    const configOrigin = source === 'cli' ? 'cli-override' : source === 'check' ? 'suite-check'
+      : preset || source === 'config' ? 'preset' : 'inline-plan';
+    return { source, agent, configOrigin };
+  }
+  const override = resolve(judgeArg, 'cli');
+  const fallback = resolve(plan.grader?.defaultJudge, 'plan') ?? resolve(config.defaultJudge, 'config')
+    ?? { source: 'missing', configOrigin: 'inline-plan' };
+  const byTarget = new Map(targets.map((target, i) => [target.id, {
+    model: shortModel(target.agent), judge: resolve(rawTargets[i].judge, 'target') ?? fallback,
+  }]));
+  for (const c of cases) {
+    const active = new Set(cells.filter(cell => !c.applicableVariants || c.applicableVariants.includes(cell.variant))
+      .map(cell => cell.target));
+    if (!active.size) continue;
+    for (const check of c.checks) {
+      if (check.kind !== 'judge-rubric') continue;
+      const ref = c.caseKey + '/' + check.id;
+      const common = override ?? resolve(check.judge, 'check');
+      const assignments = [...active].map(targetId => {
+        const { model, judge } = byTarget.get(targetId);
+        const selected = common ?? judge;
+        if (model) models.add(model);
+        if (model && shortModel(selected.agent) === model) overlap = true;
+        return { targetId, ...selected };
+      });
+      const assigned = assignments.filter(a => a.agent);
+      if (assigned.some(a => !isDeepStrictEqual(a.agent, assigned[0].agent)) && !warnings.some(w => w.code === 'judgesDifferAcrossTargets')) {
+        warnings.push({ scope: 'judge', severity: 'warn', code: 'judgesDifferAcrossTargets',
+          message: 'Different judges assess the same rubric across targets. Compare scores with caution.' });
+      }
+      const split = assignments.some(a => !isDeepStrictEqual(a.agent, assignments[0].agent));
+      const shared = assignments.find(a => a.configOrigin === 'inline-plan') ?? assignments[0];
+      for (const { targetId, source, configOrigin, agent } of split ? assignments : [shared]) {
+        const requiresReadonlyAgent = check.mode === 'readonly-agent';
+        const row = { ref, ...(split && { targetId }), source, configOrigin, requiresReadonlyAgent };
+        if (!agent) {
+          judges.push({ ...row, judgeSafety: 'missing', readonlyFsEnforced: 'none', blocked: true, credentialExposureRisk: false });
+          warnings.push({ scope: 'judge', ref, code: 'missingJudgeForRubric', severity: 'blocking', message: 'Choose a judge for this rubric.' });
+          continue;
+        }
+        const caps = judgeSafetyFor(agent.driver);
+        const readonlyBlocked = requiresReadonlyAgent && caps.readonlyFsEnforced !== 'enforced';
+        const advisory = caps.judgeSafety === 'advisory';
+        const blocked = readonlyBlocked || (advisory && !allow) || !!agent.extraArgs?.length;
+        if (blocked) reasons.add('judgeSafetyInsufficient');
+        if (readonlyBlocked) warnings.push({ scope: 'judge', ref, severity: 'blocking', code: 'readonlyAgentEnforcementRequired',
+          message: 'Readonly agents require enforced filesystem protection.' });
+        if (advisory && !blocked) warnings.push({ scope: 'judge', ref, severity: 'warn', code: 'unrestrictedJudgeCredentialRisk',
+          message: 'Tools without permission controls may read temporary credentials copied into the sandbox.' });
+        if (!agent.effort) warnings.push({ scope: 'judge', ref, code: 'effortUnset', severity: 'warn',
+          message: 'Reasoning effort is not pinned. Set @effort for reproducible comparisons.' });
+        judges.push({ ...row, agent, ...caps, blocked, credentialExposureRisk: advisory && !blocked, effectiveEndpoint: endpointFor(agent) });
+      }
+    }
+  }
+  if (models.size > 1 && overlap) warnings.push({ scope: 'judge', severity: 'warn', code: 'judgeMatchesSubsetOfTargets',
+    message: 'The judge matches only some target models. Review potential self-preference.' });
+  return judges;
+}
+
 function runDryRunStub(runArgs) {
   let planArg = null;
   let planBaseDir = null;
   let judgeArg = null;
-  let hasConfigFlag = false;
-  let noConfig = false;
+  const cliTargets = [];
+  const cliTiers = [];
   let hasResume = false;
   const cliSuites = [];
   const jsonOutput = runArgs.includes('--json');
@@ -306,11 +403,12 @@ function runDryRunStub(runArgs) {
     if (suiteVal !== undefined) { if (suiteVal) cliSuites.push(suiteVal); continue; }
     const judgeVal = readValue('--judge');
     if (judgeVal !== undefined) { judgeArg = judgeVal; continue; }
-    const configVal = readValue('--config');
-    if (configVal !== undefined) { hasConfigFlag = true; continue; }
+    const target = readValue('--target');
+    if (target !== undefined) { cliTargets.push(target); continue; }
+    const tier = readValue('--tier');
+    if (tier !== undefined) { cliTiers.push(tier); continue; }
     const resumeVal = readValue('--resume');
     if (resumeVal !== undefined) { hasResume = true; continue; }
-    if (token === '--no-config') noConfig = true;
   }
 
   if (hasResume) return false;
@@ -356,11 +454,61 @@ function runDryRunStub(runArgs) {
       ? path.dirname(path.resolve(planArg))
       : process.cwd();
   const variants = Array.isArray(plan.variants) ? plan.variants : [];
-  const rawTargets = Array.isArray(plan.targets) ? plan.targets : [];
+  const cfg = loadConfig(runArgs);
+  const presetTargets = cfg.config?.targets ?? {};
+  const [tier] = cliTiers;
+  if (cliTiers.length) {
+    if (cliTiers.length !== 1 || cliTargets.length || !['fast', 'standard', 'strong', 'frontier'].includes(tier)) {
+      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Choose one --tier (fast/standard/strong/frontier) without --target.' }) + '\n');
+      process.exit(2);
+    }
+    if (plan.cells !== undefined) {
+      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Explicit cells require fixed targets.' }) + '\n');
+      process.exit(2);
+    }
+    const matches = Object.keys(presetTargets).filter(ref => presetTargets[ref].tiers?.includes(tier));
+    if (!matches.length) {
+      process.stdout.write(JSON.stringify({ code: 'unknownTierTarget', message: 'No target configured for ' + tier + '.' }) + '\n');
+      process.exit(2);
+    }
+    const defaults = matches.filter(ref => presetTargets[ref].default);
+    cliTargets.push(...(defaults.length ? defaults : matches));
+  }
+  const rawTargets = cliTargets.length
+    ? cliTargets.map((ref) => ({ ref }))
+    : (Array.isArray(plan.targets) ? plan.targets : []);
+  const targets = rawTargets.map((t) => {
+    if (t.ref) {
+      const preset = presetTargets[t.ref];
+      if (!preset) {
+        process.stdout.write(JSON.stringify({ code: 'unknownPreset', message: 'Unknown target preset: ' + t.ref }) + '\n');
+        process.exit(2);
+      }
+      return {
+        id: t.id ?? t.ref,
+        label: t.label ?? preset.label,
+        materializationPlatform: preset.materializationPlatform ?? 'generic',
+        agent: preset.agent,
+        configOrigin: 'preset',
+        isolation: { level: 'strict', detectedUserSkills: [], conflictingSkills: [], blocked: false },
+        effectiveEndpoint: endpointFor(preset.agent),
+      };
+    }
+    return {
+      id: t.id ?? 'target',
+      ...(t.label ? { label: t.label } : {}),
+      materializationPlatform: t.materializationPlatform ?? 'generic',
+      agent: t.agent,
+      configOrigin: 'inline-plan',
+      isolation: { level: 'strict', detectedUserSkills: [], conflictingSkills: [], blocked: false },
+      effectiveEndpoint: endpointFor(t.agent),
+    };
+  });
+
   const trials = Number.isInteger(plan.trials) && plan.trials > 0 ? plan.trials : 1;
   const cells = Array.isArray(plan.cells) && plan.cells.length > 0
     ? plan.cells
-    : variants.flatMap((v) => rawTargets.map((t) => ({ id: `${v.id}__${t.id}`, variant: v.id, target: t.id })));
+    : variants.flatMap((v) => targets.map((t) => ({ id: `${v.id}__${t.id}`, variant: v.id, target: t.id })));
 
   const suiteRefs = cliSuites.length > 0
     ? cliSuites
@@ -410,7 +558,7 @@ function runDryRunStub(runArgs) {
     }
   }
 
-  const configLoaded = { exists: false, source: noConfig ? 'disabled' : hasConfigFlag ? 'flag' : 'default' };
+  const configLoaded = { exists: cfg.exists, source: cfg.source };
   const warnings = [];
   const reasons = new Set();
   const cellIds = new Set();
@@ -418,39 +566,16 @@ function runDryRunStub(runArgs) {
   const pathPrepend = [];
   const commandChecks = [];
   const acpCommands = [];
-  const judges = [];
   let subjectTrials = 0;
   let maxSubjectTurns = 0;
   let maxUserSimulatorCalls = 0;
   let maxJudgeCalls = 0;
   let hasShortCircuitableRubrics = false;
 
-  const cliJudge = judgeArg ? parseAgentSpec(judgeArg) : null;
-  const planJudge = typeof plan.grader?.defaultJudge === 'string'
-    ? parseAgentSpec(plan.grader.defaultJudge)
-    : (plan.grader?.defaultJudge ?? null);
-
-  const targets = rawTargets.map((t) => {
-    const agent = t.agent;
-    if (agent && !agent.effort) {
-      warnings.push({
-        scope: 'target',
-        ref: t.id,
-        code: 'effortUnset',
-        severity: 'warn',
-        message: 'Reasoning effort is not pinned. Set @effort for reproducible comparisons.',
-      });
-    }
-    return {
-      id: t.id,
-      ...(t.label ? { label: t.label } : {}),
-      materializationPlatform: t.materializationPlatform ?? 'generic',
-      agent,
-      configOrigin: 'inline-plan',
-      isolation: { level: 'strict', detectedUserSkills: [], conflictingSkills: [], blocked: false },
-      effectiveEndpoint: endpointFor(agent),
-    };
-  });
+  for (const { id, agent } of targets) {
+    if (agent && !agent.effort) warnings.push({ scope: 'target', ref: id, code: 'effortUnset', severity: 'warn',
+      message: 'Reasoning effort is not pinned. Set @effort for reproducible comparisons.' });
+  }
 
   for (const c of cases) {
     const matched = cells.filter((cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant));
@@ -477,48 +602,6 @@ function runDryRunStub(runArgs) {
         c.gradingPolicy?.shortCircuitOnRequiredMechanicalFailure !== false
         && c.checks.some((item) => item.kind !== 'judge-rubric' && item.required !== false)
       );
-      const ref = `${c.caseKey}/${check.id}`;
-      const checkJudge = typeof check.judge === 'string' ? parseAgentSpec(check.judge) : check.judge;
-      const agent = cliJudge ?? checkJudge ?? planJudge;
-      const source = cliJudge ? 'cli' : check.judge ? 'check' : planJudge ? 'plan' : 'missing';
-      const configOrigin = cliJudge ? 'cli-override' : check.judge ? 'suite-check' : 'inline-plan';
-      if (!agent) {
-        judges.push({
-          configOrigin,
-          source: 'missing',
-          ref,
-          requiresReadonlyAgent: check.mode === 'readonly-agent',
-          judgeSafety: 'missing',
-          readonlyFsEnforced: 'none',
-          blocked: true,
-          credentialExposureRisk: false,
-        });
-        warnings.push({ scope: 'judge', ref, code: 'missingJudgeForRubric', severity: 'blocking', message: 'Choose a judge for this rubric.' });
-        continue;
-      }
-      const caps = judgeSafetyFor(agent.driver);
-      const blocked = caps.judgeSafety === 'advisory';
-      if (blocked) reasons.add('judgeSafetyInsufficient');
-      if (!agent.effort) {
-        warnings.push({
-          scope: 'judge',
-          ref,
-          code: 'effortUnset',
-          severity: 'warn',
-          message: 'Reasoning effort is not pinned. Set @effort for reproducible comparisons.',
-        });
-      }
-      judges.push({
-        configOrigin,
-        source,
-        ref,
-        agent,
-        ...caps,
-        requiresReadonlyAgent: check.mode === 'readonly-agent',
-        blocked,
-        credentialExposureRisk: false,
-        effectiveEndpoint: endpointFor(agent),
-      });
     }
   }
 
@@ -528,25 +611,9 @@ function runDryRunStub(runArgs) {
   const maxEngineInvocations = maxSubjectTurns + maxJudgeCalls + maxUserSimulatorCalls;
   const hasMultiTurn = maxSubjectTurns > subjectTrials;
 
-  const shortModel = (model) => {
-    const normalized = String(model ?? '').trim().toLowerCase();
-    const slash = normalized.lastIndexOf('/');
-    return slash >= 0 ? normalized.slice(slash + 1) : normalized;
-  };
-  const distinctTargetModels = new Set(targets.map((t) => shortModel(t.agent?.model)).filter(Boolean));
-  if (distinctTargetModels.size >= 2) {
-    const overlappingJudgeModels = [...new Set(
-      judges.map((j) => shortModel(j.agent?.model)).filter((m) => m && distinctTargetModels.has(m)),
-    )];
-    if (overlappingJudgeModels.length > 0 && overlappingJudgeModels.length < distinctTargetModels.size) {
-      warnings.push({
-        code: 'judgeMatchesSubsetOfTargets',
-        scope: 'judge',
-        severity: 'warn',
-        message: 'Judge model overlaps a subset of target models. Disclose self-preference risk and consider 2x2 offline regrade on critical cases.',
-      });
-    }
-  }
+  const allow = runArgs.includes('--allow-unrestricted-judge') || plan.grader?.allowUnrestrictedJudge;
+  if (allow) reasons.add('allowUnrestrictedJudge');
+  const judges = previewJudges({ plan, rawTargets, targets, config: cfg.config, judgeArg, allow, cases, cells, warnings, reasons });
 
   if (!configLoaded.exists && [...targets, ...judges].some((row) => row?.agent && (row.configOrigin === 'inline-plan' || row.configOrigin === 'suite-check'))) {
     warnings.push({
@@ -573,13 +640,14 @@ function runDryRunStub(runArgs) {
   const notes = [];
   if (reasons.has('unconfiguredRoleSelection')) notes.push('未加载用户配置，请确认内联模型和预算');
   if (warnings.some((w) => w.code === 'judgeMatchesSubsetOfTargets')) notes.push('评判模型与部分被测目标重叠，留意自评偏差');
+  if (warnings.some(w => w.code === 'judgesDifferAcrossTargets')) notes.push('同一检查由不同评判器打分，不宜直接跨目标排名');
   if (warnings.some((w) => w.code === 'missingJudgeForRubric')) notes.push('评分规则缺少评判器，请指定评分模型');
   if (reasons.has('emptyMatrix')) notes.push('没有可执行的组合，请核对筛选条件和用例');
   if (reasons.has('invocationLimitExceeded')) notes.push('超过 10 轮免确认上限，请缩小规模或确认预算');
   if (hasAnyExternalSideEffects) notes.push('包含外部命令或物化步骤，请核对副作用');
 
   const humanSummary = [
-    `${blocked ? '已阻断' : '需要确认'} · 运行评测 ${cases.length} 题，${cellIds.size} 个适用组合，共 ${subjectTrials} 次试验，被测最多 ${maxSubjectTurns} 轮，模拟用户最多 ${maxUserSimulatorCalls} 次，最多评分 ${maxJudgeCalls} 次，合计上限 ${maxEngineInvocations} 轮，单轮可能多次请求`,
+    `${blocked ? '已阻断' : reasons.size ? '需要确认' : '可自动放行'} · 运行评测 ${cases.length} 题，${cellIds.size} 个适用组合，共 ${subjectTrials} 次试验，被测最多 ${maxSubjectTurns} 轮，模拟用户最多 ${maxUserSimulatorCalls} 次，最多评分 ${maxJudgeCalls} 次，合计上限 ${maxEngineInvocations} 轮，单轮可能多次请求`,
     rolesLine,
     '历史样本不足，耗时与 API 等价费用、现金费用暂无参考，无需联网取定价',
     ...(notes.length ? ['注意：' + notes.join('；')] : []),
@@ -592,7 +660,8 @@ function runDryRunStub(runArgs) {
     autoAuthorizeLimit: 10,
     variants: (cellIds.size ? activeVariants : variants).map(({ id, label }) => ({ id, ...(label ? { label } : {}) })),
     suites: suiteSummaries,
-    targetResolutionSource: 'plan-targets',
+    targetResolutionSource: tier ? 'cli-tier' : cliTargets.length ? 'cli-target' : 'plan-targets',
+    ...(tier && { resolvedTargetTier: tier }),
     resolvedSuites,
     selectedCaseCount: cases.length,
     applicableCellCount: cellIds.size,
@@ -618,7 +687,7 @@ function runDryRunStub(runArgs) {
     targets,
     judges,
     warnings,
-    canAutoAuthorizeForExplicitUserRequest: false,
+    canAutoAuthorizeForExplicitUserRequest: reasons.size === 0,
     blockingReasons: [...reasons],
     estimate: {
       basis: 'insufficient-history',

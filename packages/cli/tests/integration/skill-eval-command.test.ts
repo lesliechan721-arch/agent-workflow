@@ -444,7 +444,7 @@ it.each(['--json --version', '-V --json', '--json -V'])('returns Eval metadata f
   expect(result.status, result.stderr).toBe(0)
   expect(JSON.parse(result.stdout)).toMatchObject({
     name: '@lesliechan721/agent-skill-eval',
-    capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'],
+    capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'],
   })
 })
 

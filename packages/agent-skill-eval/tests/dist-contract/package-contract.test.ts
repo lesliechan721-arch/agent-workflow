@@ -138,7 +138,7 @@ it('exposes the standalone CLI version and capabilities via the public bin entry
     const json = spawnSync(process.execPath, [entry, command, '--json'], { encoding: 'utf8' });
     expect(json.status, json.stdout + json.stderr).toBe(0);
     expect(json.stderr).toBe('');
-    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'] });
+    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'] });
   }
   const help = spawnSync(process.execPath, ['dist/bin.js', '--help'], { encoding: 'utf8' });
   expect(help.status).toBe(0);

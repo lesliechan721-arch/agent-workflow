@@ -1084,7 +1084,7 @@ export async function renderArtifactPlan(context) {
         const overrideDisabledNote = hasAnyOverride ? '；白名单模式仅精确条目与通配 `disabled` 生效（忽略其余通配及通配能力字段）' : '';
         const effortsNote = showEffortsCol
           ? (hasExternal
-              ? '；`efforts` 标为无独立强度对应 `[efforts=none]`，仅 `override` 白名单、`acp` 静态模式或无独立强度算权威能力事实，其余非空静态 `efforts` 仅作离线兜底'
+              ? '；`efforts` 标为无独立强度对应 `[efforts=none]`，仅「仅限静态白名单」、「ACP 静态模式」或无独立强度算权威能力事实，其余非空静态 `efforts` 仅作离线兜底'
               : '；`efforts` 标为无独立强度表示不支持独立推理强度，非白名单模式下非空静态 `efforts` 仅作宿主未枚举时的兜底')
           : '';
         execTableLines.push(`（${channelOrderNote}${overrideDisabledNote}${effortsNote}。）`, '');

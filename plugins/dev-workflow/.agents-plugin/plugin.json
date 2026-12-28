@@ -52,6 +52,7 @@
     "tests": {
       "node": [
         "./scripts/bundle-contract.test.mjs",
+        "./scripts/eval-workbench-stubs.test.mjs",
         "./scripts/decision-log.test.mjs",
         "./scripts/backlog.test.mjs"
       ]

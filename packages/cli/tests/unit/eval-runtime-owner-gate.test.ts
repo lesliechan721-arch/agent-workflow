@@ -18,6 +18,7 @@ const runnerCapabilities = [
   'aw.skill-eval.v6',
   'aw.skill-eval.v7',
   'aw.skill-eval.v8',
+  'aw.skill-eval.v9',
   'aw.cli-output.v2',
 ]
 
@@ -29,7 +30,7 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
     '---',
     'name: aw-skill-eval',
     'description: Validate, inspect, dry-run, execute, regrade, blind-compare, report, and triage AW Agent Skill Evals.',
-    'compatibility: Requires aw supporting aw.skill-eval.v8 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
+    'compatibility: Requires aw supporting aw.skill-eval.v9 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
     '---',
     '',
     '```sh',
@@ -78,7 +79,7 @@ const sampleExpectedDiscoverSurface = {
     'pricing sync [--json]',
     'pricing show [--json]',
   ],
-  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'],
+  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'],
   drivers: [
     {
       driver: 'codex',
@@ -354,7 +355,7 @@ describe('Eval runtime owner gate', () => {
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
       requiredCapabilities: ['aw.skill-eval.v3', ...runnerCapabilities],
     })
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v8')
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v9')
 
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
       requiredCapabilities: runnerCapabilities,
@@ -466,7 +467,7 @@ describe('Eval runtime owner gate', () => {
       expected: sampleExpectedDiscoverSurface,
     })).resolves.toMatchObject({
       stubs: ['aw', 'aw-skill-eval'],
-      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5'],
+      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'],
       driverKeys: ['codex', 'acp/copilot'],
       verified: true,
     })

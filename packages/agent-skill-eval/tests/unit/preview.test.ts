@@ -409,3 +409,125 @@ it('keeps literal compare criteria when Windows lstat masks invalid paths', asyn
     await expect(prepareCompare(path.join(cwd, 'run'), { criteria }, true)).resolves.toMatchObject({ criteria });
   }
 });
+
+const rubric = { kind: 'judge-rubric', id: 'score', criterion: 'ok', evidence: ['final-output'] };
+const alpha = { driver: 'codex', model: 'alpha', effort: 'high' } as const;
+const beta = { driver: 'pi', model: 'vendor/beta', effort: 'high' } as const;
+const cross = [
+  { id: 'a', materializationPlatform: 'generic', agent: alpha, judge: beta },
+  { id: 'b', materializationPlatform: 'generic', agent: beta, judge: alpha },
+];
+async function previewInput(checks: object[] = [rubric], targets: object[] = cross) {
+  const baseDir = await temp();
+  await write(baseDir, 'cases.json', { ...suiteDoc, cases: [{ id: 'one', prompt: 'go', checks }] });
+  return { baseDir, draft: { ...plan, variants: [variants[0]], targets } };
+}
+
+it('budgets cross-judges and an adjacent @ check separately without a false self-match', async () => {
+  const fixed = { ...alpha, model: 'fixed' };
+  const input = await previewInput([rubric, { ...rubric, id: 'score@a', judge: fixed }],
+    [{ ref: 'a', judge: 'reviewer' }, { ...cross[1], judge: 'codex:alpha@high' }]);
+  const price = { inputPerMillionUsd: 1_000_000, outputPerMillionUsd: 0 };
+  const options = { config: path.join(input.baseDir, 'config.json'), userConfig: {
+    schemaVersion: 'aw.eval-config.v1' as const, targets: { a: { materializationPlatform: 'generic' as const, agent: alpha } },
+    judges: { reviewer: beta }, pricingOverrides: { alpha: price, beta: price, fixed: price },
+  } };
+  const report = await dryRunPlan(input, options);
+  expect(report.judges).toMatchObject([
+    { ref: 'demo::one/score', targetId: 'a', source: 'target', agent: beta, configOrigin: 'preset' },
+    { ref: 'demo::one/score', targetId: 'b', source: 'target', agent: alpha, configOrigin: 'inline-plan' },
+    { ref: 'demo::one/score@a', source: 'check', agent: fixed },
+  ]);
+  expect(report.judges[2]).not.toHaveProperty('targetId');
+  expect(report.estimatedCalls.maxJudgeCalls).toBe(4);
+  expect(report.warnings.map(w => w.code)).toEqual(['judgesDifferAcrossTargets']);
+  expect(report.blockingReasons).toEqual([]);
+  expect(report.humanSummary).toMatch(/不同.*评判|评判.*不同/);
+  for (const [i, row] of report.judges.entries()) {
+    const sample = { role: 'grader' as const, agent: row.agent!, channel: row.effectiveEndpoint!.channel,
+      durationMs: 10, usage: { uncachedInputTokens: 10 ** i } };
+    await updateUsageCache([sample, sample, sample], options);
+  }
+  expect((await dryRunPlan(input, options)).estimate?.estimatedApiCostUsdRange).toEqual({ min: 211, max: 211 });
+  const overridden = await dryRunPlan(input, { ...options, judgeOverride: alpha });
+  expect(overridden.judges).toMatchObject([{ source: 'cli', agent: alpha }, { source: 'cli', agent: alpha }]);
+  expect(overridden.judges.every(j => !('targetId' in j))).toBe(true);
+  expect(overridden.warnings.map(w => w.code)).toEqual(['judgeMatchesSubsetOfTargets']);
+});
+
+it('coalesces equivalent judges from different sources and blocks one missing assignment', async () => {
+  const input = await previewInput([rubric], [cross[0], { id: 'b', materializationPlatform: 'generic', agent: beta }]);
+  const missing = await dryRunPlan(input, { noConfig: true });
+  expect(missing.judges).toMatchObject([{ targetId: 'a', blocked: false }, { targetId: 'b', source: 'missing', blocked: true }]);
+  expect(missing.blockingReasons).toContain('missingJudgeForRubric');
+  const same = await dryRunPlan({ ...input, draft: { ...input.draft, grader: { defaultJudge: beta } } });
+  expect(same.judges).toHaveLength(1);
+  expect(same.judges[0]).not.toHaveProperty('targetId');
+  expect(same.warnings.map(w => w.code)).not.toContain('judgesDifferAcrossTargets');
+  expect(same.warnings.map(w => w.code)).toContain('judgeMatchesSubsetOfTargets');
+});
+
+it('admits mixed judges per assigned target and never waives readonly enforcement', async () => {
+  const targets = [{ ...cross[0], judge: alpha, isolation: 'strict' }, { ...cross[1], judge: 'acp/agy:gemini' }];
+  const input = await previewInput([rubric], targets);
+  const denied = await dryRunPlan(input);
+  expect(denied.blockingReasons).toContain('judgeSafetyInsufficient');
+  expect(denied.judges).toMatchObject([{ blocked: false }, { blocked: true, credentialExposureRisk: false }]);
+  const allow = { allowUnrestrictedJudge: true };
+  expect((await dryRunPlan(input, allow)).judges).toMatchObject([
+    { blocked: false, credentialExposureRisk: false }, { blocked: false, credentialExposureRisk: true },
+  ]);
+  const readonly = await dryRunPlan(await previewInput([{ ...rubric, mode: 'readonly-agent' }], targets), allow);
+  expect(readonly.blockingReasons).toContain('readonlyAgentEnforcementRequired');
+  expect(readonly.judges).toMatchObject([{ blocked: false }, { blocked: true, credentialExposureRisk: false }]);
+  const shared = { driver: 'acp', acpCommand: [process.execPath] };
+  const mixed = await previewInput([rubric], [targets[0], { ...cross[1], judge: shared }]);
+  expect((await dryRunPlan(mixed, allow)).judges[1].blocked).toBe(false);
+  const file = path.join(mixed.baseDir, 'plan.json');
+  await write(mixed.baseDir, 'plan.json', mixed.draft);
+  const materialize = vi.spyOn(materialization, 'materialize').mockRejectedValue(new Error('reached materialization'));
+  await expect(runPlan(file, path.join(mixed.baseDir, 'run'), allow)).rejects.toThrow('reached materialization');
+  await expect(runPlan(file, path.join(mixed.baseDir, 'run'), { ...allow, strictIsolation: true }))
+    .rejects.toMatchObject({ code: 'hostIsolationConflict' });
+  expect(materialize).toHaveBeenCalledOnce();
+});
+
+it('scrubs sensitive judge and compare args in library previews without target extraArgs', async () => {
+  const secretJudge = { ...alpha, extraArgs: ['--token', 'judge-canary', '--verbose'] };
+  const acpJudge = { driver: 'acp' as const, acpCommand: ['tool', '--api-key', 'acp-canary'] };
+  const cacheToken = 'cache-secret-canary';
+  vi.stubEnv('DEMO_CACHE_TOKEN', cacheToken);
+  vi.stubEnv('AW_SKILL_EVAL_CACHE_DIR', path.join(await temp(), cacheToken));
+  const planPreview = await dryRunPlan(
+    await previewInput([rubric], [{ ...cross[0], judge: secretJudge }, { ...cross[1], judge: acpJudge }]),
+    { noConfig: true },
+  );
+  expect(planPreview.judges[0].agent?.extraArgs).toEqual(['--token', '[REDACTED]', '--verbose']);
+  expect(planPreview.judges[1].agent?.acpCommand).toEqual(['tool', '--api-key', '[REDACTED]']);
+  expect(planPreview.sideEffects.acpCommands[0]?.command).toEqual(['tool', '--api-key', '[REDACTED]']);
+  expect(planPreview.defaultOutputRoot).toContain('[REDACTED]');
+  expect(planPreview.blockingReasons).toContain('judgeSafetyInsufficient');
+  expect(JSON.stringify(planPreview)).not.toContain('judge-canary');
+  expect(JSON.stringify(planPreview)).not.toContain('acp-canary');
+  expect(JSON.stringify(planPreview)).not.toContain(cacheToken);
+
+  const cwd = await fixture();
+  const c = { id: 'same', prompt: 'go', checks: [{ id: 'ok', kind: 'file-diff-scope', unchanged: true }] };
+  await localRun(cwd, [c], {
+    grader: { defaultJudge: alpha },
+    variants: ['a', 'b'].map(id => ({ id, subject: { kind: 'none' } })),
+  });
+  await write(cwd, 'updated.json', { ...suiteDoc, cases: [{ ...c, checks: [rubric] }] });
+  const offlineJudge = { ...alpha, extraArgs: ['--token', 'offline-canary'] };
+  const regradePreview = await dryRunRegrade(path.join(cwd, 'run'), {
+    noConfig: true,
+    suite: [path.join(cwd, 'updated.json')],
+    judge: offlineJudge,
+  });
+  expect(regradePreview.judges[0].agent?.extraArgs).toEqual(['--token', '[REDACTED]']);
+  expect(JSON.stringify(regradePreview)).not.toContain('offline-canary');
+
+  const comparePreview = await dryRunCompare(path.join(cwd, 'run'), { noConfig: true, judge: offlineJudge });
+  expect(comparePreview.judges[0].agent?.extraArgs).toEqual(['--token', '[REDACTED]']);
+  expect(JSON.stringify(comparePreview)).not.toContain('offline-canary');
+});

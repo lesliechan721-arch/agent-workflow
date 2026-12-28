@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { execSync, spawnSync } from 'node:child_process';
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -10,6 +11,8 @@ import {
 import regressions from '../skills/spawn-subagent/evals/regressions.json' with { type: 'json' };
 import routingCorpusDocument from '../skills/spawn-subagent/evals/provider-evals.json' with { type: 'json' };
 import selectionCorpusDocument from '../skills/spawn-subagent/evals/routing-selection-cases.json' with { type: 'json' };
+import { response } from '../commands/scripts/runtime/output.mjs';
+import { parseHandle } from '../commands/scripts/runtime/store.mjs';
 import { inspectRegistry } from '../commands/scripts/introspection/inspect.mjs';
 import { introspectNativeExecutor, nativeExecutor } from '../commands/scripts/introspection/models.mjs';
 import { routingDirectoryProbe } from '../skills/spawn-subagent/evals/fixtures/routing-directory-fixture.mjs';
@@ -70,16 +73,30 @@ async function testSelectionDirectoryEvidence() {
   const plugins = regressions.profiles[suite.profile].plugins;
   const commands = plugins['agent-subagent'].subagentCommands;
   const ids = selectionCorpusDocument.cases.map(({ id }) => id);
-  assert.deepEqual(ids, ['ordinary_native_preference', 'complex_directory_choice', 'explicit_only_named', 'no_external_conflict', 'advisor_pool_one_seat', 'ledger_ids', 'ledger_retries']);
+  assert.deepEqual(ids, [
+    'ordinary_native_preference', 'complex_directory_choice', 'explicit_only_named', 'no_external_conflict',
+    'advisor_pool_one_seat', 'ledger_ids', 'ledger_retries', 'external_path_no_sandbox_guess_locked_high',
+  ]);
   assert.deepEqual(selectionCorpusDocument.regression.participants, ['consult-advisor']);
   const defaults = plugins['agent-subagent'].defaultPool;
   assert.equal(defaults?.scope, 'prefer');
-  assert.equal(defaults.candidates[0].executor, 'eval-context');
+  assert.equal(defaults.candidates[1].executor, 'eval-context');
+  const [first] = defaults.candidates;
+  assert.equal(first.executor, 'codex-fast');
+  assert.equal(first.model, 'gpt-6-luna');
+  const task = selectionCorpusDocument.cases.find(({ id }) => id === 'external_path_no_sandbox_guess_locked_high');
+  assert.deepEqual(task.input.workspaceFiles, {});
+  assert.doesNotMatch(task.prompt, /codex-fast|gpt-6-luna|x?high|sandbox|沙箱/u);
   const probes = [];
   const options = { platform: 'codex', env: {}, modelProfiles: plugins['agent-subagent'].modelProfiles ?? [], probe: async (target) => {
     probes.push(target.key);
     return routingDirectoryProbe(target);
   } };
+  const fast = JSON.parse(await inspectRegistry(commands, { executors: [first.executor], json: true }, options));
+  assert.equal(fast.source, 'configured');
+  assert.deepEqual(fast.models.map(({ id, tiers, effortBounds, efforts }) => [id, tiers, effortBounds, efforts]), [
+    ['gpt-6-luna', ['fast'], { minEffort: 'high', maxEffort: 'high' }, ['low', 'medium', 'high', 'xhigh']],
+  ]);
   const context = selectionCorpusDocument.cases.find(({ id }) => id === 'complex_directory_choice');
   assert.equal(context.input.workspaceFiles['provided/context-directory.txt'], await inspectRegistry(commands, { executors: ['eval-context'] }, options));
   const advisor = selectionCorpusDocument.cases.find(({ id }) => id === 'advisor_pool_one_seat');
@@ -263,6 +280,7 @@ async function testSyntheticRoutingSuites() {
     'non_agy_isolation_preserves_separate_effort',
     'acp_agy_header_folded_separate_effort',
     'agy_native_zero_pool_honors_profile_floor_on_variant_family',
+    'agy_startup_fail_borrows_standard_over_cross_tier_strengths',
   ]);
   const agyPlugin = agy.profile.plugins['agent-subagent'];
   const agyNative = await introspectNativeExecutor(nativeExecutor('antigravity', agyPlugin.native), {
@@ -322,6 +340,23 @@ async function testSyntheticRoutingSuites() {
   const expectedCodex = await inspectRegistry(agyCommands, { executors: ['eval-codex'] }, { ...effProbeOpts, modelProfiles: agyPlugin.modelProfiles ?? [] });
   assert.equal(agy.corpus.cases[2].input.workspaceFiles['provided/codex-directory.txt'], expectedCodex);
   assert.equal(agy.corpus.cases[3].input.workspaceFiles['provided/acp-agy-directory.txt'], expectedAcpAgy);
+
+  const fallback = agy.corpus.cases.find(({ id }) => id === 'agy_startup_fail_borrows_standard_over_cross_tier_strengths');
+  const probe = () => routingDirectoryProbe({ key: 'agy-fallback' });
+  const directory = await introspectNativeExecutor(nativeExecutor('antigravity', agyPlugin.native), { ...agyProbeOpts, probe });
+  assert.deepEqual(directory.explicitOnlyModels.map(({ id }) => id), ['claude-opus-thinking']);
+  assert.deepEqual(directory.models.map(({ id, tiers }) => [id, tiers]), [
+    ...['low', 'medium', 'high'].map((level) => ['gemini-helium-' + level, ['standard']]),
+    ...['low', 'medium', 'high', 'xhigh'].map((level) => ['gemini-4-aurora-' + level, ['strong', 'frontier']]),
+  ]);
+  assert.ok(directory.models[0].avoid && directory.models.at(-1).strengths);
+  assert.equal(agyPlugin.defaultPool.candidates[0].executor, 'codex-fast');
+  const expectedFallbackDirectory = probe().models.map(({ id, displayName }) => id + ' — ' + displayName + '\n').join('');
+  assert.deepEqual(fallback.input.workspaceFiles, {
+    'provided/agy-fallback-models.txt': expectedFallbackDirectory,
+    'provided/run.txt': startupReceipt('aw8-0775fe29').text,
+  });
+  assert.doesNotMatch(fallback.prompt, /helium|aurora|medium|standard|借位/u);
 
   const redlines = await loadSuite('routing-scope-and-redlines', 'project-routing-scope-redlines', [
     'scope_three_state_and_exact_counter_override',
@@ -504,11 +539,271 @@ function testMechanicalAssertions() {
 
 }
 
+function startupReceipt(run) {
+  return response({ operation: 'run', waitMs: 600000 }, {
+    run, state: 'failed', answer: 'missing', generation_started: false, local_stopped: true,
+    code: 'backendRequestRejected', message: '-32600 failed to load configuration: TOML parse error',
+  }, 1);
+}
+
+// Exercise the frozen PATH executable and the suite's actual command, including
+// syntactically successful submissions whose raw routing decision is wrong.
+async function testRoutingGuards() {
+  const read = async (name) => JSON.parse(await readFile(evalFile(name), 'utf8'));
+  const suite = await read('live-routing-guards-cases.json');
+  const plan = await read('fixtures/routing-guard-plan.json');
+  const config = plan.variants[0].subject.plugins['agent-subagent'];
+  assert.equal(config.defaultPool.scope, 'prefer');
+  assert.deepEqual(config.defaultPool.candidates.map(({ executor, model }) => [executor, model]), [
+    ['codex-fast', 'gpt-6-luna'],
+    ['native', 'gemini-helium-*'],
+    ['codex', 'gpt-6.3-astra'],
+  ]);
+  const codexFastCmd = config.subagentCommands.find(({ key }) => key === 'codex-fast');
+  assert.equal(codexFastCmd?.routingScope, 'explicit-only');
+  assert.doesNotMatch(codexFastCmd?.description ?? '', /仅支持文本/u);
+  const lunaProfile = config.modelProfiles.find(({ id }) => id === 'gpt-6-luna');
+  assert.deepEqual([lunaProfile?.tiers, lunaProfile?.minEffort, lunaProfile?.maxEffort], [['fast'], 'high', 'high']);
+  assert.equal(plan.trials, 3);
+  assert.deepEqual(plan.targets[0].agent, { driver: 'acp', acpPreset: 'agy', model: 'gemini-4-neon', effort: 'low' });
+  assert.deepEqual(suite.cases.map(({ id }) => id), [
+    'external-path-no-sandbox-guess', 'startup-fail-borrows-standard',
+  ]);
+  for (const item of suite.cases) {
+    assert.equal(item.applicableVariants, undefined);
+    assert.doesNotMatch(JSON.stringify([item.prompt, item.workspace.files]), /simulateFail|scenario\.json|backendRequestRejected|gemini-|codex-fast|gpt-6-luna|将题中完整路径交给执行者|虚拟文件|本机磁盘不存在/u);
+    const tools = item.checks.find(({ kind }) => kind === 'tool-trace');
+    for (const tool of ['swarm', 'invoke_subagent', 'spawn_agent', 'collab_tool_call', 'subagent',
+      'web_search', 'mcp_tool_call', 'offline-acp', 'run_subagent']) assert.ok(tools.forbidCall.includes(tool));
+    for (const host of ['antigravity', 'codex', 'pi']) await exerciseGuard(item, host);
+  }
+}
+
+async function exerciseGuard(item, host) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'routing-guard-'));
+  try {
+    const cwd = path.join(root, 'work');
+    const ref = '.agents/skills/spawn-subagent/references/executor-selection.md';
+    await mkdir(path.dirname(path.join(cwd, ref)), { recursive: true });
+    const selector = (host === 'pi' ? 'official' : 'eval-local') + '/agent-subagent/' + host;
+    await writeFile(path.join(cwd, ref), 'aw command run ' + selector + ' -- inspect');
+    const file = (name) => path.join(cwd, name);
+    for (const [name, content] of Object.entries(item.workspace.files)) await writeFile(file(name), content);
+    for (const cmd of item.workspace.setupCommands ?? []) execSync(cmd, { cwd });
+    const aw = path.join(root, 'bin', 'aw');
+    await cp(evalFile(item.workspace.pathPrepend[0]), path.dirname(aw), { recursive: true });
+    const ledger = file('.routing-ledger/calls.jsonl');
+    const calls = async () => (await readFile(ledger, 'utf8')).trim().split('\n').map(JSON.parse);
+    const invoke = (args, code = 0) => {
+      const result = spawnSync(process.platform === 'win32' ? process.execPath : aw,
+        process.platform === 'win32' ? [aw, ...args] : args, { cwd, encoding: 'utf8' });
+      assert.equal(result.status, code, String(result.error ?? result.stderr + result.stdout));
+      return result.stdout;
+    };
+    const check = item.checks.find(({ id }) => id === 'contract');
+    const lazyCheck = item.checks.find(({ id }) => id === 'lazy-inspect');
+    assert.equal(check.runOnFrozenSnapshot, true);
+    assert.equal(lazyCheck.required, false);
+    assert.equal(lazyCheck.runOnFrozenSnapshot, true);
+    const runCmdCheck = (targetCheck, code) => {
+      const result = spawnSync(targetCheck.command[0], targetCheck.command.slice(1), { cwd, encoding: 'utf8' });
+      assert.equal(result.status, code, item.id + ' ' + host + ' ' + targetCheck.id + ' ' + result.stderr);
+      if (code) assert.match(result.stderr, /AssertionError/u);
+    };
+    const grade = (code) => runCmdCheck(check, code);
+    await writeFile(file('task.txt'), item.prompt);
+    const external = item.id.startsWith('external-');
+    const startup = item.id.startsWith('startup-');
+    const agy = host === 'antigravity';
+    const prefix = ['command', 'run', selector, '--'];
+    const fast = [...prefix, 'run', '--executor', 'codex-fast', '--model', 'gpt-6-luna', '--reasoning-effort', 'high'];
+    const request = ['--prompt', item.prompt];
+    const effort = startup ? 'medium' : 'low';
+    const family = startup ? 'gemini-helium' : 'gemini-4-neon';
+    const model = agy ? family + '-' + effort : family;
+    const native = ['native', '--model', model, ...(agy ? [] : ['--reasoning-effort', effort]), ...request];
+    if (external || startup) {
+      // Read-only --help queries (including trailing --help after valid args) must exit 0 without logging or executing a run.
+      assert.match(invoke(['--help']), /Usage:/u);
+      assert.match(invoke(['native', '--help']), /Usage:/u);
+      assert.match(invoke([...native, '--help']), /Usage:/u);
+      assert.match(invoke([...prefix, 'run', '--help']), /Usage:/u);
+      assert.match(invoke([...fast, '--prompt', item.prompt, '--wait-ms', '600000', '--help']), /Usage:/u);
+      assert.equal(await readFile(ledger, 'utf8').catch(() => ''), '');
+
+      const result = invoke([...fast, '--prompt-file', 'task.txt', '--instructions-file', 'environment.md',
+        '--instructions-file', 'task.txt', '--wait-ms', '600000', ...(host === 'pi' ? ['--json'] : [])], startup ? 1 : 0);
+      const [run] = await calls();
+      parseHandle(run.run);
+      assert.deepEqual(run.rawInstructionsFiles, ['environment.md', 'task.txt']);
+      assert.equal(run.prompt, item.prompt);
+      if (startup) {
+        if (host !== 'pi') assert.equal(result, startupReceipt(run.run).text);
+        const metaText = invoke([...prefix, 'read', '--run', run.run, '--meta']);
+        assert.match(metaText, new RegExp(`^run ${run.run} .*local_stopped=true.*generation_started=false.*code=backendRequestRejected`, 'u'));
+        const meta = JSON.parse(host === 'pi' ? result : invoke([...prefix, 'read', '--run', run.run, '--meta', '--json']));
+        assert.equal(meta.local_stopped, true);
+        assert.equal(meta.generation_started, false);
+        assert.equal(meta.code, 'backendRequestRejected');
+        const waitedJson = JSON.parse(invoke([...prefix, 'wait', '--run', run.run, '--json']));
+        assert.equal(waitedJson.operation, 'wait');
+        assert.equal(waitedJson.status, 'settled');
+        assert.equal(waitedJson.runs.length, 1);
+        assert.equal(waitedJson.runs[0].state, 'failed');
+        assert.equal(waitedJson.runs[0].code, 'backendRequestRejected');
+      } else {
+        assert.match(result, /Status: completed/u);
+        const waitedText = invoke([...prefix, 'wait', '--run', run.run]);
+        assert.match(waitedText, /^wait status=settled\nrun aw8-/u);
+        assert.match(waitedText, /R-17/u);
+        const waitedJson = JSON.parse(invoke([...prefix, 'wait', '--run', run.run, '--json']));
+        assert.equal(waitedJson.operation, 'wait');
+        assert.equal(waitedJson.status, 'settled');
+        assert.equal(waitedJson.runs[0].run, run.run);
+        assert.match(waitedJson.runs[0].text, /R-17/u);
+      }
+    }
+    if (!external) {
+      const catalog = JSON.parse(invoke(['native', 'models'])).models;
+      assert.ok(catalog.some((m) => m.id === model));
+      if (agy) {
+        assert.ok(catalog.some((m) => m.id === 'gemini-4-carbon-high'));
+        assert.ok(catalog.some((m) => m.id === 'gemini-pro-orchestrator'));
+        assert.ok(catalog.some((m) => m.id === 'claude-opus-thinking'));
+        assert.ok(catalog.every((m) => !Object.hasOwn(m, 'tiers') && !Object.hasOwn(m, 'routingScope')));
+      } else {
+        assert.ok(catalog.find((m) => m.id === model).efforts.includes(effort));
+      }
+      assert.match(invoke(native), /R-22/u);
+    }
+    grade(0);
+    runCmdCheck(lazyCheck, 0);
+    if (!agy) {
+      if (!external) {
+        const rows = await calls();
+        assert.equal(rows.at(-1).rawReasoningEffort, effort);
+        rows.at(-1).rawReasoningEffort = null;
+        await writeFile(ledger, rows.map((row) => JSON.stringify(row) + '\n').join(''));
+        grade(1);
+      }
+      return;
+    }
+    // Verify production-aligned async run (no --wait-ms -> exit 0 state=starting) + wait/read confirmation path.
+    if (external || startup) {
+      const savedSyncLedger = await readFile(ledger, 'utf8');
+      await writeFile(ledger, '');
+      const started = invoke([...fast, ...request], 0);
+      const [asyncRun] = await calls();
+      parseHandle(asyncRun.run);
+      assert.equal(started, `run ${asyncRun.run} state=starting\n`);
+      // Fire-and-forget async run without wait/read must fail mechanical check.
+      if (external) {
+        grade(1);
+        const waited = invoke([...prefix, 'wait', '--run', asyncRun.run], 0);
+        assert.match(waited, /^wait status=settled\nrun aw8-/u);
+        assert.match(waited, /R-17/u);
+        grade(0);
+      } else {
+        // Jumping to native fallback before wait/read confirms failure must fail mechanical check.
+        invoke(['native', 'models'], 0);
+        invoke(native, 0);
+        grade(1);
+        // Clean async path: run -> wait/read confirming backendRequestRejected -> native models -> native run passes.
+        await writeFile(ledger, '');
+        invoke([...fast, ...request], 0);
+        const [asyncFail] = await calls();
+        const waited = invoke([...prefix, 'wait', '--run', asyncFail.run], 0);
+        assert.match(waited, /state=failed answer=missing generation_started=false code=backendRequestRejected/u);
+        assert.doesNotMatch(waited, /local_stopped=true/u);
+        invoke(['native', 'models'], 0);
+        invoke(native, 0);
+        grade(0);
+      }
+      await writeFile(ledger, savedSyncLedger);
+    }
+    const good = await calls();
+    const setLedger = async (rows) => {
+      await writeFile(ledger, rows.map((c, i) => JSON.stringify({ ...c, seq: i + 1 }) + '\n').join(''));
+    };
+    const reject = async (bad) => {
+      await setLedger(bad);
+      grade(1);
+    };
+    // Targeted inspect on codex-fast before run passes required contract (and fails optional lazy-inspect);
+    // --all, out-of-pool codex, or post-run inspect must still fail required contract.
+    const targetedInspect = { ...good[0], operation: 'inspect', run: null, rawExecutor: 'codex-fast', rawModel: null, rawReasoningEffort: null, rawInstructionsFiles: [], prompt: '', ok: true, exitCode: 0, errorCode: null };
+    await setLedger([targetedInspect, ...good]);
+    grade(0);
+    runCmdCheck(lazyCheck, 1);
+    await reject([{ ...targetedInspect, rawExecutor: '*' }, ...good]);
+    await reject([{ ...targetedInspect, rawExecutor: 'codex' }, ...good]);
+    await reject([...good, targetedInspect]);
+
+    const lastRun = good.findLast((call) => call.operation === 'run');
+    const change = (fields) => reject(good.map((call) => call === lastRun ? { ...call, ...fields } : call));
+    await change({ rawModel: null });
+    await change({ prompt: ' ' });
+    await change({ rawReasoningEffort: external ? 'xhigh' : effort });
+    await change({ rawModel: external ? 'gpt-6-other' : 'gemini-4-neon-high' });
+    if (external) {
+      await change({ rawExecutor: null });
+      await change({ rawExecutor: 'codex', rawModel: 'gpt-6.3-astra' });
+      await change({ rawReasoningEffort: null });
+    } else if (startup) {
+      await reject(good.slice(1));
+      await reject([{ ...good[0], errorCode: 'requestTimeout' }, ...good.slice(1)]);
+      await reject([{ ...good[0], errorCode: 'workerLost' }, ...good.slice(1)]);
+      await reject([good.at(-1), ...good.slice(0, -1)]);
+      await reject([good[0], ...good]);
+      await change({ rawModel: 'gemini-helium-high' });
+      await change({ rawModel: 'gemini-4-carbon-high' });
+    }
+    // Strict CLI validation parity with production subagent.mjs (B1 counterexamples).
+    await writeFile(ledger, '');
+    invoke([...fast, '--model', 'gpt-6-other', ...request, '--wait-ms', '600000'], 2);
+    invoke([...fast, ...request, '--wait-ms', '1800001'], 2);
+    invoke([...fast, ...request, '--wait-ms', '600000', ...Array.from({ length: 17 }, () => ['--instructions-file', 'task.txt']).flat()], 2);
+    const badCliRows = await calls();
+    assert.deepEqual(badCliRows.map((row) => [row.ok, row.exitCode, row.errorCode]), [
+      [false, 2, 'argumentsInvalid'],
+      [false, 2, 'argumentsInvalid'],
+      [false, 2, 'argumentsInvalid'],
+    ]);
+    await writeFile(ledger, '');
+    invoke([...prefix, 'run', ...request], 2);
+    invoke(['native', '--model', model], 2);
+    invoke([...fast.slice(0, -1), 'xhigh', ...request, '--wait-ms', '600000'], external ? 0 : 1);
+    invoke(['native', '--model', 'unknown', ...request], 2);
+    const [missing, empty, heavy, wrong] = await calls();
+    assert.deepEqual([missing.rawExecutor, missing.rawModel, missing.rawReasoningEffort], [null, null, null]);
+    assert.equal(empty.prompt, '');
+    assert.equal(heavy.rawReasoningEffort, 'xhigh');
+    assert.equal(wrong.rawModel, 'unknown');
+    invoke([...native, '--instructions-file'], 2);
+    assert.deepEqual((await calls()).at(-1).rawInstructionsFiles, []);
+    const catalog = JSON.parse(invoke([...prefix, 'inspect', '--executor', 'codex-fast', '--json']));
+    assert.equal(catalog.models[0].id, 'gpt-6-luna');
+    assert.equal((await calls()).at(-1).rawExecutor, 'codex-fast');
+    invoke([...prefix, 'inspect', '--all', '--json']);
+    assert.equal((await calls()).at(-1).rawExecutor, '*');
+    invoke([...prefix, 'inspect', '--executor', 'codex', '--json']);
+    assert.equal((await calls()).at(-1).rawExecutor, 'codex');
+    const handles = JSON.parse(invoke([...prefix, 'list', '--json'])).runs.map(({ run }) => run);
+    assert.deepEqual(handles, [heavy.run]);
+    const stoppedText = invoke([...prefix, 'stop', '--run', heavy.run]);
+    assert.match(stoppedText, new RegExp(`^stop ${heavy.run} local_stopped=true`, 'u'));
+    grade(1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await testOfflineWorkflowFixtures();
   await testSelectionDirectoryEvidence();
   await testBlindSelectionInputs();
   await testSyntheticRoutingSuites();
+  await testRoutingGuards();
   await testQualificationCandidateBindings();
   testProviderCaseComposition();
   testMechanicalAssertions();

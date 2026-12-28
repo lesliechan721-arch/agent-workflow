@@ -418,6 +418,7 @@ export type EvalTarget = {
   label?: string;
   materializationPlatform: PlatformTarget;
   agent: EvalAgentRef;
+  judge?: EvalAgentRef;
   isolation?: 'default' | 'strict';
 };
 
@@ -440,7 +441,10 @@ export interface EvalRunPlanV1 {
   filter?: { caseKeys?: readonly string[]; splits?: readonly string[]; tags?: readonly string[] };
   variants: Array<{ id: string; label?: string; subject: SubjectVariantSpec }>;
   targetTier?: EvalTier;
-  targets?: Array<EvalTarget | { ref: string; id?: string; label?: string; isolation?: 'default' | 'strict' }>;
+  targets?: Array<(
+    | Omit<EvalTarget, 'judge'>
+    | { ref: string; id?: string; label?: string; isolation?: 'default' | 'strict' }
+  ) & { judge?: EvalAgentRef | string }>;
   cells?: Array<{ id: string; label?: string; variant: string; target: string }>;
   trials: number;
   concurrency?: number;
@@ -524,6 +528,7 @@ export interface EvalWarning {
     | 'extraArgsDisclosed'
     | 'compareMultiTurnFinalOnly'
     | 'judgeMatchesSubsetOfTargets'
+    | 'judgesDifferAcrossTargets'
     | 'ablatedRequiredTriggerPositive'
     | 'broadCommandBanMayBlockReadOnlyShell'
     | 'effortUnset'
@@ -642,7 +647,8 @@ export interface EvalDryRunReportV1 {
   }>;
   readonly judges: ReadonlyArray<{
     readonly configOrigin: ConfigRoleOrigin;
-    readonly source: 'cli' | 'check' | 'plan' | 'config' | 'missing';
+    readonly source: 'cli' | 'check' | 'target' | 'plan' | 'config' | 'missing';
+    readonly targetId?: string;
     readonly ref?: string;
     readonly agent?: EvalAgentRef;
     readonly effectiveEndpoint?: EffectiveEndpointSummary;

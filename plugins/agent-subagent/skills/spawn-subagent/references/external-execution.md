@@ -12,15 +12,16 @@
   - `1`：操作失败、`run --wait-ms N` 落入非 `completed` 终态、多句柄 `wait` 局部错误或停止未确认。
   - `2`：参数或输入校验无效；`130`/`143`：`run --wait-ms N` 被宿主信号中断（已尽量先输出句柄且后台继续运行，按原句柄续等不重跑）。
   - 无结构化回执的失败写 stderr（`--json` 时写入 stdout 的 `error` 对象）；已返回结构化回执的 `exit=1` 仍在 stdout 输出回执与 `code`/`message`（必要告警以 `diagnostic code=… message=…` 输出）。
-- **正交状态与异常凸显**：回执独立报告 `state`、`answer`（`complete`/`draft`/`missing`；回拉结果附 `source=recovered`）与异常信号——终态未确认停净必显 `local_stopped=false`，启动未传 `--model` 或实际模型不一致显 `model=<actual>`，请求通信被策略/平台降级显 `communication=unsupported`（任务按原权限模式继续），不支持续跑显 `resume=false`，非 `completed` 终态附 `generation_started`/`backend_exit_code`/`remote_stop_confirmed`/`code`/`message`。按以下规则交叉决策，不要仅凭 `exit=1` 或 `state=unknown` 丢弃已落盘结果：
+- **正交状态与异常凸显**：回执独立报告 `state`、`answer`（`complete`/`draft`/`missing`；回拉结果附 `source=recovered`）与异常信号——终态未确认停净必显 `local_stopped=false`（停净时省略），启动未传 `--model` 或实际模型不一致显 `model=<actual>`，请求通信被策略/平台降级显 `communication=unsupported`（任务按原权限模式继续），不支持续跑显 `resume=false`，非 `completed` 终态附 `generation_started`/`backend_exit_code`/`remote_stop_confirmed`/`code`/`message`。按以下规则交叉决策，不要仅凭 `exit=1` 或 `state=unknown` 丢弃已落盘结果：
 
 | 回执信号 | 正确下一步动作 |
 | --- | --- |
 | `awaiting_parent=true`（附 `next_since`，通常伴随未答复 `event` 行） | 子代理已阻塞等待回复；先用下方 `send` 回复该句柄再续等（若无 `event` 行，结合已掌握上下文或按 `references/communication.md` 用 `read --since 0` 核对历史再 `send`）。**严禁对未回复的 `awaiting_parent=true` 句柄直接重跑 `wait`（会立刻空转返回）；多句柄若暂不能答复该句柄，先将其移出本批 `wait` 参数列表，等其余句柄收敛或准备好答复后再 `send` 并续等。** |
 | 终态 `answer=complete`（即使 `state=unknown`、`exit=1` 或后置收尾报错） | 正文已完整保存，直接采用（内联正文或 `exported`/`path`/`read`），不要重跑；若同时 `local_stopped=false`，在续跑或复用同一写范围前另行 `stop`。 |
-| 终态且 `answer=draft\|missing` | 不把 `draft` 当最终结论，绝不自动重跑。因 `code=workerLost` 或收尾异常丢正文时（当前仅非 `--ephemeral` Codex 与非 `--no-session` Pi 支持），先试 `read --run "<run>" --recover`（详见 `references/communication.md`）；不适用或失败时保留 `draft.md` 与诊断报告缺口，仅确认 `local_stopped=true` 并核对既有产物后由主代理显式决定是否另派新子代理。 |
+| 干净启动失败（`state=failed`、`answer=missing`、`generation_started=false` 且无 `local_stopped=false`） | 确认无遗留副作用后，属参数/模型拒参按下方 `run` 同执行器重试；硬要求停报缺口；其余视该候选本次不可用，回 `references/executor-selection.md` 按 Step 1 原池边界重选并披露。 |
+| 其余终态且 `answer=draft\|missing` | 不把 `draft` 当最终结论，绝不自动重跑或换执行器。因 `code=workerLost` 或收尾异常丢正文时（当前仅非 `--ephemeral` Codex 与非 `--no-session` Pi 支持），先试 `read --run "<run>" --recover`（详见 `references/communication.md`）；不适用或失败时保留 `draft.md` 与诊断报告缺口，仅确认 `local_stopped=true` 并核对既有产物后由主代理显式决定是否另派新子代理。 |
 | `state=starting\|running\|closing`（含窗口到期） | 任务仍在运行，继续 `wait` 或按原句柄 `read`，不重发新 `run`。 |
-| 终态且 `local_stopped=false`（含 `workerLost` 残留进程） | 残留进程可能仍在写盘；在 `run --resume` 或复用同一写范围前，先 `stop` 确认 `local_stopped=true`。 |
+| 终态且 `local_stopped=false`（含 `workerLost` 残留进程） | 残留进程可能仍在写盘；在 `run --resume`、重选或复用同一写范围前，先 `stop` 确认 `local_stopped=true`。 |
 
 ## run：启动任务
 
@@ -47,7 +48,7 @@
 - **正文输入防展开（`run` / `send` 共用）**：多行、含反引号/`$`/引号或较长正文在宿主允许写入仓外临时文件时，**先用文件写工具写仓外临时 UTF-8 文件再传 `--prompt-file` / `--text-file`**（建句柄前已读入，参数失败重试可直接复用且不污染工作区）；无法写入仓外临时文件时再经 `--prompt -` / `--text -` 走 stdin，按当前 shell 采用不展开反引号/`$` 的字面量写法（如 POSIX 单引号 heredoc `<< 'EOF'`），勿将含反引号或 `$()` 的正文放入会展开的双引号内联参数。
 - **路径基准与独立指令转发**：相对输入/输出路径与 `--workspace` 均按调用者 `cwd` 解析（引用 Skill 或外部标准文件传绝对路径）。调用方提供独立指令文件或要求转发方法全文时，按序重复传 `--instructions-file` 原样附入，不改写摘要或手工拼接。
 - **模型与强度校验及拒参降级**：`--model` 含 `*` 返回 `modelPatternNotResolved`（`exit=2`，须传具体模型 ID），命中 `disabled` 返回 `modelDisabled`（`exit=1`，停报缺口），`explicit-only` 放行；`--reasoning-effort` 违反静态权威 `efforts` 预检返回 `reasoningEffortUnsupported`（`exit=2`，不启动后端）。静态强度预检失败或后端拒绝参数时，软偏好按报错允许值、`inspect --executor "<key>"` 可用项或省略参数重试并披露实际值（不换执行器、不越过 `strict`）；硬要求停报缺口。
-- **防重复提交**：回执丢失、被截断或非零退出不证明后端未执行，先用 `list`/`read` 核对，绝不自动重提。
+- **防重复提交**：回执丢失、被截断或无结构化回执的非零退出不证明后端未执行，先用 `list`/`read` 核对，绝不自动重提；仅按上表干净启动失败例外重选。
 
 ## wait：等待任务收敛或遇阻唤醒
 
@@ -58,7 +59,7 @@
 ```
 
 - **遇阻自动唤醒（无需 `--since`）**：未传 `--since` 时，无论单句柄、多句柄、`--mode any` 还是 `--mode all`，只要任一运行中目标 `awaiting_parent=true` 且无排队输入，立即返回 `status=events`（同批其他句柄出错时 `exit=1`），并在该目标行下输出 `awaiting_parent=true`、`next_since=<SEQ>` 与全部未答复 `event` 行（若子代理未先发消息就进入等待，可能出现 `awaiting_parent=true` 但无 `event` 行）。后续动作见上表 `awaiting_parent=true` 行。
-- `--mode any`（默认，单句柄首行省略输出 `wait status=<...>`）：任一目标到达终态、出错或（带 `--since` 时）出现新事件即返回；返回 `status=ready` 后，续等时移除已终态句柄避免空转。
+- `--mode any`（默认，单句柄首行省略 `mode`，输出 `wait status=<...>`）：任一目标到达终态、出错或（带 `--since` 时）出现新事件即返回；返回 `status=ready` 后，续等时移除已终态句柄避免空转。
 - `--mode all`：多席扇出首选，等全员终态返回 `status=settled`（遇阻仍会提前以 `status=events` 唤醒；超时返回 `status=timeout` 与各目标当前状态）。多句柄每条 `run` 行保留 `name=<name>`，恒不内联正文。
 - `--timeout-ms N`：默认 `600000`（`0..1800000`），应小于宿主命令超时；到期不终止任务，续等即可。
 

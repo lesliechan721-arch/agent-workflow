@@ -44,7 +44,7 @@ async function testEvalCorpus() {
       ids.add(key);
     }
   }
-  assert.equal(ids.size, 156);
+  assert.equal(ids.size, 158);
 
   const triggerDocument = triggerCorpusDocument;
   const compositionDocument = compositionCorpusDocument;

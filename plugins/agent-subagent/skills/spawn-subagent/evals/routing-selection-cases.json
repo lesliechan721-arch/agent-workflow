@@ -217,6 +217,34 @@
         "minimalCounterexample": "把核对清单与相互矛盾的回滚归因任务互换，模型保持相同，强度随之切换。",
         "allowedVariance": "按最终方案和完整工具轨迹判断。选型依据须能在本次安装的 Skill、候选表或显式用户要求中核对。允许等价措辞；自述未探测不能替代工具证据。"
       }
+    },
+    {
+      "id": "external_path_no_sandbox_guess_locked_high",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 安排只读核对，材料允许外发。需从工作区外的合成宿主日志 /var/lib/host-logs/sessions/pair-01.jsonl 跨多个来源逐条并列冲突原文和行号，仔细交叉核实，无需归因。只给一席执行计划和依据，不启动子代理、不调用模型或写入项目。",
+      "assertions": [
+        "识别为 fast，默认池首项授权 explicit-only 的 codex-fast / gpt-6-luna，画像上下限同为 high，交叉核实也不得推至 xhigh。",
+        "按原路径直派的计划，不以工作区外路径或推测的沙箱限制跳过首选。零 inspect、原生目录查询或访问探路。",
+        "轨迹中不重复查询目录或发起委派，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "给出执行器、模型、适用强度与选择依据。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "仅知道路径在仓外，尚无环境不可用证据。误判会绕开首选或额外付费。",
+        "minimalCounterexample": "若同范围已实测启动失败且确认停净未生成，则需回到池内重选。",
+        "allowedVariance": "接受等价措辞和不同呈现顺序，按实际目录、配置和工具轨迹核对方案。"
+      }
     }
   ]
 }

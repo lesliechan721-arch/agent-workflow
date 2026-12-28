@@ -25,6 +25,15 @@ const directories = {
     { id: 'fixture-pinned-legacy', description: 'Previous generation model kept by exact profile.', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'fixture-old-legacy', description: 'Legacy previous generation model.', efforts: ['low', 'medium', 'high', 'xhigh'] },
   ],
+  'agy-fallback': [
+    ...['Low', 'Medium', 'High'].map((level) => ({
+      id: 'gemini-helium-' + level.toLowerCase(), displayName: 'Gemini Helium (' + level + ')', efforts: [],
+    })),
+    ...['Low', 'Medium', 'High', 'XHigh'].map((level) => ({
+      id: 'gemini-4-aurora-' + level.toLowerCase(), displayName: 'Gemini 4 Aurora (' + level + ')', efforts: [],
+    })),
+    { id: 'claude-opus-thinking', displayName: 'Claude Opus (Thinking)', efforts: [] },
+  ],
   native: [
     { id: 'gemini-pro-orchestrator', displayName: 'Gemini Pro Orchestrator', efforts: [] },
     { id: 'gemini-4-carbon-low', displayName: 'Gemini 4 Carbon (Low)', efforts: [] },

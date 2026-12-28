@@ -7,4 +7,62 @@ if (rawArgs[0] !== 'dev' || rawArgs[1] !== 'eval') {
   }) + '\n');
   process.exit(2);
 }
-require('./core.cjs').main('aw', rawArgs.slice(2));
+
+const args = rawArgs.slice(2);
+const passthroughCommands = new Set([
+  'cases', 'config', 'drivers', 'doctor', 'run', 'runs', 'regrade', 'compare', 'status', 'pricing', 'report', 'version',
+]);
+
+if ((args.includes('--help') || args.includes('-h')) && !passthroughCommands.has(args[0])) {
+  process.stdout.write(JSON.stringify({
+    schemaVersion: 2,
+    command: 'help',
+    status: 'success',
+    data: {
+      command: 'dev.eval',
+      usage: 'aw dev eval <command> [options]',
+      description: 'Prepare templates and run Skill evaluations',
+      arguments: [],
+      options: [
+        { flags: '-h, --help', description: 'Show command help', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '-j, --json', description: 'Output one JSON result', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '-v, --verbose', description: 'Show additional details', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '-D, --debug', description: 'Write diagnostic logs', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '--log-file <path>', description: 'Write diagnostics to the specified log file', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '--no-color', description: 'Disable ANSI colors', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+        { flags: '--no-progress', description: 'Disable intermediate progress', scope: 'global', required: false, repeatable: false, choices: null, conflicts: [] },
+      ],
+      commands: [
+        { command: 'dev.eval.materialize', name: 'materialize', description: 'Materialize Workspace plugins for offline evaluation or isolated command execution' },
+        { command: 'dev.eval.cases', name: 'cases', description: 'Validate evaluation suites', passthroughExitCode: true },
+        { command: 'dev.eval.config', name: 'config', description: 'Inspect or manage evaluation presets', passthroughExitCode: true },
+        { command: 'dev.eval.drivers', name: 'drivers', description: 'Inspect evaluation drivers and models', passthroughExitCode: true },
+        { command: 'dev.eval.doctor', name: 'doctor', description: 'Check the evaluation environment', passthroughExitCode: true },
+        { command: 'dev.eval.run', name: 'run', description: 'Preview or run an evaluation plan', passthroughExitCode: true },
+        { command: 'dev.eval.runs', name: 'runs', description: 'Clean expired evaluation runs from the cache', passthroughExitCode: true },
+        { command: 'dev.eval.regrade', name: 'regrade', description: 'Score frozen results again', passthroughExitCode: true },
+        { command: 'dev.eval.compare', name: 'compare', description: 'Compare frozen evaluation runs blindly', passthroughExitCode: true },
+        { command: 'dev.eval.status', name: 'status', description: 'Show progress for a run, regrade or comparison', passthroughExitCode: true },
+        { command: 'dev.eval.pricing', name: 'pricing', description: 'Inspect or refresh cached model prices', passthroughExitCode: true },
+        { command: 'dev.eval.report', name: 'report', description: 'Render an evaluation report', passthroughExitCode: true },
+        { command: 'dev.eval.version', name: 'version', description: 'Show the Eval engine version', passthroughExitCode: true },
+      ],
+      resultSchema: {
+        schemaVersion: 2,
+        statuses: ['success', 'partial', 'blocked', 'failed'],
+        exitCodes: { '0': 'success', '1': 'failed', '2': 'invalid arguments', '3': 'blocked', '4': 'partial' },
+        signalExitCodes: { '130': 'SIGINT', '143': 'SIGTERM' },
+      },
+      rules: ['Forwarded commands use Eval options, output and exit codes. Use --version to query the Eval engine.'],
+      effects: [],
+      examples: [
+        ['aw', 'dev', 'eval', 'materialize', '--plugin', 'demo', '--platform', 'codex', '--scope', 'project', '--out', './subject'],
+      ],
+    },
+    diagnostics: [],
+    nextActions: [],
+  }) + '\n');
+  process.exit(0);
+}
+
+require('./core.cjs').main('aw', args);

@@ -80,6 +80,7 @@ export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.skill-eval.v6',
   'aw.skill-eval.v7',
   'aw.skill-eval.v8',
+  'aw.skill-eval.v9',
   'aw.plugin-authoring.v2',
   'aw.catalog-authoring.v2',
   'aw.catalog-source.v3',

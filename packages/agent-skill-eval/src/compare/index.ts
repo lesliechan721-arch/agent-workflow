@@ -10,7 +10,7 @@ import { allocateDefaultRunDir, canonicalizeExistingAncestor, markCache, outputL
 import { comparePairErrorCode, optionalJson, trackProgress } from '../runner/progress.js';
 import { clearCheckpoints, matching, snapshot } from '../runner/resume.js';
 import { judgeCapabilities } from '../drivers/index.js';
-import { alignRegrade, judgeIdentity, readTrialMeta, sharedJudge, strictJudging } from '../grader/index.js';
+import { alignRegrade, defaultJudge, judgeIdentity, readTrialMeta, sharedJudge, strictJudging } from '../grader/index.js';
 import { judgeJobs } from '../grader/workers.js';
 import { credentialRisk, judgeAdmission, structuredSession } from '../grader/structured-session.js';
 import { usageBatch, type UsageRecorder } from '../metrics/usage-cache.js';
@@ -141,10 +141,11 @@ function equivalent(left?: EvalAgentRef, right?: EvalAgentRef) {
 }
 
 async function reviewPolicy(a: Run, b: Run, first: Cell, second: Cell, opts: CompareOptions, warnings: EvalWarning[]) {
+  const left = defaultJudge(a.plan, first.target);
   let judge = normalized(opts.judge);
   if (!judge) {
-    judge = normalized(a.plan.grader?.defaultJudge);
-    if (!judge || !equivalent(judge, normalized(b.plan.grader?.defaultJudge)))
+    judge = normalized(left.agent);
+    if (!judge || !equivalent(judge, normalized(defaultJudge(b.plan, second.target).agent)))
       throw new EvalError('judgeMissing', 'Specify --judge <spec-or-preset> or use matching frozen default judges.');
   }
   const caps = judgeCapabilities(judge.driver);
@@ -161,7 +162,7 @@ async function reviewPolicy(a: Run, b: Run, first: Cell, second: Cell, opts: Com
   });
   const info: EvalDryRunReportV1['judges'][number] = {
     configOrigin: opts.judge ? 'cli-override' : 'frozen-snapshot',
-    source: opts.judge ? 'cli' : 'plan', agent: judge, ...caps, requiresReadonlyAgent: false,
+    source: opts.judge ? 'cli' : left.source === 'target' ? 'target' : 'plan', agent: judge, ...caps, requiresReadonlyAgent: false,
     blocked: strict || unsafe, credentialExposureRisk: admission.unrestricted && !strict && !unsafe,
   };
   return { judge, info, strict, shared, unsafe };

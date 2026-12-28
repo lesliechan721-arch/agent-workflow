@@ -32,7 +32,7 @@ export interface GradeOptions extends EvalJudgingOptions, Pick<PlanOptions, 'use
   gradeId?: string;
 }
 interface ResolvedJudge {
-  readonly source: 'cli' | 'check' | 'plan' | 'config';
+  readonly source: Exclude<ReturnType<typeof selectJudge>['source'], 'missing'>;
   readonly agent: EvalJudgeIdentity;
 }
 
@@ -73,13 +73,24 @@ export function resolveCellLabels(plan?: Pick<Plan, 'cells' | 'variants' | 'targ
   return labels.size ? Object.fromEntries(labels) : undefined;
 }
 
-export function selectJudge(check: JudgeRubricCheck, plan: Plan, override?: EvalAgentRef) {
-  if (override) return { source: 'cli', agent: override } as const;
-  if (check.judge) return { source: 'check', agent: check.judge } as const;
+export function defaultJudge(plan: Plan, targetId?: string) {
+  const judge = plan.targets.find(t => t.id === targetId)?.judge;
+  if (judge) return { source: 'target', agent: judge } as const;
   if (plan.grader?.defaultJudge)
     return { source: plan.grader.defaultJudgeSource ?? 'plan', agent: plan.grader.defaultJudge } as const;
   return { source: 'missing', agent: undefined } as const;
 }
+
+export function selectJudge(check: JudgeRubricCheck, plan: Plan, override?: EvalAgentRef, targetId?: string) {
+  if (override) return { source: 'cli', agent: override } as const;
+  if (check.judge) return { source: 'check', agent: check.judge } as const;
+  return defaultJudge(plan, targetId);
+}
+
+export const differentJudgesWarning: EvalWarning = {
+  scope: 'judge', severity: 'warn', code: 'judgesDifferAcrossTargets',
+  message: 'Different judges assess the same rubric across targets. Compare scores with caution.',
+};
 
 export function strictJudging(plan: Plan, cells: Plan['cells'], options: GradeOptions): boolean {
   return (
@@ -92,11 +103,19 @@ export async function sharedJudge(agent: EvalAgentRef): Promise<boolean> {
   return (await authIsolation(agent.driver, process.env, agent)).level === 'host-shared';
 }
 
-export async function assertIndependentJudges(c: ResolvedCase, plan: Plan, override?: EvalAgentRef) {
-  for (const check of c.checks) {
+function* assignedJudges(c: ResolvedCase, plan: Plan, override: EvalAgentRef | undefined, targetIds: Iterable<string>) {
+  for (const targetId of targetIds) for (const check of c.checks) {
     if (check.kind !== 'judge-rubric') continue;
-    const { agent } = selectJudge(check, plan, override);
-    if (agent && (await sharedJudge(agent)))
+    const { agent } = selectJudge(check, plan, override, targetId);
+    if (agent) yield agent;
+  }
+}
+
+export async function assertIndependentJudges(
+  c: ResolvedCase, plan: Plan, override: EvalAgentRef | undefined, targetIds: Iterable<string>,
+) {
+  for (const agent of new Set(assignedJudges(c, plan, override, targetIds))) {
+    if (await sharedJudge(agent))
       throw new EvalError(
         'hostIsolationConflict',
         'Strict isolation requires a judge with independent authentication.',
@@ -155,15 +174,16 @@ async function gradeTrial(
   { trial, meta }: FrozenTrial,
   plan: Plan,
   opts: GradeOptions & { record?: UsageRecorder },
-  resolveJudge: (check: JudgeRubricCheck) => { agent?: EvalAgentRef; identity?: EvalJudgeIdentity },
+  redact: (text: string) => string,
 ): Promise<GradedTrial> {
   const { caseKey, cellId, attempt, trialPath } = ref;
   const checks: CheckResult[] = [];
   const base = { caseKey, cellId, attempt, trialPath, meta, checks, gradingDigest: c.gradingDigest };
   if (meta.status !== 'completed')
     return { ...base, status: 'error', code: meta.diagnostics[0] ?? 'executionFailed' };
-  if (strictJudging(plan, plan.cells.filter((cell) => cell.id === cellId), opts))
-    await assertIndependentJudges(c, plan, opts.judge);
+  const cell = plan.cells.find(cell => cell.id === cellId)!;
+  if (strictJudging(plan, [cell], opts))
+    await assertIndependentJudges(c, plan, opts.judge, [cell.target]);
   const live = await json<CheckResult[]>(await safePath(trial, 'live-checks.json'));
   const events: Event[] = (await fs.readFile(await safePath(trial, 'trajectory.jsonl'), 'utf8'))
     .split('\n')
@@ -225,7 +245,7 @@ async function gradeTrial(
           checks.push(checkResult(x, { status: 'skipped-short-circuit' }));
           continue;
         }
-        const { agent, identity } = resolveJudge(x);
+        const { agent } = selectJudge(x, plan, opts.judge, cell.target);
         const outcome = await judge(x, agent, {
           root,
           trial,
@@ -236,7 +256,7 @@ async function gradeTrial(
           signal: opts.signal, record: opts.record,
           allow: opts.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge,
         });
-        checks.push({ ...checkResult(x, outcome), ...(identity ? { resolvedJudge: identity } : {}) });
+        checks.push({ ...checkResult(x, outcome), ...(agent && { resolvedJudge: judgeIdentity(agent, redact) }) });
       }
     return { ...base, status: trialStatus(checks) };
   } finally {
@@ -298,23 +318,35 @@ export async function alignRegrade(runDir: string, opts: GradeOptions) {
   return result;
 }
 
-export async function judgeBindings(cases: ResolvedCase[], plan: Plan, override?: EvalAgentRef) {
-  const agents = override ? [override] : [];
-  for (const c of cases) for (const check of c.checks) {
-    if (check.kind !== 'judge-rubric') continue;
-    const { agent } = selectJudge(check, plan, override);
-    if (agent) agents.push(agent);
+export async function judgeBindings(
+  cases: Iterable<ResolvedCase>, plan: Plan, override?: EvalAgentRef,
+  activeTargetIds?: ReadonlyMap<ResolvedCase, Set<string>>,
+) {
+  const agents = new Set(override ? [override] : []);
+  for (const c of cases) {
+    const ids = activeTargetIds ? activeTargetIds.get(c) ?? [] : new Set(plan.cells
+      .filter(cell => !c.applicableVariants || c.applicableVariants.includes(cell.variant))
+      .map(cell => cell.target));
+    for (const agent of assignedJudges(c, plan, override, ids)) agents.add(agent);
   }
-  return agentBindings(agents);
+  return agentBindings([...agents]);
 }
 
 async function gradeSnapshot(work: Awaited<ReturnType<typeof alignRegrade>>, opts: GradeOptions) {
   const { plan, cases, jobs } = work;
+  // Bind the entire aligned set, including checkpoints that a resume will reuse.
+  const active = new Map<ResolvedCase, Set<string>>();
+  for (const { c, cellId, ref } of jobs) {
+    if (!ref || work.modified.has(c.caseKey)) continue;
+    const ids = active.get(c) ?? new Set<string>();
+    ids.add(plan.cells.find(cell => cell.id === cellId)!.target);
+    active.set(c, ids);
+  }
   return {
     total: jobs.length, gradeId: work.gradeId, plan: digest(plan),
     suite: digest(work.suites), override: !!opts.suite,
     trials: digest(jobs.map(job => [job.c.caseKey, job.cellId, job.ref ?? null])),
-    judges: await judgeBindings(cases, plan, opts.judge),
+    judges: await judgeBindings(cases, plan, opts.judge, active),
     allowPartial: !!opts.allowPartial, strictIsolation: !!opts.strictIsolation,
     allowUnrestrictedJudge: !!(opts.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge),
     concurrency: opts.concurrency ?? plan.concurrency ?? 1,
@@ -371,10 +403,7 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
       const start = Date.now();
       const { c, ref } = jobs[index];
       if (frozen && ref) rows[index] = await gradeTrial(
-        root, opts.suite ? dir : root, c, ref, frozen, plan, { ...opts, signal, record: samples.record }, check => {
-          const { agent } = selectJudge(check, plan, opts.judge);
-          return agent ? { agent, identity: judgeIdentity(agent, redact) } : {};
-        });
+        root, opts.suite ? dir : root, c, ref, frozen, plan, { ...opts, signal, record: samples.record }, redact);
       signal.throwIfAborted();
       const row = rows[index];
       await publishPrivateJson(await safePath(items, index + '.json'), row);
@@ -386,16 +415,23 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
       });
     }).finally(samples.flush);
     const judges = new Map<string, ResolvedJudge>();
+    const firstJudge = new Map<JudgeRubricCheck, string>();
+    let differ = false;
     for (const [index, row] of rows.entries()) for (const result of row.checks) {
       if (!result.resolvedJudge) continue;
       const check = jobs[index].c.checks.find(x => x.id === result.id);
       if (check?.kind !== 'judge-rubric') continue;
-      const { source } = selectJudge(check, plan, opts.judge);
-      if (source === 'missing') continue;
+      const target = plan.cells.find(cell => cell.id === row.cellId)!.target;
+      const { source, agent } = selectJudge(check, plan, opts.judge, target);
+      if (!agent) continue;
+      const key = digest(agent);
+      if (firstJudge.has(check)) differ ||= firstJudge.get(check) !== key;
+      else firstJudge.set(check, key);
       const resolved = { source, agent: result.resolvedJudge };
       judges.set(JSON.stringify(resolved), resolved);
     }
-    const identities = {
+    const grading = {
+      ...(differ && { warnings: [differentJudgesWarning] }),
       ...(opts.judge ? { judgeOverride: judgeIdentity(opts.judge, redact) } : {}),
       resolvedJudges: [...judges.values()],
     };
@@ -403,7 +439,7 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
     const cellLabels = resolveCellLabels(plan);
     const grade: Grade = {
       gradeId,
-      ...identities,
+      ...grading,
       createdAt: new Date().toISOString(),
       summary,
       cells: summarizeCells(rows, summary, plan.cells),
@@ -420,7 +456,7 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
         })),
     };
     opts.signal?.throwIfAborted();
-    await publishPrivateJson(path.join(dir, 'summary.json'), { gradeId, ...identities, ...grade.summary, cells: grade.cells });
+    await publishPrivateJson(path.join(dir, 'summary.json'), { gradeId, ...grading, ...grade.summary, cells: grade.cells });
     await publishPrivateJson(path.join(dir, 'grade.json'), grade);
     return grade;
   }, opts.resume ? pending.map(({ index }) => String(index)) : undefined);

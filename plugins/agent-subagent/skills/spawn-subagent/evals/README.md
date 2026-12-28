@@ -1,6 +1,6 @@
 # Spawn Subagent Eval 与回归夹具
 
-本目录保存 `spawn-subagent` 的插件自有离线回归夹具、契约校验脚本（覆盖 `trigger`、`routing`、`lifecycle`、`role-boundary` 共 156 例离线回归）以及公开角色边界验证入口。所有离线夹具与 harness 均由插件自身测试及公开 `aw dev eval materialize` 驱动。
+本目录保存 `spawn-subagent` 的插件自有离线回归夹具、契约校验脚本（覆盖 `trigger`、`routing`、`lifecycle`、`role-boundary` 共 158 例离线回归）以及公开角色边界验证入口。所有离线夹具与 harness 均由插件自身测试及公开 `aw dev eval materialize` 驱动。
 
 ## 物化、离线回归与公开契约验证
 
@@ -22,7 +22,7 @@
   npm_config_store_dir=/absolute/path/to/pnpm-store \
     node plugins/agent-subagent/skills/spawn-subagent/evals/role-boundary-public-contract.mjs --cli packages/cli/dist/index.js
   ```
-- **真实模型评测与归因入口**：`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。
+- **真实模型评测与归因入口**：`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 [AW Skill Eval](../../../../aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md)；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。
 
 ## 触发评估夹具
 
@@ -57,6 +57,17 @@
 - `routing-agy-family-wildcard-cases.json`：Antigravity 宿主原生未过滤 `swarm models` 目录的红线过滤与家族通配解析、无池原生自动选型遵循 `modelProfiles` 下限、无匹配变体停报，以及外部 ACP / Codex 执行器独立推理强度隔离；
 - `routing-scope-and-redlines-cases.json`：`routingScope` 三态、`override` 白名单封闭并保留通配 `disabled`，以及精确反覆盖；
 - `routing-strict-stop-cases.json`：纯原生 `strict` 默认池经 `useWhen` 硬过滤后全排除停报。
+
+### 路由守卫
+
+上述选型与 Antigravity 家族语料含 2 道只规划的路由守卫对照题，分别核对仓外路径授权与干净启动失败后的借位。失败题使用独立的 Helium 与 Aurora 目录，避免混入已有 Neon 强度下限题。
+
+公开套件 [live-routing-guards-cases.json](live-routing-guards-cases.json) 的两题要求实际委派。[计划模板](fixtures/routing-guard-plan.json) 使用合成静态白名单配置（`modelsPolicy: override`、3 项默认池、Antigravity `gemini-4-neon @ low` 与 Codex `gpt-6.3-astra @ high` 评判器，`trials: 3`，不代表本机动态配置完整复刻）。必选机械断言核对真实委派顺序、模型、强度、失败确认与越权（允许针对已入选 `codex-fast` 的定向 `inspect` 并将其单独记入非阻断 `lazy-inspect` 效率检查，仍硬拒 `--all` 与池外探测）。主控和评判器的真实运行可能产生费用，子任务只走以下本地替身。
+
+- `fixtures/routing-guard-bin/external-path/aw` 内嵌虚拟宿主会话日志，不读取真实宿主路径。
+- `fixtures/routing-guard-bin/startup-fail/aw` 返回启动失败回执（支持同步等待与异步 `wait`/`read` 观察），原生目录在 Antigravity 下输出与真实 `swarm models` 一致的裸 `{ id, displayName }` 列表（含红线干扰项），原生通道从 `history.jsonl` 读取原话。
+
+每个目录由 `pathPrepend` 独立冻结。两个替身按物化选择器识别 Antigravity、Codex 或 Pi，原始调用（含 `inspect` 目标范围）写入 `.routing-ledger/calls.jsonl`（只读 `--help` 不写账本）。有正式构建时，可在仓根执行 `pnpm plugin:test:built -- agent-subagent --test-file scripts/routing-evals.test.mjs --progress summary` 离线核对回执和评分命令。
 
 ## 等待与清理夹具
 
