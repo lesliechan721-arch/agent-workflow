@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { extractFileReads, usage } from '../../src/drivers/events.js';
-import { loadSuites, normalizeLegacyUsage, sumUsage } from '../../src/index.js';
+import { loadGrade, loadSuites, normalizeLegacyUsage, sumUsage } from '../../src/index.js';
 import { fixture, localRun } from './run-helpers.js';
 
 it('counts cached input only once for Codex, Pi, Claude and ACP', () => {
@@ -72,8 +72,27 @@ it.skipIf(process.platform === 'win32')('freezes only real Codex calls and scrub
   }
 });
 
+it.each([
+  { mode: 'variants', expected: ['unnamed', 'by-id', 'by-name', 'by-path', 'by-kind'] },
+  { mode: 'acp', expected: [] },
+])('freezes distinct loaded skills in first-seen order for $mode', async ({ mode, expected }) => {
+  const cwd = await fixture();
+  const grade = await localRun(cwd, [{
+    id: 'loads', prompt: '{}', interaction: { mode: 'scripted', replies: ['{}'] },
+    checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+  }], {}, mode);
+  const root = path.join(cwd, 'run');
+  const dir = path.join(root, grade.trials[0].trialPath!);
+  const events = (await fs.readFile(path.join(dir, 'trajectory.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  expect(events.filter(e => e.type === 'skill_load').map(e => e.skillName)).toEqual([...expected, ...expected]);
+  const meta = JSON.parse(await fs.readFile(path.join(dir, 'trial-meta.json'), 'utf8'));
+  expect.soft(meta.loadedSkills).toEqual(expected);
+  expect.soft(grade.trials[0].meta?.loadedSkills).toEqual(expected);
+  expect((await loadGrade(root, grade.gradeId)).trials[0].meta?.loadedSkills).toEqual(expected);
+});
+
 it('reads historical trial metadata without rewriting it or claiming normalized input', async () => {
-  const { readTrialMeta } = await import('../../src/grader/index.js');
+  const { readTrialMeta, sameExecution } = await import('../../src/grader/index.js');
   const cwd = await fixture();
   const c = (await loadSuites([path.join(cwd, 'external/s.json')]))[0].cases[0];
   const subject = { path: 'subject', executable: false, skills: [], materializationDigest: 'm' };
@@ -83,5 +102,8 @@ it('reads historical trial metadata without rewriting it or claiming normalized 
   await fs.writeFile(file, legacy);
   const { meta } = await readTrialMeta(cwd, c, ref);
   expect(meta).toMatchObject({ usageNormalized: false, executionUsage: { uncachedInputTokens: 12 } });
+  expect(meta).not.toHaveProperty('loadedSkills');
+  const checkpoint = { ...JSON.parse(legacy), usageNormalized: false, executionUsage: { uncachedInputTokens: 12 } };
+  expect(sameExecution(checkpoint, meta)).toBe(true);
   expect(await fs.readFile(file, 'utf8')).toBe(legacy);
 });

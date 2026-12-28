@@ -305,6 +305,7 @@ export async function runTrial(
       usageNormalized: true,
       toolCallCount: events.filter(e => e.type === 'tool_call').length,
       fileReads: extractFileReads(events),
+      loadedSkills: [...new Set(events.flatMap(e => e.type === 'skill_load' ? [e.skillName] : []))],
       executionUsage: sumUsage(events.flatMap((e) => (e.type === 'usage' ? [e] : []))),
       ...(simulatorAgent ? {
         userSimulator: judgeIdentity(simulatorAgent, environmentRedactor()),

@@ -45,6 +45,7 @@ export interface TrialMeta extends Observation {
   usageNormalized?: boolean;
   toolCallCount?: number;
   fileReads?: readonly FileRead[];
+  loadedSkills?: readonly string[];
   executionUsage: Usage;
   userSimulator?: EvalJudgeIdentity;
   usage?: { userSimulator: Usage };

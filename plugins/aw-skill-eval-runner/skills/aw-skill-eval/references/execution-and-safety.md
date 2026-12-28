@@ -32,7 +32,7 @@
 
 ## 3. 健康巡检、同配置续跑与仓外缓存安全清理
 
-- **巡检**：仅后台运行的较长批次在启动约 60–90 秒后做首轮巡检；前台同步或批次已结束直接核终态，不额外等待或 `sleep`。对运行目录、`grades/<gradeId>/` 或对比目录只读执行 `aw dev eval status <dir> --json`：
+- **巡检**：后台运行的较长批次优先等待宿主结束通知，禁止 `sleep` 轮询或设 1–2 分钟短提醒；仅在无完成通知宿主、用户询问或运行数分钟后做中期查询，前台同步或批次已结束直接核终态。新建 `run` 与跨运行 `compare` 在准备期先于目标父目录（省略 `--out` 时为预演返回的 `defaultOutputRoot`）内 `.stage-*` 完成物化与冻结（多变体可达数分钟），再原子发布目标目录并初始化 `progress.jsonl`（目录初现、日志尚未落盘时 `status` 可暂报 `incomplete`）；续跑复用原目录，单运行对比查预演返回的 `outputDir`，重评查本次 `grades/<gradeId>/`（未指定 `--grade-id` 无法确认本次评分目录时等待结束通知）。仅对已确认属于本批次的正式运行目录、`grades/<gradeId>/` 或对比目录只读执行 `aw dev eval status <dir> --json`，严禁对 `.stage-*` 调 `status` 或盲取无关历史旧目录：
 
 > 评测批次〈白话名〉（〈登记 ID〉）· 〈mode〉〈state〉。共〈total〉项，完成〈completed〉项（其中未通过〈failed〉项），出错〈errored〉项，剩〈remaining〉项。错误分布〈errorHistogram〉。已用〈elapsedMs〉，单项中位〈medianItemMs〉，预计还需〈estimatedRemainingMs〉。
 

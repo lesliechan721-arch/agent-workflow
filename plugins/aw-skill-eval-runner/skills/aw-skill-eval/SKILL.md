@@ -74,14 +74,14 @@ aw dev eval materialize --help
 - **自动放行**：无硬阻断时，仅当同时满足全部 3 项才可直接执行：① 机器返回 `canAutoAuthorizeForExplicitUserRequest === true`；② 用户本人在当前轮直接明示执行；③ 全部活跃角色均来自用户指定或已存预设（非 Agent 临场拟定；无预设内联角色触发 `unconfiguredRoleSelection` 必暂停待批）。
 - **显式确认与预算包络**：其余情形（含 `canAutoAuthorizeForExplicitUserRequest === false`、Agent 临场拟定角色、动态多轮、外部副作用、或上游工作流/其他 Skill 组合触发）一律先展示拍板卡并取得当轮明确授权。
   - **承接上游预算包络**：仅当本会话已向用户展示 `--dry-run` 拍板卡并获当轮明确批准（上游泛泛任务指令不算，严守组合调用显式授权红线）才构成有效包络；包络内各预注册步执行前仍须跑 `--dry-run --json` 核验零 `blocking`、无新 `hostSharedIsolation`、无未披露 `sideEffects`/`extraArgs`/`--include-trajectory`/`--allow-unrestricted-judge`/`--allow-partial` 且累计调用轮数不超批准上限。
-  - **冒烟后直推条件**：已批包络内冒烟完成后，仅当**冒烟通过率达到拍板卡预注册阈值且目标 `skill_load > 0`** 时才自动推进后续预注册批次；未达标、遇连续错误或拟突破包络追加付费轮次一律熔断停下，须重新拍板并按第 4 节复核。
+  - **冒烟后直推条件**：已批包络内冒烟完成后，仅当**冒烟通过率达到拍板卡预注册阈值且目标 `skill_load > 0`（核对 `report --json` 的 `trials[].meta.loadedSkills`，旧存档缺省改查轨迹）** 时才自动推进后续预注册批次；未达标、遇连续错误或拟突破包络追加付费轮次一律熔断停下，须重新拍板并按第 4 节复核。
 - 隔离冲突、20 次安全离线重评/盲评门槛、受控模拟用户双闸门与非受限评判凭据风险见 `references/execution-and-safety.md`。
 
 **零写盘与中性留存边界**：仅预演或未获正式执行授权前零写入；正式执行默认在对话输出紧凑摘要（或写入调用方指定路径），仅多批正式消融或用户明确要求留档时按 `references/suite-and-plan.md` 落极简实验卡 `EXPERIMENT.md`（仓外或 Git 已忽略专属目录）。不得改动被测 Git 跟踪文件、写脏工作树或写入共享根目录。
 
 ## 4. 执行、报告、白话自包含与独立复核边界
 
-**巡检、恢复与清理**。仅对后台运行的较长批次，在启动约 60–90 秒后按 `references/execution-and-safety.md` 第 3 节用 `status` 做首轮巡检（`elapsedMs` 仅计活跃执行分段，不含续跑间人工停顿）；前台同步或已结束直接核终态。中断后按该节仅以原配置预演续跑；遇阻断保留错误码、已分配的 `outputDir` 与恢复选项并停止，禁止自动重试、擅加 `--retry-errors` / `--allow-unrestricted-judge` / `--allow-partial` 或改动宿主目录与凭据。仓外默认缓存过期后按 `references/execution-and-safety.md` 用 `runs clean` 预演并经确认安全清理。
+**巡检、恢复与清理**。后台运行的较长批次优先等待宿主进程结束通知；仅在无完成通知宿主、用户询问或运行数分钟后，按 `references/execution-and-safety.md` 第 3 节用 `status` 查已确认属于本批次的正式目录（`elapsedMs` 仅计活跃执行分段，不含续跑间人工停顿；物化期 `.stage-*` 勿调 `status`）。前台同步或已结束直接核终态。中断后按该节仅以原配置预演续跑；遇阻断保留错误码、已分配的 `outputDir` 与恢复选项并停止，禁止自动重试、擅加 `--retry-errors` / `--allow-unrestricted-judge` / `--allow-partial` 或改动宿主目录与凭据。仓外默认缓存过期后按 `references/execution-and-safety.md` 用 `runs clean` 预演并经确认安全清理。
 
 **跑后白话自包含（单条回复自足）**。凡跑后汇报、异常归因或需要用户拍板下一步时，本条回复内**首次出现任何变体、用例或批次代号一律写成 `白话含义（内部代号）`**（默认用户已忘前文），先用人话讲清“测了什么 → 结果如何 → 选下一步会改变什么”。未完成独立决策复核时只报事实，严禁越权推荐合入或过线。
 
