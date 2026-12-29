@@ -3382,7 +3382,7 @@ async function runSubagentV8(ctx) {
       || !genericCmdRec.runtimeConfigPlatforms?.includes('generic')
       || [...(genericCmdRec.subcommands ?? [])].sort().join(',') !== expectedGuideSubcommands.join(',')
       || !genericCmdRec.resourceRoot || !fs.existsSync(genericCmdRec.resourceRoot)) {
-      throw new AssertionFailure('V07 staged/agent-subagent command show did not expose ready platform-scoped generic snapshot and 7 routes', genericCmdRec);
+      throw new AssertionFailure('V07 staged/agent-subagent command show did not expose ready platform-scoped generic snapshot and seven routes', genericCmdRec);
     }
     const genericSnapPath0 = path.join(genericCmdRec.resourceRoot, '.aw', 'runtime-config', 'generic.json');
     if (!fs.existsSync(genericSnapPath0)) {
@@ -7004,18 +7004,24 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E06 existing --out did not fail cleanly or damaged existing template', existingRes.json);
     }
 
-    // E07: Standalone aw-skill-eval --help lists all 17 public commands (including version, runs clean & config write subcommands).
-    const evalHelp = execNode('E07-eval-bin-help', evalBinEntry, ['--help'], { expectedExit: 0 });
+    // E07: Standalone aw-skill-eval --help (text) and --help --json (structured) list all 17 public commands.
+    const evalHelpText = execNode('E07-eval-bin-help-text', evalBinEntry, ['--help'], { expectedExit: 0 });
+    if (!evalHelpText.res.stdout.includes('Usage: aw-skill-eval <command>')) {
+      throw new AssertionFailure('E07 aw-skill-eval --help text output mismatch', { stdout: evalHelpText.res.stdout });
+    }
+    const evalHelp = execNode('E07-eval-bin-help-json', evalBinEntry, ['--help', '--json'], { expectedExit: 0 });
     const evalHelpJson = JSON.parse(evalHelp.res.stdout);
-    const expectedCmdPrefixes = [
-      'version', 'cases validate', 'drivers inspect', 'status ', 'runs clean', 'pricing sync', 'pricing show', 'doctor',
+    const expectedCmdNames = [
+      'version', 'cases validate', 'drivers inspect', 'status', 'runs clean', 'pricing sync', 'pricing show', 'doctor',
       'config show', 'config set-target', 'config set-judge', 'config set-default-judge', 'config unset',
-      'run ', 'regrade ', 'compare ', 'report ',
+      'run', 'regrade', 'compare', 'report',
     ];
-    if (!Array.isArray(evalHelpJson.commands)
-      || evalHelpJson.commands.length !== expectedCmdPrefixes.length
-      || expectedCmdPrefixes.some((prefix) => !evalHelpJson.commands.some((cmd) => cmd === prefix || cmd.startsWith(prefix)))) {
-      throw new AssertionFailure('E07 aw-skill-eval --help command list mismatch', evalHelpJson);
+    const actualCmdNames = Array.isArray(evalHelpJson.commands)
+      ? evalHelpJson.commands.map((entry) => entry?.command)
+      : [];
+    if (actualCmdNames.length !== expectedCmdNames.length
+      || expectedCmdNames.some((name) => !actualCmdNames.includes(name))) {
+      throw new AssertionFailure('E07 aw-skill-eval --help --json command list mismatch', evalHelpJson);
     }
 
     // E08a-E08b: aw-skill-eval cases validate on minimal suite AND real official repo trigger suite.

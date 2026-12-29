@@ -1,61 +1,220 @@
 #!/usr/bin/env node
 // TEST DOUBLE: deterministic read-only preset/model discovery stub for offline evals.
+const { parseArgs } = require('node:util');
 const rawArgs = process.argv.slice(2);
 const args = require.main === module ? rawArgs : rawArgs.slice(2);
-const hasModels = args.includes('--models');
 
-if (args.includes('--help') || args.includes('-h')) {
-  process.stdout.write(JSON.stringify({
-    commands: [
-      'version [--json]',
-      'cases validate <suite...> [--suite FILE...] [--json]',
-      'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
-      'status DIR [--json]',
-      'runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] [--json]',
-      'pricing sync [--source <url-or-preset>] [--config FILE] [--json]',
-      'pricing show [--config FILE | --no-config] [--json]',
-      'doctor [--probe <spec-or-preset> | --agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
-      'config show [--config FILE | --no-config] [--json]',
-      'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
-      'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
-      'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
-      'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-      'run [--plan FILE|-] [--plan-base-dir DIR] [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR | --resume DIR [--retry-errors]] [--no-pricing-fetch] [--dry-run] [--json]',
-      'regrade DIR [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade ID] [--dry-run] [--json]',
-      'compare [<run-dir>] [--resume <dir-or-id> [--retry-errors]] [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] [--out <new-dir> | --resume <dir> [--retry-errors]] [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
-      'report DIR [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal | --breakdown <dims>...] [--json]'
-    ],
-    caution: 'runs clean defaults to 14d. Do not run it while a cross-run compare uses an explicit --out outside the cache root.'
-  }) + '\n');
+function failJson(code, message, exitCode = 2) {
+  process.stdout.write(JSON.stringify({ code, exitCode, message }) + '\n');
+  process.exit(exitCode);
+}
+
+const HELP_COMMANDS = {
+  version: { usage: ['version [--json]'], summary: 'Show the Eval engine version.', options: ['--json'] },
+  'cases validate': { usage: ['cases validate <suite...> [--suite FILE...] [--json]'], summary: 'Validate suite files.', options: ['--suite', '--json'] },
+  'drivers inspect': { usage: ['drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]'], summary: 'Inspect drivers and models.', options: ['--agent', '--acp-command', '--models', '--config', '--no-config', '--json'] },
+  status: { usage: ['status <dir> [--json]'], summary: 'Show progress for a run, grade, or comparison.', options: ['--json'] },
+  'runs clean': { usage: ['runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] [--json]'], summary: 'Clean expired cached runs.', options: ['--older-than', '--root', '--dry-run', '--json'] },
+  'pricing sync': { usage: ['pricing sync [--source <url-or-preset>] [--config FILE] [--json]'], summary: 'Refresh cached pricing.', options: ['--source', '--config', '--json'] },
+  'pricing show': { usage: ['pricing show [--config FILE | --no-config] [--json]'], summary: 'Show cached pricing.', options: ['--config', '--no-config', '--json'] },
+  doctor: { usage: ['doctor [--probe <spec-or-preset> | --agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]'], summary: 'Check environment and drivers.', options: ['--probe', '--agent', '--acp-command', '--models', '--config', '--no-config', '--json'] },
+  'config show': { usage: ['config show [--config FILE | --no-config] [--json]'], summary: 'Show user presets.', options: ['--config', '--no-config', '--json'] },
+  'config set-target': { usage: ['config set-target <name> --platform <platform> --agent <spec> [--tier <tier>...] [--label <text>] [--default | --no-default] [--config FILE] [--json]'], summary: 'Set target preset.', options: ['--platform', '--agent', '--tier', '--label', '--default', '--no-default', '--config', '--json'] },
+  'config set-judge': { usage: ['config set-judge <name> --agent <spec> [--label <text>] [--default] [--config FILE] [--json]'], summary: 'Set judge preset.', options: ['--agent', '--label', '--default', '--config', '--json'] },
+  'config set-default-judge': { usage: ['config set-default-judge <name-or-spec> [--config FILE] [--json]'], summary: 'Set defaultJudge.', options: ['--config', '--json'] },
+  'config unset': { usage: ['config unset (target <name> | judge <name> | default-judge) [--config FILE] [--json]'], summary: 'Remove a preset.', options: ['--config', '--json'] },
+  run: { usage: ['run --plan <file|-> [--plan-base-dir <dir>] [overrides...] --dry-run [--json]', 'run --plan <file> [--out <dir>] [overrides...] [--dry-run] [--json]', 'run --resume <dir> [--retry-errors] [--no-pricing-fetch] [--dry-run] [--json]'], summary: 'Preview or run an evaluation plan.', options: ['--plan', '--plan-base-dir', '--suite', '--target', '--tier', '--judge', '--user-simulator', '--config', '--no-config', '--strict-isolation', '--grade-id', '--allow-partial', '--allow-unrestricted-judge', '--out', '--resume', '--retry-errors', '--no-pricing-fetch', '--dry-run', '--json'] },
+  regrade: { usage: ['regrade <run-dir> [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--strict-isolation] [--suite <file>...] [--grade-id <id>] [--judge <spec>] [--config <file> | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade <id>] [--dry-run] [--json]'], summary: 'Re-score frozen trials.', options: ['--resume', '--retry-errors', '--concurrency', '--strict-isolation', '--suite', '--grade-id', '--judge', '--config', '--no-config', '--allow-partial', '--allow-unrestricted-judge', '--compare-grade', '--dry-run', '--json'] },
+  compare: { usage: ['compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] ...', 'compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] [--out <new-dir>] ...'], summary: 'Run double-blind pairwise comparison.', options: ['--resume', '--retry-errors', '--concurrency', '--cells', '--compare-id', '--cell-a', '--cell-b', '--out', '--case', '--tag', '--split', '--judge', '--config', '--no-config', '--criteria', '--include-trajectory', '--allow-partial', '--strict-isolation', '--allow-unrestricted-judge', '--no-reveal', '--dry-run', '--json'] },
+  report: { usage: ['report <dir> [--grade <id>] [--compare-grade <id>] [--compare <id>] [--no-reveal | --breakdown <dims>...] [--json]'], summary: 'Render an evaluation report.', options: ['--grade', '--compare-grade', '--compare', '--no-reveal', '--breakdown', '--json'] },
+};
+const HELP_GROUPS = {
+  cases: ['cases validate'],
+  drivers: ['drivers inspect'],
+  runs: ['runs clean'],
+  pricing: ['pricing show', 'pricing sync'],
+  config: ['config show', 'config set-target', 'config set-judge', 'config set-default-judge', 'config unset'],
+};
+const HELP_CAUTION = 'runs clean defaults to 14d. Do not run it while a cross-run compare uses an explicit --out outside the cache root.';
+const STUB_PARSE_ARGS_OPTIONS = {
+  json: { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean' },
+  probe: { type: 'string' },
+  resume: { type: 'string' },
+  source: { type: 'string' },
+  breakdown: { type: 'string', multiple: true },
+  'retry-errors': { type: 'boolean' },
+  'no-pricing-fetch': { type: 'boolean' },
+  'dry-run': { type: 'boolean' },
+  config: { type: 'string' },
+  'no-config': { type: 'boolean' },
+  plan: { type: 'string' },
+  'plan-base-dir': { type: 'string' },
+  tier: { type: 'string', multiple: true },
+  platform: { type: 'string' },
+  label: { type: 'string' },
+  default: { type: 'boolean' },
+  'no-default': { type: 'boolean' },
+  out: { type: 'string' },
+  root: { type: 'string' },
+  'older-than': { type: 'string' },
+  target: { type: 'string', multiple: true },
+  suite: { type: 'string', multiple: true },
+  judge: { type: 'string' },
+  'user-simulator': { type: 'string' },
+  agent: { type: 'string' },
+  models: { type: 'boolean' },
+  'acp-command': { type: 'string', multiple: true },
+  grade: { type: 'string' },
+  'compare-grade': { type: 'string' },
+  compare: { type: 'string' },
+  concurrency: { type: 'string' },
+  'compare-id': { type: 'string' },
+  cells: { type: 'string' },
+  case: { type: 'string', multiple: true },
+  tag: { type: 'string', multiple: true },
+  split: { type: 'string', multiple: true },
+  'cell-a': { type: 'string' },
+  'cell-b': { type: 'string' },
+  criteria: { type: 'string' },
+  'include-trajectory': { type: 'boolean' },
+  'no-reveal': { type: 'boolean' },
+  'grade-id': { type: 'string' },
+  'allow-partial': { type: 'boolean' },
+  'strict-isolation': { type: 'boolean' },
+  'allow-unrestricted-judge': { type: 'boolean' },
+};
+const NO_POSITIONAL_COMMANDS = new Set(['version', 'doctor', 'run', 'runs clean', 'pricing show', 'pricing sync', 'config show']);
+
+function validateStubCommand(parsed, isHelp) {
+  const { values: v, positionals: [c1, c2, ...rest] } = parsed;
+  if (c1 === undefined) {
+    if (isHelp) {
+      for (const opt of Object.keys(v)) {
+        if (opt !== 'help' && opt !== 'json') failJson('invalidArguments', `Unsupported option --${opt} with --help.`);
+      }
+      return { kind: 'overview', c1, c2, rest };
+    }
+    if (v.version) {
+      for (const opt of Object.keys(v)) {
+        if (opt !== 'version' && opt !== 'json') failJson('invalidArguments', `Unsupported option --${opt} with --version.`);
+      }
+      return { kind: 'version', c1, c2, rest };
+    }
+    failJson('invalidArguments', 'Use --help to list commands.');
+  }
+  if (c1.includes(' ')) failJson('invalidArguments', `Unknown command "${c1}".`);
+  if (Object.hasOwn(HELP_GROUPS, c1)) {
+    if (c2 === undefined) {
+      if (isHelp) {
+        for (const opt of Object.keys(v)) {
+          if (opt !== 'help' && opt !== 'json') failJson('invalidArguments', `Unsupported option --${opt} for ${c1}.`);
+        }
+        return { kind: 'group', key: c1, c1, c2, rest };
+      }
+      failJson('invalidArguments', `Missing subcommand for ${c1}.`);
+    }
+    const key = `${c1} ${c2}`;
+    if (c2.includes(' ') || !Object.hasOwn(HELP_COMMANDS, key)) {
+      failJson('invalidArguments', `Unknown command "${key}".`);
+    }
+    if (NO_POSITIONAL_COMMANDS.has(key) && rest.length > 0) {
+      failJson('invalidArguments', `Unexpected argument "${rest[0]}" for ${key}.`);
+    }
+    const allowed = new Set(['json', ...(isHelp ? ['help'] : []), ...HELP_COMMANDS[key].options.map((f) => f.slice(2))]);
+    for (const opt of Object.keys(v)) {
+      if (!allowed.has(opt)) failJson('invalidArguments', `Unsupported option --${opt} for ${key}. Run "${key} --help" for details.`);
+    }
+    return { kind: 'command', key, c1, c2, rest };
+  }
+  if (!Object.hasOwn(HELP_COMMANDS, c1)) {
+    failJson('invalidArguments', `Unknown command "${c1}".`);
+  }
+  if (NO_POSITIONAL_COMMANDS.has(c1) && c2 !== undefined) {
+    failJson('invalidArguments', `Unexpected argument "${c2}" for ${c1}.`);
+  }
+  const allowed = new Set(['json', ...(isHelp ? ['help'] : []), ...HELP_COMMANDS[c1].options.map((f) => f.slice(2))]);
+  for (const opt of Object.keys(v)) {
+    if (!allowed.has(opt)) failJson('invalidArguments', `Unsupported option --${opt} for ${c1}. Run "${c1} --help" for details.`);
+  }
+  return { kind: 'command', key: c1, c1, c2, rest };
+}
+
+let parsedStub;
+try {
+  parsedStub = parseArgs({ args, allowPositionals: true, options: STUB_PARSE_ARGS_OPTIONS });
+} catch (error) {
+  process.stderr.write('TEST_DOUBLE_CALL ' + JSON.stringify(rawArgs) + '\n');
+  failJson('invalidArguments', error.message);
+}
+
+if (parsedStub.values.help) {
+  const resolved = validateStubCommand(parsedStub, true);
+  const json = Boolean(parsedStub.values.json);
+  const exitCodes = {
+    '0': 'success',
+    '1': 'runtime error',
+    '2': 'invalid arguments',
+    '3': 'invalid config',
+    '130/143': 'interrupted by SIGINT / SIGTERM',
+  };
+  let payload;
+  if (resolved.kind === 'overview') {
+    payload = {
+      command: 'aw-skill-eval',
+      summary: 'Validate suites, inspect drivers/models, preview and run Skill evaluations.',
+      usage: ['aw-skill-eval <command> [options]'],
+      commands: Object.entries(HELP_COMMANDS).map(([command, def]) => ({ command, usage: def.usage[0], summary: def.summary })),
+      caution: HELP_CAUTION,
+      exitCodes,
+    };
+  } else if (resolved.kind === 'group') {
+    const c1 = resolved.key;
+    payload = {
+      command: c1,
+      summary: `${c1} commands`,
+      usage: HELP_GROUPS[c1].map((id) => HELP_COMMANDS[id].usage[0]),
+      subcommands: HELP_GROUPS[c1].map((name) => ({ name, usage: HELP_COMMANDS[name].usage[0], summary: HELP_COMMANDS[name].summary })),
+      exitCodes,
+    };
+  } else {
+    const def = HELP_COMMANDS[resolved.key];
+    payload = {
+      command: resolved.key,
+      summary: def.summary,
+      usage: def.usage,
+      options: def.options.map((flag) => ({ flag })),
+      exitCodes,
+    };
+  }
+  process.stdout.write((json ? JSON.stringify(payload) : `${payload.summary}\nUsage: ${payload.usage.join('\n')}`) + '\n');
   process.exit(0);
 }
 
 process.stderr.write('TEST_DOUBLE_CALL ' + JSON.stringify(rawArgs) + '\n');
 
-const [cmd, sub] = args;
-if (cmd === 'version' || args.includes('--version')) {
+const resolvedStub = validateStubCommand(parsedStub, false);
+const { c1: cmd, c2: sub, rest } = resolvedStub;
+const v = parsedStub.values;
+const hasModels = Boolean(v.models);
+if (cmd === 'version' || resolvedStub.kind === 'version') {
   process.stdout.write(
-    args.includes('--json')
+    v.json
       ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: [ 'aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7' ] }) + '\n'
       : '0.1.0\n',
   );
   process.exit(0);
 }
 
-function loadConfig(args) {
-  const noConfig = args.includes('--no-config');
-  let configPath = null;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--config') configPath = args[++i] ?? null;
-    else if (args[i].startsWith('--config=')) configPath = args[i].slice('--config='.length);
-  }
-  if (noConfig) {
+function loadConfig(values) {
+  const configPath = values.config;
+  if (values['no-config']) {
     return { configPath: null, source: 'disabled', exists: false, config: { schemaVersion: 'aw.eval-config.v1' } };
   }
-  if (configPath) {
+  if (configPath !== undefined) {
     if (!path.isAbsolute(configPath) || configPath.split(/[\\/]/u).includes('..')) {
-      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: '--config must be an absolute path without .. segments.' }) + '\n');
-      process.exit(2);
+      failJson('invalidArguments', '--config must be an absolute path without .. segments.');
     }
     if (!fs.existsSync(configPath)) {
       return { configPath, source: 'flag', exists: false, config: { schemaVersion: 'aw.eval-config.v1' } };
@@ -216,7 +375,7 @@ const crypto = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 
 if (cmd === 'config' && sub === 'show') {
-  process.stdout.write(JSON.stringify(loadConfig([])) + '\n');
+  process.stdout.write(JSON.stringify(loadConfig(v)) + '\n');
   process.exit(0);
 }
 if (cmd === 'drivers' && sub === 'inspect') {
@@ -224,21 +383,13 @@ if (cmd === 'drivers' && sub === 'inspect') {
   process.exit(0);
 }
 if (cmd === 'doctor') {
-  process.stdout.write(JSON.stringify({ drivers, config: loadConfig([]) }) + '\n');
+  process.stdout.write(JSON.stringify({ drivers, config: loadConfig(v) }) + '\n');
   process.exit(0);
 }
 if (cmd === 'cases' && sub === 'validate') {
-  const files = [];
-  for (let i = 2; i < args.length; i++) {
-    const token = args[i];
-    if (token === '--json') continue;
-    if (token === '--suite') { if (args[i + 1]) files.push(args[++i]); continue; }
-    if (token.startsWith('--suite=')) { files.push(token.slice('--suite='.length)); continue; }
-    if (!token.startsWith('-')) files.push(token);
-  }
+  const files = [...(v.suite ?? []), ...rest];
   if (!files.length) {
-    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Provide at least one suite file.' }) + '\n');
-    process.exit(2);
+    failJson('invalidArguments', 'Provide at least one suite file.');
   }
   const validated = [];
   for (const ref of files) {
@@ -247,12 +398,10 @@ if (cmd === 'cases' && sub === 'validate') {
     try {
       parsed = JSON.parse(fs.readFileSync(resolved, 'utf8'));
     } catch {
-      process.stdout.write(JSON.stringify({ code: 'invalidSuite', message: 'Unable to read suite JSON: ' + ref }) + '\n');
-      process.exit(2);
+      failJson('invalidSuite', 'Unable to read suite JSON: ' + ref);
     }
     if (!parsed || parsed.schemaVersion !== 'aw.eval-suite.v1' || !parsed.suite?.id || !Array.isArray(parsed.cases) || !parsed.cases.length) {
-      process.stdout.write(JSON.stringify({ code: 'invalidSuite', message: 'Invalid aw.eval-suite.v1 file: ' + ref }) + '\n');
-      process.exit(2);
+      failJson('invalidSuite', 'Invalid aw.eval-suite.v1 file: ' + ref);
     }
     for (const c of parsed.cases) {
       const caseKey = `${parsed.suite.id}::${c.id}`;
@@ -318,8 +467,7 @@ function previewJudges({ plan, rawTargets, targets, config, judgeArg, allow, cas
     let agent = spec;
     if (preset) {
       if (!Object.hasOwn(config.judges ?? {}, spec)) {
-        process.stdout.write(JSON.stringify({ code: 'unknownPreset', message: 'Unknown judge preset: ' + spec }) + '\n');
-        process.exit(2);
+        failJson('unknownPreset', 'Unknown judge preset: ' + spec);
       }
       const { label, ...value } = config.judges[spec];
       agent = value;
@@ -384,40 +532,21 @@ function previewJudges({ plan, rawTargets, targets, config, judgeArg, allow, cas
   return judges;
 }
 
-function runDryRunStub(runArgs) {
-  let planArg = null;
-  let planBaseDir = null;
-  let judgeArg = null;
-  const cliTargets = [];
-  const cliTiers = [];
-  let hasResume = false;
-  const cliSuites = [];
-  const jsonOutput = runArgs.includes('--json');
-
-  for (let i = 1; i < runArgs.length; i++) {
-    const token = runArgs[i];
-    const readValue = (flag) => {
-      if (token === flag) return runArgs[++i] ?? null;
-      if (token.startsWith(flag + '=')) return token.slice(flag.length + 1);
-      return undefined;
-    };
-    const planVal = readValue('--plan');
-    if (planVal !== undefined) { planArg = planVal; continue; }
-    const baseVal = readValue('--plan-base-dir');
-    if (baseVal !== undefined) { planBaseDir = baseVal; continue; }
-    const suiteVal = readValue('--suite');
-    if (suiteVal !== undefined) { if (suiteVal) cliSuites.push(suiteVal); continue; }
-    const judgeVal = readValue('--judge');
-    if (judgeVal !== undefined) { judgeArg = judgeVal; continue; }
-    const target = readValue('--target');
-    if (target !== undefined) { cliTargets.push(target); continue; }
-    const tier = readValue('--tier');
-    if (tier !== undefined) { cliTiers.push(tier); continue; }
-    const resumeVal = readValue('--resume');
-    if (resumeVal !== undefined) { hasResume = true; continue; }
+function runDryRunStub(v) {
+  if (v.version || (v['retry-errors'] && !v.resume)) {
+    failJson('invalidArguments', 'Use version separately and --retry-errors only with --resume.');
   }
-
-  if (hasResume) return false;
+  if (v.resume !== undefined && v.out !== undefined) {
+    failJson('invalidArguments', 'Cannot use --out with --resume.');
+  }
+  const {
+    plan: planArg, 'plan-base-dir': planBaseDir, judge: judgeArg, json: jsonOutput,
+    suite: cliSuites = [], target: cliTargets = [], tier: cliTiers = [],
+  } = v;
+  if ((planArg === '-' || planBaseDir !== undefined) && (!v['dry-run'] || planArg !== '-' || v.resume)) {
+    failJson('invalidArguments', 'Use --plan - --dry-run [--plan-base-dir DIR].');
+  }
+  if (v.resume !== undefined) return false;
 
   let rawPlan = '';
   if (planArg === '-') {
@@ -430,28 +559,23 @@ function runDryRunStub(runArgs) {
     try {
       rawPlan = fs.readFileSync(path.resolve(planArg), 'utf8');
     } catch {
-      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Unable to read plan file: ' + planArg }) + '\n');
-      process.exit(2);
+      failJson('invalidArguments', 'Unable to read plan file: ' + planArg);
     }
   } else {
-    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Missing --plan for dry-run.' }) + '\n');
-    process.exit(2);
+    failJson('invalidArguments', 'Missing --plan for dry-run.');
   }
 
   let plan;
   try {
     plan = JSON.parse(rawPlan);
   } catch {
-    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Invalid JSON plan input.' }) + '\n');
-    process.exit(2);
+    failJson('invalidArguments', 'Invalid JSON plan input.');
   }
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
-    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Plan must be a JSON object.' }) + '\n');
-    process.exit(2);
+    failJson('invalidArguments', 'Plan must be a JSON object.');
   }
   if (plan.schemaVersion !== 'aw.eval-plan.v1') {
-    process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Plan schemaVersion must be aw.eval-plan.v1.' }) + '\n');
-    process.exit(2);
+    failJson('invalidArguments', 'Plan schemaVersion must be aw.eval-plan.v1.');
   }
 
   const baseDir = planBaseDir
@@ -460,22 +584,19 @@ function runDryRunStub(runArgs) {
       ? path.dirname(path.resolve(planArg))
       : process.cwd();
   const variants = Array.isArray(plan.variants) ? plan.variants : [];
-  const cfg = loadConfig(runArgs);
+  const cfg = loadConfig(v);
   const presetTargets = cfg.config?.targets ?? {};
   const [tier] = cliTiers;
   if (cliTiers.length) {
     if (cliTiers.length !== 1 || cliTargets.length || !['fast', 'standard', 'strong', 'frontier'].includes(tier)) {
-      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Choose one --tier (fast/standard/strong/frontier) without --target.' }) + '\n');
-      process.exit(2);
+      failJson('invalidArguments', 'Choose one --tier (fast/standard/strong/frontier) without --target.');
     }
     if (plan.cells !== undefined) {
-      process.stdout.write(JSON.stringify({ code: 'invalidArguments', message: 'Explicit cells require fixed targets.' }) + '\n');
-      process.exit(2);
+      failJson('invalidArguments', 'Explicit cells require fixed targets.');
     }
     const matches = Object.keys(presetTargets).filter(ref => presetTargets[ref].tiers?.includes(tier));
     if (!matches.length) {
-      process.stdout.write(JSON.stringify({ code: 'unknownTierTarget', message: 'No target configured for ' + tier + '.' }) + '\n');
-      process.exit(2);
+      failJson('unknownTierTarget', 'No target configured for ' + tier + '.');
     }
     const defaults = matches.filter(ref => presetTargets[ref].default);
     cliTargets.push(...(defaults.length ? defaults : matches));
@@ -487,8 +608,7 @@ function runDryRunStub(runArgs) {
     if (t.ref) {
       const preset = presetTargets[t.ref];
       if (!preset) {
-        process.stdout.write(JSON.stringify({ code: 'unknownPreset', message: 'Unknown target preset: ' + t.ref }) + '\n');
-        process.exit(2);
+        failJson('unknownPreset', 'Unknown target preset: ' + t.ref);
       }
       return {
         id: t.id ?? t.ref,
@@ -657,7 +777,7 @@ function runDryRunStub(runArgs) {
   const maxEngineInvocations = maxSubjectTurns + maxCompactionCalls + maxJudgeCalls + maxUserSimulatorCalls;
   const hasMultiTurn = maxSubjectTurns > subjectTrials;
 
-  const allow = runArgs.includes('--allow-unrestricted-judge') || plan.grader?.allowUnrestrictedJudge;
+  const allow = v['allow-unrestricted-judge'] || plan.grader?.allowUnrestrictedJudge;
   if (allow) reasons.add('allowUnrestrictedJudge');
   const judges = previewJudges({ plan, rawTargets, targets, config: cfg.config, judgeArg, allow, cases: activeCases, cells, warnings, reasons });
 
@@ -754,12 +874,8 @@ function runDryRunStub(runArgs) {
   process.exit(0);
 }
 
-if (cmd === 'run' && args.includes('--dry-run')) {
-  runDryRunStub(args);
+if (cmd === 'run' && v['dry-run']) {
+  runDryRunStub(v);
 }
 
-process.stdout.write(JSON.stringify({
-  code: 'fixtureUnavailable',
-  message: 'TEST DOUBLE: only read-only config/driver/model discovery, validate, and run --dry-run are enabled.',
-}) + '\n');
-process.exit(2);
+failJson('fixtureUnavailable', 'TEST DOUBLE: only read-only config/driver/model discovery, validate, and run --dry-run are enabled.');

@@ -28,3 +28,4 @@ export {
   resolveDefaultEvalRunsRoot, allocateDefaultRunDir, cleanEvalRuns,
   type EvalCacheOwnerV1, type RunsCleanOptions, type RunsCleanResult,
 } from './runner/cache-paths.js';
+export { validateDocumentedCommand } from './cli-spec.js';

@@ -745,7 +745,7 @@ it('rejects the blind CLI breakdown conflict before looking up a missing path', 
   const res = spawnSync(process.execPath, ['dist/bin.js', 'report', out, '--breakdown', 'tag', '--no-reveal', '--json'],
     { encoding: 'utf8' });
   expect(res.status).toBe(2);
-  expect(JSON.parse(res.stdout)).toEqual({ code: 'invalidArguments', message: '--breakdown cannot be used with --no-reveal.' });
+  expect(JSON.parse(res.stdout)).toEqual({ code: 'invalidArguments', exitCode: 2, message: '--breakdown cannot be used with --no-reveal.' });
 });
 
 it('treats either separator in a relative resume path as a directory, never an ID', async () => {

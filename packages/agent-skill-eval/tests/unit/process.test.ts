@@ -66,8 +66,13 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'timeout'] as
         .toBeGreaterThan(0);
       const pid = Number(await fs.readFile(trace + '.pid', 'utf8'));
       if (reason !== 'timeout') runner.kill(reason);
-      expect((await exit)[0], output).toBe(reason === 'SIGINT' ? 130 : reason === 'SIGTERM' ? 143 : 0);
-      const { outputDir } = JSON.parse(output);
+      const expectedExit = reason === 'SIGINT' ? 130 : reason === 'SIGTERM' ? 143 : 0;
+      expect((await exit)[0], output).toBe(expectedExit);
+      const parsed = JSON.parse(output);
+      if (reason !== 'timeout') {
+        expect(parsed.exitCode).toBe(expectedExit);
+      }
+      const { outputDir } = parsed;
       expect(path.dirname(outputDir)).toBe(path.join(cwd, 'runs'));
       const [ref] = JSON.parse(await fs.readFile(path.join(outputDir, 'trials.json'), 'utf8'));
       const meta = JSON.parse(
@@ -79,6 +84,35 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'timeout'] as
     } finally {
       if (runner.exitCode === null && !runner.signalCode) runner.kill('SIGTERM');
       await exit;
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'emits error JSON with exitCode 130 when interrupted while reading a stdin draft plan',
+  async () => {
+    const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'eval-stdin-cancel-')));
+    const runner = spawn(
+      process.execPath,
+      [path.resolve('dist/bin.js'), 'run', '--plan', '-', '--dry-run', '--no-config', '--json'],
+      { cwd, stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    const exit = once(runner, 'close');
+    let stdout = '';
+    let stderr = '';
+    runner.stdout.on('data', (chunk) => { stdout += chunk; });
+    runner.stderr.on('data', (chunk) => { stderr += chunk; });
+    try {
+      // Wait briefly for bin.js to attach its SIGINT handler and start reading stdin.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      runner.kill('SIGINT');
+      const [code] = await exit;
+      expect(code, stdout + stderr).toBe(130);
+      expect(JSON.parse(stdout)).toMatchObject({ code: 'interrupted', exitCode: 130 });
+    } finally {
+      if (runner.exitCode === null && !runner.signalCode) runner.kill('SIGKILL');
+      runner.stdin.end();
       await fs.rm(cwd, { recursive: true, force: true });
     }
   },

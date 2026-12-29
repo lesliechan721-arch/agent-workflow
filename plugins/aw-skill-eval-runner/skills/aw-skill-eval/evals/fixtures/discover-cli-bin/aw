@@ -5,6 +5,7 @@ if (rawArgs[0] !== 'dev' || rawArgs[1] !== 'eval') {
   process.stderr.write('TEST_DOUBLE_CALL ' + JSON.stringify(rawArgs) + '\n');
   process.stdout.write(JSON.stringify({
     code: 'fixtureUnavailable',
+    exitCode: 2,
     message: 'TEST DOUBLE: only read-only `aw dev eval` discovery and validate commands are enabled.',
   }) + '\n');
   process.exit(2);

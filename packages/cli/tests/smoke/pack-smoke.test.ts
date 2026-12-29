@@ -788,10 +788,16 @@ describe('pack smoke', () => {
       name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
     };
     const evalOptions = { cwd: tempRoot, env: externalAuthoringEnv };
-    const cleanHelp = await execAw(['dev', 'eval', 'runs', 'clean', '--help'], evalOptions);
-    expect(JSON.parse(cleanHelp.stdout).commands).toContainEqual(expect.stringMatching(/^runs clean .*--older-than/u));
-    const compareHelp = await execAw(['dev', 'eval', 'compare', '--help'], evalOptions);
-    expect(JSON.parse(compareHelp.stdout).commands).toContainEqual(expect.stringMatching(/^compare(?: |$)/u));
+    const cleanHelp = await execAw(['dev', 'eval', 'runs', 'clean', '--help', '--json'], evalOptions);
+    expect(JSON.parse(cleanHelp.stdout)).toMatchObject({
+      command: 'runs clean',
+      options: expect.arrayContaining([expect.objectContaining({ flag: '--older-than' })]),
+    });
+    const compareHelp = await execAw(['dev', 'eval', 'compare', '--help', '--json'], evalOptions);
+    expect(JSON.parse(compareHelp.stdout)).toMatchObject({
+      command: 'compare',
+      options: expect.arrayContaining([expect.objectContaining({ flag: '--cells' })]),
+    });
     const forwarded = await execAw(['dev', 'eval', 'version', '--json'], evalOptions);
     expect(JSON.parse(forwarded.stdout)).toEqual(evalVersion);
     const suite = path.join(tempRoot, 'pack-cases.json');
@@ -1696,11 +1702,11 @@ describe('pack smoke', () => {
     ], evalOptions);
     expect(JSON.parse(standalone.stdout)).toEqual(evalVersion);
     const standaloneCompare = await execFileAsync(process.execPath, [
-      path.resolve(installedEvalRoot, installedEvalManifest.bin['aw-skill-eval']), 'compare', '--help',
+      path.resolve(installedEvalRoot, installedEvalManifest.bin['aw-skill-eval']), 'compare', '--help', '--json',
     ], evalOptions);
     expect(standaloneCompare.stdout).toBe(compareHelp.stdout);
     markStage('installed Eval help start');
-    const evalHelp = await execFileAsync(
+    const evalHelpText = await execFileAsync(
       process.platform === 'win32' ? process.execPath : evalBin,
       process.platform === 'win32'
         ? [path.resolve(installedEvalRoot, installedEvalManifest.bin['aw-skill-eval']), '--help']
@@ -1710,13 +1716,25 @@ describe('pack smoke', () => {
         env: externalAuthoringEnv,
       },
     );
+    expect(evalHelpText.stdout).toContain('Usage: aw-skill-eval <command>');
+    expect(evalHelpText.stderr).toBe('');
+    const evalHelp = await execFileAsync(
+      process.platform === 'win32' ? process.execPath : evalBin,
+      process.platform === 'win32'
+        ? [path.resolve(installedEvalRoot, installedEvalManifest.bin['aw-skill-eval']), '--help', '--json']
+        : ['--help', '--json'],
+      {
+        cwd: tempRoot,
+        env: externalAuthoringEnv,
+      },
+    );
     markStage('installed Eval help end');
-    expect(JSON.parse(evalHelp.stdout).commands).toEqual(expect.arrayContaining([
-      expect.stringMatching(/^cases validate(?: |$)/u), expect.stringMatching(/^drivers inspect(?: |$)/u),
-      expect.stringMatching(/^doctor(?: |$)/u), expect.stringMatching(/^config show(?: |$)/u),
-      expect.stringMatching(/^run(?: |$)/u), expect.stringMatching(/^regrade(?: |$)/u), expect.stringMatching(/^report(?: |$)/u),
+    const evalCommands = JSON.parse(evalHelp.stdout).commands.map((c: { command: string }) => c.command);
+    expect(evalCommands).toEqual(expect.arrayContaining([
+      'cases validate', 'drivers inspect', 'doctor', 'config show', 'run', 'regrade', 'report',
     ]));
-    expect(evalHelp.stdout).not.toMatch(/capabilities|spec validate|audit validate|result validate/u);
+    expect(evalCommands).not.toEqual(expect.arrayContaining(['capabilities', 'spec validate', 'audit validate', 'result validate']));
+    expect(evalCommands.join('\n')).not.toMatch(/capabilities|spec validate|audit validate|result validate/u);
     expect(evalHelp.stderr).toBe('');
 
     expect((await fs.lstat(installedEvalRoot)).isSymbolicLink()).toBe(false);

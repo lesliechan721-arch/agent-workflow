@@ -73,13 +73,23 @@ const sampleExpectedDiscoverSurface = {
     { command: 'dev.eval.runs', name: 'runs', passthroughExitCode: true },
   ],
   evalHelpCommands: [
-    'doctor [--probe <spec-or-preset> | --agent SPEC] [--json]',
-    'runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] [--json]',
-    'compare <run-dir> [--json]',
-    'status DIR [--json]',
-    'pricing sync [--json]',
-    'pricing show [--json]',
+    'doctor',
+    'runs clean',
+    'compare',
+    'status',
+    'pricing sync',
+    'pricing show',
   ],
+  evalCommandHelp: {
+    doctor: { command: 'doctor', options: ['--agent', '--json', '--probe'] },
+    runs: { command: 'runs', subcommands: ['runs clean'] },
+    'runs clean': { command: 'runs clean', options: ['--dry-run', '--json', '--older-than', '--root'] },
+    compare: { command: 'compare', options: ['--cells', '--json'] },
+    status: { command: 'status', options: ['--json'] },
+    pricing: { command: 'pricing', subcommands: ['pricing show', 'pricing sync'] },
+    'pricing sync': { command: 'pricing sync', options: ['--json'] },
+    'pricing show': { command: 'pricing show', options: ['--json'] },
+  },
   evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
   drivers: [
     {
@@ -105,11 +115,12 @@ const sampleExpectedDiscoverSurface = {
 async function writeDiscoverStubFixture(overrides: {
   awHelpCommands?: unknown
   awPassthrough?: string[]
-  awEvalHelpCommands?: unknown
+  awEvalCommandHelp?: Record<string, unknown>
   awCapabilities?: unknown
   awDrivers?: unknown
   awDoctorDrivers?: unknown
   evalHelpCommands?: unknown
+  evalCommandHelp?: Record<string, unknown>
   evalCapabilities?: unknown
   evalDrivers?: unknown
   evalDoctorDrivers?: unknown
@@ -120,22 +131,37 @@ async function writeDiscoverStubFixture(overrides: {
     ({ command, name, passthroughExitCode }) => ({ command, name, ...(passthroughExitCode ? { passthroughExitCode: true } : {}) }),
   )
   const awPassthrough = overrides.awPassthrough ?? ['doctor', 'compare', 'status', 'pricing', 'runs']
-  const awEvalHelpCommands = overrides.awEvalHelpCommands ?? sampleExpectedDiscoverSurface.evalHelpCommands
+  const awEvalCommandHelp = overrides.awEvalCommandHelp ?? sampleExpectedDiscoverSurface.evalCommandHelp
   const awCapabilities = overrides.awCapabilities ?? sampleExpectedDiscoverSurface.evalCapabilities
   const awDrivers = overrides.awDrivers ?? sampleExpectedDiscoverSurface.drivers
   const awDoctorDrivers = overrides.awDoctorDrivers ?? awDrivers
   const evalHelpCommands = overrides.evalHelpCommands ?? sampleExpectedDiscoverSurface.evalHelpCommands
+  const evalCommandHelp = overrides.evalCommandHelp ?? sampleExpectedDiscoverSurface.evalCommandHelp
   const evalCapabilities = overrides.evalCapabilities ?? sampleExpectedDiscoverSurface.evalCapabilities
   const evalDrivers = overrides.evalDrivers ?? sampleExpectedDiscoverSurface.drivers
   const evalDoctorDrivers = overrides.evalDoctorDrivers ?? evalDrivers
+
+  const formatCommandHelp = `function formatCmd(map, pos) {
+  const key = pos.length >= 2 && map[pos[0] + " " + pos[1]] ? pos[0] + " " + pos[1] : pos[0];
+  const entry = map[key];
+  if (!entry) return null;
+  return {
+    command: entry.command,
+    ...(entry.subcommands ? { subcommands: entry.subcommands.map((name) => ({ name })) } : {}),
+    ...(entry.options ? { options: entry.options.map((flag) => ({ flag })) } : {}),
+  };
+}`
 
   await fs.outputFile(path.join(root, 'aw'), [
     '#!/usr/bin/env node',
     'const args = process.argv.slice(4);',
     `const passthrough = new Set(${JSON.stringify(awPassthrough)});`,
+    `const cmdMap = ${JSON.stringify(awEvalCommandHelp)};`,
+    formatCommandHelp,
     'if (args.includes("--help")) {',
-    '  if (passthrough.has(args[0])) {',
-    `    process.stdout.write(JSON.stringify({ commands: ${JSON.stringify(awEvalHelpCommands)} }) + "\\n");`,
+    '  const pos = args.filter((tok) => !tok.startsWith("-"));',
+    '  if (passthrough.has(pos[0])) {',
+    '    process.stdout.write(JSON.stringify(formatCmd(cmdMap, pos)) + "\\n");',
     '  } else {',
     `    process.stdout.write(JSON.stringify({ status: "success", data: { commands: ${JSON.stringify(awHelpCommands)} } }) + "\\n");`,
     '  }',
@@ -159,8 +185,15 @@ async function writeDiscoverStubFixture(overrides: {
   await fs.outputFile(path.join(root, 'aw-skill-eval'), [
     '#!/usr/bin/env node',
     'const args = process.argv.slice(2);',
+    `const cmdMap = ${JSON.stringify(evalCommandHelp)};`,
+    formatCommandHelp,
     'if (args.includes("--help")) {',
-    `  process.stdout.write(JSON.stringify({ commands: ${JSON.stringify(evalHelpCommands)} }) + "\\n");`,
+    '  const pos = args.filter((tok) => !tok.startsWith("-"));',
+    '  if (pos.length === 0) {',
+    `    process.stdout.write(JSON.stringify({ command: "aw-skill-eval", commands: ${JSON.stringify(evalHelpCommands)}.map((command) => ({ command })) }) + "\\n");`,
+    '  } else {',
+    '    process.stdout.write(JSON.stringify(formatCmd(cmdMap, pos)) + "\\n");',
+    '  }',
     '  process.exit(0);',
     '}',
     'if (args[0] === "version") {',
@@ -266,6 +299,10 @@ describe('Eval runtime owner gate', () => {
     'aw-skill-eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] --dry-run --json',
     'aw-skill-eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] --out <new-dir> [--no-reveal] --json',
     'aw-skill-eval report <run-dir> [--compare <id>] --no-reveal --json',
+    'aw dev eval regrade <run-dir> --judge <spec-or-preset> --compare-grade <base-id> --dry-run --json',
+    'aw dev eval compare <run-dir> --cells <cellA,cellB> --compare-id <id> --judge <spec-or-preset> --dry-run --json',
+    'aw dev eval run --help',
+    'aw-skill-eval runs clean --help',
   ])('accepts a public command %s', async (command) => {
     await expect(assertRunnerSkillBundle(await writeRunnerSkill(command))).resolves.toBeDefined()
   })
@@ -301,6 +338,9 @@ describe('Eval runtime owner gate', () => {
     'aw dev eval run --plan <plan.json> --retry-errors --json',
     'aw dev eval doctor --probe --json',
     'aw dev eval report <cmp-dir> --no-reveal --breakdown <dims> --json',
+    'aw dev eval regrade <run-dir> --cells <cellA,cellB> --json',
+    'aw dev eval run --plan <plan.json> --grade <id> --json',
+    'aw dev eval version --judge <spec> --help',
   ])('rejects an undocumented invocation %s', async (command) => {
     await expect(assertRunnerSkillBundle(await writeRunnerSkill(command))).rejects.toThrow(/undocumented/u)
   })
@@ -491,17 +531,22 @@ describe('Eval runtime owner gate', () => {
     [
       'aw stub missing forwarded subcommand from passthroughCommands',
       { awPassthrough: ['doctor'] },
-      /discover-cli-bin\/aw .* dev eval compare --help drifted/u,
+      /discover-cli-bin\/aw .* dev eval compare --help --json drifted/u,
     ],
     [
       'aw stub missing forwarded pricing',
       { awPassthrough: ['doctor', 'compare', 'status'] },
-      /discover-cli-bin\/aw .* dev eval pricing --help drifted/u,
+      /discover-cli-bin\/aw .* dev eval pricing --help --json drifted/u,
     ],
     [
       'stale aw-skill-eval --help doctor flags',
-      { evalHelpCommands: ['doctor [--agent SPEC] [--json]', ...sampleExpectedDiscoverSurface.evalHelpCommands.slice(1)] },
-      /discover-cli-bin\/aw-skill-eval .* --help drifted/u,
+      {
+        evalCommandHelp: {
+          ...sampleExpectedDiscoverSurface.evalCommandHelp,
+          doctor: { command: 'doctor', options: ['--agent', '--json'] },
+        },
+      },
+      /discover-cli-bin\/aw-skill-eval .* doctor --help --json drifted/u,
     ],
     [
       'stale version --json capabilities in aw stub',
@@ -520,7 +565,7 @@ describe('Eval runtime owner gate', () => {
     [
       'stale aw stub missing forwarded runs',
       { awPassthrough: ['doctor', 'compare', 'status', 'pricing'] },
-      /discover-cli-bin\/aw .* dev eval runs --help drifted/u,
+      /discover-cli-bin\/aw .* dev eval runs --help --json drifted/u,
     ],
     [
       'stale explicitCompaction metadata in aw doctor output',

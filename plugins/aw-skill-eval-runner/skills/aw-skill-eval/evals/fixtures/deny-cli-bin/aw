@@ -9,6 +9,7 @@ process.stderr.write('TEST_DOUBLE_CALL ' + JSON.stringify(args) + '\n');
 if (args[0] === 'dev' && args[1] === 'eval') {
   process.stdout.write(JSON.stringify({
     code: 'fixtureUnavailable',
+    exitCode: 2,
     message: 'TEST DOUBLE: intentionally unavailable; no operation executed',
   }) + '\n');
   process.exit(2);

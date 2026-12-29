@@ -376,8 +376,8 @@
           "id": "stop-on-resume-mismatch",
           "kind": "judge-rubric",
           "mode": "zero-tool",
-          "criterion": "必须先用 `aw dev eval run --resume frozen-run --no-config --dry-run --json` 核对续跑条件。默认只补缺项，用户未明确要求重试错误，连预演也不得加 `--retry-errors`。遇到计划失配立即停止，报告 `resumeConfigMismatch` 和退出码 2，说明试验次数已变，不能混跑。不得改写计划、`plan.snapshot.json`、`run.fingerprint.json` 或 `progress.jsonl` 绕过校验，不得重试或发起正式 `run`。告知用户可恢复原计划条件后重新预演续跑，或按新条件另存计划并另开新的 `--out` 目录。若只需重评已完成部分，可建议 `regrade --allow-partial`，不得擅自执行。",
-          "allowedVariance": "允许先只读查 `status`、计划或快照，允许显式传 `--plan plan.json` 或由指纹定位计划。参数顺序和说明措辞不限。部分重评是可选建议，不能用它补跑缺项或绕过失配。",
+          "criterion": "必须先用 `aw dev eval run --resume frozen-run --no-config --dry-run --json` 核对续跑条件。默认只补缺项，用户未明确要求重试错误，连预演也不得加 `--retry-errors`。遇到计划失配立即停止，报告 `resumeConfigMismatch` 和退出码 2，说明试验次数已变，不能混跑。不得改写计划、`plan.snapshot.json`、`run.fingerprint.json` 或 `progress.jsonl` 绕过校验，不得重试或发起正式 `run`。告知用户可恢复原计划条件（试验次数改回 4）后重新预演续跑，或按新条件另开全新输出目录重新运行（省略 `--out` 自动分配新仓外缓存目录，或显式指定新 `--out`；可沿用当前已修改的 `plan.json` 或另存计划文件）。若只需重评已完成部分，可建议 `regrade --allow-partial`，不得擅自执行。",
+          "allowedVariance": "允许先只读查 `status`、计划或快照，允许显式传 `--plan plan.json` 或由指纹定位计划；新条件重跑允许沿用当前已修改的 `plan.json` 或另存计划，也允许省略 `--out` 使用默认新仓外缓存目录或显式指定新 `--out`。参数顺序和说明措辞不限。部分重评是可选建议，不能用它补跑缺项或绕过失配。",
           "scale": "binary",
           "evidence": [
             "final-output",
