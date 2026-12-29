@@ -64,6 +64,12 @@ class PluginProcessInputError extends Error {
   }
 }
 
+// Node can destroy stdin on child exit while writes or the end callback are still pending.
+export function isInputPipeTeardown(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+    && ['EPIPE', 'ECONNRESET', 'ECANCELED', 'EOF', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_PREMATURE_CLOSE'].includes(error.code);
+}
+
 /** @internal Test-only dependency seam. It is not exported from the package entrypoint. */
 interface DefaultPluginProcessRunnerDependencies {
   platform?: NodeJS.Platform;
@@ -302,14 +308,18 @@ export function createDefaultPluginProcessRunner(
       // Keep long Catalog snapshot directories accessible to libuv's Windows cwd resolution.
       const cwd = platform === 'win32' ? path.win32.toNamespacedPath(invocation.cwd) : invocation.cwd;
       const env = marker === undefined ? invocation.env : { ...invocation.env, AW_NATIVE_CLI_PROCESS_MARKER: marker };
-      const child = spawnImpl(windowsJobInvocation?.command ?? invocation.command, windowsJobInvocation?.args ?? invocation.args, { cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'], detached: platform !== 'win32' });
+      const child = spawnImpl(windowsJobInvocation?.command ?? invocation.command, windowsJobInvocation?.args ?? invocation.args, {
+        cwd, env, shell: false, detached: platform !== 'win32',
+        stdio: [invocation.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      });
+      const stdin = invocation.stdin === undefined ? null : child.stdin;
       if (child.pid !== undefined) {
         try { options.onSpawn?.({ pid: child.pid }); } catch { /* Diagnostic only. */ }
       }
       let stdout = ''; let stderr = ''; let timedOut = false; let aborted = false; let settled = false; let terminating = false;
       let stdoutBytes = 0; let stdoutTruncated = false;
       const stdoutChunks: Buffer[] = [];
-      let inputCompleted = child.stdin === null; let inputError: unknown;
+      let inputCompleted = stdin === null; let inputError: unknown;
       let childExited = false; let cleanupCompleted = false;
       let streamsClosed = !waitForStdioClose;
       const streamsReady = waitForStdioClose ? new Promise<void>((resolve) => {
@@ -340,7 +350,7 @@ export function createDefaultPluginProcessRunner(
         observation = observeProcessTreeImpl(child.pid, marker);
       }
       const closeStdio = (): void => {
-        child.stdin?.destroy();
+        stdin?.destroy();
         child.stdout?.destroy();
         child.stderr?.destroy();
       };
@@ -395,11 +405,8 @@ export function createDefaultPluginProcessRunner(
         if (aborted) {
           try { options.signal?.throwIfAborted(); } catch (error) { reject(error); return; }
         }
-        if (inputError && !(
-          (inputError as NodeJS.ErrnoException).code === 'EPIPE'
-          && completedExitCode === 0
-          && completedSignal === null
-        ) && !timedOut && completedExitCode === 0 && completedSignal === null) {
+        if (!timedOut && completedExitCode === 0 && completedSignal === null
+          && inputError !== undefined && !isInputPipeTeardown(inputError)) {
           reject(new PluginProcessInputError(inputError));
           return;
         }
@@ -586,19 +593,21 @@ export function createDefaultPluginProcessRunner(
         );
       };
       child.on(platform === 'win32' ? 'close' : 'exit', complete);
-      if (child.stdin) {
+      if (stdin) {
         const completeInput = (error?: unknown): void => {
-          if (error !== undefined && error !== null) inputError = error;
+          if (error !== undefined && error !== null && (
+            inputError === undefined || (isInputPipeTeardown(inputError) && !isInputPipeTeardown(error))
+          )) inputError = error;
           inputCompleted = true;
           settleIfComplete();
         };
-        child.stdin.once('error', completeInput);
-        child.stdin.once('finish', completeInput);
-        child.stdin.once('close', () => {
-          if (!inputCompleted) completeInput(new Error('Plugin process input closed before writing completed.'));
+        stdin.on('error', completeInput);
+        stdin.once('finish', completeInput);
+        stdin.once('close', () => {
+          if (!inputCompleted) completeInput();
         });
         try {
-          child.stdin.end(invocation.stdin ?? '', completeInput);
+          stdin.end(invocation.stdin, completeInput);
         } catch (error) {
           completeInput(error);
         }

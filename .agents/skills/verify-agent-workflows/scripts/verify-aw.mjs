@@ -408,6 +408,9 @@ async function runDoctor(ctx) {
     const mismatches = [];
     if (!stamp) mismatches.push('missing .release/cache/build-stamp.json');
     else {
+      if (stamp.schemaVersion !== cacheMod.buildCacheContract.schemaVersion) {
+        mismatches.push(`build-stamp schemaVersion ${stamp.schemaVersion} !== ${cacheMod.buildCacheContract.schemaVersion}`);
+      }
       if (stamp.inputDigest !== liveInputDigest) mismatches.push('inputDigest changed since last formal build');
       if (stamp.outputDigest !== liveOutputDigest) mismatches.push('outputDigest changed since last formal build');
       if (stamp.cliPackageDigest !== liveCliPkgDigest) mismatches.push('cliPackageDigest changed since last formal build');
@@ -416,6 +419,7 @@ async function runDoctor(ctx) {
       checked: true,
       fresh: mismatches.length === 0,
       mismatches,
+      schemaVersion: stamp?.schemaVersion ?? null,
       builtAt: stamp?.builtAt ?? null,
       generationId: stamp?.generationId ?? null,
       inputDigest: liveInputDigest,
@@ -7093,8 +7097,9 @@ async function runEvalSurface(ctx) {
       || !evalDoctorJson.drivers.every((d) => d.available === false
         && d.credentialState === (d.acpPreset === 'opencode' ? 'unknown' : 'missing')
         && d.level === (d.driver === 'claude' ? 'project-only' : 'strict')
+        && d.explicitCompaction === (d.driver === 'acp' ? 'unsupported' : 'native')
         && d.judgeSafety && d.readonlyFsEnforced)) {
-      throw new AssertionFailure('E10a aw-skill-eval doctor isolated drivers mismatch', evalDoctorJson);
+      throw new AssertionFailure('E10a aw-skill-eval doctor isolated drivers or explicitCompaction matrix mismatch', evalDoctorJson);
     }
     const evalInspect = execNode('E10b-eval-bin-drivers-inspect', evalBinEntry, [
       'drivers', 'inspect', 'acp/agy:fake', '--json',
@@ -7102,7 +7107,8 @@ async function runEvalSurface(ctx) {
     const evalInspectJson = JSON.parse(evalInspect.res.stdout);
     if ((evalInspectJson.drivers ?? []).length !== 1
       || evalInspectJson.drivers[0].driver !== 'acp'
-      || evalInspectJson.drivers[0].available !== false) {
+      || evalInspectJson.drivers[0].available !== false
+      || evalInspectJson.drivers[0].explicitCompaction !== 'unsupported') {
       throw new AssertionFailure('E10b aw-skill-eval drivers inspect mismatch', evalInspectJson);
     }
 
@@ -7144,8 +7150,9 @@ async function runEvalSurface(ctx) {
       'drivers', 'inspect', 'acp/custom', '--no-config', '--json',
     ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout).drivers?.[0];
     if (custom?.acpPreset !== 'custom' || custom.level !== 'host-shared' || custom.available !== false
-      || custom.credentialState !== 'unknown' || custom.judgeSafety !== 'advisory') {
-      throw new AssertionFailure('E14 custom ACP without a command must be unavailable and host-shared', custom);
+      || custom.credentialState !== 'unknown' || custom.judgeSafety !== 'advisory'
+      || custom.explicitCompaction !== 'unsupported') {
+      throw new AssertionFailure('E14 custom ACP without a command must be unavailable, host-shared and compaction unsupported', custom);
     }
 
     // E15a-E15e: aw dev eval config set-target / set-judge / unset + corrupted config fail-closed reject (exit 3).
@@ -7368,6 +7375,97 @@ async function runEvalSurface(ctx) {
       || !String(baseEnotdirJson.message ?? '').includes('--plan-base-dir has a non-directory parent')
       || (baseEnotdirRes.res.stdout + baseEnotdirRes.res.stderr).includes('CANARY-FILE-NOT-DIR')) {
       throw new AssertionFailure('E16h2 --plan-base-dir non-directory parent must return sanitized ENOTDIR message without echoing canary', baseEnotdirJson);
+    }
+
+    // E16h3-E16h6: Raw path trailing-slash, dot-segment, parent-segment over symlink & file-root report redaction (2b6539ca5).
+    for (const [id, rawBaseDir] of [
+      ['E16h3-dev-eval-raw-path-trailing-slash-redacted', baseNotDirFile + path.sep],
+      ['E16h4-dev-eval-raw-path-dot-segment-redacted', baseNotDirFile + path.sep + '.'],
+    ]) {
+      const rawSegRes = execNode(id, ctx.cliEntry, [
+        'dev', 'eval', 'run', '--plan', '-', '--plan-base-dir', rawBaseDir,
+        '--no-config', '--no-pricing-fetch', '--dry-run', '--json',
+      ], { env: emptyPathEnv, input: stdinPlanPayload, expectedExit: 2 });
+      const rawSegJson = JSON.parse(rawSegRes.res.stdout);
+      if (rawSegJson.code !== 'invalidArguments'
+        || !String(rawSegJson.message ?? '').includes('--plan-base-dir has a non-directory parent')
+        || (rawSegRes.res.stdout + rawSegRes.res.stderr).includes('CANARY-FILE-NOT-DIR')) {
+        throw new AssertionFailure(`${id} must reject raw path segment with static label and zero canary leak`, rawSegJson);
+      }
+    }
+    const parentSegSuiteArg = baseDirLink + path.sep + '..' + path.sep + path.basename(tierSuitePath);
+    const parentSegRes = execNode('E16h5-dev-eval-raw-path-parent-segment-symlink-redacted', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', tierPlanPath, '--suite', parentSegSuiteArg,
+      '--target', 'pi:fixture-fast@low', '--no-config', '--no-pricing-fetch', '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 2 });
+    const parentSegJson = JSON.parse(parentSegRes.res.stdout);
+    if (parentSegJson.code !== 'invalidArguments'
+      || !/symlink/i.test(String(parentSegJson.message ?? ''))
+      || (parentSegRes.res.stdout + parentSegRes.res.stderr).includes('CANARY-BASE')) {
+      throw new AssertionFailure('E16h5 symlink + parent segment (..) must be rejected before normalization with zero canary leak', parentSegJson);
+    }
+    const fileRootReportRes = execNode('E16h6-dev-eval-report-file-root-redacted', ctx.cliEntry, [
+      'dev', 'eval', 'report', baseNotDirFile, '--json',
+    ], { env: emptyPathEnv, expectedExit: 2 });
+    const fileRootReportJson = JSON.parse(fileRootReportRes.res.stdout);
+    if (fileRootReportJson.code !== 'invalidArguments'
+      || (fileRootReportRes.res.stdout + fileRootReportRes.res.stderr).includes('CANARY-FILE-NOT-DIR')) {
+      throw new AssertionFailure('E16h6 report on regular file root must exit 2 invalidArguments without echoing canary', fileRootReportJson);
+    }
+
+    // E16i1-E16i2: trajectory-summary rubric evidence validation (2b6539ca5) & per-target cross-judging dry-run (ba3934d51).
+    const crossJudgeSuitePath = path.join(sandbox.root, 'cross-judge-suite.json');
+    writeJson(crossJudgeSuitePath, {
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'cross-judge-suite' },
+      cases: [{
+        id: 'cj1',
+        prompt: 'Verify trajectory-summary rubric and cross-target judging',
+        checks: [{
+          id: 'rubric-traj',
+          kind: 'judge-rubric',
+          required: true,
+          criterion: 'Check accuracy and trajectory discipline',
+          evidence: ['final-output', 'trajectory-summary'],
+        }],
+      }],
+    });
+    const crossJudgeValidated = JSON.parse(execNode('E16i1-dev-eval-trajectory-summary-rubric-validate', ctx.cliEntry, [
+      'dev', 'eval', 'cases', 'validate', crossJudgeSuitePath, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    if (crossJudgeValidated.cases?.length !== 1 || crossJudgeValidated.warnings?.length !== 0
+      || !crossJudgeValidated.cases[0]?.checks?.[0]?.evidence?.includes('trajectory-summary')) {
+      throw new AssertionFailure('E16i1 trajectory-summary rubric evidence failed cases validate', crossJudgeValidated);
+    }
+    const crossJudgePlanPath = path.join(sandbox.root, 'cross-judge-plan.json');
+    writeJson(crossJudgePlanPath, {
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: crossJudgeSuitePath,
+      trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+      targets: [
+        {
+          id: 'target-alpha',
+          materializationPlatform: 'generic',
+          agent: { driver: 'pi', model: 'model-alpha', effort: 'low' },
+          judge: { driver: 'pi', model: 'model-beta', effort: 'low' },
+        },
+        {
+          id: 'target-beta',
+          materializationPlatform: 'generic',
+          agent: { driver: 'pi', model: 'model-beta', effort: 'low' },
+          judge: { driver: 'pi', model: 'model-alpha', effort: 'low' },
+        },
+      ],
+    });
+    const crossJudgeDry = JSON.parse(execNode('E16i2-dev-eval-per-target-cross-judge-dry-run', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', crossJudgePlanPath, '--no-config', '--no-pricing-fetch', '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    const diffJudgesWarn = crossJudgeDry.warnings?.find((w) => w.code === 'judgesDifferAcrossTargets' && w.severity === 'warn');
+    if (!diffJudgesWarn
+      || crossJudgeDry.judges?.length !== 2
+      || !crossJudgeDry.judges.every((j) => j.source === 'target' && typeof j.targetId === 'string')) {
+      throw new AssertionFailure('E16i2 per-target cross-judging dry-run missing target judge bindings or judgesDifferAcrossTargets warning', crossJudgeDry);
     }
 
     // E17a-E17d: 20-call safe offline regrade threshold, humanSummary parity, 21-call confirm gate & host-shared judge boundary.
@@ -7673,10 +7771,69 @@ async function runEvalSurface(ctx) {
       if (invalid.code !== 'invalidArguments') throw new AssertionFailure(id + ' must reject invalid Git fixtures', invalid);
     }
 
+    // E20f1-E20f3: Scripted explicit compaction validation, dry-run capabilityChecks matrix & pre-trial compactionUnsupported blocking (2b6539ca5).
+    const compactSuitePath = path.join(sandbox.root, 'compact-suite.json');
+    const compactPlanPath = path.join(sandbox.root, 'compact-plan.json');
+    writeJson(compactSuitePath, {
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'compact-suite' },
+      cases: [{
+        id: 'bad-compact',
+        prompt: 'Trigger compact without follow-up',
+        interaction: { mode: 'scripted', maxTurns: 3, replies: [{ action: 'compact' }] },
+        checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+      }],
+    });
+    const badCompact = devEval('E20f1-compact-invalid-without-followup', ['cases', 'validate', compactSuitePath], 2);
+    if (badCompact.code !== 'invalidArguments') {
+      throw new AssertionFailure('E20f1 scripted compact without unconditional follow-up must exit 2 invalidArguments', badCompact);
+    }
+    writeJson(compactSuitePath, {
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'compact-suite' },
+      cases: [{
+        id: 'compact-case',
+        prompt: 'Begin task before compaction',
+        interaction: { mode: 'scripted', maxTurns: 3, replies: [{ action: 'compact' }, { reply: 'continue after compact' }] },
+        checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+      }],
+    });
+    writeJson(compactPlanPath, {
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: compactSuitePath,
+      trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+      targets: [
+        { id: 'pi-native', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture', effort: 'low' } },
+        { id: 'acp-agy', materializationPlatform: 'generic', agent: { driver: 'acp', acpPreset: 'agy', model: 'fixture' } },
+      ],
+    });
+    const compactDry = devEval('E20f2-compaction-dry-run-matrix', [
+      'run', '--plan', compactPlanPath, '--no-config', '--no-pricing-fetch', '--dry-run',
+    ], 0);
+    const compactionChecks = (compactDry.capabilityChecks ?? []).filter((c) => c.kind === 'compaction');
+    const compactionWarn = compactDry.warnings?.find((w) => w.code === 'compactionUnsupported' && w.severity === 'blocking' && w.scope === 'target');
+    if (compactionChecks.length !== 2
+      || !compactionChecks.some((c) => c.cellId === 'plain__pi-native' && c.supported === true && c.applicability === 'verified-applicable')
+      || !compactionChecks.some((c) => c.cellId === 'plain__acp-agy' && c.supported === false && c.applicability === 'verified-applicable')
+      || compactDry.estimatedCalls?.maxCompactionCalls !== 2
+      || !compactionWarn
+      || !String(compactDry.humanSummary ?? '').includes('压缩')) {
+      throw new AssertionFailure('E20f2 compaction dry-run capabilityChecks / blocking compactionUnsupported mismatch', compactDry);
+    }
+    const compactBlockedOut = path.join(evalOutputs, 'compaction-unsupported-out');
+    const compactBlocked = devEval('E20f3-compaction-unsupported-pre-trial-block', [
+      'run', '--plan', compactPlanPath, '--no-config', '--no-pricing-fetch', '--out', compactBlockedOut,
+    ], 2);
+    if (compactBlocked.code !== 'compactionUnsupported' || fs.existsSync(compactBlockedOut)) {
+      throw new AssertionFailure('E20f3 run with unsupported compaction target must exit 2 compactionUnsupported before creating output', compactBlocked);
+    }
+
     // E21: the same local Pi protocol shim plays the subject and a deliberately position-biased judge.
     const shimDir = path.join(sandbox.root, 'offline-bin');
     fs.mkdirSync(shimDir);
     const pi = path.join(shimDir, 'pi');
+    const judgePromptLog = path.join(shimDir, 'judge-prompts.log');
     const piOutput = (text) => [
       JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } }),
       JSON.stringify({ type: 'agent_end' }),
@@ -7691,11 +7848,16 @@ async function runEvalSurface(ctx) {
       if (!compiler || !fs.existsSync(compiler)) throw new BlockedError('Offline Pi probe requires .NET Framework csc.exe');
       shimEnv.SystemRoot = systemRoot;
       fs.writeFileSync(pi + '.cs', `using System;
+using System.IO;
 class Probe {
   static void Main(string[] args) {
     if (Array.IndexOf(args, "--version") >= 0) { Console.WriteLine("pi 1.0.0"); return; }
-    Console.In.ReadToEnd();
-    Console.WriteLine(Array.IndexOf(args, "--no-tools") >= 0 ? ${judgeOutput} : ${subjectOutput});
+    string input = Console.In.ReadToEnd();
+    bool isJudge = Array.IndexOf(args, "--no-tools") >= 0;
+    if (isJudge) {
+      File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "judge-prompts.log"), input + "\\n---END---\\n");
+    }
+    Console.WriteLine(isJudge ? ${judgeOutput} : ${subjectOutput});
   }
 }`);
       const build = runCmd(compiler, ['/nologo', '/out:pi.exe', 'pi.cs'], { cwd: shimDir, env: shimEnv });
@@ -7704,11 +7866,21 @@ class Probe {
       fs.symlinkSync(process.execPath, path.join(shimDir, 'node'));
       fs.symlinkSync('/bin/ps', path.join(shimDir, 'ps'));
       fs.writeFileSync(pi, `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
 if (process.argv.includes('--version')) {
   console.log('pi 1.0.0');
 } else {
-  process.stdin.resume();
-  process.stdin.on('end', () => console.log(process.argv.includes('--no-tools') ? ${judgeOutput} : ${subjectOutput}));
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => { input += chunk; });
+  process.stdin.on('end', () => {
+    const isJudge = process.argv.includes('--no-tools');
+    if (isJudge) {
+      fs.appendFileSync(path.join(__dirname, 'judge-prompts.log'), input + '\\n---END---\\n', 'utf8');
+    }
+    console.log(isJudge ? ${judgeOutput} : ${subjectOutput});
+  });
 }
 `, { mode: 0o755 });
     }
@@ -7733,6 +7905,10 @@ if (process.argv.includes('--version')) {
         || replies[1].branchIndex !== 'default' || replies[1].text !== 'fallback') {
         throw new AssertionFailure('E21a expected first matching branch then default reply', replies);
       }
+      const trialMeta = readJson(single, path.join(ref.trialPath, 'trial-meta.json'));
+      if (!Array.isArray(trialMeta.loadedSkills) || trialMeta.loadedSkills.length !== 0) {
+        throw new AssertionFailure('E21a expected TrialMeta.loadedSkills array on fresh run', trialMeta);
+      }
     }
     const singleReport = devEval('E21b-single-report-itt', ['report', single]);
     const summaryCells = Object.values(singleReport.cells ?? {});
@@ -7740,9 +7916,11 @@ if (process.argv.includes('--version')) {
     if (primaryMetric !== 'itt' || summaryCells.length !== 2
       || singleReport.cellLabels?.plain__offline !== '基线对照'
       || singleReport.cellLabels?.other__offline !== '候选方案'
+      || !Array.isArray(singleReport.trials) || singleReport.trials.length !== 2
+      || !singleReport.trials.every((t) => Array.isArray(t.meta?.loadedSkills) && t.meta.loadedSkills.length === 0)
       || !summaryCells.every((cell) => cell.plannedCount === 1 && cell.completionRate === 1
         && typeof cell.ittPassRate === 'number' && cell.usage?.subject && cell.usage?.grader)) {
-      throw new AssertionFailure('E21b single run report missing ITT primary metric, cellLabels, completionRate or usage buckets', singleReport);
+      throw new AssertionFailure('E21b single run report missing ITT primary metric, cellLabels, loadedSkills, completionRate or usage buckets', singleReport);
     }
     for (const dir of cross) {
       createFrozenRunFixture(dir, 1);
@@ -7805,6 +7983,72 @@ if (process.argv.includes('--version')) {
           blind.includes(value) || anonymous.includes(value)))) {
         throw new AssertionFailure('E22 invalid blind JSON or source disclosure', kind);
       }
+    }
+
+    // E22c1-E22c5: Complete run-dir `compare --criteria` end-to-end (inline text, resume fingerprint binding, file input & directory reject) (2b6539ca5).
+    const beforeSingleTrials = snapshot([path.join(single, 'trials')]);
+    const critInlineText = 'Prefer factual precision CANARY_CRIT_TEXT';
+    const singleCritTextCmp = path.join(single, 'comparisons', 'c-crit-text');
+    fs.rmSync(judgePromptLog, { force: true });
+    const critTextReceipt = devEval('E22c1-compare-criteria-text-e2e', [
+      'compare', single, '--compare-id', 'c-crit-text', '--criteria', critInlineText, '--no-reveal',
+    ], 0, shimEnv);
+    const critTextLog = fs.existsSync(judgePromptLog) ? fs.readFileSync(judgePromptLog, 'utf8') : '';
+    const critTextMatches = critTextLog.split(critInlineText).length - 1;
+    if (critTextReceipt.outputDir !== singleCritTextCmp
+      || !fs.existsSync(path.join(singleCritTextCmp, 'compare.snapshot.json'))
+      || !fs.existsSync(path.join(singleCritTextCmp, 'comparison.json'))
+      || !fs.existsSync(path.join(singleCritTextCmp, 'summary.json'))
+      || !fs.existsSync(path.join(singleCritTextCmp, 'reveal-map.json'))
+      || critTextMatches < 2
+      || JSON.stringify(critTextReceipt).includes('基线对照')) {
+      throw new AssertionFailure('E22c1 compare --criteria inline text did not forward criteria to both judge orders or leaked source labels', {
+        critTextReceipt,
+        critTextMatches,
+      });
+    }
+    const critResumeMismatch = devEval('E22c2-compare-criteria-resume-mismatch', [
+      'compare', single, '--resume', 'c-crit-text', '--criteria', 'Different criteria mismatch', '--dry-run',
+    ], 2, shimEnv);
+    if (critResumeMismatch.code !== 'resumeConfigMismatch') {
+      throw new AssertionFailure('E22c2 compare --resume with changed --criteria must exit 2 resumeConfigMismatch', critResumeMismatch);
+    }
+    const critResumeMatch = devEval('E22c3-compare-criteria-resume-match', [
+      'compare', single, '--resume', 'c-crit-text', '--criteria', critInlineText, '--dry-run',
+    ], 0, shimEnv);
+    if (critResumeMatch.estimatedCalls?.maxJudgeCalls !== 0) {
+      throw new AssertionFailure('E22c3 compare --resume with matching --criteria expected 0 remaining judge calls', critResumeMatch);
+    }
+    const critFilePath = path.join(sandbox.root, 'compare-criteria.txt');
+    const critFileContent = 'File-based rubric criterion CANARY_CRIT_FILE';
+    fs.writeFileSync(critFilePath, critFileContent + '\n', 'utf8');
+    const singleCritFileCmp = path.join(single, 'comparisons', 'c-crit-file');
+    fs.rmSync(judgePromptLog, { force: true });
+    const critFileReceipt = devEval('E22c4-compare-criteria-file-e2e', [
+      'compare', single, '--compare-id', 'c-crit-file', '--criteria', critFilePath, '--no-reveal',
+    ], 0, shimEnv);
+    const critFileLog = fs.existsSync(judgePromptLog) ? fs.readFileSync(judgePromptLog, 'utf8') : '';
+    const critFileMatches = critFileLog.split(critFileContent).length - 1;
+    if (critFileReceipt.outputDir !== singleCritFileCmp
+      || !fs.existsSync(path.join(singleCritFileCmp, 'comparison.json'))
+      || critFileMatches < 2) {
+      throw new AssertionFailure('E22c4 compare --criteria <file> did not read and forward file contents to judge prompts', {
+        critFileReceipt,
+        critFileMatches,
+      });
+    }
+    const critDirPath = path.join(sandbox.root, 'CANARY-CRIT-DIR');
+    fs.mkdirSync(critDirPath, { recursive: true });
+    const critDirRes = execNode('E22c5-compare-criteria-dir-reject', ctx.cliEntry, [
+      'dev', 'eval', 'compare', single, '--compare-id', 'c-crit-dir', '--criteria', critDirPath, '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 2 });
+    const critDirJson = JSON.parse(critDirRes.res.stdout);
+    if (critDirJson.code !== 'invalidArguments'
+      || (critDirRes.res.stdout + critDirRes.res.stderr).includes('CANARY-CRIT-DIR')) {
+      throw new AssertionFailure('E22c5 compare --criteria directory must exit 2 invalidArguments without echoing path canary', critDirJson);
+    }
+    if (beforeSingleTrials !== snapshot([path.join(single, 'trials')])) {
+      throw new AssertionFailure('E22c compare --criteria mutated frozen source trials');
     }
 
     const published = snapshot([singleCmp, cmp]);
@@ -8428,17 +8672,43 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       'plugin', 'install', 'ui-local/cmd-probe', '--scope', 'user', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
 
-    // U04: --locale + config schema presentation projection
+    // U04: --locale + direct configurable projection + config schema presentation projection
     const listZh = execStep('U04a-plugin-list-locale', [
       'plugin', 'list', '--locale', 'zh-CN', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.list' });
-    const probeListItem = listZh.json.data?.items?.find((item) => item.pluginId === 'ui-local/i18n-probe');
+    const listZhItems = listZh.json.data?.items ?? [];
+    const probeListItem = listZhItems.find((item) => item.pluginId === 'ui-local/i18n-probe');
+    const cmdListItem = listZhItems.find((item) => item.pluginId === 'ui-local/cmd-probe');
+    const longDescListItem = listZhItems.find((item) => item.pluginId === 'ui-local/long-desc-probe');
     if (!probeListItem
       || probeListItem.description !== '中文插件说明'
       || probeListItem.interface?.displayName !== '多语言探针'
       || probeListItem.i18n?.resolvedLocale !== 'zh-CN'
-      || probeListItem.i18n?.fallbackUsed !== false) {
-      throw new AssertionFailure('U04a plugin list --locale zh-CN did not resolve localized item metadata', probeListItem);
+      || probeListItem.i18n?.fallbackUsed !== false
+      || probeListItem.configurable !== true
+      || cmdListItem?.configurable !== true
+      || longDescListItem?.configurable !== false) {
+      throw new AssertionFailure('U04a plugin list --locale zh-CN did not resolve localized metadata or direct configurable projection', {
+        probeListItem,
+        cmdListItem,
+        longDescListItem,
+      });
+    }
+    const listDefault = execStep('U04a2a-plugin-list-default-configurable', [
+      'plugin', 'list', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.list' });
+    const defaultItems = listDefault.json.data?.items ?? [];
+    if (defaultItems.find((item) => item.pluginId === 'ui-local/i18n-probe')?.configurable !== true
+      || defaultItems.find((item) => item.pluginId === 'ui-local/long-desc-probe')?.configurable !== false) {
+      throw new AssertionFailure('U04a2a plugin list without --locale did not project configurable boolean', defaultItems);
+    }
+    const listRequested = execStep('U04a2b-plugin-list-requested-no-configurable', [
+      'plugin', 'list', '--requested', '--scope', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.list' });
+    const reqItems = listRequested.json.data?.items ?? [];
+    if (!reqItems.some((item) => item.pluginId === 'ui-local/cmd-probe')
+      || reqItems.some((item) => Object.hasOwn(item, 'configurable'))) {
+      throw new AssertionFailure('U04a2b plugin list --requested must omit configurable', reqItems);
     }
     const schemaZh = execStep('U04b-config-schema-locale-presentation', [
       'plugin', 'config', 'schema', 'ui-local/i18n-probe', '--locale', 'zh-CN', '--json',
@@ -8875,6 +9145,21 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
     }
     steps.push({ id: 'U06d-fs-list-not-found-and-project-resolution', status: 'pass' });
 
+    // U06d1: Loopback HTTP /api/plugins projects configurable directly from CLI plugin list (0965963af)
+    const pluginsApiRes = await fetch(uiSession.url.origin + '/api/plugins?locale=zh-CN', { headers: authHeaders });
+    const pluginsApiJson = await pluginsApiRes.json();
+    const apiPluginItems = pluginsApiJson?.list?.result?.data?.items ?? [];
+    if (pluginsApiRes.status !== 200
+      || apiPluginItems.find((item) => item.pluginId === 'ui-local/i18n-probe')?.configurable !== true
+      || apiPluginItems.find((item) => item.pluginId === 'ui-local/cmd-probe')?.configurable !== true
+      || apiPluginItems.find((item) => item.pluginId === 'ui-local/long-desc-probe')?.configurable !== false) {
+      throw new AssertionFailure('U06d1 GET /api/plugins did not project configurable flags', {
+        status: pluginsApiRes.status,
+        apiPluginItems,
+      });
+    }
+    steps.push({ id: 'U06d1-api-plugins-configurable', status: 'pass' });
+
     // U06d2-U06d4: Loopback HTTP /api/proxy GET & PUT with credential redaction and reset to inherit
     const uiProxySecret = 'aw-verify-ui-proxy-secret-9912';
     const proxyGetRes = await fetch(uiSession.url.origin + '/api/proxy', { headers: authHeaders });
@@ -9139,7 +9424,7 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           const name = chinese ? '多语言探针' : 'I18n Probe';
           const command = chinese ? '命令探针' : 'Command Probe';
           const expectedAction = chinese ? '配置' : 'Configure';
-          // Wait for localized cards and async getPluginDetail configurable probe on cmd-probe.
+          // Wait for localized cards and plugin list direct configurable projection on cmd-probe.
           await runAbAsync(abSession, ['wait', '--fn',
             `(() => {
               const arts = Array.from(document.querySelectorAll('main article'));
