@@ -7,6 +7,7 @@ import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { isProgressReasonCode } from '../output/progress-jsonl.js';
 import { isCommandResult, type CommandResult } from '../output/public-result.js';
 import { resolveCliPackageRoot } from '../utils/paths.js';
+import { isInputPipeTeardown } from '../utils/plugin-scripts.js';
 import { createWindowsJobInvocation, prepareWindowsJobHelper } from '../utils/process-tree.js';
 import { ApiError, record } from './request.js';
 import type { CliReceipt, OperationProgressFrame } from './ui-contract.js';
@@ -50,22 +51,36 @@ function progressLine(line: string, emit: ProgressHandler): void {
 
 const outputLimit = 32 * 1024 * 1024;
 
-export function createAwCliRunner(env: NodeJS.ProcessEnv, force: AbortSignal): AwCliRunner {
+/** @internal Test-only dependency seam. It is not exported from the package entrypoint. */
+interface AwCliRunnerDependencies {
+  platform?: NodeJS.Platform;
+  spawn?: typeof spawn;
+}
+
+export function createAwCliRunner(
+  env: NodeJS.ProcessEnv,
+  force: AbortSignal,
+  dependencies: AwCliRunnerDependencies = {},
+): AwCliRunner {
+  const platform = dependencies.platform ?? process.platform;
+  const spawnImpl = dependencies.spawn ?? spawn;
   const entry = path.join(resolveCliPackageRoot(), 'dist', 'index.js');
   async function runJson<TData extends object>(input: CliInput, onProgress?: ProgressHandler) {
     const args = [entry, ...input.argv, '--json'];
-    const invocation = process.platform === 'win32'
+    const invocation = platform === 'win32'
       ? createWindowsJobInvocation(process.execPath, args, { helperPath: await prepareWindowsJobHelper() })
       : { command: process.execPath, args };
     const { cwd, signal } = input;
     if (signal?.aborted || force.aborted) throw new ApiError('sessionShuttingDown', 503);
-    const child = spawn(invocation.command, invocation.args, {
-      cwd, env, detached: true, shell: false, windowsHide: true, stdio: 'pipe',
+    const hasStdin = input.stdinText !== undefined;
+    const child = spawnImpl(invocation.command, invocation.args, {
+      cwd, env, detached: true, shell: false, windowsHide: true,
+      stdio: [hasStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
     function kill(groupSignal: 'SIGTERM' | 'SIGKILL'): void {
       if (!child.pid) return;
       // Closing the Windows helper closes its kill-on-close Job, including descendants.
-      if (process.platform === 'win32') child.kill('SIGKILL');
+      if (platform === 'win32') child.kill('SIGKILL');
       else {
         try { process.kill(-child.pid, groupSignal); }
         catch (error) {
@@ -87,12 +102,14 @@ export function createAwCliRunner(env: NodeJS.ProcessEnv, force: AbortSignal): A
     let failed = false;
     const failure = () => { failed = true; };
     child.on('error', failure);
-    child.stdin.on('error', (error: NodeJS.ErrnoException) => {
-      // Argument validation can finish before the CLI reads a large patch.
-      if (error.code !== 'EPIPE' && error.code !== 'ERR_STREAM_DESTROYED') failure();
-    });
-    child.stdout.on('error', failure);
-    child.stderr.on('error', failure);
+    const stdin = hasStdin ? child.stdin : null;
+    const handleInputError = (error?: unknown) => {
+      // Argument validation or fast exit can finish before the CLI reads a large patch.
+      if (error !== undefined && error !== null && !isInputPipeTeardown(error)) failure();
+    };
+    stdin?.on('error', handleInputError);
+    child.stdout?.on('error', failure);
+    child.stderr?.on('error', failure);
     // Always drain both pipes. Even an oversized receipt must not interrupt a write.
     const decoder = onProgress && new StringDecoder('utf8');
     let pending = '';
@@ -112,12 +129,24 @@ export function createAwCliRunner(env: NodeJS.ProcessEnv, force: AbortSignal): A
         }
       }
     };
-    child.stdout.on('data', chunk => collect(chunk, true));
-    child.stderr.on('data', chunk => collect(chunk, false));
+    child.stdout?.on('data', chunk => collect(chunk, true));
+    child.stderr?.on('data', chunk => collect(chunk, false));
     const closed = new Promise<number | null>(resolve => child.once('close', resolve));
     const bytes = input.stdinText === undefined ? undefined : Buffer.from(input.stdinText);
     delete input.stdinText;
-    child.stdin.end(bytes, () => bytes?.fill(0));
+    if (stdin && bytes !== undefined) {
+      try {
+        stdin.end(bytes, (error?: unknown) => {
+          bytes.fill(0);
+          handleInputError(error);
+        });
+      } catch (error) {
+        bytes.fill(0);
+        handleInputError(error);
+      }
+    } else {
+      bytes?.fill(0);
+    }
     const exitCode = await closed;
     bytes?.fill(0);
     clearTimeout(timer);
