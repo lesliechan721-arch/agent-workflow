@@ -36,7 +36,7 @@ metadata:
 | `{{aw.command}} ingest --out <feedback-dir> (--stdin \| --file <export.json>) --json` | 校验并只读落盘受控浏览器或离线导出的反馈 JSON |
 | `{{aw.command}} extension export --out <ext-dir> --json` | 导出或原子刷新自包含 Chrome MV3 扩展目录 |
 
-**可选 `--choices` 分流**：当单页需收拢预设子维度偏好，或多候选在总方案之外还需收拢跨方案拼装/方案内子参数偏好时，先读 `references/runtime-and-schema.md` §1.1 的 JSON 结构在当前任务临时目录或 `$TMPDIR` 生成 `choices.json` 并传入 `--choices`（汇总卡自动启用双栏）；无明确子维度时省略以保持零配置单栏。
+**可选 `--choices` 分流**：当单页需收拢预设子维度偏好，或多候选在总方案之外还需收拢跨方案拼装/方案内子参数偏好时，先读 `references/runtime-and-schema.md` §1.1 的 JSON 结构在当前任务临时目录或 `$TMPDIR` 生成 `choices.json` 并传入 `--choices`（汇总卡自动启用双栏）；**多候选模式下凡原型已体现的选项须绑定 `candidateId`（单方案）或 `candidateIds`（多方案共用），指向非首屏区块时补 `anchor`（并确保目标区块具 `data-anchor` / `id` / `a[name]`），仅无原型对应的折中项留空**；无明确子维度时省略以保持零配置单栏。
 
 **未指定 `--out` 时的默认目录**：
 - **反馈目录（`<feedback-dir>`）**：`用户/上游指定路径 → 当前任务临时目录（如 .dev-workflows/<task>/feedback）→ 系统临时目录（$TMPDIR/web-feedback-<slug>）`。勿在项目根目录随手新建未跟踪目录，避免带入含运行态 `token` 的 `session.json`。
