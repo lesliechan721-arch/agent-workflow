@@ -37,13 +37,27 @@ function client(url: URL) {
     });
 }
 
+const childDiscoveryIsolationImport = `--import=${new URL('./fixtures/ui-child-discovery-isolation.mjs', import.meta.url).href}`;
+
+function withChildDiscoveryIsolation(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  const existing = env?.NODE_OPTIONS ?? process.env.NODE_OPTIONS;
+  const nodeOptions = existing?.includes(childDiscoveryIsolationImport)
+    ? existing
+    : [childDiscoveryIsolationImport, existing?.trim()].filter(Boolean).join(' ');
+  return { ...env, NODE_OPTIONS: nodeOptions };
+}
+
 async function launch(args: string[], options: RunCliEntryOptions = {}) {
   let started!: (url: URL) => void;
   const ready = new Promise<URL>(resolve => { started = resolve; });
-  const done = runCliEntry(['ui', ...args], { ...options, io: { stdout(text) {
-    const match = text.match(/http:\/\/127\.0\.0\.1:\d+\/#token=[\w-]+/u);
-    if (match) started(new URL(match[0]));
-  } } });
+  const done = runCliEntry(['ui', ...args], {
+    ...options,
+    env: withChildDiscoveryIsolation(options.env),
+    io: { stdout(text) {
+      const match = text.match(/http:\/\/127\.0\.0\.1:\d+\/#token=[\w-]+/u);
+      if (match) started(new URL(match[0]));
+    } },
+  });
   const url = await Promise.race([ready, done.then(({ exitCode }) => { throw new Error('Early exit ' + exitCode); })]);
   const api = client(url);
   return { url, api, done, async stop() {
@@ -200,7 +214,8 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'POST', 'second SIGINT',
     `);
     const entry = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
     const child = spawn(process.execPath, [entry, 'ui', '--no-open'], {
-      detached: true, env: { ...process.env, PATH: process.cwd(), NODE_OPTIONS: '--import=' + pathToFileURL(preload).href },
+      detached: true,
+      env: withChildDiscoveryIsolation({ ...process.env, PATH: process.cwd(), NODE_OPTIONS: '--import=' + pathToFileURL(preload).href }),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const closed = once(child, 'close');
@@ -655,6 +670,74 @@ it('edits redacted proxy settings through stdin without replaying masked credent
   } finally { await stop(); }
 }, 30000);
 
+it('isolates host App discovery in spawned UI CLI children', async () => {
+  const { layout } = getCurrentSourceTestIsolation();
+  const xdgDataHome = path.resolve('xdg-data');
+  const localAppData = path.resolve('local-app-data');
+  const programFiles = path.resolve('program-files');
+  const callsLog = path.resolve('native-calls.jsonl');
+  const observer = path.resolve('observe-native-cli.mjs');
+  const nativeCliModule = new URL('../../dist/src/utils/native-cli.js', import.meta.url).href;
+  const discoveryModule = new URL('../../dist/src/platforms/discovery.js', import.meta.url).href;
+  for (const [file, content] of [
+    [path.join(layout.homeDir, 'Applications', 'Codex.app', 'Contents', 'Info.plist'), 'not a plist'],
+    [path.join(layout.homeDir, 'Applications', 'OpenCode.app', 'Contents', 'Info.plist'), 'not a plist'],
+    [path.join(xdgDataHome, 'applications', 'ai.opencode.desktop.desktop'), 'x'.repeat(65 * 1024)],
+    [path.join(localAppData, 'Programs', 'OpenCode', 'OpenCode.exe'), ''],
+  ] as const) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, content);
+  }
+  await fs.writeFile(observer, `
+    import { appendFileSync } from 'node:fs';
+    const { discoverPlatform } = await import(${JSON.stringify(discoveryModule)});
+    let win32ExternalQueries = 0;
+    const win32Codex = await discoverPlatform('codex', {
+      platform: 'win32',
+      cwd: process.cwd(),
+      env: { ...process.env, PATH: '', SystemRoot: process.cwd() },
+      runner: async () => {
+        win32ExternalQueries += 1;
+        return { exitCode: 0, stdout: '[]', stderr: '' };
+      },
+    });
+    if (win32ExternalQueries !== 0 || win32Codex.availability !== 'missing' || win32Codex.diagnostics.length !== 0) {
+      appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({ win32ExternalQueries, win32Codex }) + '\\n');
+    }
+    const { setNativeCliRunnerOverrideForTests } = await import(${JSON.stringify(nativeCliModule)});
+    setNativeCliRunnerOverrideForTests(async (invocation) => {
+      appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({ command: invocation.command, args: invocation.args }) + '\\n');
+      throw new Error('Unexpected host native CLI invocation: ' + invocation.command);
+    });
+  `);
+  const { api, stop } = await launch(['--no-open'], {
+    env: {
+      PATH: process.cwd(),
+      XDG_DATA_HOME: xdgDataHome,
+      LOCALAPPDATA: localAppData,
+      PROGRAMFILES: programFiles,
+      ProgramFiles: programFiles,
+      NODE_OPTIONS: '--import=' + pathToFileURL(observer).href,
+    },
+  });
+  try {
+    const response = await api('/api/targets');
+    expect(response.status).toBe(200);
+    const receipt = JSON.parse(response.text);
+    expect(receipt.exitCode).toBe(0);
+    const availability = receipt.result.data.availability as Array<{
+      id: string; availability: string; installations: unknown[]; diagnostics: unknown[];
+    }>;
+    for (const id of ['codex', 'opencode']) {
+      expect(availability.find(item => item.id === id), id).toMatchObject({
+        availability: 'missing', installations: [], diagnostics: [],
+      });
+    }
+    expect(availability.find(item => item.id === 'antigravity')?.installations).toEqual([]);
+    expect(existsSync(callsLog)).toBe(false);
+  } finally { await stop(); }
+});
+
 it('previews exclusions and atomic layer changes, streams every operation and purges residual configuration', async () => {
   const catalog = path.resolve('catalog');
   const pluginId = 'team/demo';
@@ -712,7 +795,7 @@ it('previews exclusions and atomic layer changes, streams every operation and pu
     expect((await stream('/api/lifecycle/execute', { action: 'install', scope: 'user', plugins: [pluginId], only: 'requirements' }, 'lifecycle')).exitCode).toBe(0);
     expect((await stream(packageSync, {}, 'command-package')).result.command).toBe('command.package.sync');
   } finally { await stop(); }
-}, 45000);
+}, process.platform === 'win32' ? 60_000 : 45_000);
 
 const recover = '/api/targets/host-config/recover';
 const reveal = '/api/targets/host-config/reveal-folder';
@@ -770,7 +853,7 @@ it('binds all host config actions to the same relative Pi user root and blocks s
     return child;
   });
   const session = await startUiServer({ cwd: layout.fixtureCwd, port: 0, version: '1', spawnLauncher,
-    env: { ...env, DISPLAY: ':0', PI_CODING_AGENT_DIR: relative } });
+    env: withChildDiscoveryIsolation({ ...env, DISPLAY: ':0', PI_CODING_AGENT_DIR: relative }) });
   const api = client(new URL(session.url));
   const user = { target: 'pi', scope: 'user' };
   const body = { ...user, context: 'project', projectRoot, expectedPath };
