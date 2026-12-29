@@ -3,7 +3,7 @@
   "kind": "aw-plugin-requirements",
   "plugin": {
     "name": "aw-skill-eval-runner",
-    "version": "0.1.0-beta.30"
+    "version": "0.1.0-beta.31"
   },
   "requiredCapabilities": [
     "aw.cli-output.v2",
@@ -11,6 +11,7 @@
     "aw.plugin-manifest.v4",
     "aw.plugin-skills.v1",
     "aw.portable-skills.v1",
+    "aw.skill-eval.v10",
     "aw.skill-eval.v4",
     "aw.skill-eval.v5",
     "aw.skill-eval.v6",
@@ -18,5 +19,5 @@
     "aw.skill-eval.v8",
     "aw.skill-eval.v9"
   ],
-  "digest": "sha256:a5f71a26c202f33a2897b8af93524caa50d83c5d924f7236a57b5460d30ed148"
+  "digest": "sha256:dea02fdfc19ea8dbc8fe5787fe896dae5d84ee5441b729e5c23d2057ebcd59b2"
 }

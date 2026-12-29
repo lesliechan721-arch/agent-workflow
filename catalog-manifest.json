@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.181",
+  "catalogVersion": "0.1.0-beta.182",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "4d4ff700d2fe74353c0a7a41a5eb102e346f060c"
+    "sourceHead": "b922023042dea6899d4a4f471b410554902987da"
   },
   "entries": [
     {
@@ -518,7 +518,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.30",
+      "version": "0.1.0-beta.31",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -528,6 +528,7 @@
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1",
+            "aw.skill-eval.v10",
             "aw.skill-eval.v4",
             "aw.skill-eval.v5",
             "aw.skill-eval.v6",
@@ -537,9 +538,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:0564927b114e563e1cd5e73edd1c54ab59618b46e97b42d5297f056f91b30156",
-      "manifestDigest": "sha256:7ee990692b6bb9d7c891bec7477be39bc8c7aa9d946da11edc75dee1a5548186",
-      "contentDigest": "sha256:5a5aa4a164697baaf57571344240395977c02c8317c4f9d785fd7024cd2f8894"
+      "artifactDigest": "sha256:77c9d3bff08f294fcaf45fc48ec0b6791e8aed574fe215d2c042ff449682f639",
+      "manifestDigest": "sha256:64e6d3958a150178b31bbc7e1c0b980c3b9fd10df841e16d5dff4837e2aa3235",
+      "contentDigest": "sha256:c62bb9fffe0e52c252f9c65c22b04225a53719c7814b77d3dfb54109941f60c5"
     },
     {
       "name": "browser-use",

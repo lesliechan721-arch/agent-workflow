@@ -8,15 +8,17 @@
 
 - **最小合法结构**：
   - 根对象含 `schemaVersion: "aw.eval-suite.v1"`、`suite: { id, title?, targetSkill?, targetTier?, defaults? }` 与非空 `cases[]`（`suite.id` 与 `case.id` 均禁止含 `:`）；
-  - 每条用例最少需 `id`、`prompt` 与至少含 1 条 `required: true` 检查的 `checks[]`；
+  - 每题必填 `id`、`prompt` 和 `checks[]`。每项检查必填题内唯一的 `id`、判别键 `kind` 和该类型要求的字段。`required` 默认为 `true`，每题至少保留 1 条 `required: true` 检查。
   - 按需补充 `title`、`split`（`train` / `validation` / `regression` / `capability` / `sanity`）、`tags`、`applicableVariants`、`workspace`（`files` / `fixtureDir` / `setupCommands` / `pathPrepend` / `git`）、`interaction`（`single-turn` / `scripted` / `simulated-user`，默认 `maxTurns: 6`）、`stopPolicy`、`gradingPolicy` 与 `auditNotes`。
 - **显式调用（`explicitSkill`）与指令注入**：需要显式调用时，将单个便携名写入 `explicitSkill`（`/^[a-z0-9][a-z0-9-]*$/`），`prompt` 只写任务。对应 Skill 已物化且驱动具备 `explicitSkillInjection: "native-prefix"` 时，首轮自动加上 Codex `$name`、Pi `/skill:name`、Claude `/name` 或 `acp/agy` `/name`（与正文空格分隔、已有前缀不重复）；`acp/opencode`、`acp/copilot`、`acp/custom` 不支持原生显式前缀，预演会以 `explicitSkillUnsupported` 阻断。`trigger-loaded` 看真实加载证据，含经工作区路径与正文核验的 Pi/Codex 原生展开与 `acp/agy` 运行期加载。
 - **可选 `workspace.git`**：`{ defaultBranch?, commits, staged?, unstaged? }`，默认分支 `main`。`commits` 为非空 `{ message, files?, delete? }[]`，消息非空。冻结静态文件与 setup 结果作为首提交基底，每次先删除 `delete` 列出的文件，再写 `files`，最后暂存 `staged`、再写 `unstaged`。三个文件映射均以安全相对路径为键、文本为值，禁止 `.git`、宿主保留目录、链接与路径穿越。建仓只在临时沙箱执行，预演不计外部副作用。
+- **可选单题超时**按 `case.timeoutMs` > `suite.defaults.timeoutMs` > `plan.timeoutMs` > `300000` 取值，各层均限 `1..2_147_483_647` 整数毫秒。每次 Trial 的对话、压缩、模拟用户和实时命令检查共享总时限，每项 `judge-rubric` 评判单独复用该时长。
 - **多轮交互模式（`interaction`）**：
-  - `scripted`（`replies[]`）：每步支持纯字符串、单条件 `{ matchPattern?, reply }` 或条件分支 `{ branches: [{ matchPattern, reply }, ...], defaultReply? }`（`branches` 非空、每项 `matchPattern` 为合法非空正则且 `reply` 非空；同一步禁止同时声明 `branches` 与 `reply`/`matchPattern`）。每轮助手以 `completed` 结束且未达 `maxTurns` 时按序首命中发送其 `reply`，全未命中发 `defaultReply` 或正常结束；`trajectory.jsonl` 的 `user_turn` 记 `source: "scripted"` 与 `branchIndex`（命中下标或 `"default"`）。
+  - `scripted` 的非空 `replies[]` 可编排回复和显式压缩。回复写非空字符串、`{ matchPattern?, reply }` 或 `{ branches: [{ matchPattern, reply }, ...], defaultReply? }`。分支数组非空，与同一步的 `reply` / `matchPattern` 互斥。正则须合法且非空，回复须非空。助手以 `completed` 结束且未达 `maxTurns` 时，按序发送首个命中分支的回复，未命中则发 `defaultReply` 或结束。`trajectory.jsonl` 的 `user_turn` 记 `source: "scripted"`，分支回复另记 `branchIndex`（命中下标或 `"default"`）。
+  - 仅 `scripted` 可插入独立步骤 `{ action: "compact" }`，须用默认的 `turn-complete` 停止策略。禁止连续压缩或以压缩结尾，紧接的一步必须是非空字符串、无条件 `{ reply }` 或带 `defaultReply` 的分支。压缩不占对话轮，`maxTurns` 须覆盖首轮至最后一次压缩后的回复。未执行压缩、无法确认完成或缺少后续对话均判 Trial 出错。
   - `simulated-user`：`{ mode: "simulated-user", persona, goal, stopCondition, maxTurns? }`，三项文本必填非空，`maxTurns` 按 `case ?? suite.defaults ?? 6` 解析且须为 `2..20` 正整数；仅在助手当轮以 `completed` 结束且当前轮次 `< maxTurns` 时由受控模拟用户返回结构化 `{ action: "reply" | "stop", reply?, reason }`（返 `"stop"` 记 `user_simulator_stop` 正常收尾，回复记 `user_turn` 与脱敏 `simulatorReason`）。`branches`、`defaultReply` 与 `simulated-user` 字段均计入 `caseExecutionDigest`。
 - **可选目标档位（`suite.targetTier`）**：取值为 `"fast"` / `"standard"` / `"strong"` / `"frontier"`；**不参与 `caseExecutionDigest` 或 `gradingDigest` 计算**，为既有套件补标档位不会破坏已有 `<runDir>` 的离线重评对齐。
-- **全局寻址与双摘要**：用例唯一键为 `suiteId::caseId`；校验时分别计算 `caseExecutionDigest`（绑定 `prompt`、`explicitSkill`、`workspace` 含 `fixtureDir`/`pathPrepend`/`git`、`setupCommands`、`interaction`、`stopPolicy` 与生效默认值）与 `gradingDigest`（绑定 `checks` 含 `expectedFile` 实际内容哈希与 `gradingPolicy`）。
+- **全局寻址与双摘要**：用例唯一键为 `suiteId::caseId`；校验时分别计算 `caseExecutionDigest`（绑定 `prompt`、`explicitSkill`、`workspace` 含 `fixtureDir`/`pathPrepend`/`git`、`setupCommands`、`interaction`、`stopPolicy`、`timeoutMs` 与生效默认值）与 `gradingDigest`（绑定 `checks` 含 `expectedFile` 实际内容哈希与 `gradingPolicy`）。
 - **9 类检查与确定性告警**：
   - 8 类机械检查：`git-state`、`file-exact`、`file-diff-scope`（支持 `unchanged: true` 测可写环境主动零写入，或 `allowedPaths`）、`file-match`、`json-assert`、`command`（声明 `runOnFrozenSnapshot: true` 可离线重放）、`trigger-loaded`（单 Skill 或 `expectedLoadedSkills`）与 `tool-trace`。
   - `git-state` 须同时声明 `workspace.git` 并至少指定 `headUnchanged`、`branch`、`clean`、非空 `preservePaths` 或正整数 `maxWorktrees` 之一；离线重评读冻结 `git-state.json`，缺证或畸形记 `unscored`（`missingGitStateEvidence`）。
@@ -26,12 +28,12 @@
 
 ## 2. 用户预设（`aw.eval-config.v1`）、写预设命令与代理语法
 
-- **统一代理参数语法**：`driver[/preset]:model[@effort]`。`driver` 限 `codex` / `pi` / `claude` / `acp`；`preset` 限 `agy` / `opencode` / `copilot` / `custom`（裸 `acp` 等价 `acp/agy`）；`model` 非空且不以 `-` 开头；`effort` 按最后一个 `@` 拆分且须匹配 `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`（模型 ID 本身含 `@` 时在 JSON 中使用结构化 `{ model, effort }`）。
+- **命令行代理简写**为 `driver[/preset]:model[@effort]`。`driver` 限 `codex` / `pi` / `claude` / `acp`，仅 `acp` 可选 `agy`（默认）/ `opencode` / `copilot` / `custom`。`model` 非空，不含空白或控制字符且不以 `-` 开头。`effort` 按最后一个 `@` 拆分且须匹配 `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`。模型 ID 本身含 `@` 时，在 JSON 代理对象中分开填 `model` 与 `effort`。
 - **预设白名单与分档字段（`aw.eval-config.v1`）**：仅允许顶层键 `schemaVersion: "aw.eval-config.v1"`、`defaultJudge?`（引用 `judges` 具名 key 或内联配置代理）、`judges?`、`pricingOverrides?`（按模型覆写每百万 Token 美元单价）与 `targets?`（含 `materializationPlatform`、`agent`、`label?`、`default?`、`tiers?`）。
   - `materializationPlatform` / `--platform`（封闭 8 平台枚举）：`codex` / `claude` / `antigravity` / `opencode` / `pi` / `copilot` / `grok` / `generic`（`acp/agy` 通常对应 `antigravity` 或 `generic`）。
   - `targets.<name>.tiers?`：可选非空无重复分档数组（`"fast"` / `"standard"` / `"strong"` / `"frontier"`）；**`judges` 严禁增加 `tiers`**，评判器与被测档位彻底解耦。
   - `targets.<name>.default?`：单档展开时，若该档命中预设中存在 `default: true`，则仅展开全部 `default: true` 项；否则展开该档全部命中项（保持配置顺序）。跨档允许并存 `default: true`。
-  - 配置代理仅允许 `driver`、`model`、`effort?` 与 `acpPreset`（限 `"agy"` / `"opencode"` / `"copilot"`），严禁 `custom`、`acpCommand`、`extraArgs`、`allowUnrestrictedJudge`、`allowPartial`、`isolation` 降级、自动授权阈值及任何凭据特征键名或值（命中报 `sensitiveConfigRejected` 或 `invalidConfig`）。
+  - 预设代理必填 `driver` 和 `model`，另可填 `effort`，ACP 可选 `acpPreset`（限 `"agy"` / `"opencode"` / `"copilot"`）。严禁 `custom`、`acpCommand`、`extraArgs`、`allowUnrestrictedJudge`、`allowPartial`、`isolation` 降级、自动授权阈值及任何凭据特征键名或值（命中报 `sensitiveConfigRejected` 或 `invalidConfig`）。
 - **受控写预设命令（仅用户明确要求保存、修改或删除预设时调用）**：`run` / `regrade` / `compare` / `report` / `cases` / `drivers` / `doctor` / `runs` 对用户配置严格只读；仅下列原子写命令允许修改配置文件：
 
 ```bash
@@ -70,7 +72,10 @@ aw dev eval config unset default-judge [--config <file>] [--json]
   - `{ kind: "aw-plugins", plugins: { "<plugin>": { /* 非敏感覆盖或 {} */ } }, scope?, targetSkill?, ablateSkills?, runtimeMode?, workspaceRoot? }`（非 `offline-export` 的常驻指令经模板根 `.aw-instructions.md` 单独传入被测 Codex、Pi、Claude 或 `acp/agy` 会话，不进工作树；`runtimeMode` 支持 `static` / `executable-aw-home` / `offline-export`）。
   - `ablateSkills` / `--ablate-skill` 只移除指定 Skill，保留插件级 `extensions.instructions`。要连同常驻规则消融单 Skill 插件，从 `plugins` 移除并核对依赖闭包。
   - Codex 权限投影保存在模板根 `.aw-codex-rules/`，仅可写被测 Codex 会话加载至临时 `$CODEX_HOME/rules/`；只读、评判、盲评与模拟用户均不注入。
-- `targets[]` 支持内联 `{ id, label?, materializationPlatform, agent, isolation?, judge? }` 或引用 `{ ref, id?, label?, isolation?, judge? }`。`judge` 可填代理对象、代理规格或评判预设名，仅写计划，不写全局目标预设。运行按 `--judge` > `check.judge` > `targets[].judge` > `grader.defaultJudge` > `config.defaultJudge` 取值。目标裁判展开后随计划冻结，用 `--target` 或 `--tier` 重选目标时原目标覆写失效。
+- `targets[]` 支持内联 `{ id, label?, materializationPlatform, agent, isolation?, judge? }` 或引用 `{ ref, id?, label?, isolation?, judge? }`。
+  - 内联 `agent` 必须是 JSON 对象，如 `{"driver":"codex"}`，不能填第 2 节的命令行字符串。通常仅 `driver` 必填，可选 `model`、`effort` 和数组 `extraArgs`（每项须为非空字符串）。仅 ACP 可填 `acpPreset` 和 `acpCommand`。指定 `acpCommand`（非空字符串数组）即选用 `custom`，显式设 `"acpPreset": "custom"` 时必填该数组。
+  - `judge` 可填代理对象、代理规格或评判预设名，仅写计划，不写全局目标预设。运行按 `--judge` > `check.judge` > `targets[].judge` > `grader.defaultJudge` > `config.defaultJudge` 取值。目标裁判展开后随计划冻结，用 `--target` 或 `--tier` 重选目标时原目标覆写失效。
+- **显式压缩预演**。选型时可按需用 `drivers inspect` 核对 `explicitCompaction`，Codex、Claude、Pi 为 `native`，全部 ACP 为 `unsupported`。在 `run --dry-run --json` 中核对每个适用组合和活跃压缩用例均有 `kind: "compaction"` 的 `capabilityChecks[]` 记录，遇 `compactionUnsupported` 即阻断。将 `estimatedCalls.maxCompactionCalls` 单列核对，已计入 `maxEngineInvocations`，不占 `maxSubjectTurns`。
 - **5 级确定性目标展开优先级（零运行期动态选型、零借档回退）**：先按 `plan.filter` 筛选活跃用例与活跃套件，再按序取唯一来源：① CLI `--target <name>...`（`cli-target`）> ② CLI `--tier <tier>`（`cli-tier`）> ③ `plan.targets`（`plan-targets`）> ④ `plan.targetTier`（`plan-tier`）> ⑤ 活跃套件 `suite.targetTier`（`suite-tier`：0 个报 `missingTargets`，≥2 种报 `tierConflict`）。单档展开 0 命中直接报 `unknownTierTarget`（退出 `2`）；命中中含 `default: true` 仅取默认项，否则取全部命中项。
 - **非阻断档位错配提醒（`targetTierMismatch`）**：按生效目标与活跃套件 `suite.targetTier` 对照发射非阻断告警，并在 `humanSummary` 提示。
 - **模拟用户配置（`userSimulator` / `--user-simulator`）**：复用 `config.judges` 安全预设池，优先级 `--user-simulator` > `plan.userSimulator`；活跃用例含 `simulated-user` 而缺模拟器时预演阻断 `missingUserSimulator`、`run` 退出 `2`。展开终值冻结于 `<runDir>/plan.snapshot.json`，费用单独分账为 `usage.userSimulator`。
