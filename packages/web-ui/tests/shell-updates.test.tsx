@@ -4,9 +4,12 @@ import { App } from '../src/App.tsx';
 import { ApiClientError, createApiClient, type ApiClient } from '../src/api/apiClient.ts';
 import { AddProjectModal } from '../src/features/projects/AddProjectModal.tsx';
 import { OperationProgressModal } from '../src/features/lifecycle/OperationProgressModal.tsx';
-import type { OperationProgressFrame } from '../src/types.ts';
+import type { CliInstallMethod, CliUpdateApplyData, CliUpdateCheckData, OperationProgressFrame, UiCliUpgradeState } from '../src/types.ts';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  history.replaceState(null, '');
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -24,7 +27,7 @@ const frame: OperationProgressFrame = {
 const project = { projectRoot: '/demo', label: 'demo', pinned: false, lastOpenedAt: '', addedVia: 'manual' as const, availability: 'ready' as const };
 const snapshot = (activeProjectRoot: string | null) => ({
   uiState: { schemaVersion: 1 as const, locale: 'zh-CN' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot },
-  projects: [project], activeProjectRoot, cwd: '/demo', cli: { version: '1', capabilities: [] },
+  projects: [project], activeProjectRoot, cwd: '/demo', cli: { version: '1', capabilities: [], upgradeState: { kind: 'none' as const } },
 });
 const sources = ['origin', 'a', 'b', 'off'].map((id) => ({
   sourceId: id, active: { snapshotDigest: 'old' }, configuration: { id, type: 'git' as const, autoCheck: id === 'off' ? false : undefined },
@@ -129,29 +132,23 @@ it('uses native folder selection, keeps a cancelled value, reports conflicts and
     .mockResolvedValueOnce({ status: 'cancelled' })
     .mockRejectedValueOnce(new ApiClientError(409, 'pickerInProgress'))
     .mockResolvedValueOnce({ status: 'unavailable', reason: 'noDesktopDialogTool' });
-  const listFs = vi.fn(async () => ({ parentPath: '/', directories: ['sub'], isRepository: true }));
-  const apiClient = { ...shell(), pickDirectory, listFs };
+  const apiClient = { ...shell(), pickDirectory };
   render(<AddProjectModal open initialDir="/" locale="zh-CN" apiClient={apiClient} onClose={vi.fn()} onProjectAdded={vi.fn()} />);
   const choose = screen.getByRole('button', { name: '选择文件夹…' });
   fireEvent.click(choose);
   await screen.findByDisplayValue('/demo');
   await act(async () => { fireEvent.click(choose); });
   expect(screen.getByDisplayValue('/demo')).toBeTruthy();
-  expect(listFs).not.toHaveBeenCalled();
   fireEvent.click(choose);
   await screen.findByText(/已有.*选择/);
   fireEvent.click(choose);
-  const sub = await screen.findByRole('button', { name: 'sub' });
-  expect(sub).toBeTruthy();
-  expect(screen.getByRole('textbox')).toBeTruthy();
+  await screen.findByText(/请直接输入路径/);
+  expect(document.activeElement).toBe(screen.getByDisplayValue('/demo'));
 
-  // Native selection after browsing must invalidate the previous directory listing.
   pickDirectory.mockResolvedValueOnce({ status: 'selected', path: '/other', isRepository: false });
   fireEvent.click(choose);
   const path = await screen.findByDisplayValue('/other');
-  fireEvent.change(path, { target: { value: '/edited' } });
-  expect(screen.queryByRole('button', { name: 'sub' })).toBeNull();
-  expect(screen.queryByRole('button', { name: '选择当前文件夹' })).toBeNull();
+  expect(screen.getByText(/未找到仓库标记/)).toBeTruthy();
   fireEvent.change(path, { target: { value: '' } });
   expect(screen.getByRole('textbox')).toBe(path);
 });
@@ -549,4 +546,261 @@ it('does not reopen the startup attention dialog if dismissed right after commit
   } finally {
     observer.disconnect();
   }
+});
+
+const displayCommand = 'pnpm add -g @lesliechan721/aw@1.2.0';
+const globalInstall: CliInstallMethod = {
+  kind: 'pnpm-global', upgradable: true, packageRoot: '/pnpm/node_modules/@lesliechan721/aw',
+  globalRoot: '/pnpm/node_modules', displayCommand,
+};
+const available: CliUpdateCheckData = {
+  schemaVersion: 1, currentVersion: '1.0.0', runningServerVersion: '1.0.0',
+  requestedChannel: 'auto', effectiveChannel: 'latest', latestVersion: '1.2.0',
+  updateAvailable: true, availableTags: { latest: '1.2.0' }, checkedAt: '2026-12-29T00:00:00Z',
+  installMethod: globalInstall, preferences: { autoUpdate: false }, fromCache: false,
+  restartRequired: false, upgradeState: { kind: 'none' },
+};
+const automatic = { ...available, preferences: { autoUpdate: true } };
+const installed: CliUpdateApplyData = {
+  schemaVersion: 1, previousVersion: '1.0.0', targetVersion: '1.2.0', installedVersion: '1.2.0',
+  effectiveChannel: 'latest', upgraded: true, dryRun: false, installMethod: globalInstall,
+  restartRequired: true, confirmation: { required: true, provided: true, effects: [] },
+};
+const completed = { kind: 'restart-required', runningVersion: '1.0.0', installedVersion: '1.2.0' } as const;
+const restart = '已升级至 v1.2.0，重启控制台生效';
+const uncertain = 'CLI 升级结果未确认，请停止控制台后核对版本或按指引手动复装';
+
+function cliShell(check = available, upgradeState: UiCliUpgradeState = { kind: 'none' }) {
+  const client = shell();
+  client.checkSource.mockImplementation(async () => remote('a'));
+  return {
+    ...client,
+    getBootstrap: async () => ({ ...snapshot('/demo'), cli: { version: '1.0.0', capabilities: [], upgradeState } }),
+    getCliUpdate: vi.fn<ApiClient['getCliUpdate']>(async () => receipt(check)),
+    executeCliUpdate: vi.fn<ApiClient['executeCliUpdate']>(async () => receipt(installed)),
+    updateCliUpdatePreferences: vi.fn<ApiClient['updateCliUpdatePreferences']>(async ({ autoUpdate }) =>
+      receipt({ schemaVersion: 1 as const, autoUpdate, ...safe })),
+    shutdownSession: vi.fn(async () => ({ accepted: true, waitingForWrite: false })),
+  };
+}
+
+async function openVersion() {
+  const sidebar = within(await screen.findByRole('complementary'));
+  fireEvent.click(sidebar.getByRole('button', { name: /v1\.0\.0/ }));
+  return within(await screen.findByRole('dialog', { name: 'CLI 版本与升级' }));
+}
+
+it('dismisses only the CLI banner and saves auto updates without installing on toggle or recheck', async () => {
+  const api = cliShell();
+  api.getCliUpdate.mockResolvedValueOnce(receipt(available)).mockResolvedValue(receipt(automatic));
+  render(<App apiClient={api} initialToken="cli-toggle" />);
+  await screen.findByRole('complementary');
+  const main = within(screen.getByRole('main'));
+  expect(await main.findByText(/CLI 新版本 v1.2.0 可用/)).toBeTruthy();
+  fireEvent.click(main.getByRole('button', { name: '关闭升级提醒' }));
+  const dialog = await openVersion();
+  expect(dialog.getByText('v1.0.0')).toBeTruthy();
+  expect(dialog.getByText('v1.2.0')).toBeTruthy();
+  expect(dialog.getByText(/pnpm 全局安装/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole('switch', { name: '自动升级', checked: false }));
+  await dialog.findByRole('switch', { checked: true });
+  expect(api.updateCliUpdatePreferences.mock.calls[0][0]).toEqual({ autoUpdate: true });
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: '重新检查' })));
+  fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
+  expect(api.getCliUpdate).toHaveBeenCalledTimes(2);
+  expect(main.queryByText(/CLI 新版本/)).toBeNull();
+  expect(api.executeCliUpdate).not.toHaveBeenCalled();
+});
+
+it('keeps offline preferences available and only shows localized check diagnostics', async () => {
+  const api = cliShell();
+  const offline = receipt({ ...automatic, availableTags: {}, latestVersion: null, updateAvailable: false, checkedAt: null });
+  api.getCliUpdate.mockResolvedValueOnce({ exitCode: 1, result: { ...offline.result, status: 'failed',
+    diagnostics: [{ code: 'cliUpdateRegistryUnavailable', severity: 'error', message: 'raw secret' }] } });
+  render(<App apiClient={api} initialToken="cli-offline" />);
+  const dialog = await openVersion();
+  expect(await dialog.findByText(/无法检查 CLI 更新/)).toBeTruthy();
+  expect(dialog.queryByText(/raw secret/)).toBeNull();
+  fireEvent.click(dialog.getByRole('switch', { name: '自动升级', checked: true }));
+  await dialog.findByRole('switch', { checked: false });
+  expect(api.updateCliUpdatePreferences.mock.calls[0][0]).toEqual({ autoUpdate: false });
+  fireEvent.click(dialog.getByRole('button', { name: '重新检查' }));
+  await dialog.findByRole('button', { name: '立即升级' });
+  expect(api.executeCliUpdate).not.toHaveBeenCalled();
+});
+
+it('streams CLI progress in one non-dismissible dialog, then lets the user stop the console', async () => {
+  const api = cliShell();
+  const done = deferred<void>();
+  let emit!: (row: OperationProgressFrame) => void;
+  const step: OperationProgressFrame = { protocol: 'aw.progress.v1', operationId: 'upgrade',
+    operationKind: 'cli-update', event: 'progress', stage: 'preflight', status: 'running' };
+  api.executeCliUpdate.mockImplementation(async (_, _signal, progress) => {
+    emit = progress!;
+    emit(step);
+    await done.promise;
+    return receipt(installed);
+  });
+  render(<App apiClient={api} initialToken="cli-manual" />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看升级' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'CLI 版本与升级' }));
+  fireEvent.click(dialog.getByRole('button', { name: '立即升级' }));
+  expect(api.executeCliUpdate.mock.calls[0][0]).toEqual({ trigger: 'manual' });
+  expect(dialog.getByRole('button', { name: '关闭' }).matches(':disabled')).toBe(true);
+  expect(dialog.getByText('检查环境')).toBeTruthy();
+  act(() => { emit({ ...step, status: 'done' }); emit({ ...step, stage: 'install' }); });
+  expect(dialog.getByRole('progressbar')).toBeTruthy();
+  expect(dialog.getByText('安装 CLI 更新')).toBeTruthy();
+  act(() => { emit({ ...step, stage: 'install', status: 'done' }); emit({ ...step, stage: 'verify', status: 'done' }); });
+  expect(dialog.getByText('正在核对结果…')).toBeTruthy();
+  await act(async () => done.resolve());
+  expect(dialog.getByText(restart)).toBeTruthy();
+  expect(api.shutdownSession).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
+  expect(within(screen.getByRole('main')).getByText(restart)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '停止当前控制台' }));
+  await screen.findByText('AW 本地控制台已退出');
+  expect(api.shutdownSession).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { kind: 'ephemeral', reason: 'npxOrDlxCache', displayCommand },
+  { kind: 'unsupported', reason: 'prefixMismatch', displayCommand },
+  { kind: 'dev-workspace', reason: 'workspaceCheckout', displayCommand: null },
+] as const)('guides $kind users without running the installer', async method => {
+  const api = cliShell({ ...automatic, installMethod: { ...method, packageRoot: '/demo', upgradable: false } });
+  render(<App apiClient={api} initialToken="cli-degraded" />);
+  const dialog = await openVersion();
+  expect(dialog.queryByRole('button', { name: '立即升级' })).toBeNull();
+  if (method.kind === 'dev-workspace') {
+    expect(dialog.getByText(/pnpm build/)).toBeTruthy();
+    expect(dialog.queryByRole('button', { name: '复制命令' })).toBeNull();
+  } else {
+    expect(dialog.getByText(displayCommand)).toBeTruthy();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      await act(async () => fireEvent.click(dialog.getByRole('button', { name: '复制命令' })));
+      expect(writeText).toHaveBeenCalledWith(displayCommand);
+    } finally {
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  }
+  expect(api.executeCliUpdate).not.toHaveBeenCalled();
+});
+
+it('reports an uncertain install with the actual recovery command and never declares success', async () => {
+  const api = cliShell();
+  const command = 'pnpm add -g @lesliechan721/aw@1.2.1';
+  const partial = receipt({ ...installed, targetVersion: '1.2.1', upgraded: false, installedVersion: null,
+    restartRequired: false, installMethod: { ...globalInstall, displayCommand: command } });
+  api.executeCliUpdate.mockResolvedValue({ exitCode: 4, result: { ...partial.result, status: 'partial' } });
+  render(<App apiClient={api} initialToken="cli-partial" />);
+  const dialog = await openVersion();
+  fireEvent.click(await dialog.findByRole('button', { name: '立即升级' }));
+  await dialog.findByText(uncertain);
+  expect(dialog.getByText(command)).toBeTruthy();
+  expect(dialog.queryByText(/已升级至/)).toBeNull();
+  expect(dialog.getByRole('button', { name: '停止当前控制台' })).toBeTruthy();
+});
+
+it('rechecks a disconnected update without replaying the write', async () => {
+  const api = cliShell();
+  api.executeCliUpdate.mockRejectedValue(new ApiClientError(0, 'streamDisconnected'));
+  render(<App apiClient={api} initialToken="cli-stream" />);
+  const dialog = await openVersion();
+  fireEvent.click(await dialog.findByRole('button', { name: '立即升级' }));
+  await dialog.findByText(/连接中断，未收到最终结果/);
+  expect(dialog.queryByRole('button', { name: '立即升级' })).toBeNull();
+  api.getCliUpdate.mockResolvedValue(receipt({ ...available, upgradeState: completed, restartRequired: true,
+    updateAvailable: false, currentVersion: '1.2.0', latestVersion: null }));
+  fireEvent.click(dialog.getByRole('button', { name: '刷新核对状态' }));
+  await dialog.findByText(restart);
+  expect(api.executeCliUpdate).toHaveBeenCalledOnce();
+});
+
+it.each([completed, { kind: 'uncertain', targetVersion: '', runningVersion: '1.0.0' }] as const)(
+  'recovers $kind from bootstrap even when checking fails after reload', async state => {
+    const api = cliShell(automatic, state);
+    api.getCliUpdate.mockRejectedValue(new Error('offline'));
+    render(<App apiClient={api} initialToken="cli-refresh" />);
+    const message = state.kind === 'uncertain' ? uncertain : restart;
+    expect(await screen.findByText(message)).toBeTruthy();
+    const dialog = await openVersion();
+    expect(dialog.getByText(message)).toBeTruthy();
+    expect(dialog.queryByText('v')).toBeNull();
+    expect(dialog.queryByRole('button', { name: '立即升级' })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: '停止当前控制台' }));
+    await waitFor(() => expect(api.shutdownSession).toHaveBeenCalledOnce());
+    expect(api.executeCliUpdate).not.toHaveBeenCalled();
+  },
+);
+
+it('attempts an idle automatic update once and returns to a reminder on conflict', async () => {
+  const api = cliShell(automatic);
+  api.executeCliUpdate.mockRejectedValue(new ApiClientError(409, 'writeInProgress'));
+  const first = render(<App apiClient={api} initialToken="cli-auto" />);
+  await waitFor(() => expect(api.executeCliUpdate).toHaveBeenCalledOnce());
+  expect(api.executeCliUpdate.mock.calls[0][0]).toEqual({ trigger: 'auto' });
+  await screen.findByRole('button', { name: '查看升级' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  first.unmount();
+  render(<App apiClient={api} initialToken="cli-auto" />);
+  await screen.findByRole('button', { name: '查看升级' });
+  await waitFor(() => expect(api.checkSource).toHaveBeenCalledTimes(6));
+  expect(api.executeCliUpdate).toHaveBeenCalledOnce();
+});
+
+it.each(['startup', 'cli', 'add-project'])('checks the live %s dialog before dispatching automatic updates', async modal => {
+  const api = cliShell(automatic);
+  const check = deferred<void>();
+  api.getCliUpdate.mockImplementation(async () => { await check.promise; return receipt(automatic); });
+  if (modal === 'startup') api.getPlugins.mockResolvedValue(overview(true));
+  render(<App apiClient={api} initialToken={'cli-block-' + modal} />);
+  if (modal === 'cli') await openVersion();
+  if (modal === 'add-project') fireEvent.click(await screen.findByRole('button', { name: '添加项目' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  await act(async () => check.resolve());
+  expect(api.executeCliUpdate).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole('button', { name: modal === 'startup' ? '稍后处理' : '关闭' }));
+  await screen.findByRole('button', { name: '查看升级' });
+  expect(api.executeCliUpdate).not.toHaveBeenCalled();
+});
+
+it('protects a dirty config from automatic installation and from stopping after an external upgrade', async () => {
+  const api = cliShell();
+  const check = deferred<void>();
+  api.getCliUpdate.mockImplementationOnce(async () => { await check.promise; return receipt(automatic); });
+  const apiClient: ApiClient = {
+    ...api,
+    getPluginDetail: async () => ({
+      show: receipt({ ...overview(false).list.result.data.items[0], config: { available: true } }),
+      status: overview(false).status, commands: [],
+    }),
+    getPluginConfig: async () => ({
+      schema: receipt({ fields: { endpoint: { type: 'string', title: 'Endpoint' } } }),
+      get: receipt({ fields: [{ key: 'endpoint', valueState: 'configured', effectiveValue: 'old',
+        sourceLayer: 'common', storedSourceLayer: 'common', canUnset: true }] }),
+    }),
+  };
+  render(<App apiClient={apiClient} initialToken="cli-draft" />);
+  fireEvent.click(await screen.findByText('Demo Plugin'));
+  fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
+  fireEvent.change(await screen.findByLabelText('Endpoint'), { target: { value: 'draft' } });
+  await act(async () => check.resolve());
+  expect(api.executeCliUpdate).not.toHaveBeenCalled();
+  const dialog = await openVersion();
+  api.getCliUpdate.mockResolvedValue(receipt({ ...automatic, currentVersion: '1.2.0', updateAvailable: false,
+    latestVersion: null, restartRequired: true, upgradeState: completed }));
+  fireEvent.click(dialog.getByRole('button', { name: '重新检查' }));
+  fireEvent.click(await dialog.findByRole('button', { name: '停止当前控制台' }));
+  expect(await screen.findByRole('dialog', { name: '配置有未保存的修改' })).toBeTruthy();
+  expect(api.shutdownSession).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '留在此页' }));
+  expect(screen.getByDisplayValue('draft')).toBeTruthy();
+  fireEvent.click(within(screen.getByRole('main')).getByRole('button', { name: '停止当前控制台' }));
+  fireEvent.click(await screen.findByRole('button', { name: '放弃修改并继续' }));
+  await waitFor(() => expect(api.shutdownSession).toHaveBeenCalledOnce());
 });

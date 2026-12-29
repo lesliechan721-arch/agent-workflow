@@ -5,43 +5,43 @@ import { Icon } from '../../components/Icons.tsx';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
 import type { ContextQuery, UiLocale } from '../../types.ts';
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
-import { computeAddableLayers, probeUnprobedPluginLayers, type ConfigurableLayers } from './profileEditorModel.ts';
-import { formatLayerLabel } from './profileHelpers.ts';
+import { probeUnprobedPluginLayers, type AddLayerTarget, type ConfigurableLayers } from './profileEditorModel.ts';
+import { formatLayerLabel, makeLayerKey } from './profileHelpers.ts';
 import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import styles from './ProfilesView.module.css';
 
 interface Props {
-  open: boolean;
+  target: AddLayerTarget;
   saving: boolean;
   locale: UiLocale;
   apiClient: ApiClient;
   contextQuery: ContextQuery;
   pluginSummaries: readonly PluginSummaryView[];
   includedLayers: readonly string[];
-  configurableLayersByPlugin: ConfigurableLayers;
+  remaining: ConfigurableLayers;
   onLayersDiscovered: (updates: ConfigurableLayers) => void;
   onAddLayer: (key: string) => void;
   onClose: () => void;
 }
 
 export function ProfileAddLayerModal({
-  open, saving, locale, apiClient, contextQuery, pluginSummaries, includedLayers,
-  configurableLayersByPlugin, onLayersDiscovered, onAddLayer, onClose,
+  target, saving, locale, apiClient, contextQuery, pluginSummaries, includedLayers,
+  remaining, onLayersDiscovered, onAddLayer, onClose,
 }: Props): ReactElement {
   const pm = getProfileMessages(locale);
-  const [loading, setLoading] = useState(false);
+  const candidates = useMemo(() => target.kind === 'add-plugin' ? pluginSummaries
+    : pluginSummaries.filter(s => s.item.pluginId === target.pluginId), [target, pluginSummaries]);
+  const [selectedId, setSelectedId] = useState(target.kind === 'add-agent' ? target.pluginId : null);
+  const [loading, setLoading] = useState(true);
   const [probeNonce, setProbeNonce] = useState(0);
   const [unverifiedPlugins, setUnverifiedPlugins] = useState<string[]>([]);
   const [degradedCommonPluginIds, setDegradedCommonPluginIds] = useState<ReadonlySet<string>>(() => new Set());
-  // Read latest cache and callback via refs so landing results never restarts the probe.
-  const knownLayers = useRef(configurableLayersByPlugin);
-  knownLayers.current = configurableLayersByPlugin;
-  const onLayersDiscoveredRef = useRef(onLayersDiscovered);
-  onLayersDiscoveredRef.current = onLayersDiscovered;
+  // Cache updates must not restart the probe or clear a partial failure.
+  const knownLayers = useRef(remaining);
+  knownLayers.current = remaining;
 
   useEffect(() => {
-    if (!open) return;
-    const unprobed = pluginSummaries.filter(s => !knownLayers.current.has(s.item.pluginId));
+    const unprobed = candidates.filter(s => !knownLayers.current.has(s.item.pluginId));
     setLoading(unprobed.length > 0);
     setUnverifiedPlugins([]);
     setDegradedCommonPluginIds(new Set());
@@ -49,25 +49,35 @@ export function ProfileAddLayerModal({
 
     const controller = new AbortController();
     const { signal } = controller;
-    void probeUnprobedPluginLayers(unprobed, { apiClient, contextQuery, locale, signal }).then(result => {
+    // Let a cancelled mount (including StrictMode replay) abort before issuing CLI requests.
+    void (async () => {
+      await Promise.resolve();
+      const result = await probeUnprobedPluginLayers(unprobed, { apiClient, contextQuery, locale, signal });
       if (signal.aborted) return;
-      if (result.updates.size) onLayersDiscoveredRef.current(result.updates);
+      if (result.updates.size) onLayersDiscovered(result.updates);
       setDegradedCommonPluginIds(result.degradedCommonIds);
       setUnverifiedPlugins(result.unverifiedPluginNames);
       setLoading(false);
-    });
+    })();
     return () => controller.abort();
-  }, [open, probeNonce, pluginSummaries, apiClient, contextQuery, locale]);
+  }, [probeNonce, candidates, apiClient, contextQuery, locale, onLayersDiscovered]);
 
-  const addableLayers = useMemo(
-    () => computeAddableLayers(includedLayers, pluginSummaries, configurableLayersByPlugin, degradedCommonPluginIds),
-    [includedLayers, pluginSummaries, configurableLayersByPlugin, degradedCommonPluginIds],
-  );
+  const options = candidates.map(({ item: { pluginId }, displayName }) => {
+    const verified = remaining.get(pluginId);
+    const offerCommon = degradedCommonPluginIds.has(pluginId) && !includedLayers.includes(makeLayerKey(pluginId, 'common'));
+    const directLayer = verified?.length === 1 ? verified[0] : undefined;
+    return { pluginId, displayName, directLayer, layers: verified ?? (offerCommon ? ['common' as const] : []) };
+  });
+  const selected = options.find(option => option.pluginId === selectedId);
+  const available = options.filter(option => option.layers.length);
+  const title = target.kind === 'add-agent' && selected
+    ? formatProfileMessage(pm.editorAddAgent, { plugin: selected.displayName })
+    : pm.editorRailAddLayer;
 
   return (
     <ModalDialog
-      open={open}
-      title={pm.editorAddLayerTitle}
+      open
+      title={title}
       closeLabel={pm.close}
       onClose={onClose}
       footer={
@@ -76,7 +86,15 @@ export function ProfileAddLayerModal({
         </button>
       }
     >
-      <p className="modal-copy">{pm.editorAddLayerDesc}</p>
+      {selected && target.kind === 'add-plugin' && (
+        <button type="button" className="btn btn-quiet" onClick={() => setSelectedId(null)}>
+          {pm.editorChoosePlugin}
+        </button>
+      )}
+      <p className="modal-copy" aria-live="polite">
+        {target.kind === 'add-agent' ? pm.editorChooseLayer
+          : selected ? `${selected.displayName} › ${pm.editorChooseLayer}` : pm.editorChoosePlugin}
+      </p>
       {loading ? (
         <p className="modal-copy">{pm.editorAddLayerLoading}</p>
       ) : (
@@ -105,24 +123,28 @@ export function ProfileAddLayerModal({
               </div>
             </div>
           ) : null}
-          {addableLayers.length === 0 ? (
-            unverifiedPlugins.length === 0 ? (
-              <p className="modal-copy">{pm.editorAddLayerEmpty}</p>
-            ) : null
+          {(selected ? selected.layers.length : available.length) === 0 ? (
+            unverifiedPlugins.length === 0 && <p className="modal-copy">{pm.editorAddLayerEmpty}</p>
           ) : (
-            <div className={styles.pickList}>
-              {addableLayers.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={styles.pickItem}
-                  disabled={saving}
-                  onClick={() => onAddLayer(item.key)}
-                >
-                  <span className={styles.pickItemTitle}>
-                    {item.displayName} · {formatLayerLabel(item.layer, locale)}
-                  </span>
-                  <span className={styles.pickItemAction}>{pm.editorAddLayerBtn}</span>
+            <div className={styles.addChoices}>
+              {selected ? selected.layers.map(layer => (
+                <button key={layer} type="button" className={styles.addChoice} disabled={saving}
+                  aria-label={formatLayerLabel(layer, locale)}
+                  onClick={() => onAddLayer(makeLayerKey(selected.pluginId, layer))}>
+                  <span>{formatLayerLabel(layer, locale)}</span>
+                  <span className={styles.choiceAction}>{pm.editorAddLayerBtn}</span>
+                </button>
+              )) : available.map(({ pluginId, displayName, directLayer }) => (
+                <button key={pluginId} type="button" className={styles.addChoice} disabled={saving}
+                  aria-label={displayName}
+                  onClick={() => {
+                    if (directLayer) onAddLayer(makeLayerKey(pluginId, directLayer));
+                    else setSelectedId(pluginId);
+                  }}>
+                  <span>{displayName}</span>
+                  {directLayer
+                    ? <span className={styles.choiceAction}>{formatLayerLabel(directLayer, locale)}</span>
+                    : <Icon name="chevronRight" size="sm" />}
                 </button>
               ))}
             </div>

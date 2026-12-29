@@ -27,7 +27,8 @@ function ProjectForm({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function submit(path: string, via: 'browse' | 'manual'): Promise<void> {
+  async function submit(): Promise<void> {
+    const { path, via } = selection;
     if (submitting || !path.trim()) return;
     setSubmitting(true);
     setError(null);
@@ -51,13 +52,13 @@ function ProjectForm({
       <p className="modal-copy">{m.addProjectDesc}</p>
       <form id={formId} onSubmit={(e) => {
         e.preventDefault();
-        void submit(selection.path, selection.via);
+        void submit();
       }}>
         <FolderPickerField apiClient={apiClient} initialDir={initialDir} locale={locale}
           value={selection.path} disabled={submitting} onChange={(path, via) => {
             setSelection({ path, via });
             setError(null);
-          }} onUseCurrent={(path) => void submit(path, 'browse')} />
+          }} />
         {error && <p className="inline-error" role="alert">{folderError(error, locale)}</p>}
       </form>
     </ModalDialog>

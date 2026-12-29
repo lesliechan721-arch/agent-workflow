@@ -109,7 +109,7 @@ it('rechecks exact roots without merging a retired nested project into its paren
       .toMatchObject({ activeProjectRoot: null, uiState: { activeProjectRoot: null } });
     expect(JSON.parse((await api('/api/ui-state', 'PATCH', { activeProjectRoot: root })).text).activeProjectRoot).toBe(root);
     const listing = await api('/api/fs/list?path=' + encodeURIComponent(root));
-    expect(JSON.parse(listing.text)).toMatchObject({ parentPath: parent, isRepository: true, directories: ['.git', 'src'] });
+    expect(listing).toMatchObject({ status: 404, text: '{"code":"notFound"}' });
     expect(listing.text).not.toContain('private.txt');
     expect(listing.text).not.toContain('ui-hidden-file-value');
     for (const [input, code] of [[file, 'notADirectory'], [file + 'x', 'pathNotFound'], [process.cwd(), 'projectRootUnavailable']]) {
@@ -938,3 +938,255 @@ it('streams host config recovery and drains the guarded project write during shu
     await done;
   }
 }, 20000);
+
+const updatePath = '/api/cli-update';
+const executeUpdate = updatePath + '/execute';
+const updatePreferences = updatePath + '/preferences';
+
+it('validates CLI update inputs and persists preferences even after an offline check and blocked upgrade', async () => {
+  const { api, stop } = await launch(['--no-open'], { env: { npm_config_registry: 'invalid' } });
+  try {
+    const invalid = { status: 400, text: '{"code":"invalidRequest"}' };
+    expect(await api(updatePath + '?channel=dev')).toMatchObject(invalid);
+    expect(await api(updatePath + '?channel=auto&channel=beta')).toMatchObject(invalid);
+    expect(await api(updatePreferences, 'PUT', { autoUpdate: 'on' })).toMatchObject(invalid);
+    expect(await api(executeUpdate, 'POST', { trigger: 'other' }, ndjson)).toMatchObject(invalid);
+    expect(await api(executeUpdate, 'POST', { channel: '--help' }, ndjson)).toMatchObject(invalid);
+    expect(await api(executeUpdate, 'POST', { yes: false }, ndjson)).toMatchObject(invalid);
+    const { cli } = JSON.parse((await api('/api/bootstrap')).text);
+    expect(cli.upgradeState).toEqual({ kind: 'none' });
+    const check = await api(updatePath + '?channel=beta');
+    expect(JSON.parse(check.text)).toMatchObject({ exitCode: 1, result: { command: 'self.update.check', status: 'failed',
+      diagnostics: [{ code: 'cliUpdateRegistryInvalid' }], data: { requestedChannel: 'beta', runningServerVersion: cli.version,
+        restartRequired: false, upgradeState: { kind: 'none' }, preferences: { autoUpdate: false } } } });
+    const apply = await api(executeUpdate, 'POST', { trigger: 'manual' }, ndjson);
+    expect(JSON.parse(apply.text.trim().split('\n').at(-1)!)).toMatchObject({ event: 'result', receipt: { exitCode: 3,
+      result: { command: 'self.update.apply', status: 'blocked', diagnostics: [{ code: 'devWorkspaceNotUpgradable' }] } } });
+    for (const autoUpdate of [true, false]) {
+      expect(JSON.parse((await api(updatePreferences, 'PUT', { autoUpdate })).text)).toMatchObject({
+        exitCode: 0, result: { command: 'self.update.config', status: 'success', data: { schemaVersion: 1, autoUpdate } },
+      });
+    }
+  } finally { await stop(); }
+});
+
+it('promotes an externally changed CLI version and serves restart state without another CLI check', async () => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const session = await startUiServer({ env: withChildDiscoveryIsolation({ ...env, npm_config_registry: 'invalid' }),
+    cwd: layout.fixtureCwd, version: '0.0.0', port: 0 });
+  const api = client(new URL(session.url));
+  try {
+    const first = await api(updatePath);
+    expect(first.status).toBe(200);
+    const { currentVersion, upgradeState, restartRequired } = JSON.parse(first.text).result.data;
+    expect(restartRequired).toBe(true);
+    expect(upgradeState).toEqual({ kind: 'restart-required', runningVersion: '0.0.0', installedVersion: currentVersion });
+    expect(JSON.parse((await api('/api/bootstrap')).text).cli.upgradeState).toEqual(upgradeState);
+    expect(await api(updatePreferences, 'PUT', { autoUpdate: false })).toMatchObject({ status: 409, text: '{"code":"cliRestartRequired"}' });
+    expect(JSON.parse((await api(updatePath)).text)).toMatchObject({ exitCode: 0, result: { status: 'success',
+      data: { runningServerVersion: '0.0.0', currentVersion, upgradeState, preferences: { autoUpdate: false } } } });
+  } finally {
+    await api('/api/session/shutdown', 'POST');
+    expect(await session.closed).toBe(0);
+  }
+});
+
+it('protects an externally upgraded CLI even when its preferences are unreadable', async () => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const config = path.join(layout.awHomeDir, 'cli-update-config.json');
+  const original = '{"schemaVersion":2,"autoUpdate":true}';
+  await fs.mkdir(layout.awHomeDir, { recursive: true });
+  await fs.writeFile(config, original);
+  const session = await startUiServer({ env: withChildDiscoveryIsolation({ ...env, npm_config_registry: 'invalid' }),
+    cwd: layout.fixtureCwd, version: '0.0.0', port: 0 });
+  const api = client(new URL(session.url));
+  try {
+    const check = JSON.parse((await api(updatePath + '?channel=beta')).text);
+    expect(check).toMatchObject({ exitCode: 1, result: { status: 'failed', diagnostics: [{ code: 'cliUpdateConfigInvalid' }],
+      data: { currentVersion: expect.any(String), requestedChannel: 'beta', installMethod: { kind: 'dev-workspace' },
+        restartRequired: true, upgradeState: { kind: 'restart-required', runningVersion: '0.0.0' } } } });
+    const { currentVersion, upgradeState } = check.result.data;
+    expect(upgradeState.installedVersion).toBe(currentVersion);
+    expect(JSON.parse((await api('/api/bootstrap')).text).cli.upgradeState).toEqual(upgradeState);
+    expect(await api('/api/ui-state', 'PATCH', { locale: 'en' })).toMatchObject({ status: 409, text: '{"code":"cliRestartRequired"}' });
+    expect(existsSync(path.join(layout.awHomeDir, 'ui-state.json'))).toBe(false);
+    expect(await fs.readFile(config, 'utf8')).toBe(original);
+  } finally {
+    await api('/api/session/shutdown', 'POST');
+    await session.closed;
+  }
+});
+
+// Exercise actual detached children, including a failed sibling of a still-running plugin read.
+const upgradePreload = `
+  import fs from 'node:fs';
+  import { setTimeout as wait } from 'node:timers/promises';
+  const args = process.argv.slice(2);
+  setTimeout(() => process.exit(99), 20000).unref();
+  if (args[0] === 'plugin' && args[1] === 'list') process.exit(1);
+  if (args[0] === 'source' || args[0] === 'plugin') {
+    process.on('SIGTERM', async () => {
+      fs.writeFileSync('stopping-' + args[0], '');
+      while (!fs.existsSync('release-reads')) await wait(10);
+      process.exit(143);
+    });
+    fs.writeFileSync('reader-' + args[0], String(process.pid));
+    await wait(18000);
+  }
+  if (args[0] === 'self' && args[2] === 'apply') {
+    fs.writeFileSync('writer', JSON.stringify({ pid: process.pid, args }));
+    const operationId = 'upgrade';
+    console.error(JSON.stringify({ protocol: 'aw.progress.v1', event: 'progress', operationId,
+      operationKind: 'cli-update', stage: 'install', status: 'running' }));
+    while (!fs.existsSync('release-write')) await wait(10);
+    const outcome = process.env.OUTCOME;
+    if (outcome === 'crash') process.exit(1);
+    const upgraded = outcome === 'success';
+    const partial = outcome === 'partial';
+    const external = outcome === 'external' || outcome === 'external-blocked' || outcome === 'external-failed';
+    const status = partial ? 'partial' : outcome === 'external-blocked' ? 'blocked' : outcome === 'external-failed' ? 'failed' : 'success';
+    const exit = partial ? 4 : outcome === 'external-blocked' ? 3 : outcome === 'external-failed' ? 1 : 0;
+    const targetVersion = outcome === 'noop' ? '1.0.0' : '2.0.0';
+    const installMethod = { kind: 'npm-global', packageRoot: process.cwd(), globalRoot: process.cwd(),
+      upgradable: true, displayCommand: 'npm install -g @lesliechan721/aw@2.0.0' };
+    const data = { schemaVersion: 1, operationId, previousVersion: '1.0.0', targetVersion, effectiveChannel: 'latest',
+      installedVersion: upgraded || external ? targetVersion : partial ? null : '1.0.0', upgraded, dryRun: false, installMethod,
+      restartRequired: upgraded, confirmation: { required: outcome !== 'noop', provided: true, effects: [] } };
+    const diagnostics = partial ? [{ severity: 'error', code: 'cliUpdateUnverified', message: 'Check aw --version.' }]
+      : outcome === 'external-blocked' ? [{ severity: 'error', code: 'autoUpdateDisabled', message: 'Auto updates disabled.' }]
+      : outcome === 'external-failed' ? [{ severity: 'error', code: 'cliUpdateRegistryUnavailable', message: 'Offline.' }] : [];
+    console.log(JSON.stringify({ schemaVersion: 2, command: 'self.update.apply', status,
+      data, diagnostics, nextActions: partial ? [{ kind: 'manual', message: installMethod.displayCommand }] : [] }));
+    process.exit(exit);
+  }
+`;
+
+it.skipIf(process.platform === 'win32').each(['success', 'partial', 'crash', 'noop', 'external', 'external-blocked', 'external-failed'])(
+  'isolates a CLI upgrade, streams progress and restores the %s state on refresh', async outcome => {
+    const preload = path.resolve('upgrade.mjs');
+    await fs.writeFile(preload, upgradePreload);
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const session = await startUiServer({ cwd: layout.fixtureCwd, port: 0, version: '1.0.0',
+      env: { ...env, OUTCOME: outcome, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href, npm_config_registry: 'invalid' } });
+    const api = client(new URL(session.url));
+    const write = () => api(executeUpdate, 'POST', { channel: 'latest', trigger: 'auto' }, ndjson);
+    try {
+      expect(JSON.parse((await api(updatePreferences, 'PUT', { autoUpdate: true })).text).result?.data.autoUpdate).toBe(true);
+      if (outcome === 'success') {
+        // A slow upload has entered a read route but has no child yet. It cannot hold up maintenance.
+        const url = new URL(session.url);
+        const upload = request(new URL('/api/sources/slow/check', url), { method: 'POST', headers: {
+          Authorization: 'Bearer ' + url.hash.slice(7), Expect: '100-continue', 'Content-Length': '2',
+        }, signal: AbortSignal.timeout(6000) });
+        const ready = once(upload, 'continue');
+        const response = once(upload, 'response');
+        void response.catch(() => {});
+        upload.write('{');
+        await ready;
+        const plugins = api('/api/plugins');
+        const source = api('/api/sources/team/check', 'POST');
+        await vi.waitFor(() => expect(existsSync('reader-plugin') && existsSync('reader-source')).toBe(true), { timeout: 4000 });
+        const applying = write();
+        await vi.waitFor(() => expect(existsSync('stopping-plugin') && existsSync('stopping-source')).toBe(true), { timeout: 4000 });
+        expect(existsSync('writer')).toBe(false);
+        expect(await api('/api/bootstrap')).toMatchObject({ status: 409, text: '{"code":"cliUpgradeInProgress"}' });
+        await fs.writeFile('release-reads', '');
+        await Promise.all([plugins, source]);
+        await vi.waitFor(() => expect(existsSync('writer')).toBe(true), { timeout: 4000 });
+        const [aborted] = await response;
+        aborted.resume();
+        expect(aborted.statusCode).toBe(503);
+        upload.destroy();
+        expect(JSON.parse(await fs.readFile('writer', 'utf8')).args).toEqual([
+          'self', 'update', 'apply', '--channel', 'latest', '--auto', '--yes', '--progress-jsonl', '--json',
+        ]);
+        for (const result of [await api(updatePath), await api('/api/unknown'), await write(), await api('/api/ui-state', 'PATCH', {})]) {
+          expect(result).toMatchObject({ status: 409, text: '{"code":"cliUpgradeInProgress"}' });
+        }
+        await fs.writeFile('release-write', '');
+        const stream = await applying;
+        expect(stream.headers['content-type']).toContain('application/x-ndjson');
+        expect(stream.text.trim().split('\n').map(line => JSON.parse(line))).toMatchObject([
+          { event: 'progress', operationKind: 'cli-update', stage: 'install', operationId: 'upgrade' },
+          { event: 'result', receipt: { exitCode: 0, result: { data: { upgraded: true, operationId: 'upgrade' } } } },
+        ]);
+      } else {
+        await fs.writeFile('release-write', '');
+        const stream = await write();
+        const terminal = JSON.parse(stream.text.trim().split('\n').at(-1)!);
+        if (outcome === 'crash') expect(terminal).toMatchObject({ event: 'error', status: 502 });
+        else {
+          const expectedExit = outcome === 'partial' ? 4 : outcome === 'external-blocked' ? 3 : outcome === 'external-failed' ? 1 : 0;
+          expect(terminal).toMatchObject({ event: 'result', receipt: { exitCode: expectedExit } });
+        }
+      }
+      const bootstrap = async () => JSON.parse((await api('/api/bootstrap')).text).cli.upgradeState;
+      if (outcome === 'noop') {
+        expect(await bootstrap()).toEqual({ kind: 'none' });
+        expect((await api('/api/ui-state', 'PATCH', { locale: 'en' })).status).toBe(200);
+        return;
+      }
+      const isExternal = outcome === 'external' || outcome === 'external-blocked' || outcome === 'external-failed';
+      if (isExternal) {
+        expect(await api('/api/ui-state', 'PATCH', { locale: 'en' })).toMatchObject({ status: 409, text: '{"code":"cliRestartRequired"}' });
+        expect(existsSync(path.join(layout.awHomeDir, 'ui-state.json'))).toBe(false);
+      }
+      const expected = outcome === 'success' || isExternal
+        ? { kind: 'restart-required', runningVersion: '1.0.0', installedVersion: '2.0.0' }
+        : { kind: 'uncertain', runningVersion: '1.0.0', targetVersion: outcome === 'partial' ? '2.0.0' : expect.any(String) };
+      expect(await bootstrap()).toEqual(expected);
+      expect(await bootstrap()).toEqual(expected);
+      const check = JSON.parse((await api(updatePath)).text);
+      expect(check).toMatchObject({ exitCode: 0, result: { data: { runningServerVersion: '1.0.0', restartRequired: true,
+        upgradeState: expected, preferences: { autoUpdate: true } } } });
+      if (outcome === 'partial') expect(check.result.data.installMethod.displayCommand).toContain('@2.0.0');
+      for (const result of [await write(), await api(updatePreferences, 'PUT', { autoUpdate: false }),
+        await api('/api/ui-state', 'PATCH', {}), await api('/api/targets', 'POST', {})]) {
+        expect(result).toMatchObject({ status: 409, text: '{"code":"cliRestartRequired"}' });
+      }
+    } finally {
+      await fs.writeFile('release-reads', '');
+      await fs.writeFile('release-write', '');
+      await api('/api/session/shutdown', 'POST');
+      await session.closed;
+    }
+  });
+
+it.skipIf(process.platform === 'win32').each(['SIGINT', 'second SIGINT', 'POST'])(
+  'waits for a CLI upgrade on shutdown and respects %s', async mode => {
+    const preload = path.resolve('upgrade.mjs');
+    await fs.writeFile(preload, upgradePreload);
+    const entry = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
+    const child = spawn(process.execPath, [entry, 'ui', '--no-open'], {
+      detached: true, env: { ...process.env, OUTCOME: 'success', NODE_OPTIONS: '--import=' + pathToFileURL(preload).href },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const closed = once(child, 'close');
+    let stdout = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    try {
+      await vi.waitFor(() => expect(stdout).toContain('#token='), { timeout: 4000 });
+      const api = client(new URL(stdout.match(/http:\/\/127\.0\.0\.1:\d+\/#token=[\w-]+/u)![0]));
+      const applying = api(executeUpdate, 'POST', {}, ndjson);
+      void applying.catch(() => {});
+      await vi.waitFor(() => expect(existsSync('writer')).toBe(true), { timeout: 3000 });
+      if (mode === 'POST') expect(JSON.parse((await api('/api/session/shutdown', 'POST')).text)).toEqual({ accepted: true, waitingForWrite: true });
+      else process.kill(-child.pid!, 'SIGINT');
+      await vi.waitFor(async () => expect(await api('/api/bootstrap')).toMatchObject({ status: 503, text: '{"code":"sessionShuttingDown"}' }));
+      const { pid } = JSON.parse(await fs.readFile('writer', 'utf8'));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      if (mode === 'second SIGINT') {
+        process.kill(-child.pid!, 'SIGINT');
+        expect(await closed).toEqual([130, null]);
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+      } else {
+        await fs.writeFile('release-write', '');
+        expect(JSON.parse((await applying).text.trim().split('\n').at(-1)!)).toMatchObject({ event: 'result', receipt: { exitCode: 0 } });
+        expect(await closed).toEqual([0, null]);
+      }
+    } finally {
+      await fs.writeFile('release-write', '');
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await closed;
+    }
+  });

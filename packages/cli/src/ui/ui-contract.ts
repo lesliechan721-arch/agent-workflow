@@ -47,13 +47,8 @@ export interface BootstrapResponse extends UiStateSnapshot {
   cli: {
     version: string;
     capabilities: readonly string[];
+    upgradeState: UiCliUpgradeState;
   };
-}
-
-export interface FsListResponse {
-  directories: string[];
-  parentPath: string;
-  isRepository: boolean;
 }
 
 export type PickDirectoryResult =
@@ -802,12 +797,94 @@ export interface ConfigProfileApplyData {
   confirmation?: Confirmation | null;
 }
 
+export type CliUpdateChannel = 'auto' | 'latest' | 'beta';
+
+export type CliInstallMethod =
+  | {
+      kind: 'npm-global' | 'pnpm-global' | 'yarn-global' | 'bun-global';
+      upgradable: true;
+      packageRoot: string;
+      globalRoot: string;
+      displayCommand: string;
+    }
+  | {
+      kind: 'dev-workspace';
+      upgradable: false;
+      packageRoot: string;
+      reason: 'workspaceCheckout';
+      displayCommand: null;
+    }
+  | {
+      kind: 'ephemeral';
+      upgradable: false;
+      packageRoot: string;
+      reason: 'npxOrDlxCache';
+      displayCommand: string;
+    }
+  | {
+      kind: 'unsupported';
+      upgradable: false;
+      packageRoot: string;
+      reason: 'unknownInstaller' | 'notWritable' | 'packageManagerMissing' | 'prefixMismatch';
+      displayCommand: string;
+    };
+
+export type UiCliUpgradeState =
+  | { kind: 'none' }
+  | { kind: 'restart-required'; runningVersion: string; installedVersion: string }
+  | { kind: 'uncertain'; runningVersion: string; targetVersion: string };
+
+export interface CliUpdatePreferencesRequest {
+  autoUpdate: boolean;
+}
+
+export type CliUpdatePreferencesData =
+  | (CliUpdatePreferencesRequest & { schemaVersion: 1; confirmation: Confirmation })
+  | { schemaVersion?: never; autoUpdate?: never; confirmation: null };
+
+export interface CliUpdateExecuteRequest {
+  channel?: CliUpdateChannel;
+  trigger?: 'manual' | 'auto';
+}
+
+export interface CliUpdateCheckData {
+  schemaVersion: 1;
+  currentVersion: string;
+  effectiveChannel: 'latest' | 'beta';
+  requestedChannel: CliUpdateChannel;
+  latestVersion: string | null;
+  availableTags: { latest?: string; beta?: string };
+  updateAvailable: boolean;
+  installMethod: CliInstallMethod;
+  preferences: CliUpdatePreferencesRequest;
+  checkedAt: string | null;
+  fromCache: boolean;
+  cacheMiss?: boolean;
+  /** 由 aw ui 服务端在透传时结合 cliUpgradeState 与启动版本统一注入（installed !== running 即需重启） */
+  runningServerVersion?: string;
+  restartRequired?: boolean;
+  upgradeState?: UiCliUpgradeState;
+}
+
+export interface CliUpdateApplyData {
+  schemaVersion: 1;
+  previousVersion: string;
+  targetVersion: string | null;
+  installedVersion: string | null;
+  effectiveChannel: 'latest' | 'beta';
+  upgraded: boolean;
+  dryRun: boolean;
+  installMethod: CliInstallMethod;
+  restartRequired: boolean;
+  confirmation: Confirmation | null;
+}
+
 export interface OperationProgressFrame {
   protocol: 'aw.progress.v1';
   event: 'progress';
   operationId: string;
-  operationKind: 'lifecycle' | 'source' | 'config' | 'profile' | 'target' | 'command-package';
-  stage: 'preflight' | 'source-sync' | 'config-write' | 'deliver' | 'cleanup' | 'verify';
+  operationKind: 'lifecycle' | 'source' | 'config' | 'profile' | 'target' | 'command-package' | 'cli-update';
+  stage: 'preflight' | 'source-sync' | 'config-write' | 'deliver' | 'cleanup' | 'install' | 'verify';
   pluginId?: string;
   target?: PlatformTarget;
   status: 'pending' | 'running' | 'verifying' | 'done' | 'failed' | 'blocked' | 'skipped';

@@ -1,6 +1,8 @@
 import type { ReactElement } from 'react';
 
 export type IconName =
+  | 'terminal'
+  | 'upgrade'
   | 'more'
   | 'branch'
   | 'review'
@@ -13,7 +15,6 @@ export type IconName =
   | 'sources'
   | 'globe'
   | 'folder'
-  | 'folderUp'
   | 'plus'
   | 'close'
   | 'quit'
@@ -75,6 +76,10 @@ export function Icon({ name, size = 'md', className }: IconProps): ReactElement 
 
 function renderPaths(name: IconName): ReactElement {
   switch (name) {
+    case 'terminal':
+      return <path d="m4 6 6 6-6 6m9 0h7" />;
+    case 'upgrade':
+      return <path d="M12 16V3m-6 6 6-6 6 6M4 16v5h16v-5" />;
     case 'more':
       return <path d="M4 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0 M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0 M18 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0" />;
     case 'branch':
@@ -140,14 +145,6 @@ function renderPaths(name: IconName): ReactElement {
       );
     case 'folder':
       return <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />;
-    case 'folderUp':
-      return (
-        <>
-          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
-          <path d="M12 15v-4" />
-          <path d="m9.5 13 2.5-2.5 2.5 2.5" />
-        </>
-      );
     case 'plus':
       return (
         <>

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ApiClientError, createApiClient, type ApiClient } from '../src/api/apiClient.ts';
+import { createApiClient, type ApiClient } from '../src/api/apiClient.ts';
 import { OperationProgressModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationProgressModal.tsx';
 import { SourcesView } from '../src/features/sources/SourcesView.tsx';
 import type { SourceStatusEntry } from '../src/types.ts';
@@ -195,36 +195,14 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     expect(screen.getByRole('dialog').textContent).toContain('/private/source');
   });
 
-  it.each(['pathNotFound', 'notADirectory'])('browses cwd after %s while keeping the stale source path editable', async code => {
-    const listFs = vi.fn<ApiClient['listFs']>()
-      .mockRejectedValueOnce(new ApiClientError(400, code))
-      .mockResolvedValue({ directories: ['child'], parentPath: '/', isRepository: false });
-    const getBootstrap = vi.fn<ApiClient['getBootstrap']>().mockResolvedValue({
-      cwd: '/workspace', cli: { version: '1', capabilities: [] }, activeProjectRoot: null, projects: [],
-      uiState: { schemaVersion: 1, locale: 'zh-CN', onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
-    });
-    render(<SourcesView locale="zh-CN" loading={false}
-      apiClient={{ ...createApiClient({ getToken: () => null }), listFs, getBootstrap }}
-      sources={[{ sourceId: 'local', configuration: { id: 'local', path: '/old', type: 'path' } }]}
-      commands={[]} onCopyText={vi.fn()} onRequestSourceMutation={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
-    fireEvent.click(screen.getByRole('button', { name: '手动输入路径' }));
-    const child = await screen.findByRole('button', { name: 'child' });
-    expect(screen.getByDisplayValue('/old')).toBeTruthy();
-    expect(listFs).toHaveBeenCalledWith(undefined, expect.any(AbortSignal));
-    fireEvent.click(child);
-    await waitFor(() => expect(listFs).toHaveBeenCalledWith('/workspace/child', expect.any(AbortSignal)));
-  });
-
-  it('picks a non-repository on add and falls back to a browsable folder on edit with command guidance', async () => {
+  it('picks a non-repository on add and keeps the path editable on edit with command guidance', async () => {
     const pickDirectory = vi.fn()
       .mockResolvedValueOnce({ status: 'selected', path: '/local', isRepository: false })
       .mockResolvedValueOnce({ status: 'unavailable', reason: 'noDesktopDialogTool' });
-    const listFs = vi.fn(async () => ({ directories: ['child'], parentPath: '/', isRepository: false }));
     const onRequestSourceMutation = vi.fn();
     const onCopyText = vi.fn();
     render(<SourcesView locale="zh-CN" loading={false}
-      apiClient={{ ...createApiClient({ getToken: () => null }), pickDirectory, listFs }}
+      apiClient={{ ...createApiClient({ getToken: () => null }), pickDirectory }}
       sources={[{ sourceId: 'local', configuration: { id: 'local', path: '/old', type: 'path' } }]}
       commands={[{ id: 'local.status', command: 'aw source status local --json', category: 'inspect',
         params: { sourceId: 'local' }, titleKey: 'commands.sourceStatus.title', descriptionKey: 'commands.sourceStatus.description' }]}
@@ -237,17 +215,16 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     fireEvent.click(screen.getByRole('button', { name: '添加插件源' }));
     fireEvent.change(screen.getByLabelText('来源标识'), { target: { value: 'new' } });
     fireEvent.click(screen.getByRole('button', { name: '本地文件夹' }));
+    expect(screen.getByRole('textbox', { name: '本地文件夹路径' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
     await screen.findByDisplayValue('/local');
     fireEvent.click(screen.getByRole('button', { name: '检查并添加' }));
     expect(onRequestSourceMutation).toHaveBeenCalledWith({ action: 'add', id: 'new', path: '/local' });
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));
     fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'child' }));
-    expect(listFs).toHaveBeenCalledWith('/old', expect.any(AbortSignal));
-    await waitFor(() => expect(listFs).toHaveBeenCalledWith('/old/child', expect.any(AbortSignal)));
-    fireEvent.click(screen.getByRole('button', { name: '选择当前文件夹' }));
-    const path = screen.getByDisplayValue('/old/child');
+    const path = screen.getByDisplayValue('/old');
+    await waitFor(() => expect(document.activeElement).toBe(path));
+    expect(screen.getByText(/请直接输入路径/)).toBeTruthy();
     fireEvent.change(path, { target: { value: '/manual' } });
     fireEvent.click(screen.getByRole('button', { name: '检查并保存' }));
     expect(onRequestSourceMutation).toHaveBeenCalledWith({ action: 'update', id: 'local', path: '/manual', autoCheck: true });

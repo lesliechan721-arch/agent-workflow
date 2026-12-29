@@ -3,11 +3,14 @@ import { useState, type ReactElement } from 'react';
 import { Icon } from '../../components/Icons.tsx';
 import { getMessages } from '../../i18n/messages.ts';
 import type { ActiveWorkContextRef, ProjectHistoryEntry, UiLocale } from '../../types.ts';
+import type { CliUpdate } from '../cli-update/useCliUpdate.js';
 import styles from './Sidebar.module.css';
 
 export type NavSection = 'plugins' | 'agents' | 'profiles' | 'sources';
 
 interface SidebarProps {
+  cliVersion: string;
+  cliUpdate: Pick<CliUpdate, 'indicator' | 'restart' | 'show'>;
   locale: UiLocale;
   activeNav: NavSection;
   activeContext: ActiveWorkContextRef;
@@ -28,6 +31,8 @@ interface SidebarProps {
 const DEFAULT_VISIBLE_PROJECTS = 6;
 
 export function Sidebar({
+  cliVersion,
+  cliUpdate,
   locale,
   activeNav,
   activeContext,
@@ -157,6 +162,16 @@ export function Sidebar({
       </div>
 
       <div className={styles.sideFooter}>
+        <button type="button" className={`${styles.utilBtn} ${styles.version}`} onClick={cliUpdate.show}
+          aria-haspopup="dialog" title={m.cliTitle}
+          aria-label={`${m.cliTitle} · v${cliVersion}${cliUpdate.indicator ? ' · ' + cliUpdate.indicator : ''}`}>
+          <Icon name="terminal" size="sm" />
+          <span>v{cliVersion}</span>
+          {cliUpdate.indicator && <strong className={cliUpdate.restart ? styles.warning : undefined}>
+            <i className={`status-dot ${cliUpdate.restart ? 'status-dot-warn' : 'status-dot-update'}`} />
+            {cliUpdate.indicator}
+          </strong>}
+        </button>
         <div className={styles.sideUtil}>
           <button
             type="button"

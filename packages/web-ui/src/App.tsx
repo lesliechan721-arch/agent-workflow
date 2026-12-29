@@ -15,6 +15,9 @@ import { Icon } from './components/Icons.tsx';
 import { ModalDialog } from './components/ModalDialog.tsx';
 import { AgentsView } from './features/agents/AgentsView.tsx';
 import { TokenGate } from './features/auth/TokenGate.tsx';
+import { CliUpdateBanner } from './features/cli-update/CliUpdateBanner.js';
+import { CliUpdateModal } from './features/cli-update/CliUpdateModal.js';
+import { useCliUpdate } from './features/cli-update/useCliUpdate.js';
 import { getConfigMessages } from './features/config/configMessages.ts';
 import { Diagnostics, TechnicalDetails, type ResolveIssue } from './features/lifecycle/OperationFeedback.js';
 import { hostConfigRecovery } from './features/lifecycle/HostConfigRecoveryCard.js';
@@ -77,6 +80,7 @@ function readNotice(meta: PluginStatusMeta | undefined, label: string, locale: U
 }
 
 type PendingAppNav =
+  | { kind: 'shutdown' }
   | { kind: 'plugin'; route: PluginRoute }
   | { kind: 'nav'; nav: NavSection }
   | { kind: 'user-context' }
@@ -164,6 +168,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [pendingAppNav, setPendingAppNav] = useState<PendingAppNav | null>(null);
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [pendingOp, setPendingOp] = useState<PendingOperationSpec | null>(null);
+  const [operationBusy, setOperationBusy] = useState(false);
+  const [agentsBusy, setAgentsBusy] = useState(false);
   const [quitOpen, setQuitOpen] = useState(false);
   const [sessionState, setSessionState] = useState<'active' | 'stopping' | 'stopped'>('active');
   const [toast, setToast] = useState<string | null>(null);
@@ -255,7 +261,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, [apiClient]);
 
   useEffect(() => {
-    if (!token || sessionState === 'stopped') return;
+    if (!token || sessionState !== 'active') return;
     const controller = new AbortController();
     void loadBootstrap(controller.signal);
     return () => controller.abort();
@@ -378,7 +384,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, [apiClient, catalogKey]);
 
   useEffect(() => {
-    if (!bootstrap || sessionState === 'stopped') return;
+    if (!bootstrap || sessionState !== 'active') return;
     const controller = new AbortController();
     void loadTargets(controller.signal);
     void loadSources(controller.signal);
@@ -386,7 +392,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, [bootstrap !== null, sessionState, loadTargets, loadSources]);
 
   useEffect(() => {
-    if (!bootstrap || sessionState === 'stopped') return;
+    if (!bootstrap || sessionState !== 'active') return;
     const controller = new AbortController();
     void loadPlugins(controller.signal);
     return () => controller.abort();
@@ -420,9 +426,21 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   ), activeContextProjectRoot);
   const attention = attentionSummary(pluginSummaries, pluginStatusUnreadable);
   const hasAttention = !!(updates?.length || attention.upgrades || attention.issues);
-  const canPresent = Boolean(bootstrap && targetsLoaded && sourcesCurrent && updates && !pluginsLoading && (!pluginsContextStale || currentLoadError)
-    && hasAttention && !pendingOp && !pendingAppNav && !addProjectOpen
+  const startupReady = Boolean(bootstrap && targetsLoaded && sourcesCurrent && updates && !pluginsLoading && (!pluginsContextStale || currentLoadError));
+  const canPresent = Boolean(startupReady && hasAttention && !pendingOp && !pendingAppNav && !addProjectOpen
     && !route && !syncOpen && !checking && !quitOpen && !selectedUnavailable && activeNav === 'plugins');
+  const startupModalOpen = wizard === 'open' || (wizard === 'auto' && canPresent);
+  const targetsHasError = targetsStatusMeta?.status === 'blocked' || targetsStatusMeta?.status === 'failed';
+  const hasSavedTargets = targets.some((t) => t.selected);
+  const showOnboarding = Boolean(bootstrap && !bootstrap.uiState.onboardingDismissed
+    && targetsLoaded && !targetsHasError && !hasSavedTargets);
+  const cliUpdate = useCliUpdate({
+    apiClient, locale, cli: token && sessionState === 'active' ? bootstrap?.cli : undefined,
+    startupReady,
+    idle: !configDirty && !profilesDirty && !configBusy && !profilesBusy && !pendingOp && !startupModalOpen
+      && !syncOpen && !addProjectOpen && !quitOpen && !pendingAppNav && !operationBusy && !agentsBusy
+      && !checking && !showOnboarding && sessionState === 'active' && Boolean(token),
+  });
   useEffect(() => {
     setWizard('auto');
     setChecking(false);
@@ -480,12 +498,14 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     void controllers.current?.locale.setWriteBusy('config', busy);
   }, []);
   const handleOperationBusy = useCallback((busy: boolean) => {
+    setOperationBusy(busy);
     void controllers.current?.locale.setWriteBusy('operation', busy);
   }, []);
   const handleOnboardingBusy = useCallback((busy: boolean) => (
     controllers.current?.locale.setWriteBusy('onboarding', busy)
   ), []);
   const handleAgentsBusy = useCallback((busy: boolean) => {
+    setAgentsBusy(busy);
     void controllers.current?.locale.setWriteBusy('agents', busy);
   }, []);
   const handleProfilesBusy = useCallback((busy: boolean) => {
@@ -550,7 +570,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }
 
   function executeAppNav(action: PendingAppNav): void {
-    if (action.kind === 'plugin') {
+    if (action.kind === 'shutdown') {
+      void handleConfirmQuit();
+    } else if (action.kind === 'plugin') {
       setRoute(action.route);
       setConfigDirty(false);
     } else if (action.kind === 'nav') {
@@ -625,8 +647,14 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     }
   }
 
-  async function handleConfirmQuit(): Promise<void> {
+  function stopConsole(): void {
     setQuitOpen(false);
+    cliUpdate.close();
+    if (configDirty || profilesDirty) setPendingAppNav({ kind: 'shutdown' });
+    else void handleConfirmQuit();
+  }
+
+  async function handleConfirmQuit(): Promise<void> {
     setSessionState('stopping');
     try {
       await apiClient.shutdownSession();
@@ -686,7 +714,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     );
   }
 
-  if (!bootstrap && bootError) {
+  if (!bootstrap) {
     return (
       <main className={styles.centerScreen}>
         <div className={styles.centerCard}>
@@ -699,7 +727,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     );
   }
 
-  if (bootstrap && !bootstrap.uiState.onboardingDismissed && !targetsLoaded) {
+  if (!bootstrap.uiState.onboardingDismissed && !targetsLoaded && !cliUpdate.restart) {
     return (
       <main className={styles.centerScreen}>
         <div className={styles.centerCard}>
@@ -709,18 +737,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     );
   }
 
-  const targetsHasError =
-    targetsStatusMeta?.status === 'blocked' || targetsStatusMeta?.status === 'failed';
-  const hasSavedTargets = targets.some((t) => t.selected);
-  const showOnboarding = Boolean(
-    bootstrap
-      && !bootstrap.uiState.onboardingDismissed
-      && targetsLoaded
-      && !targetsHasError
-      && !hasSavedTargets,
-  );
-
-  if (showOnboarding) {
+  if (showOnboarding && !cliUpdate.restart) {
     return (
       <OnboardingFlow
         locale={locale}
@@ -763,6 +780,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     <>
       <div className={styles.shell}>
         <Sidebar
+          cliVersion={bootstrap.cli.version}
+          cliUpdate={cliUpdate}
           locale={locale}
           activeNav={activeNav}
           activeContext={activeContext}
@@ -781,6 +800,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         />
 
         <main className={styles.canvas}>
+          {cliUpdate.showBanner && <div className={styles.topNotice}>
+            <CliUpdateBanner update={cliUpdate} locale={locale} onStop={stopConsole} />
+          </div>}
           {storageUnavailable ? (
             <div className={styles.topNotice}>
               <div className="notice-line notice-line-warn">
@@ -980,7 +1002,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         }}
       />
 
-      {(wizard === 'open' || (wizard === 'auto' && canPresent)) && (
+      {cliUpdate.open && <CliUpdateModal update={cliUpdate} version={bootstrap.cli.version} locale={locale} onStop={stopConsole} />}
+
+      {startupModalOpen && !cliUpdate.open && (
         <StartupAttentionModal pluginDisplayNames={pluginDisplayNames}
           key={activeContextKey} locale={locale} apiClient={apiClient} activeContext={activeContext}
           automatic={wizard === 'auto'} onPresent={handlePresentWizard} onResolve={resolveIssue}
@@ -1056,7 +1080,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
             <button type="button" className="btn btn-quiet" onClick={() => setQuitOpen(false)}>
               {m.cancel}
             </button>
-            <button type="button" className="btn btn-danger" onClick={() => void handleConfirmQuit()}>
+            <button type="button" className="btn btn-danger" onClick={stopConsole}>
               {m.quitConfirmAction}
             </button>
           </>

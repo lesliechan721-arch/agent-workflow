@@ -237,7 +237,7 @@ describe('bilingual dictionary and terminology discipline', () => {
 
   it('explains risky effects and common errors in both languages without echoing raw messages', () => {
     const violations: string[] = [];
-    for (const code of ['changeHostPermissions', 'replaceSharedOutput', 'changeCommandRoutes', 'changeNativeTools', 'configPurge', 'removeOwnedOutput', 'deletePluginConfig', 'changeRelatedProjectPermissions', 'writePluginConfig', 'refreshTarget']) {
+    for (const code of ['changeHostPermissions', 'replaceSharedOutput', 'changeCommandRoutes', 'changeNativeTools', 'configPurge', 'removeOwnedOutput', 'deletePluginConfig', 'changeRelatedProjectPermissions', 'writePluginConfig', 'refreshTarget', 'updateCli']) {
       const item = { code, impact: 'shared' as const, message: 'RAW' };
       const [zh, en] = LOCALES.map(locale => humanizeEffect(item, locale));
       expect(zh.title).not.toBe('还有其他变更');
@@ -249,7 +249,11 @@ describe('bilingual dictionary and terminology discipline', () => {
     for (const code of ['confirmationRequired', 'configStoreInvalid', 'sourceActiveUnavailable', 'platformMutationFailed', 'targetWriteFailed', 'configSchemaUnavailable',
       'portableOutputConflict', 'dependencyApplyFailed', 'dependencyInstallFailed', 'userProviderNotSatisfied',
       'targetApplyFailed', 'sourceRefreshFailed', 'commandPackageApplyFailed', 'operationIncomplete',
-      'profileDefaultProtected', 'profileActiveProtected', 'profileAutoSyncSkipped', 'profileVersionUnsupported', 'profileLegacyUnsupported']) {
+      'profileDefaultProtected', 'profileActiveProtected', 'profileAutoSyncSkipped', 'profileVersionUnsupported', 'profileLegacyUnsupported',
+      'cliRestartRequired', 'cliUpgradeInProgress', 'cliUpdateRegistryUnavailable', 'cliUpdateRegistryTimeout',
+      'cliUpdateRegistryInvalid', 'cliUpdateConfigInvalid', 'devWorkspaceNotUpgradable', 'cliUpdateEphemeral',
+      'cliUpdateUnknownInstaller', 'cliUpdatePackageManagerMissing', 'cliUpdateNotWritable', 'cliUpdatePrefixMismatch',
+      'cliUpdateTargetChanged', 'cliUpdateInstallFailed', 'cliUpdateUnverified', 'autoUpdateDisabled']) {
       const [zh, en] = LOCALES.map(locale => humanizeDiagnostic({ code }, locale));
       expect(zh.title).not.toBe('需要核对操作详情');
       expect(en.title).not.toBe('Review operation details');

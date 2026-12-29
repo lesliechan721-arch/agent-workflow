@@ -99,7 +99,7 @@ describe('session token extraction and 401 recovery', () => {
           uiState: { schemaVersion: 1, locale: 'en', onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
           projects: [],
           activeProjectRoot: null,
-          cli: { version: '0.1.0', capabilities: [] },
+          cli: { version: '0.1.0', capabilities: [], upgradeState: { kind: 'none' as const } },
         });
       }
       if (url.startsWith('/api/targets')) {
@@ -132,4 +132,25 @@ describe('session token extraction and 401 recovery', () => {
       expect(screen.getByRole('heading', { name: 'Plugins' })).toBeTruthy();
     });
   });
+});
+
+it('routes CLI checks and preferences and never replays an interrupted upgrade stream', async () => {
+  const progress = { protocol: 'aw.progress.v1', event: 'progress', operationId: 'update', operationKind: 'cli-update',
+    stage: 'install', status: 'running' };
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(jsonResponse(409, { code: 'cliUpgradeInProgress' }))
+    .mockResolvedValueOnce(jsonResponse(409, { code: 'cliRestartRequired' }))
+    .mockResolvedValueOnce(new Response(JSON.stringify(progress) + '\n', { headers: { 'Content-Type': 'application/x-ndjson' } }));
+  const api = createApiClient({ getToken: () => 'test', fetchImpl });
+  await expect(api.getCliUpdate('beta')).rejects.toMatchObject({ code: 'cliUpgradeInProgress' });
+  await expect(api.updateCliUpdatePreferences({ autoUpdate: true })).rejects.toMatchObject({ code: 'cliRestartRequired' });
+  const onProgress = vi.fn();
+  await expect(api.executeCliUpdate({ trigger: 'auto' }, undefined, onProgress)).rejects.toMatchObject({ code: 'streamDisconnected' });
+  expect(onProgress).toHaveBeenCalledWith(progress);
+  expect(fetchImpl.mock.calls).toEqual([
+    ['/api/cli-update?channel=beta', expect.objectContaining({ method: 'GET' })],
+    ['/api/cli-update/preferences', expect.objectContaining({ method: 'PUT', body: '{"autoUpdate":true}' })],
+    ['/api/cli-update/execute', expect.objectContaining({ method: 'POST', body: '{"trigger":"auto"}',
+      headers: expect.objectContaining({ Accept: 'application/x-ndjson' }) })],
+  ]);
 });

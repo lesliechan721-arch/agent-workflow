@@ -79,7 +79,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     description: 'Manage and author agent workflows, plugins, and tools from Catalogs.',
     rules: [
       'Use -j, --json for machine-readable results and --help --json for command schemas.',
-      'CLI commands run non-interactively. Review effects and pass --yes when confirmation is required.',
+      'Review effects and pass --yes when confirmation is required. Only self update apply can prompt in a terminal.',
     ],
     examples: [['aw', 'plugin', 'list']],
   },
@@ -449,7 +449,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'command', 'package', 'remove', 'team/reports', '--yes']],
   },
   self: {
-    description: 'Describe and check this AW executable',
+    description: 'Describe, check, and update this AW executable',
     examples: [['aw', 'self', 'describe', '--json']],
   },
   'self.describe': {
@@ -459,6 +459,28 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   'self.check': {
     description: 'Check nearby plugin requirements against this AW executable',
     examples: [['aw', 'self', 'check', '--from', 'plugins/demo']],
+  },
+  'self.update': {
+    description: 'Check for CLI updates and manage upgrades',
+    examples: [['aw', 'self', 'update', 'check']],
+  },
+  'self.update.check': {
+    description: 'Check the registry for a newer AW CLI',
+    rules: ['Auto follows latest for stable versions and the higher of beta and latest for prereleases.',
+      'Use --cached for an offline lookup. Entries expire after 12 hours.'],
+    examples: [['aw', 'self', 'update', 'check', '--json']],
+  },
+  'self.update.config': {
+    description: 'Read or change CLI update preferences',
+    effects: ['Automatic updates are off by default. Changing this preference never starts an installation.'],
+    examples: [['aw', 'self', 'update', 'config', '--auto-update', 'on']],
+  },
+  'self.update.apply': {
+    description: 'Upgrade this global AW CLI installation',
+    options: previewOptions,
+    rules: ['Preview with --dry-run. Confirm in a terminal or pass --yes after reviewing the update.'],
+    effects: ['Replaces the global CLI with the exact selected version. Restart any open console after updating.'],
+    examples: [['aw', 'self', 'update', 'apply', '--dry-run']],
   },
   dev: {
     description: 'Create, validate, build, and publish author sources',

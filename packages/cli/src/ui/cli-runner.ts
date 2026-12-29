@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -17,6 +17,7 @@ export interface CliInput {
   stdinText?: string;
   signal?: AbortSignal;
   mutating: boolean;
+  bypassWindowsJobHelper?: boolean;
 }
 
 type ProgressHandler = (event: OperationProgressFrame) => void;
@@ -24,7 +25,7 @@ type ProgressHandler = (event: OperationProgressFrame) => void;
 export interface AwCliRunner {
   runJson<TData extends object = Record<string, unknown>>(input: CliInput):
     Promise<CliReceipt<TData>>;
-  runJsonStream(input: CliInput, onProgress: ProgressHandler): Promise<CliReceipt>;
+  runJsonStream<TData extends object = Record<string, unknown>>(input: CliInput, onProgress: ProgressHandler): Promise<CliReceipt<TData>>;
 }
 
 function progressLine(line: string, emit: ProgressHandler): void {
@@ -35,9 +36,9 @@ function progressLine(line: string, emit: ProgressHandler): void {
   const { protocol, event, operationId, operationKind, stage, status, target, pluginId, current, total, detailKey, reasonCode } = value;
   if (protocol !== 'aw.progress.v1' || event !== 'progress' || typeof operationId !== 'string' || !operationId
     || !(operationKind === 'lifecycle' || operationKind === 'source' || operationKind === 'config'
-      || operationKind === 'profile' || operationKind === 'target' || operationKind === 'command-package')
+      || operationKind === 'profile' || operationKind === 'target' || operationKind === 'command-package' || operationKind === 'cli-update')
     || !(stage === 'preflight' || stage === 'source-sync' || stage === 'config-write'
-      || stage === 'deliver' || stage === 'cleanup' || stage === 'verify')
+      || stage === 'deliver' || stage === 'cleanup' || stage === 'install' || stage === 'verify')
     || !(status === 'pending' || status === 'running' || status === 'verifying' || status === 'skipped' || status === 'done' || status === 'failed' || status === 'blocked')
     || target !== undefined && !isPlatformTarget(target)
     || pluginId !== undefined && typeof pluginId !== 'string'
@@ -54,19 +55,27 @@ export function createAwCliRunner(env: NodeJS.ProcessEnv, force: AbortSignal): A
   const entry = path.join(resolveCliPackageRoot(), 'dist', 'index.js');
   async function runJson<TData extends object>(input: CliInput, onProgress?: ProgressHandler) {
     const args = [entry, ...input.argv, '--json'];
-    const invocation = process.platform === 'win32'
+    const invocation = process.platform === 'win32' && !input.bypassWindowsJobHelper
       ? createWindowsJobInvocation(process.execPath, args, { helperPath: await prepareWindowsJobHelper() })
       : { command: process.execPath, args };
     const { cwd, signal } = input;
     if (signal?.aborted || force.aborted) throw new ApiError('sessionShuttingDown', 503);
-    const child = spawn(invocation.command, invocation.args, {
-      cwd, env, detached: true, shell: false, windowsHide: true, stdio: 'pipe',
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(invocation.command, invocation.args, {
+        cwd, env, detached: true, shell: false, windowsHide: true, stdio: 'pipe',
+      });
+    } catch { throw new ApiError('cliStartFailed', 502); }
     function kill(groupSignal: 'SIGTERM' | 'SIGKILL'): void {
       if (!child.pid) return;
-      // Closing the Windows helper closes its kill-on-close Job, including descendants.
-      if (process.platform === 'win32') child.kill('SIGKILL');
-      else {
+      if (process.platform === 'win32') {
+        // The upgrader cannot hold the helper open. Kill descendants before losing the root PID.
+        if (input.bypassWindowsJobHelper && groupSignal === 'SIGKILL') {
+          spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'],
+            { windowsHide: true, shell: false, stdio: 'ignore', timeout: 5000 });
+        }
+        child.kill('SIGKILL');
+      } else {
         try { process.kill(-child.pid, groupSignal); }
         catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ESRCH') child.kill(groupSignal);
@@ -126,6 +135,7 @@ export function createAwCliRunner(env: NodeJS.ProcessEnv, force: AbortSignal): A
     if ((!input.mutating && signal?.aborted) || force.aborted) throw new ApiError('commandAborted', 503);
     if (size > outputLimit) throw new ApiError('cliOutputTooLarge', 502);
     if (decoder && onProgress && pending) progressLine(pending + decoder.end(), onProgress);
+    if (!child.pid) throw new ApiError('cliStartFailed', 502);
     if (failed || exitCode === null) throw new ApiError('cliFailed', 502);
     let result: unknown;
     try { result = JSON.parse(Buffer.concat(stdout).toString('utf8')); }

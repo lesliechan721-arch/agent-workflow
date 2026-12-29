@@ -37,7 +37,7 @@ function deferred<T>() {
 function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapResponse {
   return {
     cwd: '/repo/a',
-    cli: { version: '0.2.0', capabilities: ['config-v5'] },
+    cli: { version: '0.2.0', capabilities: ['config-v5'], upgradeState: { kind: 'none' as const } },
     uiState: {
       schemaVersion: 1,
       locale: 'en',
@@ -832,7 +832,6 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
           },
         },
       })),
-      listFs: vi.fn(async () => ({ directories: [], parentPath: '/repo', isRepository: true })),
     } as unknown as ApiClient;
 
     render(<App apiClient={apiClient} initialToken="test-token" />);

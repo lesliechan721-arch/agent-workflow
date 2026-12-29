@@ -13,7 +13,7 @@
 | `packages/cli/src/ui/cli-runner.ts` | 使用 `spawn(..., { detached: true, shell: false, windowsHide: true })` 流式收集子进程输出（合计上限 32 MiB）、提供 `runJsonStream` 边读取 `stderr` 边解析带 `protocol: 'aw.progress.v1'` 的 JSONL 进度帧（忽略非协议杂音，保持 `stdout` 仅收唯一 JSON 回执）、透传 `cwd`/stdin/`AbortSignal`，并在全平台隔离终端进程组信号（Windows 结合既有 Job helper 回收进程树） |
 | `packages/cli/src/ui/cli-routes.ts` | 将精确 `(method, path)` 读写白名单映射为单次 CLI 命令，涵盖插件生命周期、配置、目标、来源、配置方案（只读 `GET /api/profiles{,/:id}`、`POST /api/profiles/:id/{validate,config-view,suggestions,update/preview,apply/preview}` 与写入 `POST /api/profiles`、`POST /api/profiles/:id/{copy,update,apply}`、`PUT /api/profiles/:id`、`DELETE /api/profiles/:id`）、Agent 配置恢复及独立共享命令包同步（`POST /api/commands/:source/:name/sync{,/preview}`） |
 | `packages/cli/src/ui/ui-state-store.ts` | `$AW_HOME/ui-state.json` 唯一写者；通过 `safe-fs` 原子替换写入，拒绝 symlink，损坏/非法时 fail-open 回退默认空态 |
-| `packages/cli/src/ui/fs-browse.ts` | 内置只读文件夹浏览器与仓库根校验：仅列出子目录名与 `.git`/`pnpm-workspace.yaml` 标记，绝不列出普通文件或读取文件内容 |
+| `packages/cli/src/ui/fs-browse.ts` | 解析并校验文件夹路径，定位项目仓库根，复核历史项目是否仍指向原仓库根 |
 | `packages/cli/src/ui/os-folder-picker.ts` | `POST /api/fs/pick-directory` 接受可选的 `prompt`、`initialDirectory`，返回 `PickDirectoryResult`。以 `shell: false` 调用 macOS 的 osascript、Windows 的 PowerShell 或 Linux 的 zenity/kdialog。进程内只允许一个选窗，120 秒超时、断连或停服时回收选窗进程 |
 | `packages/cli/src/ui/reveal-folder.ts` | 处理只读 `POST /api/targets/host-config/reveal-folder`，复用 `host-config-slots.ts` 的槽位表，核对路径和祖先链后无 shell 唤起系统文件管理器。只返回打开结果、路径与可选原因，不返回配置内容 |
 | `packages/cli/src/ui/browser-open.ts` | 按 OS 无 shell 唤起系统默认浏览器 |
@@ -26,6 +26,7 @@
 - Agent 配置恢复使用只读 `POST /api/targets/host-config/recover/preview` 与单飞写入 `POST /api/targets/host-config/recover`。后者通过 NDJSON 转发备份、同步和核验进度，单次 CLI 调用在同一写锁内完成移出与定向同步。
 - 插件配置使用 `POST /api/plugins/:source/:name/config`（支持多层 `layers`）、同路径下的 `/purge`、`/apply` 和 `/reset`。补丁和清理均可追加 `/preview`，清理会删除该插件全部本机配置及密钥。
 - 配置方案切换、更新/编辑当前激活方案和独立共享命令包同步使用上表中的方案应用、更新、编辑与同步路由。
+- CLI 升级使用 `POST /api/cli-update/execute`，要求 NDJSON 响应。服务端调用 `aw self update apply --yes --progress-jsonl --json`，自动升级请求带 `trigger: 'auto'`，对应 CLI 的 `--auto`。检查和偏好使用普通 JSON，分别由 `GET /api/cli-update` 和 `PUT /api/cli-update/preferences` 调用 `aw self update check` 和 `aw self update config`。
 
 ## 2. 安全边界、会话密钥与并发控制
 
@@ -35,6 +36,12 @@
 - **单飞写护栏与无状态确认**：进程内只允许 1 个在途写请求，并发写请求直接返回 `409 writeInProgress`；跨进程互斥继续由 CLI 的唯一 `AW_HOME` 写锁保证。生命周期与插件源变更固定走「无状态 `--dry-run` 预检 → 确认 → 真实执行」，后端不缓存确认票据；真实执行由 CLI 在锁内按实盘证据重验，现场漂移时原样透传 `blocked`/`stale` 诊断。
 - **Agent 配置文件定位**。预览、执行与打开所在文件夹共用同一定位规则。前端只用诊断 `subject` 指定的 Agent、全局或当前项目范围，以及 `detail.path` 识别文件。服务端按 Agent 和范围推导白名单路径，前端始终传 `expectedPath` 作一致性断言，失配即拒绝。当前项目必须传 `context: 'project'` 和经验证可用的 `projectRoot`。在已选项目中处理全局文件也传这两个字段，确保 Pi 相对配置路径与诊断同根。纯全局传 `context: 'user'`，不传项目根。
 - **敏感字段边界**：已存 `sensitive: true` 原文绝不离开 CLI/后端（读取使用 `valueState: 'configured'`、`effectiveValue: '[redacted]'` 与 `sourceLayer`）；用户新输入值仅经 loopback 请求体与 `plugin config patch --value-stdin` 的 stdin 管道短暂驻留内存，提交或取消后立即清零可变字节缓冲并释放引用，不进入 argv、日志或诊断。
+
+### CLI 升级期间的并发控制
+
+`server.ts` 独占进程内维护状态。偏好写入和升级执行都走单飞写护栏。升级由空闲进入 `running` 后，服务端中止并等待在途只读请求及其子进程退出，再启动升级。期间除停服外的新 API 请求返回 `409 cliUpgradeInProgress`。为允许包管理器替换 Windows Job helper，升级子进程绕过该 helper，强停时用 `taskkill.exe /PID <pid> /T /F` 回收进程树。
+
+升级回执确认已安装新版时进入 `completed`。若检查发现磁盘版本与服务端启动版本不同，也进入该状态。部分完成或升级进程启动后缺少可信结果时进入 `uncertain`。两种状态均拒绝后续业务写入（`409 cliRestartRequired`），保留只读核对和停服。`GET /api/bootstrap` 通过 `cli.upgradeState` 暴露 `restart-required` 或 `uncertain`。此时 `GET /api/cli-update` 使用进程内记录及本机信息，不依赖外部网络或新版 CLI。空闲时公开状态为 `none`。
 
 ## 3. 进程组隔离与 3 步优雅停服
 
@@ -56,12 +63,19 @@
 ## 5. 界面与配置工作区不变量
 
 - **导航与项目**。侧栏依次为「插件」「配置方案」「Agent」「插件源」。点击项目切换到当前项目，再次点击或清除时将 `activeProjectRoot` 置为 `null`，仅显示全局内容。项目记录可置顶或移除，移除记录保留磁盘文件。读取按实体、项目根、语言和生效范围区分，切换时只展示与当前键匹配的内容。`LatestAsyncTask` 用取消信号和递增序号丢弃过期回包。
-- **选择文件夹**。`FolderPickerField` 优先请求 `POST /api/fs/pick-directory`。取消保留原值，`409 pickerInProgress` 提示稍候，系统不可用时自动展开只读浏览器与手动输入。添加项目提交时仍由服务端核验仓库根。本地插件源可用 `allowAnyDirectory` 选择普通文件夹。
+- **选择文件夹**。添加项目和设置本地插件源共用 `FolderPickerField`。路径输入框常显，同排「选择文件夹」通过 `POST /api/fs/pick-directory` 打开系统选窗。选中后回填，取消保留原值和提示。系统选窗不可用时原处提示直接输入并聚焦输入框，`409 pickerInProgress` 提示稍候，出错保留已填路径。添加项目时服务端核验仓库根，本地插件源允许普通文件夹。
 - **客户端与命令**。`apiClient.ts` 统一处理会话、取消和错误。`GET /api/plugins/:source/:name` 与 `GET /api/sources` 在顶层返回 `commands: RecommendedCliCommand[]`。`RecommendedCommands` 按 `titleKey`、`descriptionKey` 展示用途和适用场景，支持复制完整命令。
 - **合并确认与进度**。`OperationProgressModal` 在同窗完成变更检查、操作和结果核对。手动弹窗与窗内重检期间顶部展示醒目加载条并保留「正在检查…」禁用态主按钮。L0 仅在低风险且检查明确免确认时直执行；L1 合入专属内容，未披露的额外高危影响在本窗高亮；L2 危险操作仅确认一次。局部目标受阻但存在可执行项（`proceedable: true`）时允许跳过受阻项继续并附直达处理入口。`humanizeEffects.ts` 提供双语影响和诊断说明，全站所有技术详情折叠块（`TechnicalDetails`）内置一键复制。支持流式响应的操作使用 `streamNdjson` 按操作标识消费初始清单与增量进度帧（含 `verifying`/`skipped`），默认由 `OperationProgressView` 展示友好总进度与实时动态，按插件分组明细收进折叠入口（已完成组自动折叠）；部分失败提供仅重试失败目标入口，断流提示刷新核对且禁止自动重放写请求。
 - **Agent 配置恢复**。插件页顶部、详情页受阻 Agent 行、一键同步受阻项与启动提醒共用文件身份。从顶层诊断和目标自身、绑定依赖的 `alignment.issues` 收集 `hostConfigInvalid`，按 Agent、范围和路径合并。同一 Agent 的全局和当前项目文件分别列出，交付行的物理位置不能决定重置范围。可读的安装清单和需求仅遇局部配置损坏或未启用 Agent 时，其余操作仍可用。读取失败、清单缺失、安装声明或偏好不可读时保留状态未知提示，文件提醒独立展示。诊断按错误码、Agent、范围、路径、原因码去重，只显示可靠的正整数行列号，受阻时保留按钮尚未覆盖的后续建议。
 - **恢复确认与后续同步**。用户可复制路径或打开所在文件夹，在外部修复后刷新。打开失败只在原处提示，仍可复制和恢复。「恢复配置」直接进入「备份并重置恢复」L2 确认，列出文件、报错位置和影响，突出全局重置的整机风险。默认 `apply: true`，仅自动重建 AW 条目，自定义设置、手工权限和 Pi 默认信任策略留在 `$AW_HOME` 的原文件备份中。结果可复制 `backupPath`。备份提交后同步受阻、需追加确认或未完成时，「继续同步」进入普通 `plugin.sync` 预览，保留首次备份路径，绝不重复隔离。移出后校验失败时展示可复制的 `retainedStagingPath`，提示先保全唯一副本，禁止直接重试。
 - **启动更新与异常提醒**。初始化与切换项目后，`useStartupUpdates` 对未关闭自动检查的源请求只读 `POST /api/sources/:id/check`（并发上限 2，源变更时中止旧检查并校验身份）。`StartupAttentionModal` 汇总插件源更新、可升级已安装插件（随依赖升级归并至所属主插件下）与已安装插件异常（排除有意的已排除与不支持项），在后台完成初始检查就绪后再弹出；点击「稍后处理」本会话不再重弹，并在插件页顶部保留提醒条。执行遇部分完成或失败后按最新摘要重建剩余项。
+
+### CLI 版本与升级
+
+- **提醒与检查**。侧栏底部常驻 `bootstrap.cli.version` 对应的运行版本和状态指示。`useCliUpdate` 在启动信息就绪后独立检查 CLI 更新。新版本轻横幅位于主画布顶部，本次会话可关闭，侧栏入口保留。两个入口均打开独立弹窗。正式版跟随 `latest`，预发布版取 `beta` 与 `latest` 中较高者。检查失败只在弹窗展示本地化提示，可重新检查，也可修改自动升级偏好。默认关闭的偏好由 CLI 持锁写入 `$AW_HOME/cli-update-config.json`。
+- **自动升级**。只有启动检查成功、原偏好已开启、有新目标版本、安装方式允许升级且无需重启时，才考虑自动安装。待启动读取就绪，派发前再次核对页面空闲。配置和方案均无草稿或在途操作，没有待确认操作、启动提醒、同步、添加项目、退出、离开确认、CLI 升级或其他已打开的弹窗，也没有进行中的写操作。忙时跳过，关闭弹窗、重查或切换开关均不补发。当前页面历史记录只保存横幅关闭标记和已尝试版本，刷新后同一目标仍至多自动尝试一次。写冲突或普通失败退回更新提醒。
+- **执行与恢复**。可升级的全局安装提供「立即升级」。弹窗在执行期间不可关闭，`OperationProgressView` 依次显示检查环境、安装 CLI 更新和核对结果的进度。源码工作区提示拉取重建，临时安装或无法确认安全覆盖的位置提示原因并提供可复制的 `installMethod.displayCommand`。断流时提示刷新核对，仅重查状态，不重放写入。
+- **重启与停服**。刷新页面后直接从 `bootstrap.cli.upgradeState` 恢复横幅与弹窗内容。`restart-required` 展示已安装版本并提示重启生效。`uncertain` 明示结果未确认，提示停服后核对版本或手动复装，保留可用恢复命令，空目标版本显示「未确认」。两者都保留当前页面。「停止当前控制台」遇未保存的插件配置或配置方案时先走离开确认，放弃修改后才调用 `POST /api/session/shutdown`。
 
 ### 插件与 Agent 管理
 
@@ -76,9 +90,11 @@
 
 - **跨范围草稿**。`ConfigWorkspace` 根据配置 schema 的 `presentation` 和配置读取结果渲染表单。196px 生效范围边栏列出通用设置和可配置 Agent，标明跟随通用设置、已单独设置或待保存。切范围保留修改，底栏汇总修改数量并轻提示当前自动同步的配置方案（不提供跨方案目标选择器）。嵌套对象数组通过对话框聚焦编辑。全站配置与方案下拉统一使用可访问自定义下拉组件 `CustomSelect`（无系统原生下拉框）。
 - **内联推荐**。`ConfigSuggestionsController` 在进入或切换范围时后台预加载声明了推荐的字段，并发上限为 2，依赖变化后防抖 350ms 局部刷新。动态推荐成功返回非空候选时直接替代该字段静态预设作为唯一候选列表（已填值不在实时列表中给温和提示，加载失败或无推荐时静默回退静态预设并支持重试）；对象级组合推荐收敛为对象顶部轻量「快捷套用推荐组合」二级选择器，不平铺长排按钮。
+- **推荐下拉**。插件配置和方案编辑器共用 `InlineSuggestions`。动态标量与集合选项只显示名称、可选推荐标记及与名称不同的等宽值，保留 `false` 和 `0`。组合推荐按叶子自身标记，只预览实际写入的字段与值。没有写入项时省略副文，套用仍执行合并后的写入与清除。动态推荐隐藏长描述，静态预设保留简述。CLI 和插件自省仍提供完整推荐信息。
 - **双向 JSON**。表单视图隐藏 JSON 复制按钮；切换到 JSON 视图后提供「复制当前范围」与「按范围复制 ▾」（任选单范围或全部范围）。语法或字段校验失败时阻止保存。已配置敏感值显示和复制始终脱敏为 `[redacted]`，保留占位符不修改，输入其他非空字符串表示替换，删除键或设为 `null` 表示清除密钥。
 - **保存差异**。「仅保存」和「保存并生效」均通过 Schema 感知结构化差异组件 `ConfigDiffView` 按范围逐字段确认差异（标量选项标题、布尔开关、递归对象仅展变更子键、对象数组稳定键项级增改删），说明清除单独设置后实际恢复的值，对替换与清除密钥醒目标注，技术补丁默认折叠且可一键复制。确认后在同窗显示极简进度，一次原子写入全部变更范围并自动同步当前激活方案，按需执行一次 `--apply`。保存成功但刷新失败时保留配置，可重试生效。
 - **有状态配置方案**。默认存在受保护的 `default` 方案，列表标明当前使用与默认保护（`default` 与当前激活方案均禁止删除），展开通过 `ConfigDiffView` 显示结构化差异与真实恢复落点。支持轻量「新建方案」「复制方案」「更新此方案（经 `CustomSelect` 选择当前生效配置或任意已有方案，带结构化差异预览）」与独立 `ProfileEditorView`（全量 `set` 快照编辑、动态推荐与未保存离开保护；更新或编辑非激活方案仅写方案文件，涉及当前激活方案同步走本机写入与生效闭环）。
+- **方案编辑器**。左栏按插件展示名分组为可折叠卡片。卡内缩进排列通用设置和 Agent 生效范围，逐行展示设置项数、错误标记和移除入口。折叠时卡头保留错误标记，诊断跳转或添加范围时自动展开。卡头加号直达该插件剩余范围，底部「添加插件」先选插件再选范围，只有一个可选范围时可直接加入。右侧用「插件展示名 › 生效范围」定位。新加的空范围只改变选择，不向草稿写入空快照。
 - **方案切换**。确认窗显示结构化差异、`previewTargets`、`previewCommandPackages` 和极简增量进度，完整切换非敏感配置并保留本机访问密钥不变。版本、原生工具或独立共享命令包落后时可显式升级同步后重新检查。已保存但部分未生效时重试生效，半写中断时重新应用，断流无终态时刷新核对。
 
 ### 语言与可访问性
@@ -98,7 +114,7 @@
 | --- | --- | --- | --- |
 | `catalog` / `source` | 插件源 | Plugin source | 与本地文件夹和宿主市场区分 |
 | 宿主 `marketplace` | 插件市场 | Marketplace | 仅指宿主原生市场登记面（如 Codex/Claude/Copilot marketplace） |
-| 本地 `directory` | 文件夹 | Folder | 指本机磁盘目录与内置只读文件夹浏览器 |
+| 本地 `directory` | 文件夹 | Folder | 指本机磁盘目录，可直接输入路径或使用系统选窗 |
 | 宿主平台（`target` / `platform`） | Agent | Agent | 面向终端用户称宿主客户端为「Agent」；仅技术命令说明可保留 `--target`/`--platform` 参数名 |
 | `subagent` / 执行器 | 子代理 / 执行器 | Subagent / Executor | 与宿主 Agent 区分：外部或委托运行体称「子代理」或「执行器」 |
 | `project` 范围 | 当前项目 | Current project | 仅指选中的代码仓库 |

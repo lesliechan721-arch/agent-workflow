@@ -1,10 +1,10 @@
 import { useMemo, type ReactElement } from 'react';
 
-import { Icon } from '../../components/Icons.tsx';
+import { Icon, iconForPlugin } from '../../components/Icons.tsx';
 import type { ConfigProfileDocumentDto, ConfigProfileLayer, Diagnostic, UiLocale } from '../../types.ts';
-import { buildRailGroups, type OtherLayerLocalError } from './profileEditorModel.ts';
+import { buildRailGroups, type AddLayerTarget, type ConfigurableLayers, type OtherLayerLocalError } from './profileEditorModel.ts';
 import {
-  countDocumentManagedFields, countSnapshotFields, formatLayerLabel, getLayerSnapshot, type RedactedFieldCoordinate,
+  countDocumentManagedFields, countSnapshotFields, formatLayerLabel, getLayerSnapshot, splitPluginId, type RedactedFieldCoordinate,
 } from './profileHelpers.ts';
 import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import styles from './ProfilesView.module.css';
@@ -12,7 +12,7 @@ import styles from './ProfilesView.module.css';
 export function ProfileEditorRail({
   locale, saving, draftDoc, includedLayers, activeLayerKey, pluginDisplayNames,
   validateDiagnostics, unresolvedRedacted, otherLayerLocalErrors, activeHasErrors,
-  canOpenAddLayer, onSelectLayer, onRemoveLayer, onOpenAddLayer,
+  collapsed, onCollapse, remaining, canOpenAddLayer, onSelectLayer, onRemoveLayer, onOpenAddLayer,
 }: {
   locale: UiLocale;
   saving: boolean;
@@ -24,10 +24,13 @@ export function ProfileEditorRail({
   unresolvedRedacted: readonly RedactedFieldCoordinate[];
   otherLayerLocalErrors: readonly OtherLayerLocalError[];
   activeHasErrors: boolean;
+  collapsed: ReadonlySet<string>;
+  onCollapse: (pluginId: string, fold: boolean) => void;
+  remaining: ConfigurableLayers;
   canOpenAddLayer: boolean;
   onSelectLayer: (key: string) => void;
   onRemoveLayer: (key: string) => void;
-  onOpenAddLayer: () => void;
+  onOpenAddLayer: (target: AddLayerTarget) => void;
 }): ReactElement {
   const pm = getProfileMessages(locale);
   const railGroups = useMemo(() => buildRailGroups(includedLayers, pluginDisplayNames), [includedLayers, pluginDisplayNames]);
@@ -43,62 +46,84 @@ export function ProfileEditorRail({
       </div>
 
       <div className={styles.scopeRailList}>
-        {railGroups.map((group) => (
-          <div key={group.pluginId}>
-            <div className={styles.railPluginLabel}>{group.displayName}</div>
-            {group.layers.map(({ layer, key }) => {
-              const isActive = activeLayerKey === key;
-              const layerLabel = formatLayerLabel(layer, locale);
-              const managedInLayer = countSnapshotFields(getLayerSnapshot(draftDoc, group.pluginId, layer));
-              const hasDiag =
-                validateDiagnostics.some((d) => d.subject?.pluginId === group.pluginId)
-                || unresolvedRedacted.some((r) => r.pluginId === group.pluginId && r.layer === layer)
-                || otherLayerLocalErrors.some((e) => e.layerKey === key)
-                || (isActive && activeHasErrors);
-              return (
-                <div
-                  key={key}
-                  className={`${styles.railLayerRow} ${isActive ? styles.railLayerRowActive : ''}`}
-                >
-                  <button
-                    type="button"
-                    className={styles.railLayerBtn}
-                    disabled={saving}
-                    aria-current={isActive ? 'true' : undefined}
-                    aria-label={`${group.displayName} · ${layerLabel}`}
-                    title={layerLabel}
-                    onClick={() => onSelectLayer(key)}
-                  >
-                    <span className={styles.railLayerLeft}>
-                      {hasDiag ? (
-                        <span className="status-dot status-dot-danger" aria-hidden="true" />
-                      ) : null}
-                      <span className={styles.railLayerName}>{layerLabel}</span>
-                    </span>
-                    <span className={`${styles.railLayerCount} tabular`}>{managedInLayer}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.railRemoveBtn}
-                    disabled={saving}
-                    aria-label={`${pm.editorRailRemoveLayer}: ${group.displayName} · ${layerLabel}`}
-                    title={pm.editorRailRemoveLayer}
-                    onClick={() => onRemoveLayer(key)}
-                  >
-                    <Icon name="close" size="xs" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        ))}
+        {railGroups.map(({ pluginId, displayName, layers }) => {
+          const folded = collapsed.has(pluginId);
+          const full = remaining.get(pluginId)?.length === 0;
+          const addLabel = full ? `${displayName} · ${pm.editorRailAllAdded}`
+            : formatProfileMessage(pm.editorAddAgent, { plugin: displayName });
+          const pluginError = validateDiagnostics.some(d => d.subject?.pluginId === pluginId);
+          const rows = layers.map(({ layer, key }) => ({
+            layer, key, isActive: activeLayerKey === key,
+            hasError: pluginError || (activeLayerKey === key && activeHasErrors)
+              || unresolvedRedacted.some(r => r.pluginId === pluginId && r.layer === layer)
+              || otherLayerLocalErrors.some(e => e.layerKey === key),
+          }));
+          const errorDot = <span role="img" aria-label={pm.editorHasErrors} className="status-dot status-dot-danger" />;
+          return (
+            <section key={pluginId} className={styles.pluginCard}>
+              <div className={styles.cardHead}>
+                <button type="button" className={styles.foldButton} aria-expanded={!folded}
+                  aria-label={displayName} onClick={() => onCollapse(pluginId, !folded)}>
+                  <Icon name={folded ? 'chevronRight' : 'chevronDown'} size="xs" />
+                  <Icon name={iconForPlugin(splitPluginId(pluginId).pluginName)} size="sm" />
+                  <span className={styles.railLayerName} title={displayName}>{displayName}</span>
+                  {folded && rows.some(row => row.hasError) && errorDot}
+                </button>
+                <button type="button" className={styles.addAgent} title={addLabel} aria-label={addLabel}
+                  disabled={saving || full || !pluginDisplayNames.has(pluginId)}
+                  onClick={() => onOpenAddLayer({ kind: 'add-agent', pluginId })}>
+                  <Icon name="plus" size="sm" />
+                </button>
+              </div>
+              {!folded && <div className={styles.layerTree}>
+                {rows.map(({ layer, key, isActive, hasError }) => {
+                  const layerLabel = formatLayerLabel(layer, locale);
+                  const managedInLayer = countSnapshotFields(getLayerSnapshot(draftDoc, pluginId, layer));
+                  return (
+                    <div
+                      key={key}
+                      className={`${styles.railLayerRow} ${isActive ? styles.railLayerRowActive : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className={styles.railLayerBtn}
+                        disabled={saving}
+                        aria-current={isActive ? 'true' : undefined}
+                        aria-label={`${displayName} · ${layerLabel}`}
+                        title={layerLabel}
+                        onClick={() => onSelectLayer(key)}
+                      >
+                        <span className={styles.railLayerLeft}>
+                          <Icon name={layer === 'common' ? 'plugins' : 'agents'} size="xs" />
+                          <span className={styles.railLayerName}>{layer === 'common' ? <strong>{layerLabel}</strong> : layerLabel}</span>
+                          {hasError && errorDot}
+                        </span>
+                        <span className={`${styles.railLayerCount} tabular`}>{managedInLayer}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.railRemoveBtn}
+                        disabled={saving}
+                        aria-label={`${pm.editorRailRemoveLayer}: ${displayName} · ${layerLabel}`}
+                        title={pm.editorRailRemoveLayer}
+                        onClick={() => onRemoveLayer(key)}
+                      >
+                        <Icon name="close" size="xs" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>}
+            </section>
+          );
+        })}
       </div>
 
       <button
         type="button"
         className={`btn btn-soft ${styles.railAddBtn}`}
         disabled={saving || !canOpenAddLayer}
-        onClick={onOpenAddLayer}
+        onClick={() => onOpenAddLayer({ kind: 'add-plugin' })}
       >
         <Icon name="plus" size="xs" />
         <span>{!canOpenAddLayer ? pm.editorRailAllAdded : pm.editorRailAddLayer}</span>
@@ -127,7 +152,11 @@ export function ProfileEditorLayerHeading({
   return (
     <div className={styles.paneHead}>
       <div>
-        <h2 className={styles.paneTitle}>{pluginName} · {formatLayerLabel(activeLayer, locale)}</h2>
+        <h2 className={styles.paneTitle}>
+          <span title={pluginName}>{pluginName}</span>
+          <span className={styles.separator}>›</span>
+          <span>{formatLayerLabel(activeLayer, locale)}</span>
+        </h2>
         <p className={`${styles.paneMeta} tabular`}>
           {formatProfileMessage(pm.editorPaneCount, { total: fieldCount, managed: managedCount })}
         </p>

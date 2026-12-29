@@ -1,4 +1,5 @@
 import type { AwSelfCheckResult, AwSelfDescribeResult } from '../../../commands/aw-capabilities.js';
+import type { CliUpdateCheckData, CliUpdateApplyData } from '../../../ui/ui-contract.js';
 import type { CommandManagementResult } from '../../../commands/managed-commands.js';
 import type { ManagedCommandPackageView } from '../../../utils/managed-command-store.js';
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges, MANAGED_COMMAND_RECOVERY_HINT } from '../../managed-command-review-text.js';
@@ -142,6 +143,29 @@ function capabilityGroups(capabilities: string[]): DocumentSection {
 
 type SelfData = Partial<Pick<AwSelfDescribeResult, 'awVersion' | 'coreVersion' | 'capabilities'>
   & Pick<AwSelfCheckResult, 'source' | 'plugin' | 'requiredCapabilities' | 'missingCapabilities' | 'observations' | 'capabilitySetDigest'>>;
+
+export const updateView: ViewProjector = result => {
+  const data = result.data as Partial<CliUpdateCheckData & CliUpdateApplyData & CliUpdateCheckData['preferences']>;
+  const summary: KeyValue[] = [];
+  const current = data.currentVersion ?? data.previousVersion;
+  if (current) summary.push({ label: 'Current version', value: current });
+  if (data.effectiveChannel) summary.push({ label: 'Channel', value: data.effectiveChannel });
+  if (data.cacheMiss) summary.push({ label: 'Cache', value: 'No fresh result. Run aw self update check.' });
+  const target = data.latestVersion ?? data.targetVersion;
+  if (target) summary.push({ label: 'Target version', value: target });
+  if (data.updateAvailable !== undefined && target) summary.push({ label: 'Update available', value: data.updateAvailable ? 'Yes' : 'No' });
+  if (data.installMethod) {
+    const method = data.installMethod;
+    summary.push({ label: 'Installation', value: method.kind });
+    if (method.kind === 'dev-workspace') summary.push({ label: 'Update', value: 'Pull the latest source and run pnpm build.' });
+    else if (!method.upgradable || data.dryRun) summary.push({ label: 'Command', value: method.displayCommand });
+  }
+  if (data.installedVersion) summary.push({ label: 'Installed version', value: data.installedVersion });
+  if (data.restartRequired) summary.push({ label: 'Next step', value: 'Restart any open AW console.' });
+  const auto = data.autoUpdate ?? data.preferences?.autoUpdate;
+  if (auto !== undefined) summary.push({ label: 'Automatic updates', value: auto ? 'On' : 'Off' });
+  return { summary, sections: [] };
+};
 
 export const selfView: ViewProjector = (result, options) => {
   const data = result.data as SelfData;

@@ -39,7 +39,15 @@
   cursor: pointer;
 }
 .option > div { flex: 1; min-width: 0; }
-.option small { display: block; color: var(--muted); font-size: var(--text-meta); }
+.option small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-meta);
+}
+.option small code { font-family: var(--font-mono); }
 .option > span { font-size: var(--text-meta); background: var(--surface); padding: 1px 6px; border-radius: 6px; }
 .option[data-active="true"] { background: var(--accent-soft); outline: 1px solid var(--accent); }
 .option[aria-selected="true"] { color: var(--accent); font-weight: 500; }

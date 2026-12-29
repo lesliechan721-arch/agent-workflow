@@ -1,35 +1,21 @@
-import { cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
+import { act, cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ApiClientError, type ApiClient } from '../src/api/apiClient.ts';
+import { ApiClientError, createApiClient, type ApiClient } from '../src/api/apiClient.ts';
 import { App } from '../src/App.tsx';
 import { AddProjectModal } from '../src/features/projects/AddProjectModal.tsx';
-import { joinChildPath } from '../src/utils/pathJoin.ts';
 
-describe('project folder browser, disambiguation, and unavailable record cleanup', () => {
+describe('project folder selection, disambiguation, and unavailable record cleanup', () => {
   afterEach(() => cleanup());
 
-  it('joins child paths cleanly across POSIX and Windows path styles', () => {
-    expect(joinChildPath('/Users/dev', 'repo')).toBe('/Users/dev/repo');
-    expect(joinChildPath('/', 'tmp')).toBe('/tmp');
-    expect(joinChildPath('C:\\Users\\dev', 'repo')).toBe('C:\\Users\\dev\\repo');
-    expect(joinChildPath('C:\\', 'repo')).toBe('C:\\repo');
-  });
-
-  it('browses read-only subdirectories and maps invalid paths to clear human messages', async () => {
+  it('keeps a visible, editable project path and validates manual submissions', async () => {
     const apiClient = {
-      listFs: vi.fn(async (dir?: string) => {
-        if (dir === '/workspace/app') {
-          return { directories: ['src'], parentPath: '/workspace', isRepository: true };
-        }
-        return { directories: ['app', 'notes'], parentPath: '/', isRepository: false };
-      }),
       resolveProject: vi.fn(async (inputPath: string) => {
         if (inputPath === '/not-a-repo') throw new ApiClientError(400, 'projectRootUnavailable');
         if (inputPath === '/file.txt') throw new ApiClientError(400, 'notADirectory');
         return {
           uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: inputPath },
-          projects: [{ projectRoot: inputPath, label: 'app', pinned: false, lastOpenedAt: new Date().toISOString(), addedVia: 'browse' as const, availability: 'ready' as const }],
+          projects: [{ projectRoot: inputPath, label: 'app', pinned: false, lastOpenedAt: new Date().toISOString(), addedVia: 'manual' as const, availability: 'ready' as const }],
           activeProjectRoot: inputPath,
         };
       }),
@@ -49,18 +35,8 @@ describe('project folder browser, disambiguation, and unavailable record cleanup
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Enter path manually' }));
-    // Subfolder appears; drill into it
-    const appFolderBtn = await screen.findByRole('button', { name: 'app' });
-    fireEvent.click(appFolderBtn);
-
-    await waitFor(() => {
-      expect(apiClient.listFs).toHaveBeenCalledWith('/workspace/app', expect.any(AbortSignal));
-      expect(screen.getByText('Repository')).toBeTruthy();
-    });
-
-    // Reject non-repository manual path with clear message
-    const pathInput = screen.getByLabelText(/Or enter a folder path/i);
+    const pathInput = screen.getByRole('textbox', { name: 'Project path' });
+    expect(screen.getByRole('button', { name: 'Choose folder…' })).toBeTruthy();
     fireEvent.change(pathInput, { target: { value: '/not-a-repo' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
     expect(await screen.findByText(/not a Git or pnpm repository/i)).toBeTruthy();
@@ -70,12 +46,45 @@ describe('project folder browser, disambiguation, and unavailable record cleanup
     fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
     expect(await screen.findByText(/points to a file instead of a folder/i)).toBeTruthy();
 
-    // Select current valid repository folder
-    fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
+    fireEvent.change(pathInput, { target: { value: ' /workspace/app ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+    expect(apiClient.resolveProject).toHaveBeenLastCalledWith('/workspace/app', 'manual');
     await waitFor(() => {
       expect(onProjectAdded).toHaveBeenCalledTimes(1);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('keeps errors on cancellation and focuses the unchanged input without a system picker', async () => {
+    const pickDirectory = vi.fn<ApiClient['pickDirectory']>()
+      .mockRejectedValueOnce(new ApiClientError(409, 'pickerInProgress'))
+      .mockResolvedValueOnce({ status: 'cancelled' })
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'noDesktopDialogTool' })
+      .mockResolvedValueOnce({ status: 'selected', path: '/workspace/app', isRepository: true });
+    const apiClient = { ...createApiClient({ getToken: () => null }), pickDirectory };
+    render(<AddProjectModal open initialDir="/workspace" locale="en" apiClient={apiClient}
+      onClose={vi.fn()} onProjectAdded={vi.fn()} />);
+    const input = screen.getByRole('textbox');
+    const choose = screen.getByRole('button', { name: 'Choose folder…' });
+    fireEvent.change(input, { target: { value: '/draft' } });
+    const pick = () => act(async () => { fireEvent.click(choose); });
+    await pick();
+    expect(screen.getByText(/picker is already open/)).toBeTruthy();
+    expect(screen.getByDisplayValue('/draft')).toBe(input);
+    await pick();
+    expect(screen.getByText(/picker is already open/)).toBeTruthy();
+    expect(screen.getByDisplayValue('/draft')).toBe(input);
+    choose.focus();
+    await pick();
+    expect(screen.getByRole('status').textContent).toMatch(/enter the path directly/i);
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByDisplayValue('/draft')).toBe(input);
+    await pick();
+    expect(pickDirectory).toHaveBeenLastCalledWith({ initialDirectory: '/draft', prompt: 'Add project' }, expect.any(AbortSignal));
+    expect(screen.getByDisplayValue('/workspace/app')).toBe(input);
+    expect(screen.getByRole('status').textContent).toBe('Repository');
+    fireEvent.change(input, { target: { value: '/edited' } });
+    expect(screen.queryByText('Repository')).toBeNull();
   });
 
   it('displays disambiguated duplicate project names and removes missing project record only', async () => {
@@ -94,7 +103,7 @@ describe('project folder browser, disambiguation, and unavailable record cleanup
           { projectRoot: '/archive/demo', label: 'archive/demo', pinned: false, lastOpenedAt: '2026-01-01T00:00:00Z', addedVia: 'manual' as const, availability: 'missing' as const },
         ],
         activeProjectRoot: null,
-        cli: { version: '0.1.0', capabilities: [] },
+        cli: { version: '0.1.0', capabilities: [], upgradeState: { kind: 'none' } },
       })),
       getTargets: vi.fn(async () => ({
         exitCode: 0,

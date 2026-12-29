@@ -421,14 +421,20 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
         status: 'success',
         data: {
           status: 'ok',
-          items: [{ title: 'Fresh Endpoint', value: 'https://fresh.example.com' }],
+          items: [
+            { title: 'Fresh Endpoint', value: 'https://fresh.example.com', description: 'Long details', recommended: true },
+            { title: 'localhost', value: 'localhost', description: 'Local details' },
+          ],
         },
         diagnostics: [],
         nextActions: [],
       },
     });
     fireEvent.click(await screen.findByRole('combobox', { name: /Pick endpoint/ }));
-    expect(await screen.findByText('Fresh Endpoint')).toBeTruthy();
+    const fresh = await screen.findByRole('option', { name: /Fresh Endpoint/ });
+    expect(fresh.textContent).toBe('Fresh Endpointhttps://fresh.example.com推荐');
+    expect(fresh.querySelector('code')?.textContent).toBe('https://fresh.example.com');
+    expect(screen.getByRole('option', { name: /localhost/ }).textContent).toBe('localhost');
 
     // Now resolve stale request #1 late -> MUST NOT overwrite Fresh Endpoint!
     resolveFirst({

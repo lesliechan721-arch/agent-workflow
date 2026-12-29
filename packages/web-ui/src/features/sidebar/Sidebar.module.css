@@ -99,6 +99,8 @@
 }
 
 .projectList {
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -212,6 +214,7 @@
 }
 
 .sideFooter {
+  flex: none;
   margin-top: auto;
   padding-top: 12px;
   border-top: 1px solid var(--line);
@@ -219,6 +222,27 @@
   flex-direction: column;
   gap: 4px;
 }
+
+.version { margin: 0 2px; min-width: 0; flex-wrap: wrap; }
+
+.version > span {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.version strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  margin-left: auto;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.version .warning { color: var(--amber-ink); }
 
 .sideUtil {
   display: flex;

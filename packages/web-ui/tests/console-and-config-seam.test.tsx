@@ -122,7 +122,7 @@ describe('console main views, bilingual fallback, main canvas navigation, and Co
         uiState: { schemaVersion: 1 as const, locale: 'en' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
         projects: [],
         activeProjectRoot: null,
-        cli: { version: '0.1.0', capabilities: [] },
+        cli: { version: '0.1.0', capabilities: [], upgradeState: { kind: 'none' as const } },
       })),
       getTargets: vi.fn(async () => ({
         exitCode: 0,

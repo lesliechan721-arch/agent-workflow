@@ -15,6 +15,21 @@ async function invoke(argv: string[], options: CliRuntimeOptions = {}) {
 }
 
 describe('public CLI presentation boundary', () => {
+  it('publishes the three self update leaves and their request constraints', async () => {
+    const prefix = ['self', 'update'];
+    const help = async (...tail: string[]) => JSON.parse((await invoke([...prefix, ...tail, '--help', '--json'])).stdout).data;
+    expect((await help()).commands.map((child: { name: string }) => child.name).sort()).toEqual(['apply', 'check', 'config']);
+    for (const leaf of ['apply', 'check', 'config']) {
+      const data = await help(leaf);
+      expect(data.commands).toEqual([]);
+      expect(data.description).toBeTruthy();
+      expect(data.examples[0].slice(0, 4)).toEqual(['aw', ...prefix, leaf]);
+    }
+    expect((await help('apply')).options).toContainEqual(expect.objectContaining({ flags: '--dry-run', conflicts: ['--yes'] }));
+    expect((await invoke([...prefix, 'config', '--auto-update', 'bad', '-j'])).code).toBe(2);
+    expect((await invoke([...prefix, 'check', '--channel', 'bad', '-j'])).code).toBe(2);
+  });
+
   it('covers the real public command tree in both directions', () => {
     const leaves = (command: ReturnType<typeof buildProgram>, prefix = ''): string[] =>
       command.commands.flatMap((child) => {

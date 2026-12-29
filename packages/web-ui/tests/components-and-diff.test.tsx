@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApiClient, type ApiClient } from '../src/api/apiClient.ts';
+import { ScalarFieldControl, SetFieldControl } from '../src/features/config/FieldRenderers.tsx';
+import { SuggestionsContext } from '../src/features/config/InlineSuggestions.tsx';
 import { ProfileDiff } from '../src/features/profiles/ProfileDiff.tsx';
 import { CustomSelect } from '../src/components/CustomSelect.tsx';
 import { PathPopover } from '../src/components/PathPopover.tsx';
@@ -36,6 +38,59 @@ it('copies exactly the displayed JSON without closing details and resets the fee
   expect(screen.getByText('Copied')).toBeTruthy();
   act(() => { vi.advanceTimersByTime(3000); });
   expect(screen.getByText('Copy')).toBeTruthy();
+});
+
+it.each([
+  { type: 'boolean', value: false },
+  { type: 'number', value: 0 },
+] as const)('shows and picks a falsy $type suggestion without losing its type', ({ type, value }) => {
+  const change = vi.fn();
+  render(<SuggestionsContext.Provider value={() => ({
+    refresh: vi.fn(), state: { status: 'ok', kind: 'scalar', items: [{ title: 'Off', value }] },
+  })}>
+    <ScalarFieldControl fieldPath="limit" field={{ type, suggestions: { provider: 'limits' } }}
+      value={undefined} label="Limit" locale="en" localValues={{}} externalPluginValues={{}} onChange={change} />
+  </SuggestionsContext.Provider>);
+  fireEvent.click(screen.getByRole('combobox', { name: /Suggestions/ }));
+  const option = screen.getByRole('option');
+  expect(option.querySelector('code')?.textContent).toBe(String(value));
+  fireEvent.click(option);
+  expect(change).toHaveBeenCalledWith(value);
+});
+
+it('shows compact model IDs for a set and applies the original array', () => {
+  const change = vi.fn();
+  const value = ['gpt-6.3-astra', 'gpt-6-luna'];
+  render(<SuggestionsContext.Provider value={() => ({
+    refresh: vi.fn(), state: { status: 'ok', kind: 'set', items: [
+      { title: 'Models', value, description: 'Reasoning efforts', recommended: true },
+    ] },
+  })}>
+    <SetFieldControl fieldPath="models" label="Models" locale="en" value={[]} onChange={change}
+      field={{ type: 'set', items: { type: 'string' }, suggestions: { provider: 'models' } }} />
+  </SuggestionsContext.Provider>);
+  fireEvent.click(screen.getByRole('combobox'));
+  const option = screen.getByRole('option');
+  expect(option.querySelector('code')?.textContent).toBe('gpt-6.3-astra,gpt-6-luna');
+  expect(option.textContent).toBe('Modelsgpt-6.3-astra,gpt-6-lunaRecommended');
+  fireEvent.click(option);
+  expect(change).toHaveBeenCalledWith(value);
+});
+
+it.each(['fixed', 'empty', 'error'])('keeps static policy descriptions for %s choices', mode => {
+  const fixed = mode === 'fixed';
+  render(<SuggestionsContext.Provider value={() => fixed ? undefined : {
+    refresh: vi.fn(), state: mode === 'error' ? 'error' : { status: 'ok', items: [] },
+  }}>
+    <ScalarFieldControl fieldPath="policy" field={{
+      type: 'string', suggestions: fixed ? undefined : { provider: 'policies' },
+      choices: { allowCustom: !fixed, presets: [
+        { id: 'auto', title: 'Auto', value: 'auto', description: 'Follow host policy' },
+      ] },
+    }} value={undefined} label="Policy" locale="en" localValues={{}} externalPluginValues={{}} onChange={vi.fn()} />
+  </SuggestionsContext.Provider>);
+  fireEvent.click(screen.getByRole('combobox'));
+  expect(screen.getByRole('option', { name: /Follow host policy/ }).querySelector('code')).toBeNull();
 });
 
 it('navigates enabled options in the dialog portal and restores focus on commit or Escape', () => {

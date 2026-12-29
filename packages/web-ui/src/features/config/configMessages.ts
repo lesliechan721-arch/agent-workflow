@@ -154,6 +154,7 @@ export const CONFIG_MESSAGES = {
     /* Suggestions */
     presetValues: '预设值',
     suggestBtn: '动态推荐',
+    suggestRecommended: '推荐',
     suggestRefresh: '刷新推荐',
     suggestLoading: '正在获取推荐项…',
     suggestEmpty: '当前没有可用的推荐项。',
@@ -348,6 +349,7 @@ export const CONFIG_MESSAGES = {
     /* Suggestions */
     presetValues: 'Presets',
     suggestBtn: 'Suggestions',
+    suggestRecommended: 'Recommended',
     suggestRefresh: 'Refresh suggestions',
     suggestLoading: 'Loading suggestions…',
     suggestEmpty: 'No suggestions available.',

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ApiClient } from '../src/api/apiClient.ts';
 import { ConfigWorkspace } from '../src/features/config/ConfigWorkspace.tsx';
+import { InlineSuggestions, SuggestionsContext } from '../src/features/config/InlineSuggestions.tsx';
 import type { ConfigPresentation, ConfigSchemaField } from '../src/features/config/configTypes.ts';
 import type { TargetAvailabilityEntry } from '../src/types.ts';
 
@@ -109,6 +110,45 @@ const TARGETS: TargetAvailabilityEntry[] = [
 
 describe('ConfigWorkspace with real 1,638-line agent-subagent schema & cross-plugin $ref consumer', () => {
   afterEach(() => cleanup());
+
+  it('previews only writes, badges only recommended leaves and applies hidden clears', () => {
+    const apply = vi.fn();
+    const field: ConfigSchemaField = {
+      type: 'object',
+      properties: {
+        model: { type: 'string', title: 'Model' },
+        efforts: { type: 'set', title: 'Budgets', items: { type: 'string' } },
+        region: { type: 'string', title: 'Region' },
+      },
+    };
+    render(<SuggestionsContext.Provider value={() => ({
+      refresh: vi.fn(),
+      state: { status: 'ok', kind: 'object', items: [
+        { title: 'Host default', recommended: true, unset: ['model', 'efforts', 'region'] },
+        { title: 'Astra', description: 'Model details', recommended: true,
+          set: { model: 'gpt-6.3-astra' }, unset: ['region'], children: { items: [
+            { title: 'Fast', recommended: true, description: 'Fast details', set: { efforts: ['low', 'medium'] } },
+            { title: 'Auto', unset: ['efforts'] },
+          ] } },
+      ] },
+    })}>
+      <InlineSuggestions path="profile" field={field} locale="en" onApply={apply} />
+    </SuggestionsContext.Provider>);
+    const trigger = screen.getByRole('combobox');
+    fireEvent.click(trigger);
+    const [host, fast, auto] = screen.getAllByRole('option');
+    expect(host.textContent).toBe('Host defaultRecommended');
+    expect(host.querySelector('small')).toBeNull();
+    expect(fast.textContent).toBe('Astra · FastModel · gpt-6.3-astra / Budgets · low, mediumRecommended');
+    expect(auto.textContent).toBe('Astra · AutoModel · gpt-6.3-astra');
+    fireEvent.click(auto);
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({
+      set: { model: 'gpt-6.3-astra' }, unset: ['region', 'efforts'],
+    }));
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: /Host default/ }));
+    expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ unset: ['model', 'efforts', 'region'] }));
+  });
 
   it('drives 5 adapter variants, clearsOnChange, single-item expand, ↑/↓ reorder, level-2 <dialog>, platformOnly gating, and zero inline styles', async () => {
     const getPluginConfig = vi.fn(

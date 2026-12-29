@@ -8808,8 +8808,8 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       throw new AssertionFailure('U05j5 aw proxy unset --all did not reset global and agent policies', proxyUnsetAll.json.data);
     }
 
-    // U06: Start real aw ui --no-open loopback server, verify CSP/assets/auth/fs-browse/shutdown
-    fs.writeFileSync(path.join(sandbox.project, 'ordinary-file.txt'), 'must not be listed\n', 'utf8');
+    // U06: Start real aw ui --no-open loopback server, verify CSP/assets/auth/project paths/shutdown
+    fs.writeFileSync(path.join(sandbox.project, 'ordinary-file.txt'), 'ordinary file\n', 'utf8');
     fs.mkdirSync(path.join(sandbox.project, 'visible-subdir'), { recursive: true });
     uiSession = await spawnUiNoOpen(sandbox.project);
     const token = uiSession.url.hash.slice('#token='.length);
@@ -8859,14 +8859,21 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       { headers: authHeaders },
     );
     const fsListJson = await fsListRes.json();
-    if (fsListRes.status !== 200
-      || !Array.isArray(fsListJson.directories)
-      || !fsListJson.directories.includes('visible-subdir')
-      || fsListJson.directories.includes('ordinary-file.txt')
-      || fsListJson.isRepository !== true) {
-      throw new AssertionFailure('U06d /api/fs/list leaked regular files or missed repository subdir', fsListJson);
+    const resolveProjectPath = (name) => fetch(uiSession.url.origin + '/api/projects/resolve', {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: path.join(sandbox.project, name), addedVia: 'manual' }),
+    });
+    const fileRes = await resolveProjectPath('ordinary-file.txt');
+    const projectRes = await resolveProjectPath('visible-subdir');
+    if (fsListRes.status !== 404 || fsListJson.code !== 'notFound'
+      || fileRes.status !== 400 || (await fileRes.json()).code !== 'notADirectory'
+      || projectRes.status !== 200 || (await projectRes.json()).activeProjectRoot !== fs.realpathSync(sandbox.project)) {
+      throw new AssertionFailure('U06d retired /api/fs/list or project path validation failed', {
+        listing: fsListRes.status, fsListJson, file: fileRes.status, project: projectRes.status,
+      });
     }
-    steps.push({ id: 'U06d-fs-list-dirs-only', status: 'pass' });
+    steps.push({ id: 'U06d-fs-list-not-found-and-project-resolution', status: 'pass' });
 
     // U06d2-U06d4: Loopback HTTP /api/proxy GET & PUT with credential redaction and reset to inherit
     const uiProxySecret = 'aw-verify-ui-proxy-secret-9912';

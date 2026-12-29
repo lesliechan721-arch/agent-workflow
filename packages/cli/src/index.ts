@@ -724,6 +724,34 @@ export function buildProgram(
   );
 
   const self = program.command('self');
+  const update = self.command('update');
+  const channel = () => strictValueOption('--channel <channel>', 'Select the release channel', ['auto', 'latest', 'beta']).default('auto');
+  const updateRuntime = () => ({
+    ...options, env, packageRoot: resolveCliPackageRoot(), currentVersion: cliVersion, progress: options.operationProgress,
+  });
+  update.command('check')
+    .addOption(channel())
+    .option('--cached', 'Read the local cache without contacting the registry')
+    .action(async raw => {
+      const { checkUpdate } = await import('./commands/self-update.js');
+      io.result?.(await checkUpdate(updateRuntime(), raw));
+    });
+  update.command('config')
+    .addOption(strictValueOption('--auto-update <mode>', 'Enable or disable automatic updates in the web console', ['on', 'off']))
+    .action(async raw => {
+      const { updatePreferences } = await import('./commands/self-update.js');
+      io.result?.(await updatePreferences(env, raw.autoUpdate));
+    });
+  update.command('apply')
+    .addOption(channel())
+    .option('--dry-run', 'Preview the update without installing')
+    .option('-y, --yes', 'Confirm the global installation')
+    .option('--auto', 'Require automatic updates to be enabled')
+    .action(async raw => {
+      if (raw.dryRun && raw.yes) throw new WriteCommandRequestError('Choose --dry-run or --yes.');
+      const { applyUpdate } = await import('./commands/self-update.js');
+      io.result?.(await applyUpdate(updateRuntime(), raw));
+    });
 
   self
     .command('describe')
@@ -3300,6 +3328,11 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const resolvedCommand = resolveRegisteredCommand(program, awArgs);
   const selected = resolvedCommand.command;
   const id = selected && selected !== program ? commandId(selected) : null;
+  const env = options.env ?? process.env;
+  const input = options.stdin ?? process.stdin;
+  const terminal = !json && !env.CI && capabilities.stdoutIsTty && capabilities.stderrIsTty
+    && 'isTTY' in input && input.isTTY === true;
+  if (id === 'self.update.apply') commandOptions.interactive = terminal && options.interactive !== false;
   const retryInvocation = (command: Command) => ({
     positionals: command.args, options: command.opts(), explicitJson: presentation.json,
   });
@@ -3328,6 +3361,8 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       { ...context, interactive: false }, { cliEntry: fileURLToPath(import.meta.url), cliVersion: program.version()! });
   }
   let confirmation: Confirmation | null = null;
+  // Keep the actual renderer reference. Even a cached import can re-resolve a replaced dist path.
+  let views: typeof import('./output/render/views/index.js') | undefined;
   const emit = async (result: CommandResult<object>, invalid = false): Promise<number> => {
     finishProgress();
     if (result.diagnostics.some((diagnostic) => diagnostic.code === 'catalogWorkspaceMissing')) {
@@ -3356,7 +3391,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       ? { ...result, data: null } : result;
     const output = json
       ? `${JSON.stringify(wireResult)}\n`
-      : (await import('./output/render/views/index.js')).renderPublicResult(result, {
+      : (views ?? await import('./output/render/views/index.js')).renderPublicResult(result, {
         verbose, color: capabilities.colorStdout, tty: capabilities.stdoutIsTty, width: capabilities.stdoutColumns,
       });
     io.stdout(output);
@@ -3426,6 +3461,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       interruption.signal.throwIfAborted();
       const raw = command.opts();
       const current = commandId(command);
+      if (current === 'self.update.apply' && !json) views = await import('./output/render/views/index.js');
       if (current === 'dev.plugin.capabilities' && raw.surface !== undefined) {
         const { parsePluginCapabilitySurface } = await import('./commands/plugin-capabilities.js');
         normalizeWriteRequest(() => parsePluginCapabilitySurface(raw.surface));
@@ -3508,7 +3544,15 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     if (invalid && result.status !== 'partial') { result.status = 'failed'; result.data = {}; }
     const argumentError = invalid
       || (id === 'dev.review.prepare' && exitCode === 2 && result.status === 'failed');
-    return emit(result, argumentError);
+    const code = await emit(result, argumentError);
+    if (terminal && env.AW_NO_UPDATE_CHECK !== '1' && !presentation.help && !presentation.version
+      && isPublicResultCommandId(id) && !id.startsWith('self.update.') && !id.startsWith('dev.eval.')) {
+      try {
+        const { remindUpdate } = await import('./commands/self-update.js');
+        await remindUpdate(env, resolveCliPackageRoot(), program.version()!, io.stderr);
+      } catch { /* An optional notification cannot change the command outcome. */ }
+    }
+    return code;
   } catch (error) {
     completeAuthorPhase(true);
     if (error instanceof CommanderError && error.exitCode === 0 && selected && !presentation.invalidShortCluster) {

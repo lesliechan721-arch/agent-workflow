@@ -23,6 +23,7 @@ export const FORBIDDEN_STARTUP_SUBSYSTEMS = [
   'authoring',
   'output/render/views',
   're2-wasm',
+  'cli-update',
 ];
 
 function emptyFsWork(includeCopy) {
@@ -213,6 +214,8 @@ export async function probeCliStartupModules(cliEntry, args, options = {}) {
       subsystem = 'agent-skill-eval';
     } else if (/[\\/]node_modules[\\/]re2-wasm[\\/]/u.test(file)) {
       subsystem = 're2-wasm';
+    } else if (/^(?:cli-update.*|self-update)\.js$/u.test(path.basename(file))) {
+      subsystem = 'cli-update';
     } else if (relative?.slice(0, 7).join('/') === 'packages/cli/dist/src/output/render/views') {
       subsystem = 'output/render/views';
     } else if (

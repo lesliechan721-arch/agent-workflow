@@ -570,14 +570,14 @@
 
 .editorLayout {
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr);
+  grid-template-columns: 256px minmax(0, 1fr);
   gap: 28px;
   align-items: start;
 }
 
 @media (max-width: 1080px) {
   .editorLayout {
-    grid-template-columns: 204px minmax(0, 1fr);
+    grid-template-columns: 224px minmax(0, 1fr);
     gap: 20px;
   }
 }
@@ -612,21 +612,68 @@
 .scopeRailList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 10px;
+}
+
+.pluginCard {
+  background: var(--item-hover);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 7px;
+}
+
+.pluginCard:has(.railLayerRowActive) {
+  border-color: var(--control-border);
+}
+
+.cardHead,
+.foldButton,
+.addAgent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.foldButton {
+  flex: 1;
   min-width: 0;
+  min-height: 32px;
+  padding: 0 3px;
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: var(--ink);
+  border-radius: 6px;
 }
 
-.railPluginLabel {
-  margin: 10px 0 3px;
-  padding: 0 8px;
-  font-size: 0.72rem;
-  font-weight: 500;
+.foldButton svg:nth-child(2),
+.addAgent {
+  color: var(--accent);
+}
+
+.addAgent {
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+
+.addAgent:disabled {
   color: var(--muted);
-  word-break: break-word;
+  opacity: 0.55;
 }
 
-.railPluginLabel:first-child {
-  margin-top: 2px;
+@media (hover: hover) and (pointer: fine) {
+  .foldButton:hover,
+  .addAgent:enabled:hover,
+  .railLayerRow:not(.railLayerRowActive):hover {
+    background: var(--surface);
+  }
+}
+
+.layerTree {
+  margin: 5px 0 2px 11px;
+  padding-left: 8px;
+  border-left: 1px solid var(--control-border);
 }
 
 .railLayerRow {
@@ -640,12 +687,6 @@
 
 .railLayerRowActive {
   background: var(--surface-active);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .railLayerRow:not(.railLayerRowActive):hover {
-    background: var(--item-hover);
-  }
 }
 
 .railLayerBtn {
@@ -742,7 +783,16 @@
   border-bottom: 1px solid var(--line);
 }
 
+.separator {
+  color: var(--muted);
+  font-weight: 400;
+}
+
 .paneTitle {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
   margin: 0;
   font-size: 1.0625rem;
   font-weight: 600;
@@ -825,13 +875,13 @@
   box-shadow: inset 0 0 0 1px rgba(161, 98, 7, 0.25);
 }
 
-.pickList {
+.addChoices {
   display: flex;
   flex-direction: column;
   border-top: 1px solid var(--line);
 }
 
-.pickItem {
+.addChoice {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -844,18 +894,19 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .pickItem:hover {
+  .addChoice:hover {
     background: var(--item-hover);
   }
 }
 
-.pickItemTitle {
+.addChoice > span:first-child {
+  overflow-wrap: anywhere;
   font-size: var(--text-body);
   font-weight: 500;
   color: var(--ink);
 }
 
-.pickItemAction {
+.choiceAction {
   font-size: var(--text-meta);
   font-weight: 500;
   color: var(--accent);

@@ -24,7 +24,7 @@ import {
   buildJsonLayers, clearLayerPrefixFromRecord, collectActiveLayerLocalErrors, collectOtherLayerLocalErrors,
   computeAddableLayers, computeInitialSetValue, loadEditorLayerBundle, loadExternalValueRefValues,
   loadCopySchemas, localFieldValues, pruneScopedLayerRecords, updateScopedRecord,
-  type ConfigurableLayers, type LoadedLayerBundle, type LoadedLayerView,
+  type AddLayerTarget, type ConfigurableLayers, type LoadedLayerBundle, type LoadedLayerView,
 } from './profileEditorModel.ts';
 import { ProfileEditorEmptyLayers, ProfileEditorLayerHeading, ProfileEditorRail } from './ProfileEditorRail.tsx';
 import {
@@ -78,7 +78,8 @@ export function ProfileEditorView({
   const [activeLayerKey, setActiveLayerKey] = useState<string | null>(() => includedLayers[0] ?? null);
   const [activeSectionId, setActiveSectionId] = useState<string>('');
   const [editingMeta, setEditingMeta] = useState(false);
-  const [addLayerOpen, setAddLayerOpen] = useState(false);
+  const [addTarget, setAddTarget] = useState<AddLayerTarget | null>(null);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [justSavedReceipt, setJustSavedReceipt] = useState<{ profileName: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -119,6 +120,7 @@ export function ProfileEditorView({
     setUnresolvedRedacted([...baselineRedacted]);
     const keys = extractIncludedLayerKeys(baselineDoc);
     setIncludedLayers(keys);
+    setCollapsed(new Set());
     setActiveLayerKey(keys[0] ?? null);
     setValidateDiagnostics([]);
     setSaveError(null);
@@ -329,11 +331,24 @@ export function ProfileEditorView({
     return merged;
   }, [localValidationErrors, validateDiagnostics, activePluginId, locale, pluginDisplayNames]);
 
-  const canOpenAddLayer = useMemo(() => {
-    const hasUnprobedPlugins = pluginSummaries.some(s => !configurableLayersByPlugin.has(s.item.pluginId));
-    return hasUnprobedPlugins
-      || computeAddableLayers(includedLayers, pluginSummaries, configurableLayersByPlugin, new Set()).length > 0;
-  }, [includedLayers, pluginSummaries, configurableLayersByPlugin]);
+  const remaining = useMemo(() => computeAddableLayers(includedLayers, configurableLayersByPlugin),
+    [includedLayers, configurableLayersByPlugin]);
+  const canOpenAddLayer = pluginSummaries.some(s => remaining.get(s.item.pluginId)?.length !== 0);
+
+  function setPluginCollapsed(pluginId: string, fold: boolean) {
+    setCollapsed(prev => {
+      if (prev.has(pluginId) === fold) return prev;
+      const next = new Set(prev);
+      if (fold) next.add(pluginId);
+      else next.delete(pluginId);
+      return next;
+    });
+  }
+
+  function selectLayer(key: string) {
+    setPluginCollapsed(parseLayerKey(key).pluginId, false);
+    setActiveLayerKey(key);
+  }
 
   const activeAvailablePlatforms = useMemo(() => activePluginId
     ? configurableLayersByPlugin.get(activePluginId)?.filter(layer => layer !== 'common') ?? [] : [],
@@ -371,11 +386,12 @@ export function ProfileEditorView({
     setUnresolvedRedacted(prev => prev.filter(item => item.pluginId !== pluginId || item.layer !== layer));
     setKvDraftRows(prev => clearLayerPrefixFromRecord(prev, layerPrefix));
     setKvFieldErrors(prev => clearLayerPrefixFromRecord(prev, layerPrefix));
-    setIncludedLayers((prev) => {
-      const next = prev.filter((k) => k !== layerKey);
-      if (activeLayerKey === layerKey) setActiveLayerKey(next[0] ?? null);
-      return next;
-    });
+    const next = includedLayers.filter(key => key !== layerKey);
+    setIncludedLayers(next);
+    if (activeLayerKey === layerKey) {
+      if (next[0]) selectLayer(next[0]);
+      else setActiveLayerKey(null);
+    }
     setJustSavedReceipt(null);
     setSaveError(null);
   }
@@ -383,8 +399,8 @@ export function ProfileEditorView({
   function handleAddLayer(layerKey: string): void {
     if (saving) return;
     setIncludedLayers((prev) => (prev.includes(layerKey) ? prev : [...prev, layerKey]));
-    setActiveLayerKey(layerKey);
-    setAddLayerOpen(false);
+    selectLayer(layerKey);
+    setAddTarget(null);
     setJustSavedReceipt(null);
   }
 
@@ -450,7 +466,7 @@ export function ProfileEditorView({
   const saveActions = { locale, saving, canSave, onSave: handleSave };
   const layerStatus = {
     locale, saving, activeLayerKey, pluginDisplayNames, unresolvedRedacted, otherLayerLocalErrors,
-    validateDiagnostics, onSelectLayer: setActiveLayerKey,
+    validateDiagnostics, onSelectLayer: selectLayer,
   };
   return (
     <section className={styles.innerWide} aria-label={draftDoc.name || baselineDoc.name}>
@@ -466,12 +482,13 @@ export function ProfileEditorView({
 
       <div className={styles.editorLayout}>
         <ProfileEditorRail {...layerStatus} draftDoc={draftDoc} includedLayers={includedLayers}
-          activeHasErrors={activeErrorCount > 0} canOpenAddLayer={canOpenAddLayer}
-          onRemoveLayer={handleRemoveLayer} onOpenAddLayer={() => setAddLayerOpen(true)} />
+          collapsed={collapsed} onCollapse={setPluginCollapsed} remaining={remaining}
+          activeHasErrors={invalidJson || activeErrorCount > 0} canOpenAddLayer={canOpenAddLayer}
+          onRemoveLayer={handleRemoveLayer} onOpenAddLayer={setAddTarget} />
         <div className={styles.editorPane}>
           {!activeLayerKey || !activePluginId ? (
             <ProfileEditorEmptyLayers locale={locale} disabled={saving || !canOpenAddLayer}
-              onOpenAddLayer={() => setAddLayerOpen(true)} />
+              onOpenAddLayer={() => setAddTarget({ kind: 'add-plugin' })} />
           ) : (
             <>
               <ProfileEditorLayerHeading locale={locale} saving={saving} activeLayer={activeLayer}
@@ -504,10 +521,10 @@ export function ProfileEditorView({
       {isDirty && <ProfileEditorDirtyBar {...saveActions} totalErrorCount={totalErrorCount}
         changeCount={changeCount} onDiscard={() => { if (!saving) resetDraft(); }} />}
 
-      <ProfileAddLayerModal open={addLayerOpen} saving={saving} locale={locale}
+      {addTarget && <ProfileAddLayerModal target={addTarget} saving={saving} locale={locale}
         apiClient={apiClient} contextQuery={contextQuery} pluginSummaries={pluginSummaries}
-        includedLayers={includedLayers} configurableLayersByPlugin={configurableLayersByPlugin}
-        onLayersDiscovered={onLayersDiscovered} onAddLayer={handleAddLayer} onClose={() => setAddLayerOpen(false)} />
+        includedLayers={includedLayers} remaining={remaining}
+        onLayersDiscovered={onLayersDiscovered} onAddLayer={handleAddLayer} onClose={() => setAddTarget(null)} />}
 
       {confirmation && <ProfileSwitchModal
         profile={profile} operation={{ kind: 'edit', document: confirmation }}

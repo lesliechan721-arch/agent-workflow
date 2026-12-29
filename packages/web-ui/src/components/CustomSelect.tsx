@@ -7,6 +7,7 @@ export interface SelectOption {
   value: string;
   label: string;
   description?: string;
+  descriptionTone?: 'default' | 'mono';
   badge?: string;
   disabled?: boolean;
 }
@@ -152,7 +153,12 @@ export function CustomSelect({ options, value, onChange, placeholder, disabled, 
             data-active={active === option} role="option" aria-selected={option === selected}
             aria-disabled={option.disabled} onClick={() => choose(option)}
             onMouseMove={() => { if (!option.disabled) setCursor(option.value); }}>
-            <div>{option.label}{option.description && <small>{option.description}</small>}</div>
+            <div>
+              {option.label}
+              {option.description && <small>
+                {option.descriptionTone === 'mono' ? <code>{option.description}</code> : option.description}
+              </small>}
+            </div>
             {option.badge && <span>{option.badge}</span>}
             {option === selected && <Icon name="check" size="sm" />}
           </div>

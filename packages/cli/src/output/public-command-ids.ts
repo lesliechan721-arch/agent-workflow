@@ -23,6 +23,7 @@ export const PROJECTED_COMMAND_IDS = [
 ] as const;
 
 export const DIRECT_RESULT_COMMAND_IDS = [
+  'self.update.check', 'self.update.config', 'self.update.apply',
   'target.recover-config',
   'proxy.show', 'proxy.set', 'proxy.unset',
   'plugin.install', 'plugin.remove', 'plugin.sync',
@@ -53,8 +54,9 @@ export const NON_RESULT_BYPASS_COMMAND_IDS = [
 export type ProjectedCommandId = (typeof PROJECTED_COMMAND_IDS)[number];
 export type PublicResultCommandId = (typeof PUBLIC_RESULT_COMMAND_IDS)[number];
 
-export type ProgressKind = 'lifecycle' | 'source' | 'config' | 'profile' | 'target' | 'command-package';
+export type ProgressKind = import('../ui/ui-contract.js').OperationProgressFrame['operationKind'];
 export const PROGRESS_COMMANDS: Partial<Record<PublicResultCommandId, ProgressKind>> = {
+  'self.update.apply': 'cli-update',
   'plugin.install': 'lifecycle', 'plugin.sync': 'lifecycle', 'plugin.remove': 'lifecycle',
   'source.add': 'source', 'source.update': 'source', 'source.remove': 'source', 'source.sync': 'source',
   'plugin.config.patch': 'config', 'plugin.config.apply': 'config', 'plugin.config.reset': 'config',

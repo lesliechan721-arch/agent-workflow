@@ -31,7 +31,12 @@ import type {
   ConfigProfileSuggestionsRequest,
   ConfigProfileViewRequest,
   ContextQuery,
-  FsListResponse,
+  CliUpdateChannel,
+  CliUpdateCheckData,
+  CliUpdateApplyData,
+  CliUpdatePreferencesRequest,
+  CliUpdatePreferencesData,
+  CliUpdateExecuteRequest,
   LifecycleData,
   LifecycleRequest,
   PlatformTarget,
@@ -238,9 +243,16 @@ export function createApiClient(options: ApiClientOptions) {
       return request<UiStateSnapshot>('/ui-state', { method: 'PATCH', body: patch });
     },
 
-    listFs(dirPath?: string, signal?: AbortSignal): Promise<FsListResponse> {
-      const qs = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
-      return request<FsListResponse>(`/fs/list${qs}`, { signal });
+    getCliUpdate(channel?: CliUpdateChannel, signal?: AbortSignal) {
+      return request<CliReceipt<CliUpdateCheckData>>(`/cli-update${buildContextParams(undefined, { channel })}`, { signal });
+    },
+
+    updateCliUpdatePreferences(body: CliUpdatePreferencesRequest, signal?: AbortSignal) {
+      return request<CliReceipt<CliUpdatePreferencesData>>('/cli-update/preferences', { method: 'PUT', body, signal });
+    },
+
+    executeCliUpdate(body: CliUpdateExecuteRequest = {}, signal?: AbortSignal, onProgress?: ProgressListener) {
+      return streamNdjson<CliUpdateApplyData>('/cli-update/execute', body, signal, onProgress);
     },
 
     resolveProject(dirPath: string, addedVia: 'browse' | 'manual'): Promise<UiStateSnapshot> {
