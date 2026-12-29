@@ -148,30 +148,19 @@ export async function loadExternalValueRefValues({
   }));
 }
 
-export interface AddableLayerItem {
-  pluginId: string;
-  displayName: string;
-  layer: ConfigProfileLayer;
-  key: string;
-}
+export type AddLayerTarget = { kind: 'add-plugin' } | { kind: 'add-agent'; pluginId: string };
 
+// Keep confirmed empty entries. Only missing keys need probing.
 export function computeAddableLayers(
   includedLayers: readonly string[],
-  pluginSummaries: readonly PluginSummaryView[],
   configurableLayersByPlugin: ConfigurableLayers,
-  degradedCommonPluginIds: ReadonlySet<string>,
-): AddableLayerItem[] {
+): ConfigurableLayers {
   const included = new Set(includedLayers);
-  const items: AddableLayerItem[] = [];
-  for (const { item: { pluginId }, displayName } of pluginSummaries) {
-    const layers: readonly ConfigProfileLayer[] = configurableLayersByPlugin.get(pluginId)
-      ?? (degradedCommonPluginIds.has(pluginId) ? ['common'] : []);
-    for (const layer of layers) {
-      const key = makeLayerKey(pluginId, layer);
-      if (!included.has(key)) items.push({ pluginId, displayName, layer, key });
-    }
+  const remaining = new Map<string, ConfigProfileLayer[]>();
+  for (const [pluginId, layers] of configurableLayersByPlugin) {
+    remaining.set(pluginId, layers.filter(layer => !included.has(makeLayerKey(pluginId, layer))));
   }
-  return items;
+  return remaining;
 }
 
 export interface RailPluginGroup {
@@ -192,7 +181,8 @@ export function buildRailGroups(
       group = { pluginId, displayName: pluginDisplayNames.get(pluginId) ?? pluginId, layers: [] };
       groups.set(pluginId, group);
     }
-    group.layers.push({ layer, key });
+    if (layer === 'common') group.layers.unshift({ layer, key });
+    else group.layers.push({ layer, key });
   }
   return [...groups.values()];
 }

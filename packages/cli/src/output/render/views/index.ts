@@ -8,7 +8,7 @@ import { proxyResultView } from './proxy.js';
 import { hostConfigRecoveryView, targetsView } from './targets.js';
 import { configView } from './config.js';
 import { sourcesView, cacheView } from './sources-cache.js';
-import { commandsView, selfView, helpView, versionView } from './commands-self.js';
+import { commandsView, selfView, updateView, helpView, versionView } from './commands-self.js';
 import { devGuideView, devView, pluginGuideView } from './dev.js';
 
 const views: Record<PublicResultCommandId, ViewProjector> = {
@@ -59,6 +59,9 @@ const views: Record<PublicResultCommandId, ViewProjector> = {
   'command.package.remove': commandsView,
   'self.describe': selfView,
   'self.check': selfView,
+  'self.update.check': updateView,
+  'self.update.config': updateView,
+  'self.update.apply': updateView,
   'dev.plugin.capabilities': devView,
   'dev.plugin.requirements': devView,
   'dev.plugin.create': devView,

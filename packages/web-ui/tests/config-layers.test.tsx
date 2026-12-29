@@ -214,7 +214,7 @@ it('offers a nonblocking retry and applies a combined object preview without ope
   expect(screen.getByDisplayValue('7')).toBeTruthy();
 });
 
-it('applies child clears over parent values and previews each cleared key once', async () => {
+it('applies child clears over parent values while previewing only the surviving assignments', async () => {
   const suggestions = vi.fn(async () => ok({ items: [{
     title: 'Preset', set: { model: 'quick' }, unset: ['size', 'note'],
     children: { items: [{ title: 'Custom', set: { size: 7 }, unset: ['model', 'note'] }] },
@@ -224,8 +224,8 @@ it('applies child clears over parent values and previews each cleared key once',
     suggestions: { provider: 'demo', targets: ['model', 'size', 'note'] } } }, suggestions);
   fireEvent.click(await screen.findByRole('combobox', { name: 'Apply recommended preset' }));
   const option = screen.getByRole('option', { name: /Preset · Custom/ });
-  expect(option.textContent?.match(/Clear · Note/g)).toHaveLength(1);
-  expect(option.textContent).toContain('Clear · Model');
+  expect(option.textContent).toContain('Size · 7');
+  expect(option.textContent).not.toMatch(/Clear|Note|Model|quick/);
   fireEvent.click(option);
   click('JSON');
   expect(JSON.parse(editor().value).settings).toEqual({ size: 7 });
@@ -302,7 +302,9 @@ it('replaces presets with live choices, preserving custom input and recovering f
   const picker = () => screen.getByRole('combobox', { name: 'Model · Suggestions' });
   fireEvent.click(picker());
   expect(screen.queryByText('Standard')).toBeNull();
-  fireEvent.click(screen.getByRole('option', { name: /Turbo.*Low latency/ }));
+  const turbo = screen.getByRole('option', { name: 'Turbo turbo' });
+  expect(turbo.textContent).not.toContain('Low latency');
+  fireEvent.click(turbo);
   expect(screen.queryByText(hint)).toBeNull();
   change(screen.getByDisplayValue('turbo'), 'mine');
   expect(screen.getByText(hint)).toBeTruthy();

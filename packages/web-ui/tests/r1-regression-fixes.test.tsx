@@ -1184,7 +1184,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         projects: [],
         activeProjectRoot: null,
         warning: 'allProjectsPinned',
-        cli: { version: '0.1.0', capabilities: [] },
+        cli: { version: '0.1.0', capabilities: [], upgradeState: { kind: 'none' as const } },
       })),
       getTargets: vi.fn(async () => ({
         exitCode: 0,
@@ -1394,7 +1394,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
           },
         ],
         activeProjectRoot: projectRoot,
-        cli: { version: '0.1.0', capabilities: [] },
+        cli: { version: '0.1.0', capabilities: [], upgradeState: { kind: 'none' as const } },
       })),
       getTargets: vi.fn(async () => ({
         exitCode: 0,

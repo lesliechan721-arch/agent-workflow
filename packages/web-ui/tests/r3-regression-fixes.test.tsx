@@ -30,7 +30,7 @@ function deferred<T>() {
 function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapResponse {
   return {
     cwd: '/repo/a',
-    cli: { version: '0.2.0', capabilities: ['config-v5'] },
+    cli: { version: '0.2.0', capabilities: ['config-v5'], upgradeState: { kind: 'none' as const } },
     uiState: {
       schemaVersion: 1,
       locale: 'en',

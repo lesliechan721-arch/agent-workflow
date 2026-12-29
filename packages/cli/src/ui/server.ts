@@ -1,4 +1,3 @@
-import type { BootstrapResponse, OperationStreamFrame } from './ui-contract.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -7,30 +6,57 @@ import path from 'node:path';
 import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
+import { commandResult } from '../output/public-result.js';
+import { detectCliInstall } from '../utils/cli-update-install.js';
+import { selectTarget } from '../utils/cli-update-registry.js';
+import { readUpdateConfig } from '../utils/cli-update-store.js';
 import { resolveCliPackageRoot } from '../utils/paths.js';
 import { resolveAbsoluteAwHome } from '../utils/state-paths.js';
 import { createAwCliRunner, type AwCliRunner, type CliInput } from './cli-runner.js';
-import { cliRoute, hostConfigLocation, matchRoute } from './cli-routes.js';
+import { cliRoute, cliUpdateArgs, hostConfigLocation, matchRoute } from './cli-routes.js';
 import { pickDirectory, type SpawnPicker } from './os-folder-picker.js';
-import { directory, listDirectories } from './fs-browse.js';
-import { ApiError, check, only, readBody } from './request.js';
+import { directory } from './fs-browse.js';
+import { ApiError, check, only, readBody, type Fields } from './request.js';
 import { revealHostConfigFolder, type SpawnLauncher } from './reveal-folder.js';
 import { openUiState } from './ui-state-store.js';
+import type {
+  BootstrapResponse, CliInstallMethod, CliReceipt, CliUpdateApplyData, CliUpdateCheckData,
+  OperationProgressFrame, OperationStreamFrame, UiCliUpgradeState,
+} from './ui-contract.js';
+
+type CliUpgradeState =
+  | { phase: 'idle'; lastCheck?: Pick<CliUpdateCheckData, 'requestedChannel' | 'latestVersion' | 'installMethod'> }
+  | { phase: 'running' }
+  | { phase: 'completed'; runningVersion: string; installedVersion: string; installMethod: CliInstallMethod }
+  | { phase: 'uncertain'; runningVersion: string; targetVersion: string; installMethod?: CliInstallMethod };
+
+function projectUiCliUpgradeState(state: CliUpgradeState): UiCliUpgradeState {
+  switch (state.phase) {
+    case 'idle':
+    case 'running':
+      return { kind: 'none' };
+    case 'completed':
+      return { kind: 'restart-required', runningVersion: state.runningVersion, installedVersion: state.installedVersion };
+    case 'uncertain':
+      return { kind: 'uncertain', runningVersion: state.runningVersion, targetVersion: state.targetVersion };
+  }
+}
 
 function json(res: ServerResponse, status: number, data: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(data));
 }
 
-async function streamOperation(res: ServerResponse, runner: AwCliRunner, input: CliInput): Promise<void> {
+async function streamOperation<T extends object>(res: ServerResponse,
+  run: (send: (frame: OperationProgressFrame) => void) => Promise<CliReceipt<T>>): Promise<void> {
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
   res.flushHeaders();
-  function send(frame: OperationStreamFrame): void {
+  function send(frame: OperationStreamFrame<T>): void {
     if (!res.destroyed) res.write(JSON.stringify(frame) + '\n');
   }
   // Losing the response stops delivery only. The write guard outlives the connection.
   try {
-    const receipt = await runner.runJsonStream(input, send);
+    const receipt = await run(send);
     send({ event: 'result', receipt });
   } catch (error) {
     const { code, status } = error instanceof ApiError ? error : new ApiError('requestFailed', 500);
@@ -79,12 +105,16 @@ export async function startUiServer(options: {
   cwd: string; port: number; env: NodeJS.ProcessEnv; version: string; runner?: AwCliRunner; spawnPicker?: SpawnPicker;
   spawnLauncher?: SpawnLauncher;
 }) {
-  const realWebRoot = await realpath(path.join(resolveCliPackageRoot(), 'dist', 'web')).catch(() => null);
+  const packageRoot = resolveCliPackageRoot();
+  const realWebRoot = await realpath(path.join(packageRoot, 'dist', 'web')).catch(() => null);
   const token = randomBytes(32).toString('base64url');
   const expected = Buffer.from('Bearer ' + token);
   let port: number;
   let state: Awaited<ReturnType<typeof openUiState>>;
   let writing = false;
+  let cliUpgradeState: CliUpgradeState = { phase: 'idle' };
+  let readers = new AbortController();
+  const pendingReads = new Set<Promise<void>>();
   const shutdown = new AbortController();
   const force = new AbortController();
   const runner = options.runner ?? createAwCliRunner(options.env, force.signal);
@@ -124,9 +154,81 @@ export async function startUiServer(options: {
     }
   }
 
-  function guard(mutating: boolean): void {
+  function guard(mutating = false): void {
     if (shutdown.signal.aborted) throw new ApiError('sessionShuttingDown', 503);
+    if (cliUpgradeState.phase === 'running') throw new ApiError('cliUpgradeInProgress', 409);
+    if (mutating && cliUpgradeState.phase !== 'idle') throw new ApiError('cliRestartRequired', 409);
     if (mutating && writing) throw new ApiError('writeInProgress', 409);
+  }
+
+  async function checkCliUpdate(body: Fields, signal: AbortSignal) {
+    const { argv, channel } = cliUpdateArgs('check', body);
+    const runningServerVersion = options.version;
+    const state = cliUpgradeState;
+    if (state.phase === 'completed' || state.phase === 'uncertain') {
+      // The replacement CLI may be incompatible or missing. Do not invoke it to recover the session.
+      const currentVersion = state.phase === 'completed' ? state.installedVersion : state.runningVersion;
+      const selection = selectTarget(currentVersion, channel, {});
+      const config = await readUpdateConfig(options.env).catch(() => null);
+      const target = state.phase === 'uncertain' && state.targetVersion || selection.effectiveChannel;
+      const installMethod = state.installMethod ?? await detectCliInstall(packageRoot, target, options.env).catch(() => undefined);
+      const data = {
+        schemaVersion: 1, currentVersion, requestedChannel: channel, availableTags: {}, ...selection,
+        installMethod, preferences: config ? { autoUpdate: config.autoUpdate } : undefined, checkedAt: null, fromCache: false,
+        runningServerVersion, restartRequired: true, upgradeState: projectUiCliUpgradeState(state),
+      } satisfies Partial<CliUpdateCheckData>;
+      if (config && installMethod) return { exitCode: 0, result: commandResult('self.update.check', data) };
+      const diagnostic = !config
+        ? { code: 'cliUpdateConfigInvalid', message: 'Check cli-update-config.json and its permissions or use a compatible AW version.' }
+        : { code: 'cliUpdateUnverified', message: 'Check aw --version and reinstall manually if needed.' };
+      return { exitCode: 1, result: commandResult('self.update.check', data, {
+        status: 'failed', diagnostics: [{ severity: 'error', ...diagnostic }],
+      }) };
+    }
+
+    const receipt = await runner.runJson<CliUpdateCheckData>({ argv, cwd: options.cwd, signal, mutating: false });
+    if (signal.aborted) throw new ApiError('commandAborted', 503);
+    const data = receipt.result.data;
+    if (cliUpgradeState.phase === 'idle' && data.currentVersion) {
+      const { requestedChannel, latestVersion, installMethod } = data;
+      cliUpgradeState = data.currentVersion === runningServerVersion
+        ? { phase: 'idle', lastCheck: { requestedChannel, latestVersion, installMethod } }
+        : { phase: 'completed', runningVersion: runningServerVersion, installedVersion: data.currentVersion, installMethod: data.installMethod };
+    }
+    const upgradeState = projectUiCliUpgradeState(cliUpgradeState);
+    return { ...receipt, result: { ...receipt.result, data: {
+      ...data, runningServerVersion, restartRequired: upgradeState.kind !== 'none', upgradeState,
+    } } };
+  }
+
+  async function executeCliUpdate({ argv, channel }: ReturnType<typeof cliUpdateArgs>, send: (frame: OperationProgressFrame) => void) {
+    const runningVersion = options.version;
+    const previous = cliUpgradeState;
+    const lastCheck = previous.phase === 'idle' ? previous.lastCheck : undefined;
+    cliUpgradeState = { phase: 'running' };
+    readers.abort();
+    await Promise.allSettled(pendingReads);
+    readers = new AbortController();
+    try {
+      const receipt = await runner.runJsonStream<CliUpdateApplyData>({
+        argv, cwd: options.cwd, mutating: true, bypassWindowsJobHelper: true,
+      }, send);
+      const { status, data } = receipt.result;
+      if (status === 'partial' || status === 'success' && data.upgraded !== false && !data.installedVersion) {
+        cliUpgradeState = { phase: 'uncertain', runningVersion, targetVersion: data.targetVersion ?? '', installMethod: data.installMethod };
+      } else if (data.installedVersion && (status === 'success' && data.upgraded === true || data.installedVersion !== runningVersion)) {
+        cliUpgradeState = { phase: 'completed', runningVersion, installedVersion: data.installedVersion, installMethod: data.installMethod };
+      } else {
+        cliUpgradeState = previous;
+      }
+      return receipt;
+    } catch (error) {
+      const notStarted = error instanceof ApiError && (error.code === 'cliStartFailed' || error.code === 'sessionShuttingDown');
+      const checked = lastCheck?.requestedChannel === channel ? lastCheck : undefined;
+      cliUpgradeState = notStarted ? previous : { phase: 'uncertain', runningVersion,
+        targetVersion: checked?.latestVersion ?? '', installMethod: checked?.installMethod };
+      throw error;
+    }
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -144,29 +246,61 @@ export async function startUiServer(options: {
       return;
     }
     const method = req.method!;
-    if (shutdown.signal.aborted) throw new ApiError('sessionShuttingDown', 503);
+    guard();
     const route = matchRoute(method, url.pathname);
     const { mutating } = route;
     guard(mutating);
-    if (route.action === 'bootstrap') {
-      const cli = { version: options.version, capabilities: IMPLEMENTED_AW_CAPABILITIES };
-      return json(res, 200, { cwd: options.cwd, ...await state.snapshot(), cli } satisfies BootstrapResponse);
+    const disconnected = new AbortController();
+    res.once('close', () => disconnected.abort());
+    if (res.destroyed) disconnected.abort();
+    const signal = AbortSignal.any([shutdown.signal, disconnected.signal, readers.signal]);
+    if (!mutating) {
+      const read = method === 'GET' ? dispatch(Object.fromEntries(url.searchParams)) : readPost();
+      pendingReads.add(read);
+      try { await read; }
+      finally { pendingReads.delete(read); }
+      return;
     }
-    if (route.action === 'fs') {
-      return json(res, 200, await listDirectories(url.searchParams.get('path') ?? options.cwd, options.cwd));
-    }
-    let body = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req);
+    let body = await readBody(req);
     if (route.action === 'profileDelete' && url.searchParams.size) {
       check(!Object.keys(body).length);
       body = Object.fromEntries(url.searchParams);
     }
     guard(mutating);
-    if (mutating) writing = true;
-    const disconnected = new AbortController();
-    res.once('close', () => disconnected.abort());
-    if (res.destroyed) disconnected.abort();
-    const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
-    try {
+    if (signal.aborted) throw new ApiError('commandAborted', 503);
+    writing = true;
+    try { await dispatch(body); }
+    finally {
+      writing = false;
+      if (shutdown.signal.aborted && server.listening) closeHttp();
+    }
+
+    async function readPost(): Promise<void> {
+      // Abort a partial upload as well as a running child. Never wait for more client bytes to drain reads.
+      const abort = () => {
+        if (res.destroyed) return;
+        res.setHeader('Connection', 'close');
+        res.once('finish', () => req.destroy());
+        json(res, 503, { code: 'commandAborted' });
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      let fields: Fields;
+      try { fields = await readBody(req); }
+      finally { signal.removeEventListener('abort', abort); }
+      if (!signal.aborted) return dispatch(fields);
+    }
+
+    async function dispatch(body: Fields): Promise<void> {
+      if (route.action === 'bootstrap') {
+        const snapshot = await state.snapshot();
+        const cli = { version: options.version, capabilities: IMPLEMENTED_AW_CAPABILITIES,
+          upgradeState: projectUiCliUpgradeState(cliUpgradeState) };
+        return json(res, 200, { cwd: options.cwd, ...snapshot, cli } satisfies BootstrapResponse);
+      }
+      if (route.action === 'cliUpdateCheck') {
+        check(url.searchParams.size <= 1);
+        return json(res, 200, await checkCliUpdate(body, signal));
+      }
       if (route.action === 'revealHostConfig') {
         const location = await hostConfigLocation(body, route.action);
         // Match recover-config's logical user base even if this folder has never been created.
@@ -188,17 +322,17 @@ export async function startUiServer(options: {
         if (!res.destroyed) json(res, 200, result);
         return;
       }
-      const stream = req.headers.accept?.split(',').some(type => type.split(';')[0].trim().toLowerCase() === 'application/x-ndjson')
-        ? (input: CliInput) => streamOperation(res, runner, input) : undefined;
+      const streaming = req.headers.accept?.split(',').some(type => type.split(';')[0].trim().toLowerCase() === 'application/x-ndjson');
+      if (route.action === 'cliUpdateExecute') {
+        check(streaming);
+        const request = cliUpdateArgs('apply', body);
+        return streamOperation(res, send => executeCliUpdate(request, send));
+      }
+      const stream = streaming ? (input: CliInput) => streamOperation(res, send => runner.runJsonStream(input, send)) : undefined;
       const data = route.action === 'state'
         ? await state.update(method, url.pathname, body)
         : await cliRoute(runner, route, body, options.cwd, signal, stream, options.env);
       if (!res.destroyed && !res.headersSent) json(res, 200, data);
-    } finally {
-      if (mutating) {
-        writing = false;
-        if (shutdown.signal.aborted && server.listening) closeHttp();
-      }
     }
   }
 

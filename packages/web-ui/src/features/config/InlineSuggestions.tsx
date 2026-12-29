@@ -71,24 +71,21 @@ type Props = {
 });
 
 function combinations(item: ObjectSuggestionItem): ObjectSuggestionChildItem[] {
-  if (!item.children?.items.length) return [item];
+  if (!item.children) return [{ ...item, recommended: Boolean(item.recommended) }];
   return item.children.items.map(child => {
     const set = { ...item.set, ...child.set };
     const unset = new Set([...(item.unset ?? []), ...(child.unset ?? [])]);
     for (const key of Object.keys(child.set ?? {})) unset.delete(key);
     for (const key of child.unset ?? []) delete set[key];
-    return { title: item.title + ' · ' + child.title, description: child.description ?? item.description, set, unset: [...unset] };
+    return { title: item.title + ' · ' + child.title, recommended: Boolean(child.recommended), set, unset: [...unset] };
   });
 }
 
-function preview(item: ObjectSuggestionChildItem, field: ConfigSchemaField, locale: UiLocale) {
-  const m = getConfigMessages(locale);
-  const title = (key: string) => field.properties?.[key]?.title ?? key;
-  return [
-    item.description,
-    ...Object.entries(item.set ?? {}).map(([key, value]) => title(key) + ' · ' + String(value)),
-    ...(item.unset ?? []).map(key => m.clearValue + ' · ' + title(key)),
-  ].filter(Boolean).join(' / ');
+function preview(item: ObjectSuggestionChildItem, field: ConfigSchemaField) {
+  return Object.entries(item.set ?? {}).map(([key, value]) => {
+    const title = field.properties?.[key]?.title ?? key;
+    return title + ' · ' + (Array.isArray(value) ? value.join(', ') : String(value));
+  }).join(' / ') || undefined;
 }
 
 export function InlineSuggestions(props: Props) {
@@ -104,7 +101,10 @@ export function InlineSuggestions(props: Props) {
   if ('onApply' in props) {
     const combos = items.flatMap(item => 'value' in item ? [] : combinations(item));
     if (combos.length) picker = <CustomSelect size="compact" value="" ariaLabel={m.applyCombo} placeholder={m.applyCombo}
-      options={combos.map((item, i) => ({ value: String(i), label: item.title, description: preview(item, field, locale) }))}
+      options={combos.map((item, i) => ({
+        value: String(i), label: item.title, description: preview(item, field),
+        badge: item.recommended ? m.suggestRecommended : undefined,
+      }))}
       onChange={index => props.onApply(combos[Number(index)])} />;
   } else {
     const live = items.filter(item => 'value' in item);
@@ -118,7 +118,16 @@ export function InlineSuggestions(props: Props) {
     const title = field.suggestions ? field.suggestions.title ?? m.suggestBtn : m.presetValues;
     if (candidates.length) picker = <CustomSelect size="compact" value={String(selected)}
       placeholder={title} ariaLabel={props.label + ' · ' + title}
-      options={candidates.map((item, i) => ({ value: String(i), label: item.title, description: item.description }))}
+      options={candidates.map((item, i) => {
+        const option = { value: String(i), label: item.title };
+        if (!live.length) return { ...option, description: item.description };
+        const valueText = String(item.value);
+        return {
+          ...option,
+          badge: item.recommended ? m.suggestRecommended : undefined,
+          ...(valueText !== item.title && { description: valueText, descriptionTone: 'mono' as const }),
+        };
+      })}
       onChange={index => props.onPick(candidates[Number(index)].value)} />;
   }
   if (!picker && !result) return null;

@@ -1,5 +1,5 @@
 import type { ConfirmationEffect, Diagnostic, UiLocale } from '../types.ts';
-import { TARGET_DISPLAY_NAMES, getMessages } from './messages.ts';
+import { MESSAGES, TARGET_DISPLAY_NAMES, getMessages } from './messages.ts';
 
 function copy(zhTitle: string, zhDescription: string, enTitle: string, enDescription: string) {
   return {
@@ -12,6 +12,7 @@ const backupZh = 'AW 会将原文件完整移至 $AW_HOME 备份，只自动重�
 const backupEn = 'AW moves the entire file to a backup in $AW_HOME and rebuilds only AW plugin entries. Restore custom settings, manual permission rules and the Pi default trust policy manually from the backup.';
 
 const effects = {
+  updateCli: copy('升级 CLI', '升级后需重启控制台。', 'Update CLI', 'Restart the console after updating.'),
   recoverHostConfig: copy('重置当前项目的 Agent 配置', backupZh, 'Reset Agent settings for the current project', backupEn),
   recoverGlobalHostConfig: copy('重置全局配置将影响整台机器上使用此 Agent 的项目', backupZh,
     'Resetting global settings affects this Agent across the entire machine', backupEn),
@@ -50,7 +51,27 @@ const effects = {
   unknown: copy('还有其他变更', '请在技术详情中核对具体影响再继续。', 'Additional changes', 'Check technical details before proceeding.'),
 };
 
+const cliDiagnostics = {
+  cliRestartRequired: copy('需重启控制台', MESSAGES['zh-CN'].cliRestartRequired, 'Restart required', MESSAGES.en.cliRestartRequired),
+  cliUpgradeInProgress: copy('CLI 正在升级', MESSAGES['zh-CN'].cliUpgradeInProgress, 'CLI update in progress', MESSAGES.en.cliUpgradeInProgress),
+  cliUpdateRegistryUnavailable: copy('无法连接软件包服务', MESSAGES['zh-CN'].cliCheckFailed, 'Package registry unavailable', MESSAGES.en.cliCheckFailed),
+  cliUpdateRegistryTimeout: copy('检查超时', '检查 CLI 更新超时，请检查网络后重试。', 'Check timed out', 'The CLI update check timed out. Check the connection and retry.'),
+  cliUpdateRegistryInvalid: copy('无法读取版本信息', '请核对软件包服务地址、代理和发布标签后重试。', 'Version information unavailable', 'Check the package registry, proxy and release tags, then try again.'),
+  cliUpdateConfigInvalid: copy('无法读写升级偏好', '请核对 cli-update-config.json 的内容、权限和版本。', 'Update preferences unavailable', 'Check the contents, permissions and version of cli-update-config.json.'),
+  devWorkspaceNotUpgradable: copy('本地源码', '请在源码仓库拉取最新代码并运行 pnpm build 重新构建。', 'Source checkout', 'Pull the latest source and run pnpm build in the repository.'),
+  cliUpdateEphemeral: copy('临时运行', '无法覆盖 npx、dlx 或 bunx 临时安装。可在终端运行下方命令进行全局安装。', 'Temporary install', 'Temporary npx, dlx or bunx installs cannot be replaced. Run the command below for a global install.'),
+  cliUpdateUnknownInstaller: copy('安装方式未知', '无法识别安装方式，请核对原安装工具后手动升级。', 'Unknown installer', 'Identify the original package manager before updating manually.'),
+  cliUpdatePackageManagerMissing: copy('找不到包管理器', '请恢复原包管理器并确认终端可用，然后重试。', 'Package manager missing', 'Restore the original package manager, check it works in your terminal and retry.'),
+  cliUpdateNotWritable: copy('无法写入', '全局安装文件夹不可写，请核对写入权限后重试。', 'Cannot write to installation', 'Check write access to the global installation folder and retry.'),
+  cliUpdatePrefixMismatch: copy('安装位置不匹配', '包管理器的全局安装位置与当前 CLI 不符，请核对安装位置后手动升级。', 'Install location mismatch', 'The global install folder differs from this CLI location. Check the location before updating manually.'),
+  cliUpdateTargetChanged: copy('目标版本已变化', '请重新检查 CLI 版本后再升级。', 'Update target changed', 'Check the CLI version again before updating.'),
+  cliUpdateInstallFailed: copy('无法启动包管理器', '请核对包管理器的执行权限后再试。', 'Cannot start package manager', 'Check package manager permissions and try again.'),
+  cliUpdateUnverified: copy('CLI 升级结果未确认', MESSAGES['zh-CN'].cliVerifyHint, 'CLI update unconfirmed', MESSAGES.en.cliVerifyHint),
+  autoUpdateDisabled: copy('自动升级已关闭', '请手动升级，或开启自动升级供下次启动时使用。', 'Automatic updates disabled', 'Update manually or enable automatic updates for the next launch.'),
+};
+
 const diagnostics = {
+  ...cliDiagnostics,
   hostConfigInvalid: copy('Agent 配置文件损坏', '请在外部修复后刷新，或备份并重置恢复。', 'Damaged Agent settings file', 'Repair it in an editor and refresh, or back up and reset.'),
   hostConfigNotCorrupted: copy('配置文件已有效', '文件已保留，请刷新后核对状态。', 'Settings file is valid', 'The file was left intact. Refresh to check its status.'),
   hostConfigPathMismatch: copy('配置路径已改变', '请核对当前项目和文件路径后刷新。', 'Settings path changed', 'Check the current project and file path, then refresh.'),
@@ -108,6 +129,11 @@ const diagnostics = {
 
 function lookup(table: Record<string, ReturnType<typeof copy>>, code: string, locale: UiLocale) {
   return (Object.hasOwn(table, code) ? table[code] : table.unknown)[locale];
+}
+
+export function cliDiagnostic(code: string, locale: UiLocale, fallback: string): string {
+  return Object.hasOwn(cliDiagnostics, code) || code === 'writeInProgress' || code === 'sessionShuttingDown'
+    ? lookup(diagnostics, code, locale).description : fallback;
 }
 
 const effectAliases: Record<string, keyof typeof effects> = {

@@ -12,6 +12,7 @@ import type { AwCliRunner, CliInput } from './cli-runner.js';
 import { availability } from './fs-browse.js';
 import { ApiError, check, only, record, type Fields } from './request.js';
 import type {
+  CliUpdateChannel, CliUpdateExecuteRequest, CliUpdatePreferencesData, CliUpdatePreferencesRequest,
   CommandPackageSyncData, ConfigProfileApplyData, ConfigProfileApplyRequest, ConfigProfileDeleteData,
   ConfigProfileCopyData, ConfigProfileCopyRequest, ConfigProfileUpdateData, ConfigProfileUpdateRequest,
   ConfigProfileEditData, ConfigProfileEditRequest, ConfigProfileListData, ConfigProfileSaveData, ConfigProfileSaveRequest,
@@ -36,7 +37,9 @@ const contextKeys = ['context', 'projectRoot'] satisfies (keyof ContextQuery)[];
 // Match once, before the write guard. Dispatch and child cancellation use the same decision.
 const routes = [
   [/^GET \/api\/bootstrap$/u, 'bootstrap', 'read'],
-  [/^GET \/api\/fs\/list$/u, 'fs', 'read'],
+  [/^GET \/api\/cli-update$/u, 'cliUpdateCheck', 'read'],
+  [/^PUT \/api\/cli-update\/preferences$/u, 'cliUpdatePreferences', 'write'],
+  [/^POST \/api\/cli-update\/execute$/u, 'cliUpdateExecute', 'write'],
   [/^POST \/api\/fs\/pick-directory$/u, 'pickDirectory', 'read'],
   [/^GET \/api\/proxy$/u, 'proxy', 'read'],
   [/^PUT \/api\/proxy$/u, 'proxy', 'write'],
@@ -259,6 +262,28 @@ function proxyInput(body: Fields): Pick<CliInput, 'argv' | 'stdinText'> {
   return { argv: ['proxy', 'set', ...target, '--mode', agent && mode === 'inherit' ? 'inherit-global' : mode] };
 }
 
+export function cliUpdateArgs(action: 'check' | 'apply', body: Fields): { argv: string[]; channel: CliUpdateChannel } {
+  only(body, action === 'check' ? ['channel'] : ['channel', 'trigger'] satisfies (keyof CliUpdateExecuteRequest)[]);
+  const { channel, trigger } = body;
+  check(channel === undefined || channel === 'auto' || channel === 'latest' || channel === 'beta');
+  check(trigger === undefined || trigger === 'manual' || trigger === 'auto');
+  const argv = ['self', 'update', action];
+  if (channel) argv.push('--channel', channel);
+  if (action === 'apply') {
+    if (trigger === 'auto') argv.push('--auto');
+    argv.push('--yes', '--progress-jsonl');
+  }
+  return { argv, channel: channel ?? 'auto' };
+}
+
+// A failed sibling must not release the read guard while another CLI process still holds the Windows helper.
+async function readPair<A, B>(requests: [Promise<A>, Promise<B>]): Promise<[A, B]> {
+  const [first, second] = await Promise.allSettled(requests);
+  if (first.status === 'rejected') throw first.reason;
+  if (second.status === 'rejected') throw second.reason;
+  return [first.value, second.value];
+}
+
 export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof matchRoute>, body: Fields,
   cwd: string, signal: AbortSignal, stream?: (input: CliInput) => Promise<void>, env = process.env) {
   const { action, match, mutating } = route;
@@ -271,6 +296,11 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     if (signal.aborted) throw new ApiError('sessionShuttingDown', 503);
     return stream({ argv: [...argv, '--progress-jsonl'], cwd, mutating, signal, stdinText });
   };
+  if (action === 'cliUpdatePreferences') {
+    only(body, ['autoUpdate'] satisfies (keyof CliUpdatePreferencesRequest)[]);
+    check(typeof body.autoUpdate === 'boolean');
+    return run<CliUpdatePreferencesData>(['self', 'update', 'config', '--auto-update', body.autoUpdate ? 'on' : 'off']);
+  }
   if (action === 'recoverHostConfig') {
     const { target, scope, context = scope, projectRoot, expectedPath } = await hostConfigLocation(body, action);
     const argv = ['target', 'recover-config', target, '--scope', scope, '--context', context];
@@ -398,12 +428,12 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
 
   const locale = body.locale === undefined ? [] : ['--locale', argument(body.locale)];
   if (action === 'plugins') {
-    const [list, status] = await Promise.all([run<PluginListData>(['plugin', 'list', ...locale]), run<PluginStatusData>(['plugin', 'status', ...ctx])]);
+    const [list, status] = await readPair([run<PluginListData>(['plugin', 'list', ...locale]), run<PluginStatusData>(['plugin', 'status', ...ctx])]);
     return { list, status } satisfies PluginsOverviewResponse;
   }
   const id = pluginId(match[1] + '/' + match[2]);
   if (action === 'plugin') {
-    const [show, status] = await Promise.all([run<PluginShowData>(['plugin', 'show', id, ...locale]), run<PluginStatusData>(['plugin', 'status', id, ...ctx])]);
+    const [show, status] = await readPair([run<PluginShowData>(['plugin', 'show', id, ...locale]), run<PluginStatusData>(['plugin', 'status', id, ...ctx])]);
     const commands = [
       recommendation('pluginStatus', 'inspect', 'aw plugin status ' + id + ' --context ' + context + ' --json', { pluginId: id, context }),
     ];
@@ -424,7 +454,7 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     return operation([...config(action), ...confirmation(body, !mutating)]);
   }
   if (action === 'config') {
-    const [schema, get] = await Promise.all([run([...config('schema'), ...layer, ...locale]), run([...config('get'), ...layer])]);
+    const [schema, get] = await readPair([run([...config('schema'), ...layer, ...locale]), run([...config('get'), ...layer])]);
     return { schema, get };
   }
   const keys = [...contextKeys, 'platform'] as const;

@@ -36,7 +36,7 @@ function status(summary: RootSummaryState = 'ready'): PluginStatusData {
 }
 function setup(data = status(), items = [root, child, free]) {
   const snapshot = { uiState: { schemaVersion: 1 as const, locale: 'zh-CN' as const, onboardingDismissed: true, recentProjects: [], activeProjectRoot: null },
-    activeProjectRoot: null, projects: [], cwd: '/demo', cli: { version: '1', capabilities: [] } };
+    activeProjectRoot: null, projects: [], cwd: '/demo', cli: { version: '1', capabilities: [], upgradeState: { kind: 'none' as const } } };
   const client = {
     ...createApiClient({ getToken: () => null }),
     getBootstrap: async () => snapshot,

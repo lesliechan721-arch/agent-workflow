@@ -25,6 +25,7 @@ function activity(row: Frame | undefined, locale: UiLocale) {
   switch (row.stage) {
     case 'source-sync': return m.progressSource;
     case 'config-write': return row.detailKey === 'host-config-quarantine' ? m.progressQuarantine : m.progressWrite;
+    case 'install': return m.stageInstall;
     case 'preflight': return m.stagePreflight;
     case 'cleanup': return m.progressCleanup.replace('{name}', name);
     case 'deliver': return agent && row.pluginId
@@ -42,7 +43,7 @@ function ProgressGroup({ name, items, locale }: { name: string; items: Frame[]; 
   const status = { pending: m.pending, running: m.running, verifying: m.stageVerify, skipped: m.progressSkip,
     done: m.outcomeSuccess, blocked: m.outcomeBlocked, failed: m.outcomeFailed };
   const stages = { preflight: m.stagePreflight, 'source-sync': m.stageSource, 'config-write': m.stageWrite,
-    deliver: m.packageLabel, cleanup: m.stageCleanup, verify: m.stageVerify };
+    install: m.stageInstall, deliver: m.packageLabel, cleanup: m.stageCleanup, verify: m.stageVerify };
   return <section className={styles.group}>
     <button type="button" className={styles.toggle} aria-expanded={open} onClick={() => setOverride({ active, open: !open })}>
       <span>{name}</span><span>{done} / {items.length} <span aria-hidden>{open ? '▴' : '▾'}</span></span>
@@ -75,7 +76,8 @@ export function OperationProgressView({ rows, locale }: { rows: Frame[]; locale:
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(row);
   }
-  const active = rows.filter(r => r.status === 'running' || r.status === 'verifying').at(-1);
+  const active = latest?.operationKind === 'cli-update' ? latest
+    : rows.filter(r => r.status === 'running' || r.status === 'verifying').at(-1);
   return <div className={styles.progress}>
     <div role="status">
       {total > 0 && <strong>{Math.round(current * 100 / total)}% · {m.progressCount.replace('{current}', String(current)).replace('{total}', String(total))}</strong>}

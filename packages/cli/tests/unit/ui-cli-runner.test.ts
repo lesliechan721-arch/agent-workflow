@@ -49,6 +49,60 @@ describe('createAwCliRunner', () => {
     );
   });
 
+  it('bypasses the Windows job helper while keeping ignored stdin and cliStartFailed reporting', async () => {
+    const { child, stdout } = createFakeChild(false);
+    const spawnSpy = vi.fn(() => child);
+    const runner = createAwCliRunner({}, new AbortController().signal, {
+      platform: 'win32',
+      spawn: spawnSpy as unknown as typeof spawn,
+    });
+
+    const running = runner.runJson({
+      argv: ['self', 'update', 'apply', '--yes'],
+      cwd: '/',
+      mutating: true,
+      bypassWindowsJobHelper: true,
+    });
+    await Promise.resolve();
+    stdout.end(validReceipt);
+    child.emit('close', 0);
+
+    await expect(running).resolves.toMatchObject({ exitCode: 0, result: { command: 'plugin.list', status: 'success' } });
+    expect(spawnSpy).toHaveBeenCalledWith(
+      process.execPath,
+      expect.arrayContaining(['self', 'update', 'apply', '--yes', '--json']),
+      expect.objectContaining({ stdio: ['ignore', 'pipe', 'pipe'] }),
+    );
+
+    const syncFailRunner = createAwCliRunner({}, new AbortController().signal, {
+      platform: 'win32',
+      spawn: vi.fn(() => { throw new Error('ENOENT'); }) as unknown as typeof spawn,
+    });
+    await expect(syncFailRunner.runJson({
+      argv: ['self', 'update', 'apply', '--yes'],
+      cwd: '/',
+      mutating: true,
+      bypassWindowsJobHelper: true,
+    })).rejects.toMatchObject({ code: 'cliStartFailed', status: 502 });
+
+    const noPid = createFakeChild(false);
+    (noPid.child as { pid: number | undefined }).pid = undefined;
+    const asyncFailRunner = createAwCliRunner({}, new AbortController().signal, {
+      platform: 'win32',
+      spawn: vi.fn(() => noPid.child) as unknown as typeof spawn,
+    });
+    const asyncRunning = asyncFailRunner.runJson({
+      argv: ['self', 'update', 'apply', '--yes'],
+      cwd: '/',
+      mutating: true,
+      bypassWindowsJobHelper: true,
+    });
+    await Promise.resolve();
+    noPid.child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+    noPid.child.emit('close', null);
+    await expect(asyncRunning).rejects.toMatchObject({ code: 'cliStartFailed', status: 502 });
+  });
+
   it.each([
     'EPIPE', 'ECONNRESET', 'ECANCELED', 'EOF', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_PREMATURE_CLOSE',
   ] as const)('accepts stdin pipe teardown (%s) when the CLI returns a valid receipt', async (code) => {

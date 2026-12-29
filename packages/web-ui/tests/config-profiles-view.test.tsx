@@ -224,7 +224,7 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
       },
       projects: [],
       activeProjectRoot: null,
-      cli: { version: '0.1.0', capabilities: [] },
+      cli: { version: '0.1.0', capabilities: [], upgradeState: { kind: 'none' as const } },
     })),
     patchUiState: vi.fn(async (patch: { locale?: 'zh-CN' | 'en' }) => ({
       uiState: {
@@ -908,7 +908,12 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
       fireEvent.change(input, { target: { value } });
       expect(screen.getAllByRole('button', { name: '保存方案修改' }).every(b => b.matches(':disabled'))).toBe(true);
     }
+    fireEvent.change(input, { target: { value: '{' } });
+    const fold = screen.getByRole('button', { name: '子代理调度', expanded: true });
+    fireEvent.click(fold);
+    expect(within(fold).getByRole('img', { name: '有错误' })).toBeTruthy();
     fireEvent.change(input, { target: { value: '{"routingMode":"conservative"}' } });
+    expect(within(fold).queryByRole('img')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '表单' }));
     expect(screen.getByRole('button', { name: '省额', pressed: true })).toBeTruthy();
     expect(apiClient.patchPluginConfig).not.toHaveBeenCalled();
@@ -1045,8 +1050,11 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
     const saveButtons = screen.getAllByRole('button', { name: '保存方案修改' }) as HTMLButtonElement[];
     expect(saveButtons.every((b) => b.disabled)).toBe(true);
 
-    // Jump to conflicting layer works
+    const conflict = screen.getByRole('button', { name: '开发工作流', expanded: true });
+    fireEvent.click(conflict);
+    expect(within(conflict).getByRole('img', { name: '有错误' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '定位修改' }));
+    expect(conflict.getAttribute('aria-expanded')).toBe('true');
     expect(await screen.findByLabelText('审查执行器')).toBeTruthy();
   });
 
@@ -1196,6 +1204,10 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
 
     // Redacted warning banner must appear and Save must remain disabled even after removing gone/ghost layer
     expect(await screen.findByText('存在 2 项已脱敏字段待处理')).toBeTruthy();
+    const ghost = screen.getByRole('button', { name: 'gone/ghost', expanded: true });
+    fireEvent.click(ghost);
+    expect(within(ghost).getByRole('img', { name: '有错误' })).toBeTruthy();
+    fireEvent.click(ghost);
     const removeGhostBtn = screen.getByRole('button', { name: /移出此范围.*gone\/ghost/ });
     fireEvent.click(removeGhostBtn);
 
@@ -1983,8 +1995,10 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
 
     // Adding a new row MUST keep the newly added row expanded
     fireEvent.click(screen.getByRole('button', { name: '添加项' }));
-    const expandedBtns = screen.getAllByRole('button').filter((b) => b.getAttribute('aria-expanded') === 'true');
-    expect(expandedBtns.length).toBe(1);
+    const collection = within(screen.getByRole('region', { name: '执行器列表' }));
+    const expandedBtns = collection.getAllByRole('button', { expanded: true });
+    expect(expandedBtns).toHaveLength(1);
+    expect(expandedBtns[0]).not.toBe(updatedExpandBtn);
   });
 
   it('Item 9 (A5): keeps empty KV object in set mode ({}) on last-key delete, and preserves KV drafts & validation errors across layer switches while blocking Save', async () => {
@@ -2083,7 +2097,12 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     expect(saveBtnsOnOtherLayer.every((b) => b.disabled)).toBe(true);
 
     // Switch back to agent-subagent -> blank KV row & error MUST still be there!
-    fireEvent.click(screen.getByRole('button', { name: '子代理调度 · 通用设置' }));
+    const card = screen.getByRole('button', { name: '子代理调度', expanded: true });
+    fireEvent.click(card);
+    expect(within(card).getByRole('img', { name: '有错误' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '定位修改' }));
+    expect(card.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: '子代理调度 · 通用设置', current: true })).toBeTruthy();
     expect(await screen.findByPlaceholderText('键名')).toBeTruthy();
     const saveBtnsBack = screen.getAllByRole('button', { name: '保存方案修改' }) as HTMLButtonElement[];
     expect(saveBtnsBack.every((b) => b.disabled)).toBe(true);
@@ -2968,7 +2987,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     await waitFor(() => {
       expect(nameInput.disabled).toBe(true);
       expect(descInput.disabled).toBe(true);
-      const addLayerBtn = screen.getByRole('button', { name: '添加插件或范围' }) as HTMLButtonElement;
+      const addLayerBtn = screen.getByRole('button', { name: '添加插件' }) as HTMLButtonElement;
       expect(addLayerBtn.disabled).toBe(true);
       const removeLayerBtn = screen.getByRole('button', { name: '移出此范围' }) as HTMLButtonElement;
       expect(removeLayerBtn.disabled).toBe(true);
@@ -3090,6 +3109,44 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     expect(saveBtnsAfterSwitch.every((b) => !b.disabled)).toBe(true);
   });
 
+  it('adds only within the folded card, then offers removed plugins before their locations', async () => {
+    const api = createBaseMockApiClient();
+    render(<App apiClient={api} initialToken="tok" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑方案' }));
+    await screen.findByRole('group', { name: '路由策略' });
+    const card = screen.getByRole('button', { name: '开发工作流', expanded: true });
+    expect(within(card).getByTitle('开发工作流')).toBeTruthy();
+    fireEvent.click(card);
+    expect(screen.queryByRole('button', { name: '开发工作流 · 通用设置' })).toBeNull();
+    vi.mocked(api.getPluginConfig).mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '为开发工作流添加 Agent' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const codex = await dialog.findByRole('button', { name: 'Codex' });
+    expect(vi.mocked(api.getPluginConfig).mock.calls.map(call => call[1])).toEqual(['dev-workflow']);
+    expect(dialog.queryByText(/通用设置|Claude|子代理调度/)).toBeNull();
+    fireEvent.click(codex);
+    expect(card.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('heading', { name: '开发工作流 › Codex' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '开发工作流 · Codex', current: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /开发工作流.*已包含所有可用范围/ }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: '保存方案修改' }).matches(':disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '移出此范围: 开发工作流 · 通用设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '移出此范围: 开发工作流 · Codex' }));
+    expect(card.isConnected).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '添加插件' }));
+    const picker = within(await screen.findByRole('dialog'));
+    expect(picker.queryByText('Codex')).toBeNull();
+    fireEvent.click(await picker.findByRole('button', { name: '开发工作流' }));
+    expect(picker.getByRole('button', { name: 'Codex' })).toBeTruthy();
+    fireEvent.click(picker.getByRole('button', { name: '通用设置' }));
+    expect(screen.getByRole('heading', { name: '开发工作流 › 通用设置' })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]!);
+    await waitFor(() => expect(api.editProfile).toHaveBeenCalledOnce());
+    expect(vi.mocked(api.editProfile).mock.calls[0]![1].document.plugins['official/dev-workflow']).toBeUndefined();
+  });
+
   it('R2-9 (A-R2-2): ProfileEditorView Add Layer strictly obeys configurableLayers', async () => {
     const getPluginConfig = vi.fn(
       async (_sourceId: string, pluginName: string, _q: unknown, _locale: unknown, platform?: string) => {
@@ -3146,10 +3203,13 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     // 2. Editor Add Layer modal: agent-subagent already has common -> MUST NOT offer Codex for agent-subagent!
     const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
     fireEvent.click(within(driftedRow).getByRole('button', { name: '编辑方案' }));
-    fireEvent.click(await screen.findByRole('button', { name: '添加插件或范围' }));
+    fireEvent.click(await screen.findByRole('button', { name: '添加插件' }));
     const addDialog = await screen.findByRole('dialog');
-    await within(addDialog).findByText(/开发工作流 · Codex/);
-    expect(within(addDialog).queryByText(/子代理调度 · Codex/)).toBeNull();
+    const plugin = await within(addDialog).findByRole('button', { name: '开发工作流' });
+    expect(within(addDialog).queryByText('子代理调度')).toBeNull();
+    fireEvent.click(plugin);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('heading', { name: '开发工作流 › Codex' })).toBeTruthy();
   });
 
   it('R2-10 (A-R2-3): distinguishes unverifiable effectiveAfterUnset (undefined) from real missing fallback', async () => {
@@ -3538,29 +3598,28 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     await screen.findByText(/离线编辑模式/);
 
     // 1st open of Add Layer: dev-workflow probe fails transiently
-    fireEvent.click(await screen.findByRole('button', { name: '添加插件或范围' }));
+    fireEvent.click(await screen.findByRole('button', { name: '添加插件' }));
     const dialog1 = await screen.findByRole('dialog');
     await waitFor(() => expect(devWorkflowProbeCount).toBe(1));
 
     // Must show localized warning mentioning 开发工作流 and NEVER offer global Codex / Claude layers
     const warn1 = await within(dialog1).findByRole('alert');
     expect(warn1.textContent).toMatch(/开发工作流/);
-    expect(within(dialog1).queryByText(/开发工作流 · Codex/)).toBeNull();
-    expect(within(dialog1).queryByText(/开发工作流 · Claude/)).toBeNull();
-    expect(within(dialog1).queryByText(/开发工作流 · 通用设置/)).toBeNull();
+    expect(within(dialog1).queryByRole('button', { name: /开发工作流|Codex|Claude|通用设置/ })).toBeNull();
 
     // Close and reopen Add Layer -> MUST retry probe (failure was NOT cached!) and succeed with ONLY common
     fireEvent.click(within(dialog1).getAllByRole('button', { name: '关闭' })[0]!);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    fireEvent.click(screen.getByRole('button', { name: '添加插件或范围' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加插件' }));
     const dialog2 = await screen.findByRole('dialog');
     await waitFor(() => expect(devWorkflowProbeCount).toBe(2));
 
-    expect(await within(dialog2).findByText(/开发工作流 · 通用设置/)).toBeTruthy();
+    const recovered = await within(dialog2).findByRole('button', { name: '开发工作流' });
     expect(within(dialog2).queryByRole('alert')).toBeNull();
-    expect(within(dialog2).queryByText(/开发工作流 · Codex/)).toBeNull();
-    expect(within(dialog2).queryByText(/开发工作流 · Claude/)).toBeNull();
+    expect(within(dialog2).queryByText(/Codex|Claude/)).toBeNull();
+    fireEvent.click(recovered);
+    expect(screen.getByRole('heading', { name: '开发工作流 › 通用设置' })).toBeTruthy();
   });
 
   it('F4-c: evicts stale cached configurableLayers on degraded active read ', async () => {
@@ -3604,16 +3663,16 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     await waitFor(() =>
       expect(probe.mock.calls.some((args) => args[1] === 'agent-subagent' && args[3] === 'en')).toBe(true),
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Add plugin or location' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add plugin' }));
     const dlg = await screen.findByRole('dialog');
     await within(dlg).findByRole('alert');
-    expect(within(dlg).queryByText(/Subagent Runner · Codex/)).toBeNull();
+    expect(within(dlg).queryByRole('button', { name: /Subagent Runner|Codex/ })).toBeNull();
 
     // After preferences recover with ['common'], Retry re-probes agent-subagent and never offers stale Codex
     repaired = true;
     fireEvent.click(within(dlg).getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(within(dlg).queryByRole('alert')).toBeNull());
-    expect(within(dlg).queryByText(/Subagent Runner · Codex/)).toBeNull();
+    expect(within(dlg).queryByRole('button', { name: /Subagent Runner|Codex/ })).toBeNull();
     fireEvent.click(within(dlg).getAllByRole('button', { name: 'Close' })[0]!);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 

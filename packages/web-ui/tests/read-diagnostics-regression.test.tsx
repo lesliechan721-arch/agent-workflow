@@ -15,7 +15,7 @@ import { buildPluginSummaries, isPluginStatusUnreadable } from '../src/utils/plu
 function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapResponse {
   return {
     cwd: '/repo/demo',
-    cli: { version: '0.2.0', capabilities: ['config-v5'] },
+    cli: { version: '0.2.0', capabilities: ['config-v5'], upgradeState: { kind: 'none' as const } },
     uiState: {
       schemaVersion: 1,
       locale: 'en',
