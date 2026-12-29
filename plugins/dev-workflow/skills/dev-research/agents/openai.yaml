@@ -1,6 +1,6 @@
 interface:
   display_name: "dev-research"
-  short_description: "只读查证问题、评估现状，按需权衡方向。"
+  short_description: "只读查证问题、代码机制、历史设计理由与现状评估，按需权衡方向。"
   default_prompt: "$dev-research 调研当前问题或备选方向，给出结论与取舍，先不写 spec。"
 policy:
   allow_implicit_invocation: false

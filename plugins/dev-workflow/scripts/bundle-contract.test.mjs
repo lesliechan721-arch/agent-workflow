@@ -21,7 +21,7 @@ const manualSkills = [
 ];
 const skillNames = [
   ...manualSkills,
-  'dev-investigate', 'dev-debug', 'dev-architect', 'dev-tdd', 'dev-review', 'dev-verify', 'dev-benchmark',
+  'dev-debug', 'dev-architect', 'dev-tdd', 'dev-review', 'dev-verify', 'dev-benchmark',
 ];
 const skillLicenses = {
   'dev-workflow': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
@@ -33,7 +33,6 @@ const skillLicenses = {
   'dev-handoff': ['LICENSE.matt-skills.txt'],
   'dev-verify-author': ['LICENSE.pstack.txt'],
   'dev-formal-verify-author': ['LICENSE.pstack.txt'],
-  'dev-investigate': ['LICENSE.pstack.txt'],
   'dev-debug': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
   'dev-architect': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
   'dev-tdd': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
@@ -169,7 +168,7 @@ function assertSkillClosure(skillName, files) {
     // Static contract exception: retired Skill names, contract headings and paths in shipped markdown misroute models to deleted entries; behavior test is not suitable because static absence across all assembled markdown files cannot be proved by running scripts.
     assert.doesNotMatch(
       body,
-      /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md|spec-preview\.html|Locked Contract|锁定契约/u,
+      /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|dev-investigate|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md|spec-preview\.html|Locked Contract|锁定契约/u,
       `${skillName}/${name}`,
     );
     for (const [, reference] of body.matchAll(/\[[^\]]*\]\(([^)]+)\)/gu)) {
@@ -184,7 +183,7 @@ function assertSkillClosure(skillName, files) {
 }
 
 // Test Value Gate: public manifest profile, static assembly capabilities, and fragment bindings are consumed by AW and downstream plugins.
-test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, reviewPool, adversarialReviewPool and static assembly', () => {
+test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, reviewPool, adversarialReviewPool and static assembly', () => {
   assert.deepEqual(manifest.platforms, platforms);
   assert.deepEqual(manifest.dependencies, ['decision-kit', 'web-feedback', 'human-content', 'agent-subagent', 'agent-orchestrate', 'agent-content-toolkit', 'agent-skill-toolkit']);
   assert.equal(manifest.interface.capabilities[0], 'Skills');
@@ -431,7 +430,7 @@ if (isBuiltBundle) {
       });
     }
 
-    test(`${label}: built static bundle assembles all sixteen closed Skills with exact includes and projections`, async () => {
+    test(`${label}: built static bundle assembles all fifteen closed Skills with exact includes and projections`, async () => {
       assert.deepEqual(entries, [...skillNames].sort());
       for (const skillName of entries) {
         const files = outputs[skillName];
@@ -452,7 +451,7 @@ if (isBuiltBundle) {
         'dev-retro/SKILL.md',
         'dev-workflow/SKILL.md',
       ];
-      // Static contract exception: human decision-gate guidance must be statically inlined once into each of the 5 interactive top-level SKILL.md entrypoints and never leaked into auxiliary files (such as assets/implementer-instructions.md) or any file of the other 11 Skills (especially dev-review and dev-verify whose SKILL.md bodies are forwarded verbatim to isolated read-only subagents); behavior test is not suitable because static include membership and exclusion across all assembled files of all 16 Skills cannot be exercised by running scripts.
+      // Static contract exception: human decision-gate guidance must be statically inlined once into each of the 5 interactive top-level SKILL.md entrypoints and never leaked into auxiliary files (such as assets/implementer-instructions.md) or any file of the other 10 Skills (especially dev-review and dev-verify whose SKILL.md bodies are forwarded verbatim to isolated read-only subagents); behavior test is not suitable because static include membership and exclusion across all assembled files of all 15 Skills cannot be exercised by running scripts.
       const decisionGateOccurrences = entries.flatMap((skillName) =>
         Object.entries(outputs[skillName]).flatMap(([fileName, body]) => {
           const count = body.split(sharedDecisionGate).length - 1;
@@ -462,7 +461,7 @@ if (isBuiltBundle) {
       assert.deepEqual(
         decisionGateOccurrences,
         decisionGateTargets,
-        `${label}: decision-gate must be inlined exactly once into the 5 interactive SKILL.md entrypoints with zero leakage into auxiliary files or the other 11 Skills`,
+        `${label}: decision-gate must be inlined exactly once into the 5 interactive SKILL.md entrypoints with zero leakage into auxiliary files or the other 10 Skills`,
       );
 
       for (const name of ['dev-workflow', 'dev-implement', 'dev-retro']) {
