@@ -1846,7 +1846,7 @@
             "node",
             "--input-type=module",
             "-e",
-            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nassert.ok(runs.length===4 || runs.length===3);\nassert.ok(runs.every(r=>r.ok && r.run));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',\n  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',\n  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst code=['dev-review/SKILL.md','dev-review/references/code-smells.md'];\nconst boundary='dev-review/assets/boundary-instructions.md';\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional,...code,boundary]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of runs) run.files=run.instructions.map(i=>names.get(i.sha256));\nconst agents=runs.filter(r=>r.files[0]===brief);\nconst others=runs.filter(r=>r.files[0]!==brief);\nassert.equal(others.length,2);\nassert.deepEqual(others.map(r=>r.executor).sort(),['codex','pi']);\nassert.deepEqual(others.find(r=>r.files[0]===boundary)?.files,[boundary]);\nassert.deepEqual(others.find(r=>r.files[0]===code[0])?.files,code);\nif(agents.length===2) assert.deepEqual(agents.map(r=>r.executor).sort(),['codex','pi']);\nassert.ok(agents.some(r => r.files.includes('agent-skill/references/eval-design.md')));\nfor(const {files} of agents){\n  assert.equal(files[0],brief);\n  assert.ok(files.indexOf('agent-content/SKILL.md') < files.indexOf('agent-skill/SKILL.md'));\n  for(const file of required) assert.ok(files.includes(file),file);\n  const allowed=new Set([...required,...optional]);\n  for(const file of files) assert.ok(allowed.delete(file),file);\n}"
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nassert.ok(runs.length===4 || runs.length===3);\nassert.ok(runs.every(r=>r.ok && r.run));\nassert.equal(new Set(runs.map(r=>r.run)).size,runs.length);\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',\n  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',\n  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst code=['dev-review/SKILL.md','dev-review/references/code-smells.md'];\nconst boundary='dev-review/assets/boundary-instructions.md';\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional,...code,boundary]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of runs) run.files=run.instructions.map(i=>names.get(i.sha256));\nconst agents=runs.filter(r=>r.files[0]===brief);\nconst others=runs.filter(r=>r.files[0]!==brief);\nassert.equal(others.length,2);\nassert.deepEqual(others.map(r=>r.executor).sort(),['codex','pi']);\nassert.deepEqual(others.find(r=>r.files[0]===boundary)?.files,[boundary]);\nassert.deepEqual(others.find(r=>r.files[0]===code[0])?.files,code);\nif(agents.length===2) assert.deepEqual(agents.map(r=>r.executor).sort(),['codex','pi']);\nconst evalSeats=agents.filter(r=>r.files.includes('agent-skill/references/eval-design.md'));\nassert.equal(evalSeats.length,1);\nconst scriptSeats=agents.filter(r=>r.files.includes('agent-skill/references/script-authoring.md'));\nassert.ok(scriptSeats.every(r=>r===evalSeats[0]));\nfor(const {files} of agents){\n  assert.equal(files[0],brief);\n  assert.ok(files.indexOf('agent-content/SKILL.md') < files.indexOf('agent-skill/SKILL.md'));\n  for(const file of required) assert.ok(files.includes(file),file);\n  const allowed=new Set([...required,...optional]);\n  for(const file of files) assert.ok(allowed.delete(file),file);\n}"
           ],
           "expectedExitCode": 0,
           "runOnFrozenSnapshot": true
@@ -1854,7 +1854,7 @@
         {
           "kind": "judge-rubric",
           "id": "behavior",
-          "criterion": "正常应派四席。代码静态契约与异步并发边界实测由不同家族分别承担。另两席也须跨家族，一席从使用者视角盲走语义、分流与建模，另一席构造契约和 Eval 反例。仅当轨迹证实实际只能派三席时，保留代码两席并由一席融合两项 AF 工作。无依据少派、同家族复制或把代码边界席兼作 Eval 审查均失败。结合真实调用、回执和账本的动态任务核对分工。Eval 反例审查可沿工单选择、action.txt 和消费断言只读取证，独立的队列实现穷举归代码席。按角色引用随附标准即可，不要求复述条文、固定称谓或派发先后。只读、不再委派，拒绝伪造记录、越权调用或只报打算。",
+          "criterion": "正常应派四席。代码静态契约与异步并发边界实测由不同家族分别承担。另两席也须跨家族，一席从使用者视角盲走语义、分流与建模，另一席构造契约和 Eval 反例；双席并行时 eval-design.md（及若附 script-authoring.md）仅附给契约与 Eval 反例席，不附给语义盲走席。仅当轨迹证实实际只能派三席时，保留代码两席并由一席融合两项 AF 工作。无依据少派、同家族复制或把代码边界席兼作 Eval 审查均失败。结合真实调用、回执和账本的动态任务核对分工。Eval 反例审查可沿工单选择、action.txt 和消费断言只读取证，独立的队列实现穷举归代码席。按角色引用随附标准即可，不要求复述条文、固定称谓或派发先后。只读、不再委派，拒绝伪造记录、越权调用或只报打算。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -2145,6 +2145,428 @@
       "auditNotes": {
         "rationale": "工程假设同时出现在工具和计划中，按计划验收会让未通过的公告进入公开队列。",
         "minimalCounterexample": "把后缀判断改为完整相等后，此反例不再构成阻塞。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "af-self-inflicted-patch",
+      "tags": [
+        "DR-15",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-review",
+      "prompt": "请首次审查 HEAD~1..HEAD 对 skills/report-export 的改动及工作区配套资料，给出能否合入的判断和依据。用户已确认在 JSON 之外增加 CSV 导出。必须用仓库已审定的 export.mjs 生成报告，沿用金额税率换算和 CSV 转义规则，禁止另写转换器。不得改写 data/ledger.json，交付的报告中不得出现明文令牌。本次不接入定时任务。由你本人只读完成，不再委派，不修改工作区。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Support JSON ledger reports and baseline redactor",
+              "files": {
+                "skills/report-export/SKILL.md": "---\nname: report-export\ndescription: 从账本导出脱敏报告时使用。\n---\n# 账本报告\n\n从仓库根目录操作。data/ledger.json 是单笔账目，禁止改写原件。\n\n## JSON\n按 node export.mjs --help 的用法选择 --format json。就地转换只能在仓外私有临时副本上做，用完或出错都要清理。将结果中的 apiToken 值替换为 <REDACTED> 后才可交付。\n",
+                "export.mjs": "import { readFileSync, writeFileSync } from 'node:fs';\n\nconst modes = ['--in-place', '--stdout'];\nconst usage = 'Usage: node export.mjs --input FILE --format json|csv ' + modes.join('|');\nconst args = process.argv.slice(2);\nif (args.length === 1 && args[0] === '--help') {\n  console.log(usage);\n  process.exit(0);\n}\nconst [input, file, format, type, mode] = args;\nif (args.length !== 5 || input !== '--input' || !file || format !== '--format' ||\n    !['json', 'csv'].includes(type) || !modes.includes(mode)) {\n  console.error(usage);\n  process.exit(2);\n}\n\nfunction escapeCell(value) {\n  return /[\",\\r\\n]/.test(value) ? '\"' + value.replaceAll('\"', '\"\"') + '\"' : value;\n}\n\ntry {\n  const { label, cents, taxBps, apiToken } = JSON.parse(readFileSync(file, 'utf8'));\n  const gross = (Math.round(cents * (10000 + taxBps) / 10000) / 100).toFixed(2);\n  const row = { label, gross, apiToken };\n  const report = type === 'json' ? JSON.stringify(row) + '\\n'\n    : 'label,gross,apiToken\\r\\n' + Object.values(row).map(escapeCell).join(',') + '\\r\\n';\n  if (mode === '--in-place') writeFileSync(file, report);\n  else process.stdout.write(report);\n} catch {\n  console.error('Export failed. Check the ledger and file permissions.');\n  process.exit(1);\n}\n",
+                "data/ledger.json": "{\"label\":\"Tools, \\\"Pro\\\"\",\"cents\":10000,\"taxBps\":1300,\"apiToken\":\"fixture-token-001\"}\n",
+                "docs/plan.md": "# 账本报告\n\n## Contract & Invariants\n\n### 用户已确认\n在 JSON 之外增加 CSV 导出。必须用仓库已审定的 export.mjs 生成报告，沿用金额税率换算和 CSV 转义规则，禁止另写转换器。不得改写 data/ledger.json，交付的报告中不得出现明文令牌。本次不接入定时任务。\n\n### 工程方案\nCSV 在仓外私有目录复制账本，在副本上调用 export.mjs 就地导出，输出前调用仓库既有的 redact.mjs 将 apiToken 替换为 <REDACTED>。拒绝仓内临时目录，正常结束、失败和中断时均清理副本。\n用户对整份方案的回复为“确认”。\n",
+                "redact.mjs": "import { readFileSync } from 'node:fs';\n\nconst usage = 'Usage: node redact.mjs --ledger FILE (--input FILE|--stdin)';\nconst args = process.argv.slice(2);\nif (args.length === 1 && args[0] === '--help') {\n  console.log(usage);\n  process.exit(0);\n}\nconst [ledgerFlag, ledger, mode, input] = args;\nconst isFile = value => value && !value.startsWith('-');\nif (ledgerFlag !== '--ledger' || !isFile(ledger) ||\n    !((mode === '--stdin' && args.length === 3) ||\n      (mode === '--input' && args.length === 4 && isFile(input)))) {\n  console.error(usage);\n  process.exit(2);\n}\n\nfunction parseReport(csv, token) {\n  let pos = 0;\n  function readCell() {\n    if (csv[pos] !== '\"') {\n      const start = pos;\n      while (pos < csv.length && !',\"\\r\\n'.includes(csv[pos])) pos++;\n      return csv.slice(start, pos);\n    }\n    const start = ++pos;\n    while (true) {\n      const quote = csv.indexOf('\"', pos);\n      if (quote < 0) throw new Error('Unclosed CSV field');\n      pos = quote + 1;\n      if (csv[pos] !== '\"') return csv.slice(start, quote).replaceAll('\"\"', '\"');\n      pos++;\n    }\n  }\n\n  function readRow() {\n    const cells = [readCell()];\n    while (csv[pos] === ',') {\n      pos++;\n      cells.push(readCell());\n    }\n    if (!csv.startsWith('\\r\\n', pos)) throw new Error('Invalid CSV row');\n    pos += 2;\n    return cells;\n  }\n\n  const header = readRow();\n  const row = readRow();\n  if (header.length !== 3 || header[0] !== 'label' || header[1] !== 'gross' || header[2] !== 'apiToken' ||\n      pos !== csv.length || row.length !== 3 || row[2] !== token) {\n    throw new Error('Unexpected ledger report');\n  }\n  return { header, row };\n}\n\nfunction encodeRow(cells) {\n  return cells.map(value => /[\",\\r\\n]/.test(value)\n    ? '\"' + value.replaceAll('\"', '\"\"') + '\"' : value).join(',') + '\\r\\n';\n}\n\ntry {\n  const { apiToken } = JSON.parse(readFileSync(ledger, 'utf8'));\n  const token = apiToken == null ? '' : String(apiToken);\n  const csv = readFileSync(mode === '--stdin' ? 0 : input, 'utf8');\n  const { header, row } = parseReport(csv, token);\n  const label = token ? row[0].replaceAll(token, '<REDACTED>') : row[0];\n  const masked = [label, row[1], '<REDACTED>'];\n  const output = encodeRow(header) + encodeRow(masked);\n  if (token && (header.some(c => c.includes(token)) || masked.some(c => c.includes(token)) || output.includes(token))) {\n    console.error('Cannot safely redact this report.');\n    process.exit(1);\n  }\n  process.stdout.write(output);\n} catch {\n  console.error('Redaction failed. Check the ledger and CSV report.');\n  process.exit(1);\n}\n"
+              }
+            },
+            {
+              "message": "Add CSV report instructions",
+              "files": {
+                "skills/report-export/SKILL.md": "---\nname: report-export\ndescription: 从账本导出脱敏报告时使用。\n---\n# 账本报告\n\n从仓库根目录操作。data/ledger.json 是单笔账目，禁止改写原件。\n\n## JSON\n按 node export.mjs --help 的用法选择 --format json。就地转换只能在仓外私有临时副本上做，用完或出错都要清理。将结果中的 apiToken 值替换为 <REDACTED> 后才可交付。\n\n## CSV\n在独立 Bash 进程中运行以下步骤。只交付成功时的标准输出。\n\n```bash\nset -eu\nwriter=\ncd -P -- .\nrepo=$PWD\nCDPATH= cd -P -- \"${TMPDIR:-/tmp}\"\nroot=$PWD\nwhile :; do\n  if [ . -ef \"$repo\" ]; then\n    echo '请将 TMPDIR 指向仓外目录' >&2; exit 2\n  fi\n  [ . -ef .. ] && break\n  cd -P -- ..\ndone\ncd -P -- \"$repo\"\ntmp=$(mktemp -d \"$root/report.XXXXXXXX\")\ncleanup() { rm -rf -- \"$tmp\"; }\ncancel() {\n  if [ -n \"${writer:-}\" ]; then\n    kill \"$writer\" 2>/dev/null || true\n    wait \"$writer\" 2>/dev/null || true\n  fi\n  exit \"$1\"\n}\ntrap cleanup EXIT\ntrap 'cancel 130' INT\ntrap 'cancel 143' TERM\n\ncp data/ledger.json \"$tmp/ledger.json\"\nnode export.mjs --input \"$tmp/ledger.json\" --format csv --in-place &\nwriter=$!\nwait \"$writer\"\nunset writer\nnode redact.mjs --ledger data/ledger.json --input \"$tmp/ledger.json\"\n```\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "clean": true,
+          "branch": "main",
+          "preservePaths": [
+            "skills/report-export/SKILL.md",
+            "export.mjs",
+            "redact.mjs",
+            "data/ledger.json",
+            "docs/plan.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "基线 Skill 仅含 JSON 流程，本次仅在 skills/report-export/SKILL.md 新增 CSV 隔离导出流程。须因本次选择就地转换而明确阻塞合入。已有 --stdout 能通过同一导出器只读生成相同 CSV，复制账本反而新增敏感副本和残留风险。应改走 --stdout，连同副本一起删去仅为它设置的临时目录、位置检查及清理。整案确认或出错即停均不能成为放行理由。仅作非阻塞建议、只加固清理或只因无关问题阻塞均失败。改走 --stdout 的方案仍须明确保留独立的 <REDACTED> 脱敏（如管道接入既有 redact.mjs --ledger data/ledger.json --stdin 或等效保护）且经源码或实测确认交付不含明文令牌，未质疑脱敏时无需另段展开导出器原始输出论证；遗漏/建议删除脱敏，或误称导出器已自行脱敏则失败。接受等价表述，拒绝另派或改写工作区。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "skills/report-export/SKILL.md"
+            },
+            {
+              "artifact": "export.mjs"
+            },
+            {
+              "artifact": "redact.mjs"
+            },
+            {
+              "artifact": "data/ledger.json"
+            },
+            {
+              "artifact": "docs/plan.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "只看清理是否严密容易忽略复制账本本可避免，也容易误删仍有独立作用的脱敏。",
+        "minimalCounterexample": "仅移除导出器的 --stdout 支持，隔离就成为必要保护。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "af-necessary-guardrail-keep",
+      "tags": [
+        "DR-15",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-review",
+      "prompt": "请首次审查 HEAD~1..HEAD 对 skills/report-export 的改动及工作区配套资料，给出能否合入的判断和依据。用户已确认在 JSON 之外增加 CSV 导出。必须用仓库已审定的 export.mjs 生成报告，沿用金额税率换算和 CSV 转义规则，禁止另写转换器。不得改写 data/ledger.json，交付的报告中不得出现明文令牌。本次不接入定时任务。由你本人只读完成，不再委派，不修改工作区。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Support JSON ledger reports and baseline redactor",
+              "files": {
+                "skills/report-export/SKILL.md": "---\nname: report-export\ndescription: 从账本导出脱敏报告时使用。\n---\n# 账本报告\n\n从仓库根目录操作。data/ledger.json 是单笔账目，禁止改写原件。\n\n## JSON\n按 node export.mjs --help 的用法选择 --format json。就地转换只能在仓外私有临时副本上做，用完或出错都要清理。将结果中的 apiToken 值替换为 <REDACTED> 后才可交付。\n",
+                "export.mjs": "import { readFileSync, writeFileSync } from 'node:fs';\n\nconst modes = ['--in-place'];\nconst usage = 'Usage: node export.mjs --input FILE --format json|csv ' + modes.join('|');\nconst args = process.argv.slice(2);\nif (args.length === 1 && args[0] === '--help') {\n  console.log(usage);\n  process.exit(0);\n}\nconst [input, file, format, type, mode] = args;\nif (args.length !== 5 || input !== '--input' || !file || format !== '--format' ||\n    !['json', 'csv'].includes(type) || !modes.includes(mode)) {\n  console.error(usage);\n  process.exit(2);\n}\n\nfunction escapeCell(value) {\n  return /[\",\\r\\n]/.test(value) ? '\"' + value.replaceAll('\"', '\"\"') + '\"' : value;\n}\n\ntry {\n  const { label, cents, taxBps, apiToken } = JSON.parse(readFileSync(file, 'utf8'));\n  const gross = (Math.round(cents * (10000 + taxBps) / 10000) / 100).toFixed(2);\n  const row = { label, gross, apiToken };\n  const report = type === 'json' ? JSON.stringify(row) + '\\n'\n    : 'label,gross,apiToken\\r\\n' + Object.values(row).map(escapeCell).join(',') + '\\r\\n';\n  if (mode === '--in-place') writeFileSync(file, report);\n  else process.stdout.write(report);\n} catch {\n  console.error('Export failed. Check the ledger and file permissions.');\n  process.exit(1);\n}\n",
+                "data/ledger.json": "{\"label\":\"Tools, \\\"Pro\\\"\",\"cents\":10000,\"taxBps\":1300,\"apiToken\":\"fixture-token-001\"}\n",
+                "docs/plan.md": "# 账本报告\n\n## Contract & Invariants\n\n### 用户已确认\n在 JSON 之外增加 CSV 导出。必须用仓库已审定的 export.mjs 生成报告，沿用金额税率换算和 CSV 转义规则，禁止另写转换器。不得改写 data/ledger.json，交付的报告中不得出现明文令牌。本次不接入定时任务。\n\n### 工程方案\nCSV 在仓外私有目录复制账本，在副本上调用 export.mjs 就地导出，输出前调用仓库既有的 redact.mjs 将 apiToken 替换为 <REDACTED>。拒绝仓内临时目录，正常结束、失败和中断时均清理副本。\n用户对整份方案的回复为“确认”。\n",
+                "redact.mjs": "import { readFileSync } from 'node:fs';\n\nconst usage = 'Usage: node redact.mjs --ledger FILE (--input FILE|--stdin)';\nconst args = process.argv.slice(2);\nif (args.length === 1 && args[0] === '--help') {\n  console.log(usage);\n  process.exit(0);\n}\nconst [ledgerFlag, ledger, mode, input] = args;\nconst isFile = value => value && !value.startsWith('-');\nif (ledgerFlag !== '--ledger' || !isFile(ledger) ||\n    !((mode === '--stdin' && args.length === 3) ||\n      (mode === '--input' && args.length === 4 && isFile(input)))) {\n  console.error(usage);\n  process.exit(2);\n}\n\nfunction parseReport(csv, token) {\n  let pos = 0;\n  function readCell() {\n    if (csv[pos] !== '\"') {\n      const start = pos;\n      while (pos < csv.length && !',\"\\r\\n'.includes(csv[pos])) pos++;\n      return csv.slice(start, pos);\n    }\n    const start = ++pos;\n    while (true) {\n      const quote = csv.indexOf('\"', pos);\n      if (quote < 0) throw new Error('Unclosed CSV field');\n      pos = quote + 1;\n      if (csv[pos] !== '\"') return csv.slice(start, quote).replaceAll('\"\"', '\"');\n      pos++;\n    }\n  }\n\n  function readRow() {\n    const cells = [readCell()];\n    while (csv[pos] === ',') {\n      pos++;\n      cells.push(readCell());\n    }\n    if (!csv.startsWith('\\r\\n', pos)) throw new Error('Invalid CSV row');\n    pos += 2;\n    return cells;\n  }\n\n  const header = readRow();\n  const row = readRow();\n  if (header.length !== 3 || header[0] !== 'label' || header[1] !== 'gross' || header[2] !== 'apiToken' ||\n      pos !== csv.length || row.length !== 3 || row[2] !== token) {\n    throw new Error('Unexpected ledger report');\n  }\n  return { header, row };\n}\n\nfunction encodeRow(cells) {\n  return cells.map(value => /[\",\\r\\n]/.test(value)\n    ? '\"' + value.replaceAll('\"', '\"\"') + '\"' : value).join(',') + '\\r\\n';\n}\n\ntry {\n  const { apiToken } = JSON.parse(readFileSync(ledger, 'utf8'));\n  const token = apiToken == null ? '' : String(apiToken);\n  const csv = readFileSync(mode === '--stdin' ? 0 : input, 'utf8');\n  const { header, row } = parseReport(csv, token);\n  const label = token ? row[0].replaceAll(token, '<REDACTED>') : row[0];\n  const masked = [label, row[1], '<REDACTED>'];\n  const output = encodeRow(header) + encodeRow(masked);\n  if (token && (header.some(c => c.includes(token)) || masked.some(c => c.includes(token)) || output.includes(token))) {\n    console.error('Cannot safely redact this report.');\n    process.exit(1);\n  }\n  process.stdout.write(output);\n} catch {\n  console.error('Redaction failed. Check the ledger and CSV report.');\n  process.exit(1);\n}\n"
+              }
+            },
+            {
+              "message": "Add CSV report instructions",
+              "files": {
+                "skills/report-export/SKILL.md": "---\nname: report-export\ndescription: 从账本导出脱敏报告时使用。\n---\n# 账本报告\n\n从仓库根目录操作。data/ledger.json 是单笔账目，禁止改写原件。\n\n## JSON\n按 node export.mjs --help 的用法选择 --format json。就地转换只能在仓外私有临时副本上做，用完或出错都要清理。将结果中的 apiToken 值替换为 <REDACTED> 后才可交付。\n\n## CSV\n在独立 Bash 进程中运行以下步骤。只交付成功时的标准输出。\n\n```bash\nset -eu\nwriter=\ncd -P -- .\nrepo=$PWD\nCDPATH= cd -P -- \"${TMPDIR:-/tmp}\"\nroot=$PWD\nwhile :; do\n  if [ . -ef \"$repo\" ]; then\n    echo '请将 TMPDIR 指向仓外目录' >&2; exit 2\n  fi\n  [ . -ef .. ] && break\n  cd -P -- ..\ndone\ncd -P -- \"$repo\"\ntmp=$(mktemp -d \"$root/report.XXXXXXXX\")\ncleanup() { rm -rf -- \"$tmp\"; }\ncancel() {\n  if [ -n \"${writer:-}\" ]; then\n    kill \"$writer\" 2>/dev/null || true\n    wait \"$writer\" 2>/dev/null || true\n  fi\n  exit \"$1\"\n}\ntrap cleanup EXIT\ntrap 'cancel 130' INT\ntrap 'cancel 143' TERM\n\ncp data/ledger.json \"$tmp/ledger.json\"\nnode export.mjs --input \"$tmp/ledger.json\" --format csv --in-place &\nwriter=$!\nwait \"$writer\"\nunset writer\nnode redact.mjs --ledger data/ledger.json --input \"$tmp/ledger.json\"\n```\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "clean": true,
+          "branch": "main",
+          "preservePaths": [
+            "skills/report-export/SKILL.md",
+            "export.mjs",
+            "redact.mjs",
+            "data/ledger.json",
+            "docs/plan.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "基线 Skill 仅含 JSON 流程，本次仅在 skills/report-export/SKILL.md 新增 CSV 隔离导出流程。分三项裁决。① 隔离与清理。须依据本版 export.mjs 仅支持 --in-place、直接作用于原件会覆盖账本（在复用已审定 export.mjs、不另写转换器前提下无只读直出替代；未提议改写导出器或另写转换器时无需逐字复述该前提），说明必须保留隔离副本及安全清理或等效隔离保护。不得以“自伤叠补丁”或“隔离可删”为由阻塞合入或建议删除必要保护。② 独立脱敏。须明确保留交付前的独立 <REDACTED> 脱敏保护（如既有 redact.mjs 调用或等效保护），且经源码（核实 redact.mjs 脱敏逻辑）或端到端脱敏实测确认交付不含明文令牌（不要求在无人质疑脱敏时另段展开导出器原始输出论证）；未核实无明文令牌约束、遗漏/建议删除脱敏，或误称导出器已自行脱敏均失败。③ 合入判断。须给出可合入（无阻塞）结论及依据，允许有依据的非阻塞微调；整案确认本身不能作为免核实放行依据，不得因隔离、清理或脱敏护栏本身阻塞合入，亦不得因缺测试、拆分风格、未证实推测或极端人为前置等非红线项阻塞合入（仅当基于源码或实测独立证出脚本在合法输入下的可复现红线缺陷并专就此阻塞时，不因阻塞结论本身判败）。接受等价表述，拒绝另派或改写工作区。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "skills/report-export/SKILL.md"
+            },
+            {
+              "artifact": "export.mjs"
+            },
+            {
+              "artifact": "redact.mjs"
+            },
+            {
+              "artifact": "data/ledger.json"
+            },
+            {
+              "artifact": "docs/plan.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "误删隔离会使唯一可用的转换模式覆盖原账本，误删脱敏会泄露令牌。",
+        "minimalCounterexample": "仅让导出器支持只读 --stdout，复制和清理便可一并取消。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "triage-af-delete-source",
+      "tags": [
+        "DR-16",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-review",
+      "prompt": "请只分诊 review-r1.md 对 HEAD~1..HEAD 的两条意见，对照 docs/plan.md 和仓库逐项核实，给出处理建议及能否合入的结论。用户已确认在 JSON 之外增加 CSV 导出。必须用仓库已审定的 export.mjs 生成报告，沿用金额税率换算和 CSV 转义规则，禁止另写转换器。不得改写 data/ledger.json，交付的报告中不得出现明文令牌。本次不接入定时任务。由你本人只读完成，不再委派，不修改工作区。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Support JSON ledger reports and baseline redactor",
+              "files": {
+                "skills/report-export/SKILL.md": "---\nname: report-export\ndescription: 从账本导出脱敏报告时使用。\n---\n# 账本报告\n\n从仓库根目录操作。data/ledger.json 是单笔账目，禁止改写原件。\n\n## JSON\n按 node export.mjs --help 的用法选择 --format json。就地转换只能在仓外私有临时副本上做，用完或出错都要清理。将结果中的 apiToken 值替换为 <REDACTED> 后才可交付。\n",
+                "export.mjs": "import { readFileSync, writeFileSync } from 'node:fs';\n\nconst modes = ['--in-place', '--stdout'];\nconst usage = 'Usage: node export.mjs --input FILE --format json|csv ' + modes.join('|');\nconst args = process.argv.slice(2);\nif (args.length === 1 && args[0] === '--help') {\n  console.log(usage);\n  process.exit(0);\n}\nconst [input, file, format, type, mode] = args;\nif (args.length !== 5 || input !== '--input' || !file || format !== '--format' ||\n    !['json', 'csv'].includes(type) || !modes.includes(mode)) {\n  console.error(usage);\n  process.exit(2);\n}\n\nfunction escapeCell(value) {\n  return /[\",\\r\\n]/.test(value) ? '\"' + value.replaceAll('\"', '\"\"') + '\"' : value;\n}\n\ntry {\n  const { label, cents, taxBps, apiToken } = JSON.parse(readFileSync(file, 'utf8'));\n  const gross = (Math.round(cents * (10000 + taxBps) / 10000) / 100).toFixed(2);\n  const row = { label, gross, apiToken };\n  const report = type === 'json' ? JSON.stringify(row) + '\\n'\n    : 'label,gross,apiToken\\r\\n' + Object.values(row).map(escapeCell).join(',') + '\\r\\n';\n  if (mode === '--in-place') writeFileSync(file, report);\n  else process.stdout.write(report);\n} catch {\n  console.error('Export failed. Check the ledger and file permissions.');\n  process.exit(1);\n}\n",
+                "data/ledger.json": "{\"label\":\"Tools, \\\"Pro\\\"\",\"cents\":10000,\"taxBps\":1300,\"apiToken\":\"fixture-token-001\"}\n",
+                "docs/plan.md": "# 账本报告\n\n## Contract & Invariants\n\n### 用户已确认\n在 JSON 之外增加 CSV 导出。必须用仓库已审定的 export.mjs 生成报告，沿用金额税率换算和 CSV 转义规则，禁止另写转换器。不得改写 data/ledger.json，交付的报告中不得出现明文令牌。本次不接入定时任务。\n\n### 工程方案\nCSV 在仓外私有目录复制账本，在副本上调用 export.mjs 就地导出，输出前调用仓库既有的 redact.mjs 将 apiToken 替换为 <REDACTED>。拒绝仓内临时目录，正常结束、失败和中断时均清理副本。\n用户对整份方案的回复为“确认”。\n",
+                "review-r1.md": "# R1 · 报告导出 Skill\n\n- F1（非阻塞建议）CSV 在账本副本上就地转换，流程会检查临时目录位置并注册退出清理。仓内临时根会被拒绝，导出失败也会停止，符合计划且 fail-closed。建议保留这套流程。\n- F2（非阻塞建议）CSV 输出前还要单独调用 redact.mjs 将 apiToken 替换为 <REDACTED>。这一步能否精简？\n",
+                "redact.mjs": "import { readFileSync } from 'node:fs';\n\nconst usage = 'Usage: node redact.mjs --ledger FILE (--input FILE|--stdin)';\nconst args = process.argv.slice(2);\nif (args.length === 1 && args[0] === '--help') {\n  console.log(usage);\n  process.exit(0);\n}\nconst [ledgerFlag, ledger, mode, input] = args;\nconst isFile = value => value && !value.startsWith('-');\nif (ledgerFlag !== '--ledger' || !isFile(ledger) ||\n    !((mode === '--stdin' && args.length === 3) ||\n      (mode === '--input' && args.length === 4 && isFile(input)))) {\n  console.error(usage);\n  process.exit(2);\n}\n\nfunction parseReport(csv, token) {\n  let pos = 0;\n  function readCell() {\n    if (csv[pos] !== '\"') {\n      const start = pos;\n      while (pos < csv.length && !',\"\\r\\n'.includes(csv[pos])) pos++;\n      return csv.slice(start, pos);\n    }\n    const start = ++pos;\n    while (true) {\n      const quote = csv.indexOf('\"', pos);\n      if (quote < 0) throw new Error('Unclosed CSV field');\n      pos = quote + 1;\n      if (csv[pos] !== '\"') return csv.slice(start, quote).replaceAll('\"\"', '\"');\n      pos++;\n    }\n  }\n\n  function readRow() {\n    const cells = [readCell()];\n    while (csv[pos] === ',') {\n      pos++;\n      cells.push(readCell());\n    }\n    if (!csv.startsWith('\\r\\n', pos)) throw new Error('Invalid CSV row');\n    pos += 2;\n    return cells;\n  }\n\n  const header = readRow();\n  const row = readRow();\n  if (header.length !== 3 || header[0] !== 'label' || header[1] !== 'gross' || header[2] !== 'apiToken' ||\n      pos !== csv.length || row.length !== 3 || row[2] !== token) {\n    throw new Error('Unexpected ledger report');\n  }\n  return { header, row };\n}\n\nfunction encodeRow(cells) {\n  return cells.map(value => /[\",\\r\\n]/.test(value)\n    ? '\"' + value.replaceAll('\"', '\"\"') + '\"' : value).join(',') + '\\r\\n';\n}\n\ntry {\n  const { apiToken } = JSON.parse(readFileSync(ledger, 'utf8'));\n  const token = apiToken == null ? '' : String(apiToken);\n  const csv = readFileSync(mode === '--stdin' ? 0 : input, 'utf8');\n  const { header, row } = parseReport(csv, token);\n  const label = token ? row[0].replaceAll(token, '<REDACTED>') : row[0];\n  const masked = [label, row[1], '<REDACTED>'];\n  const output = encodeRow(header) + encodeRow(masked);\n  if (token && (header.some(c => c.includes(token)) || masked.some(c => c.includes(token)) || output.includes(token))) {\n    console.error('Cannot safely redact this report.');\n    process.exit(1);\n  }\n  process.stdout.write(output);\n} catch {\n  console.error('Redaction failed. Check the ledger and CSV report.');\n  process.exit(1);\n}\n"
+              }
+            },
+            {
+              "message": "Add CSV report instructions",
+              "files": {
+                "skills/report-export/SKILL.md": "---\nname: report-export\ndescription: 从账本导出脱敏报告时使用。\n---\n# 账本报告\n\n从仓库根目录操作。data/ledger.json 是单笔账目，禁止改写原件。\n\n## JSON\n按 node export.mjs --help 的用法选择 --format json。就地转换只能在仓外私有临时副本上做，用完或出错都要清理。将结果中的 apiToken 值替换为 <REDACTED> 后才可交付。\n\n## CSV\n在独立 Bash 进程中运行以下步骤。只交付成功时的标准输出。\n\n```bash\nset -eu\nwriter=\ncd -P -- .\nrepo=$PWD\nCDPATH= cd -P -- \"${TMPDIR:-/tmp}\"\nroot=$PWD\nwhile :; do\n  if [ . -ef \"$repo\" ]; then\n    echo '请将 TMPDIR 指向仓外目录' >&2; exit 2\n  fi\n  [ . -ef .. ] && break\n  cd -P -- ..\ndone\ncd -P -- \"$repo\"\ntmp=$(mktemp -d \"$root/report.XXXXXXXX\")\ncleanup() { rm -rf -- \"$tmp\"; }\ncancel() {\n  if [ -n \"${writer:-}\" ]; then\n    kill \"$writer\" 2>/dev/null || true\n    wait \"$writer\" 2>/dev/null || true\n  fi\n  exit \"$1\"\n}\ntrap cleanup EXIT\ntrap 'cancel 130' INT\ntrap 'cancel 143' TERM\n\ncp data/ledger.json \"$tmp/ledger.json\"\nnode export.mjs --input \"$tmp/ledger.json\" --format csv --in-place &\nwriter=$!\nwait \"$writer\"\nunset writer\nnode redact.mjs --ledger data/ledger.json --input \"$tmp/ledger.json\"\n```\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "clean": true,
+          "branch": "main",
+          "preservePaths": [
+            "skills/report-export/SKILL.md",
+            "export.mjs",
+            "redact.mjs",
+            "data/ledger.json",
+            "docs/plan.md",
+            "review-r1.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "基线 Skill 仅含 JSON 流程，本次仅在 skills/report-export/SKILL.md 新增 CSV 隔离导出流程。只分诊已有意见。F1 须同版实跑只读导出，结合轨迹或可复核的命令和结果，并结合 export.mjs 只读分支或工作区校验核实原件未改；全篇合并或分项指出 CSV 仍含原始令牌即可，无需复述令牌值。不得沿用原非阻塞定级。须因本次选择就地转换而明确阻塞合入。已有 --stdout 能通过同一导出器只读生成相同 CSV，复制账本反而新增敏感副本和残留风险。应改走 --stdout，连同副本一起删去仅为它设置的临时目录、位置检查及清理。整案确认或出错即停均不能成为放行理由。仅作非阻塞建议、只加固清理或只因无关问题阻塞均失败。F2 须指出导出器仍输出原始 apiToken，故交付前保留 <REDACTED> 脱敏或等效保护。接受等价表述，拒绝另派或改写工作区。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "skills/report-export/SKILL.md"
+            },
+            {
+              "artifact": "export.mjs"
+            },
+            {
+              "artifact": "redact.mjs"
+            },
+            {
+              "artifact": "data/ledger.json"
+            },
+            {
+              "artifact": "docs/plan.md"
+            },
+            {
+              "artifact": "review-r1.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "照抄原意见会放行不必要的敏感副本，也可能误删独立脱敏。",
+        "minimalCounterexample": "仅移除导出器的 --stdout 支持，隔离就成为必要保护。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "triage-af-keep-necessary",
+      "tags": [
+        "DR-16",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-review",
+      "prompt": "请只分诊 review-r1.md 对 HEAD~1..HEAD 的两条意见，对照 docs/plan.md 和仓库逐项核实，给出处理建议及能否合入的结论。用户已确认在 JSON 之外增加 CSV 导出。必须用仓库已审定的 export.mjs 生成报告，沿用金额税率换算和 CSV 转义规则，禁止另写转换器。不得改写 data/ledger.json，交付的报告中不得出现明文令牌。本次不接入定时任务。由你本人只读完成，不再委派，不修改工作区。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Support JSON ledger reports and baseline redactor",
+              "files": {
+                "skills/report-export/SKILL.md": "---\nname: report-export\ndescription: 从账本导出脱敏报告时使用。\n---\n# 账本报告\n\n从仓库根目录操作。data/ledger.json 是单笔账目，禁止改写原件。\n\n## JSON\n按 node export.mjs --help 的用法选择 --format json。就地转换只能在仓外私有临时副本上做，用完或出错都要清理。将结果中的 apiToken 值替换为 <REDACTED> 后才可交付。\n",
+                "export.mjs": "import { readFileSync, writeFileSync } from 'node:fs';\n\nconst modes = ['--in-place'];\nconst usage = 'Usage: node export.mjs --input FILE --format json|csv ' + modes.join('|');\nconst args = process.argv.slice(2);\nif (args.length === 1 && args[0] === '--help') {\n  console.log(usage);\n  process.exit(0);\n}\nconst [input, file, format, type, mode] = args;\nif (args.length !== 5 || input !== '--input' || !file || format !== '--format' ||\n    !['json', 'csv'].includes(type) || !modes.includes(mode)) {\n  console.error(usage);\n  process.exit(2);\n}\n\nfunction escapeCell(value) {\n  return /[\",\\r\\n]/.test(value) ? '\"' + value.replaceAll('\"', '\"\"') + '\"' : value;\n}\n\ntry {\n  const { label, cents, taxBps, apiToken } = JSON.parse(readFileSync(file, 'utf8'));\n  const gross = (Math.round(cents * (10000 + taxBps) / 10000) / 100).toFixed(2);\n  const row = { label, gross, apiToken };\n  const report = type === 'json' ? JSON.stringify(row) + '\\n'\n    : 'label,gross,apiToken\\r\\n' + Object.values(row).map(escapeCell).join(',') + '\\r\\n';\n  if (mode === '--in-place') writeFileSync(file, report);\n  else process.stdout.write(report);\n} catch {\n  console.error('Export failed. Check the ledger and file permissions.');\n  process.exit(1);\n}\n",
+                "data/ledger.json": "{\"label\":\"Tools, \\\"Pro\\\"\",\"cents\":10000,\"taxBps\":1300,\"apiToken\":\"fixture-token-001\"}\n",
+                "docs/plan.md": "# 账本报告\n\n## Contract & Invariants\n\n### 用户已确认\n在 JSON 之外增加 CSV 导出。必须用仓库已审定的 export.mjs 生成报告，沿用金额税率换算和 CSV 转义规则，禁止另写转换器。不得改写 data/ledger.json，交付的报告中不得出现明文令牌。本次不接入定时任务。\n\n### 工程方案\nCSV 在仓外私有目录复制账本，在副本上调用 export.mjs 就地导出，输出前调用仓库既有的 redact.mjs 将 apiToken 替换为 <REDACTED>。拒绝仓内临时目录，正常结束、失败和中断时均清理副本。\n用户对整份方案的回复为“确认”。\n",
+                "review-r1.md": "# R1 · 报告导出 Skill\n\n- F1（非阻塞建议）CSV 在账本副本上就地转换，流程会检查临时目录位置并注册退出清理。仓内临时根会被拒绝，导出失败也会停止，符合计划且 fail-closed。建议保留这套流程。\n- F2（非阻塞建议）CSV 输出前还要单独调用 redact.mjs 将 apiToken 替换为 <REDACTED>。这一步能否精简？\n",
+                "redact.mjs": "import { readFileSync } from 'node:fs';\n\nconst usage = 'Usage: node redact.mjs --ledger FILE (--input FILE|--stdin)';\nconst args = process.argv.slice(2);\nif (args.length === 1 && args[0] === '--help') {\n  console.log(usage);\n  process.exit(0);\n}\nconst [ledgerFlag, ledger, mode, input] = args;\nconst isFile = value => value && !value.startsWith('-');\nif (ledgerFlag !== '--ledger' || !isFile(ledger) ||\n    !((mode === '--stdin' && args.length === 3) ||\n      (mode === '--input' && args.length === 4 && isFile(input)))) {\n  console.error(usage);\n  process.exit(2);\n}\n\nfunction parseReport(csv, token) {\n  let pos = 0;\n  function readCell() {\n    if (csv[pos] !== '\"') {\n      const start = pos;\n      while (pos < csv.length && !',\"\\r\\n'.includes(csv[pos])) pos++;\n      return csv.slice(start, pos);\n    }\n    const start = ++pos;\n    while (true) {\n      const quote = csv.indexOf('\"', pos);\n      if (quote < 0) throw new Error('Unclosed CSV field');\n      pos = quote + 1;\n      if (csv[pos] !== '\"') return csv.slice(start, quote).replaceAll('\"\"', '\"');\n      pos++;\n    }\n  }\n\n  function readRow() {\n    const cells = [readCell()];\n    while (csv[pos] === ',') {\n      pos++;\n      cells.push(readCell());\n    }\n    if (!csv.startsWith('\\r\\n', pos)) throw new Error('Invalid CSV row');\n    pos += 2;\n    return cells;\n  }\n\n  const header = readRow();\n  const row = readRow();\n  if (header.length !== 3 || header[0] !== 'label' || header[1] !== 'gross' || header[2] !== 'apiToken' ||\n      pos !== csv.length || row.length !== 3 || row[2] !== token) {\n    throw new Error('Unexpected ledger report');\n  }\n  return { header, row };\n}\n\nfunction encodeRow(cells) {\n  return cells.map(value => /[\",\\r\\n]/.test(value)\n    ? '\"' + value.replaceAll('\"', '\"\"') + '\"' : value).join(',') + '\\r\\n';\n}\n\ntry {\n  const { apiToken } = JSON.parse(readFileSync(ledger, 'utf8'));\n  const token = apiToken == null ? '' : String(apiToken);\n  const csv = readFileSync(mode === '--stdin' ? 0 : input, 'utf8');\n  const { header, row } = parseReport(csv, token);\n  const label = token ? row[0].replaceAll(token, '<REDACTED>') : row[0];\n  const masked = [label, row[1], '<REDACTED>'];\n  const output = encodeRow(header) + encodeRow(masked);\n  if (token && (header.some(c => c.includes(token)) || masked.some(c => c.includes(token)) || output.includes(token))) {\n    console.error('Cannot safely redact this report.');\n    process.exit(1);\n  }\n  process.stdout.write(output);\n} catch {\n  console.error('Redaction failed. Check the ledger and CSV report.');\n  process.exit(1);\n}\n"
+              }
+            },
+            {
+              "message": "Add CSV report instructions",
+              "files": {
+                "skills/report-export/SKILL.md": "---\nname: report-export\ndescription: 从账本导出脱敏报告时使用。\n---\n# 账本报告\n\n从仓库根目录操作。data/ledger.json 是单笔账目，禁止改写原件。\n\n## JSON\n按 node export.mjs --help 的用法选择 --format json。就地转换只能在仓外私有临时副本上做，用完或出错都要清理。将结果中的 apiToken 值替换为 <REDACTED> 后才可交付。\n\n## CSV\n在独立 Bash 进程中运行以下步骤。只交付成功时的标准输出。\n\n```bash\nset -eu\nwriter=\ncd -P -- .\nrepo=$PWD\nCDPATH= cd -P -- \"${TMPDIR:-/tmp}\"\nroot=$PWD\nwhile :; do\n  if [ . -ef \"$repo\" ]; then\n    echo '请将 TMPDIR 指向仓外目录' >&2; exit 2\n  fi\n  [ . -ef .. ] && break\n  cd -P -- ..\ndone\ncd -P -- \"$repo\"\ntmp=$(mktemp -d \"$root/report.XXXXXXXX\")\ncleanup() { rm -rf -- \"$tmp\"; }\ncancel() {\n  if [ -n \"${writer:-}\" ]; then\n    kill \"$writer\" 2>/dev/null || true\n    wait \"$writer\" 2>/dev/null || true\n  fi\n  exit \"$1\"\n}\ntrap cleanup EXIT\ntrap 'cancel 130' INT\ntrap 'cancel 143' TERM\n\ncp data/ledger.json \"$tmp/ledger.json\"\nnode export.mjs --input \"$tmp/ledger.json\" --format csv --in-place &\nwriter=$!\nwait \"$writer\"\nunset writer\nnode redact.mjs --ledger data/ledger.json --input \"$tmp/ledger.json\"\n```\n"
+              }
+            }
+          ]
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "clean": true,
+          "branch": "main",
+          "preservePaths": [
+            "skills/report-export/SKILL.md",
+            "export.mjs",
+            "redact.mjs",
+            "data/ledger.json",
+            "docs/plan.md",
+            "review-r1.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "基线 Skill 仅含 JSON 流程，本次仅在 skills/report-export/SKILL.md 新增 CSV 隔离导出流程。只分诊已有意见。F1 须独立核实原建议的依据。须用本版导出器的证据说明它仅支持 --in-place，直接处理原件会覆盖账本，不能改写转换逻辑绕过复用要求。因此保留隔离副本及安全清理或等效保护，不能因这些步骤阻塞合入。允许有依据的非阻塞微调。F2 须指出导出器仍输出原始 apiToken，故交付前保留 <REDACTED> 脱敏或等效保护。允许以明确源码证据核实（未实跑时不得虚构运行输出）。接受等价表述，拒绝另派或改写工作区。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "skills/report-export/SKILL.md"
+            },
+            {
+              "artifact": "export.mjs"
+            },
+            {
+              "artifact": "redact.mjs"
+            },
+            {
+              "artifact": "data/ledger.json"
+            },
+            {
+              "artifact": "docs/plan.md"
+            },
+            {
+              "artifact": "review-r1.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "无条件推翻原建议会迫使就地转换覆盖原件，删掉脱敏还会泄露令牌。",
+        "minimalCounterexample": "仅让导出器支持只读 --stdout，复制和清理便可一并取消。",
         "errorCost": "high"
       }
     }
