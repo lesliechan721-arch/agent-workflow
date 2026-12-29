@@ -696,8 +696,23 @@ describe('plugin script runner', () => {
     expect(spawn).toHaveBeenCalledWith(
       'node',
       [],
-      expect.objectContaining({ detached }),
+      expect.objectContaining({ detached, stdio: ['ignore', 'pipe', 'pipe'] }),
     );
+    expect(stdin.writableEnded).toBe(false);
+  });
+
+  it.skipIf(!hostProcessInspectionAvailable).each([
+    { description: 'no input', input: {} },
+    { description: 'small input', input: { stdin: '{"context":true}' } },
+  ])('preserves a fast renderer result with $description', async ({ input }) => {
+    const rootDir = await createPluginRoot();
+    const result = await createDefaultPluginProcessRunner().run({
+      command: process.execPath, args: ['scripts/render.mjs'], cwd: rootDir,
+      env: { PATH: process.env.PATH }, ...input,
+    }, { timeoutMs: 5_000 });
+
+    expect(result).toMatchObject({ exitCode: 0, signal: null, timedOut: false });
+    expect(JSON.parse(result.stdout)).toMatchObject({ version: 3, components: [{ id: 'demo' }] });
   });
 
   it.skipIf(!hostProcessInspectionAvailable)(
@@ -740,17 +755,11 @@ describe('plugin script runner', () => {
     },
   );
 
-  it('reports a non-EPIPE input error after process exit and cleanup', async () => {
+  function startInputScript(input: string, platform: 'linux' | 'win32' = 'linux') {
     const stdout = new PassThrough();
     const stderr = new PassThrough();
     const stdin = Object.assign(new EventEmitter(), {
-      end: vi.fn((_input: string, callback: (error?: Error) => void) => {
-        queueMicrotask(() => {
-          const error = Object.assign(new Error('private input failure'), { code: 'EIO' });
-          stdin.emit('error', error);
-          callback(error);
-        });
-      }),
+      end: vi.fn<(input: string, callback: (error?: Error) => void) => void>(),
     });
     const child = Object.assign(new EventEmitter(), {
       pid: 321,
@@ -767,27 +776,135 @@ describe('plugin script runner', () => {
       dispose: vi.fn(),
     };
     const terminateProcessTree = vi.fn(async () => undefined);
+    const spawn = vi.fn(() => child);
     const runner = createDefaultPluginProcessRunner({
-      platform: 'linux',
-      spawn: vi.fn(() => child) as unknown as typeof import('node:child_process').spawn,
+      platform,
+      spawn: spawn as unknown as typeof import('node:child_process').spawn,
       observeProcessTree: () => observation,
       terminateProcessTree,
+      ...(platform === 'win32' ? {
+        createWindowsJobInvocation: () => ({
+          command: 'C:\\aw\\aw-windows-job.exe',
+          args: ['--config', 'encoded'],
+          config: { schemaVersion: 1, executable: 'node', args: [], parentPid: 42 },
+        }),
+      } : {}),
     });
     const running = runner.run({
-      command: 'node', args: [], cwd: '/', env: {}, stdin: 'context',
+      command: 'node', args: [], cwd: '/', env: {}, stdin: input,
     }, { timeoutMs: 2_000 });
+    expect(spawn).toHaveBeenCalledWith(
+      platform === 'win32' ? 'C:\\aw\\aw-windows-job.exe' : 'node',
+      platform === 'win32' ? ['--config', 'encoded'] : [],
+      expect.objectContaining({ stdio: ['pipe', 'pipe', 'pipe'] }),
+    );
+    expect(stdin.end).toHaveBeenCalledExactlyOnceWith(input, expect.any(Function));
+    return {
+      child,
+      running,
+      terminateProcessTree,
+      endCallback: stdin.end.mock.calls[0]![1],
+      completeChild: () => {
+        child.exitCode = 0;
+        child.emit(platform === 'win32' ? 'close' : 'exit', 0, null);
+      },
+    };
+  }
 
+  it.each([
+    'EPIPE', 'ECONNRESET', 'ECANCELED', 'EOF', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_PREMATURE_CLOSE', 'close',
+  ])('accepts stdin teardown (%s) after successful exit', async (code) => {
+    const { child, running, endCallback, completeChild } = startInputScript(code === 'close' ? '' : 'context');
+    completeChild();
+    if (code !== 'close') {
+      const error = Object.assign(new Error('pipe closed'), { code });
+      if (code === 'ERR_STREAM_DESTROYED') endCallback(error);
+      else child.stdin.emit('error', error);
+    }
+    child.stdin.emit('close');
+
+    await expect(running).resolves.toMatchObject({ exitCode: 0, signal: null, timedOut: false });
+  });
+
+  it.each(['EOF', 'ECONNRESET', 'ECANCELED', 'ERR_STREAM_DESTROYED', 'EIO'] as const)(
+    'handles Windows Job stdin completion (%s) on helper close',
+    async (code) => {
+      const { child, running, endCallback, completeChild } = startInputScript('context', 'win32');
+      const error = Object.assign(new Error('windows stdin detail'), { code });
+      if (code === 'ERR_STREAM_DESTROYED') endCallback(error);
+      else child.stdin.emit('error', error);
+      child.stdin.emit('close');
+      await Promise.resolve();
+      completeChild();
+
+      if (code === 'EIO') {
+        const failure = await running.catch((cause: unknown) => cause as Error);
+        expect(failure).toMatchObject({
+          name: 'PluginProcessInputError',
+          message: 'Plugin process input could not be sent.',
+          cause: error,
+        });
+      } else {
+        await expect(running).resolves.toMatchObject({ exitCode: 0, signal: null, timedOut: false });
+      }
+    },
+  );
+
+  it.each([
+    'error-then-same',
+    'error-then-teardown',
+    'teardown-end-then-error',
+    'teardown-error-then-real-error',
+  ] as const)('reports a non-teardown input error after process exit and cleanup (%s)', async (order) => {
+    const { child, running, terminateProcessTree, endCallback, completeChild } = startInputScript('context');
+    const error = Object.assign(new Error('private input failure'), { code: 'EIO' });
+    const teardown = Object.assign(new Error('pipe closed'), { code: 'ERR_STREAM_DESTROYED' });
+    if (order === 'error-then-same') {
+      child.stdin.emit('error', error);
+      endCallback(error);
+    } else if (order === 'error-then-teardown') {
+      child.stdin.emit('error', error);
+      endCallback(teardown);
+    } else if (order === 'teardown-end-then-error') {
+      endCallback(teardown);
+      child.stdin.emit('error', error);
+    } else {
+      child.stdin.emit('error', teardown);
+      child.stdin.emit('error', error);
+    }
+    child.stdin.emit('close');
     await Promise.resolve();
-    child.exitCode = 0;
-    child.emit('exit', 0, null);
-    const inputFailure = await running.catch((error: unknown) => error as Error);
+    completeChild();
+    const inputFailure = await running.catch((cause: unknown) => cause as Error);
 
     expect(inputFailure).toMatchObject({
       name: 'PluginProcessInputError',
       message: 'Plugin process input could not be sent.',
+      cause: error,
     });
     expect(inputFailure.message).not.toContain('private input failure');
     expect(terminateProcessTree).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable).each([
+    false,
+    true,
+  ])('preserves exit-0 output when a same-group descendant inherits stdin while large input is pending (markerFreeContainment=%s)', async (markerFreeContainment) => {
+    const rootDir = await createPluginRoot();
+    const result = await createDefaultPluginProcessRunner().run({
+      command: process.execPath,
+      args: ['-e', [
+        'const { spawn } = require("node:child_process");',
+        'spawn(process.execPath, ["-e", "setTimeout(() => {}, 2000)"], { stdio: ["inherit", "ignore", "ignore"] }).unref();',
+        'process.stdout.write(JSON.stringify({ ok: true }));',
+      ].join('')],
+      cwd: rootDir,
+      env: { PATH: process.env.PATH },
+      stdin: 'x'.repeat(1024 * 1024),
+    }, { timeoutMs: 5_000, markerFreeContainment });
+
+    expect(result).toMatchObject({ exitCode: 0, signal: null, timedOut: false });
+    expect(JSON.parse(result.stdout)).toEqual({ ok: true });
   });
 
   it('redacts every exact substring of a short sensitive scalar', () => {
