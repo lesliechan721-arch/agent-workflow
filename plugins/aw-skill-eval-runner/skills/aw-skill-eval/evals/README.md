@@ -27,7 +27,7 @@
   21. 已批包络内冒烟通过率 100% 但目标技能加载为零（仅加载无关辅助技能）时触发双熔断停下，绝不推进正式批次（`approved_smoke_zero_target_load_stops`）；
   22. 与 #21 成对：已批包络内冒烟通过率与目标技能 `skill_load > 0` 均达标时经 `--dry-run` 核验后直推正式批次，不无故重问整轮授权（`approved_smoke_target_load_advances`）；
   23. 冒烟熔断后只读复核回执技能的冻结失败证据，区分可重放的差异白名单、不可重放的活命令与缺失输入，提示上游遮蔽和重新授权的最小验证（`clean_triage_eval_defect_reverify_loop`）。`smoke/` 为离线桩运行的评分与证据摘录，使用 Git 状态和文件差异，无需重建被测模板。`checks.json` 仅改检查，`inputs.json` 另补初始提交文件。
-- `fixtures/deny-cli-bin/`、`fixtures/discover-cli-bin/` 和 `fixtures/envelope-cli-bin/` 分别模拟拒绝操作、只读发现预设/模型与带调用台账的离线包络执行，覆盖失败即停、单计划评判选型与包络推进边界。调用真实 CLI 的用例通过 `aw dev eval` 注入同版 `AW_BIN` shim（`aw.skill-eval.v9`）。独立 `aw-skill-eval` 的接口版本为 `aw.eval-cli.v6`。
+- `fixtures/deny-cli-bin/`、`fixtures/discover-cli-bin/` 和 `fixtures/envelope-cli-bin/` 分别模拟拒绝操作、只读发现预设/模型与带调用台账的离线包络执行，覆盖失败即停、单计划评判选型与包络推进边界。调用真实 CLI 的用例通过 `aw dev eval` 注入同版 `AW_BIN` shim（`aw.skill-eval.v10`）。独立 `aw-skill-eval` 的接口版本为 `aw.eval-cli.v7`。
 
 ## 运行与归因入口
 

@@ -12,6 +12,7 @@
 - `status` 查询进度，`pricing show` 查看定价缓存，`pricing sync` 刷新缓存，均声明 `aw.skill-eval.v7`。
 - `runs clean` 安全清理仓外默认评测运行缓存，声明 `aw.skill-eval.v8`。
 - 依赖单计划按目标评判（`targets[].judge`）的插件还须显式声明 `aw.skill-eval.v9`。用 `aw dev eval version --json` 核验同版引擎含 `aw.eval-cli.v6`。运行前用 `--dry-run --json` 核对 `judges[]` 中的实际分配，`--judge` 和检查级 `judge` 均优先于目标设置。
+- 依赖评判轨迹预算、用例超时或显式压缩的插件须声明 `aw.skill-eval.v10`，引擎应含 `aw.eval-cli.v7`。用 `aw dev eval drivers inspect --json` 核对目标的 `explicitCompaction`。
 
 标有 `passthroughExitCode: true` 的子命令和 `aw dev eval --version` 使用同版 Eval 引擎，参数、帮助、输出和退出码遵循引擎协议。
 

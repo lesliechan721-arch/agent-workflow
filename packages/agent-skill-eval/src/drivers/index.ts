@@ -79,7 +79,7 @@ export function getDriver(id: EvalDriverId): EvalDriver {
       if (acpCommand?.length && path.basename(acpCommand[0]) !== acpCommand[0])
         acpCommand[0] = path.resolve(cwd, acpCommand[0]);
       const ref = { driver: id, acpPreset, acpCommand, model, effort };
-      const { judgeSafety, readonlyFsEnforced, explicitSkillInjection, instructionsInjection } = getDriverCapabilities(ref);
+      const { judgeSafety, readonlyFsEnforced, explicitSkillInjection, instructionsInjection, explicitCompaction } = getDriverCapabilities(ref);
       const state = await credentialState(ref, env);
       const version = available ? await driverVersion(ref, path.resolve('.aw-eval-inspect'), env) : null;
       const discovery = !options.models
@@ -94,7 +94,7 @@ export function getDriver(id: EvalDriverId): EvalDriver {
         available,
         version,
         ...(acpPreset ? { acpPreset } : {}),
-        judgeSafety, readonlyFsEnforced, explicitSkillInjection, instructionsInjection,
+        judgeSafety, readonlyFsEnforced, explicitSkillInjection, instructionsInjection, explicitCompaction,
         ...(model && { requestedModel: model }),
         ...(id !== 'pi' || model ? { effectiveEndpoint: (await sessionEndpoint(ref, env)).effectiveEndpoint } : {}),
         credentialState: state,

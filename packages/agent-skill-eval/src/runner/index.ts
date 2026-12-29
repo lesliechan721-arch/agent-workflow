@@ -7,13 +7,13 @@ import { usageBatch } from '../metrics/usage-cache.js';
 import { needsPricingFetch, syncPricingCache } from '../pricing/index.js';
 import { errorCategory, optionalJson, trackProgress } from './progress.js';
 import { matching, verifySnapshot } from './resume.js';
-import { checkedPath, createOrdinaryTempDir, ensure, EvalError, isPathInside, publish, safePath, save, segment, walk } from '../common.js';
+import { argumentPath, createOrdinaryTempDir, ensure, EvalError, isPathInside, publish, safePath, save, segment, walk } from '../common.js';
 import { getDriver, driverVersion, judgeCapabilities } from '../drivers/index.js';
 import { sessionEndpoint } from '../drivers/auth.js';
 import { alignRegrade, judgeBindings, readRegradeTrial, sameExecution, regrade, assertIndependentJudges, type Grade, type GradeOptions } from '../grader/index.js';
 import { materialize, type Subject } from '../materialize/index.js';
 import { preparePlan, type Plan, type PlanInput, type PlanOptions } from '../plan/index.js';
-import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
+import { isCompact, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import { environmentRedactor } from './environment.js';
 import { freezeCases } from './files.js';
 import { checkIsolation, runTrial, type TrialRef } from './trial.js';
@@ -144,7 +144,21 @@ export async function prepareRun(file: PlanInput, options: RunOptions) {
     ),
   );
   const userSimulator = await inspectSimulator(plan, suites, selected, strictCases, warnings, simulatorOrigin);
-  return { defaultJudgeOrigin, targetJudgeOrigins, plan, suites, cases, cells, targets, strictCases, selected, warnings, userSimulator };
+  const compactions: NonNullable<EvalDryRunReportV1['capabilityChecks']>[number][] = [];
+  for (const { caseKey, interaction, applicableVariants } of selected) {
+    if (interaction?.mode !== 'scripted' || !interaction.replies.some(isCompact)) continue;
+    for (const cell of cells) {
+      if (applicableVariants && !applicableVariants.includes(cell.variant)) continue;
+      const agent = plan.targets.find(t => t.id === cell.target)!.agent;
+      const supported = getDriverCapabilities(agent).explicitCompaction === 'native';
+      compactions.push({ cellId: cell.id, caseKey, kind: 'compaction', applicability: 'verified-applicable', supported });
+      if (!supported) warnings.push({
+        scope: 'target', ref: cell.id + '/' + caseKey, code: 'compactionUnsupported', severity: 'blocking',
+        message: 'Use a driver supporting explicit compaction or remove the compact step.',
+      });
+    }
+  }
+  return { compactions, defaultJudgeOrigin, targetJudgeOrigins, plan, suites, cases, cells, targets, strictCases, selected, warnings, userSimulator };
 }
 
 type Prepared = Awaited<ReturnType<typeof prepareRun>>;
@@ -293,11 +307,11 @@ export async function runPlan(file: string, out?: string, options: RunOptions = 
   ensure(!options.retryErrors || options.resume, 'retryErrors requires resume');
   const work = await prepareRun(file, options);
   const { plan, cells, targets, strictCases, warnings } = work;
-  const destination = options.resume ?? out;
-  const { defaultOutputRoot, warning } = await runLocation(plan, destination, options.config);
+  const unsupported = warnings.find(w => w.code === 'compactionUnsupported');
+  if (unsupported) throw new EvalError(unsupported.code, unsupported.ref + ': ' + unsupported.message, 2);
+  const { destination, defaultOutputRoot, warning } = await runLocation(plan, out, options);
   if (warning) throw new EvalError('invalidArguments', warning.message, 2);
-  const root = destination === undefined
-    ? allocateDefaultRunDir(defaultOutputRoot!, 'run') : await checkedPath(destination, options.resume ? '--resume' : '--out');
+  const root = destination ?? allocateDefaultRunDir(defaultOutputRoot!, 'run');
   const resumed = options.resume ? await prepareTrials(file, root, work, options) : undefined;
   ensure(cells.length, 'empty matrix');
   const blocker = warnings.find((w) => w.scope === 'userSimulator' && w.severity === 'blocking');
@@ -358,8 +372,10 @@ export async function runPlan(file: string, out?: string, options: RunOptions = 
   }, options.resume ? pending.map(({ job }) => job.trialPath) : undefined);
 }
 
-export function runLocation(plan: Plan, out: string | undefined, config?: string) {
-  return outputLocation(out, pluginRoots(plan), config);
+export async function runLocation(plan: Plan, out: string | undefined, { resume, config }: RunOptions) {
+  const input = resume ?? out;
+  const destination = input === undefined ? undefined : await argumentPath(input, resume ? '--resume' : '--out', 'directory');
+  return { destination, ...await outputLocation(destination, pluginRoots(plan), config) };
 }
 
 export function excludesSkill(subject: SubjectVariantSpec, skill: string): boolean {
@@ -367,7 +383,7 @@ export function excludesSkill(subject: SubjectVariantSpec, skill: string): boole
 }
 
 export async function checkInjections(work: Prepared, materialized?: { subjects: Map<string, Subject>; stage: string }) {
-  const checks: NonNullable<EvalDryRunReportV1['capabilityChecks']>[number][] = [];
+  const checks = [...work.compactions];
   const { plan, cells, cases, warnings } = work;
   for (const cell of cells) {
     const { subject } = plan.variants.find(v => v.id === cell.variant)!;

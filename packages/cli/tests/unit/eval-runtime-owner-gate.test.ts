@@ -19,6 +19,7 @@ const runnerCapabilities = [
   'aw.skill-eval.v7',
   'aw.skill-eval.v8',
   'aw.skill-eval.v9',
+  'aw.skill-eval.v10',
   'aw.cli-output.v2',
 ]
 
@@ -30,7 +31,7 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
     '---',
     'name: aw-skill-eval',
     'description: Validate, inspect, dry-run, execute, regrade, blind-compare, report, and triage AW Agent Skill Evals.',
-    'compatibility: Requires aw supporting aw.skill-eval.v9 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
+    'compatibility: Requires aw supporting aw.skill-eval.v10 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
     '---',
     '',
     '```sh',
@@ -79,7 +80,7 @@ const sampleExpectedDiscoverSurface = {
     'pricing sync [--json]',
     'pricing show [--json]',
   ],
-  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'],
+  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
   drivers: [
     {
       driver: 'codex',
@@ -87,6 +88,7 @@ const sampleExpectedDiscoverSurface = {
       readonlyFsEnforced: 'enforced',
       explicitSkillInjection: 'native-prefix',
       instructionsInjection: 'native',
+      explicitCompaction: 'native',
     },
     {
       driver: 'acp',
@@ -95,6 +97,7 @@ const sampleExpectedDiscoverSurface = {
       readonlyFsEnforced: 'none',
       explicitSkillInjection: 'unsupported',
       instructionsInjection: 'unsupported',
+      explicitCompaction: 'unsupported',
     },
   ],
 }
@@ -355,7 +358,7 @@ describe('Eval runtime owner gate', () => {
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
       requiredCapabilities: ['aw.skill-eval.v3', ...runnerCapabilities],
     })
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v9')
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v10')
 
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
       requiredCapabilities: runnerCapabilities,
@@ -467,7 +470,7 @@ describe('Eval runtime owner gate', () => {
       expected: sampleExpectedDiscoverSurface,
     })).resolves.toMatchObject({
       stubs: ['aw', 'aw-skill-eval'],
-      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'],
+      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
       driverKeys: ['codex', 'acp/copilot'],
       verified: true,
     })
@@ -520,6 +523,11 @@ describe('Eval runtime owner gate', () => {
       /discover-cli-bin\/aw .* dev eval runs --help drifted/u,
     ],
     [
+      'stale explicitCompaction metadata in aw doctor output',
+      { awDoctorDrivers: sampleExpectedDiscoverSurface.drivers.map(d => ({ ...d, explicitCompaction: 'native' })) },
+      /discover-cli-bin\/aw .* doctor --json drifted/u,
+    ],
+    [
       'stale judgeSafety metadata in aw doctor output',
       {
         awDoctorDrivers: [
@@ -529,6 +537,7 @@ describe('Eval runtime owner gate', () => {
             readonlyFsEnforced: 'enforced',
             explicitSkillInjection: 'native-prefix',
             instructionsInjection: 'native',
+            explicitCompaction: 'native',
           },
           {
             driver: 'acp',
@@ -537,6 +546,7 @@ describe('Eval runtime owner gate', () => {
             readonlyFsEnforced: 'none',
             explicitSkillInjection: 'unsupported',
             instructionsInjection: 'unsupported',
+            explicitCompaction: 'unsupported',
           },
         ],
       },
@@ -552,6 +562,7 @@ describe('Eval runtime owner gate', () => {
             readonlyFsEnforced: 'enforced',
             explicitSkillInjection: 'unsupported',
             instructionsInjection: 'native',
+            explicitCompaction: 'native',
           },
           {
             driver: 'acp',
@@ -560,6 +571,7 @@ describe('Eval runtime owner gate', () => {
             readonlyFsEnforced: 'none',
             explicitSkillInjection: 'unsupported',
             instructionsInjection: 'unsupported',
+            explicitCompaction: 'unsupported',
           },
         ],
       },

@@ -2,8 +2,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
-import { dryRunCompare, dryRunPlan, dryRunRegrade, loadUserConfig, readEvalStatus, runPlan } from '../../src/index.js';
-import { checkedPath, prepareCompare } from '../../src/compare/index.js';
+import { dryRunCompare, dryRunPlan, dryRunRegrade, loadGrade, loadSuites, loadUserConfig, readEvalStatus, runPlan } from '../../src/index.js';
+import { readRunComparison } from '../../src/report/index.js';
+import { checkedPath, noLinks } from '../../src/common.js';
+import { prepareCompare } from '../../src/compare/index.js';
 import * as drivers from '../../src/drivers/index.js';
 import * as materialization from '../../src/materialize/index.js';
 import * as files from '../../src/runner/files.js';
@@ -530,4 +532,167 @@ it('scrubs sensitive judge and compare args in library previews without target e
   const comparePreview = await dryRunCompare(path.join(cwd, 'run'), { noConfig: true, judge: offlineJudge });
   expect(comparePreview.judges[0].agent?.extraArgs).toEqual(['--token', '[REDACTED]']);
   expect(JSON.stringify(comparePreview)).not.toContain('offline-canary');
+});
+
+it('checks every raw file parent, including separators and dot segments before resolving', async () => {
+  const { cwd, file } = await setup();
+  for (const suffix of ['/', '//', '/.', '/../cases.json', '/./../cases.json']) {
+    await expect.soft(checkedPath(file + suffix)).rejects.toMatchObject({ code: 'ENOTDIR' });
+    await expect.soft(noLinks(file + suffix)).rejects.toMatchObject({ code: 'ENOTDIR' });
+  }
+  await expect(checkedPath(cwd + '/missing/../plan.json/..')).rejects.toMatchObject({ code: 'ENOTDIR' });
+});
+
+it.each([path.posix, path.win32])('preserves file parents relative to a base using $sep', async api => {
+  const { cwd, file } = await setup();
+  const dirStat = await fs.lstat(cwd);
+  const fileStat = await fs.lstat(file);
+  const base = api === path.posix ? '/work' : 'C:\\work';
+  const fileName = api.join(base, 'file');
+  vi.spyOn(fs, 'lstat').mockImplementation(async name => name === fileName ? fileStat : dirStat);
+  for (const suffix of ['', api.sep, '.', '..' + api.sep + 'target']) {
+    await expect.soft(checkedPath('file' + api.sep + suffix, 'suite', { baseDir: base, pathApi: api }))
+      .rejects.toMatchObject({ code: 'ENOTDIR' });
+  }
+  await expect(checkedPath('..foo', 'suite', { baseDir: base, pathApi: api })).resolves.toBe(api.join(base, '..foo'));
+  if (api === path.win32) {
+    for (const absolute of ['D:\\other\\file', '\\\\host\\share\\file']) {
+      await expect(checkedPath(absolute, 'suite', { baseDir: base, pathApi: api })).resolves.toBe(absolute);
+    }
+  }
+});
+
+const pathFailure = { code: 'invalidArguments', exit: 2, message: expect.not.stringContaining('CANARY') };
+it('rejects raw relative paths before resolving a draft or file plan', async () => {
+  const { cwd, file } = await setup();
+  await fs.writeFile(path.join(cwd, 'CANARY'), 'plain');
+  for (const [label, fields] of [
+    ['suite', { suite: 'CANARY/../cases.json' }],
+    ['variants[].subject.workspaceRoot', { variants: [{ id: 'v', subject: { ...plugin, workspaceRoot: 'CANARY/../repo' } }] }],
+    ['variants[].subject.dirs', { variants: [{ id: 'v', subject: { kind: 'skill-dirs', dirs: ['CANARY/../demo'] } }] }],
+  ] as const) {
+    const input = { ...draft, ...fields };
+    await write(cwd, 'plan.json', input);
+    for (const source of [file, { draft: input, baseDir: cwd }]) {
+      const result = dryRunPlan(source, { noConfig: true });
+      await expect.soft(result).rejects.toMatchObject(pathFailure);
+      await expect.soft(result).rejects.toThrow(label);
+    }
+  }
+});
+
+it('rejects invalid JS output, base and report paths even when lexical resolution would succeed', async () => {
+  const { cwd, file } = await setup();
+  const marker = path.join(cwd, 'CANARY');
+  await fs.writeFile(marker, 'plain');
+  for (const outputDir of [marker + '/', marker + '/.', marker + '/../dest', marker + 'a'.repeat(5000)]) {
+    await expect.soft(dryRunPlan(file, { noConfig: true, outputDir })).rejects.toMatchObject(pathFailure);
+  }
+  await expect.soft(dryRunPlan({ draft, baseDir: marker + '/..' }, { noConfig: true })).rejects.toMatchObject(pathFailure);
+  await expect.soft(loadGrade(marker + '/..', 'v1')).rejects.toMatchObject(pathFailure);
+  await expect.soft(loadSuites([marker + '/../cases.json'])).rejects.toMatchObject(pathFailure);
+  await expect.soft(dryRunRegrade(cwd, { resume: 'CANARY/..' })).rejects.toMatchObject({
+    ...pathFailure, message: 'Invalid identifier',
+  });
+});
+
+it('sanitizes invalid path diagnostics on CLI inputs, including positional directories and resume', async () => {
+  const { cwd, file } = await setup();
+  const marker = path.join(cwd, 'CANARY');
+  await fs.writeFile(marker, 'plain');
+  const long = marker + 'x'.repeat(5000);
+  const nested = marker + '/child';
+  for (const args of [
+    ['run', '--plan', long, '--dry-run'],
+    ['run', '--plan', file, '--suite', marker + '/../cases.json', '--dry-run'],
+    ['run', '--plan', file, '--out', marker + '/.', '--dry-run'],
+    ['cases', 'validate', nested], ['status', long], ['report', nested],
+    ['regrade', long, '--dry-run'], ['compare', nested, '--dry-run'],
+    ['run', '--resume', nested, '--dry-run'], ['compare', '--resume', long, '--dry-run'],
+  ]) {
+    const result = invoke(cwd, ...args);
+    expect.soft(result, args[0]).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
+    expect.soft(result.output).not.toContain('CANARY');
+  }
+});
+
+it('sanitizes a failed --out ancestor lookup without changing explicit config errors', async () => {
+  const { cwd, file } = await setup();
+  const args = ['run', '--plan', file, '--dry-run'];
+  const config = path.join(cwd, 'CANARY-config');
+  expect(invoke(cwd, ...args, '--config', config)).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
+  await fs.writeFile(config, '{');
+  expect(invoke(cwd, ...args, '--config', config)).toMatchObject({ exit: 3, data: { code: 'invalidConfig' } });
+  await write(cwd, 'CANARY-config', { schemaVersion: 'aw.eval-config.v1', token: 'CANARY' });
+  expect(invoke(cwd, ...args, '--config', config)).toMatchObject({ exit: 3, data: { code: 'sensitiveConfigRejected' } });
+  const result = invoke(cwd, ...args, '--out', 'results', '--config', config + 'x'.repeat(5000));
+  expect.soft(result).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
+  expect(result.output).not.toContain('CANARY');
+});
+
+it.skipIf(process.platform === 'win32')('rejects a symlink loop before a parent segment can erase it', async () => {
+  const { cwd, file } = await setup();
+  const link = path.join(cwd, 'CANARY-loop');
+  await fs.symlink(link, link);
+  await expect(dryRunPlan(file, { noConfig: true, suiteOverride: [link + '/../cases.json'] }))
+    .rejects.toMatchObject(pathFailure);
+});
+
+it('rejects file roots before looking up report and resume files under them', async () => {
+  const cwd = await temp();
+  const file = path.join(cwd, 'CANARY');
+  await fs.writeFile(file, 'plain');
+  for (const read of [dryRunRegrade, dryRunCompare, readEvalStatus, (root: string) => loadGrade(root, 'v1')])
+    await expect.soft(read(file)).rejects.toMatchObject(pathFailure);
+  const report = invoke(cwd, 'report', file);
+  expect.soft(report).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
+  expect(report.output).not.toContain('CANARY');
+});
+
+it.skipIf(process.platform === 'win32')('sanitizes total path length failures beyond a missing ancestor', async () => {
+  const cwd = await temp();
+  const long = path.join(cwd, 'CANARY', ...Array(26).fill('a'.repeat(200)));
+  await expect(fs.lstat(long)).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+  await expect(readEvalStatus(long)).rejects.toMatchObject(pathFailure);
+});
+
+it('sanitizes non-directory descendants of suite and report inputs in JS and CLI', async () => {
+  const { cwd } = await setup();
+  const file = path.join(cwd, 'cases.json');
+  const canary = 'CANARY';
+  await fs.writeFile(path.join(cwd, canary), 'plain');
+  const checkCli = (...args: string[]) => {
+    const result = invoke(cwd, ...args);
+    expect.soft(result).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
+    expect.soft(result.output).not.toContain(canary);
+  };
+  for (const workspace of [{ fixtureDir: canary }, { pathPrepend: [canary] }, { fixtureDir: canary + '/nested' }]) {
+    await write(cwd, 'cases.json', { ...suiteDoc, cases: [{ ...item, workspace }] });
+    await expect.soft(loadSuites([file])).rejects.toMatchObject(pathFailure);
+    checkCli('cases', 'validate', file);
+  }
+  const root = path.join(cwd, 'CANARY-run');
+  await fs.mkdir(root);
+  await fs.writeFile(path.join(root, 'grades'), 'plain');
+  await fs.writeFile(path.join(root, 'comparisons'), 'plain');
+  await expect.soft(loadGrade(root, 'v1')).rejects.toMatchObject(pathFailure);
+  await expect.soft(readRunComparison(root, undefined, true)).rejects.toMatchObject(pathFailure);
+  checkCli('report', root, '--grade', 'v1');
+  checkCli('report', root);
+  checkCli('report', root, '--no-reveal');
+  checkCli('report', root, '--breakdown', 'suite');
+});
+
+it.runIf(['darwin', 'linux'].includes(process.platform))('sanitizes snapshot and report names exceeding PATH_MAX', async () => {
+  const cwd = await temp();
+  const limit = process.platform === 'darwin' ? 1024 : 4096;
+  let root = path.join(cwd, 'CANARY');
+  while (root.length < limit - 9) root += '/' + 'a'.repeat(Math.min(200, limit - 10 - root.length));
+  await expect(fs.lstat(root)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect.soft(readEvalStatus(root)).rejects.toMatchObject(pathFailure);
+  for (const command of ['status', 'report']) {
+    const result = invoke(cwd, command, root);
+    expect.soft(result).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
+    expect.soft(result.output).not.toContain('CANARY');
+  }
 });

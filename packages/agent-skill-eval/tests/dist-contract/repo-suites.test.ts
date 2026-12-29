@@ -17,20 +17,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isKnownLegacyEvalFile(rel: string, record: Record<string, unknown>): boolean {
-  if (
-    rel.startsWith('plugins/agent-subagent/skills/spawn-subagent/evals/') &&
-    ('regression' in record || 'profiles' in record)
-  ) {
-    return true;
+  if ('suite' in record) return false;
+  if (/^plugins\/agent-subagent\/skills\/spawn-subagent\/evals\/[^/]+\.json$/u.test(rel)) {
+    return (isRecord(record.regression) && Array.isArray(record.cases)) ||
+      (isRecord(record.profiles) && Array.isArray(record.groups));
   }
-  if (
-    /^plugins\/git-toolkit\/skills\/git-(?:commit|reconcile)\/evals\/offline-cases\.json$/u.test(rel) &&
-    'skill' in record &&
-    'policy' in record
-  ) {
-    return true;
-  }
-  return false;
+  return /^plugins\/git-toolkit\/skills\/git-(?:commit|reconcile)\/evals\/offline-cases\.json$/u.test(rel) &&
+    typeof record.skill === 'string' && isRecord(record.policy) && Array.isArray(record.cases);
 }
 
 async function lstatOrNull(targetPath: string) {
@@ -60,15 +53,20 @@ async function discoverV1Suites(repoRoot: string): Promise<SuiteEntry[]> {
     const pluginDir = path.join(pluginsDir, plugin);
     if (!(await assertNotSymlinkDir(pluginDir, `plugins/${plugin}`))) continue;
 
-    const manifestPath = path.join(pluginDir, '.agents-plugin', 'plugin.json');
-    const manifestStat = await lstatOrNull(manifestPath);
-    if (!manifestStat) continue;
+    const manifestDir = path.join(pluginDir, '.agents-plugin');
+    const hasManifestDir = await assertNotSymlinkDir(manifestDir, `plugins/${plugin}/.agents-plugin`);
+    const skillsDir = path.join(pluginDir, 'skills');
+    const hasSkills = await assertNotSymlinkDir(skillsDir, `plugins/${plugin}/skills`);
+    const manifestStat = hasManifestDir && await lstatOrNull(path.join(manifestDir, 'plugin.json'));
+    if (!manifestStat) {
+      if (hasSkills) throw new Error(`Missing plugins/${plugin}/.agents-plugin/plugin.json. Restore the plugin manifest.`);
+      continue;
+    }
     if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
       throw new Error(`Invalid plugin manifest node at plugins/${plugin}/.agents-plugin/plugin.json.`);
     }
 
-    const skillsDir = path.join(pluginDir, 'skills');
-    if (!(await assertNotSymlinkDir(skillsDir, `plugins/${plugin}/skills`))) continue;
+    if (!hasSkills) continue;
 
     for (const skill of (await fs.readdir(skillsDir)).sort()) {
       const skillDir = path.join(skillsDir, skill);
@@ -268,5 +266,48 @@ it('rejects bad schemaVersion, missing schemaVersion, malformed JSON, duplicate 
     }
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ['agent-subagent/skills/spawn-subagent', { regression: null, cases: [] }],
+  ['agent-subagent/skills/spawn-subagent', { profiles: [], groups: false }],
+  ['agent-subagent/skills/spawn-subagent', { regression: {}, cases: [], suite: {} }],
+  ['git-toolkit/skills/git-commit', { skill: 1, policy: {}, cases: [] }],
+  ['git-toolkit/skills/git-reconcile', { skill: 'git-reconcile', policy: [], cases: [] }],
+  ['git-toolkit/skills/git-commit', { skill: 'git-commit', policy: {}, cases: false }],
+] as const)('rejects malformed legacy exemptions for %s (%j)', async (skill, value) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'legacy-suites-'));
+  try {
+    const manifest = path.join(root, 'plugins', skill.split('/')[0], '.agents-plugin');
+    const dir = path.join(root, 'plugins', skill, 'evals');
+    await fs.mkdir(manifest, { recursive: true });
+    await fs.writeFile(path.join(manifest, 'plugin.json'), '{}');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'offline-cases.json'), JSON.stringify(value));
+    await expect(discoverV1Suites(root)).rejects.toThrow(/Missing "schemaVersion".*offline-cases\.json/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['missing', 'linked'])('rejects a %s manifest for a plugin with skills', async kind => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'manifest-suites-')));
+  try {
+    const plugin = path.join(root, 'plugins', 'alpha');
+    const dir = path.join(plugin, 'skills', 'demo', 'evals');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'suite.json'), JSON.stringify({ schemaVersion: 'aw.eval-suite.v1' }));
+    if (kind === 'linked') {
+      const outside = path.join(root, 'outside');
+      await fs.mkdir(outside);
+      await fs.writeFile(path.join(outside, 'plugin.json'), '{}');
+      await fs.symlink(outside, path.join(plugin, '.agents-plugin'), 'junction');
+    }
+    await expect(discoverV1Suites(root)).rejects.toThrow(
+      kind === 'linked' ? /Symbolic link.*alpha\/.agents-plugin/ : /Missing.*alpha\/.agents-plugin\/plugin.json/,
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

@@ -13,7 +13,7 @@ import { aggregate, type Event, type CheckResult, type TrialMeta, type TurnEnd }
 import type { UsageRecorder } from '../metrics/usage-cache.js';
 import { sumUsage } from '../metrics/index.js';
 import type { Subject } from '../materialize/index.js';
-import type { ResolvedCase } from '../suite/index.js';
+import { isCompact, type ResolvedCase } from '../suite/index.js';
 import type { EvalAgentRef, EvalTarget, EvalSession, IsolationLevel, ScriptedReplyStep } from '../types.js';
 import { files, freezeDiff, instantiate } from './files.js';
 import { environmentRedactor, redactor, sandbox, scrub } from './environment.js';
@@ -32,7 +32,7 @@ export function checkIsolation(level: IsolationLevel, strict: boolean, conflicts
 type UserTurn = Extract<Event, { type: 'user_turn' }>;
 
 function scriptedTurn(step: ScriptedReplyStep | undefined, answer: string, turnIndex: number): UserTurn | undefined {
-  if (step === undefined) return;
+  if (step === undefined || isCompact(step)) return;
   const next = { type: 'user_turn', source: 'scripted', turnIndex } as const;
   if (typeof step === 'string') return { ...next, text: step };
   if ('branches' in step) {
@@ -41,6 +41,25 @@ function scriptedTurn(step: ScriptedReplyStep | undefined, answer: string, turnI
     if (text !== undefined) return { ...next, text, branchIndex: index < 0 ? 'default' : index };
   } else if (!step.matchPattern || new RegExp(step.matchPattern).test(answer)) {
     return { ...next, text: step.reply };
+  }
+}
+
+async function compact(session: EvalSession, signal: AbortSignal, turnIndex: number, events: Event[]) {
+  if (!session.compact) throw new EvalError('compactionFailed', 'Choose a driver supporting explicit compaction.');
+  let completed = false;
+  try {
+    for await (const event of session.compact({ signal })) {
+      if (event.type === 'usage') events.push(event);
+      else if (event.type === 'compaction' && event.turnIndex === turnIndex && event.trigger === 'explicit' && !completed) {
+        events.push(event);
+        completed = true;
+      } else throw new EvalError('compactionFailed');
+    }
+    if (!completed || signal.aborted) throw new EvalError('compactionFailed');
+  } catch (error) {
+    if (error instanceof ProviderProcessCleanupError || error instanceof EvalError &&
+      ['compactionFailed', 'processCleanupUnconfirmed'].includes(error.code)) throw error;
+    throw new EvalError('compactionFailed', 'Check the driver and trial timeout.');
   }
 }
 
@@ -59,7 +78,8 @@ async function converse(
 ) {
   let input: UserTurn = { type: 'user_turn', text: prompt, turnIndex: 1 };
   const interaction = c.interaction!;
-  for (let i = 0; i < c.maxTurns; i++) {
+  let stepIndex = 0;
+  for (let turnCount = 1; turnCount <= c.maxTurns; turnCount++) {
     events.push(input);
     let end: TurnEnd | undefined;
     const policy = c.stopPolicy!;
@@ -81,9 +101,9 @@ async function converse(
           await session.interrupt();
           end = {
             type: 'turn_end',
-            turnIndex: i + 1,
+            turnIndex: turnCount,
             finalText: events
-              .flatMap((evt) => (evt.type === 'text_delta' && evt.turnIndex === i + 1 ? [evt.text] : []))
+              .flatMap((evt) => (evt.type === 'text_delta' && evt.turnIndex === turnCount ? [evt.text] : []))
               .join(''),
             observedToolTrace: session.runtimeCapabilities.toolTrace,
             observedSkillLoadObservability: session.runtimeCapabilities.skillLoadObservability,
@@ -97,7 +117,7 @@ async function converse(
       if (!timer?.aborted) throw error;
       end = {
         type: 'turn_end',
-        turnIndex: i + 1,
+        turnIndex: turnCount,
         finalText: '',
         observedToolTrace: 'partial',
         observedSkillLoadObservability: 'partial',
@@ -114,11 +134,16 @@ async function converse(
     if (end.stopReason === 'failed' || end.stopReason === 'cancelled') throw new EvalError('turnFailed');
     if (end.stopReason !== 'completed' || interaction.mode === 'single-turn') break;
     if (interaction.mode === 'scripted') {
-      const next = scriptedTurn(interaction.replies[i], end.finalText, i + 2);
+      let step = interaction.replies[stepIndex++];
+      if (step !== undefined && isCompact(step)) {
+        await compact(session, signal, turnCount, events);
+        step = interaction.replies[stepIndex++];
+      }
+      const next = scriptedTurn(step, end.finalText, turnCount + 1);
       if (!next) break;
       input = next;
     }
-    if (i + 1 === c.maxTurns) {
+    if (turnCount === c.maxTurns) {
       end.stopReason = 'max-turns';
       break;
     }
@@ -128,10 +153,10 @@ async function converse(
       const { output } = result;
       const simulatorReason = output.reason;
       if (output.action === 'stop') {
-        events.push({ type: 'user_simulator_stop', turnIndex: i + 1, simulatorReason });
+        events.push({ type: 'user_simulator_stop', turnIndex: turnCount, simulatorReason });
         break;
       }
-      input = { type: 'user_turn', turnIndex: i + 2, source: 'simulated-user', text: output.reply, simulatorReason };
+      input = { type: 'user_turn', turnIndex: turnCount + 1, source: 'simulated-user', text: output.reply, simulatorReason };
     }
   }
 }
@@ -187,8 +212,10 @@ export async function runTrial(
     if (error instanceof ProviderProcessCleanupError ||
         (error instanceof EvalError && error.code === 'processCleanupUnconfirmed')) {
       cleanupConfirmed = false;
-      diagnostics.push('processCleanupUnconfirmed');
-    } else if (error instanceof EvalError && ['gitFixtureInitFailed', 'gitSnapshotFailed'].includes(error.code))
+      diagnostics.unshift('processCleanupUnconfirmed');
+    } else if (error instanceof EvalError && ['compactionFailed', 'compactionNotExecuted'].includes(error.code))
+      diagnostics.unshift(error.code);
+    else if (error instanceof EvalError && ['gitFixtureInitFailed', 'gitSnapshotFailed'].includes(error.code))
       diagnostics.push(error.code);
     else if (code) diagnostics.push(code);
     diagnostics.push(signal.aborted ? (outer?.aborted ? 'interrupted' : 'timeout') : String(error));
@@ -251,6 +278,17 @@ export async function runTrial(
         diagnostics.push(...closed.diagnostics);
       }
     }
+    // Every declared operation needs a subsequent real turn, even on conditional early exit or EOF.
+    if (session && c.interaction?.mode === 'scripted' && cleanupConfirmed && diagnostics[0] !== 'compactionFailed') {
+      const required = c.interaction.replies.filter(isCompact).length;
+      if (required) {
+        const answers = new Set(events.flatMap(e => e.type === 'turn_end' &&
+          (e.stopReason === 'completed' || e.stopReason === 'max-turns') ? [e.turnIndex] : []));
+        const completed = events.filter(e => e.type === 'compaction' && answers.has(e.turnIndex + 1));
+        if (completed.length !== required)
+          recordFailure(new EvalError('compactionNotExecuted', 'Check the scripted conditions and post-compaction turn.'));
+      }
+    }
     // Live checks need the writable trial directories but no agent credentials.
     await fs.rm(box.auth, { recursive: true, force: true });
     if (agent.driver === 'acp' && resolveAcpPreset(agent) === 'agy') {
@@ -279,6 +317,8 @@ export async function runTrial(
           }
         }
       }
+    if (!cleanupConfirmed && diagnostics[0] !== 'processCleanupUnconfirmed')
+      diagnostics.unshift('processCleanupUnconfirmed');
     if (status === 'error') for (const event of events)
       if (event.type === 'diagnostic') diagnostics.push(event.code, event.message);
     // The first diagnostic is the primary error code consumed by the grader.
@@ -334,7 +374,7 @@ export async function runTrial(
       await fs.writeFile(path.join(stage, 'final-output.md'), redact(finalText));
     };
     if (!retry) await publish(trial, fill);
-    else if (status === 'completed') {
+    else if (status === 'completed' || !cleanupConfirmed) {
       const replacement = await createOrdinaryTempDir(path.dirname(trial), '.retry-');
       const backup = trial + '.previous';
       try {

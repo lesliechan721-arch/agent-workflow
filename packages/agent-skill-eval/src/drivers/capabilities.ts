@@ -2,6 +2,7 @@ import type { EvalAgentRef, JudgeSafetyLevel } from '../types.js';
 import { resolveAcpPreset } from '../validate.js';
 
 export interface DriverCapabilityProfile {
+  readonly explicitCompaction: 'native' | 'unsupported';
   readonly explicitSkillInjection: 'native-prefix' | 'unsupported';
   readonly explicitSkillPrefix?: string;
   readonly instructionsInjection: 'native' | 'unsupported';
@@ -12,10 +13,12 @@ export interface DriverCapabilityProfile {
 }
 
 const native = {
+  explicitCompaction: 'native',
   explicitSkillInjection: 'native-prefix', instructionsInjection: 'native',
   judgeSafety: 'zero-tool-enforced', readonlyFsEnforced: 'none', supportsPerModelEffort: true,
 } as const;
 const acp = {
+  explicitCompaction: 'unsupported',
   judgeSafety: 'advisory', readonlyFsEnforced: 'none',
 } as const;
 

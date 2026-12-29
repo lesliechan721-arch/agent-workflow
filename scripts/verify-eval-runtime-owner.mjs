@@ -59,6 +59,7 @@ const EXPECTED_AW_SKILL_EVAL_CAPABILITIES = [
   'aw.skill-eval.v7',
   'aw.skill-eval.v8',
   'aw.skill-eval.v9',
+  'aw.skill-eval.v10',
 ]
 const runnerSkillFiles = new Set([
   'README.md',
@@ -450,6 +451,7 @@ function normalizeDriverDescriptors(drivers) {
     readonlyFsEnforced: entry?.readonlyFsEnforced,
     explicitSkillInjection: entry?.explicitSkillInjection,
     instructionsInjection: entry?.instructionsInjection,
+    explicitCompaction: entry?.explicitCompaction,
   }))
 }
 
@@ -655,7 +657,7 @@ export async function verifyEvalRuntimeOwner() {
   const builtVersion = await runJsonProbe(evalBinPath, ['version', '--json'], 'built aw-skill-eval')
   if (
     builtVersion?.name !== EVAL_PACKAGE_NAME
-    || JSON.stringify(builtVersion.capabilities) !== JSON.stringify(['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6'])
+    || JSON.stringify(builtVersion.capabilities) !== JSON.stringify(['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'])
   ) {
     fail(`Unexpected built aw-skill-eval version output: ${JSON.stringify(builtVersion)}`)
   }

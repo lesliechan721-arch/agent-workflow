@@ -101,6 +101,13 @@ export type EvalDriverEvent =
       streamComplete: boolean;
       stopReason: 'completed' | 'failed' | 'cancelled' | 'max-turns' | 'stop-policy';
     }
+  | {
+      readonly type: 'compaction';
+      readonly turnIndex: number;
+      readonly trigger: 'explicit';
+      readonly preTokens?: number;
+      readonly postTokens?: number;
+    }
   | { type: 'diagnostic'; code: string; message: string };
 
 export type Usage = Omit<Extract<EvalDriverEvent, { type: 'usage' }>, 'type'>;
@@ -112,6 +119,7 @@ export interface EvalSession {
     input: string,
     options?: { outputSchema?: Record<string, unknown>; signal?: AbortSignal },
   ): AsyncIterable<EvalDriverEvent>;
+  compact?(options?: { signal?: AbortSignal }): AsyncIterable<EvalDriverEvent>;
   interrupt(): Promise<void>;
   close(): Promise<{
     exitCode: number | null;
@@ -204,6 +212,7 @@ export interface EvalDriverModelInfo {
 }
 
 export interface EvalDriverInspection {
+  readonly explicitCompaction: 'native' | 'unsupported';
   readonly explicitSkillInjection: 'native-prefix' | 'unsupported';
   readonly instructionsInjection: 'native' | 'unsupported';
   readonly requestedModel?: string;
@@ -342,6 +351,7 @@ export interface JudgeRubricCheck {
 }
 
 export type ScriptedReplyStep =
+  | { readonly action: 'compact' }
   | string
   | { readonly matchPattern?: string; readonly reply: string }
   | {
@@ -370,6 +380,7 @@ export interface EvalCaseV1 {
   applicableVariants?: string[];
   prompt: string;
   explicitSkill?: string;
+  timeoutMs?: number;
   workspace?: {
     git?: WorkspaceGitSpec;
     files?: Record<string, string>;
@@ -521,7 +532,8 @@ export interface GradeComparisonFlip {
 
 export interface EvalWarning {
   readonly code:
-    | 'explicitSkillUnsupported'
+    | 'compactionUnsupported'
+  | 'explicitSkillUnsupported'
     | 'instructionsUnsupported'
     | 'unsafeOutputDirectory'
     | 'unconfiguredRoleSelection'
@@ -566,7 +578,7 @@ export interface EvalDryRunReportV1 {
   readonly capabilityChecks?: ReadonlyArray<{
     readonly cellId: string;
     readonly caseKey?: string;
-    readonly kind: 'explicitSkill' | 'instructions';
+    readonly kind: 'explicitSkill' | 'instructions' | 'compaction';
     readonly applicability: InjectionApplicability;
     readonly supported: boolean;
   }>;
@@ -606,9 +618,10 @@ export interface EvalDryRunReportV1 {
   readonly estimatedCalls: {
     readonly subjectTrials: number;
     readonly maxSubjectTurns: number;
+    readonly maxCompactionCalls?: number;
     readonly maxJudgeCalls: number;
     readonly maxUserSimulatorCalls?: number;
-    readonly maxEngineInvocations: number; // maxSubjectTurns + maxJudgeCalls + maxUserSimulatorCalls（不含单轮内工具循环底层请求）
+    readonly maxEngineInvocations: number; // maxSubjectTurns + maxCompactionCalls + maxJudgeCalls + maxUserSimulatorCalls（不含单轮内工具循环底层请求）
     readonly hasMultiTurn: boolean;
     readonly hasShortCircuitableRubrics: boolean;
   };

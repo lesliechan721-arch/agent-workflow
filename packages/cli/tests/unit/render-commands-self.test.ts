@@ -107,14 +107,15 @@ describe('command and self human results', () => {
         'aw.skill-eval.v7',
         'aw.skill-eval.v8',
         'aw.skill-eval.v9',
+        'aw.skill-eval.v10',
         'aw.plugin-manifest.v4',
       ],
       capabilitySetDigest: 'digest_example',
     });
     const output = renderPublicResult(result);
-    expect(output).toContain('Capabilities (11)');
+    expect(output).toContain('Capabilities (12)');
     expect(output).toMatch(
-      /aw\.catalog \(2\)\n\s+aw\.catalog-authoring\.v2\n\s+aw\.catalog-source\.v3\n\s+• aw\.plugin \(2\)\n\s+aw\.plugin-manifest\.v4\n\s+aw\.plugin-recovery\.v3\n\s+• aw\.skill \(7\)\n\s+aw\.skill-eval\.v4\n\s+aw\.skill-eval\.v5\n\s+aw\.skill-eval\.v6\n\s+aw\.skill-eval\.v7\n\s+aw\.skill-eval\.v8\n\s+aw\.skill-eval\.v9\n\s+aw\.skill-validation\.v2/u,
+      /aw\.catalog \(2\)\n\s+aw\.catalog-authoring\.v2\n\s+aw\.catalog-source\.v3\n\s+• aw\.plugin \(2\)\n\s+aw\.plugin-manifest\.v4\n\s+aw\.plugin-recovery\.v3\n\s+• aw\.skill \(8\)\n\s+aw\.skill-eval\.v10\n\s+aw\.skill-eval\.v4\n\s+aw\.skill-eval\.v5\n\s+aw\.skill-eval\.v6\n\s+aw\.skill-eval\.v7\n\s+aw\.skill-eval\.v8\n\s+aw\.skill-eval\.v9\n\s+aw\.skill-validation\.v2/u,
     );
     expect(output).not.toContain('digest_example');
     expect(renderPublicResult(result, { verbose: true })).toContain('digest_example');

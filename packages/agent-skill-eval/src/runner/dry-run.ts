@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { loadUserConfig, resolveConfigPath, type ConfigOptions } from '../config/index.js';
 import { scrub, environmentRedactor } from './environment.js';
-import { checkedPath, digest, ensure } from '../common.js';
+import { digest, ensure } from '../common.js';
 import { sessionEndpoint } from '../drivers/auth.js';
 import { estimateDryRun, type EstimateStage } from '../metrics/usage-cache.js';
 import { needsPricingFetch } from '../pricing/index.js';
@@ -21,7 +21,7 @@ import {
   type GradeOptions,
 } from '../grader/index.js';
 import type { Plan, PlanInput } from '../plan/index.js';
-import { collectSuiteWarnings, type ResolvedCase } from '../suite/index.js';
+import { collectSuiteWarnings, isCompact, type ResolvedCase } from '../suite/index.js';
 import type { AnonymousComparisonSummary, EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1 } from '../types.js';
 import { dryRunText } from '../report/dry-run-text.js';
 import { checkInjections, excludesSkill, runLocation, prepareRun, prepareTrials, remainingTrials, type RunOptions } from './index.js';
@@ -129,6 +129,7 @@ export async function preview(
   const pairs: JudgePair[] = [];
   let completedFrozenTrials = 0;
   let maxSubjectTurns = 0;
+  let maxCompactionCalls = 0;
   let maxUserSimulatorCalls = 0;
   let maxJudgeCalls = 0;
   let subjectTrials = 0;
@@ -191,14 +192,19 @@ export async function preview(
       if (c.workspace?.git) localGitFixtures.push(caseKey);
       subjectTrials += count;
       let turns = 1;
-      if (c.interaction?.mode === 'scripted') turns = Math.min(c.maxTurns, c.interaction.replies.length + 1);
+      let compactions = 0;
+      if (c.interaction?.mode === 'scripted') {
+        compactions = c.interaction.replies.filter(isCompact).length;
+        turns = Math.min(c.maxTurns, c.interaction.replies.length - compactions + 1);
+        maxCompactionCalls += compactions * count;
+      }
       if (c.interaction?.mode === 'simulated-user') {
         turns = c.maxTurns;
         maxUserSimulatorCalls += (turns - 1) * count;
       }
       maxSubjectTurns += turns * count;
       for (const cell of cells) {
-        subjectCalls.set(cell.target, (subjectCalls.get(cell.target) ?? 0) + turns * pending(cell.id));
+        subjectCalls.set(cell.target, (subjectCalls.get(cell.target) ?? 0) + (turns + compactions) * pending(cell.id));
       }
       if (c.workspace?.setupCommands?.length)
         setupCommands.push({ caseKey, commands: c.workspace.setupCommands });
@@ -316,7 +322,7 @@ export async function preview(
     acpCommands,
     awMaterializeVariants,
   ].some((list) => list.length > 0);
-  const maxEngineInvocations = maxSubjectTurns + maxJudgeCalls + maxUserSimulatorCalls;
+  const maxEngineInvocations = maxSubjectTurns + maxCompactionCalls + maxJudgeCalls + maxUserSimulatorCalls;
   const hasMultiTurn = maxSubjectTurns > subjectTrials;
   if (!cellIds.size && !options.resume) reasons.add('emptyMatrix');
   const autoAuthorizeLimit = run ? 10 : 20;
@@ -343,7 +349,7 @@ export async function preview(
     autoAuthorizeLimit,
     ...(run
       ? directory
-        ? { outputDir: path.resolve(directory) }
+        ? { outputDir: directory }
         : {}
       : { runDir: directory, completedFrozenTrials }),
     variants: (cellIds.size ? activeVariants : plan.variants).map(({ id, label }) => ({ id, label })),
@@ -362,6 +368,7 @@ export async function preview(
     estimatedCalls: {
       subjectTrials,
       maxSubjectTurns,
+      ...(maxCompactionCalls ? { maxCompactionCalls } : {}),
       maxUserSimulatorCalls,
       maxJudgeCalls,
       maxEngineInvocations,
@@ -407,14 +414,13 @@ export async function dryRunPlan(
 ): Promise<Report> {
   const prepared = await prepareRun(file, options);
   const { plan, suites, cases, cells, targets, warnings, userSimulator } = prepared;
-  const destination = options.resume ?? options.outputDir;
-  const { defaultOutputRoot, warning } = await runLocation(plan, destination, options.config);
+  const { destination, defaultOutputRoot, warning } = await runLocation(plan, options.outputDir, options);
   if (warning) warnings.push(warning);
   let remaining: Awaited<ReturnType<typeof remainingTrials>> | undefined;
   let checks: Report['capabilityChecks'];
   if (options.resume) {
     ensure(typeof file === 'string', 'stdin resume');
-    const root = await checkedPath(options.resume, '--resume');
+    const root = destination!;
     const staged = await prepareTrials(file, root, prepared, options);
     remaining = await remainingTrials(root, prepared, options, staged.jobs, true);
     checks = staged.checks;

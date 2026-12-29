@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { checkedPath, ensure, EvalError, json, noLinks, safePath, segment } from '../common.js';
+import { argumentPath, ensure, EvalError, json, noLinks, safePath, sanitizePathError, segment } from '../common.js';
 import type { Grade } from '../grader/index.js';
 import type { Comparison } from '../compare/index.js';
 import { isRecord } from '../validate.js';
@@ -27,7 +27,7 @@ export async function optionalJson<T>(dir: string, file: string): Promise<T | un
   try {
     return await json<T>(await safePath(dir, file));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') sanitizePathError(error, 'evaluation file');
   }
 }
 
@@ -92,12 +92,17 @@ export async function trackProgress<T>(
 }
 
 export function errorCategory(diagnostics: string[]): string {
+  const first = diagnostics[0] ?? '';
+  const token = /^[\w.-]{1,80}$/.test(first);
+  const network = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|provider unreachable|fetch failed/i;
+  const signature = /thought_signature/i;
+  if (token && !/^\d+$/.test(first) && !network.test(first) && !signature.test(first)) return first;
   const detail = diagnostics.join(' ');
   const http = detail.match(/\b(4\d\d|5\d\d)\b/)?.[1];
   if (http) return 'http' + http;
-  if (/ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|provider unreachable|fetch failed/i.test(detail)) return 'providerUnreachable';
-  if (/thought_signature/i.test(detail)) return 'thoughtSignature';
-  return /^[\w.-]{1,80}$/.test(diagnostics[0] ?? '') ? diagnostics[0] : 'executionFailed';
+  if (network.test(detail)) return 'providerUnreachable';
+  if (signature.test(detail)) return 'thoughtSignature';
+  return token ? first : 'executionFailed';
 }
 
 const compareErrorPriority = [
@@ -115,7 +120,7 @@ export function comparePairErrorCode(diagnostics?: readonly string[]): string {
 }
 
 export async function readEvalStatus(directory: string): Promise<EvalStatus> {
-  const dir = await checkedPath(directory, 'status directory');
+  const dir = await argumentPath(directory, 'status directory', 'directory');
   const plan = await optionalJson(dir, 'plan.snapshot.json');
   const snapshot = await optionalJson<{ total: number }>(dir, 'grade.snapshot.json');
   const comparison = await optionalJson<{ total: number }>(dir, 'compare.snapshot.json');
