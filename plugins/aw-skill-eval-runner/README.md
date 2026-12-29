@@ -11,7 +11,7 @@ aw target set codex
 aw plugin install aw-skill-eval-runner --scope user
 ```
 
-也支持 Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build 和通用 Skills（`generic`）。无需其他插件。请使用具备 `aw.skill-eval.v4` 至 `aw.skill-eval.v8` 和 `aw.cli-output.v2` 能力的 AW。`aw dev eval` 会调用配套引擎。未安装 AW 时，可用支持 `aw.eval-cli.v5` 的独立 `aw-skill-eval`，但无法物化插件或运行 `aw-plugins` 变体。
+也支持 Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build 和通用 Skills（`generic`）。无需其他插件。请使用具备 `aw.skill-eval.v4` 至 `aw.skill-eval.v9` 和 `aw.cli-output.v2` 能力的 AW。`aw dev eval` 会调用配套引擎。未安装 AW 时，可用支持 `aw.eval-cli.v6` 的独立 `aw-skill-eval`，但无法物化插件或运行 `aw-plugins` 变体。
 
 ## 可以这样问
 
@@ -39,6 +39,7 @@ Agent 可按需使用这个 Skill，也可显式调用 `$aw-skill-eval` 或 `/aw
 
 ## 你会得到什么
 
+- **双目标用一份计划**。要比较两家模型的高低，用同一位评判器并说明自评风险。只看每家启用 Skill 前后的变化时，两家评判器都符合安全要求就能交叉互评，避免自评。互评的评分尺度可能不同，不能直接排名。
 - **一屏合一拍板卡**。缺预设或角色未锁定时，Agent 先只读查预设与可用模型，再用无盘计划草案完成预演，一屏展示假设、调用轮数上限、历史参考耗时与费用区间、真实副作用及可选保存预设勾选。说“看用例”可先展开逐题明细且零执行继续待批。
 - **仓外自动留存与安全清理**。省略输出目录时，原始冻结产物自动写入仓外缓存目录并附归属标记，不写脏被测仓库；默认在对话输出紧凑摘要（仅多批正式消融或你要求留档时落极简 `EXPERIMENT.md`）。过期缓存可用 `aw dev eval runs clean` 按归属和引用保护安全清理。
 - **进度与恢复选项**。后台运行较长批次时优先等待结束通知；在无完成通知环境、你主动询问或运行数分钟后，Agent 再对已发布目录用 `status` 检查完成数、错误分布、活跃执行时长（不含续跑间人工停顿）和预计剩余时间。前台同步或批次已结束时直接核对终态。续跑要求配置一致，默认补缺项，重试出错项需另行指定。

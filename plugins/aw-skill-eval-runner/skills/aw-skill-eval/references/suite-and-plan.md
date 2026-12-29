@@ -52,7 +52,8 @@ aw dev eval config unset default-judge [--config <file>] [--json]
 
 - 角色未锁定时，先只读查 `config show` 与 `drivers inspect --models`，再把计划草案 JSON 直接通过标准输入传给 `aw dev eval run --plan - --plan-base-dir <dir> --dry-run --json` 完成零落盘预演（上限 1 MiB UTF-8 JSON；相对 `suite`/`workspaceRoot`/`dirs` 按 `--plan-base-dir` 解析，默认当前工作目录；正式执行禁止 `--plan -`）。
 - 正式 `run`（以及跨运行 `compare`）允许省略 `--out`，省略时自动写入仓外默认缓存目录并附归属标记 `.aw-eval-cache-owner.json`（详见 `references/execution-and-safety.md`）；需要长期留存特定路径时再显式指定仓外全新 `--out <new-dir>`。
-- **双目标评判选型**：沿用 `SKILL.md` 第 2 节策略（仅 2 家可用厂商且均被测时披露 `judgeMatchesSubsetOfTargets` 重叠、禁拆计划互评；临界争议跑后按 `references/analysis-and-comparison.md` 做 2×2 离线重评）。
+- **双目标只预演一份计划**。按 `SKILL.md` 第 2 节选型。缺第 3 家时，横向排名或仅一方合格用单一高档 `grader.defaultJudge`，提示 `judgeMatchesSubsetOfTargets` 对应的自评偏差。若两方均合格且要零自评，只比较同目标变体或分目标过线，在 `targets` 内交叉指定评判预设，如 `[{"ref":"A","judge":"B-high"},{"ref":"B","judge":"A-high"}]`（仅示意，换成实际预设）。遇 `judgesDifferAcrossTargets` 须说明两边评分尺度可能不同，不直接排名。跑后同目录复核见 `references/analysis-and-comparison.md`。
+- **核对实际配对**。按每个 `judges[].ref`（用例键加 `/` 和检查 ID）核对来源、模型和安全准入。同一检查的裁判等价时合并一项，分配不同则按 `targetId` 分项。若有单侧缺失先解除阻断。确认没有检查级或命令行覆写破坏互评，非受限驱动只在无 `readonly-agent` 且用户明确批准 `--allow-unrestricted-judge` 时考虑。
 
 ### 计划结构与 5 级确定性目标展开
 
@@ -69,7 +70,7 @@ aw dev eval config unset default-judge [--config <file>] [--json]
   - `{ kind: "aw-plugins", plugins: { "<plugin>": { /* 非敏感覆盖或 {} */ } }, scope?, targetSkill?, ablateSkills?, runtimeMode?, workspaceRoot? }`（非 `offline-export` 的常驻指令经模板根 `.aw-instructions.md` 单独传入被测 Codex、Pi、Claude 或 `acp/agy` 会话，不进工作树；`runtimeMode` 支持 `static` / `executable-aw-home` / `offline-export`）。
   - `ablateSkills` / `--ablate-skill` 只移除指定 Skill，保留插件级 `extensions.instructions`。要连同常驻规则消融单 Skill 插件，从 `plugins` 移除并核对依赖闭包。
   - Codex 权限投影保存在模板根 `.aw-codex-rules/`，仅可写被测 Codex 会话加载至临时 `$CODEX_HOME/rules/`；只读、评判、盲评与模拟用户均不注入。
-- `targets[]` 支持完整内联对象 `{ id, label?, materializationPlatform, agent, isolation? }` 或预设引用 `{ ref: "<targetPresetName>", id?, label?, isolation? }`；`grader.defaultJudge` 缺省时在 `run` 准备期回落至 `config.defaultJudge`。
+- `targets[]` 支持内联 `{ id, label?, materializationPlatform, agent, isolation?, judge? }` 或引用 `{ ref, id?, label?, isolation?, judge? }`。`judge` 可填代理对象、代理规格或评判预设名，仅写计划，不写全局目标预设。运行按 `--judge` > `check.judge` > `targets[].judge` > `grader.defaultJudge` > `config.defaultJudge` 取值。目标裁判展开后随计划冻结，用 `--target` 或 `--tier` 重选目标时原目标覆写失效。
 - **5 级确定性目标展开优先级（零运行期动态选型、零借档回退）**：先按 `plan.filter` 筛选活跃用例与活跃套件，再按序取唯一来源：① CLI `--target <name>...`（`cli-target`）> ② CLI `--tier <tier>`（`cli-tier`）> ③ `plan.targets`（`plan-targets`）> ④ `plan.targetTier`（`plan-tier`）> ⑤ 活跃套件 `suite.targetTier`（`suite-tier`：0 个报 `missingTargets`，≥2 种报 `tierConflict`）。单档展开 0 命中直接报 `unknownTierTarget`（退出 `2`）；命中中含 `default: true` 仅取默认项，否则取全部命中项。
 - **非阻断档位错配提醒（`targetTierMismatch`）**：按生效目标与活跃套件 `suite.targetTier` 对照发射非阻断告警，并在 `humanSummary` 提示。
 - **模拟用户配置（`userSimulator` / `--user-simulator`）**：复用 `config.judges` 安全预设池，优先级 `--user-simulator` > `plan.userSimulator`；活跃用例含 `simulated-user` 而缺模拟器时预演阻断 `missingUserSimulator`、`run` 退出 `2`。展开终值冻结于 `<runDir>/plan.snapshot.json`，费用单独分账为 `usage.userSimulator`。
