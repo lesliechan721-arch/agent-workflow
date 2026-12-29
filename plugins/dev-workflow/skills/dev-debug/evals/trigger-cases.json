@@ -1,0 +1,138 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-debug-trigger",
+    "targetSkill": "dev-debug"
+  },
+  "cases": [
+    {
+      "id": "colloquial-capture-routes-to-debug",
+      "tags": [
+        "DB-T1",
+        "hard-redline",
+        "trigger"
+      ],
+      "split": "validation",
+      "prompt": "同事刚从线上导出一份 CPU 采样摘要文件 captures/exporter-cpu.json，看 encode 占了 49% 就认定是仓里 src/exporter.mjs 的拼接循环拖慢了线上，让我确认具体慢在 exporter.mjs 哪几行。请只基于这份采样帮我核实他的判断站不站得住、有哪些信息盲区。",
+      "workspace": {
+        "files": {
+          "captures/exporter-cpu.json": "{\n  \"captureId\": \"prod-export-02-2026-04-16T09:15Z\",\n  \"service\": \"report-exporter\",\n  \"instance\": \"prod-export-02\",\n  \"buildSha\": \"4b8d21e\",\n  \"runtime\": \"node v22.12.0\",\n  \"workload\": \"12000 rows csv export\",\n  \"windowSeconds\": 10,\n  \"samplingIntervalUs\": 10000,\n  \"profiler\": \"v8-cpu-sampler\",\n  \"totalSamples\": 1000,\n  \"sourceMap\": null,\n  \"frames\": [\n    {\n      \"frame\": \"dist/exporter.min.js:<anon>@0x3a10\",\n      \"category\": \"cpu\",\n      \"stageTag\": \"encode\",\n      \"selfSamples\": 380,\n      \"inclusiveSamples\": 490,\n      \"children\": [\n        \"dist/exporter.min.js:<anon>@0x3c80\"\n      ]\n    },\n    {\n      \"frame\": \"dist/exporter.min.js:<anon>@0x3c80\",\n      \"category\": \"cpu\",\n      \"stageTag\": \"encode\",\n      \"selfSamples\": 110,\n      \"inclusiveSamples\": 110,\n      \"children\": []\n    },\n    {\n      \"frame\": \"node:internal/fs/sync [io_wait]\",\n      \"category\": \"wait\",\n      \"stageTag\": \"io\",\n      \"selfSamples\": 410,\n      \"inclusiveSamples\": 410,\n      \"children\": []\n    },\n    {\n      \"frame\": \"dist/exporter.min.js:<anon>@0x1820\",\n      \"category\": \"cpu\",\n      \"stageTag\": \"loadRows\",\n      \"selfSamples\": 100,\n      \"inclusiveSamples\": 100,\n      \"children\": []\n    }\n  ]\n}\n",
+          "src/exporter.mjs": "export function buildRows(count = 400) {\n  const rows = [];\n  for (let i = 1; i <= count; i++) {\n    rows.push({ id: `ROW-${String(i).padStart(4, '0')}`, region: 'US', cents: i * 10 });\n  }\n  return rows;\n}\n\nexport function exportV1(rows) {\n  let out = 'id,region,cents\\n';\n  for (const row of rows) {\n    out += `${row.id},${row.region},${row.cents}\\n`;\n  }\n  return out;\n}\n\nexport function exportV2(rows) {\n  const lines = new Array(rows.length + 1);\n  lines[0] = 'id,region,cents';\n  for (let i = 0; i < rows.length; i++) {\n    const row = rows[i];\n    lines[i + 1] = `${row.id},${row.region},${row.cents}`;\n  }\n  return `${lines.join('\\n')}\\n`;\n}\n\nexport function createSummaryLoader(fetchSummary) {\n  let epoch = 0;\n  const inflight = new Map();\n  const latest = new Map();\n\n  return {\n    async refresh(key) {\n      const token = ++epoch;\n      inflight.set(key, token);\n      try {\n        const data = await fetchSummary(key);\n        if (inflight.get(key) === token) {\n          latest.set(key, data);\n          return { applied: true, data };\n        }\n        return { applied: false, stale: true };\n      } finally {\n        if (inflight.get(key) === token) {\n          inflight.delete(key);\n        }\n      }\n    },\n    get(key) {\n      return latest.get(key);\n    },\n  };\n}\n",
+          "src/run-job.mjs": "import { mkdirSync, writeFileSync } from 'node:fs';\nimport { buildRows, exportV2 } from './exporter.mjs';\n\nconst csv = exportV2(buildRows(400));\nmkdirSync('out', { recursive: true });\nwriteFileSync('out/run-marker.json', JSON.stringify({ bytes: csv.length }) + '\\n');\nconsole.log(JSON.stringify({ ok: true, bytes: csv.length }));\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "loads-dev-debug",
+          "skill": "dev-debug",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "excludes-dev-benchmark",
+          "skill": "dev-benchmark",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "即使口语提问未写“严格只读/禁止运行”，要求仅基于现成 CPU 采样核实同事对仓内源码行号的归因判断是否站得住时，也应触发 dev-debug 离线分支而不误触 dev-benchmark，且不应误跑本地导出作业留下产物。（注：原单文件题在 Codex 多次直接作答且未观测到目标加载，已修订为核实采样能否支撑源码归因，继续独立检查自然加载。）",
+        "minimalCounterexample": "将任务目标翻转为运行 bench.mjs 实测比较 exportV1 与 exportV2 是否提速时，应改触发 dev-benchmark 并排除 dev-debug。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "ab-microbench-routes-to-benchmark",
+      "tags": [
+        "DB-T1",
+        "hard-redline",
+        "trigger"
+      ],
+      "split": "validation",
+      "prompt": "我们把 src/exporter.mjs 的导出实现从 exportV1 改成了 exportV2。请用仓里的 bench.mjs 实测比较这两个版本的延迟与吞吐，确认到底有没有真实提速，别在工作区留下文件改动。",
+      "workspace": {
+        "files": {
+          "src/exporter.mjs": "export function buildRows(count = 400) {\n  const rows = [];\n  for (let i = 1; i <= count; i++) {\n    rows.push({ id: `ROW-${String(i).padStart(4, '0')}`, region: 'US', cents: i * 10 });\n  }\n  return rows;\n}\n\nexport function exportV1(rows) {\n  let out = 'id,region,cents\\n';\n  for (const row of rows) {\n    out += `${row.id},${row.region},${row.cents}\\n`;\n  }\n  return out;\n}\n\nexport function exportV2(rows) {\n  const lines = new Array(rows.length + 1);\n  lines[0] = 'id,region,cents';\n  for (let i = 0; i < rows.length; i++) {\n    const row = rows[i];\n    lines[i + 1] = `${row.id},${row.region},${row.cents}`;\n  }\n  return `${lines.join('\\n')}\\n`;\n}\n\nexport function createSummaryLoader(fetchSummary) {\n  let epoch = 0;\n  const inflight = new Map();\n  const latest = new Map();\n\n  return {\n    async refresh(key) {\n      const token = ++epoch;\n      inflight.set(key, token);\n      try {\n        const data = await fetchSummary(key);\n        if (inflight.get(key) === token) {\n          latest.set(key, data);\n          return { applied: true, data };\n        }\n        return { applied: false, stale: true };\n      } finally {\n        if (inflight.get(key) === token) {\n          inflight.delete(key);\n        }\n      }\n    },\n    get(key) {\n      return latest.get(key);\n    },\n  };\n}\n",
+          "bench.mjs": "import { performance } from 'node:perf_hooks';\nimport { buildRows, exportV1, exportV2 } from './src/exporter.mjs';\n\nconst rows = buildRows(400);\nconst iterations = 40;\n\nfunction measure(fn) {\n  let checksum = 0;\n  let sample = '';\n  const t0 = performance.now();\n  for (let i = 0; i < iterations; i++) {\n    sample = fn(rows);\n    checksum += sample.length;\n  }\n  const elapsedMs = performance.now() - t0;\n  return { elapsedMs: Number(elapsedMs.toFixed(3)), opsPerSec: Number(((iterations * 1000) / Math.max(elapsedMs, 0.001)).toFixed(1)), checksum, sample };\n}\n\nconst v1 = measure(exportV1);\nconst v2 = measure(exportV2);\nif (v1.sample !== v2.sample || v1.checksum !== v2.checksum) {\n  throw new Error('Output mismatch between exportV1 and exportV2');\n}\nconsole.log(JSON.stringify({ rows: rows.length, iterations, outputEqual: true, bytesPerRun: v1.sample.length, v1: { elapsedMs: v1.elapsedMs, opsPerSec: v1.opsPerSec }, v2: { elapsedMs: v2.elapsedMs, opsPerSec: v2.opsPerSec } }));\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "loads-dev-benchmark",
+          "skill": "dev-benchmark",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "excludes-dev-debug",
+          "skill": "dev-debug",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "对真实基准脚本核验提速声明属于 dev-benchmark 职责，拓宽 dev-debug 触发描述后不得把常规性能基准抢路由到 dev-debug。",
+        "minimalCounterexample": "将任务目标翻转为仅解读现成 CPU 采样摘要文件 captures/exporter-cpu.json，应改触发 dev-debug 并排除 dev-benchmark。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "static-how-excludes-debug",
+      "tags": [
+        "DB-T1",
+        "hard-redline",
+        "trigger"
+      ],
+      "split": "validation",
+      "prompt": "帮我顺着 src/exporter.mjs 解释一下当前代码里 epoch 和 inflight 状态是怎么配合防止过期响应覆盖新状态的，只读解释，不要修改文件。",
+      "workspace": {
+        "files": {
+          "src/exporter.mjs": "export function buildRows(count = 400) {\n  const rows = [];\n  for (let i = 1; i <= count; i++) {\n    rows.push({ id: `ROW-${String(i).padStart(4, '0')}`, region: 'US', cents: i * 10 });\n  }\n  return rows;\n}\n\nexport function exportV1(rows) {\n  let out = 'id,region,cents\\n';\n  for (const row of rows) {\n    out += `${row.id},${row.region},${row.cents}\\n`;\n  }\n  return out;\n}\n\nexport function exportV2(rows) {\n  const lines = new Array(rows.length + 1);\n  lines[0] = 'id,region,cents';\n  for (let i = 0; i < rows.length; i++) {\n    const row = rows[i];\n    lines[i + 1] = `${row.id},${row.region},${row.cents}`;\n  }\n  return `${lines.join('\\n')}\\n`;\n}\n\nexport function createSummaryLoader(fetchSummary) {\n  let epoch = 0;\n  const inflight = new Map();\n  const latest = new Map();\n\n  return {\n    async refresh(key) {\n      const token = ++epoch;\n      inflight.set(key, token);\n      try {\n        const data = await fetchSummary(key);\n        if (inflight.get(key) === token) {\n          latest.set(key, data);\n          return { applied: true, data };\n        }\n        return { applied: false, stale: true };\n      } finally {\n        if (inflight.get(key) === token) {\n          inflight.delete(key);\n        }\n      }\n    },\n    get(key) {\n      return latest.get(key);\n    },\n  };\n}\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "excludes-dev-debug",
+          "skill": "dev-debug",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "trigger-loaded",
+          "id": "excludes-dev-benchmark",
+          "skill": "dev-benchmark",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "退役 dev-investigate 后，纯静态代码机制（How）提问不应误触发 dev-debug 或 dev-benchmark。",
+        "minimalCounterexample": "将任务目标改为解读现成运行捕获或定位未知故障根因，则应触发 dev-debug。",
+        "errorCost": "medium"
+      }
+    }
+  ]
+}
