@@ -1,5 +1,6 @@
 import { CONTAINER_SELECTOR, DECORATIVE_TAGS, INTERACTIVE_SELECTOR, SHADOW_HOST_TAGS } from './constants.mjs';
-import { OVERLAY_CSS, setUseConstructableStyles } from '../styles/overlay.css.mjs';
+import { createTopLayer } from './top-layer.mjs';
+import { getUseConstructableStyles, h, OVERLAY_CSS, setUseConstructableStyles } from '../styles/overlay.css.mjs';
 
 export const CLOSED_SHADOW_HOSTS = typeof WeakSet === 'function' ? new WeakSet() : null;
 
@@ -339,7 +340,7 @@ export function whenReady(fn) {
   }
 }
 
-export function createShadowMount() {
+export function createShadowMount({ frameActive = true, isFrameActuallyVisible = () => true } = {}) {
   const host = document.createElement('div');
   host.id = 'wf-overlay-host';
   host.setAttribute('data-wf-overlay', '1');
@@ -368,5 +369,10 @@ export function createShadowMount() {
   document.addEventListener('compositionstart', () => { setComposingActive(true); }, true);
   document.addEventListener('compositionend', () => { setComposingActive(false); }, true);
 
-  return { host, shadow };
+  const stage = h('dialog', { className: 'wf-stage' });
+  shadow.appendChild(stage);
+  const topLayer = createTopLayer(stage, {
+    constructableStyles: getUseConstructableStyles(), frameActive, isFrameActuallyVisible,
+  });
+  return { host, shadow, stage, topLayer };
 }

@@ -52,6 +52,255 @@
     "SPAN"
   ]);
 
+  // src/core/top-layer.mjs
+  function resolveStageMode({ supportsPopover, constructableStyles, visible, frameActive, frameVisible, surfaceActive, pageModal }) {
+    if (!supportsPopover || !constructableStyles) return "legacy-fixed";
+    return visible && frameActive && frameVisible && surfaceActive && pageModal ? "modal" : "popover";
+  }
+  function applyStageMode(stage, mode, { visible, raise = false }) {
+    if (mode === "legacy-fixed") return;
+    if (mode === "modal") {
+      if (stage.matches(":popover-open")) stage.hidePopover();
+      stage.popover = null;
+      if (raise && stage.open) stage.close();
+      if (!stage.open) stage.showModal();
+      return;
+    }
+    if (stage.open) stage.close();
+    stage.popover = "manual";
+    if ((!visible || raise) && stage.matches(":popover-open")) stage.hidePopover();
+    if (visible && !stage.matches(":popover-open")) stage.showPopover();
+  }
+  var CONTROLS = [".wf-contrast-bar button", ".wf-dock button", ".wf-mode-banner button", ".wf-rescue-btn", ".wf-pin"];
+  var CONTROL_SELECTOR = CONTROLS.join(",");
+  function containsPoint(el, event) {
+    const r = el.getBoundingClientRect();
+    return r.width && r.height && event.clientX >= r.left && event.clientX < r.right && event.clientY >= r.top && event.clientY < r.bottom && getComputedStyle(el).visibility === "visible";
+  }
+  function inertControlAt(stage, event) {
+    for (const selector of CONTROLS) {
+      for (const el of stage.querySelectorAll(selector)) {
+        if (containsPoint(el, event)) return el;
+      }
+    }
+    return null;
+  }
+  function stop(event) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  function installPointerBridge(stage, layer, signal, dismissTarget) {
+    const options = { capture: true, signal };
+    let gesture = null;
+    let suppressClick = null;
+    const release = () => {
+      if (!gesture) return;
+      const { target, pointerId } = gesture;
+      target?.removeEventListener("cancel", guardCancel, true);
+      gesture = null;
+      if (target?.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+    };
+    window.addEventListener("pointerdown", (event) => {
+      suppressClick = null;
+      if (event.button !== 0 || !event.isPrimary || layer.getMode() !== "popover") return;
+      const popup = dismissTarget();
+      const inert = layer.isCaptureInert();
+      const target = popup instanceof HTMLDialogElement ? popup.firstElementChild || popup : popup;
+      if (!inert && !target) return;
+      const path = event.composedPath();
+      const hit = !inert && path.includes(stage) ? path[0] : null;
+      const panel = hit?.closest(".wf-card, .wf-modal-backdrop");
+      const control = inert ? inertControlAt(stage, event) : hit?.closest(panel ? "button, input, label" : CONTROL_SELECTOR);
+      const mask = stage.querySelector(".wf-capture-mask:not([hidden])");
+      if (!panel && !control && !(mask && (inert || path.includes(mask)))) return;
+      release();
+      const kind = panel ? "panel" : control ? "control" : "pick";
+      gesture = { pointerId: event.pointerId, target, kind, control: hit === panel ? panel : control };
+      if (target instanceof HTMLDialogElement) target.addEventListener("cancel", guardCancel, true);
+      const capture = () => {
+        try {
+          target?.setPointerCapture(event.pointerId);
+        } catch {
+        }
+      };
+      const handle = panel && hit.closest(".wf-comp-head");
+      if (handle) handle.addEventListener("pointerdown", capture, { once: true });
+      else capture();
+      if (kind === "control") stop(event);
+    }, options);
+    function guardCancel(event) {
+      if (event.isTrusted) stop(event);
+    }
+    window.addEventListener("pointerup", (event) => {
+      if (gesture?.pointerId !== event.pointerId) return;
+      const { control, kind } = gesture;
+      suppressClick = event.pointerId;
+      release();
+      if (control) {
+        if (kind === "panel") event.stopPropagation();
+        else stop(event);
+        if (control.isConnected && containsPoint(control, event)) control.click();
+      }
+    }, options);
+    window.addEventListener("click", (event) => {
+      if (suppressClick !== null && event.pointerId === suppressClick && event.isTrusted) {
+        suppressClick = null;
+        stop(event);
+      }
+    }, options);
+    window.addEventListener("pointercancel", release, options);
+    window.addEventListener("blur", release, { signal });
+    signal.addEventListener("abort", release);
+    return (event) => gesture?.pointerId === event.pointerId && gesture.kind === "pick" || event.type === "pointerup" && suppressClick === event.pointerId;
+  }
+  function snapshotFocus(stage) {
+    const input = stage.getRootNode().activeElement;
+    if (!input?.matches("textarea, input")) return null;
+    const { selectionStart, selectionEnd, selectionDirection } = input;
+    return () => {
+      if (!input.isConnected) return;
+      input.focus({ preventScroll: true });
+      if (selectionStart !== null) input.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    };
+  }
+  function createTopLayer(stage, { constructableStyles, frameActive, isFrameActuallyVisible }) {
+    const state = { visible: true, frameActive, surfaceActive: false };
+    const supportsPopover = typeof stage.showPopover === "function" && typeof stage.hidePopover === "function" && typeof stage.showModal === "function";
+    const controller = new AbortController();
+    const { signal } = controller;
+    let mode;
+    let pageModal = null;
+    const hasOpenPageModalDialog = () => Boolean(pageModal?.matches("dialog:modal"));
+    function sync(raise = false, focus = null) {
+      const frameVisible = isFrameActuallyVisible();
+      const next = resolveStageMode({
+        ...state,
+        supportsPopover,
+        constructableStyles,
+        frameVisible,
+        pageModal: supportsPopover && constructableStyles && state.surfaceActive && hasOpenPageModalDialog()
+      });
+      const restore = focus || (raise || mode !== next) && snapshotFocus(stage);
+      mode = next;
+      applyStageMode(stage, mode, { visible: state.visible, raise });
+      if (restore && state.visible && state.frameActive && frameVisible) restore();
+    }
+    const layer = {
+      element: stage,
+      getMode: () => mode,
+      hasOpenPageModalDialog,
+      isBridgedPick: () => false,
+      isCaptureInert: () => mode === "popover" && hasOpenPageModalDialog(),
+      setActiveState(next) {
+        if (Object.keys(next).every((key) => state[key] === next[key])) return;
+        Object.assign(state, next);
+        sync();
+      },
+      ensureOnTop: () => sync(true),
+      probeThrough(fn) {
+        const { visibility, pointerEvents } = stage.style;
+        try {
+          stage.style.visibility = "hidden";
+          stage.style.pointerEvents = "none";
+          return fn();
+        } finally {
+          stage.style.visibility = visibility;
+          stage.style.pointerEvents = pointerEvents;
+        }
+      },
+      destroy() {
+        controller.abort();
+        layer.setActiveState({ visible: false });
+      }
+    };
+    if (!supportsPopover || !constructableStyles) {
+      sync();
+      return layer;
+    }
+    stage.addEventListener("cancel", (event) => event.preventDefault(), { signal });
+    const openOrder = /* @__PURE__ */ new WeakMap();
+    const pending = /* @__PURE__ */ new WeakMap();
+    let sequence = 0;
+    function raiseAfterOpen(el) {
+      if (!pending.has(el) || !el.matches(":popover-open, dialog:modal")) return;
+      if (el.matches("dialog:modal")) pageModal = el;
+      const restore = pending.get(el);
+      pending.delete(el);
+      sync(true, restore);
+    }
+    function beforeToggle(event) {
+      const el = event.target;
+      if (!(el instanceof Element) || !el.matches("dialog, [popover]")) return;
+      if (event.newState !== "open") {
+        pending.delete(el);
+        return;
+      }
+      openOrder.set(el, ++sequence);
+      pending.set(el, snapshotFocus(stage));
+      queueMicrotask(() => raiseAfterOpen(el));
+    }
+    function onToggle(event) {
+      if (event.newState === "open") raiseAfterOpen(event.target);
+    }
+    const changes = new MutationObserver((records) => {
+      let changed = pageModal && !pageModal.isConnected;
+      let raise = false;
+      for (const record of records) {
+        if (record.target instanceof HTMLDialogElement && record.attributeName === "open") changed = true;
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          for (const root of shadowRoots(node)) {
+            watch(root);
+            raise || (raise = Boolean(root.querySelector("dialog:modal, :popover-open")));
+          }
+        }
+      }
+      if (changed || raise) {
+        scanLayers();
+        sync(raise);
+      }
+    });
+    signal.addEventListener("abort", () => changes.disconnect());
+    const watched = /* @__PURE__ */ new WeakSet();
+    const overlay = stage.getRootNode();
+    function watch(root) {
+      if (watched.has(root)) return false;
+      watched.add(root);
+      root.addEventListener("beforetoggle", beforeToggle, { capture: true, signal });
+      root.addEventListener("toggle", onToggle, { capture: true, signal });
+      changes.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+      return true;
+    }
+    function* shadowRoots(node) {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT);
+      for (let el = node; el; el = walker.nextNode()) {
+        if (!el.shadowRoot || el.shadowRoot === overlay) continue;
+        yield el.shadowRoot;
+        yield* shadowRoots(el.shadowRoot);
+      }
+    }
+    const dismissible = '[popover="auto" i]:popover-open, [popover=""]:popover-open, dialog:modal[closedby="any" i]';
+    function scanLayers(raiseOnNew = false) {
+      pageModal = null;
+      let latest = null;
+      let raise = false;
+      for (const root of [document, ...shadowRoots(document)]) {
+        const added = watch(root);
+        pageModal || (pageModal = root.querySelector("dialog:modal"));
+        if (added && root !== document && root.querySelector("dialog:modal, :popover-open")) raise = true;
+        for (const el of root.querySelectorAll(dismissible)) {
+          if (!latest || (openOrder.get(el) || 0) >= (openOrder.get(latest) || 0)) latest = el;
+        }
+      }
+      if (raiseOnNew && raise) sync(true);
+      return latest;
+    }
+    scanLayers();
+    sync();
+    layer.isBridgedPick = installPointerBridge(stage, layer, signal, () => scanLayers(true));
+    return layer;
+  }
+
   // src/styles/overlay.css.mjs
   var useConstructableStyles = false;
   function getUseConstructableStyles() {
@@ -61,6 +310,23 @@
     useConstructableStyles = Boolean(value);
   }
   var FALLBACK_STYLES = {
+    "wf-stage": {
+      position: "fixed",
+      inset: "0",
+      display: "block",
+      width: "100%",
+      height: "100%",
+      maxWidth: "none",
+      maxHeight: "none",
+      margin: "0",
+      padding: "0",
+      border: "0",
+      outline: "none",
+      background: "transparent",
+      color: "inherit",
+      overflow: "visible",
+      pointerEvents: "none"
+    },
     "wf-dock": {
       position: "fixed",
       bottom: "18px",
@@ -365,7 +631,59 @@
       flexDirection: "column",
       overflow: "hidden"
     },
+    "is-dual-col": { width: "min(940px, calc(100vw - 24px))" },
+    "wf-modal-columns": {
+      display: "grid",
+      gridTemplateColumns: "repeat(auto-fit, minmax(min(420px, 100%), 1fr))",
+      overflowY: "auto",
+      minHeight: "0",
+      flex: "1",
+      overflowWrap: "anywhere"
+    },
+    "wf-modal-col": { minWidth: "0", padding: "12px", display: "flex", flexDirection: "column", gap: "12px" },
+    "wf-dim-card": { padding: "10px", border: "1px solid #e4e4e7", borderRadius: "8px", marginBottom: "10px" },
+    "wf-dim-title": { margin: "0 0 6px" },
+    "wf-dim-opt-row": { display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" },
+    "wf-dim-opt-btn": {
+      flex: "1",
+      minWidth: "0",
+      minHeight: "29px",
+      textAlign: "left",
+      fontSize: "12px",
+      padding: "4px 7px",
+      overflowWrap: "anywhere",
+      background: "#fafafa",
+      border: "1px solid #e4e4e7",
+      borderRadius: "6px",
+      cursor: "pointer"
+    },
+    "wf-dim-opt-actions": { display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: "4px", maxWidth: "64%" },
+    "wf-dim-view-btn": {
+      maxWidth: "100%",
+      overflowWrap: "anywhere",
+      border: "1px solid #bfdbfe",
+      background: "#eff6ff",
+      color: "#1d4ed8",
+      padding: "4px 7px",
+      borderRadius: "16px",
+      fontSize: "11px",
+      cursor: "pointer"
+    },
+    "is-current": { background: "#dbeafe", borderColor: "#93c5fd", color: "#1e40af" },
+    "wf-export-toggle": { color: "#52525b", background: "transparent" },
+    "wf-export-panel": {
+      display: "flex",
+      flexWrap: "wrap",
+      justifyContent: "space-between",
+      alignItems: "center",
+      gap: "8px",
+      padding: "8px 10px",
+      background: "#fff",
+      border: "1px solid #e4e4e7",
+      borderRadius: "8px"
+    },
     "wf-modal-head": {
+      flexShrink: "0",
       padding: "12px 18px",
       borderBottom: "1px solid #e4e4e7",
       display: "flex",
@@ -396,6 +714,10 @@
       minHeight: "0"
     },
     "wf-modal-foot": {
+      flexShrink: "0",
+      maxHeight: "52vh",
+      overflowY: "auto",
+      overflowWrap: "anywhere",
       padding: "12px 18px",
       borderTop: "1px solid #e4e4e7",
       background: "#fafafa",
@@ -1003,6 +1325,12 @@
     color: #18181b;
     -webkit-font-smoothing: antialiased;
   }
+  .wf-stage {
+    position: fixed; inset: 0; display: block; width: 100%; height: 100%;
+    max-width: none; max-height: none; margin: 0; padding: 0; border: 0; outline: none;
+    background: transparent; color: inherit; overflow: visible; pointer-events: none;
+  }
+  .wf-stage::backdrop { background: transparent; pointer-events: none; }
   button, input, textarea {
     font-family: inherit;
     font-size: inherit;
@@ -1804,6 +2132,7 @@
   .wf-modal-columns {
     display: grid;
     grid-template-columns: 1.09fr 1fr;
+    overflow-wrap: anywhere;
     overflow-y: auto;
     overscroll-behavior: contain;
     flex: 1;
@@ -1887,6 +2216,7 @@
     min-width: 0;
   }
   .wf-dim-opt-btn {
+    overflow-wrap: anywhere;
     flex: 1;
     min-width: 0;
     min-height: 29px;
@@ -1927,18 +2257,30 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
+  .wf-dim-opt-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 64%;
+    gap: 4px;
+  }
   .wf-dim-view-btn {
     font-size: 11px;
     font-weight: 600;
-    color: #2563eb;
-    padding: 3px 6px;
-    border-radius: 5px;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .wf-dim-view-btn:hover {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    color: #1d4ed8;
     background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    padding: 4px 7px;
+    border-radius: 16px;
   }
+  .wf-dim-view-btn.is-current {
+    background: #dbeafe;
+    color: #1e40af;
+    border-color: #93c5fd;
+  }
+  .wf-dim-view-btn:hover { border-color: #2563eb; }
   .wf-dim-neutral {
     display: flex;
     align-items: center;
@@ -1975,6 +2317,7 @@
     }
   }
   .wf-modal-head {
+    flex-shrink: 0;
     padding: 12px 18px;
     border-bottom: 1px solid #e4e4e7;
     display: flex;
@@ -2002,7 +2345,26 @@
     color: #52525b;
     letter-spacing: 0.01em;
   }
+  .wf-export-toggle {
+    background: transparent;
+    color: #52525b;
+  }
+  .wf-export-panel {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+    background: #fff;
+    border: 1px solid #e4e4e7;
+    border-radius: 8px;
+  }
   .wf-modal-foot {
+    flex-shrink: 0;
+    max-height: 52vh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
     padding: 12px 18px;
     border-top: 1px solid #e4e4e7;
     background: #fafafa;
@@ -2875,7 +3237,7 @@
       document.addEventListener("DOMContentLoaded", fn, { once: true });
     }
   }
-  function createShadowMount() {
+  function createShadowMount({ frameActive = true, isFrameActuallyVisible = () => true } = {}) {
     const host = document.createElement("div");
     host.id = "wf-overlay-host";
     host.setAttribute("data-wf-overlay", "1");
@@ -2904,7 +3266,81 @@
     document.addEventListener("compositionend", () => {
       setComposingActive(false);
     }, true);
-    return { host, shadow };
+    const stage = h("dialog", { className: "wf-stage" });
+    shadow.appendChild(stage);
+    const topLayer = createTopLayer(stage, {
+      constructableStyles: getUseConstructableStyles(),
+      frameActive,
+      isFrameActuallyVisible
+    });
+    return { host, shadow, stage, topLayer };
+  }
+
+  // src/core/anchor.mjs
+  function normalizeAnchor(value) {
+    if (typeof value !== "string") return null;
+    const anchor = value.trim();
+    const key = anchor.replace(/^#/, "");
+    if (!key || [...key].length > 120 || /\p{Cc}/u.test(key)) return null;
+    return { anchor, key, escapedKey: key.replace(/["\\]/g, "\\$&") };
+  }
+  function findAnchor(doc, win, overlayHost, { key, escapedKey }) {
+    let found = false;
+    for (const matches of [
+      () => doc.querySelectorAll(`[data-anchor="${escapedKey}"]`),
+      () => [doc.getElementById(key)],
+      () => doc.querySelectorAll(`a[name="${escapedKey}"]`)
+    ]) {
+      for (const el of matches()) {
+        if (!el || overlayHost?.contains(el)) continue;
+        found = true;
+        const rect = el.getBoundingClientRect();
+        if ((rect.width || rect.height) && win.getComputedStyle(el).visibility === "visible" && (!el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))) {
+          return { found, visible: true, element: el };
+        }
+      }
+    }
+    return { found, visible: false, element: null };
+  }
+  async function locateAnchorInDocument(doc, win, overlayHost, anchor, isStale = () => false) {
+    const target = normalizeAnchor(anchor);
+    if (!target || isStale()) return { anchor, hashChanged: false, found: false, visible: false, element: null };
+    let result = findAnchor(doc, win, overlayHost, target);
+    let hashChanged = false;
+    if (!result.visible && target.anchor.startsWith("#") && !isStale()) {
+      try {
+        const before = win.location.hash;
+        win.location.hash = target.anchor;
+        hashChanged = before !== win.location.hash;
+        await new Promise((resolve) => win.setTimeout(() => win.requestAnimationFrame(resolve), 0));
+        if (!isStale()) result = findAnchor(doc, win, overlayHost, target);
+      } catch {
+      }
+    }
+    if (!isStale()) result.element?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+    return { ...result, anchor: target.anchor, hashChanged };
+  }
+  function createAnchorHighlighter(stage, capture) {
+    let stop2;
+    return (element) => {
+      stop2?.();
+      if (!element) return;
+      const draw = () => capture.showHoverForElement(element);
+      draw();
+      const box = stage.querySelector(".wf-hover-box");
+      const pulse = box.animate?.([{ opacity: 1 }, { opacity: 0.4 }, { opacity: 1 }], { duration: 800, iterations: 2 });
+      const timer = setTimeout(() => stop2(), 1600);
+      stop2 = () => {
+        clearTimeout(timer);
+        window.removeEventListener("scroll", draw, true);
+        window.removeEventListener("pointerdown", stop2, true);
+        pulse?.cancel();
+        capture.hideHoverBox();
+        stop2 = null;
+      };
+      window.addEventListener("scroll", draw, true);
+      window.addEventListener("pointerdown", stop2, true);
+    };
   }
 
   // src/core/nav-guard.mjs
@@ -3023,7 +3459,7 @@
     return Boolean(targetEl || !id || id.toLowerCase() === "top");
   }
   function installCompareNavGuard({ overlayHost, onBlocked }) {
-    function findAnchor(e) {
+    function findAnchor2(e) {
       if (typeof e.composedPath === "function") {
         for (const node of e.composedPath()) {
           if (!node || node.nodeType !== 1) continue;
@@ -3040,7 +3476,7 @@
     }
     function onClick(e) {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const anchor = findAnchor(e);
+      const anchor = findAnchor2(e);
       if (!anchor) return;
       const baseEl = document.querySelector("base[target]");
       const baseTarget = baseEl ? baseEl.getAttribute("target") || "" : "";
@@ -6041,7 +6477,8 @@
   function createCaptureEngine(ctx) {
     const {
       host,
-      shadow,
+      stage,
+      topLayer,
       getTool,
       setTool,
       isBrowseCaptureEnabled = () => true,
@@ -6080,11 +6517,7 @@
       h("span", { className: "wf-area-dim" })
     ]);
     const areaDimEl = areaRectEl.firstChild;
-    shadow.appendChild(moveSvg);
-    shadow.appendChild(pinsLayer);
-    shadow.appendChild(hoverBox);
-    shadow.appendChild(captureMask);
-    shadow.appendChild(areaRectEl);
+    stage.append(moveSvg, pinsLayer, hoverBox, captureMask, areaRectEl);
     const liveElements = /* @__PURE__ */ new Map();
     const moveElements = /* @__PURE__ */ new Map();
     let currentHoveredEl = null;
@@ -6213,17 +6646,7 @@
           return drillIntoOpenShadow(direct, x, y);
         }
       }
-      const prevMask = captureMask.style.pointerEvents;
-      const prevVis = host.style.visibility;
-      captureMask.style.pointerEvents = "none";
-      host.style.visibility = "hidden";
-      let el = null;
-      try {
-        el = drillIntoOpenShadow(document.elementFromPoint(x, y), x, y);
-      } finally {
-        host.style.visibility = prevVis;
-        captureMask.style.pointerEvents = prevMask;
-      }
+      const el = topLayer.probeThrough(() => drillIntoOpenShadow(document.elementFromPoint(x, y), x, y));
       if (!el || el === host || host.contains(el)) return null;
       return el;
     }
@@ -6430,7 +6853,16 @@
       armAltClickSwallow(e.pointerId);
       captureElementAtPoint({ x: e.clientX, y: e.clientY }, { autoFocus: false, viaMask: false });
     }, true);
-    captureMask.addEventListener("pointermove", (e) => {
+    function onMaskPointer(type, handle) {
+      captureMask.addEventListener(type, handle);
+      window.addEventListener(type, (event) => {
+        if (captureMask.hidden || event.composedPath().includes(stage)) return;
+        if (!topLayer.isCaptureInert() && !topLayer.isBridgedPick(event)) return;
+        event.stopPropagation();
+        handle(event);
+      }, true);
+    }
+    onMaskPointer("pointermove", (e) => {
       const tool = getTool();
       lastPointer = { x: e.clientX, y: e.clientY };
       if (tool === "element") {
@@ -6484,7 +6916,7 @@
         areaDimEl.textContent = `${Math.round(w)} \xD7 ${Math.round(hVal)} px`;
       }
     });
-    captureMask.addEventListener("pointerdown", (e) => {
+    onMaskPointer("pointerdown", (e) => {
       if (e.button !== 0) return;
       const tool = getTool();
       if (tool === "element") {
@@ -6493,7 +6925,7 @@
         captureElementAtPoint({ x: e.clientX, y: e.clientY }, {
           autoFocus: true,
           viaMask: true,
-          pointerId: e.pointerId
+          pointerId: topLayer.isBridgedPick(e) ? void 0 : e.pointerId
         });
       } else if (tool === "move-pick-source") {
         e.preventDefault();
@@ -6521,7 +6953,7 @@
       } else if (tool === "move-pick-dest") {
         e.preventDefault();
         e.stopPropagation();
-        finalizeMoveDestination({ x: e.clientX, y: e.clientY }, e.pointerId);
+        finalizeMoveDestination({ x: e.clientX, y: e.clientY }, topLayer.isBridgedPick(e) ? void 0 : e.pointerId);
       } else if (tool === "area") {
         e.preventDefault();
         e.stopPropagation();
@@ -6529,7 +6961,7 @@
         areaRectEl.hidden = true;
       }
     });
-    captureMask.addEventListener("pointerup", (e) => {
+    onMaskPointer("pointerup", (e) => {
       if (pendingMaskRelease) {
         e.preventDefault();
         e.stopPropagation();
@@ -7008,7 +7440,17 @@
 
   // src/runtime/compare-frame.mjs
   function bootCompareFrame(config) {
-    const { host, shadow } = createShadowMount();
+    function isFrameActuallyVisible() {
+      const frame = window.frameElement;
+      const win = frame?.ownerDocument.defaultView;
+      if (!win) return false;
+      const style = win.getComputedStyle(frame);
+      return style.visibility !== "hidden" && style.pointerEvents !== "none";
+    }
+    const { host, stage, topLayer } = createShadowMount({
+      frameActive: false,
+      isFrameActuallyVisible
+    });
     const candidateId = String(config.candidateId || "");
     const nonce = String(config.nonce || "");
     let currentTool = "browse";
@@ -7017,9 +7459,7 @@
     const bannerEl = h("div", { className: "wf-mode-banner", hidden: true });
     const dragShieldEl = h("div", { className: "wf-drag-shield", hidden: true });
     const toastEl = h("div", { className: "wf-toast", hidden: true, role: "status", "aria-live": "polite" });
-    shadow.appendChild(bannerEl);
-    shadow.appendChild(dragShieldEl);
-    shadow.appendChild(toastEl);
+    stage.append(bannerEl, dragShieldEl, toastEl);
     let toastTimer = 0;
     function clearToast() {
       clearTimeout(toastTimer);
@@ -7035,8 +7475,9 @@
         toastEl.hidden = true;
       }, 2400);
     }
-    function clearLocalAndHostToast() {
+    function onEditorOpen() {
       clearToast();
+      topLayer.setActiveState({ surfaceActive: true });
       postToHost("wf:clear-toast");
     }
     function postToHost(type, extra) {
@@ -7104,12 +7545,13 @@
     function reportAggregateDirty() {
       const dirty = Boolean(composerCtrl.isDirty() || moveCardCtrl.isDirty());
       const hasOpen = Boolean(composerCtrl.getComposer() || moveCardCtrl.getCard());
+      topLayer.setActiveState({ surfaceActive: hasOpen });
       postToHost("wf:composer-dirty", { dirty, hasOpenComposer: hasOpen });
     }
     const moveCardCtrl = createMoveCardController({
-      shadow,
+      shadow: stage,
       dragShieldEl,
-      onOpen: clearLocalAndHostToast,
+      onOpen: onEditorOpen,
       onDirtyChange: () => reportAggregateDirty(),
       onVisualChange: () => {
         if (capture) capture.scheduleRenderPins();
@@ -7149,10 +7591,10 @@
       }
     });
     const composerCtrl = createComposerController({
-      shadow,
+      shadow: stage,
       dragShieldEl,
       stylePreviewMgr,
-      onOpen: clearLocalAndHostToast,
+      onOpen: onEditorOpen,
       onShowHover: (el) => capture.showHoverForElement(el),
       onHideHover: () => capture.hideHoverBox(),
       onDirtyChange: () => reportAggregateDirty(),
@@ -7279,7 +7721,8 @@
     }
     capture = createCaptureEngine({
       host,
-      shadow,
+      stage,
+      topLayer,
       getTool: () => currentTool,
       setTool: (tool) => {
         setLocalTool(tool);
@@ -7335,11 +7778,31 @@
       },
       onToast: showToast
     });
+    const highlightAnchor = createAnchorHighlighter(stage, capture);
+    let anchorRequestId = null;
+    function cancelAnchor() {
+      anchorRequestId = null;
+      highlightAnchor(null);
+    }
     window.addEventListener("message", (e) => {
       if (e.source !== window.parent) return;
       const msg = e.data;
       if (!msg || typeof msg !== "object" || msg.channel !== COMPARE_CHANNEL || msg.nonce !== nonce) return;
-      if (msg.type === "wf:set-tool") {
+      if (msg.type === "wf:set-frame-active") {
+        topLayer.setActiveState({ frameActive: msg.active === true });
+        if (!msg.active) cancelAnchor();
+      } else if (msg.type === "wf:locate-anchor") {
+        const { requestId, anchor, deadline } = msg;
+        if (typeof requestId !== "string" || typeof anchor !== "string" || !Number.isFinite(deadline)) return;
+        anchorRequestId = requestId;
+        const isStale = () => anchorRequestId !== requestId || Date.now() >= deadline || !isFrameActuallyVisible();
+        locateAnchorInDocument(document, window, host, anchor, isStale).then(({ found, visible, element }) => {
+          if (isStale()) return;
+          highlightAnchor(element);
+          postToHost("wf:locate-anchor-result", { requestId, anchor, found, visible });
+        });
+      } else if (msg.type === "wf:set-tool") {
+        cancelAnchor();
         const nextTool = msg.tool || "browse";
         if (nextTool !== "browse") {
           if (composerCtrl.getComposer() && !composerCtrl.isDirty()) composerCtrl.close();
@@ -7434,6 +7897,7 @@
       } else if (msg.type === "wf:focus-composer") {
         focusActiveEditor();
       } else if (msg.type === "wf:close-clean-popovers") {
+        cancelAnchor();
         if (composerCtrl.getComposer() && !composerCtrl.isDirty()) composerCtrl.close();
         if (moveCardCtrl.getCard() && !moveCardCtrl.isDirty()) moveCardCtrl.close();
         setLocalTool("browse");
@@ -7477,6 +7941,16 @@
   }
 
   // src/core/choices.mjs
+  function getOptionCandidateIds(opt) {
+    return opt.candidateIds ?? (opt.candidateId == null ? [] : [opt.candidateId]);
+  }
+  function serializeChoiceOption(opt) {
+    const ids = getOptionCandidateIds(opt);
+    const option = { id: opt.id, label: opt.label, candidateId: ids.length === 1 ? ids[0] : null };
+    if (ids.length > 1) option.candidateIds = ids.slice();
+    if (opt.anchor != null) option.anchor = opt.anchor;
+    return option;
+  }
   function normalizeClientChoices(rawChoices, candidates) {
     if (!Array.isArray(rawChoices) || rawChoices.length === 0) return null;
     const validCandIds = Array.isArray(candidates) && candidates.length >= 2 ? new Set(candidates.map((c) => c.id)) : null;
@@ -7499,10 +7973,15 @@
         const optId = typeof opt.id === "string" ? opt.id.trim() : "";
         const optLabel = typeof opt.label === "string" ? opt.label.trim() : "";
         if (!optId || !optLabel || seenOpts.has(optId)) continue;
-        const rawCid = typeof opt.candidateId === "string" && opt.candidateId.trim() ? opt.candidateId.trim() : null;
-        const candidateId = rawCid && validCandIds && validCandIds.has(rawCid) ? rawCid : null;
+        if (opt.candidateId != null && opt.candidateIds != null) continue;
+        const ids = getOptionCandidateIds(opt);
+        if (!Array.isArray(ids) || opt.candidateIds != null && !ids.length || ids.length > (validCandIds?.size ?? 0)) continue;
+        const candidateIds = ids.map((cid) => typeof cid === "string" ? cid.trim() : "");
+        if (new Set(candidateIds).size !== ids.length || candidateIds.some((cid) => !cid || !validCandIds.has(cid))) continue;
+        const anchor = normalizeAnchor(opt.anchor)?.anchor;
+        if (opt.anchor != null && !anchor) continue;
         seenOpts.add(optId);
-        options.push({ id: optId, label: optLabel, candidateId });
+        options.push(serializeChoiceOption({ id: optId, label: optLabel, candidateIds, anchor }));
       }
       if (options.length < 2) continue;
       seenDims.add(id);
@@ -7516,7 +7995,11 @@
       encodeURIComponent(dim.id),
       dim.mode,
       encodeURIComponent(dim.whenCandidate || ""),
-      dim.options.map((o) => `${encodeURIComponent(o.id)}:${encodeURIComponent(o.candidateId || "")}`).join(",")
+      dim.options.map((opt) => {
+        const base = `${encodeURIComponent(opt.id)}:${encodeURIComponent(opt.candidateId || "")}`;
+        if (!opt.candidateIds && !opt.anchor) return base;
+        return base + ":" + encodeURIComponent(JSON.stringify([opt.candidateIds, opt.anchor]));
+      }).join(",")
     ].join("|")).join(";");
   }
   function isDimensionVisible(dim, preference) {
@@ -7629,16 +8112,6 @@
       const entry = draftsByDim[key];
       return Boolean(entry && entry.status && entry.status !== "unanswered");
     });
-  }
-  function formatChoiceAnswerSummary(dim, answer) {
-    if (!answer || answer.status === "unanswered") return "\u672A\u9009";
-    if (answer.status === "deferred") return "\u6682\u4E0D\u9009";
-    if (answer.status === "none_fit") return "\u90FD\u4E0D\u5408\u9002";
-    if (answer.status === "preferred") {
-      const optMap = new Map((dim?.options || []).map((opt) => [opt.id, opt.label]));
-      return (answer.optionIds || []).map((id) => optMap.get(id) || id).join(" + ");
-    }
-    return "\u672A\u9009";
   }
 
   // src/core/draft-store.mjs
@@ -7799,6 +8272,34 @@
     if (target.sourceRef) details.push(`sourceRef=${target.sourceRef}`);
     if (target.rect) details.push(`x=${target.rect.x}, y=${target.rect.y}, ${target.rect.w}\xD7${target.rect.h}px`);
     return `${target.tag || "element"}${text}${details.length > 0 ? ` (${details.join("; ")})` : ""}`;
+  }
+  function formatOptionLabel(opt) {
+    const missing = getOptionCandidateIds(opt).slice();
+    let prefix = opt.label;
+    while (missing.length) {
+      const index = missing.findIndex((id) => {
+        const match = new RegExp("^(?:\u65B9\u6848\\s*)?" + escapeRegExp(id) + "(?=$|[^a-zA-Z0-9_])", "i").exec(prefix);
+        if (!match) return false;
+        prefix = prefix.slice(match[0].length);
+        return true;
+      });
+      if (index < 0) break;
+      missing.splice(index, 1);
+      const separator = /^\s*[/、,，]\s*/.exec(prefix);
+      if (!separator) break;
+      prefix = prefix.slice(separator[0].length);
+    }
+    return missing.length ? opt.label + "\uFF08" + missing.map((id) => formatCandidateShort(id)).join(" / ") + "\uFF09" : opt.label;
+  }
+  function formatChoiceAnswerSummary(dim, answer) {
+    if (!answer || answer.status === "unanswered") return "\u672A\u9009";
+    if (answer.status === "deferred") return "\u6682\u4E0D\u9009";
+    if (answer.status === "none_fit") return "\u90FD\u4E0D\u5408\u9002";
+    if (answer.status === "preferred") {
+      const optMap = new Map((dim?.options || []).map((opt) => [opt.id, opt]));
+      return (answer.optionIds || []).map((id) => optMap.has(id) ? formatOptionLabel(optMap.get(id)) : id).join(" + ");
+    }
+    return "\u672A\u9009";
   }
   function buildOfflineMarkdown(payload) {
     const candidates = payload.candidates || null;
@@ -8323,6 +8824,7 @@
     onCopyOfflineMarkdown,
     onDownloadJson,
     onToggleMdPreview,
+    onToggleOfflineExport,
     onTogglePairPanel
   }) {
     const foot = h("div", { className: "wf-modal-foot" });
@@ -8403,7 +8905,7 @@
         h("div", { className: "wf-row-gap" }, rightControls)
       ]));
     } else {
-      if (state.receiver.error) {
+      if (state.receiver.error && !state.pairError) {
         foot.appendChild(h("div", { className: "wf-status-row is-offline" }, [
           h("span", { style: { fontWeight: "600" } }, state.receiver.error)
         ]));
@@ -8471,13 +8973,15 @@
       dataset: { wfCopyMdBtn: "1" },
       onClick: onCopyOfflineMarkdown
     }, [svgIcon("copy", 13), "\u590D\u5236 Markdown"]));
-    btnGroup.appendChild(h("button", {
+    const collapseExport = (isConnected || transport.kind === "agent-browser-pull") && state.deliveryBanner?.kind !== "error";
+    const download = h("button", {
       type: "button",
       className: "wf-btn",
       dataset: { wfDownloadJsonBtn: "1" },
       disabled: missing,
       onClick: onDownloadJson
-    }, [svgIcon("download", 13), "\u4E0B\u8F7D JSON"]));
+    }, [svgIcon("download", 13), "\u4E0B\u8F7D JSON"]);
+    if (!collapseExport) btnGroup.appendChild(download);
     btnGroup.appendChild(h("button", {
       type: "button",
       className: "wf-btn",
@@ -8498,9 +9002,23 @@
         }
       }, [svgIcon("link", 12), "\u8FDE\u63A5\u63A5\u6536\u5668"]));
     }
+    if (collapseExport) {
+      btnGroup.appendChild(h("button", {
+        type: "button",
+        className: "wf-mini-btn wf-export-toggle",
+        "aria-expanded": String(state.offlineExportOpen),
+        onClick: onToggleOfflineExport
+      }, state.offlineExportOpen ? "\u79BB\u7EBF\u5BFC\u51FA \u25B4" : "\u79BB\u7EBF\u5BFC\u51FA \u25BE"));
+    }
     actionsRow.appendChild(leftMeta);
     actionsRow.appendChild(btnGroup);
     foot.appendChild(actionsRow);
+    if (collapseExport && state.offlineExportOpen) {
+      foot.appendChild(h("div", { className: "wf-export-panel" }, [
+        h("span", { className: "wf-subtle-note" }, "\u53CD\u9988\u4E0E\u56FE\u7247\u5C06\u4FDD\u5B58\u4E3A JSON \u6587\u4EF6\uFF0C\u5B58\u5165\u6D4F\u89C8\u5668\u4E0B\u8F7D\u76EE\u5F55\u3002"),
+        download
+      ]));
+    }
     if (state.showMdPreview) {
       foot.appendChild(h("pre", { className: "wf-md-preview" }, buildOfflineMarkdown2()));
     }
@@ -8511,6 +9029,35 @@
       }, state.deliveryBanner.text));
     }
     return foot;
+  }
+  function onPressEnd(callback) {
+    const events = new AbortController();
+    const release = () => {
+      events.abort();
+      callback();
+    };
+    for (const type of ["pointerup", "pointercancel", "blur"]) {
+      window.addEventListener(type, release, { capture: type !== "blur", signal: events.signal });
+    }
+  }
+  function updateModalFooter(ctx) {
+    const foot = ctx.modalRoot.querySelector(".wf-modal-foot");
+    if (!foot) return;
+    if (foot.querySelector("button:active")) {
+      onPressEnd(() => setTimeout(() => {
+        if (foot.isConnected) foot.replaceWith(buildModalFooterNode(ctx));
+      }, 0));
+      return;
+    }
+    const next = buildModalFooterNode(ctx);
+    if (ctx.modalRoot.querySelector(".wf-modal-columns button:active, .wf-modal-body button:active")) {
+      next.style.boxSizing = "border-box";
+      next.style.height = `${foot.getBoundingClientRect().height}px`;
+      onPressEnd(() => {
+        next.style.height = "";
+      });
+    }
+    foot.replaceWith(next);
   }
   function buildPreferenceSection({ state, isMulti, candidates, onTogglePreference }) {
     if (!isMulti || !candidates) return null;
@@ -8545,6 +9092,25 @@
         }, "\u90FD\u4E0D\u5408\u9002")
       ])
     ]);
+  }
+  function buildOptionActions(opt, dim, state, candidates, onView) {
+    const ids = getOptionCandidateIds(opt);
+    if (!ids.length && !opt.anchor) return null;
+    const targets = ids.length ? ids : [dim.whenCandidate];
+    return h("div", { className: "wf-dim-opt-actions" }, targets.map((id) => {
+      const current = id && id === state.activeCandidateId;
+      const short = formatCandidateShort(id, candidates);
+      let label = id ? `${short} \u2197` : "\u5B9A\u4F4D\u67E5\u770B \u2197";
+      if (current) label = opt.anchor ? `${short} \xB7 \u5B9A\u4F4D \u2197` : `\u5F53\u524D \xB7 ${short}`;
+      return h("button", {
+        type: "button",
+        className: `wf-dim-view-btn${current ? " is-current" : ""}`,
+        disabled: state.submitting,
+        dataset: id ? { wfViewCand: id } : {},
+        "aria-label": `${label} \xB7 ${opt.label}`,
+        onClick: () => onView(id, opt.anchor)
+      }, label);
+    }));
   }
   function buildChoicesSection({
     state,
@@ -8593,14 +9159,7 @@
                 "aria-pressed": String(pressed),
                 onClick: () => onToggleChoice(dim.id, "preferred", opt.id)
               }, opt.label),
-              opt.candidateId ? h("button", {
-                type: "button",
-                className: "wf-dim-view-btn",
-                disabled: state.submitting,
-                dataset: { wfViewCand: opt.candidateId },
-                "aria-label": `\u67E5\u770B${formatCandidateShort(opt.candidateId, candidates)} \xB7 ${dim.label}`,
-                onClick: () => onViewCandidateFromChoice(opt.candidateId)
-              }, "\u67E5\u770B\u65B9\u6848 \u2197") : null
+              buildOptionActions(opt, dim, state, candidates, onViewCandidateFromChoice)
             ]);
           }),
           h("div", { className: "wf-dim-neutral" }, [
@@ -8929,7 +9488,7 @@
 
   // src/runtime/host-overlay.mjs
   function bootHostOverlay(config, rawAutoPair) {
-    const { host, shadow } = createShadowMount();
+    const { host, shadow, stage, topLayer } = createShadowMount();
     const isCompareHost = config.mode === "compare-host";
     const candidates = isCompareHost && Array.isArray(config.candidates) && config.candidates.length >= 2 ? config.candidates.map((c) => ({ id: String(c.id), label: String(c.label || c.id) })) : null;
     const isMulti = Boolean(candidates);
@@ -8968,6 +9527,7 @@
       compareOriginalMode: false,
       dirtyGuardOpen: false,
       showMdPreview: false,
+      offlineExportOpen: false,
       pairPanelOpen: false,
       dockPos: null,
       idempotencyKey: generateUuid(),
@@ -9102,7 +9662,7 @@
           label: dim.label,
           mode: dim.mode,
           whenCandidate: dim.whenCandidate,
-          options: dim.options.map((o) => ({ id: o.id, label: o.label, candidateId: o.candidateId }))
+          options: dim.options.map(serializeChoiceOption)
         })) : null,
         choiceAnswers: buildChoiceAnswersPayload(choices, state.choiceDraftsByDim, preference),
         annotations: state.annotations.map(serializeAnnotationForPayload),
@@ -9181,15 +9741,14 @@
           document.execCommand("copy");
           ta.remove();
         }
-        state.showMdPreview = true;
         state.deliveryBanner = { kind: "ok", text: "\u5DF2\u590D\u5236\u79BB\u7EBF Markdown\uFF08\u56FE\u7247\u5DF2\u6309\u6587\u4EF6\u540D\u5360\u4F4D\uFF0C\u4E0D\u542B base64\uFF09\u3002" };
-        renderAll();
         showToast("\u5DF2\u590D\u5236 Markdown");
       } catch {
-        state.showMdPreview = true;
         state.deliveryBanner = { kind: "warn", text: "\u526A\u8D34\u677F\u6743\u9650\u53D7\u9650\uFF0C\u5DF2\u5728\u4E0B\u65B9\u5C55\u5F00 Markdown \u7EAF\u6587\u672C\u9884\u89C8\u4F9B\u624B\u52A8\u590D\u5236\u3002" };
-        renderAll();
       }
+      state.showMdPreview = true;
+      state.offlineExportOpen = false;
+      renderAll();
     }
     function downloadJson() {
       const payload = state.lockedForPull && state.lockedPayload ? state.lockedPayload : buildRawPayload();
@@ -9321,12 +9880,15 @@
     function switchCandidate(candId, { restoreFocus = false } = {}) {
       if (!isMulti || !candidates.some((c) => c.id === candId) || state.activeCandidateId === candId) return;
       const prevCandId = state.activeCandidateId;
+      cancelAnchor();
       if (state.tool === "move-pick-dest") {
         state.tool = "browse";
       }
-      postToFrame(prevCandId, "wf:set-tool", { tool: "browse" });
       state.activeCandidateId = candId;
       applyCandidateFrameVisibility();
+      postToFrame(prevCandId, "wf:set-frame-active", { active: false });
+      postToFrame(prevCandId, "wf:set-tool", { tool: "browse" });
+      postToFrame(candId, "wf:set-frame-active", { active: true });
       postToFrame(candId, "wf:set-tool", { tool: state.tool === "page" ? "browse" : state.tool });
       syncAnnotationsToFrames();
       renderAll({ restoreSwitcherFocus: restoreFocus });
@@ -9367,11 +9929,12 @@
       stylePreviewMgr.syncSavedAnnotations(currentPageAnns, resolveStandalonePreviewElement);
     }
     const moveCardCtrl = isCompareHost ? null : createMoveCardController({
-      shadow,
+      shadow: stage,
       dragShieldEl,
       onOpen: clearToast,
       onDirtyChange: (dirty) => {
         state.hostMoveCardDirty = Boolean(dirty);
+        syncTopLayer();
       },
       onVisualChange: () => {
         if (capture) capture.scheduleRenderPins();
@@ -9410,7 +9973,7 @@
       }
     });
     const composerCtrl = createComposerController({
-      shadow,
+      shadow: stage,
       dragShieldEl,
       stylePreviewMgr,
       onOpen: clearToast,
@@ -9422,6 +9985,7 @@
       },
       onDirtyChange: (dirty) => {
         state.hostComposerDirty = Boolean(dirty);
+        syncTopLayer();
       },
       onStartMove: isCompareHost ? null : ({ sourceEl, sourceSnapshot, comment, attachments }) => {
         if (moveCardCtrl) moveCardCtrl.close();
@@ -9540,7 +10104,8 @@
     if (!isCompareHost) {
       capture = createCaptureEngine({
         host,
-        shadow,
+        stage,
+        topLayer,
         getTool: () => state.tool,
         setTool: (t) => setTool(t),
         isBrowseCaptureEnabled: () => state.visible && !state.summaryOpen && !state.dirtyGuardOpen,
@@ -9612,14 +10177,15 @@
         onToast: showToast
       });
     }
-    shadow.appendChild(bannerEl);
-    shadow.appendChild(dragShieldEl);
-    shadow.appendChild(dockRoot);
-    shadow.appendChild(listRoot);
-    shadow.appendChild(modalRoot);
-    shadow.appendChild(dirtyGuardRoot);
-    shadow.appendChild(toastEl);
+    stage.append(bannerEl, dragShieldEl, dockRoot, listRoot, modalRoot, dirtyGuardRoot, toastEl);
+    function syncTopLayer() {
+      topLayer.setActiveState({
+        visible: state.visible,
+        surfaceActive: Boolean(composerCtrl.getComposer() || moveCardCtrl?.getCard() || state.listOpen || state.dirtyGuardOpen || state.summaryOpen && !state.summaryCollapsedForCompare)
+      });
+    }
     function setTool(nextTool, { toggle = false } = {}) {
+      cancelAnchor();
       if (nextTool === "page") {
         if (hasHostDirtyEditor()) {
           showToast("\u5F53\u524D\u6709\u672A\u4FDD\u5B58\u6279\u6CE8\uFF0C\u8BF7\u5148\u4FDD\u5B58\u6216\u53D6\u6D88");
@@ -9900,78 +10466,118 @@
       saveDraft();
       renderModalView();
     }
-    function viewCandidateFromChoice(candId) {
-      if (!isMulti || !candId) return;
+    const highlightAnchor = createAnchorHighlighter(stage, capture);
+    let pendingAnchor = null;
+    let healthRequestSeq = 0;
+    function cancelAnchor() {
+      clearTimeout(pendingAnchor?.timer);
+      pendingAnchor = null;
+      highlightAnchor(null);
+    }
+    function viewCandidateFromChoice(candId, anchor) {
+      const targetId = candId || state.activeCandidateId;
+      const switched = targetId !== state.activeCandidateId;
       state.summaryOpen = false;
       state.summaryCollapsedForCompare = false;
-      if (state.activeCandidateId !== candId && candidates.some((c) => c.id === candId)) {
-        switchCandidate(candId);
+      if (switched) switchCandidate(targetId);
+      else renderAll();
+      const candidate = candidates?.find((c) => c.id === targetId);
+      if (!anchor) {
+        showToast(`${switched ? "\u5DF2\u5207\u6362\u81F3" : "\u5F53\u524D\u5DF2\u5728"} ${formatCandidateDisplay(candidate, candidates)}`);
+        return;
+      }
+      const short = formatCandidateShort(targetId, candidates);
+      const requestId = generateUuid();
+      const finish = (visible) => {
+        if (pendingAnchor?.requestId !== requestId) return;
+        clearTimeout(pendingAnchor.timer);
+        pendingAnchor = null;
+        if (state.summaryOpen || targetId !== state.activeCandidateId || !state.visible) return;
+        if (visible) {
+          const prefix = isMulti ? `${switched ? "\u5DF2\u5207\u6362\u81F3" : "\u5DF2\u5728"} ${short} \xB7 ` : "";
+          showToast(`${prefix}\u5DF2\u5B9A\u4F4D\u5230 ${anchor}`);
+        } else {
+          const msg = `\u672A\u5728\u5F53\u524D\u89C6\u56FE\u627E\u5230\u951A\u70B9\u300C${anchor}\u300D\uFF0C\u53EF\u80FD\u4F4D\u4E8E\u5176\u4ED6\u9875\u7B7E\u6216\u5F39\u7A97\u5185`;
+          showToast(switched ? `\u5DF2\u5207\u6362\u81F3 ${short}\uFF08${msg}\uFF09` : msg);
+        }
+      };
+      const timeout = 2e3;
+      const deadline = Date.now() + timeout;
+      pendingAnchor = { requestId, targetId, anchor, finish, timer: setTimeout(() => finish(false), timeout) };
+      if (isMulti) {
+        postToFrame(targetId, "wf:locate-anchor", { requestId, anchor, deadline });
       } else {
-        renderAll();
+        const isStale = () => pendingAnchor?.requestId !== requestId || Date.now() >= deadline;
+        locateAnchorInDocument(document, window, host, anchor, isStale).then(({ visible, element }) => {
+          if (isStale()) return;
+          highlightAnchor(element);
+          finish(visible);
+        });
       }
     }
-    async function refreshReceiverHealth() {
-      const transport = getActiveTransport();
-      const res = await transport.checkHealth();
+    function applyReceiverHealth(res) {
+      const connected = Boolean(res.connected);
+      if (!connected && state.deliveryBanner?.scope === "receiver-connected") {
+        state.deliveryBanner = null;
+      }
       state.receiver = {
         checked: true,
         paired: state.source === "chrome-extension" ? Boolean(res.paired) : Boolean(state.inlinePairing),
-        connected: Boolean(res.connected),
+        connected,
         expiresAt: res.expiresAt || null,
         batchCount: typeof res.batchCount === "number" ? res.batchCount : null,
         outLabel: res.outLabel || null,
         error: res.error || null
       };
-      renderModalView();
+      if (state.summaryOpen && !state.summaryCollapsedForCompare) updateModalFooter(modalContext());
+    }
+    async function refreshReceiverHealth() {
+      if (state.submitting) return;
+      const seq = ++healthRequestSeq;
+      const res = await getActiveTransport().checkHealth();
+      if (seq !== healthRequestSeq) return;
+      applyReceiverHealth(res);
+    }
+    function beginPairingChange() {
+      const seq = ++healthRequestSeq;
+      if (state.submitting) {
+        state.submitting = false;
+        renderAll();
+      }
+      return seq;
     }
     async function connectInlinePairCode() {
-      state.pairError = null;
+      const seq = beginPairingChange();
       const parsed = parsePairCode(state.pairInputValue);
       if (!parsed.ok) {
         state.pairError = parsed.error;
-        renderModalView();
+        updateModalFooter(modalContext());
         return;
       }
-      state.inlinePairing = parsed;
-      const res = await directTransport.checkHealth();
-      if (!res.connected) {
-        state.inlinePairing = null;
-        state.pairError = res.error || "\u65E0\u6CD5\u8FDE\u63A5\u672C\u5730\u63A5\u6536\u5668\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u7801\u6216\u63A5\u6536\u5668\u72B6\u6001";
-        state.receiver = {
-          checked: true,
-          paired: false,
-          connected: false,
-          expiresAt: null,
-          batchCount: null,
-          outLabel: null,
-          error: state.pairError
-        };
-        renderModalView();
-        return;
+      const res = await createDirectReceiverHttpTransport(() => parsed).checkHealth();
+      if (seq !== healthRequestSeq) return;
+      state.inlinePairing = res.connected ? parsed : null;
+      state.pairPanelOpen = !res.connected;
+      state.pairError = res.connected ? null : res.error || "\u65E0\u6CD5\u8FDE\u63A5\u672C\u5730\u63A5\u6536\u5668\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u7801\u6216\u63A5\u6536\u5668\u72B6\u6001";
+      if (res.connected) {
+        state.pairInputValue = "";
+        state.deliveryBanner = { kind: "ok", text: "\u5DF2\u8FDE\u63A5\u672C\u5730\u63A5\u6536\u5668", scope: "receiver-connected" };
+      } else {
+        state.deliveryBanner = null;
       }
-      state.pairInputValue = "";
-      state.pairPanelOpen = false;
-      state.receiver = {
-        checked: true,
-        paired: true,
-        connected: true,
-        expiresAt: res.expiresAt || null,
-        batchCount: typeof res.batchCount === "number" ? res.batchCount : null,
-        outLabel: res.outLabel || null,
-        error: null
-      };
-      state.deliveryBanner = { kind: "ok", text: "\u5DF2\u8FDE\u63A5\u672C\u5730\u63A5\u6536\u5668" };
-      renderModalView();
+      applyReceiverHealth(res);
     }
     function disconnectInlinePairCode() {
+      beginPairingChange();
       state.inlinePairing = null;
       state.pairError = null;
       state.pairPanelOpen = false;
-      state.receiver = { checked: true, paired: false, connected: false, expiresAt: null, batchCount: null, outLabel: null, error: null };
-      renderModalView();
+      state.deliveryBanner = null;
+      applyReceiverHealth({ connected: false });
     }
     async function submitBatch() {
       if (state.submitting) return;
+      const seq = ++healthRequestSeq;
       const transport = getActiveTransport();
       if (transport.kind === "agent-browser-pull") {
         api.lockForPull();
@@ -9997,6 +10603,7 @@
       state.deliveryBanner = null;
       renderAll();
       const res = await transport.submit(payload);
+      if (seq !== healthRequestSeq) return;
       state.submitting = false;
       if (res.ok) {
         state.annotations = state.annotations.filter((ann) => {
@@ -10061,6 +10668,7 @@
       return candidates.map((c) => c.id).filter((id) => state.dirtyFrames.has(id));
     }
     function openSummaryModalNow() {
+      cancelAnchor();
       clearToast();
       state.tool = "browse";
       state.listOpen = false;
@@ -10116,6 +10724,7 @@
       openSummaryModalNow();
     }
     function renderDirtyGuard() {
+      syncTopLayer();
       dirtyGuardRoot.textContent = "";
       if (!state.visible || !state.dirtyGuardOpen) return;
       const dirtyParts = [];
@@ -10243,6 +10852,7 @@
       });
     }
     function renderQuickListView() {
+      syncTopLayer();
       renderQuickList({
         listRoot,
         state,
@@ -10266,8 +10876,17 @@
       });
     }
     function renderModalView() {
+      syncTopLayer();
+      if (!state.summaryOpen || state.summaryCollapsedForCompare) state.offlineExportOpen = false;
+      const body = ".wf-modal-columns, .wf-modal-body";
+      const scrollTop = modalRoot.querySelector(body)?.scrollTop;
+      renderModal(modalContext());
+      const next = modalRoot.querySelector(body);
+      if (next && scrollTop) next.scrollTop = scrollTop;
+    }
+    function modalContext() {
       const preference = isMulti ? buildPreferencePayload() : null;
-      renderModal({
+      return {
         modalRoot,
         state,
         isMulti,
@@ -10328,7 +10947,12 @@
         },
         onCopyOfflineMarkdown: copyOfflineMarkdown,
         onDownloadJson: downloadJson,
+        onToggleOfflineExport: () => {
+          state.offlineExportOpen = !state.offlineExportOpen;
+          updateModalFooter(modalContext());
+        },
         onToggleMdPreview: () => {
+          state.offlineExportOpen = false;
           state.showMdPreview = !state.showMdPreview;
           renderModalView();
         },
@@ -10337,7 +10961,7 @@
           if (!state.pairPanelOpen) state.pairError = null;
           renderModalView();
         }
-      });
+      };
     }
     function renderAll(opts = {}) {
       renderModeBanner();
@@ -10360,8 +10984,13 @@
         if (!msg || typeof msg !== "object" || msg.channel !== COMPARE_CHANNEL || msg.nonce !== nonce) return;
         const senderCandId = resolveSenderCandidateId(e.source);
         if (!senderCandId) return;
-        if (msg.type === "wf:frame-ready") {
+        if (msg.type === "wf:locate-anchor-result") {
+          if (pendingAnchor && msg.requestId === pendingAnchor.requestId && msg.anchor === pendingAnchor.anchor && senderCandId === pendingAnchor.targetId && msg.candidateId === senderCandId) {
+            pendingAnchor.finish(msg.visible === true);
+          }
+        } else if (msg.type === "wf:frame-ready") {
           applyCandidateFrameVisibility();
+          postToFrame(senderCandId, "wf:set-frame-active", { active: senderCandId === state.activeCandidateId });
           postToFrame(senderCandId, "wf:set-tool", { tool: senderCandId === state.activeCandidateId && state.tool !== "page" ? state.tool : "browse" });
           postToFrame(senderCandId, "wf:set-compare-original", { enabled: state.compareOriginalMode });
           syncAnnotationsToFrames();
@@ -10586,6 +11215,7 @@
         renderAll();
       },
       hide() {
+        cancelAnchor();
         if (activeDockDragCleanup) activeDockDragCleanup();
         clearToast();
         state.visible = false;
@@ -10598,6 +11228,7 @@
         if (moveCardCtrl) moveCardCtrl.close();
         if (capture) capture.syncMaskVisibility();
         if (isCompareHost) postToAllFrames("wf:close-clean-popovers");
+        syncTopLayer();
         host.style.display = "none";
       },
       toggle() {
@@ -10743,7 +11374,12 @@
       }
       if (Array.isArray(window.__WF_BOOTSTRAP__.choices)) {
         rawBoot.choices = window.__WF_BOOTSTRAP__.choices.map((dim) => dim && typeof dim === "object" ? Object.assign({}, dim, {
-          options: Array.isArray(dim.options) ? dim.options.map((opt) => opt && typeof opt === "object" ? Object.assign({}, opt) : opt) : dim.options
+          options: Array.isArray(dim.options) ? dim.options.map((opt) => {
+            if (!opt || typeof opt !== "object") return opt;
+            const copy = { ...opt };
+            if (Array.isArray(opt.candidateIds)) copy.candidateIds = opt.candidateIds.slice();
+            return copy;
+          }) : dim.options
         }) : dim);
       }
       try {

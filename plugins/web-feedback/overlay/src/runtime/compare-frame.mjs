@@ -1,3 +1,4 @@
+import { createAnchorHighlighter, locateAnchorInDocument } from '../core/anchor.mjs';
 import { COMPARE_CHANNEL } from '../core/constants.mjs';
 import { createShadowMount, isEventInEditable, isImeEvent } from '../core/dom.mjs';
 import { installCompareNavGuard } from '../core/nav-guard.mjs';
@@ -10,7 +11,18 @@ import { createMoveCardController } from '../ui/move-card.mjs';
 import { createCaptureEngine } from './capture.mjs';
 
 export function bootCompareFrame(config) {
-  const { host, shadow } = createShadowMount();
+  function isFrameActuallyVisible() {
+    const frame = window.frameElement;
+    const win = frame?.ownerDocument.defaultView;
+    if (!win) return false;
+    const style = win.getComputedStyle(frame);
+    return style.visibility !== 'hidden' && style.pointerEvents !== 'none';
+  }
+
+  const { host, stage, topLayer } = createShadowMount({
+    frameActive: false,
+    isFrameActuallyVisible,
+  });
   const candidateId = String(config.candidateId || '');
   const nonce = String(config.nonce || '');
 
@@ -21,9 +33,7 @@ export function bootCompareFrame(config) {
   const bannerEl = h('div', { className: 'wf-mode-banner', hidden: true });
   const dragShieldEl = h('div', { className: 'wf-drag-shield', hidden: true });
   const toastEl = h('div', { className: 'wf-toast', hidden: true, role: 'status', 'aria-live': 'polite' });
-  shadow.appendChild(bannerEl);
-  shadow.appendChild(dragShieldEl);
-  shadow.appendChild(toastEl);
+  stage.append(bannerEl, dragShieldEl, toastEl);
 
   let toastTimer = 0;
   function clearToast() {
@@ -39,8 +49,9 @@ export function bootCompareFrame(config) {
     toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2400);
   }
 
-  function clearLocalAndHostToast() {
+  function onEditorOpen() {
     clearToast();
+    topLayer.setActiveState({ surfaceActive: true });
     postToHost('wf:clear-toast');
   }
 
@@ -108,13 +119,14 @@ export function bootCompareFrame(config) {
   function reportAggregateDirty() {
     const dirty = Boolean(composerCtrl.isDirty() || moveCardCtrl.isDirty());
     const hasOpen = Boolean(composerCtrl.getComposer() || moveCardCtrl.getCard());
+    topLayer.setActiveState({ surfaceActive: hasOpen });
     postToHost('wf:composer-dirty', { dirty, hasOpenComposer: hasOpen });
   }
 
   const moveCardCtrl = createMoveCardController({
-    shadow,
+    shadow: stage,
     dragShieldEl,
-    onOpen: clearLocalAndHostToast,
+    onOpen: onEditorOpen,
     onDirtyChange: () => reportAggregateDirty(),
     onVisualChange: () => {
       if (capture) capture.scheduleRenderPins();
@@ -155,10 +167,10 @@ export function bootCompareFrame(config) {
   });
 
   const composerCtrl = createComposerController({
-    shadow,
+    shadow: stage,
     dragShieldEl,
     stylePreviewMgr,
-    onOpen: clearLocalAndHostToast,
+    onOpen: onEditorOpen,
     onShowHover: (el) => capture.showHoverForElement(el),
     onHideHover: () => capture.hideHoverBox(),
     onDirtyChange: () => reportAggregateDirty(),
@@ -290,7 +302,8 @@ export function bootCompareFrame(config) {
 
   capture = createCaptureEngine({
     host,
-    shadow,
+    stage,
+    topLayer,
     getTool: () => currentTool,
     setTool: (tool) => {
       setLocalTool(tool);
@@ -348,11 +361,31 @@ export function bootCompareFrame(config) {
     onToast: showToast,
   });
 
+  const highlightAnchor = createAnchorHighlighter(stage, capture);
+  let anchorRequestId = null;
+  function cancelAnchor() {
+    anchorRequestId = null;
+    highlightAnchor(null);
+  }
   window.addEventListener('message', (e) => {
     if (e.source !== window.parent) return;
     const msg = e.data;
     if (!msg || typeof msg !== 'object' || msg.channel !== COMPARE_CHANNEL || msg.nonce !== nonce) return;
-    if (msg.type === 'wf:set-tool') {
+    if (msg.type === 'wf:set-frame-active') {
+      topLayer.setActiveState({ frameActive: msg.active === true });
+      if (!msg.active) cancelAnchor();
+    } else if (msg.type === 'wf:locate-anchor') {
+      const { requestId, anchor, deadline } = msg;
+      if (typeof requestId !== 'string' || typeof anchor !== 'string' || !Number.isFinite(deadline)) return;
+      anchorRequestId = requestId;
+      const isStale = () => anchorRequestId !== requestId || Date.now() >= deadline || !isFrameActuallyVisible();
+      locateAnchorInDocument(document, window, host, anchor, isStale).then(({ found, visible, element }) => {
+        if (isStale()) return;
+        highlightAnchor(element);
+        postToHost('wf:locate-anchor-result', { requestId, anchor, found, visible });
+      });
+    } else if (msg.type === 'wf:set-tool') {
+      cancelAnchor();
       const nextTool = msg.tool || 'browse';
       if (nextTool !== 'browse') {
         if (composerCtrl.getComposer() && !composerCtrl.isDirty()) composerCtrl.close();
@@ -441,6 +474,7 @@ export function bootCompareFrame(config) {
     } else if (msg.type === 'wf:focus-composer') {
       focusActiveEditor();
     } else if (msg.type === 'wf:close-clean-popovers') {
+      cancelAnchor();
       if (composerCtrl.getComposer() && !composerCtrl.isDirty()) composerCtrl.close();
       if (moveCardCtrl.getCard() && !moveCardCtrl.isDirty()) moveCardCtrl.close();
       setLocalTool('browse');

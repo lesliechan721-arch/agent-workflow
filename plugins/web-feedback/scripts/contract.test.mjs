@@ -1225,7 +1225,7 @@ test('pack --choices validates standalone and compare declarations fail-closed a
 
   // 1. Standalone with valid flat choices
   const standaloneChoices = [
-    { id: 'tone', label: '视觉基调', options: [{ id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }] },
+    { id: 'tone', label: '视觉基调', options: [{ id: 'light', label: '浅色', anchor: '#' + 'x'.repeat(120) }, { id: 'dark', label: '深色', anchor: null }] },
     { id: 'density', label: '信息密度', mode: 'multi', options: [{ id: 'tags', label: '标签' }, { id: 'meta', label: '元数据' }] },
   ];
   await writeFile(choicesFile, JSON.stringify(standaloneChoices));
@@ -1237,6 +1237,9 @@ test('pack --choices validates standalone and compare declarations fail-closed a
   assert.equal(singleBoot.choices.length, 2);
   assert.equal(singleBoot.choices[0].mode, 'single');
 
+  assert.equal(singleBoot.choices[0].options[0].anchor, '#' + 'x'.repeat(120));
+  assert.ok(!Object.hasOwn(singleBoot.choices[0].options[1], 'anchor'));
+
   // 2. Compare with whenCandidate + candidateId
   const compareChoices = [
     {
@@ -1244,7 +1247,8 @@ test('pack --choices validates standalone and compare declarations fail-closed a
       label: '筛选区',
       options: [
         { id: 'a-pop', label: '方案 A 弹窗', candidateId: 'A' },
-        { id: 'b-drawer', label: '方案 B 抽屉', candidateId: 'B' },
+        { id: 'b-drawer', label: '方案 B 抽屉', candidateIds: ['B'] },
+        { id: 'shared', label: '共用', candidateIds: ['B', 'A'], anchor: ' #details ' },
       ],
     },
     {
@@ -1265,6 +1269,12 @@ test('pack --choices validates standalone and compare declarations fail-closed a
   assert.equal(compareRes.exit, 0, JSON.stringify(compareRes.receipt));
   assert.equal(compareRes.receipt.choiceCount, 2);
   const sentinel = await readFile(out, 'utf8');
+
+  const packed = JSON.parse(/<script>window\.__WF_BOOTSTRAP__ = ([^\n]+);/.exec(sentinel)[1]);
+  assert.deepEqual(packed.choices[0].options.slice(1), [
+    { id: 'b-drawer', label: '方案 B 抽屉', candidateId: 'B' },
+    { id: 'shared', label: '共用', candidateId: null, candidateIds: ['B', 'A'], anchor: '#details' },
+  ]);
 
   // 3. Missing choices file -> exit 1 inputNotFound; empty --choices "" -> fail-closed exit 2 without overwriting output
   const missing = await runCli(['pack', '--input', a, '--choices', join(work, 'missing.json'), '--out', out]);
@@ -1300,6 +1310,14 @@ test('pack --choices validates standalone and compare declarations fail-closed a
     { mode: 'compare', content: JSON.stringify([{ id: 'd1', label: '不存在候选条件', whenCandidate: 'Z', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }]), expectMsg: /未声明的候选 ID.*A, B/ },
     { mode: 'compare', content: JSON.stringify([{ id: 'd1', label: '不存在候选引用', options: [{ id: 'a', label: 'A', candidateId: 'Z' }, { id: 'b', label: 'B' }] }]), expectMsg: /未声明的候选 ID.*A, B/ },
   ];
+  for (const { mode = 'compare', ...fields } of [{ candidateIds: [] }, { candidateIds: ['A', ' A '] }, { candidateIds: ['Z'] },
+    { candidateIds: 'A' }, { candidateId: 'A', candidateIds: ['A'] }, { anchor: '#' }, { anchor: 42 },
+    { anchor: '' }, { anchor: 'a\nb' }, { anchor: '#' + 'x'.repeat(121) }, { mode: 'standalone', candidateIds: ['A'] }]) {
+    invalidCases.push({
+      mode,
+      content: JSON.stringify([{ id: 'd', label: '布局', options: [{ id: 'x', label: '甲', ...fields }, { id: 'y', label: '乙' }] }]),
+    });
+  }
   for (const tc of invalidCases) {
     await writeFile(choicesFile, tc.content);
     const args = tc.mode === 'standalone'
@@ -1518,4 +1536,36 @@ test('schemaVersion 1 preserves exact v1 payloadHash, schemaVersion 2 validates 
     annotations: [{ ...v2.annotations[0], styleTweaks: [{ property: 'padding', original: '12px 12px', value: '12px' }] }],
   };
   assert.equal((await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(badNoop))).exit, 2);
+});
+
+test('historical v2 hash survives singleton candidateIds and null anchor, while new bindings persist through ingest', async (t) => {
+  const { normalizeBatch } = await import('../commands/lib/schema.mjs');
+  const batch = {
+    schemaVersion: 2, idempotencyKey: 'b45553cb-5f28-4d0f-80a9-23d7b1e7af99', source: 'compare-shell',
+    title: '比较', revision: null, candidates: [{ id: 'A', label: '甲' }, { id: 'B', label: '乙' }],
+    preference: null, annotations: [], summaryNote: null, verdictSemantics: 'feedback-only',
+    choices: [{ id: 'd', label: '布局', options: [{ id: 'x', label: '双栏', candidateId: 'A' }, { id: 'y', label: '其他' }] }],
+    choiceAnswers: [{ dimensionId: 'd', status: 'preferred', mode: 'single', optionIds: ['x'] }],
+  };
+  const golden = 'fd432afb5a3172df0a1352c9dd8952021c6053d50bcdc8e441aea51a41e00fb7';
+  assert.equal(normalizeBatch(batch).payloadHash, golden);
+  const option = batch.choices[0].options[0];
+  delete option.candidateId;
+  Object.assign(option, { candidateIds: ['A'], anchor: null });
+  assert.equal(normalizeBatch(batch).payloadHash, golden);
+  const out = await temp(t);
+  const ingest = () => runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(batch));
+  for (const fields of [{ candidateIds: [] }, { candidateIds: ['A', 'A'] }, { candidateIds: ['Z'] },
+    { candidateId: 'A', candidateIds: ['B'] }, { anchor: '#' }, { anchor: 'x\ny' }, { anchor: 'x'.repeat(121) }]) {
+    batch.choices[0].options[0] = { id: 'x', label: '双栏', ...fields };
+    const invalid = await ingest();
+    assert.equal(invalid.exit, 2, JSON.stringify(fields));
+    assert.equal(invalid.receipt.code, 'invalidPayload');
+  }
+  const anchor = '#' + 'x'.repeat(120);
+  batch.choices[0].options[0] = { id: 'x', label: '双栏', candidateIds: ['B', 'A'], anchor };
+  assert.equal((await ingest()).exit, 0);
+  const persisted = JSON.parse(await readFile(join(out, 'batches', 'batch-001.json'), 'utf8'));
+  assert.deepEqual(persisted.choices[0].options[0], { id: 'x', label: '双栏', candidateId: null, candidateIds: ['B', 'A'], anchor });
+  assert.ok((await readFile(join(out, 'batches', 'batch-001.md'), 'utf8')).includes('双栏（方案 B / 方案 A）'));
 });

@@ -1,9 +1,10 @@
-import { formatChoiceAnswerSummary, isDimensionVisible } from './choices.mjs';
+import { getOptionCandidateIds, isDimensionVisible } from './choices.mjs';
 import { describeTargetShort } from './snapshot.mjs';
 import {
   escapeMarkdownCaption,
   escapeMarkdownFilename,
   escapeMarkdownQuote,
+  escapeRegExp,
   formatCandidateDisplay,
   formatCandidateShort,
   kindLabel,
@@ -39,6 +40,36 @@ function formatMoveTargetSummary(target) {
   if (target.sourceRef) details.push(`sourceRef=${target.sourceRef}`);
   if (target.rect) details.push(`x=${target.rect.x}, y=${target.rect.y}, ${target.rect.w}×${target.rect.h}px`);
   return `${target.tag || 'element'}${text}${details.length > 0 ? ` (${details.join('; ')})` : ''}`;
+}
+
+function formatOptionLabel(opt) {
+  const missing = getOptionCandidateIds(opt).slice();
+  let prefix = opt.label;
+  while (missing.length) {
+    const index = missing.findIndex((id) => {
+      const match = new RegExp('^(?:方案\\s*)?' + escapeRegExp(id) + '(?=$|[^a-zA-Z0-9_])', 'i').exec(prefix);
+      if (!match) return false;
+      prefix = prefix.slice(match[0].length);
+      return true;
+    });
+    if (index < 0) break;
+    missing.splice(index, 1);
+    const separator = /^\s*[/、,，]\s*/.exec(prefix);
+    if (!separator) break;
+    prefix = prefix.slice(separator[0].length);
+  }
+  return missing.length ? opt.label + '（' + missing.map((id) => formatCandidateShort(id)).join(' / ') + '）' : opt.label;
+}
+
+function formatChoiceAnswerSummary(dim, answer) {
+  if (!answer || answer.status === 'unanswered') return '未选';
+  if (answer.status === 'deferred') return '暂不选';
+  if (answer.status === 'none_fit') return '都不合适';
+  if (answer.status === 'preferred') {
+    const optMap = new Map((dim?.options || []).map((opt) => [opt.id, opt]));
+    return (answer.optionIds || []).map((id) => optMap.has(id) ? formatOptionLabel(optMap.get(id)) : id).join(' + ');
+  }
+  return '未选';
 }
 
 export function buildOfflineMarkdown(payload) {

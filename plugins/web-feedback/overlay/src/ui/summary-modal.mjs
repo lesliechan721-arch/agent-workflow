@@ -1,4 +1,4 @@
-import { countAnsweredVisibleDimensions, getVisibleDimensions } from '../core/choices.mjs';
+import { countAnsweredVisibleDimensions, getOptionCandidateIds, getVisibleDimensions } from '../core/choices.mjs';
 import { isImeEvent } from '../core/dom.mjs';
 import { formatCandidateDisplay, formatCandidateShort, formatRemaining } from '../core/utils.mjs';
 import { h, svgIcon } from '../styles/overlay.css.mjs';
@@ -19,6 +19,7 @@ export function buildModalFooterNode({
   onCopyOfflineMarkdown,
   onDownloadJson,
   onToggleMdPreview,
+  onToggleOfflineExport,
   onTogglePairPanel,
 }) {
   const foot = h('div', { className: 'wf-modal-foot' });
@@ -77,7 +78,7 @@ export function buildModalFooterNode({
       h('div', { className: 'wf-row-gap' }, rightControls),
     ]));
   } else {
-    if (state.receiver.error) {
+    if (state.receiver.error && !state.pairError) {
       foot.appendChild(h('div', { className: 'wf-status-row is-offline' }, [
         h('span', { style: { fontWeight: '600' } }, state.receiver.error),
       ]));
@@ -152,13 +153,12 @@ export function buildModalFooterNode({
     onClick: onCopyOfflineMarkdown,
   }, [svgIcon('copy', 13), '复制 Markdown']));
 
-  btnGroup.appendChild(h('button', {
-    type: 'button',
-    className: 'wf-btn',
-    dataset: { wfDownloadJsonBtn: '1' },
-    disabled: missing,
-    onClick: onDownloadJson,
-  }, [svgIcon('download', 13), '下载 JSON']));
+  const collapseExport = (isConnected || transport.kind === 'agent-browser-pull') && state.deliveryBanner?.kind !== 'error';
+  const download = h('button', {
+    type: 'button', className: 'wf-btn', dataset: { wfDownloadJsonBtn: '1' },
+    disabled: missing, onClick: onDownloadJson,
+  }, [svgIcon('download', 13), '下载 JSON']);
+  if (!collapseExport) btnGroup.appendChild(download);
 
   btnGroup.appendChild(h('button', {
     type: 'button',
@@ -182,9 +182,23 @@ export function buildModalFooterNode({
     }, [svgIcon('link', 12), '连接接收器']));
   }
 
+  if (collapseExport) {
+    btnGroup.appendChild(h('button', {
+      type: 'button', className: 'wf-mini-btn wf-export-toggle',
+      'aria-expanded': String(state.offlineExportOpen),
+      onClick: onToggleOfflineExport,
+    }, state.offlineExportOpen ? '离线导出 ▴' : '离线导出 ▾'));
+  }
   actionsRow.appendChild(leftMeta);
   actionsRow.appendChild(btnGroup);
   foot.appendChild(actionsRow);
+
+  if (collapseExport && state.offlineExportOpen) {
+    foot.appendChild(h('div', { className: 'wf-export-panel' }, [
+      h('span', { className: 'wf-subtle-note' }, '反馈与图片将保存为 JSON 文件，存入浏览器下载目录。'),
+      download,
+    ]));
+  }
 
   if (state.showMdPreview) {
     foot.appendChild(h('pre', { className: 'wf-md-preview' }, buildOfflineMarkdown()));
@@ -198,6 +212,37 @@ export function buildModalFooterNode({
   }
 
   return foot;
+}
+
+function onPressEnd(callback) {
+  const events = new AbortController();
+  const release = () => {
+    events.abort();
+    callback();
+  };
+  for (const type of ['pointerup', 'pointercancel', 'blur']) {
+    window.addEventListener(type, release, { capture: type !== 'blur', signal: events.signal });
+  }
+}
+
+export function updateModalFooter(ctx) {
+  const foot = ctx.modalRoot.querySelector('.wf-modal-foot');
+  if (!foot) return;
+  // Native click follows pointerup. The action may itself replace the footer.
+  if (foot.querySelector('button:active')) {
+    onPressEnd(() => setTimeout(() => {
+      if (foot.isConnected) foot.replaceWith(buildModalFooterNode(ctx));
+    }, 0));
+    return;
+  }
+  const next = buildModalFooterNode(ctx);
+  // Show the new status now without recentering a pressed body button.
+  if (ctx.modalRoot.querySelector('.wf-modal-columns button:active, .wf-modal-body button:active')) {
+    next.style.boxSizing = 'border-box';
+    next.style.height = `${foot.getBoundingClientRect().height}px`;
+    onPressEnd(() => { next.style.height = ''; });
+  }
+  foot.replaceWith(next);
 }
 
 function buildPreferenceSection({ state, isMulti, candidates, onTogglePreference }) {
@@ -230,6 +275,26 @@ function buildPreferenceSection({ state, isMulti, candidates, onTogglePreference
       }, '都不合适'),
     ]),
   ]);
+}
+
+function buildOptionActions(opt, dim, state, candidates, onView) {
+  const ids = getOptionCandidateIds(opt);
+  if (!ids.length && !opt.anchor) return null;
+  const targets = ids.length ? ids : [dim.whenCandidate];
+  return h('div', { className: 'wf-dim-opt-actions' }, targets.map((id) => {
+    const current = id && id === state.activeCandidateId;
+    const short = formatCandidateShort(id, candidates);
+    let label = id ? `${short} ↗` : '定位查看 ↗';
+    if (current) label = opt.anchor ? `${short} · 定位 ↗` : `当前 · ${short}`;
+    return h('button', {
+      type: 'button',
+      className: `wf-dim-view-btn${current ? ' is-current' : ''}`,
+      disabled: state.submitting,
+      dataset: id ? { wfViewCand: id } : {},
+      'aria-label': `${label} · ${opt.label}`,
+      onClick: () => onView(id, opt.anchor),
+    }, label);
+  }));
 }
 
 function buildChoicesSection({
@@ -284,14 +349,7 @@ function buildChoicesSection({
                   'aria-pressed': String(pressed),
                   onClick: () => onToggleChoice(dim.id, 'preferred', opt.id),
                 }, opt.label),
-                opt.candidateId ? h('button', {
-                  type: 'button',
-                  className: 'wf-dim-view-btn',
-                  disabled: state.submitting,
-                  dataset: { wfViewCand: opt.candidateId },
-                  'aria-label': `查看${formatCandidateShort(opt.candidateId, candidates)} · ${dim.label}`,
-                  onClick: () => onViewCandidateFromChoice(opt.candidateId),
-                }, '查看方案 ↗') : null,
+                buildOptionActions(opt, dim, state, candidates, onViewCandidateFromChoice),
               ]);
             }),
             h('div', { className: 'wf-dim-neutral' }, [

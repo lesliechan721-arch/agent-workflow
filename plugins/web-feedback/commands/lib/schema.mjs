@@ -380,6 +380,10 @@ function choiceString(value, field, max, code) {
   return value.trim();
 }
 
+function getOptionCandidateIds(opt) {
+  return opt.candidateIds ?? (opt.candidateId == null ? [] : [opt.candidateId]);
+}
+
 /** Validate flat ChoiceDimension[] declarations shared by pack --choices and schemaVersion 2. */
 export function normalizeChoices(rawChoices, { candidateIds = null, errorCode = 'invalidPayload' } = {}) {
   checkChoice(
@@ -424,15 +428,33 @@ export function normalizeChoices(rawChoices, { candidateIds = null, errorCode = 
       checkChoice(!optIds.has(optId), `${optField}.id`, `选项 ID "${optId}" 在维度 "${id}" 内重复`, errorCode);
       optIds.add(optId);
       const optLabel = choiceString(optEntry.label, `${optField}.label`, 200, errorCode);
-      let candidateId = null;
-      if (optEntry.candidateId !== undefined && optEntry.candidateId !== null) {
-        checkChoice(candidateIds !== null, `${optField}.candidateId`, '单页模式不支持 candidateId，请省略或设为 null', errorCode);
-        checkChoice(typeof optEntry.candidateId === 'string' && optEntry.candidateId.trim() !== '', `${optField}.candidateId`, '须为非空候选 ID 字符串或 null', errorCode);
-        const cid = optEntry.candidateId.trim();
-        checkChoice(candidateIds.has(cid), `${optField}.candidateId`, `引用了未声明的候选 ID "${cid}"，可选值：${candidateHint}`, errorCode);
-        candidateId = cid;
+      checkChoice(optEntry.candidateId == null || optEntry.candidateIds == null, optField, 'candidateId 与 candidateIds 只能指定一个', errorCode);
+      const option = { id: optId, label: optLabel, candidateId: null };
+      if (optEntry.candidateId != null || optEntry.candidateIds != null) {
+        const field = optEntry.candidateIds != null ? 'candidateIds' : 'candidateId';
+        const path = `${optField}.${field}`;
+        checkChoice(candidateIds !== null, path, `单页模式不支持 ${field}，请省略或设为 null`, errorCode);
+        const rawIds = getOptionCandidateIds(optEntry);
+        checkChoice(Array.isArray(rawIds) && rawIds.length >= 1 && rawIds.length <= candidateIds.size,
+          path, `须为包含 1..${candidateIds.size} 个候选 ID 的数组`, errorCode);
+        const ids = rawIds.map((raw) => {
+          checkChoice(typeof raw === 'string' && raw.trim(), path, '须为非空候选 ID 字符串', errorCode);
+          const cid = raw.trim();
+          checkChoice(candidateIds.has(cid), path, `引用了未声明的候选 ID "${cid}"，可选值：${candidateHint}`, errorCode);
+          return cid;
+        });
+        checkChoice(new Set(ids).size === ids.length, path, '候选 ID 不能重复', errorCode);
+        if (ids.length === 1) option.candidateId = ids[0];
+        else option.candidateIds = ids;
       }
-      return { id: optId, label: optLabel, candidateId };
+      if (optEntry.anchor != null) {
+        const anchor = typeof optEntry.anchor === 'string' ? optEntry.anchor.trim() : '';
+        const key = anchor.replace(/^#/, '');
+        checkChoice(key.length >= 1 && [...key].length <= 120 && !/\p{Cc}/u.test(key), `${optField}.anchor`,
+          '请提供锚点字符串，去掉可选的前导 # 后须为 1..120 个字符且不能含控制字符', errorCode);
+        option.anchor = anchor;
+      }
+      return option;
     });
 
     return { id, label, mode, whenCandidate, options };
@@ -832,6 +854,25 @@ function formatElementSummary(target) {
   return `${target.tag || 'element'}${text}${details.length > 0 ? ` (${details.join('; ')})` : ''}`;
 }
 
+function formatOptionLabel(opt) {
+  const missing = getOptionCandidateIds(opt).slice();
+  let prefix = opt.label;
+  while (missing.length) {
+    const index = missing.findIndex((id) => {
+      const match = new RegExp('^(?:方案\\s*)?' + escapeRegExp(id) + '(?=$|[^a-zA-Z0-9_])', 'i').exec(prefix);
+      if (!match) return false;
+      prefix = prefix.slice(match[0].length);
+      return true;
+    });
+    if (index < 0) break;
+    missing.splice(index, 1);
+    const separator = /^\s*[/、,，]\s*/.exec(prefix);
+    if (!separator) break;
+    prefix = prefix.slice(separator[0].length);
+  }
+  return missing.length ? opt.label + '（' + missing.map((id) => formatCandidateShort(id)).join(' / ') + '）' : opt.label;
+}
+
 export function renderMarkdown(batch) {
   const caption = (value) => markdownText(value).replace(/\r\n?|\n/g, ' ');
   const candidateLabels = new Map((batch.candidates ?? []).map(({ id, label }) => [id, label]));
@@ -875,7 +916,7 @@ export function renderMarkdown(batch) {
         const optMap = new Map(dim.options.map((opt) => [opt.id, opt]));
         let answerText = '未选';
         if (ans.status === 'preferred') {
-          answerText = (ans.optionIds ?? []).map((optId) => optMap.get(optId)?.label ?? optId).join(' + ');
+          answerText = (ans.optionIds ?? []).map((optId) => optMap.has(optId) ? formatOptionLabel(optMap.get(optId)) : optId).join(' + ');
         } else if (ans.status === 'deferred') {
           answerText = '暂不选';
         } else if (ans.status === 'none_fit') {

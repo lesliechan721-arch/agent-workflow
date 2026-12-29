@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { normalizeBatch, renderMarkdown, validateStyleValue as serverValidateStyleValue } from '../commands/lib/schema.mjs';
+import { locateAnchorInDocument, normalizeAnchor } from '../overlay/src/core/anchor.mjs';
 import {
   buildChoiceAnswersPayload,
   choicesSignature,
@@ -26,6 +27,7 @@ import {
   describeMoveShort,
   isInvalidMovePair,
 } from '../overlay/src/core/move-intent.mjs';
+import { applyStageMode, resolveStageMode } from '../overlay/src/core/top-layer.mjs';
 import { classifyLinkNavigation } from '../overlay/src/core/nav-guard.mjs';
 import {
   applyTextOverrideSafe,
@@ -46,6 +48,56 @@ import {
   parsePairCode,
   sanitizePagePath,
 } from '../overlay/src/core/utils.mjs';
+
+test('only an active, visible editor above a page modal can take modal focus', () => {
+  const active = {
+    supportsPopover: true, constructableStyles: true,
+    visible: true, frameActive: true, frameVisible: true, surfaceActive: true, pageModal: true,
+  };
+  assert.equal(resolveStageMode(active), 'modal');
+  for (const key of ['visible', 'frameActive', 'frameVisible', 'surfaceActive', 'pageModal']) {
+    assert.equal(resolveStageMode({ ...active, [key]: false }), 'popover', key);
+  }
+  for (const key of ['supportsPopover', 'constructableStyles']) {
+    assert.equal(resolveStageMode({ ...active, [key]: false }), 'legacy-fixed', key);
+  }
+});
+
+test('stage transitions never overlap native modes and hiding releases the top layer', () => {
+  let showing = false;
+  const stage = {
+    open: false,
+    popover: null,
+    matches(selector) {
+      assert.equal(selector, ':popover-open');
+      return showing;
+    },
+    showPopover() {
+      assert.equal(this.open, false);
+      assert.equal(this.popover, 'manual');
+      showing = true;
+    },
+    hidePopover() { showing = false; },
+    showModal() {
+      assert.equal(showing, false);
+      assert.equal(this.popover, null);
+      assert.equal(this.open, false);
+      this.open = true;
+    },
+    close() { this.open = false; },
+  };
+  for (const mode of ['popover', 'modal', 'modal', 'popover', 'modal']) {
+    applyStageMode(stage, mode, { visible: true });
+    assert.equal(stage.open, mode === 'modal');
+    assert.equal(showing, mode === 'popover');
+  }
+  applyStageMode(stage, 'popover', { visible: false });
+  assert.equal(stage.open || showing, false);
+  applyStageMode(stage, 'popover', { visible: true });
+  assert.equal(showing, true);
+  applyStageMode(stage, 'popover', { visible: false });
+  assert.equal(showing, false);
+});
 
 function createMemoryStorage() {
   const map = new Map();
@@ -750,5 +802,85 @@ test('dual Markdown parity: offline client markdown and server schema renderMark
     assert.match(md, /落点目标.*scroll\\=\\\(0, 120\\\)/, `${label} must include move area scroll`);
     assert.match(md, /参考位移.*dx\\=\\-120, dy\\=0/, `${label} must include move delta`);
     assert.match(md, /总结 \\\*\\\*bold\\\*\\\*/, `${label} must escape summaryNote`);
+  }
+});
+
+test('choice bindings round trip without aliasing bootstrap or payload arrays and invalidate stale draft keys', async () => {
+  const { serializeChoiceOption, getOptionCandidateIds } = await import('../overlay/src/core/choices.mjs');
+  const candidates = [{ id: 'A', label: '甲' }, { id: 'B', label: '乙' }];
+  const raw = [{ id: 'd', label: '布局', options: [
+    { id: 'x', label: '双栏', candidateIds: [' B ', 'A'], anchor: ' #details ' },
+    { id: 'y', label: '单栏', candidateIds: ['A'], anchor: null },
+    { id: 'z', label: '其他', candidateIds: null },
+  ] }];
+  const choices = normalizeClientChoices(raw, candidates);
+  raw[0].options[0].candidateIds.pop();
+  const options = choices[0].options;
+  assert.deepEqual(options, [
+    { id: 'x', label: '双栏', candidateId: null, candidateIds: ['B', 'A'], anchor: '#details' },
+    { id: 'y', label: '单栏', candidateId: 'A' },
+    { id: 'z', label: '其他', candidateId: null },
+  ]);
+  assert.deepEqual(options.map(getOptionCandidateIds), [['B', 'A'], ['A'], []]);
+  const exported = options.map(serializeChoiceOption);
+  assert.deepEqual(exported, options);
+  exported[0].candidateIds.reverse();
+  assert.deepEqual(options[0].candidateIds, ['B', 'A']);
+  const key = () => buildDraftStorageKey({ mode: 'compare-host', source: 'compare-shell', candidates, choices });
+  const original = key();
+  options[0].candidateIds.reverse();
+  assert.notEqual(key(), original);
+  options[0].candidateIds.reverse();
+  options[0].anchor = 'details';
+  assert.notEqual(key(), original);
+});
+
+test('client rejects invalid option bindings and anchor keys instead of silently stripping them', () => {
+  const parse = (fields, candidates = [{ id: 'A' }, { id: 'B' }]) => normalizeClientChoices([
+    { id: 'd', label: '布局', options: [{ id: 'x', label: '双栏', ...fields }, { id: 'y', label: '其他' }] },
+  ], candidates);
+  for (const candidateIds of [[], ['A', ' A '], ['Z'], [2], 'A', ['']]) assert.equal(parse({ candidateIds }), null);
+  assert.equal(parse({ candidateId: 'A', candidateIds: ['B'] }), null);
+  assert.equal(parse({ candidateIds: ['A'] }, null), null);
+  assert.equal(parse({ candidateId: 'A' }, null), null);
+  for (const anchor of ['#', ' ', 1, '#a\nb', 'x\u007f', '#' + 'a'.repeat(121)]) assert.equal(parse({ anchor }), null);
+  const anchor = '#' + 'a'.repeat(120);
+  assert.equal(parse({ anchor }, null)[0].options[0].anchor, anchor);
+});
+
+test('an already superseded anchor cannot navigate to another Hash route', async () => {
+  const doc = { querySelectorAll: () => [], getElementById: () => null };
+  const win = { location: { hash: '#current' }, setTimeout, requestAnimationFrame: setImmediate };
+  await locateAnchorInDocument(doc, win, null, '#old', () => true);
+  assert.equal(win.location.hash, '#current');
+});
+
+test('anchor normalization strips one hash and escapes attribute selector values', () => {
+  assert.equal(normalizeAnchor(null), null);
+  assert.equal(normalizeAnchor(' # '), null);
+  const value = normalizeAnchor(' ##a"b\\c ');
+  assert.equal(value.key, '#a"b\\c');
+  assert.equal(value.escapedKey, '#a\\"b\\\\c');
+});
+
+test('Markdown annotates each selected option once in declared candidate order on both surfaces', () => {
+  const batch = {
+    schemaVersion: 2, idempotencyKey: 'b45553cb-5f28-4d0f-80a9-23d7b1e7af99', source: 'compare-shell',
+    title: '比较', revision: null, candidates: [{ id: 'A', label: '甲' }, { id: 'B', label: '乙' }],
+    preference: null, annotations: [], summaryNote: null, verdictSemantics: 'feedback-only',
+    choices: [{ id: 'd', label: '布局', options: [{ id: 'x', label: '双栏', candidateId: 'A' }, { id: 'y', label: '其他' }] }],
+    choiceAnswers: [{ dimensionId: 'd', status: 'preferred', mode: 'single', optionIds: ['x'] }],
+  };
+  batch.choices[0].mode = 'multi';
+  batch.choices[0].options.push(
+    { id: 'm', label: '共用', candidateIds: ['B', 'A'] },
+    { id: 'n', label: '方案 A · 窄栏', candidateId: 'A' },
+    { id: 'p', label: '方案 B / 方案 A · 共享', candidateIds: ['B', 'A'] },
+    { id: 'q', label: '方案 A / B · 共享', candidateIds: ['B', 'A'] },
+  );
+  batch.choiceAnswers[0] = { dimensionId: 'd', status: 'preferred', mode: 'multi', optionIds: ['x', 'm', 'n', 'p', 'q'] };
+  const expected = '布局：双栏（方案 A） \\+ 共用（方案 B / 方案 A） \\+ 方案 A · 窄栏 \\+ 方案 B / 方案 A · 共享 \\+ 方案 A / B · 共享';
+  for (const md of [buildOfflineMarkdown(batch), renderMarkdown(normalizeBatch(batch).batch)]) {
+    assert.ok(md.split('\n').some((line) => line.endsWith(expected)), md);
   }
 });

@@ -14,7 +14,12 @@ function boot() {
         dim && typeof dim === 'object'
           ? Object.assign({}, dim, {
               options: Array.isArray(dim.options)
-                ? dim.options.map((opt) => (opt && typeof opt === 'object' ? Object.assign({}, opt) : opt))
+                ? dim.options.map((opt) => {
+                    if (!opt || typeof opt !== 'object') return opt;
+                    const copy = { ...opt };
+                    if (Array.isArray(opt.candidateIds)) copy.candidateIds = opt.candidateIds.slice();
+                    return copy;
+                  })
                 : dim.options,
             })
           : dim

@@ -3989,3 +3989,30 @@ test('receiver preserves v1 idempotency dedup, persists v2 choices with wait cho
     (err) => err.code === 'batchCorrupted' && err.details?.cursor === 'v1:1-3' && err.details?.corruptedBatches?.[0]?.batchId === 'batch-003',
   );
 });
+
+test('HTTP receiver rejects invalid v2 bindings, deduplicates singleton IDs and persists shared anchors', async (t) => {
+  const { session } = await listen(t);
+  const batch = {
+    schemaVersion: 2, idempotencyKey: 'b45553cb-5f28-4d0f-80a9-23d7b1e7af99', source: 'compare-shell',
+    title: '比较', revision: null, candidates: [{ id: 'A', label: '甲' }, { id: 'B', label: '乙' }],
+    preference: null, annotations: [], summaryNote: null, verdictSemantics: 'feedback-only',
+    choices: [{ id: 'd', label: '布局', options: [{ id: 'x', label: '双栏', candidateId: 'A' }, { id: 'y', label: '其他' }] }],
+    choiceAnswers: [{ dimensionId: 'd', status: 'preferred', mode: 'single', optionIds: ['x'] }],
+  };
+  const send = () => http(session, '/batches', { method: 'POST', payload: batch, headers: { Origin: 'null' } });
+  const options = batch.choices[0].options;
+  for (const fields of [{ candidateIds: [] }, { candidateIds: ['Z'] }, { candidateIds: ['A', 'A'] },
+    { candidateId: 'A', candidateIds: ['B'] }, { anchor: '#' }, { anchor: 2 }, { anchor: 'x\u0000y' }, { anchor: 'x'.repeat(121) }]) {
+    options[0] = { id: 'x', label: '双栏', ...fields };
+    const res = await send();
+    assert.equal(res.status, 400, JSON.stringify(fields));
+    assert.equal(res.body.code, 'invalidPayload');
+  }
+  options[0] = { id: 'x', label: '双栏', candidateId: 'A' };
+  options[1] = { id: 'y', label: '其他', candidateId: null, candidateIds: ['A', 'B'], anchor: '#section' };
+  assert.equal((await send()).status, 201);
+  options[0] = { id: 'x', label: '双栏', candidateIds: ['A'], anchor: null };
+  assert.equal((await send()).body.deduplicated, true);
+  const saved = JSON.parse(await readFile(join(session.outDir, 'batches', 'batch-001.json'), 'utf8'));
+  assert.deepEqual(saved.choices[0].options[1], options[1]);
+});
