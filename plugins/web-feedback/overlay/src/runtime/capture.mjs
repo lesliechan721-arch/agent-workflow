@@ -61,7 +61,8 @@ function makeEmptyAreaTarget(point) {
 export function createCaptureEngine(ctx) {
   const {
     host,
-    shadow,
+    stage,
+    topLayer,
     getTool,
     setTool,
     isBrowseCaptureEnabled = () => true,
@@ -104,11 +105,7 @@ export function createCaptureEngine(ctx) {
   ]);
   const areaDimEl = areaRectEl.firstChild;
 
-  shadow.appendChild(moveSvg);
-  shadow.appendChild(pinsLayer);
-  shadow.appendChild(hoverBox);
-  shadow.appendChild(captureMask);
-  shadow.appendChild(areaRectEl);
+  stage.append(moveSvg, pinsLayer, hoverBox, captureMask, areaRectEl);
 
   const liveElements = new Map();
   const moveElements = new Map(); // annId -> { sourceEl, destEl }
@@ -246,17 +243,7 @@ export function createCaptureEngine(ctx) {
         return drillIntoOpenShadow(direct, x, y);
       }
     }
-    const prevMask = captureMask.style.pointerEvents;
-    const prevVis = host.style.visibility;
-    captureMask.style.pointerEvents = 'none';
-    host.style.visibility = 'hidden';
-    let el = null;
-    try {
-      el = drillIntoOpenShadow(document.elementFromPoint(x, y), x, y);
-    } finally {
-      host.style.visibility = prevVis;
-      captureMask.style.pointerEvents = prevMask;
-    }
+    const el = topLayer.probeThrough(() => drillIntoOpenShadow(document.elementFromPoint(x, y), x, y));
     if (!el || el === host || host.contains(el)) return null;
     return el;
   }
@@ -486,7 +473,19 @@ export function createCaptureEngine(ctx) {
     captureElementAtPoint({ x: e.clientX, y: e.clientY }, { autoFocus: false, viaMask: false });
   }, true);
 
-  captureMask.addEventListener('pointermove', (e) => {
+  function onMaskPointer(type, handle) {
+    captureMask.addEventListener(type, handle);
+    // Native page modals make the mask inert. Light-dismiss protection can also
+    // retarget move/up to a page popup, bypassing the mask's own listeners.
+    window.addEventListener(type, (event) => {
+      if (captureMask.hidden || event.composedPath().includes(stage)) return;
+      if (!topLayer.isCaptureInert() && !topLayer.isBridgedPick(event)) return;
+      event.stopPropagation();
+      handle(event);
+    }, true);
+  }
+
+  onMaskPointer('pointermove', (e) => {
     const tool = getTool();
     lastPointer = { x: e.clientX, y: e.clientY };
     if (tool === 'element') {
@@ -541,7 +540,7 @@ export function createCaptureEngine(ctx) {
     }
   });
 
-  captureMask.addEventListener('pointerdown', (e) => {
+  onMaskPointer('pointerdown', (e) => {
     if (e.button !== 0) return;
     const tool = getTool();
     if (tool === 'element') {
@@ -550,7 +549,7 @@ export function createCaptureEngine(ctx) {
       captureElementAtPoint({ x: e.clientX, y: e.clientY }, {
         autoFocus: true,
         viaMask: true,
-        pointerId: e.pointerId,
+        pointerId: topLayer.isBridgedPick(e) ? undefined : e.pointerId,
       });
     } else if (tool === 'move-pick-source') {
       e.preventDefault();
@@ -578,7 +577,7 @@ export function createCaptureEngine(ctx) {
     } else if (tool === 'move-pick-dest') {
       e.preventDefault();
       e.stopPropagation();
-      finalizeMoveDestination({ x: e.clientX, y: e.clientY }, e.pointerId);
+      finalizeMoveDestination({ x: e.clientX, y: e.clientY }, topLayer.isBridgedPick(e) ? undefined : e.pointerId);
     } else if (tool === 'area') {
       e.preventDefault();
       e.stopPropagation();
@@ -587,7 +586,7 @@ export function createCaptureEngine(ctx) {
     }
   });
 
-  captureMask.addEventListener('pointerup', (e) => {
+  onMaskPointer('pointerup', (e) => {
     if (pendingMaskRelease) {
       e.preventDefault();
       e.stopPropagation();

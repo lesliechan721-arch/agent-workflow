@@ -1,8 +1,10 @@
+import { createAnchorHighlighter, locateAnchorInDocument } from '../core/anchor.mjs';
 import {
   buildChoiceAnswersPayload,
   countAnsweredVisibleDimensions,
   hasAnyChoiceDraft,
   normalizeClientChoices,
+  serializeChoiceOption,
   toggleDimensionChoice,
 } from '../core/choices.mjs';
 import { COMPARE_CHANNEL, MAX_BATCH_IMAGES, MAX_IMAGE_BYTES, MAX_PAYLOAD_BYTES, VERSION } from '../core/constants.mjs';
@@ -25,6 +27,7 @@ import {
 import {
   decodedBase64Bytes,
   formatBytes,
+  formatCandidateDisplay,
   formatCandidateShort,
   formatRemaining,
   generateUuid,
@@ -37,7 +40,7 @@ import { createComposerController } from '../ui/composer.mjs';
 import { renderDock } from '../ui/dock.mjs';
 import { createMoveCardController } from '../ui/move-card.mjs';
 import { renderQuickList } from '../ui/quick-list.mjs';
-import { renderModal } from '../ui/summary-modal.mjs';
+import { renderModal, updateModalFooter } from '../ui/summary-modal.mjs';
 import { createCaptureEngine } from './capture.mjs';
 import {
   createAgentBrowserPullTransport,
@@ -47,7 +50,7 @@ import {
 } from './transport.mjs';
 
 export function bootHostOverlay(config, rawAutoPair) {
-  const { host, shadow } = createShadowMount();
+  const { host, shadow, stage, topLayer } = createShadowMount();
 
   const isCompareHost = config.mode === 'compare-host';
   const candidates = isCompareHost && Array.isArray(config.candidates) && config.candidates.length >= 2
@@ -97,6 +100,7 @@ export function bootHostOverlay(config, rawAutoPair) {
     compareOriginalMode: false,
     dirtyGuardOpen: false,
     showMdPreview: false,
+    offlineExportOpen: false,
     pairPanelOpen: false,
     dockPos: null,
     idempotencyKey: generateUuid(),
@@ -240,7 +244,7 @@ export function bootHostOverlay(config, rawAutoPair) {
         label: dim.label,
         mode: dim.mode,
         whenCandidate: dim.whenCandidate,
-        options: dim.options.map((o) => ({ id: o.id, label: o.label, candidateId: o.candidateId })),
+        options: dim.options.map(serializeChoiceOption),
       })) : null,
       choiceAnswers: buildChoiceAnswersPayload(choices, state.choiceDraftsByDim, preference),
       annotations: state.annotations.map(serializeAnnotationForPayload),
@@ -326,15 +330,14 @@ export function bootHostOverlay(config, rawAutoPair) {
         document.execCommand('copy');
         ta.remove();
       }
-      state.showMdPreview = true;
       state.deliveryBanner = { kind: 'ok', text: '已复制离线 Markdown（图片已按文件名占位，不含 base64）。' };
-      renderAll();
       showToast('已复制 Markdown');
     } catch {
-      state.showMdPreview = true;
       state.deliveryBanner = { kind: 'warn', text: '剪贴板权限受限，已在下方展开 Markdown 纯文本预览供手动复制。' };
-      renderAll();
     }
+    state.showMdPreview = true;
+    state.offlineExportOpen = false;
+    renderAll();
   }
 
   function downloadJson() {
@@ -479,13 +482,16 @@ export function bootHostOverlay(config, rawAutoPair) {
   function switchCandidate(candId, { restoreFocus = false } = {}) {
     if (!isMulti || !candidates.some((c) => c.id === candId) || state.activeCandidateId === candId) return;
     const prevCandId = state.activeCandidateId;
+    cancelAnchor();
     // Cancel in-progress move-pick-dest so source element is never carried across candidates.
     if (state.tool === 'move-pick-dest') {
       state.tool = 'browse';
     }
-    postToFrame(prevCandId, 'wf:set-tool', { tool: 'browse' });
     state.activeCandidateId = candId;
     applyCandidateFrameVisibility();
+    postToFrame(prevCandId, 'wf:set-frame-active', { active: false });
+    postToFrame(prevCandId, 'wf:set-tool', { tool: 'browse' });
+    postToFrame(candId, 'wf:set-frame-active', { active: true });
     postToFrame(candId, 'wf:set-tool', { tool: state.tool === 'page' ? 'browse' : state.tool });
     syncAnnotationsToFrames();
     renderAll({ restoreSwitcherFocus: restoreFocus });
@@ -535,11 +541,12 @@ export function bootHostOverlay(config, rawAutoPair) {
   const moveCardCtrl = isCompareHost
     ? null
     : createMoveCardController({
-        shadow,
+        shadow: stage,
         dragShieldEl,
         onOpen: clearToast,
         onDirtyChange: (dirty) => {
           state.hostMoveCardDirty = Boolean(dirty);
+          syncTopLayer();
         },
         onVisualChange: () => {
           if (capture) capture.scheduleRenderPins();
@@ -579,7 +586,7 @@ export function bootHostOverlay(config, rawAutoPair) {
       });
 
   const composerCtrl = createComposerController({
-    shadow,
+    shadow: stage,
     dragShieldEl,
     stylePreviewMgr,
     onOpen: clearToast,
@@ -587,6 +594,7 @@ export function bootHostOverlay(config, rawAutoPair) {
     onHideHover: () => { if (capture) capture.hideHoverBox(); },
     onDirtyChange: (dirty) => {
       state.hostComposerDirty = Boolean(dirty);
+      syncTopLayer();
     },
     onStartMove: isCompareHost
       ? null
@@ -715,7 +723,8 @@ export function bootHostOverlay(config, rawAutoPair) {
   if (!isCompareHost) {
     capture = createCaptureEngine({
       host,
-      shadow,
+      stage,
+      topLayer,
       getTool: () => state.tool,
       setTool: (t) => setTool(t),
       isBrowseCaptureEnabled: () => state.visible && !state.summaryOpen && !state.dirtyGuardOpen,
@@ -790,15 +799,18 @@ export function bootHostOverlay(config, rawAutoPair) {
     });
   }
 
-  shadow.appendChild(bannerEl);
-  shadow.appendChild(dragShieldEl);
-  shadow.appendChild(dockRoot);
-  shadow.appendChild(listRoot);
-  shadow.appendChild(modalRoot);
-  shadow.appendChild(dirtyGuardRoot);
-  shadow.appendChild(toastEl);
+  stage.append(bannerEl, dragShieldEl, dockRoot, listRoot, modalRoot, dirtyGuardRoot, toastEl);
+
+  function syncTopLayer() {
+    topLayer.setActiveState({
+      visible: state.visible,
+      surfaceActive: Boolean(composerCtrl.getComposer() || moveCardCtrl?.getCard()
+        || state.listOpen || state.dirtyGuardOpen || (state.summaryOpen && !state.summaryCollapsedForCompare)),
+    });
+  }
 
   function setTool(nextTool, { toggle = false } = {}) {
+    cancelAnchor();
     if (nextTool === 'page') {
       if (hasHostDirtyEditor()) {
         showToast('当前有未保存批注，请先保存或取消');
@@ -1091,76 +1103,130 @@ export function bootHostOverlay(config, rawAutoPair) {
     renderModalView();
   }
 
-  function viewCandidateFromChoice(candId) {
-    if (!isMulti || !candId) return;
+  const highlightAnchor = createAnchorHighlighter(stage, capture);
+  let pendingAnchor = null;
+  let healthRequestSeq = 0;
+
+  function cancelAnchor() {
+    clearTimeout(pendingAnchor?.timer);
+    pendingAnchor = null;
+    highlightAnchor(null);
+  }
+
+  function viewCandidateFromChoice(candId, anchor) {
+    const targetId = candId || state.activeCandidateId;
+    const switched = targetId !== state.activeCandidateId;
     state.summaryOpen = false;
     state.summaryCollapsedForCompare = false;
-    if (state.activeCandidateId !== candId && candidates.some((c) => c.id === candId)) {
-      switchCandidate(candId);
+    if (switched) switchCandidate(targetId);
+    else renderAll();
+
+    const candidate = candidates?.find((c) => c.id === targetId);
+    if (!anchor) {
+      showToast(`${switched ? '已切换至' : '当前已在'} ${formatCandidateDisplay(candidate, candidates)}`);
+      return;
+    }
+    const short = formatCandidateShort(targetId, candidates);
+    const requestId = generateUuid();
+    const finish = (visible) => {
+      if (pendingAnchor?.requestId !== requestId) return;
+      clearTimeout(pendingAnchor.timer);
+      pendingAnchor = null;
+      if (state.summaryOpen || targetId !== state.activeCandidateId || !state.visible) return;
+      if (visible) {
+        const prefix = isMulti ? `${switched ? '已切换至' : '已在'} ${short} · ` : '';
+        showToast(`${prefix}已定位到 ${anchor}`);
+      } else {
+        const msg = `未在当前视图找到锚点「${anchor}」，可能位于其他页签或弹窗内`;
+        showToast(switched ? `已切换至 ${short}（${msg}）` : msg);
+      }
+    };
+    const timeout = 2000;
+    const deadline = Date.now() + timeout;
+    pendingAnchor = { requestId, targetId, anchor, finish, timer: setTimeout(() => finish(false), timeout) };
+    if (isMulti) {
+      postToFrame(targetId, 'wf:locate-anchor', { requestId, anchor, deadline });
     } else {
-      renderAll();
+      const isStale = () => pendingAnchor?.requestId !== requestId || Date.now() >= deadline;
+      locateAnchorInDocument(document, window, host, anchor, isStale).then(({ visible, element }) => {
+        if (isStale()) return;
+        highlightAnchor(element);
+        finish(visible);
+      });
     }
   }
 
-  async function refreshReceiverHealth() {
-    const transport = getActiveTransport();
-    const res = await transport.checkHealth();
+  function applyReceiverHealth(res) {
+    const connected = Boolean(res.connected);
+    if (!connected && state.deliveryBanner?.scope === 'receiver-connected') {
+      state.deliveryBanner = null;
+    }
     state.receiver = {
       checked: true,
       paired: state.source === 'chrome-extension' ? Boolean(res.paired) : Boolean(state.inlinePairing),
-      connected: Boolean(res.connected),
+      connected,
       expiresAt: res.expiresAt || null,
       batchCount: typeof res.batchCount === 'number' ? res.batchCount : null,
       outLabel: res.outLabel || null,
       error: res.error || null,
     };
-    renderModalView();
+    if (state.summaryOpen && !state.summaryCollapsedForCompare) updateModalFooter(modalContext());
+  }
+
+  async function refreshReceiverHealth() {
+    // An in-flight delivery already checks the current receiver. A background
+    // probe must not supersede it when the summary is reopened.
+    if (state.submitting) return;
+    const seq = ++healthRequestSeq;
+    const res = await getActiveTransport().checkHealth();
+    if (seq !== healthRequestSeq) return;
+    applyReceiverHealth(res);
+  }
+
+  function beginPairingChange() {
+    const seq = ++healthRequestSeq;
+    if (state.submitting) {
+      state.submitting = false;
+      renderAll();
+    }
+    return seq;
   }
 
   async function connectInlinePairCode() {
-    state.pairError = null;
+    const seq = beginPairingChange();
     const parsed = parsePairCode(state.pairInputValue);
     if (!parsed.ok) {
       state.pairError = parsed.error;
-      renderModalView();
+      updateModalFooter(modalContext());
       return;
     }
-    state.inlinePairing = parsed;
-    const res = await directTransport.checkHealth();
-    if (!res.connected) {
-      state.inlinePairing = null;
-      state.pairError = res.error || '无法连接本地接收器，请检查配对码或接收器状态';
-      state.receiver = {
-        checked: true, paired: false, connected: false, expiresAt: null, batchCount: null, outLabel: null, error: state.pairError,
-      };
-      renderModalView();
-      return;
+    // Keep the proposed credentials private to this check until it wins the race.
+    const res = await createDirectReceiverHttpTransport(() => parsed).checkHealth();
+    if (seq !== healthRequestSeq) return;
+    state.inlinePairing = res.connected ? parsed : null;
+    state.pairPanelOpen = !res.connected;
+    state.pairError = res.connected ? null : res.error || '无法连接本地接收器，请检查配对码或接收器状态';
+    if (res.connected) {
+      state.pairInputValue = '';
+      state.deliveryBanner = { kind: 'ok', text: '已连接本地接收器', scope: 'receiver-connected' };
+    } else {
+      state.deliveryBanner = null;
     }
-    state.pairInputValue = '';
-    state.pairPanelOpen = false;
-    state.receiver = {
-      checked: true,
-      paired: true,
-      connected: true,
-      expiresAt: res.expiresAt || null,
-      batchCount: typeof res.batchCount === 'number' ? res.batchCount : null,
-      outLabel: res.outLabel || null,
-      error: null,
-    };
-    state.deliveryBanner = { kind: 'ok', text: '已连接本地接收器' };
-    renderModalView();
+    applyReceiverHealth(res);
   }
 
   function disconnectInlinePairCode() {
+    beginPairingChange();
     state.inlinePairing = null;
     state.pairError = null;
     state.pairPanelOpen = false;
-    state.receiver = { checked: true, paired: false, connected: false, expiresAt: null, batchCount: null, outLabel: null, error: null };
-    renderModalView();
+    state.deliveryBanner = null;
+    applyReceiverHealth({ connected: false });
   }
 
   async function submitBatch() {
     if (state.submitting) return;
+    const seq = ++healthRequestSeq;
     const transport = getActiveTransport();
     if (transport.kind === 'agent-browser-pull') {
       api.lockForPull();
@@ -1189,6 +1255,7 @@ export function bootHostOverlay(config, rawAutoPair) {
     renderAll();
 
     const res = await transport.submit(payload);
+    if (seq !== healthRequestSeq) return;
     state.submitting = false;
 
     if (res.ok) {
@@ -1271,6 +1338,7 @@ export function bootHostOverlay(config, rawAutoPair) {
   }
 
   function openSummaryModalNow() {
+    cancelAnchor();
     clearToast();
     state.tool = 'browse';
     state.listOpen = false;
@@ -1332,6 +1400,7 @@ export function bootHostOverlay(config, rawAutoPair) {
   }
 
   function renderDirtyGuard() {
+    syncTopLayer();
     dirtyGuardRoot.textContent = '';
     if (!state.visible || !state.dirtyGuardOpen) return;
 
@@ -1453,6 +1522,7 @@ export function bootHostOverlay(config, rawAutoPair) {
   }
 
   function renderQuickListView() {
+    syncTopLayer();
     renderQuickList({
       listRoot,
       state,
@@ -1477,8 +1547,18 @@ export function bootHostOverlay(config, rawAutoPair) {
   }
 
   function renderModalView() {
+    syncTopLayer();
+    if (!state.summaryOpen || state.summaryCollapsedForCompare) state.offlineExportOpen = false;
+    const body = '.wf-modal-columns, .wf-modal-body';
+    const scrollTop = modalRoot.querySelector(body)?.scrollTop;
+    renderModal(modalContext());
+    const next = modalRoot.querySelector(body);
+    if (next && scrollTop) next.scrollTop = scrollTop;
+  }
+
+  function modalContext() {
     const preference = isMulti ? buildPreferencePayload() : null;
-    renderModal({
+    return {
       modalRoot,
       state,
       isMulti,
@@ -1536,7 +1616,12 @@ export function bootHostOverlay(config, rawAutoPair) {
       },
       onCopyOfflineMarkdown: copyOfflineMarkdown,
       onDownloadJson: downloadJson,
+      onToggleOfflineExport: () => {
+        state.offlineExportOpen = !state.offlineExportOpen;
+        updateModalFooter(modalContext());
+      },
       onToggleMdPreview: () => {
+        state.offlineExportOpen = false;
         state.showMdPreview = !state.showMdPreview;
         renderModalView();
       },
@@ -1545,7 +1630,7 @@ export function bootHostOverlay(config, rawAutoPair) {
         if (!state.pairPanelOpen) state.pairError = null;
         renderModalView();
       },
-    });
+    };
   }
 
   function renderAll(opts = {}) {
@@ -1572,8 +1657,14 @@ export function bootHostOverlay(config, rawAutoPair) {
       const senderCandId = resolveSenderCandidateId(e.source);
       if (!senderCandId) return;
 
-      if (msg.type === 'wf:frame-ready') {
+      if (msg.type === 'wf:locate-anchor-result') {
+        if (pendingAnchor && msg.requestId === pendingAnchor.requestId && msg.anchor === pendingAnchor.anchor
+          && senderCandId === pendingAnchor.targetId && msg.candidateId === senderCandId) {
+          pendingAnchor.finish(msg.visible === true);
+        }
+      } else if (msg.type === 'wf:frame-ready') {
         applyCandidateFrameVisibility();
+        postToFrame(senderCandId, 'wf:set-frame-active', { active: senderCandId === state.activeCandidateId });
         postToFrame(senderCandId, 'wf:set-tool', { tool: senderCandId === state.activeCandidateId && state.tool !== 'page' ? state.tool : 'browse' });
         postToFrame(senderCandId, 'wf:set-compare-original', { enabled: state.compareOriginalMode });
         syncAnnotationsToFrames();
@@ -1816,6 +1907,7 @@ export function bootHostOverlay(config, rawAutoPair) {
       renderAll();
     },
     hide() {
+      cancelAnchor();
       if (activeDockDragCleanup) activeDockDragCleanup();
       clearToast();
       state.visible = false;
@@ -1828,6 +1920,7 @@ export function bootHostOverlay(config, rawAutoPair) {
       if (moveCardCtrl) moveCardCtrl.close();
       if (capture) capture.syncMaskVisibility();
       if (isCompareHost) postToAllFrames('wf:close-clean-popovers');
+      syncTopLayer();
       host.style.display = 'none';
     },
     toggle() {

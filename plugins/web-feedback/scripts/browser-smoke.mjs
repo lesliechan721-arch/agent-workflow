@@ -3,14 +3,14 @@
  * Manual real headless Chromium end-to-end smoke verification for plugins/web-feedback.
  * Requires `agent-browser` installed locally. Not included in `plugin.json` scripts.tests.node.
  *
- * Covers spec.md §4 #5, #6, #8-#10, #12-#14, #17-#19 & §6.
+ * Includes native top-layer, candidate focus and download isolation checks.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -46,7 +46,8 @@ async function runCliJson(args, stdin) {
 }
 
 async function ab(session, args, { stdin, timeout = 30_000 } = {}) {
-  const fullArgs = session ? ['--session', session, ...args] : args;
+  const launch = args.includes('open') ? ['--download-path', process.env.AGENT_BROWSER_DOWNLOAD_PATH] : [];
+  const fullArgs = ['--session', session, ...launch, ...args];
   const res = await runProcess('agent-browser', fullArgs, { stdin, timeout });
   if (res.code !== 0) {
     throw new Error(`agent-browser [${fullArgs.join(' ')}] failed (exit ${res.code}):\nSTDOUT: ${res.stdout}\nSTDERR: ${res.stderr}`);
@@ -124,9 +125,766 @@ function logStep(name, detail = '') {
   console.log(`PASS: ${name}${detail ? ` — ${detail}` : ''}`);
 }
 
+async function checkTopLayer(session, workDir, compare) {
+  const input = join(workDir, 'layers.html');
+  const output = join(workDir, compare ? 'layers-compare.html' : 'layers-single.html');
+  await writeFile(input, `<!doctype html><meta charset="utf-8"><style>
+    body:has(dialog[open]) { --page-modal: yes }
+    dialog { border: 12px solid red; padding: 40px; color: green }
+    dialog::backdrop { background: rgb(25 50 100 / 30%) }
+    button { width: 210px; height: 48px }
+    [popover] { position: fixed; inset: 110px auto auto 160px; margin: 0 }
+  </style><body><div id="existing-host"></div><button id="opener" popovertarget="menu">Open</button>
+  <div id="menu" popover="auto"><button id="item">menu item</button></div>
+  <script>
+    window.stats = { clicks: 0, cancels: 0, hiddenShows: 0, promotions: [] };
+    document.addEventListener('click', e => {
+      if (e.target.id !== 'opener' && !e.composedPath().includes(document.querySelector('#wf-overlay-host'))) stats.clicks++;
+    });
+    const show = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function() {
+      if (this.classList.contains('wf-stage')) {
+        const frame = window.frameElement;
+        if (frame && (getComputedStyle(frame).visibility === 'hidden' || getComputedStyle(frame).pointerEvents === 'none')) stats.hiddenShows++;
+        stats.promotions.push(document.querySelector('#menu').matches(':popover-open'));
+      }
+      return show.call(this);
+    };
+    window.addDialog = () => {
+      const d = document.body.appendChild(document.createElement('dialog'));
+      d.setAttribute('closedby', 'any');
+      d.addEventListener('cancel', () => stats.cancels++);
+      d.innerHTML = '<button id="target">dialog target</button><button id="other">destination</button><p>Selectable ordinary dialog text</p><input id="page-input">';
+      d.showModal();
+      return d;
+    };
+  </script>`);
+  const args = compare ? ['--candidate', `A:a=${input}`, '--candidate', `B:b=${input}`] : ['--input', input];
+  const packed = await runCliJson(['pack', ...args, '--out', output]);
+  assert.equal(packed.code, 0, packed.stdout);
+  await ab(session, ['open', pathToFileURL(output).href]);
+  await ab(session, ['set', 'viewport', '1280', '800']);
+  const page = (body) => abEval(session, `(async () => {
+    const host = document.getElementById('wf-overlay-host').shadowRoot;
+    const win = ${compare ? 'frames[0]' : 'window'};
+    const doc = win.document;
+    const root = doc.getElementById('wf-overlay-host').shadowRoot;
+    const menu = doc.getElementById('menu');
+    const dialog = doc.querySelector('dialog');
+    const stage = root.querySelector('.wf-stage');
+    const tick = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    ${body}
+  })()`);
+  const check = async (expr) => {
+    const deadline = Date.now() + 2500;
+    do {
+      if (await page(`return Boolean(${expr});`)) return;
+      await delay(30);
+    } while (Date.now() < deadline);
+    assert.fail(`Expected ${expr}, state ${JSON.stringify(await page('return [__wf.getState(), win.stats]'))}`);
+  };
+  const move = async (selector, scope = 'root') => {
+    const rect = await page(`const r = ${scope}.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
+      return r && [r.left, r.top, r.width, r.height].map(Math.round);`);
+    assert.ok(rect && rect[2] && rect[3], `missing or hidden ${scope} ${selector}`);
+    await ab(session, ['mouse', 'move', String(Math.round(rect[0] + rect[2] / 2)), String(Math.round(rect[1] + rect[3] / 2))]);
+    return rect;
+  };
+  const click = async (selector, scope) => {
+    if (selector) await move(selector, scope);
+    await ab(session, ['mouse', 'down', 'left']);
+    await ab(session, ['mouse', 'up', 'left']);
+  };
+  const tool = (id) => click(`[data-wf-tool="${id}"]`, 'host');
+  const escape = () => ab(session, ['press', 'Escape']);
+  const editor = '.wf-composer-popover textarea';
+
+  await check("!dialog && !win.getComputedStyle(doc.body).getPropertyValue('--page-modal')");
+  if (!compare) {
+    await page(`
+      const component = doc.body.appendChild(doc.createElement('demo-view'));
+      window.tree = component.attachShadow({ mode: 'open' });
+      window.popup = tree.appendChild(doc.createElement('dialog'));
+      popup.innerHTML = '<button>Shadow target</button>';
+      popup.showModal();
+    `);
+    await tool('element');
+    await click('button', 'tree');
+    await check("popup.open && stage.matches(':modal') && root.querySelector('.wf-composer-popover')?.textContent.includes('Shadow target')");
+    await click('[data-wf-summary-btn]');
+    await check("popup.open && stage.matches(':modal') && __wf.getState().summaryOpen && win.stats.clicks === 0");
+    await escape();
+    await page(`
+      popup.close();
+      popup.textContent = 'Only text';
+      popup.setAttribute('closedby', 'any');
+      popup.addEventListener('cancel', () => stats.cancels++);
+      popup.showModal();
+    `);
+    await tool('element');
+    await click('dialog', 'tree');
+    await check("popup.open && root.querySelector('.wf-composer-popover') && stage.matches(':modal')");
+    await escape();
+    await check("popup.open && !stage.matches(':modal') && !win.stats.cancels && !win.stats.clicks");
+    await page(`
+      popup.close();
+      const list = tree.appendChild(doc.createElement('div'));
+      list.popover = 'auto';
+      list.innerHTML = '<button>Nested menu</button>';
+      list.showPopover();
+    `);
+    await click('[data-wf-list-toggle]');
+    await click('[aria-label="关闭轻清单"]');
+    await check("tree.querySelector(':popover-open') && !__wf.getState().listOpen && !win.stats.clicks");
+    await page('tree.host.remove()');
+    await page(`
+      window.lateTree = doc.getElementById('existing-host').attachShadow({ mode: 'open' });
+      window.latePop = lateTree.appendChild(doc.createElement('div'));
+      latePop.popover = 'auto';
+      latePop.style.cssText = 'position:fixed;inset:80px auto auto 80px;margin:0';
+      latePop.innerHTML = '<button>Late shadow menu</button>';
+      latePop.showPopover();
+    `);
+    await tool('element');
+    await click('button', 'lateTree');
+    await check("latePop.matches(':popover-open') && root.querySelector('.wf-composer-popover')?.textContent.includes('Late shadow menu') && win.stats.clicks === 0");
+    await escape();
+    await page('latePop.hidePopover()');
+  }
+  await click('#opener', 'doc');
+  await click('#item', 'doc');
+  await check("win.stats.clicks === 1 && menu.matches(':popover-open')");
+  await tool('element');
+  await check("__wf.getState().tool === 'element' && menu.matches(':popover-open') && win.stats.clicks === 1");
+  await move('#item', 'doc');
+  await check("!root.querySelector('.wf-hover-box').hidden && stage.matches(':popover-open') && doc.elementFromPoint(200, 140) === root.host");
+  await click();
+  await check("root.querySelector('.wf-composer-popover') && menu.matches(':popover-open') && win.stats.clicks === 1");
+  if (!compare) {
+    await ab(session, ['keyboard', 'type', 'original']);
+    const [x, y] = await move(editor);
+    await ab(session, ['mouse', 'move', String(x + 6), String(y + 12)]);
+    await click();
+    await ab(session, ['keyboard', 'type', 'new ']);
+    assert.deepEqual(await page(`return [menu.matches(':popover-open'), stage.matches(':modal'),
+      root.activeElement === root.querySelector('${editor}'), root.activeElement.value]`),
+      [true, false, true, 'new original'], 'editor caret and typing must preserve the page menu');
+    const head = '.wf-composer-popover .wf-comp-head';
+    const [left, top, width, height] = await move(head);
+    await ab(session, ['mouse', 'down', 'left']);
+    await ab(session, ['mouse', 'move', String(left + Math.round(width / 2) + 50), String(top + Math.round(height / 2) + 30)]);
+    await ab(session, ['mouse', 'up', 'left']);
+    await check(`menu.matches(':popover-open') && root.querySelector('.wf-drag-shield').hidden
+      && root.querySelector('${head}').getBoundingClientRect().left > ${left + 40}`);
+    await click('[data-wf-summary-btn]');
+    await click('[data-wf-dirty-return]');
+    await check("menu.matches(':popover-open') && !__wf.getState().dirtyGuardOpen && __wf.getState().composerOpen");
+    await click('[data-wf-tweak-toggle]');
+    await check("menu.matches(':popover-open') && root.querySelector('[data-wf-tweak-input=display]')");
+    await page("root.querySelector('[data-wf-tweak-input=display]').scrollIntoView({ block: 'nearest' })");
+    await click('[data-wf-tweak-input=display]');
+    await check("menu.matches(':popover-open') && root.querySelector('[data-wf-tweak-input=display]').checked");
+    await escape();
+    await click('[data-wf-summary-btn]');
+    await click('[data-wf-summary-note]');
+    await check("menu.matches(':popover-open') && root.activeElement.matches('[data-wf-summary-note]')");
+    await click('[aria-label="关闭汇总卡"]');
+    await tool('move');
+    await click('#item', 'doc');
+    await click('#opener', 'doc');
+    await click('[data-wf-move-rel=inside]');
+    await check("menu.matches(':popover-open') && root.querySelector('[data-wf-move-rel=inside]').ariaPressed === 'true'");
+  }
+  await escape();
+  await page(`menu.hidePopover();
+    const portal = doc.documentElement.appendChild(doc.createElement('button'));
+    portal.id = 'portal';
+    portal.textContent = 'late portal';
+    portal.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:2147483647';`);
+  await tool('element');
+  await click('#portal', 'doc');
+  await check("root.querySelector('.wf-composer-popover')?.textContent.includes('late portal') && win.stats.clicks === 1");
+  await escape();
+  await page("doc.querySelector('#portal').remove(); win.addDialog()");
+  await check("dialog.matches(':modal') && stage.matches(':popover-open') && !stage.matches(':modal')");
+  await click('#target', 'doc');
+  await check("win.stats.clicks === 2 && doc.activeElement.id === 'target'");
+  await tool('area');
+  await check("__wf.getState().tool === 'area' && !root.querySelector('.wf-mode-banner').hidden && doc.activeElement.id === 'target'");
+  // The shell has a second exit button. Move it clear to exercise the child's own bridge.
+  if (compare) await page("host.querySelector('.wf-mode-banner').style.left = '24%'");
+  await click('.wf-mode-banner button');
+  await check("__wf.getState().tool === 'browse' && !root.querySelector('.wf-composer-popover') && dialog.open");
+  await tool('area');
+  await move('#target', 'doc');
+  await ab(session, ['mouse', 'down', 'left']);
+  await move('#other', 'doc');
+  await move('dialog p', 'doc');
+  await ab(session, ['mouse', 'up', 'left']);
+  await check("stage.matches(':modal') && root.querySelector('.wf-composer-popover') && dialog.open");
+  await escape();
+  await tool('move');
+  await click('#target', 'doc');
+  await check("__wf.getState().tool === 'move-pick-dest' && dialog.open && !stage.matches(':modal')");
+  await click('#other', 'doc');
+  await check("root.querySelector('.wf-move-card') && stage.matches(':modal')");
+  await escape();
+  await check("dialog.open && !root.querySelector('.wf-move-card') && !stage.matches(':modal')");
+  await page("dialog.append(menu); menu.showPopover()");
+  await tool('element');
+  await check("menu.matches(':popover-open') && dialog.open && __wf.getState().tool === 'element'");
+  const rect = await move('#item', 'doc');
+  await check("!root.querySelector('.wf-hover-box').hidden && menu.matches(':popover-open') && !stage.matches(':modal')");
+  await click();
+  await check(`win.stats.promotions.at(-1) && dialog.open && stage.matches(':modal') && root.activeElement?.matches('${editor}')`);
+  await ab(session, ['keyboard', 'type', 'layer note']);
+  const focused = await page(`const ta = root.activeElement;
+    ta.setSelectionRange(1, 5, 'backward');
+    const popup = doc.body.appendChild(doc.createElement('div'));
+    popup.popover = 'manual';
+    popup.showPopover();
+    await tick();
+    const intact = () => root.activeElement === ta && ta.value === 'layer note' &&
+      ta.selectionStart === 1 && ta.selectionEnd === 5 && ta.selectionDirection === 'backward';
+    const first = intact();
+    const other = win.addDialog();
+    await tick();
+    const second = intact();
+    other.close();
+    popup.remove();
+    return [first, second];`);
+  assert.deepEqual(focused, [true, true], 're-raising must preserve editor focus and backward selection');
+  await click('[data-wf-save-note]');
+  await check("__wf.getState().annotationCount === 1 && dialog.open && !stage.matches(':modal')");
+  const target = await page('return __wf.exportRaw().annotations[0].target');
+  assert.equal(target.selectorHint, '#item');
+  assert.deepEqual([target.rect.x, target.rect.y, target.rect.w, target.rect.h], rect);
+  await click('.wf-pin');
+  await check(`root.querySelector('${editor}')?.value === 'layer note' && stage.matches(':modal')`);
+  await escape();
+  await check("!stage.matches(':modal') && dialog.open && win.stats.cancels === 0");
+  await tool('element');
+  await click('#target', 'doc');
+  await check("stage.matches(':modal') && root.querySelector('.wf-composer-popover')");
+  await page(`root.querySelector('[data-wf-tweak-toggle]').click();
+    root.querySelector('[data-wf-tweak-input="display"]').click();
+    root.querySelector('[data-wf-save-note]').click();`);
+  await check("root.querySelector('.wf-rescue-btn') && !stage.matches(':modal')");
+  await click('[data-wf-summary-btn]', 'host');
+  await check("host.querySelector('.wf-modal') && dialog.open && (host !== root || stage.matches(':modal'))");
+  await click('.wf-modal [data-wf-compare-orig]', 'host');
+  await check("host.querySelector('.wf-contrast-bar') && !stage.matches(':modal')");
+  await click('.wf-contrast-bar [data-wf-compare-orig]', 'host');
+  await check("!__wf.getState().compareOriginalMode && root.querySelector('.wf-rescue-btn')");
+  await click('[data-wf-back-to-summary]', 'host');
+  await check("host.querySelector('.wf-modal')");
+  await click('.wf-modal textarea', 'host');
+  if (!compare) {
+    await ab(session, ['keyboard', 'type', 'summary note']);
+    const summaryFocus = await page(`const ta = host.activeElement;
+      ta.setSelectionRange(2, 6);
+      const other = win.addDialog();
+      await tick();
+      const result = [ta === host.activeElement, ta.value, ta.selectionStart, ta.selectionEnd];
+      other.close();
+      return result;`);
+    assert.deepEqual(summaryFocus, [true, 'summary note', 2, 6]);
+  }
+  await escape();
+  await check("!__wf.getState().summaryOpen && dialog.open");
+  await click('.wf-rescue-btn');
+  await check("!root.querySelector('.wf-rescue-btn') && doc.querySelector('#target').offsetWidth > 0");
+  await check("dialog.open && win.stats.clicks === 2 && win.stats.cancels === 0");
+
+  await tool('text');
+  await check("dialog.open && !stage.matches(':modal') && __wf.getState().tool === 'text'");
+  const [x, y, w, h] = await move('dialog p', 'doc');
+  await ab(session, ['mouse', 'move', String(x + 1), String(y + Math.round(h / 2))]);
+  await ab(session, ['mouse', 'down', 'left']);
+  await ab(session, ['mouse', 'move', String(x + w - 1), String(y + Math.round(h / 2))]);
+  await ab(session, ['mouse', 'up', 'left']);
+  await check("dialog.open && stage.matches(':modal') && root.querySelector('.wf-quote-box')?.textContent.includes('ordinary dialog')");
+  await escape();
+  await check("dialog.open && !stage.matches(':modal') && win.stats.cancels === 0");
+
+  if (!compare) {
+    await page("dialog.close(); dialog.removeAttribute('closedby'); dialog.showModal()");
+    await click('[data-wf-list-toggle]', 'host');
+    await check("dialog.open && stage.matches(':modal') && root.querySelector('.wf-list-popover')");
+    await escape();
+    await check("dialog.open && !stage.matches(':modal') && !__wf.getState().listOpen");
+    await page("__wf.hide()");
+    await check("dialog.open && !stage.matches(':popover-open, :modal')");
+    await page("__wf.show()");
+    await check("dialog.open && stage.matches(':popover-open')");
+  } else {
+    await click('[data-wf-cand-id="B"]', 'host');
+    await page("frames[1].addDialog()");
+    await tool('element');
+    await click('#target', 'frames[1].document');
+    await check("frames[1].document.querySelector('#wf-overlay-host').shadowRoot.querySelector('.wf-stage:modal')");
+    await ab(session, ['keyboard', 'type', 'dirty B']);
+    await check('__wf.getState().hasDirtyDraft');
+    await page(`const switchTo = id => host.querySelector('[data-wf-cand-id="' + id + '"]').click();
+      const frameB = frames[1];
+      const dialogB = frameB.document.querySelector('dialog');
+      dialogB.close();
+      await tick();
+      // MutationObserver runs before the posted deactivation arrives.
+      dialogB.showModal();
+      switchTo('A');
+      doc.querySelector('#page-input').focus();`);
+    await check("frames[1].document.querySelector('#wf-overlay-host').shadowRoot.querySelector('.wf-stage:popover-open') && document.activeElement === win.frameElement && doc.activeElement.id === 'page-input'");
+    const race = await page(`const b = frames[1];
+      const messages = [];
+      b.addEventListener('message', e => {
+        if (e.data?.type === 'wf:set-frame-active') messages.push(e.data.active);
+      });
+      host.querySelector('[data-wf-cand-id="B"]').click();
+      host.querySelector('[data-wf-cand-id="A"]').click();
+      doc.querySelector('#page-input').focus();
+      await tick();
+      return [messages, b.stats.hiddenShows, document.activeElement === win.frameElement, doc.activeElement.id];`);
+    assert.deepEqual(race, [[true, false], 0, true, 'page-input'], 'hidden B must never steal A focus');
+    await click('[data-wf-cand-id="B"]', 'host');
+    await check("frames[1].document.querySelector('#wf-overlay-host').shadowRoot.querySelector('.wf-stage:modal textarea')?.value === 'dirty B'");
+  }
+  assert.deepEqual(await abErrors(session), []);
+  assert.deepEqual(await abConsoleErrors(session), []);
+  await ab(session, ['close']);
+  logStep(compare ? 'Candidate top layer' : 'Standalone top layer', 'light dismiss, inert picking, modal focus, controls and late portal'
+    + (compare ? '' : ', open shadow dialogs and menus, caret, drag, checkbox and panel clicks'));
+}
+
+async function checkLegacyStage(session) {
+  const reset = await abEval(session, `(() => {
+    const root = document.querySelector('#wf-overlay-host').shadowRoot;
+    const stage = root.querySelector('.wf-stage');
+    const s = getComputedStyle(stage);
+    return [stage.open, stage.hasAttribute('popover'), s.position, s.display, s.pointerEvents,
+      s.overflow, s.margin, s.padding, s.borderWidth, s.maxWidth, s.maxHeight, s.backgroundColor,
+      s.color === getComputedStyle(root.host).color, root.querySelector('.wf-dock').offsetWidth > 0];
+  })()`);
+  assert.deepEqual(reset, [false, false, 'fixed', 'block', 'none', 'visible', '0px', '0px', '0px',
+    'none', 'none', 'rgba(0, 0, 0, 0)', true, true]);
+}
+
+async function checkStandaloneAnchors(session, workDir) {
+  const input = join(workDir, 'legacy.html');
+  const output = join(workDir, 'legacy-packed.html');
+  const choices = join(workDir, 'legacy-choices.json');
+  await writeFile(input, `<!doctype html><meta charset="utf-8"><script>
+    CSSStyleSheet.prototype.replaceSync = () => { throw Error('unsupported'); };
+  </script><style>#tab:not(:target){display:none}</style>
+  <div style="height:1400px"></div><div id="tab">target</div><div style="height:1200px"></div>`);
+  await writeFile(choices, JSON.stringify([{ id: 'd', label: '主题', options: [
+    { id: 'tab', label: '定位目标', anchor: '#tab' }, { id: 'missing', label: '不存在', anchor: 'missing' },
+  ] }]));
+  const pack = await runCliJson(['pack', '--input', input, '--choices', choices, '--out', output]);
+  assert.equal(pack.code, 0, pack.stdout);
+  await ab(session, ['open', pathToFileURL(output).href]);
+  await ab(session, ['set', 'viewport', '390', '844']);
+  await checkLegacyStage(session);
+  const result = await abEval(session, `(async () => {
+    const root = document.getElementById('wf-overlay-host').shadowRoot;
+    const open = () => root.querySelector('[data-wf-summary-btn]').click();
+    open();
+    const overflow = [...root.querySelectorAll('.wf-modal, .wf-modal-columns, .wf-modal-foot, .wf-dim-opt-row')]
+      .filter(el => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > innerWidth).map(el => el.className);
+    const links = root.querySelectorAll('.wf-dim-view-btn');
+    if (!links.length) return { overflow, links: [] };
+    const label = links[0].textContent;
+    links[0].click();
+    const box = root.querySelector('.wf-hover-box');
+    const target = document.getElementById('tab');
+    const deadline = performance.now() + 2500;
+    while (performance.now() < deadline && (box.hidden || Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) > 4
+      || Math.abs(target.getBoundingClientRect().top + target.offsetHeight / 2 - innerHeight / 2) > 4)) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    const toast = root.querySelector('.wf-toast').textContent;
+    const aligned = scrollY > 0 && !box.hidden && Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) < 4;
+    open();
+    root.querySelectorAll('.wf-dim-view-btn')[1].click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return { overflow, label, toast, aligned, hash: location.hash, missing: root.querySelector('.wf-toast').textContent };
+  })()`);
+  assert.deepEqual(result, { overflow: [], label: '定位查看 ↗', toast: '已定位到 #tab', aligned: true, hash: '#tab',
+    missing: '未在当前视图找到锚点「missing」，可能位于其他页签或弹窗内' });
+  // A short, vertically centered modal can shift when a pairing error makes the footer taller.
+  const [x, y] = await abEval(session, `(() => {
+    const root = document.getElementById('wf-overlay-host').shadowRoot;
+    root.querySelector('[data-wf-summary-btn]').click();
+    root.querySelector('[data-wf-pair-toggle]').click();
+    const input = root.querySelector('.wf-pair-row input');
+    input.value = 'http://127.0.0.1:23456#' + 'a'.repeat(32);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    window.fetch = () => new Promise(resolve => {
+      window.rejectPair = () => resolve(Response.json({ ok: false, code: 'unauthorized', message: '配对码无效，请重新配对。' }, { status: 401 }));
+    });
+    root.querySelector('.wf-pair-row button').click();
+    const rect = root.querySelector('[data-wf-choice-opt]').getBoundingClientRect();
+    return [rect.left + rect.width / 2, rect.top + rect.height / 2].map(Math.round);
+  })()`);
+  await ab(session, ['mouse', 'move', String(x), String(y)]);
+  await ab(session, ['mouse', 'down', 'left']);
+  const failed = await abEval(session, `(async () => {
+    const root = document.getElementById('wf-overlay-host').shadowRoot;
+    rejectPair();
+    const end = performance.now() + 1500;
+    while (!root.querySelector('.wf-inline-error') && performance.now() < end) await new Promise(requestAnimationFrame);
+    return !!root.querySelector('.wf-inline-error') && !!root.querySelector('[data-wf-download-json-btn]');
+  })()`);
+  await ab(session, ['mouse', 'up', 'left']);
+  assert.equal(failed, true);
+  assert.equal(await abEval(session, '__wf.getState().choiceAnswerCount'), 1, 'pair failure must not shift the pressed option away');
+  assert.deepEqual(await abErrors(session), []);
+  assert.deepEqual(await abConsoleErrors(session), []);
+  await ab(session, ['close']);
+  logStep('Standalone choice links', '390px fallback, :target centered and highlighted, missing anchor feedback');
+}
+
+async function checkChoiceNavigation(session, workDir) {
+  const input = join(workDir, 'anchors.html');
+  const output = join(workDir, 'anchors-compare.html');
+  const choices = join(workDir, 'anchors.json');
+  const key = 'a"b\\c';
+  await writeFile(input, `<!doctype html><meta charset="utf-8"><style>
+    #route:not(:target) { display:none }
+    section { height: 60px; margin: 1500px 0 }
+  </style><body>
+    <div id="normal">lower priority</div>
+    <div data-anchor="normal" hidden>hidden</div>
+    <section data-anchor="normal" id="detail">details</section>
+    <section id="route">route</section>
+    <section id="secret" hidden>secret</section>
+    <a id="link" name='a"b\\c'>name</a><div style="height:1200px"></div>
+  </body>`);
+  const options = [
+    { id: 'a', label: '甲', candidateId: 'A' },
+    { id: 'b', label: '乙', candidateId: 'B' },
+    { id: 'shared', label: '共用', candidateIds: ['B', 'A'], anchor: 'normal' },
+    { id: 'current', label: '路由', anchor: '#route' },
+    { id: 'missing', label: '缺失', candidateId: 'A', anchor: 'missing' },
+    { id: 'hidden', label: '隐藏', anchor: '#secret' },
+    { id: 'other', label: '其他' },
+    ...Array.from({ length: 12 }, (_, i) => ({ id: 'long' + i, label: 'LongLabel'.repeat(7), candidateIds: ['A', 'B'] })),
+  ];
+  await writeFile(choices, JSON.stringify([
+    { id: 'd', label: '布局', options },
+    { id: 'conditional', label: '乙详情', whenCandidate: 'B', options: [
+      { id: 'link', label: '链接', anchor: key }, { id: 'skip', label: '跳过' },
+    ] },
+  ]));
+  const pack = await runCliJson(['pack', '--candidate', `A:甲=${input}`, '--candidate', `B:乙=${input}`, '--choices', choices, '--out', output]);
+  assert.equal(pack.code, 0, pack.stdout);
+  await ab(session, ['open', pathToFileURL(output).href]);
+  await ab(session, ['set', 'viewport', '1440', '900']);
+  const page = (body) => abEval(session, `(async () => {
+    const root = document.getElementById('wf-overlay-host').shadowRoot;
+    const $ = (selector) => root.querySelector(selector);
+    const button = (label) => [...root.querySelectorAll('button')].find(b => b.textContent.trim() === label);
+    const state = () => window.__wf.getState();
+    const open = () => $('[data-wf-summary-btn]').click();
+    const close = () => $('[aria-label="关闭汇总卡"]').click();
+    const option = (id) => $('[data-wf-choice-opt="' + id + '"]');
+    const links = (id) => [...option(id).parentElement.querySelectorAll('.wf-dim-view-btn')];
+    const download = () => !!$('[data-wf-download-json-btn]');
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    ${body}
+  })()`);
+
+  const checkFooter = async (mode, expectDownload) => {
+    const geometry = await page(`
+      const modal = $('.wf-modal').getBoundingClientRect();
+      const foot = $('.wf-modal-foot').getBoundingClientRect();
+      const clipped = [...root.querySelectorAll('.wf-modal-foot button')].filter(b => {
+        const r = b.getBoundingClientRect();
+        return b.getClientRects().length && (r.top < Math.max(foot.top, modal.top, 0)
+          || r.bottom > Math.min(foot.bottom, modal.bottom, innerHeight));
+      }).map(b => b.textContent.trim());
+      return [clipped, !!$('[data-wf-download-json-btn]')?.checkVisibility()];
+    `);
+    assert.deepEqual(geometry, [[], expectDownload], '390×844 footer ' + mode);
+  };
+
+  // Hold only the response boundary. Use the real transport, modal and mouse event path.
+  await page(`
+    window.pending = [];
+    window.fetch = (url, init) => new Promise(resolve => {
+      const respond = (status, data) => new Promise((consumed) => {
+        const response = Response.json(data, { status });
+        const read = response.json.bind(response);
+        response.json = async () => {
+          const data = await read();
+          setTimeout(consumed, 0);
+          return data;
+        };
+        resolve(response);
+      });
+      if (!init.headers.Authorization) throw Error('missing authorization');
+      const unauthorized = { ok: false, code: 'unauthorized', message: '配对码无效，请重新配对。' };
+      if (url.endsWith('/batches') && init.method === 'POST') {
+        window.finishSubmit = status => respond(status, status === 201
+          ? { ok: true, batchId: 'batch-001', deduplicated: false }
+          : status === 401 ? unauthorized : { ok: false, code: 'internalError', message: '提交失败' });
+        return;
+      }
+      if (!url.endsWith('/health') || init.method !== 'GET') throw Error('unexpected request');
+      pending.push(ok => respond(ok ? 200 : 401, ok
+        ? { ok, sessionId: 'test', batchCount: 0, outLabel: 'feedback', expiresAt: new Date(Date.now()+60000).toISOString() }
+        : unauthorized));
+    });
+    window.pair = port => {
+      $('[data-wf-pair-toggle]').click();
+      const input = $('.wf-pair-row input');
+      input.value = 'http://127.0.0.1:' + port + '#' + 'a'.repeat(32);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      button('连接').click();
+    };
+    open();
+    pair(23456);
+    button('连接').click();
+  `);
+  const raceClick = async (selector, response, result, during = 'true', cancel = null) => {
+    const [x, y] = await page(`
+      const el = $(${JSON.stringify(selector)});
+      el.scrollIntoView({ block: 'nearest' });
+      const rect = el.getBoundingClientRect();
+      return [rect.left + rect.width / 2, rect.top + rect.height / 2].map(Math.round);
+    `);
+    await ab(session, ['mouse', 'move', String(x), String(y)]);
+    await ab(session, ['mouse', 'down', 'left']);
+    const retained = await page(`
+      const el = $(${JSON.stringify(selector)});
+      ${response}
+      await tick();
+      if (!el.isConnected || !(${during})) return false;
+      if (${JSON.stringify(cancel)}) {
+        window.dispatchEvent(new Event(${JSON.stringify(cancel)}));
+        await tick();
+        return !el.isConnected && download();
+      }
+      return true;
+    `);
+    await ab(session, ['mouse', 'up', 'left']);
+    assert.deepEqual([retained, await page('return ' + result)], [true, true], 'health response during real click on ' + selector);
+  };
+  await raceClick('[data-wf-choice-opt="d:a"]', 'await pending.pop()(true);', 'state().choiceAnswerCount === 1', "!!$('.wf-banner.is-ok') && !download()");
+  assert.deepEqual(await page(`
+    await pending.shift()(false);
+    await tick();
+    return [state().receiverConnected, state().transportKind, download(), !!button('离线导出 ▾')];
+  `), [true, 'direct-receiver-http', false, true]);
+  await page("button('刷新').click(); button('刷新').click();");
+  await raceClick('[data-wf-pref-cand="B"]', 'await pending.pop()(true);', 'state().preference.candidateIds[0] === "B"');
+  assert.equal(await page('await pending.shift()(false); await tick(); return state().receiverConnected;'), true);
+  await page("button('刷新').click();");
+  await raceClick('[data-wf-view-cand="A"]', 'await pending.shift()(true);', '!state().summaryOpen');
+  assert.equal(await page("return $('.wf-toast').textContent;"), '当前已在 方案 A · 甲');
+  assert.deepEqual(await page(`
+    open(); close(); await pending.shift()(false); await tick();
+    const offline = !state().receiverConnected && !state().summaryOpen;
+    open(); const exposed = download(); await pending.shift()(true); await tick();
+    return [offline, exposed, state().receiverConnected, download()];
+  `), [true, true, true, false]);
+  await ab(session, ['set', 'viewport', '390', '844']);
+  await checkFooter('online', false);
+  await page("button('离线导出 ▾').click()");
+  await checkFooter('expanded', true);
+  await page("button('离线导出 ▴').click()");
+  await ab(session, ['set', 'viewport', '1440', '900']);
+  await page("button('刷新').click()");
+  await raceClick('.wf-export-toggle', 'await pending.shift()(true);', 'download()');
+  await page("button('离线导出 ▴').click()");
+  for (const type of ['pointercancel', 'blur']) {
+    await page("button('刷新').click()");
+    await raceClick('.wf-export-toggle', 'await pending.shift()(false);', 'download()', '!download()', type);
+    await page('close(); open(); await pending.shift()(true);');
+  }
+  assert.deepEqual(await page(`
+    button('离线导出 ▾').click();
+    const expanded = download();
+    button('预览 Markdown').click();
+    const reset = !download();
+    button('收起预览').click();
+    button('离线导出 ▾').click();
+    close(); open(); await pending.shift()(true); await tick();
+    const closed = !download();
+    button('离线导出 ▾').click();
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw Error('permission denied'); } } });
+    $('[data-wf-copy-md-btn]').click(); await tick();
+    const warn = !!$('.wf-banner.is-warn') && !!$('.wf-md-preview') && !download();
+    button('收起预览').click();
+    button('刷新').click(); button('断开').click(); await pending.shift()(true); await tick();
+    return [expanded, reset, closed, warn, state().receiverConnected, download()];
+  `), [true, true, true, true, false, true]);
+  await page(`
+    const note = $('[data-wf-summary-note]');
+    note.value = 'review';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    pair(23456); await pending.shift()(true); await tick();
+  `);
+  assert.deepEqual(await page(`
+    const hadConnectedBanner = !!$('.wf-banner.is-ok');
+    button('刷新').click(); await pending.shift()(false); await tick();
+    const clearedOnDisconnect = !state().receiverConnected && !$('.wf-banner.is-ok');
+    close(); open(); await pending.shift()(true); await tick();
+    $('[data-wf-copy-md-btn]').click(); await tick();
+    button('刷新').click(); await pending.shift()(false); await tick();
+    const preservedOtherBanner = !state().receiverConnected && !!$('.wf-banner.is-warn');
+    button('收起预览').click();
+    close(); open(); await pending.shift()(true); await tick();
+    return [hadConnectedBanner, clearedOnDisconnect, preservedOtherBanner, state().receiverConnected];
+  `), [true, true, true, true], 'refresh disconnect must clear stale connected banner without clobbering unrelated banners');
+  for (const [index, status] of [401, 500, 201].entries()) {
+    assert.deepEqual(await page(`
+      $('[data-wf-submit-btn]').click();
+      button('断开').click();
+      pair(${23457 + index}); await pending.shift()(true);
+      const ready = () => state().receiverConnected && $('[data-wf-submit-btn]')?.disabled === false;
+      const before = ready();
+      await finishSubmit(${status}); await tick();
+      return [before, ready(), state().summaryOpen, download(), __wf.exportRaw().summaryNote];
+    `), [true, true, true, false, 'review'], 'stale submit after reconnect ' + status);
+  }
+  await page("button('断开').click()");
+  logStep('Summary health races', 'manual and refresh ordering, real option/preference/link/footer clicks, cancel/blur, stale POST, disconnect and export reset');
+
+  assert.deepEqual(await page(`
+    const labels = ['a','b','shared','current','other'].map(id => links('d:' + id).map(b => b.textContent));
+    return [...labels, links('conditional:link')[0].textContent];
+  `), [['当前 · 方案 A'], ['方案 B ↗'], ['方案 B ↗', '方案 A · 定位 ↗'], ['定位查看 ↗'], [], '方案 B ↗']);
+  assert.deepEqual(await page(`
+    const scroll = () => $('.wf-modal-columns').scrollTop;
+    $('.wf-modal-columns').scrollTop = 32;
+    const before = scroll();
+    option('d:shared').click();
+    const afterChoice = scroll();
+    $('[data-wf-pref-cand="A"]').click();
+    const afterPref = scroll();
+    $('[data-wf-pref-cand="B"]').click();
+    return [before, afterChoice, afterPref];
+  `), [32, 32, 32]);
+  const payloadOption = await page("return __wf.exportRaw().choices[0].options[2]");
+  assert.deepEqual(payloadOption, { ...options[2], candidateId: null });
+  for (const [width, height] of [[1440, 900], [860, 900], [390, 844]]) {
+    await ab(session, ['set', 'viewport', String(width), String(height)]);
+    assert.deepEqual(await page(`
+      return [...root.querySelectorAll('.wf-modal, .wf-modal-columns, .wf-modal-col, .wf-dim-opt-row, .wf-dim-opt-actions, .wf-modal-foot')]
+        .filter(el => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > innerWidth)
+        .map(el => el.className);
+    `), [], 'horizontal overflow at ' + width);
+  }
+  await checkFooter('offline', true);
+  const jump = async (id, index, candidate, toast, target = null) => {
+    const result = await page(`
+      if (!state().summaryOpen) open();
+      links('${id}')[${index}].click();
+      const win = frames[${candidate === 'B' ? 1 : 0}];
+      const doc = win.document;
+      const target = doc.getElementById('${target}');
+      const end = performance.now() + 2500;
+      let match = false;
+      do {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (!target) match = true;
+        else {
+          const box = doc.getElementById('wf-overlay-host').shadowRoot.querySelector('.wf-hover-box');
+          const rect = target.getBoundingClientRect();
+          match = !box.hidden && Math.abs(rect.top - box.getBoundingClientRect().top) < 4
+            && Math.abs(rect.top + rect.height / 2 - win.innerHeight / 2) < 5 && win.scrollY > 0;
+        }
+      } while ((!match || $('.wf-toast').hidden) && performance.now() < end);
+      return [state().activeCandidateId, state().summaryOpen, $('.wf-toast').textContent, match, win.location.hash];
+    `);
+    assert.deepEqual(result.slice(0, 4), [candidate, false, toast, true], id + ': ' + JSON.stringify(result));
+    return result[4];
+  };
+  await jump('d:b', 0, 'B', '已切换至 方案 B · 乙');
+  await jump('d:shared', 1, 'A', '已切换至 方案 A · 已定位到 normal', 'detail');
+  assert.equal(await jump('d:current', 0, 'A', '已在 方案 A · 已定位到 #route', 'route'), '#route');
+  await jump('conditional:link', 0, 'B', '已切换至 方案 B · 已定位到 ' + key, 'link');
+  await jump('d:missing', 0, 'A', '已切换至 方案 A（未在当前视图找到锚点「missing」，可能位于其他页签或弹窗内）');
+  await jump('d:hidden', 0, 'A', '未在当前视图找到锚点「#secret」，可能位于其他页签或弹窗内');
+  // Hold the Hash recheck until the superseding action (or timeout) has completed.
+  for (const action of ['switch', 'tool', 'timeout']) {
+    const result = await page(`
+      const win = frames[0];
+      const box = win.document.getElementById('wf-overlay-host').shadowRoot.querySelector('.wf-hover-box');
+      const scroll = win.Element.prototype.scrollIntoView;
+      const calls = [];
+      win.Element.prototype.scrollIntoView = function(...args) {
+        calls.push(this.id);
+        return scroll.apply(this, args);
+      };
+      win.location.hash = '';
+      await tick();
+      const raf = win.requestAnimationFrame;
+      const held = [];
+      win.requestAnimationFrame = fn => held.push(fn);
+      const view = (id, index = 0) => { open(); links('d:' + id)[index].click(); };
+      const waitFor = async predicate => {
+        const end = performance.now() + 3000;
+        while (!predicate() && performance.now() < end) await new Promise(requestAnimationFrame);
+        if (!predicate()) throw Error('anchor race timed out: ' + predicate);
+      };
+      view('current');
+      await waitFor(() => held.length && win.location.hash === '#route');
+      await tick();
+      win.requestAnimationFrame = raf;
+      if ('${action}' === 'switch') {
+        view('shared');
+        await waitFor(() => state().activeCandidateId === 'B' && !$('.wf-toast').hidden);
+        view('shared', 1);
+        await waitFor(() => calls.includes('detail') && !box.hidden);
+      } else if ('${action}' === 'tool') {
+        $('[data-wf-tool=element]').click();
+        await waitFor(() => !box.getRootNode().querySelector('.wf-capture-mask').hidden);
+      } else {
+        await waitFor(() => !$('.wf-toast').hidden && $('.wf-toast').textContent.includes('未在当前视图找到锚点'));
+      }
+      for (const resume of held) resume(performance.now());
+      await tick();
+      win.Element.prototype.scrollIntoView = scroll;
+      return [calls, box.hidden];
+    `);
+    assert.deepEqual(result, action === 'switch' ? [['detail'], false] : [[], true], 'stale Hash recheck after ' + action);
+    if (action === 'tool') await page("$('[data-wf-tool=element]').click()");
+  }
+  assert.deepEqual(await abErrors(session), []);
+  assert.deepEqual(await abConsoleErrors(session), []);
+  await ab(session, ['close']);
+  logStep('Choice links', 'shared and conditional candidates, escaped names, :target, hidden/missing/stale anchors, scroll retention, 1440/860/390px and footer bounds');
+}
+
+async function systemExports() {
+  try {
+    return (await readdir(join(homedir(), 'Downloads'))).filter((name) => /^web-feedback-.*\.json$/.test(name));
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function readDownload(dir) {
+  const deadline = Date.now() + 10_000;
+  do {
+    const names = await readdir(dir);
+    const file = names.find((name) => /^web-feedback-.*\.json$/.test(name));
+    if (file && !names.some((name) => name.endsWith('.crdownload'))) {
+      return JSON.parse(await readFile(join(dir, file), 'utf8'));
+    }
+    await delay(50);
+  } while (Date.now() < deadline);
+  assert.fail('10 MiB export did not finish in the isolated download directory');
+}
+
 async function main() {
+  const existingExports = new Set(await systemExports());
   const runId = randomUUID().slice(0, 8);
   const workDir = await mkdtemp(join(await realpath(tmpdir()), `wf-browser-smoke-${runId}-`));
+  const downloads = join(workDir, 'downloads');
   const sessions = [];
   const receivers = [];
   const servers = [];
@@ -138,9 +896,14 @@ async function main() {
   };
 
   try {
-    // -------------------------------------------------------------------------
+    await mkdir(downloads);
+    process.env.AGENT_BROWSER_DOWNLOAD_PATH = downloads;
+    await checkStandaloneAnchors(newSession('anchor-single'), workDir);
+    await checkChoiceNavigation(newSession('anchors'), workDir);
+    await checkTopLayer(newSession('layer'), workDir, false);
+    await checkTopLayer(newSession('layer-compare'), workDir, true);
+
     // Setup local HTTP fixture servers (primary origin + cross-origin iframe)
-    // -------------------------------------------------------------------------
     const crossOriginServer = await listenServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
@@ -1071,6 +1834,8 @@ async function main() {
       const lockToast = root.querySelector('.wf-toast')?.textContent || '';
       // Reopen summary modal -> locked state preserved & download JSON still works
       root.querySelector('[data-wf-summary-btn="1"]').click();
+      if (root.querySelector('[data-wf-download-json-btn="1"]')) throw Error('pull mode exposed download before disclosure');
+      [...root.querySelectorAll('button')].find(b => b.textContent === '离线导出 ▾').click();
       root.querySelector('[data-wf-download-json-btn="1"]').click();
       await new Promise((r) => setTimeout(r, 80));
       const dlBanner = root.querySelector('.wf-banner')?.textContent || '';
@@ -1086,6 +1851,10 @@ async function main() {
     assert.ok(exact10Check.dlBanner.includes('已下载'), `exact 10 MiB download failed: ${exact10Check.dlBanner}`);
     assert.equal(exact10Check.dlModalStayedOpen, true, 'offline download JSON must keep summary modal open');
     const exact10Raw = await ab(sImgEdge, ['eval', 'window.__wf.exportRaw()']);
+    const downloaded = await readDownload(downloads);
+    assert.equal(Buffer.from(downloaded.annotations[0].attachments[0].dataBase64, 'base64').length, 10 * 1024 * 1024);
+    assert.deepEqual(downloaded, JSON.parse(exact10Raw));
+    logStep('Scenario 6B download', 'isolated JSON matches locked payload, 10485760 attachment bytes');
     const exact10Ingest = await runCliJson(['ingest', '--out', join(workDir, 'fb-10mib'), '--stdin'], exact10Raw);
     assert.equal(exact10Ingest.code, 0, exact10Ingest.stdout + exact10Ingest.stderr);
     assert.equal(exact10Ingest.receipt.attachmentCount, 1);
@@ -1565,6 +2334,47 @@ async function main() {
     assert.ok(mdPreview.includes('\\*\\*literal\\*\\*'), 'markdown emphasis must be escaped');
     assert.ok(mdPreview.includes('\\[label\\]\\(javascript\\:alert\\(1\\)\\)'), 'markdown links must be escaped');
 
+    // The background message boundary mirrors extension/background.js. A late health
+    // result may not re-enable submission after the newer submit was rejected.
+    const extension = newSession('extension-health');
+    await ab(extension, ['open', `${primaryServer.origin}/dirty-form`]);
+    await abEval(extension, `(() => {
+      window.__WF_BOOTSTRAP__ = { mode: 'standalone', source: 'chrome-extension' };
+      window.healthReplies = [];
+      chrome.runtime = { sendMessage(msg, reply) {
+        if (msg.type === 'wf:health') {
+          healthReplies.push(() => reply({ ok: true, paired: true, connected: true, batchCount: 0,
+            expiresAt: '2099-01-01T00:00:00.000Z', outLabel: 'feedback' }));
+        } else if (msg.type === 'wf:submit') {
+          reply({ ok: false, code: 'unauthorized', message: '配对令牌无效或已过期，请在扩展弹窗重新配对' });
+        }
+      } };
+    })()`);
+    await ab(extension, ['eval', '--stdin'], { stdin: overlaySource });
+    assert.deepEqual(await abEval(extension, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+      root.querySelector('[data-wf-summary-btn]').click();
+      root.querySelector('[aria-label="关闭汇总卡"]').click();
+      healthReplies.shift()();
+      await tick();
+      root.querySelector('[data-wf-summary-btn]').click();
+      const connected = __wf.getState().receiverConnected && !root.querySelector('[data-wf-download-json-btn]');
+      const note = root.querySelector('[data-wf-summary-note]');
+      note.value = 'retry';
+      note.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-submit-btn]').click();
+      await tick();
+      healthReplies.shift()();
+      await tick();
+      return [connected, __wf.getState().receiverConnected, !!root.querySelector('.wf-banner.is-error'),
+        !!root.querySelector('[data-wf-download-json-btn]'), __wf.exportRaw().summaryNote];
+    })()`), [true, false, true, true, 'retry']);
+    assert.deepEqual(await abErrors(extension), []);
+    assert.deepEqual(await abConsoleErrors(extension), []);
+    await ab(extension, ['close']);
+    logStep('Extension health', 'connected export collapsed, unauthorized submit preserved draft and invalidated pending health');
+
     const sFallback = newSession('fallback-css');
     await ab(sFallback, ['open', `${primaryServer.origin}/dirty-form`]);
     await abEval(sFallback, `(() => {
@@ -1572,6 +2382,13 @@ async function main() {
       return true;
     })()`);
     await ab(sFallback, ['eval', '--stdin'], { stdin: overlaySource });
+    await checkLegacyStage(sFallback);
+    const noPopover = newSession('no-popover');
+    await ab(noPopover, ['open', `${primaryServer.origin}/dirty-form`]);
+    await abEval(noPopover, 'delete HTMLElement.prototype.showPopover');
+    await ab(noPopover, ['eval', '--stdin'], { stdin: overlaySource });
+    await checkLegacyStage(noPopover);
+    await ab(noPopover, ['close']);
     const fbCheck = await abEval(sFallback, `(() => {
       const root = document.getElementById('wf-overlay-host').shadowRoot;
       const dock = root.querySelector('.wf-dock');
@@ -1762,8 +2579,9 @@ async function main() {
       await new Promise((r) => setTimeout(r, 200));
       const kAfterSessionConflict = window.__wf.getState().idempotencyKey;
       const errBanner = root.querySelector('.wf-modal .wf-banner.is-error')?.textContent || '';
-      return { k0, kAfterSessionConflict, errBanner };
+      return { k0, kAfterSessionConflict, errBanner, download: !!root.querySelector('[data-wf-download-json-btn]') };
     })()`);
+    assert.equal(keyBefore409.download, true, 'delivery errors must expose offline export while connected');
     assert.equal(keyBefore409.kAfterSessionConflict, keyBefore409.k0, 'HTTP 409 sessionConflict must NOT rotate idempotencyKey');
     assert.ok(keyBefore409.errBanner.includes('冲突'), `expected error banner: ${keyBefore409.errBanner}`);
 
@@ -1818,6 +2636,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 80));
       const modal = root.querySelector('.wf-modal');
       const modalText = modal.textContent;
+      if (!modalText.includes('离线导出 ▾') || modal.querySelector('[data-wf-download-json-btn]')) throw Error('served preview must collapse export');
       const sectionOrder = Array.from(modal.querySelectorAll('.wf-section-title')).map((el) => el.textContent.trim());
       const prefChips = Array.from(modal.querySelectorAll('.wf-pref-chip')).map((b) => b.textContent.trim());
       const emptyText = modal.querySelector('.wf-empty')?.textContent?.trim() || '';
@@ -3236,7 +4055,8 @@ async function main() {
       maskA.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: pExp.x, clientY: pExp.y, button: 0, pointerId: 5 }));
       maskA.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: pFil.x, clientY: pFil.y, button: 0, pointerId: 5 }));
       maskA.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: pFil.x, clientY: pFil.y, button: 0, pointerId: 5 }));
-      await new Promise((r) => setTimeout(r, 80));
+      // The SVG preview is rendered on the candidate's next animation frame.
+      await new Promise((resolve) => frameA.contentWindow.requestAnimationFrame(resolve));
 
       const moveCardOpen = Boolean(rootA.querySelector('[data-wf-move-card="1"]'));
       const moveSvgPaths = rootA.querySelectorAll('[data-wf-move-path="1"]').length;
@@ -3432,14 +4252,19 @@ async function main() {
 
     logStep('Scenario 10: Wave 4 style/text tweaks (strict CSP + open Shadow + safe text + hidden rescue + compareOriginal + replay guard) & zero-DOM move intent', 'all checks green with 0 DOM mutations and 0 errors');
   } finally {
-    // Clean up all receivers first
+    const receiverErrors = [];
+    // Keep cleaning the browser sandbox even if a receiver fails to stop.
     for (const rx of receivers) {
       try {
         await runCliJson(['receiver', 'stop', '--out', rx.outDir]);
       } catch {
         // Best effort before PID verification
       }
-      await waitForExit(rx.pid);
+      try {
+        await waitForExit(rx.pid);
+      } catch (error) {
+        receiverErrors.push(error);
+      }
     }
     // Close all agent-browser sessions created by this smoke script
     for (const s of sessions) {
@@ -3458,6 +4283,9 @@ async function main() {
       }
     }
     await rm(workDir, { recursive: true, force: true });
+    assert.deepEqual((await systemExports()).filter((name) => !existingExports.has(name)), []);
+    logStep('Download isolation', '0 new web-feedback-*.json in ~/Downloads');
+    if (receiverErrors.length) throw new AggregateError(receiverErrors, 'Receiver cleanup failed');
   }
 
   // Final leak check: wait briefly for async daemon socket teardown, then verify zero lingering sessions
@@ -3465,6 +4293,7 @@ async function main() {
   const leakDeadline = Date.now() + 3000;
   while (Date.now() < leakDeadline) {
     const sessionList = await runProcess('agent-browser', ['session', 'list']);
+    assert.equal(sessionList.code, 0, sessionList.stderr);
     leaked = sessions.filter((name) => sessionList.stdout.includes(name));
     if (leaked.length === 0) break;
     await delay(100);

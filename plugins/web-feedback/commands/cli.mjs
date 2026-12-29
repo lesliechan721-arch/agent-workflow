@@ -63,7 +63,7 @@ const HELP = {
       '--candidate "<ID>:<Label>=<file>"：独立候选（至少 2 次；ID 唯一且不含 : 或 =）',
       '--out <file>：输出 HTML 路径（必填）',
       '--selection-mode single|multi：多候选偏好选择模式（默认 single）',
-      '--choices <file>：可选扁平细项偏好 JSON 文件（非空数组，项为 { id, label, mode?, whenCandidate?, options: [{ id, label, candidateId? }] }；支持单页与多候选）',
+      '--choices <file>：可选扁平细项偏好 JSON 文件（非空数组，项为 { id, label, mode?, whenCandidate?, options: [{ id, label, candidateId?, candidateIds?, anchor? }] }；多候选用 candidateId 或 candidateIds 互斥绑定一个或多个方案，单页与多候选均可用 anchor 定位区块（如 #details））',
       '--revision <id>：可选修订标识（如 r1）',
       '--title <text>：可选页面标题',
       '--json：输出 JSON 回执',

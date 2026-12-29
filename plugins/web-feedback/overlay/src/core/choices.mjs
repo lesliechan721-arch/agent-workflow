@@ -1,3 +1,17 @@
+import { normalizeAnchor } from './anchor.mjs';
+
+export function getOptionCandidateIds(opt) {
+  return opt.candidateIds ?? (opt.candidateId == null ? [] : [opt.candidateId]);
+}
+
+export function serializeChoiceOption(opt) {
+  const ids = getOptionCandidateIds(opt);
+  const option = { id: opt.id, label: opt.label, candidateId: ids.length === 1 ? ids[0] : null };
+  if (ids.length > 1) option.candidateIds = ids.slice();
+  if (opt.anchor != null) option.anchor = opt.anchor;
+  return option;
+}
+
 export function normalizeClientChoices(rawChoices, candidates) {
   if (!Array.isArray(rawChoices) || rawChoices.length === 0) return null;
   const validCandIds = Array.isArray(candidates) && candidates.length >= 2
@@ -22,10 +36,15 @@ export function normalizeClientChoices(rawChoices, candidates) {
       const optId = typeof opt.id === 'string' ? opt.id.trim() : '';
       const optLabel = typeof opt.label === 'string' ? opt.label.trim() : '';
       if (!optId || !optLabel || seenOpts.has(optId)) continue;
-      const rawCid = typeof opt.candidateId === 'string' && opt.candidateId.trim() ? opt.candidateId.trim() : null;
-      const candidateId = rawCid && validCandIds && validCandIds.has(rawCid) ? rawCid : null;
+      if (opt.candidateId != null && opt.candidateIds != null) continue;
+      const ids = getOptionCandidateIds(opt);
+      if (!Array.isArray(ids) || (opt.candidateIds != null && !ids.length) || ids.length > (validCandIds?.size ?? 0)) continue;
+      const candidateIds = ids.map((cid) => typeof cid === 'string' ? cid.trim() : '');
+      if (new Set(candidateIds).size !== ids.length || candidateIds.some((cid) => !cid || !validCandIds.has(cid))) continue;
+      const anchor = normalizeAnchor(opt.anchor)?.anchor;
+      if (opt.anchor != null && !anchor) continue;
       seenOpts.add(optId);
-      options.push({ id: optId, label: optLabel, candidateId });
+      options.push(serializeChoiceOption({ id: optId, label: optLabel, candidateIds, anchor }));
     }
     if (options.length < 2) continue;
     seenDims.add(id);
@@ -41,7 +60,11 @@ export function choicesSignature(choices) {
       encodeURIComponent(dim.id),
       dim.mode,
       encodeURIComponent(dim.whenCandidate || ''),
-      dim.options.map((o) => `${encodeURIComponent(o.id)}:${encodeURIComponent(o.candidateId || '')}`).join(','),
+      dim.options.map((opt) => {
+        const base = `${encodeURIComponent(opt.id)}:${encodeURIComponent(opt.candidateId || '')}`;
+        if (!opt.candidateIds && !opt.anchor) return base;
+        return base + ':' + encodeURIComponent(JSON.stringify([opt.candidateIds, opt.anchor]));
+      }).join(','),
     ].join('|'))
     .join(';');
 }
@@ -172,15 +195,4 @@ export function hasAnyChoiceDraft(draftsByDim) {
     const entry = draftsByDim[key];
     return Boolean(entry && entry.status && entry.status !== 'unanswered');
   });
-}
-
-export function formatChoiceAnswerSummary(dim, answer) {
-  if (!answer || answer.status === 'unanswered') return '未选';
-  if (answer.status === 'deferred') return '暂不选';
-  if (answer.status === 'none_fit') return '都不合适';
-  if (answer.status === 'preferred') {
-    const optMap = new Map((dim?.options || []).map((opt) => [opt.id, opt.label]));
-    return (answer.optionIds || []).map((id) => optMap.get(id) || id).join(' + ');
-  }
-  return '未选';
 }

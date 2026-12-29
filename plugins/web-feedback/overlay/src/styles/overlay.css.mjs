@@ -9,6 +9,11 @@ export function setUseConstructableStyles(value) {
 }
 
 export const FALLBACK_STYLES = {
+  'wf-stage': {
+    position: 'fixed', inset: '0', display: 'block', width: '100%', height: '100%',
+    maxWidth: 'none', maxHeight: 'none', margin: '0', padding: '0', border: '0', outline: 'none',
+    background: 'transparent', color: 'inherit', overflow: 'visible', pointerEvents: 'none',
+  },
   'wf-dock': {
     position: 'fixed', bottom: '18px', left: '50%', transform: 'translateX(-50%)',
     background: '#18181b', color: '#fafafa', border: '1px solid rgba(255,255,255,0.14)',
@@ -131,7 +136,32 @@ export const FALLBACK_STYLES = {
     width: '680px', maxWidth: '100%', maxHeight: 'min(90vh, 840px)',
     display: 'flex', flexDirection: 'column', overflow: 'hidden'
   },
+  'is-dual-col': { width: 'min(940px, calc(100vw - 24px))' },
+  'wf-modal-columns': {
+    display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(420px, 100%), 1fr))',
+    overflowY: 'auto', minHeight: '0', flex: '1', overflowWrap: 'anywhere'
+  },
+  'wf-modal-col': { minWidth: '0', padding: '12px', display: 'flex', flexDirection: 'column', gap: '12px' },
+  'wf-dim-card': { padding: '10px', border: '1px solid #e4e4e7', borderRadius: '8px', marginBottom: '10px' },
+  'wf-dim-title': { margin: '0 0 6px' },
+  'wf-dim-opt-row': { display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' },
+  'wf-dim-opt-btn': {
+    flex: '1', minWidth: '0', minHeight: '29px', textAlign: 'left', fontSize: '12px', padding: '4px 7px',
+    overflowWrap: 'anywhere', background: '#fafafa', border: '1px solid #e4e4e7', borderRadius: '6px', cursor: 'pointer'
+  },
+  'wf-dim-opt-actions': { display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '4px', maxWidth: '64%' },
+  'wf-dim-view-btn': {
+    maxWidth: '100%', overflowWrap: 'anywhere', border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8',
+    padding: '4px 7px', borderRadius: '16px', fontSize: '11px', cursor: 'pointer'
+  },
+  'is-current': { background: '#dbeafe', borderColor: '#93c5fd', color: '#1e40af' },
+  'wf-export-toggle': { color: '#52525b', background: 'transparent' },
+  'wf-export-panel': {
+    display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px',
+    padding: '8px 10px', background: '#fff', border: '1px solid #e4e4e7', borderRadius: '8px'
+  },
   'wf-modal-head': {
+    flexShrink: '0',
     padding: '12px 18px', borderBottom: '1px solid #e4e4e7', display: 'flex',
     alignItems: 'center', justifyContent: 'space-between', gap: '12px', background: '#fafafa', flexWrap: 'wrap'
   },
@@ -145,6 +175,8 @@ export const FALLBACK_STYLES = {
     padding: '14px 18px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px', flex: '1', minHeight: '0'
   },
   'wf-modal-foot': {
+    flexShrink: '0',
+    maxHeight: '52vh', overflowY: 'auto', overflowWrap: 'anywhere',
     padding: '12px 18px', borderTop: '1px solid #e4e4e7', background: '#fafafa',
     display: 'flex', flexDirection: 'column', gap: '10px'
   },
@@ -462,6 +494,12 @@ export const OVERLAY_CSS = `
     color: #18181b;
     -webkit-font-smoothing: antialiased;
   }
+  .wf-stage {
+    position: fixed; inset: 0; display: block; width: 100%; height: 100%;
+    max-width: none; max-height: none; margin: 0; padding: 0; border: 0; outline: none;
+    background: transparent; color: inherit; overflow: visible; pointer-events: none;
+  }
+  .wf-stage::backdrop { background: transparent; pointer-events: none; }
   button, input, textarea {
     font-family: inherit;
     font-size: inherit;
@@ -1263,6 +1301,7 @@ export const OVERLAY_CSS = `
   .wf-modal-columns {
     display: grid;
     grid-template-columns: 1.09fr 1fr;
+    overflow-wrap: anywhere;
     overflow-y: auto;
     overscroll-behavior: contain;
     flex: 1;
@@ -1346,6 +1385,7 @@ export const OVERLAY_CSS = `
     min-width: 0;
   }
   .wf-dim-opt-btn {
+    overflow-wrap: anywhere;
     flex: 1;
     min-width: 0;
     min-height: 29px;
@@ -1386,18 +1426,30 @@ export const OVERLAY_CSS = `
     opacity: 0.5;
     cursor: not-allowed;
   }
+  .wf-dim-opt-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 64%;
+    gap: 4px;
+  }
   .wf-dim-view-btn {
     font-size: 11px;
     font-weight: 600;
-    color: #2563eb;
-    padding: 3px 6px;
-    border-radius: 5px;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .wf-dim-view-btn:hover {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    color: #1d4ed8;
     background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    padding: 4px 7px;
+    border-radius: 16px;
   }
+  .wf-dim-view-btn.is-current {
+    background: #dbeafe;
+    color: #1e40af;
+    border-color: #93c5fd;
+  }
+  .wf-dim-view-btn:hover { border-color: #2563eb; }
   .wf-dim-neutral {
     display: flex;
     align-items: center;
@@ -1434,6 +1486,7 @@ export const OVERLAY_CSS = `
     }
   }
   .wf-modal-head {
+    flex-shrink: 0;
     padding: 12px 18px;
     border-bottom: 1px solid #e4e4e7;
     display: flex;
@@ -1461,7 +1514,26 @@ export const OVERLAY_CSS = `
     color: #52525b;
     letter-spacing: 0.01em;
   }
+  .wf-export-toggle {
+    background: transparent;
+    color: #52525b;
+  }
+  .wf-export-panel {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+    background: #fff;
+    border: 1px solid #e4e4e7;
+    border-radius: 8px;
+  }
   .wf-modal-foot {
+    flex-shrink: 0;
+    max-height: 52vh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
     padding: 12px 18px;
     border-top: 1px solid #e4e4e7;
     background: #fafafa;
