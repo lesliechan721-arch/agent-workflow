@@ -932,7 +932,8 @@ it('expands simulator presets independently of the judge and accepts built-in AC
       .toThrowError(expect.objectContaining({ code: 'unknownPreset', exit: 2, message: expect.stringMatching(/"codex-std".*--config/u) }));
     expect(() => parsePlan({ ...base, targets: [{ ref: 'secret=token value' }] }))
       .toThrowError(expect.objectContaining({ code: 'unknownPreset', exit: 2, message: expect.not.stringContaining('secret=token') }));
-    expect(() => parsePlan({ ...base, targets: [{ ref: 'ghp_123456789012345678901234567890123456' }] }))
+    const syntheticToken = 'ghp_' + '123456789012345678901234567890123456';
+    expect(() => parsePlan({ ...base, targets: [{ ref: syntheticToken }] }))
       .toThrowError(expect.objectContaining({ code: 'unknownPreset', exit: 2, message: expect.not.stringContaining('ghp_') }));
     for (const userSimulator of ['', { driver: 'pi', model: '-bad' }, { driver: 'acp', acpPreset: 'unknown' }])
       expect(() => parsePlan({ ...base, userSimulator }, { userConfig })).toThrow();

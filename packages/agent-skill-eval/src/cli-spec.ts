@@ -111,6 +111,9 @@ export const EXIT_CODES: Readonly<Record<string, string>> = Object.freeze({
 export const RUNS_CLEAN_CAUTION =
   'runs clean defaults to 14d. Do not run it while a cross-run compare uses an explicit --out outside the cache root.';
 
+const PLAN_SUBJECT_BRANCHES =
+  'variants[].subject: { kind: "none" } | { kind: "skill-dirs", dirs, targetSkill? } | { kind: "aw-plugins", plugins, scope?, targetSkill?, ablateSkills?, runtimeMode?, workspaceRoot? }';
+
 const PLAN_INPUT_SHAPE = {
   schemaVersion: 'aw.eval-plan.v1',
   required: ['schemaVersion', 'suite', 'trials', 'variants'],
@@ -129,7 +132,7 @@ const PLAN_INPUT_SHAPE = {
     grader: { defaultJudge: 'judge-preset-or-agent-object' },
   },
   notes: [
-    'variants[].subject.kind: "none" | "skill-dirs" | "aw-plugins".',
+    `${PLAN_SUBJECT_BRANCHES}.`,
     'targets[] supports preset refs ({ ref, judge? }) or inline objects ({ id, materializationPlatform, agent, isolation?, judge? }); use targets[].judge for per-target cross-judging; agent must be an object, not a CLI string.',
     'Do not combine targets[] with targetTier, or cells[] with targetTier/--target/--tier.',
     'Optional top-level keys: targetTier, cells, filter ({ caseKeys?, splits?, tags? }), metrics ({ primary?: "itt"|"valid", baselineVariant? }), concurrency, timeoutMs, failFastConsecutiveErrors, userSimulator.',
@@ -746,7 +749,7 @@ function formatInputShapeSummary(command: string, shape: Record<string, unknown>
   if (schema === 'aw.eval-plan.v1') {
     return [
       summaryLine,
-      `  variants[].subject: { kind: "none" } | { kind: "skill-dirs", dirs, targetSkill? } | { kind: "aw-plugins", plugins, scope?, targetSkill?, ablateSkills?, runtimeMode?, workspaceRoot? } (full skeleton: "${command} --help --json").`,
+      `  ${PLAN_SUBJECT_BRANCHES} (full skeleton: "${command} --help --json").`,
     ];
   }
   return [summaryLine, `  Full JSON skeleton: run "${command} --help --json".`];
