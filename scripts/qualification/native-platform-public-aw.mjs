@@ -6,7 +6,7 @@ import { clients, sha256, fixedClientVersion } from './native-platform-runtime.m
 import { readCopilotSkills } from './native-platform-copilot-skills.mjs';
 import { assertPublicStatus, expectedOpenCodeObservation, publicFixtureVersion, readPublicNativeState, readPublicRemovedNativeScope, readDynamicConsumerContent, writeGrokFixtureFolderDecisions } from './native-platform-public-state.mjs';
 import { preparePublicOpenCodeObservation, capturePublicOpenCodePublication, readPublicOpenCodeSkills } from './native-platform-opencode-public.mjs';
-import { addOfficialCatalog, qualifyShippedGitInstall } from './native-platform-shipped-git.mjs';
+import { addOfficialCatalog, qualifyShippedStaticInstall } from './native-platform-shipped-static.mjs';
 import { runComponentSuites } from './native-platform-public-components.mjs';
 import { qualifyPiAgentPermission, qualifyPublicPlatformCases } from './native-platform-public-cases.mjs';
 
@@ -624,9 +624,9 @@ async function qualifyPublicLifecycle(ctx, preparedEntry) {
   // Grok User authorizes each source separately. Its existing single-package
   // trust probe already exercises the manual policy on that authorized source.
   if (ctx.scope === 'user' && ctx.platform !== 'grok') {
-    await ctx.check('public-shipped-git-toolkit-install', async () => {
+    await ctx.check('public-shipped-static-plugin-install', async () => {
       await addOfficialCatalog(ctx);
-      return qualifyShippedGitInstall(ctx);
+      return qualifyShippedStaticInstall(ctx);
     });
   }
   if (ctx.platform === 'codex' && ctx.scope === 'user') {

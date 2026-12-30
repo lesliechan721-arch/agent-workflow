@@ -1,6 +1,6 @@
 # Dev Workflow
 
-把方案调研、开发设计、切片多代理实现、故障定位、重构简化、性能优化、分层审查、真实验证与复盘交接整合在一套可组合的开发工作流里：既可以通过手动入口按阶段或一站式推进，也可以按场景直接触发单项工程与验证能力。
+把方案调研、开发设计、切片多代理实现、故障定位、重构简化、性能优化、分层审查、真实验证、受控 PR 交付与复盘交接整合在一套可组合的开发工作流里：既可以通过手动入口按阶段或一站式推进，也可以按场景直接触发单项工程与验证能力。
 
 ## 安装
 
@@ -25,7 +25,7 @@ aw plugin install dev-workflow --scope user
 
 ## 包含的 Skill
 
-### 显式手动入口（9 个）
+### 显式手动入口（10 个）
 
 仅由用户显式调用（Codex 关闭隐式触发，Claude Code 关闭模型自触发；`generic` 仅在 `metadata` 记录手动调用意图），不会被其他工作流自动拉起：
 
@@ -38,6 +38,7 @@ aw plugin install dev-workflow --scope user
 | [`dev-retro`](skills/dev-retro/README.md) | 与 `dev-workflow` 共用权威复盘方法与完整工程判据的快捷入口：排查 7 类环境摩擦与重复错，高风险提案前置独立复核后输出分层行动分桶提案，获批再硬化仓库或改本仓一手 Skill |
 | [`dev-guard-author`](skills/dev-guard-author/README.md) | 为历史仓或演进中项目建设并维护原生静态门禁、自缩减棘轮、带过期/移除条件的行内特例与 CI 接线；维护期巡检传感器钝化、特例健康度与验证/文档漂移线索（只探不代劳） |
 | [`dev-handoff`](skills/dev-handoff/README.md) | 把当前会话浓缩为含时间戳漂移警示、`Suggested Skills`、产物路径指针与 `<REDACTED>` 脱敏的便携交接单，默认写入系统临时目录（`$TMPDIR` / `%TEMP%`） |
+| [`dev-pr`](skills/dev-pr/README.md) | 只读预检分支、基线、远端实时同步态与已有 open PR，展示完整预览并暂停确认；获批后再按需普通推送并创建（默认 ready）或更新远端 PR（已有 PR 保持原状态，禁强推与默认主分支，离线降级本地草稿） |
 | [`dev-verify-author`](skills/dev-verify-author/README.md) | 为项目创建或维护可冷启动复跑的运行验证 Skill（五段闭环、可执行脚本与用户视角功能地图） |
 | [`dev-formal-verify-author`](skills/dev-formal-verify-author/README.md) | 为并发交错、锁租约、乱序状态机或安全解析器等高危代码创建或维护形式化验证 Skill 与同步基准 |
 
@@ -81,6 +82,10 @@ aw plugin install dev-workflow --scope user
 ```
 
 ```text
+使用 $dev-pr 预览并创建面向 main 的 PR，确认前不要推送。
+```
+
+```text
 审查当前分支相对 main 的改动与隐蔽影响面；如果触及并发锁或持久格式，直接做实测压测。
 ```
 
@@ -99,7 +104,7 @@ aw plugin install dev-workflow --scope user
 ## 边界
 
 - **只读与设计硬边界**：`dev-research` 默认零写入对话直答，不进入 `spec.md` 仪式；`dev-design` 严格停在写代码之前；`dev-workflow` 的积压分诊/复盘路线、`dev-retro` 与 `dev-guard-author` 维护模式阶段 1 严格只读暂停，仅在确认批准后改仓库、本仓一手 Skill 源码、原生静态门禁或账本（严禁修改已安装插件缓存与构建生成物）；`dev-handoff` 默认仅写系统临时目录且脱敏为 `<REDACTED>`，不覆写活跃 `plan.md`；`dev-review`（含独立边界实测）只读报告，不直接修改产品代码；自动收口中的独立 `dev-verify` 严守不改产品仓（脚本落本轮证据目录并提议沉淀）。
-- **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` / `dev-design` 未入 Git 追踪的 `.dev-workflows/<task>/` 过程目录默认锚定主工作树根、不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时切片 worktree 并于合回后清理；显式暂停默认不自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。
+- **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` / `dev-design` 未入 Git 追踪的 `.dev-workflows/<task>/` 过程目录默认锚定主工作树根、不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时切片 worktree 并于合回后清理；显式暂停默认不自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。需要推送并创建或更新远端 PR 时显式调用 [`$dev-pr`](skills/dev-pr/README.md) 经预览确认后执行。
 - **外部传输边界**：遵循 `agent-subagent` 统一裁决优先级——任务明确禁止外发时绝对限定宿主原生，基座将 `routingMode` 设为 `native-only` 时同样全局限定原生。
 - **验证与防呆边界**：原生静态门禁、自缩减棘轮与 CI 接线由手动 `$dev-guard-author` 建基与常态维护（坏基线即停不改业务源码，维护期只改静态检查脚本/基线/CI，对运行/形式化验证资产与 Agent 指令文档漂移只探不代劳）；长期项目运行验证 Skill 由手动 `$dev-verify-author` 建设与维护，高危形式化验证 Skill 由手动 `$dev-formal-verify-author` 建设与维护（两者维护期均严禁修改产品源码）；`$dev-retro` 聚焦会话环境摩擦复盘与本仓一手 Skill 改进，统一两阶段审批，仅对重复出现 ≥2 次的系统性错误类启动架构级硬化；部署、删真实数据、强推共享分支、对外发信等不可逆动作仍需明确授权。
 - **跨会话双态账本**：主工作树 `.dev-workflows/backlog.md` 存放自包含 `open` / `deferred` 双态卡片——写入型开发收口对跨范围实证项在安全条件（账本已被忽略或位于非 Git 目录且已存在，且非必过门禁失败）下免确认自动记卡并附分档回执，只读入口与未忽略的 Git 仓（含已跟踪账本）仍须写前确认；统一由 `$dev-workflow` 四桶分层整理核实并路由消费，消费落地/失效/关闭即删卡并回显，子代理禁写，常规开发启动零读取。

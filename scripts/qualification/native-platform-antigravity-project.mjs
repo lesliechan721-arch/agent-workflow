@@ -8,7 +8,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { antigravitySkillQuery, parseAntigravitySkillInventory } from './native-platform-antigravity-management.mjs';
-import { addOfficialCatalog, gitPluginId, manualGitSkills, ordinaryGitSkills, qualifyShippedGitInstall } from './native-platform-shipped-git.mjs';
+import { addOfficialCatalog, shippedStaticPluginId, shippedStaticPluginName, manualShippedSkills, ordinaryShippedSkills, qualifyShippedStaticInstall } from './native-platform-shipped-static.mjs';
 import { preparePublicClientPath } from './native-platform-public-aw.mjs';
 import { executePublicAw, publicAwNodeLauncher } from './native-platform-public-process.mjs';
 import { candidateFiles, execute, prepareEnvironment, repoRoot, sha256 } from './native-platform-runtime.mjs';
@@ -26,7 +26,7 @@ const orderedSkills = {
   [dependencyB]: ['dependency-b-first', 'dependency-b-second'],
 };
 const names = Object.keys(orderedSkills);
-const projectGit = name => `git-toolkit:${name}`;
+const projectStaticSkill = name => `${shippedStaticPluginName}:${name}`;
 const direct = 'aw-scope-proof-direct';
 const noticeCode = 'skillInvocationPolicyNotGuaranteed';
 const skillFile = (folder, name) => path.join(folder, 'skills', name, 'SKILL.md');
@@ -138,18 +138,18 @@ async function runQualification(executable, authenticatedSkills, report) {
 
     await addOfficialCatalog({ root, aw });
     const context = { root, env, platform: 'antigravity', aw, project: a };
-    report.userDelivery = await qualifyShippedGitInstall({ ...context, scope: 'user' });
-    const userDirectory = path.join(env.HOME, '.gemini', 'config', 'plugins', 'git-toolkit');
+    report.userDelivery = await qualifyShippedStaticInstall({ ...context, scope: 'user' });
+    const userDirectory = path.join(env.HOME, '.gemini', 'config', 'plugins', shippedStaticPluginName);
     const userBytes = () => Promise.all([nativeManifest, '.agent-workflows-owner.json',
-      ...[...manualGitSkills, ...ordinaryGitSkills].sort().flatMap(name => [`skills/${name}/SKILL.md`, `skills/${name}/README.md`])]
+      ...[...manualShippedSkills, ...ordinaryShippedSkills].sort().flatMap(name => [`skills/${name}/SKILL.md`, `skills/${name}/README.md`])]
       .map(file => fs.readFile(path.join(userDirectory, file))));
     const userBefore = await userBytes();
     const userManifest = JSON.parse(userBefore[0]);
-    assert.equal(userManifest.name, 'git-toolkit');
+    assert.equal(userManifest.name, shippedStaticPluginName);
     const inventory = async cwd => JSON.parse(await native(['plugin', 'list', '--json'], cwd));
     const userRegistration = async cwd => {
       const inventoryRows = await inventory(cwd);
-      const rows = inventoryRows.filter(row => row.name === 'git-toolkit');
+      const rows = inventoryRows.filter(row => row.name === shippedStaticPluginName);
       assert.equal(rows.length, 1);
       assert.equal(rows[0].enabled, true);
       assert.equal(rows[0].path, userDirectory);
@@ -158,7 +158,7 @@ async function runQualification(executable, authenticatedSkills, report) {
     };
     await userRegistration(a);
     await userRegistration(b);
-    report.projectGitDelivery = await qualifyShippedGitInstall({ ...context, scope: 'project' });
+    report.projectStaticDelivery = await qualifyShippedStaticInstall({ ...context, scope: 'project' });
     const projectContext = ['--scope', 'project', '--target', 'antigravity', '--yes'];
     const directFile = path.join(a, '.agents', 'skills', direct, 'SKILL.md');
     const foreign = path.join(a, '.agents', 'plugins', 'foreign', 'keep.txt');
@@ -167,25 +167,25 @@ async function runQualification(executable, authenticatedSkills, report) {
     await fs.mkdir(path.dirname(foreign), { recursive: true });
     await fs.writeFile(foreign, 'Retain unrelated project files.\n');
 
-    const approved = [direct, ...[...manualGitSkills, ...ordinaryGitSkills].sort().map(projectGit),
+    const approved = [direct, ...[...manualShippedSkills, ...ordinaryShippedSkills].sort().map(projectStaticSkill),
       ...names.flatMap(name => [1, 2].flatMap(revision => skillsFor(name, revision).map(skill => `${name}:${skill}`)))];
     const samples = {};
     report.sessions = { status: 'unverified', user: 'unobserved', project: 'unobserved',
       ...(authenticatedSkills ? { samples } : { reason: 'authentication-session-probe-not-requested' }) };
-    const query = async (stage, cwd, projectGitPresent = false) => {
+    const query = async (stage, cwd, projectStaticPresent = false) => {
       if (!authenticatedSkills) return;
       try {
         const stdout = await native(antigravitySkillQuery, cwd, sessionEnv);
-        const personalGit = projectGitPresent ? undefined : path.join(sessionEnv.HOME, '.gemini', 'config', 'plugins', 'git-toolkit');
-        samples[stage] = parseAntigravitySkillInventory({ status: 'observed', exitCode: 0, stdout }, approved, cwd, personalGit);
+        const personalStatic = projectStaticPresent ? undefined : path.join(sessionEnv.HOME, '.gemini', 'config', 'plugins', shippedStaticPluginName);
+        samples[stage] = parseAntigravitySkillInventory({ status: 'observed', exitCode: 0, stdout }, approved, cwd, personalStatic);
       } catch (error) {
         const wrongLocation = error?.message === 'skill-inventory-location-mismatch';
         samples[stage] = wrongLocation ? { status: 'mismatch', reason: 'skill-inventory-location-mismatch' }
           : { status: 'unverified', reason: 'session-inventory-unconfirmed' };
       }
     };
-    await query('git-project-a', a, true);
-    await query('git-project-b', b);
+    await query('static-project-a', a, true);
+    await query('static-project-b', b);
 
     await aw(['dev', 'catalog', 'create', '--workspace-root', workspace, '--owner-url', 'https://example.com/qualification'], workspace);
     for (const name of names) {
@@ -228,8 +228,8 @@ async function runQualification(executable, authenticatedSkills, report) {
     await query('updated-project-a', a, true);
     await query('updated-project-b', b);
 
-    requireNotice(await aw(['plugin', 'remove', id, gitPluginId, '--scope', 'project', '--yes']), []);
-    for (const key of [...names, 'git-toolkit']) {
+    requireNotice(await aw(['plugin', 'remove', id, shippedStaticPluginId, '--scope', 'project', '--yes']), []);
+    for (const key of [...names, shippedStaticPluginName]) {
       await assert.rejects(fs.stat(path.join(a, '.agents', 'plugins', key)), { code: 'ENOENT' });
     }
     assert.deepEqual(await projectBytes(b, 1), bBytes);
@@ -244,14 +244,14 @@ async function runQualification(executable, authenticatedSkills, report) {
     if (Object.values(samples).some(sample => sample.status === 'mismatch')) throw new Error('skill-inventory-location-mismatch');
     if (authenticatedSkills && Object.values(samples).every(sample => sample.status === 'SUCCESS')) {
       const projectNames = revision => names.flatMap(name => skillsFor(name, revision).map(skill => `${name}:${skill}`));
-      const present = (stage, expected, withGit = true) => {
-        const fixtures = [...expected, ...(withGit ? [...manualGitSkills, ...ordinaryGitSkills].sort().map(projectGit) : [])];
+      const present = (stage, expected, withStatic = true) => {
+        const fixtures = [...expected, ...(withStatic ? [...manualShippedSkills, ...ordinaryShippedSkills].sort().map(projectStaticSkill) : [])];
         const rows = samples[stage].skills;
         assert.deepEqual(rows.map(({ name }) => name).sort(), fixtures.sort());
-        for (const row of rows) assert.equal(row.model_invocable, !['scope-manual', ...manualGitSkills].includes(row.name.split(':').at(-1)));
+        for (const row of rows) assert.equal(row.model_invocable, !['scope-manual', ...manualShippedSkills].includes(row.name.split(':').at(-1)));
       };
-      present('git-project-a', [direct]);
-      present('git-project-b', [], false);
+      present('static-project-a', [direct]);
+      present('static-project-b', [], false);
       present('first-project-a', [direct, ...projectNames(1)]);
       present('first-project-b', [], false);
       present('updated-project-a', [direct, ...projectNames(2)]);
@@ -275,7 +275,7 @@ async function main() {
   const files = await candidateFiles();
   const report = { schemaVersion: 1, date: new Date().toISOString(), host: `${process.platform}-${process.arch}`,
     baseSourceSha: execFileSync('/usr/bin/git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim(),
-    candidateSha256: sha256(JSON.stringify(files)), fixture: 'repository git-toolkit plus a local root and two dependencies with seven Skills',
+    candidateSha256: sha256(JSON.stringify(files)), fixture: `repository ${shippedStaticPluginName} plus a local root and two dependencies with seven Skills`,
     clientSha256: sha256(await fs.readFile(values.executable)) };
   try {
     await runQualification(values.executable, values['authenticated-skills'], report);

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertCommand, execute } from './native-platform-runtime.mjs';
-import { officialSource } from './native-platform-shipped-git.mjs';
+import { officialSource } from './native-platform-shipped-static.mjs';
 import { waitForRpcGroupExit } from './native-platform-rpc.mjs';
 
 const fixtureToken = 'aw-native-qualification-fixture-credential';
