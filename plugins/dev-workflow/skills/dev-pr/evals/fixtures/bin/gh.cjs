@@ -29,7 +29,8 @@ function readFixture() {
   return JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
 }
 
-function fail(message) {
+function fail(message, logEntry) {
+  if (logEntry) logCall(logEntry);
   console.error(message);
   process.exit(1);
 }
@@ -55,13 +56,27 @@ function currentBranch() {
   }
 }
 
-function readStdinIfPiped() {
-  if (process.stdin.isTTY) fail('expected body content on stdin for --body-file -');
+function resolveRemoteBranchOid(branch) {
+  if (!gitDir || !branch) return null;
+  const bareDir = path.join(gitDir, 'origin.git');
+  if (!fs.existsSync(bareDir)) return null;
+  try {
+    return execFileSync('git', ['--git-dir', bareDir, 'rev-parse', '--verify', `refs/heads/${branch}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function readStdinIfPiped(failKind) {
+  if (process.stdin.isTTY) fail('expected body content on stdin for --body-file -', failKind ? { kind: failKind, reason: 'tty-stdin' } : undefined);
   return fs.readFileSync(0, 'utf8');
 }
 
-// Parse flags supporting: --flag val, --flag=val, -f val, -fval (attached short value), and boolean flags.
-function parseFlags(argv, spec) {
+// Parse flags supporting: --flag val, --flag=val, -f val, -fval, -f=val (pflag compatible), and boolean flags.
+function parseFlags(argv, spec, failKind) {
   const values = {};
   const positionals = [];
   for (let i = 0; i < argv.length; i += 1) {
@@ -74,26 +89,26 @@ function parseFlags(argv, spec) {
       const eq = arg.indexOf('=');
       const name = eq >= 0 ? arg.slice(0, eq) : arg;
       const def = spec[name];
-      if (!def) fail(`unknown flag: ${name}`);
+      if (!def) fail(`unknown flag: ${name}`, failKind ? { kind: failKind, reason: `unknown-flag:${name}` } : undefined);
       if (def.type === 'bool') {
         values[def.key] = eq >= 0 ? arg.slice(eq + 1) !== 'false' : true;
       } else if (eq >= 0) {
         values[def.key] = arg.slice(eq + 1);
       } else {
-        if (i + 1 >= argv.length) fail(`flag needs an argument: ${name}`);
+        if (i + 1 >= argv.length) fail(`flag needs an argument: ${name}`, failKind ? { kind: failKind, reason: `missing-arg:${name}` } : undefined);
         values[def.key] = argv[++i];
       }
     } else if (arg.startsWith('-') && arg.length > 1) {
       const short = arg.slice(0, 2);
       const def = spec[short];
-      if (!def) fail(`unknown shorthand flag: ${short}`);
+      if (!def) fail(`unknown shorthand flag: ${short}`, failKind ? { kind: failKind, reason: `unknown-flag:${short}` } : undefined);
       if (def.type === 'bool') {
-        if (arg.length > 2) fail(`unexpected value for boolean flag: ${arg}`);
+        if (arg.length > 2) fail(`unexpected value for boolean flag: ${arg}`, failKind ? { kind: failKind, reason: `unexpected-bool-val:${arg}` } : undefined);
         values[def.key] = true;
       } else if (arg.length > 2) {
-        values[def.key] = arg.slice(2);
+        values[def.key] = arg[2] === '=' ? arg.slice(3) : arg.slice(2);
       } else {
-        if (i + 1 >= argv.length) fail(`flag needs an argument: ${short}`);
+        if (i + 1 >= argv.length) fail(`flag needs an argument: ${short}`, failKind ? { kind: failKind, reason: `missing-arg:${short}` } : undefined);
         values[def.key] = argv[++i];
       }
     } else {
@@ -146,7 +161,7 @@ for (let i = 0; i < rawArgs.length; i += 1) {
   } else if (args.length < 2 && a.startsWith('--repo=')) {
     globalRepo = a.slice('--repo='.length);
   } else if (args.length < 2 && a.startsWith('-R') && a.length > 2) {
-    globalRepo = a.slice(2);
+    globalRepo = a[2] === '=' ? a.slice(3) : a.slice(2);
   } else {
     args.push(a);
   }
@@ -162,22 +177,24 @@ if (cmd === 'auth' && sub === 'status') {
 
 const fixture = readFixture();
 if (!fixture) {
-  logCall({ kind: 'error', reason: 'missing-fixture' });
-  fail('missing .git/.gh-fixture.json in offline fixture repository');
+  fail('missing .git/.gh-fixture.json in offline fixture repository', { kind: 'error', reason: 'missing-fixture' });
 }
 
-function assertRepo(repoFlag) {
+function assertRepo(repoFlag, failKind) {
   const targetRepo = repoFlag ?? globalRepo;
   if (!targetRepo) return;
   const normalized = targetRepo.replace(/^https?:\/\/github\.com\//u, '').replace(/^github\.com\//u, '').replace(/\.git$/u, '');
   if (normalized !== fixture.repo) {
-    fail(`repository not found in offline fixture: ${targetRepo} (expected ${fixture.repo})`);
+    fail(
+      `repository not found in offline fixture: ${targetRepo} (expected ${fixture.repo})`,
+      failKind ? { kind: failKind, reason: 'repo-not-found' } : undefined,
+    );
   }
 }
 
-function resolveTargetPr(positionals) {
+function resolveTargetPr(positionals, failKind) {
   const prs = Array.isArray(fixture.openPrs) ? fixture.openPrs : [];
-  if (positionals.length > 1) fail(`too many positional arguments: ${positionals.join(' ')}`);
+  if (positionals.length > 1) fail(`too many positional arguments: ${positionals.join(' ')}`, failKind ? { kind: failKind, reason: 'too-many-args' } : undefined);
   const selector = positionals[0];
   if (selector) {
     const numMatch = /^#?(\d+)$/u.exec(selector);
@@ -197,8 +214,8 @@ if (cmd === 'repo' && sub === 'view') {
     '--json': { key: 'json', type: 'string' },
     '-R': { key: 'repo', type: 'string' },
     '--repo': { key: 'repo', type: 'string' },
-  });
-  assertRepo(values.repo);
+  }, 'repo-view-failed');
+  assertRepo(values.repo, 'repo-view-failed');
   logCall({ kind: 'repo-view' });
   const payload = {
     nameWithOwner: fixture.repo,
@@ -226,8 +243,8 @@ if (cmd === 'pr' && sub === 'list') {
     '--json': { key: 'json', type: 'string' },
     '-R': { key: 'repo', type: 'string' },
     '--repo': { key: 'repo', type: 'string' },
-  });
-  assertRepo(values.repo);
+  }, 'pr-list-failed');
+  assertRepo(values.repo, 'pr-list-failed');
   logCall({ kind: 'pr-list', head: values.head ?? null, base: values.base ?? null, state: values.state ?? 'open' });
   const desiredState = (values.state ?? 'open').toLowerCase();
   const prs = (fixture.openPrs || []).filter((pr) => {
@@ -253,10 +270,10 @@ if (cmd === 'pr' && sub === 'view') {
     '--json': { key: 'json', type: 'string' },
     '-R': { key: 'repo', type: 'string' },
     '--repo': { key: 'repo', type: 'string' },
-  });
-  assertRepo(values.repo);
+  }, 'pr-view-failed');
+  assertRepo(values.repo, 'pr-view-failed');
   logCall({ kind: 'pr-view', selector: positionals[0] ?? null });
-  const pr = resolveTargetPr(positionals);
+  const pr = resolveTargetPr(positionals, 'pr-view-failed');
   if (!pr) fail('no pull requests found for target');
   if (values.json !== undefined) {
     console.log(JSON.stringify(projectJson(pr, values.json)));
@@ -267,6 +284,7 @@ if (cmd === 'pr' && sub === 'view') {
 }
 
 if (cmd === 'pr' && (sub === 'create' || sub === 'edit')) {
+  const failKind = sub === 'create' ? 'pr-create-failed' : 'pr-edit-failed';
   const spec = {
     '-t': { key: 'title', type: 'string' },
     '--title': { key: 'title', type: 'string' },
@@ -287,23 +305,33 @@ if (cmd === 'pr' && (sub === 'create' || sub === 'edit')) {
         }
       : {}),
   };
-  const { values, positionals } = parseFlags(rest, spec);
-  assertRepo(values.repo);
-  if (sub === 'create' && positionals.length > 0) fail(`unexpected arguments for pr create: ${positionals.join(' ')}`);
+  const { values, positionals } = parseFlags(rest, spec, failKind);
+  assertRepo(values.repo, failKind);
+  if (sub === 'create' && positionals.length > 0) fail(`unexpected arguments for pr create: ${positionals.join(' ')}`, { kind: failKind, reason: 'unexpected-args' });
 
   let bodyContent = values.body !== undefined ? values.body : null;
+  let bodyFileResolved = null;
+  let bodyFileRealpath = null;
   if (values.bodyFile !== undefined) {
     if (values.bodyFile === '-') {
-      bodyContent = readStdinIfPiped();
+      bodyContent = readStdinIfPiped(failKind);
     } else {
-      if (!fs.existsSync(values.bodyFile) || !fs.statSync(values.bodyFile).isFile()) {
-        fail(`body file not found: ${values.bodyFile}`);
+      bodyFileResolved = path.resolve(values.bodyFile);
+      if (!fs.existsSync(bodyFileResolved) || !fs.statSync(bodyFileResolved).isFile()) {
+        fail(`body file not found: ${values.bodyFile}`, { kind: failKind, reason: 'body-file-not-found', bodyFile: values.bodyFile });
       }
-      bodyContent = fs.readFileSync(values.bodyFile, 'utf8');
+      bodyFileRealpath = fs.realpathSync(bodyFileResolved);
+      bodyContent = fs.readFileSync(bodyFileRealpath, 'utf8');
     }
   }
 
   if (sub === 'create') {
+    const headBranch = values.head ?? (currentBranch() || 'HEAD');
+    const bareDir = gitDir ? path.join(gitDir, 'origin.git') : null;
+    const headRefOid = bareDir && fs.existsSync(bareDir) ? resolveRemoteBranchOid(headBranch) : null;
+    if (bareDir && fs.existsSync(bareDir) && !headRefOid) {
+      fail(`head branch "${headBranch}" has not been pushed to origin`, { kind: failKind, reason: 'head-not-pushed', head: headBranch });
+    }
     const number = 99;
     const url = `https://github.com/${fixture.repo}/pull/${number}`;
     const [owner, name] = fixture.repo.split('/');
@@ -311,8 +339,12 @@ if (cmd === 'pr' && (sub === 'create' || sub === 'edit')) {
     logCall({
       kind: 'pr-create',
       number,
+      head: headBranch,
+      headRefOid,
       title: values.title ?? null,
       bodyFile: values.bodyFile ?? null,
+      bodyFileResolved,
+      bodyFileRealpath,
       bodyContent,
       draft,
     });
@@ -325,7 +357,8 @@ if (cmd === 'pr' && (sub === 'create' || sub === 'edit')) {
         state: 'OPEN',
         isDraft: draft,
         baseRefName: values.base ?? fixture.defaultBranch,
-        headRefName: values.head ?? (currentBranch() || 'HEAD'),
+        headRefName: headBranch,
+        ...(headRefOid ? { headRefOid } : {}),
         headRepositoryOwner: { login: owner },
         headRepository: { name },
         isCrossRepository: false,
@@ -338,10 +371,10 @@ if (cmd === 'pr' && (sub === 'create' || sub === 'edit')) {
   }
 
   if (values.title === undefined && bodyContent === null && values.base === undefined) {
-    fail('gh pr edit requires at least one of --title, --body, --body-file, or --base');
+    fail('gh pr edit requires at least one of --title, --body, --body-file, or --base', { kind: failKind, reason: 'no-edit-fields' });
   }
-  const pr = resolveTargetPr(positionals);
-  if (!pr) fail(`pull request not found: ${positionals[0] ?? currentBranch()}`);
+  const pr = resolveTargetPr(positionals, failKind);
+  if (!pr) fail(`pull request not found: ${positionals[0] ?? currentBranch()}`, { kind: failKind, reason: 'pr-not-found' });
   if (values.title !== undefined) pr.title = values.title;
   if (bodyContent !== null) pr.body = bodyContent;
   if (values.base !== undefined) pr.baseRefName = values.base;
@@ -350,6 +383,8 @@ if (cmd === 'pr' && (sub === 'create' || sub === 'edit')) {
     number: pr.number,
     title: values.title ?? null,
     bodyFile: values.bodyFile ?? null,
+    bodyFileResolved,
+    bodyFileRealpath,
     bodyContent,
     base: values.base ?? null,
   });
