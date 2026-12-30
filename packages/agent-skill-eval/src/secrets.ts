@@ -37,13 +37,19 @@ const argument = /\S+/y;
 const assigned = /(?:[^\s,;"'`]|[,;](?![\w-]+[ \t]*[:=]))+/y;
 const url = new RegExp(String.raw`((?<![\w+.-])[a-z][\w+.-]*://)${userinfo}`, 'gi');
 
-const identifier = /[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*/.source;
+const ident = /[A-Za-z_$][\w$]*/.source;
+const identifier = String.raw`${ident}(?:\??\.${ident})*`;
 const generic = /<[\w$.,|&<>[\] \t]+>/.source;
 const end = /(?=[ \t]*(?:[;,\r\n)}\]]|$))/.source;
 const args = /\((?:[^();\r\n]|\([^();\r\n]*\))*\)/.source;
-const call = new RegExp(String.raw`^(?:await[ \t]+)?${identifier}(?:${generic})?${args}${end}`);
+const indexAtom = String.raw`(?:(?:\+\+|--)?${identifier}|${identifier}(?:\+\+|--)|\d+)`;
+const subscript = String.raw`(?:\?\.)?\[[ \t]*${indexAtom}(?:[ \t]+[+-][ \t]+${indexAtom})?[ \t]*\]`;
+const chainTail = String.raw`(?:${subscript}|\??\.${ident})`;
+const exprChain = String.raw`${ident}${chainTail}+`;
+const safeFallback = String.raw`(?:[ \t]*(?:\?\?|\|\|)[ \t]*(?:''|""|null|undefined|false|0))?`;
+const call = new RegExp(String.raw`^(?:await[ \t]+)?(?:${exprChain}|${identifier})(?:${generic})?${args}${safeFallback}${end}`);
 const type = new RegExp(String.raw`^(?:string|number|boolean|bigint|symbol|object|${identifier}${generic})${end}`);
-const member = new RegExp(String.raw`^(?=[\w$]+\.)${identifier}${end}`);
+const member = new RegExp(String.raw`^${exprChain}${safeFallback}${end}`);
 const literal = new RegExp(String.raw`^(?:true|false|null|undefined)${end}`);
 const nestedField = new RegExp(String.raw`^\{[ \t]*["']?${field}["']?[ \t]*:`, 'i');
 const container = new RegExp(
@@ -54,7 +60,10 @@ function isSourceValue(input: string, offset: number, label: string): boolean {
   // Only standalone source identifiers qualify. This excludes flags, environment
   // prefixes, quoted keys, Authorization headers and Bearer payloads.
   if (!/^[a-z]\w*[ \t]*[:=][ \t]*$/.test(label)) return false;
-  const before = input.slice(Math.max(0, offset - 64), offset);
+  const lineStart = input.lastIndexOf('\n', offset - 1) + 1;
+  const atLineStart = offset - lineStart <= 64;
+  const rawBefore = input.slice(atLineStart ? lineStart : offset - 64, offset);
+  const before = atLineStart && /^[+-]/.test(rawBefore) ? rawBefore.slice(1) : rawBefore;
   const context = /(?:^|[;{}(,=|&\r\n])[ \t]*(?:(?:export[ \t]+)?(const|let|var)[ \t]+)?$/.exec(before);
   if (!context) return false;
   const declaration = !!context[1];
@@ -74,7 +83,7 @@ function isSourceValue(input: string, offset: number, label: string): boolean {
   const invocation = (!property || inObject) && call.exec(rhs);
   if (invocation) return !/\[REDACTED\][^\s"'`,;)}\]]/.test(invocation[0]);
   if (property && (type.test(rhs) || nestedField.test(rhs))) return true;
-  if (declaration && member.test(rhs)) return true;
+  if ((declaration || (!property && spaced)) && member.test(rhs)) return true;
   return (declaration || inObject) && container.test(rhs);
 }
 
