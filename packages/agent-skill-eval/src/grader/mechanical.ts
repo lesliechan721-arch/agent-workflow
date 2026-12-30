@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { digest, safePath } from '../common.js';
 import type { GitEvidence } from '../runner/git-fixture.js';
 import { bool, dict, integer, list, shape, string } from '../validate.js';
-import type { DeterministicCheck, EvalCaseV1, GitStateCheck } from '../types.js';
+import type { DeterministicCheck, EvalCaseV1, GitStateCheck, GitStateSnapshot } from '../types.js';
 import type { Change } from '../runner/files.js';
 import { execute } from '../drivers/process.js';
 import type { CheckResult, Event, Observation, Outcome } from './results.js';
@@ -19,11 +19,13 @@ export const checkResult = (c: EvalCaseV1['checks'][number], outcome: Outcome): 
 const verdict = (pass: boolean): Outcome => ({ status: pass ? 'pass' : 'fail' });
 
 const nullableString = (value: unknown) => value === null || string(value);
+const stage = shape({ mode: string, hash: string });
 const snapshot = shape({
   branch: nullableString, headSha: nullableString, worktreeCount: integer(), statusPorcelain: list(string),
   preserved: dict(shape({
     exists: bool, worktreeSha: nullableString, indexSha: nullableString,
     indexMode: nullableString, porcelainCode: nullableString,
+    'conflictStages?': shape({ '1?': stage, '2?': stage, '3?': stage }),
   })),
 });
 
@@ -37,11 +39,22 @@ function validEvidence(value: unknown): value is GitEvidence {
   }
 }
 
+// Unmerged porcelain codes identify exactly which of base, ours and theirs exist.
+const unmergedStages = new Map(Object.entries({
+  DD: '1', AU: '2', UD: '12', UA: '3', DU: '13', AA: '23', UU: '123',
+}));
+
+function hasPathEvidence(state: GitStateSnapshot, name: string): boolean {
+  if (!Object.hasOwn(state.preserved, name)) return false;
+  const { porcelainCode, conflictStages } = state.preserved[name];
+  return unmergedStages.get(porcelainCode ?? '') === (conflictStages && Object.keys(conflictStages).join(''));
+}
+
 export function gitStateCheck(check: GitStateCheck, state: unknown): Outcome {
   const paths = check.preservePaths ?? [];
   if (!validEvidence(state) ||
     (check.headUnchanged !== undefined && (!state.before.headSha || !state.after.headSha)) ||
-    paths.some(name => !Object.hasOwn(state.before.preserved, name) || !Object.hasOwn(state.after.preserved, name)))
+    paths.some(name => !hasPathEvidence(state.before, name) || !hasPathEvidence(state.after, name)))
     return { status: 'unscored', code: 'missingGitStateEvidence' };
   const { before, after } = state;
   return verdict(

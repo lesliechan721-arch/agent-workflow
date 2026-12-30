@@ -38,7 +38,7 @@ const userRootPool = [
   'official/agent-advisor',
   'official/dev-workflow',
   'official/frontend-design',
-  'official/git-toolkit',
+  'official/decision-kit',
   'official/human-content',
 ];
 const projectRoots = ['official/aw-development-toolkit', 'official/aw-skill-eval-runner'];

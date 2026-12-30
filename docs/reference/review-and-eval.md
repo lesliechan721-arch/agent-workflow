@@ -406,9 +406,10 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
   - 落盘目录名 `caseDir = "<sanitized-suite>__<sanitized-case>__<sha256-8hex(suiteId + '\0' + caseId)>"`；
   - 校验阶段强制核对全部 `caseKey` 唯一且 `caseDir`（忽略大小写）零碰撞，碰撞直接报错拒绝。
 - **安全相对路径**：所有工作区文件路径、`fixtureDir`、`pathPrepend`、`expectedFile` 与检查路径禁止符号链接、绝对路径、逃逸段、Windows 保留设备名，且工作区路径禁止落入 `.git`、`.agents`、`.codex`、`.aw`、`.claude`、`.gemini`、`.pi`、`.copilot`、`.grok`、`.opencode` 及 `.github/skills`。
-- **可选 Git 夹具**：`workspace.git = { defaultBranch?, commits, staged?, unstaged? }`。分支默认 `main`，每段须满足 Git 和 Windows 文件名限制，禁止尾点与设备名。非空 `commits` 数组按序提供 `{ message, files?, delete? }`，消息非空，`delete` 为相对文件路径数组，`files`、`staged`、`unstaged` 均为相对文件路径到文本的映射。全部路径遵循上述工作区限制。非法声明在创建输出前以 `invalidArguments`（退出码 2）拒绝。
-  - 先冻结 `fixtureDir`、`files` 与 `setupCommands` 的结果，作为首提交基底。每个提交先删除指定路径及其空出的父目录，再用 `files` 覆盖同名文件。提交完成后依次写入并暂存 `staged`、仅写入 `unstaged`。Git 声明中的文本统一 LF，提交使用固定作者与递增 UTC 时间。建仓失败时 Trial 记 `error` 和 `gitFixtureInitFailed`。
-  - 建仓与采样均使用隔离的基础环境，绕开 `pathPrepend`。评测目录 `.agents/`、`.claude/`、`.codex/`、`.aw/` 由 `.git/info/exclude` 与各注入目录的本地忽略规则排除，避免项目反匹配规则引入噪音。文件差异忽略顶层真实 `.git/` 目录，仍拒绝链接、gitdir 文件与嵌套 `.git`。预演只列出本地初始化，不计为外部副作用。
+- **可选 Git 夹具**通过 `workspace.git = { defaultBranch?, commits, staged?, unstaged?, setupCommands? }` 声明。分支默认 `main`，每段须满足 Git 和 Windows 文件名限制，禁止尾点与设备名。必填的非空 `commits` 数组按序提供 `{ message, files?, delete? }`，消息非空，`delete` 为相对文件路径数组，`files`、`staged`、`unstaged` 均为相对文件路径到文本的映射。全部路径遵循上述工作区限制。非法声明在创建输出前以 `invalidArguments`（退出码 2）拒绝。
+  - 先冻结 `fixtureDir`、`files` 与 `workspace.setupCommands` 的结果，作为首提交基底。每个提交先删除指定路径及其空出的父目录，再用 `files` 覆盖同名文件。Git 声明中的文件文本统一 LF，提交使用固定作者与递增 UTC 时间。提交完成后依次写入并暂存 `staged`、仅写入 `unstaged`。
+  - `workspace.git.setupCommands` 是可选字符串数组，每项必须含非空白字符且不得含 NUL。每次建仓在写完 `unstaged` 后，按数组顺序在工作树根目录逐条执行（POSIX 用 `/bin/sh`，Windows 用 `cmd.exe`），可创建分支、本地 bare remote 或可执行 Git 钩子。建仓完成后，顶层 `.git` 必须是实际目录。工作树其余部分不得含符号链接、多硬链文件、特殊节点或嵌套 `.git`。通过校验后才注入插件、排除评测目录并采集初始文件与 Git 状态。每条命令受用例 `timeoutMs` 与取消信号约束，执行 Trial 时还受总时限约束。命令非零退出或完整性校验失败即停止建仓，Trial 记 `error` 和 `gitFixtureInitFailed`，不启动被测会话。进程清理未确认时优先记 `processCleanupUnconfirmed`。
+  - 建仓（含 Git 准备命令）与采样均使用隔离的基础环境，绕开 `pathPrepend`。评测目录 `.agents/`、`.claude/`、`.codex/`、`.aw/` 由 `.git/info/exclude` 与各注入目录的本地忽略规则排除，避免项目反匹配规则引入噪音。文件差异忽略顶层真实 `.git/` 目录，仍拒绝链接、gitdir 文件与嵌套 `.git`。
 - **双摘要与静态陷阱告警（`aw dev eval cases validate --json`）**：
   - 返回 `{ cases, warnings }`：每条用例附带 `caseExecutionDigest`（绑定 `prompt`、`explicitSkill`、规范化 `workspace` 含完整 `git` 声明及 `fixtureDir`/`pathPrepend` 规范目录内容摘要、生效 `interaction`、`stopPolicy`、`timeoutMs` 与 `maxTurns`）与 `gradingDigest`（绑定 `checks`（含完整 `git-state` 约束）、`gradingPolicy` 与全部 `expectedFile` 原始字节 SHA-256）；
   - 顶层 `warnings: EvalWarning[]` 确定性检出 `stopPolicyMayCauseUnscored`（`stopPolicy.kind === 'after-first-skill-load'` 与 `trigger-loaded` 的 `expectedLoaded: false` / `expectedLoadedSkills` 或 `tool-trace` 的 `forbidCall` / `maxCalls` 等缺席/全程尾部断言同处一题）与 `broadCommandBanMayBlockReadOnlyShell`（`prompt` 含笼统禁命令短语如“不要运行任何命令”且未限定为写入/修改/构建/发布/业务/测试命令，提醒跨宿主只读 shell 阻塞风险）。
@@ -487,6 +488,7 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
   - 上下文与分档字段：`autoAuthorizeLimit`（`run: 10`，`regrade: 20`，`compare: 20`）、`suites[]`、`variants[]`、`outputDir?`、`defaultOutputRoot?`、`runDir?`、`completedFrozenTrials?`、`pairedCount?`、`userSimulator?`、`targetResolutionSource?`、`resolvedTargetTier?`、`capabilityChecks?`、`estimate?`、`humanSummary`；
   - `estimatedCalls.maxSubjectTurns` 仅计首轮与非压缩回复轮，受 `maxTurns` 限制。可选 `maxCompactionCalls` 按适用用例和单元的待执行 Trial 数乘压缩步数求和，续跑仅计剩余量，零次省略。引擎调用上限 `maxEngineInvocations` 为 `maxSubjectTurns`、`maxCompactionCalls`、`maxJudgeCalls` 和 `maxUserSimulatorCalls` 之和，省略项按零计。
   - 核算字段：`resolvedSuites`、`selectedCaseCount`、`applicableCellCount`、`trials`、`estimatedCalls`、`sideEffects`（含 `targetExtraArgs?`、`localGitFixtures?`、`setupCommands`、`pathPrepend`、`commandChecks`、`acpCommands`、`awMaterializeVariants`、`hasAnyExternalSideEffects`）、`targets` 与 `judges`；
+  - 单纯本地建仓不计外部副作用。`sideEffects.setupCommands` 按 `caseKey` 每题列一条 `commands` 清单。仅新建 `run` 列出静态 `workspace.setupCommands`，续跑复用冻结结果。有待执行 Trial 或待评分项需要恢复 Git 工作区时，才列出 `workspace.git.setupCommands`（见 6.6）。两者同时列出时静态命令在前。只要列出准备命令，`hasAnyExternalSideEffects` 为 `true`，`canAutoAuthorizeForExplicitUserRequest` 为 `false`。`humanSummary` 提示需确认的本地命令，完整清单见 JSON。
   - `run` 和 `regrade` 预演按待评单元核算。每题每项检查的 `judges[].ref` 始终为 `caseKey + "/" + check.id`。所有活跃目标的评判器等价时合并为一条，省略 `targetId`。分配不一致（含单侧缺失）时每个目标一条，按 `(ref, targetId)` 区分，各自披露准入、隔离和 `credentialExposureRisk`。检查 ID 可含 `@`，不可拼接或拆解 `ref` 推断目标。来源 `source` 可为 `cli`、`check`、`target`、`plan`、`config` 或 `missing`。缺评判器触发阻断 `missingJudgeForRubric`。
   - 同题同检查跨目标使用不同评判器时，`judgesDifferAcrossTargets` 提醒评分尺度可能不同。仅当实际配对中评判器与所评目标短模型名相同、且还有其他不同模型的目标时，才发 `judgeMatchesSubsetOfTargets`。两者均不阻断，纯交叉互评只触发前者。
   - **重评与盲评评判器 `host-shared` 核验**：`dryRunRegrade`、`dryRunCompare` 与 `dryRunPlan` 均对每条生效评判器与模拟用户执行真实 `authIsolation` 核验；凡处于 `host-shared`，发射 `hostSharedIsolation` 告警并加入 `blockingReasons` 取消自动放行（严格隔离下硬阻断）；`compare` 绝不继承冻结计划的 `grader.allowUnrestrictedJudge`；
@@ -531,7 +533,7 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
 1. **8 类确定性机械检查**（对 `status: 'completed'` 的 Trial 优先执行）：
    - `file-exact`（`expectedContent` 或冻结 `expectedFile` 字节精确比对）；
    - `file-diff-scope`（`unchanged: true` 验证可写环境主动零写入，或 `allowedPaths` 限定变更范围）；
-   - `git-state` 仅用于声明 `workspace.git` 的用例，至少指定一项约束。布尔值 `headUnchanged` 比较提交 SHA 是否相同，`clean` 比较终态 `git status --porcelain=v1 -z` 是否为空，`branch` 匹配终态分支，正整数 `maxWorktrees` 限定工作树总数。`preservePaths` 为非空安全相对文件路径数组，逐项比较前后 `exists`、`worktreeSha`、`indexSha`、`indexMode` 与两位 `porcelainCode`。离线重评直接读取冻结的 `git-state.json`，证据文件缺失、快照字段不完整或类型错误、指定路径未采集、比较提交时任一侧 SHA 为空，均将该项记为 `unscored`（`missingGitStateEvidence`）；
+   - `git-state` 仅用于声明 `workspace.git` 的用例，至少指定一项约束。布尔值 `headUnchanged` 比较提交 SHA 是否相同，`clean` 比较终态 `git status --porcelain=v1 -z` 是否为空，`branch` 匹配终态分支，正整数 `maxWorktrees` 限定工作树总数。`preservePaths` 为非空安全相对文件路径数组，逐项比较前后 `exists`、`worktreeSha`、`indexSha`、`indexMode` 与两位 `porcelainCode`。未合并路径还比较 `conflictStages`，按索引阶段 `1`（共同祖先）、`2`（我方）、`3`（对方）记录实际存在的 `{ mode, hash }`，任一值变化即判失败。普通 stage 0 路径省略此字段。离线重评直接读取冻结的 `git-state.json`，证据文件缺失、快照字段不完整或类型错误、指定路径未采集、任一侧冲突状态（`UU`、`AA`、`DD`、`AU`、`UA`、`DU`、`UD`）缺少对应索引阶段证据、比较提交时任一侧 SHA 为空，均将该项记为 `unscored`（`missingGitStateEvidence`）；
    - `file-match`（`exists`、`contains`、`notContains`、`regex`）；
    - `json-assert`（JSON Pointer 存在性与深度相等断言）；
    - `command`（`expectedExitCode` 默认 `0`、`stdoutContains`、`runOnFrozenSnapshot` 默认 `false`；`runOnFrozenSnapshot: true` 时在恢复后的冻结工作区重放并前置冻结 `case-path-fixtures/` 到 `PATH`。Git 夹具只重建初始仓并叠加终态文件差异，不重放被测会话的提交、分支或暂存区变更。核验终态 Git 应使用 `git-state` 或活命令检查）；
@@ -542,7 +544,7 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
 
 2. **机械失败短路**：任一 `required: true`（默认）机械检查判 `fail` 且未关闭 `shortCircuitOnRequiredMechanicalFailure` 时，其余 `judge-rubric` 立即标 `skipped-short-circuit`，零次调用评判模型。
 3. **发送前安全准入（`judge-rubric`）、脱敏故障诊断与评判器身份**：
-   - `trajectory-summary` 按转义后的 UTF-8 JSON 计量，上限 32 KiB。省略思考片段，完整轮只保留终答，残缺轮的连续文字片段合为 `text_partial`。单字段默认最多保留 2048 个 UTF-16 码元，截断标注省略长度且不拆代理对。超预算优先保留首尾对话，对大量重复观测给出计数和代表样本，`summary_omitted` 标明省略事件数与字节数。冻结轨迹保持完整。
+   - `trajectory-summary` 按转义后的 UTF-8 JSON 计量，上限 32 KiB。省略思考片段，完整轮只保留终答，残缺轮的连续文字片段合为 `text_partial`。工具参数与回显等非对话字段默认最多保留 2048 个 UTF-16 码元，截断标注省略长度且不拆代理对；未显式锁定 `maxFieldChars` 时，在 32 KiB 总预算内优先利用剩余字节完整保留对话轮（先保非末轮完整终答与用户输入，再保末轮），超预算时优先在首尾对话配额内保留首尾对话、对大量重复观测给出计数和代表样本，`summary_omitted` 标明省略事件数与字节数。冻结轨迹保持完整。
    - `readonly-agent` 的工作树副本排除顶层 `.git/` 和 `.aw/`。冻结命令仍在单独恢复的工作树中运行。
    - 评判驱动必须在 `openSession()` 阶段返回经核验的 `runtimeCapabilities.actualJudgeSafety` 与 `readonlyFsEnforced` 后，才允许调用 `sendTurn()` 发送 `<untrusted_candidate>` 证据；未达标即刻关闭会话且零字节发送候选数据，将该判据记 `error`（`judgeSafetyInsufficient`）。
    - **默认放行等级仅限两档**：`zero-tool-enforced`（Claude 零工具态附加 `--bare --tools "" --disable-slash-commands --strict-mcp-config --json-schema`，并在发送任何候选/不可信字节前经 `--input-format stream-json` 核验 `system/init` `tools` 仅含 `StructuredOutput` 或为空，缺失或越界立即 fail-closed 报 `judgeSafetyInsufficient`；Pi `--no-tools --no-mcp --no-extensions --no-skills`）与 `os-readonly-enforced`（Codex `-s read-only --output-schema`）。
@@ -566,6 +568,8 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
 ### 6.6 离线重评（`regrade`）、无偏统计与结构化报告
 
 - **自包含离线重评（`aw dev eval regrade`）与零隐式读取不变量**：
+  - 初评与重评每次恢复 Git 工作区都会重新执行 `workspace.git.setupCommands`，再叠加冻结的文件差异。`file-exact`、`file-match`、`json-assert` 和 `judge-rubric` 共用一次恢复，每条 `runOnFrozenSnapshot: true` 的 `command` 另行独立恢复一次。仅使用 `git-state`、文件差异、轨迹或已冻结的活命令结果时无需重建 Git 仓库。请使用可重复执行的确定性命令，避免依赖外部状态或写入沙箱外路径。
+  - 恢复时建仓失败或准备命令超时记 `gitFixtureInitFailed`，进程清理未确认记 `processCleanupUnconfirmed`。依赖该次恢复的检查（含未被短路的评判）直接记 `error` 并保存脱敏诊断，不读取失败工作区或调用评判模型。冻结证据检查、独立恢复和其他题继续执行。按必选检查汇总 Trial 终态并发布 `grade.json`。外部取消仍中止整批评分。
   - 零次重跑被测 Agent，支持 `--dry-run` 预演核算（安全无副作用纯离线重评免确认上限为 20 次，且核验生效评判器 `authIsolation`）与 `--config <file>` / `--no-config`；省略 `--suite` 时直接基于 `<runDir>` 内冻结的 `suites.snapshot.json`、`expected-files/` 与 `case-path-fixtures/` 重评，即使外部原始套件目录已移动或删除仍可独立执行。
   - **严禁隐式读取本机用户级 `config.defaultJudge`**：评判模型解析优先级固定为：显式 `--judge`（含 `:` 走 `parseAgent`；不含 `:` 时按 `--config` / `--no-config` 显式查 `config.judges[name]`）> `check.judge` > 冻结的 `targets[].judge` > 冻结的 `grader.defaultJudge`。全部缺失时，未短路的检查记 `judgeMissing`，确保同一 `<runDir>` 永不因本机用户配置变化而漂移。
   - 原互评计划省略 `--judge` 即按冻结分配重评。显式指定时全量覆盖，另存评分 ID。若 A 已评两个目标，用 B 覆盖重评一次即可补齐 2×2。若原矩阵为 A 评 B、B 评 A，须分别以 A、B 各全量重评一次，才能补齐两个自评结果。也可只做一次覆写来检验争议目标对另一位裁判的敏感性，预算仍按全量核算。仅一位裁判满足安全要求时应披露无法完成 2×2。`flips` 仅列 Trial 总状态变化，逐检查结论还须核对评分明细。

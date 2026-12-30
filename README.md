@@ -2,7 +2,7 @@
 
 面向 **Codex**、**Claude Code**、**Antigravity**、**Grok Build** 等平台的轻量、可组合 Agent 插件系统。
 
-Agent Workflows (AW) 不试图将单一开发方法强加给所有任务。它把需求澄清、原型制作、结构化开发、Git 操作、代码探索、内容编写与插件工具解耦为独立能力：用户可显式触发宏流程，模型也可在对话中按需调用轻量 Skill。
+Agent Workflows (AW) 不试图将单一开发方法强加给所有任务。它把需求澄清、原型制作、结构化开发、代码探索、内容编写与插件工具解耦为独立能力：用户可显式触发宏流程，模型也可在对话中按需调用轻量 Skill。
 
 项目提供全局 `@lesliechan721/aw` CLI，用于发现、安装、配置、同步、检查与清理跨平台插件。完整文档索引见 [AW 文档导航总览](docs/README.md)。
 
@@ -68,14 +68,13 @@ aw ui
 | --- | --- | --- |
 | [`aw-help`](plugins/aw-help/) | 零依赖手动用户帮助入口：只读查询 `aw plugin guide` 插件手册与状态，安全引导安装、同步、排错与交互式配置 | 八平台，纯静态交付 |
 | [`decision-kit`](plugins/decision-kit/) | 澄清关键歧义、制作轻量决策原型、记录重要决策 | 八平台，按组件能力判定 |
-| [`dev-workflow`](plugins/dev-workflow/) | 结构化全流程开发交付，协调调研、设计、实施、测试、审查、复盘与便携交接 | 八平台，按组件能力判定 |
+| [`dev-workflow`](plugins/dev-workflow/) | 结构化全流程开发交付，协调调研、设计、实施、测试、审查、受控 PR 交付、复盘与便携交接 | 八平台，按组件能力判定 |
 | [`human-content`](plugins/human-content/) | 解释复杂资料，输出保留原意的图表、文档或交互式阅读页 | 八平台，按组件能力判定 |
 | [`frontend-design`](plugins/frontend-design/) | 选择视觉方向，设计与打磨网页排版、交互与响应式细节 | 八平台，按组件能力判定 |
 | [`browser-use`](plugins/browser-use/) | 网页浏览器自动化交互与信息检索能力 | 八平台，按组件能力判定 |
 | [`web-feedback`](plugins/web-feedback/) | 零依赖网页批注与多候选原型对比：支持离线对比壳、受控浏览器注入与 Chrome 扩展回传并统一只读落盘 | 八平台，纯静态交付（全平台托管命令） |
-| [`git-toolkit`](plugins/git-toolkit/) | 创建规范本地原子提交、协调 merge/rebase/cherry-pick 冲突与语义交互，以及预览确认后创建远端 PR | 八平台，按组件能力判定 |
 | [`agent-subagent`](plugins/agent-subagent/) | 选择通用委派配置并管理外部子代理执行 | 八平台，按组件能力判定 |
-| [`agent-orchestrate`](plugins/agent-orchestrate/) | 通用多代理并行编排（分片/竞速扇出与多方案竞技场融合）；依赖 `agent-subagent` | 八平台，按组件能力判定 |
+| [`agent-orchestrate`](plugins/agent-orchestrate/) | 通用多代理并行编排（分片覆盖、同题竞速与多方向竞争对照）；依赖 `agent-subagent` | 八平台，按组件能力判定 |
 | [`agent-explore`](plugins/agent-explore/) | 组织大范围、多来源只读事实调查；依赖 `agent-subagent` | 八平台，按组件能力判定 |
 | [`agent-advisor`](plugins/agent-advisor/) | 在重要判断卡点取得独立只读第二意见；依赖 `agent-subagent` | 八平台，按组件能力判定 |
 
@@ -101,10 +100,10 @@ aw ui
 `decision-prototype` 制作回答具体布局、操作或状态关系问题的轻量可丢弃原型，记录用户确认的接受边界。
 
 ### 启动结构化开发流程
-Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入调研、设计、实现、故障修复、重构、性能、持续优化或元工作流路线。独立按需入口包括 `dev-research`（只读方案调研）、`dev-design`（开发设计）、`dev-implement`（切片实施与中断续跑）、`dev-retro`（仓库环境复盘与防呆）与 `dev-handoff`（系统临时目录便携交接）。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
+Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入调研、设计、实现、故障修复、重构、性能、持续优化或元工作流路线。独立按需入口包括 `dev-research`（只读方案调研）、`dev-design`（开发设计）、`dev-implement`（切片实施与中断续跑）、`dev-pr`（只读预检并预览确认后按需普通推送及创建/更新远端 PR）、`dev-retro`（仓库环境复盘与防呆）与 `dev-handoff`（系统临时目录便携交接）。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
 
-### 创建一个只包含本次改动的提交
-`git-commit` 保护范围外的 index 与工作树，创建符合规范的本地提交，绝不隐式 push；需要创建远端 PR 时可显式调用 `git-pr`（先预览确认，禁强推与主分支）。
+### 预览确认后推送并创建或更新 PR
+显式调用 `dev-pr` 只读核查分支、基线、远端实时同步态与已有 open PR，先展示完整预览与未提交改动提醒并暂停；用户明确确认后再按需普通推送并创建或更新远端 PR，绝不强推、绝不直推默认主分支。
 
 ### 探索陌生代码库
 `explore-facts` 将大范围证据调查交给只读探索子代理，主代理保留最终判断。
@@ -158,7 +157,7 @@ Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`�
 ## 对安全边界的约定
 
 - **权限不扩散**：插件安装绝不自动获得超出宿主平台的系统权限。
-- **写操作受控**：涉及文件修改或重要副作用的操作保持显式确认；Git 插件绝不隐式执行 `git push`。
+- **写操作受控**：涉及文件修改或重要副作用的操作保持显式确认；`dev-pr` 在用户明确确认前零写入，绝不隐式执行 `git push` 或强推。
 - **只读探索保证**：代码探索子代理是严格行为只读的，绝不把最终修改交给子代理。
 - **严格所有权保护**：清理（cleanup）仅处理可证明为 AW 拥有的专属产物；外部（foreign）文件与共享包体（shared）绝对受保护。
 - **保存与生效解耦**：强配置原子写入存储，应用生效阶段失败绝不回滚已存盘配置。

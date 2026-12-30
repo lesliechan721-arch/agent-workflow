@@ -64,21 +64,34 @@ it('installs the five routing plugins without initialization, uses their shared 
   await run(['source', 'add', 'staged', '--path', catalog, '--primary', '--no-auto-check', '--yes']);
   await run(['source', 'sync', 'staged', '--yes']);
   await run(['target', 'set', 'codex', 'claude', '--force', '--context', 'user']);
-  // All five routing plugins install from empty stores, including the real
-  // Workflow -> agent-orchestrate -> agent-subagent dependency closure.
-  const installation = await run<LifecycleData>([
-    'plugin', 'install', guide, explorer, advisor, orchestrate, workflow, '--scope', 'user', '--target', 'codex', '--yes',
+  // Installing dev-workflow alone pulls its 6 direct dependencies without agent-orchestrate.
+  const workflowClosure = [
+    'dev-workflow', 'decision-kit', 'web-feedback', 'human-content',
+    'agent-subagent', 'agent-content-toolkit', 'agent-skill-toolkit',
+  ];
+  const workflowInstall = await run<LifecycleData>([
+    'plugin', 'install', workflow, '--scope', 'user', '--target', 'codex', '--yes',
   ]);
-  expect(installation.remainingTargets).toEqual([]);
-  expect(installation.schemaVersion).toBe(3);
-  expect(installation.nodeResults).toEqual(expect.arrayContaining(names.map((name) =>
+  expect(workflowInstall.remainingTargets).toEqual([]);
+  expect(workflowInstall.schemaVersion).toBe(3);
+  expect(workflowInstall.nodeResults).toHaveLength(workflowClosure.length);
+  expect(workflowInstall.nodeResults).toEqual(expect.arrayContaining(workflowClosure.map((name) =>
     expect.objectContaining({ pluginId: `staged/${name}`, target: 'codex', scope: 'user', execution: 'applied' }))));
-  expect(installation.nodeResults).toHaveLength(names.length);
+  expect(workflowInstall.nodeResults.map((node) => node.pluginId)).not.toContain(orchestrate);
+
+  // Then install the optional routing peers (explorer, advisor, orchestrate) for full provider/fragment coverage.
+  const peersInstall = await run<LifecycleData>([
+    'plugin', 'install', explorer, advisor, orchestrate, '--scope', 'user', '--target', 'codex', '--yes',
+  ]);
+  expect(peersInstall.remainingTargets).toEqual([]);
+  expect(peersInstall.schemaVersion).toBe(3);
+  expect(peersInstall.nodeResults).toEqual(expect.arrayContaining([explorer, advisor, orchestrate].map((pluginId) =>
+    expect.objectContaining({ pluginId, target: 'codex', scope: 'user', execution: 'applied' }))));
   for (const [plugin, skills] of [
     ['agent-explore', ['explore-facts']],
     ['agent-advisor', ['consult-advisor']],
     ['agent-subagent', ['spawn-subagent']],
-    ['agent-orchestrate', ['orchestrate-arena', 'orchestrate-swarm']],
+    ['agent-orchestrate', ['orchestrate-swarm']],
     ['dev-workflow', ['dev-implement', 'dev-review', 'dev-verify']],
   ] as const) {
     const packages = [...runtime.packageRoots].filter(([id]) => id.startsWith(`${plugin}@`));
@@ -111,8 +124,6 @@ it('installs the five routing plugins without initialization, uses their shared 
     [explorer, 'explorePool', 'fast'],
     [advisor, 'advisorPool', 'frontier'],
     [orchestrate, 'swarmPool', 'standard'],
-    [orchestrate, 'arenaPool', 'strong'],
-    [orchestrate, 'arenaJudgePool', 'frontier'],
     [workflow, 'verifyPool', 'standard'],
     [workflow, 'reviewPool', 'strong'],
   ] as const;
@@ -137,7 +148,7 @@ it('installs the five routing plugins without initialization, uses their shared 
   for (const [pluginId, field, hint] of pools) {
     const selected = external(field);
     const pool = {
-      scope: field === 'arenaJudgePool' || field === 'explorePool' ? 'strict' : 'prefer',
+      scope: field === 'explorePool' ? 'strict' : 'prefer',
       candidates: [{ ...selected, useWhen: 'Review complex source' }, native],
     };
     await run(set(pluginId, field, pool));
@@ -169,7 +180,7 @@ it('installs the five routing plugins without initialization, uses their shared 
       });
     }
   }
-  // Apply each consumer once, then check the installed rows and all eight fragment slots.
+  // Apply each consumer once, then check the installed rows and all fragment slots.
   for (const pluginId of [guide, explorer, advisor, orchestrate, workflow]) {
     const applied = await run([...config, 'apply', pluginId, '--context', 'user', '--platform', 'codex', '--yes']);
     expect(applied).toMatchObject({ apply: { state: 'succeeded' } });
@@ -184,24 +195,25 @@ it('installs the five routing plugins without initialization, uses their shared 
   expect(selection).toContain('`external-defaultpool` | `fixture-model` | `high`');
   expect(selection).toContain('Review only');
   const fragments = [
-    [explorer, 'explore-facts/SKILL.md', 'explorePool', 'fast'],
-    [advisor, 'consult-advisor/SKILL.md', 'advisorPool', 'frontier'],
-    [orchestrate, 'orchestrate-swarm/SKILL.md', 'swarmPool', 'standard'],
-    [orchestrate, 'orchestrate-arena/SKILL.md', 'arenaPool', 'strong'],
-    [orchestrate, 'orchestrate-arena/SKILL.md', 'arenaJudgePool', 'frontier'],
-    [workflow, 'dev-verify/SKILL.md', 'verifyPool', 'standard'],
-    [workflow, 'dev-review/SKILL.md', 'reviewPool', 'strong'],
-    [workflow, 'dev-review/references/adversarial-interrogate.md', 'reviewPool', 'frontier'],
+    [explorer, 'explore-facts/SKILL.md', 'explorePool', ['fast']],
+    [advisor, 'consult-advisor/SKILL.md', 'advisorPool', ['frontier']],
+    [orchestrate, 'orchestrate-swarm/SKILL.md', 'swarmPool', ['standard', 'strong']],
+    [workflow, 'dev-verify/SKILL.md', 'verifyPool', ['standard']],
+    [workflow, 'dev-review/SKILL.md', 'reviewPool', ['strong']],
+    [workflow, 'dev-review/references/adversarial-interrogate.md', 'reviewPool', ['frontier']],
   ] as const;
   const readFragments = () => Promise.all(fragments.map(([pluginId, file]) => installedFile(pluginId, file)));
   const materialized = await readFragments();
-  for (const [index, [, file, field, tier]] of fragments.entries()) {
+  const candidatePoolBlockPattern = /通过 `spawn-subagent` [^\n]+\n\n[ \t]*\| # \| executor \| model[^\n]*\|\n[ \t]*\| ---(?: \| ---)+ \|\n(?:[ \t]*\|[^\n]+\|\n)+\n[ \t]*目标档位：`([a-z]+)`/gu;
+  for (const [index, [, file, field, expectedTiers]] of fragments.entries()) {
     const text = materialized[index]!;
     expect(text, file).not.toContain('{{aw.fragment:');
     const row = `\`${external(field).executor}\` | \`fixture-model\` | \`high\``;
-    expect(text, file).toContain(row);
-    // Both Arena slots share one file. Check the first tier following this row.
-    expect(text.slice(text.indexOf(row)).match(/目标档位：`([a-z]+)`/u)?.[1], field).toBe(tier);
+    const blocks = [...text.matchAll(candidatePoolBlockPattern)];
+    expect(blocks.map((match) => match[1]), `${file} rendered tiers`).toEqual([...expectedTiers]);
+    for (const [blockIndex, block] of blocks.entries()) {
+      expect(block[0], `${file} block ${blockIndex + 1}`).toContain(row);
+    }
   }
   // Setting adversarialReviewPool overrides review-adversarial while leaving review-independent on reviewPool.
   const adversarialSelected = external('adversarialReviewPool');

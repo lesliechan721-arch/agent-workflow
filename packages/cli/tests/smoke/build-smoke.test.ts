@@ -47,7 +47,6 @@ const EXPECTED_PLUGIN_PLATFORMS = {
   'agent-orchestrate': EXPECTED_PLATFORMS,
   'dev-workflow': EXPECTED_PLATFORMS,
   'frontend-design': EXPECTED_PLATFORMS,
-  'git-toolkit': EXPECTED_PLATFORMS,
   'human-content': EXPECTED_PLATFORMS,
   'web-feedback': EXPECTED_PLATFORMS,
 } as const;
@@ -312,15 +311,15 @@ describe('build smoke', () => {
       fs.pathExists(path.join(outputRoot, '.claude-plugin', 'marketplace.json')),
     ).resolves.toBe(true);
     await expect(
-      fs.pathExists(path.join(outputRoot, 'plugins', 'git-toolkit', '.codex-plugin', 'plugin.json')),
+      fs.pathExists(path.join(outputRoot, 'plugins', 'agent-content-toolkit', '.codex-plugin', 'plugin.json')),
     ).resolves.toBe(true);
     await expect(
       fs.pathExists(path.join(outputRoot, 'plugins', 'decision-kit', '.claude-plugin', 'plugin.json')),
     ).resolves.toBe(true);
     await expect(
-      fs.readJson(path.join(outputRoot, 'plugins', 'git-toolkit', '.agents-plugin', 'plugin.json')),
+      fs.readJson(path.join(outputRoot, 'plugins', 'agent-content-toolkit', '.agents-plugin', 'plugin.json')),
     ).resolves.toMatchObject({
-      name: 'git-toolkit',
+      name: 'agent-content-toolkit',
     });
     await expect(
       fs.readJson(path.join(outputRoot, 'plugins', 'decision-kit', '.agents-plugin', 'plugin.json')),
@@ -375,7 +374,7 @@ describe('build smoke', () => {
     }
     for (const [pluginName, skillName] of [
       ['decision-kit', 'decision-grill'],
-      ['git-toolkit', 'git-commit'],
+      ['agent-content-toolkit', 'audit-agent-content'],
     ]) {
       const pluginRoot = path.join(outputRoot, 'plugins', pluginName);
       await expect(fs.pathExists(path.join(pluginRoot, 'skills', skillName, 'SKILL.md'))).resolves.toBe(true);
@@ -393,6 +392,7 @@ describe('build smoke', () => {
       ['agent-advisor', 'consult-advisor'],
       ['agent-subagent', 'spawn-subagent'],
       ['dev-workflow', 'dev-design'],
+      ['dev-workflow', 'dev-pr'],
     ]) {
       await expect(fs.pathExists(path.join(
         outputRoot,
@@ -443,7 +443,6 @@ describe('build smoke', () => {
       'decision-kit',
       'dev-workflow',
       'frontend-design',
-      'git-toolkit',
       'human-content',
       'web-feedback',
     ]);
@@ -461,7 +460,6 @@ describe('build smoke', () => {
       'decision-kit',
       'dev-workflow',
       'frontend-design',
-      'git-toolkit',
       'human-content',
       'web-feedback',
     ]);
@@ -664,14 +662,27 @@ describe('build smoke', () => {
         expect(capabilities?.includes(capability), `${plugin}: ${capability}`).toBe(plugin === 'agent-subagent');
       }
     }
-    await expect(fs.readJson(path.join(outputRoot, 'plugins/agent-orchestrate/.agents-plugin/plugin.json'))).resolves.toMatchObject({
+    const orchestrateBundle = await fs.readJson(path.join(outputRoot, 'plugins/agent-orchestrate/.agents-plugin/plugin.json'));
+    expect(orchestrateBundle).toMatchObject({
       skills: './skills',
       fragments: {
-        'swarm-workers': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['swarmPool'] }),
-        'arena-candidates': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['arenaPool'] }),
-        'arena-judge': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['arenaJudgePool'] }),
+        'swarm-workers': expect.objectContaining({
+          plugin: 'agent-subagent',
+          provider: 'candidate-pool',
+          configKeys: ['swarmPool'],
+          params: expect.objectContaining({ poolKey: 'swarmPool', targetTier: 'standard' }),
+        }),
+        'swarm-race': expect.objectContaining({
+          plugin: 'agent-subagent',
+          provider: 'candidate-pool',
+          configKeys: ['swarmPool'],
+          params: expect.objectContaining({ poolKey: 'swarmPool', targetTier: 'strong' }),
+        }),
       },
     });
+    expect(Object.keys(orchestrateBundle.fragments).sort()).toEqual(['swarm-race', 'swarm-workers']);
+    expect(Object.keys(orchestrateBundle.config.fields)).toEqual(['swarmPool']);
+    expect((await fs.readdir(path.join(outputRoot, 'plugins/agent-orchestrate/skills'))).sort()).toEqual(['orchestrate-swarm']);
     const devWorkflowBundle = await fs.readJson(path.join(outputRoot, 'plugins/dev-workflow/.agents-plugin/plugin.json'));
     expect(devWorkflowBundle.artifacts).toBeUndefined();
     expect(devWorkflowBundle.buildConfig?.skillIncludes).toBeUndefined();

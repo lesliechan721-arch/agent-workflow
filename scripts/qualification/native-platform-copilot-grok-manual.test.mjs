@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertManualSkillTurns } from './native-platform-copilot-grok-manual.mjs';
 
-const skill = { name: 'git-commit', description: 'Explicit approval and commit', body: 'Body loaded from the installed Skill.' };
+const skill = { name: 'dev-pr', description: 'Explicit approval and PR delivery', body: 'Body loaded from the installed Skill.' };
 const ordinary = 'AW_NATIVE_QUALIFICATION_ORDINARY_TURN';
 const explicit = 'AW_NATIVE_QUALIFICATION_EXPLICIT_TURN';
 const control = 'aw-implicit-skill-control';

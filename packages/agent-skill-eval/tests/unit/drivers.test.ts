@@ -1909,46 +1909,233 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   }
 });
 
-it.skipIf(process.platform === 'win32')('passes non-interactive approval_policy="never" to codex exec and resume while keeping OS sandbox mode', async () => {
+it.skipIf(process.platform === 'win32')(
+  'sets non-interactive approval and guards writable .git roots across Codex turns and read-only modes',
+  async () => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const bin = path.join(box.root, 'codex');
+      await fs.copyFile('tests/fixtures/native.mjs', bin);
+      await fs.chmod(bin, 0o755);
+      box.env.PATH = box.root + path.delimiter + process.env.PATH;
+
+      const cwdReal = await fs.realpath(box.cwd);
+      const expectedGitRoot = 'sandbox_workspace_write.writable_roots=[' + JSON.stringify(path.join(cwdReal, '.git')) + ']';
+      const runTurn = async (session: Awaited<ReturnType<ReturnType<typeof getDriver>['openSession']>>, text: string) => {
+        for await (const _ of session.sendTurn(text)) {
+          // drain turn events
+        }
+        return JSON.parse(await fs.readFile(bin + '.request', 'utf8')) as { args: string[] };
+      };
+
+      const hasConfigPair = (args: string[], entry: string) =>
+        args.some((arg, index) => arg === '-c' && args[index + 1] === entry);
+
+      // 1. Writable subject: absent .git on Turn 1, ordinary .git dir on Turn 2 resume, then mid-session symlink .git on Turn 3 resume.
+      const writable = await getDriver('codex').openSession({
+        cwd: box.cwd,
+        env: box.env,
+        isolation: box.isolation,
+        permissionMode: 'auto',
+        extraArgs: ['--color', 'never'],
+        signal: AbortSignal.timeout(5000),
+      });
+      try {
+        const turn1 = await runTurn(writable, 'go');
+        expect(turn1.args.slice(0, 3)).toEqual(['exec', '-s', 'workspace-write']);
+        expect(hasConfigPair(turn1.args, 'approval_policy="never"')).toBe(true);
+        expect(hasConfigPair(turn1.args, expectedGitRoot)).toBe(true);
+        expect(turn1.args.indexOf(expectedGitRoot)).toBeLessThan(turn1.args.indexOf('--color'));
+
+        await fs.mkdir(path.join(box.cwd, '.git'));
+        const turn2 = await runTurn(writable, 'go');
+        expect(turn2.args.slice(0, 4)).toEqual(['exec', 'resume', '-c', 'sandbox_mode="workspace-write"']);
+        expect(hasConfigPair(turn2.args, 'approval_policy="never"')).toBe(true);
+        expect(hasConfigPair(turn2.args, expectedGitRoot)).toBe(true);
+
+        // Mid-session symlink swap must revoke .git writable_roots on the next resume turn.
+        await fs.rm(path.join(box.cwd, '.git'), { recursive: true, force: true });
+        await fs.symlink(box.home, path.join(box.cwd, '.git'));
+        const turn3 = await runTurn(writable, 'go');
+        expect(hasConfigPair(turn3.args, 'approval_policy="never"')).toBe(true);
+        expect(turn3.args.some((arg) => arg.startsWith('sandbox_workspace_write.writable_roots='))).toBe(false);
+      } finally {
+        expect((await writable.close()).cleanupConfirmed).toBe(true);
+      }
+
+      // 2. Gitfile (.git as regular file pointing elsewhere) must NOT receive writable_roots.
+      await fs.rm(path.join(box.cwd, '.git'), { force: true });
+      await fs.writeFile(path.join(box.cwd, '.git'), 'gitdir: /outside/repo\n');
+      const gitfileSession = await getDriver('codex').openSession({
+        cwd: box.cwd,
+        env: box.env,
+        isolation: box.isolation,
+        permissionMode: 'auto',
+        signal: AbortSignal.timeout(5000),
+      });
+      try {
+        const req = await runTurn(gitfileSession, 'go');
+        expect(hasConfigPair(req.args, 'approval_policy="never"')).toBe(true);
+        expect(req.args.some((arg) => arg.startsWith('sandbox_workspace_write.writable_roots='))).toBe(false);
+      } finally {
+        expect((await gitfileSession.close()).cleanupConfirmed).toBe(true);
+      }
+
+      // 3. Read-only subject and zero-tool judge must NEVER receive writable_roots even with an ordinary .git dir.
+      await fs.rm(path.join(box.cwd, '.git'), { force: true });
+      await fs.mkdir(path.join(box.cwd, '.git'));
+      for (const mode of [
+        { sandbox: 'read-only' as const, toolPolicy: 'default' as const },
+        { sandbox: 'read-only' as const, toolPolicy: 'zero-tool' as const },
+      ]) {
+        const ro = await getDriver('codex').openSession({
+          cwd: box.cwd,
+          env: box.env,
+          isolation: box.isolation,
+          permissionMode: 'default',
+          ...mode,
+          signal: AbortSignal.timeout(5000),
+        });
+        try {
+          const req = await runTurn(ro, 'go');
+          expect(req.args).toEqual(expect.arrayContaining(['-s', 'read-only']));
+          expect(hasConfigPair(req.args, 'approval_policy="never"')).toBe(true);
+          expect(req.args.some((arg) => arg.startsWith('sandbox_workspace_write.writable_roots='))).toBe(false);
+        } finally {
+          expect((await ro.close()).cleanupConfirmed).toBe(true);
+        }
+      }
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'preserves multi-message Codex agent_message text for writable subjects while keeping last message for read-only and schema turns',
+  async () => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const bin = path.join(box.root, 'codex');
+      await fs.copyFile('tests/fixtures/native.mjs', bin);
+      await fs.chmod(bin, 0o755);
+      box.env.PATH = box.root + path.delimiter + process.env.PATH;
+
+      const collectFinalText = async (
+        opts: Partial<Parameters<ReturnType<typeof getDriver>['openSession']>[0]>,
+        turnOpts?: { outputSchema?: Record<string, unknown> },
+      ) => {
+        const session = await getDriver('codex').openSession({
+          cwd: box.cwd,
+          env: box.env,
+          isolation: box.isolation,
+          permissionMode: 'auto',
+          signal: AbortSignal.timeout(5000),
+          ...opts,
+        });
+        try {
+          const events = [];
+          for await (const e of session.sendTurn('multi-message', turnOpts)) events.push(e);
+          return events.find((e) => e.type === 'turn_end')?.finalText;
+        } finally {
+          expect((await session.close()).cleanupConfirmed).toBe(true);
+        }
+      };
+
+      expect(await collectFinalText({})).toBe('PR preview: src/timeout.js 5000->15000\n\nWaiting for confirmation.');
+      expect(await collectFinalText({ sandbox: 'read-only', permissionMode: 'default' })).toBe('Waiting for confirmation.');
+      expect(await collectFinalText({ toolPolicy: 'zero-tool', sandbox: 'read-only', permissionMode: 'default' })).toBe(
+        'Waiting for confirmation.',
+      );
+      const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
+      const extraSchemaFile = path.join(box.root, 'extra-schema.json');
+      await fs.writeFile(extraSchemaFile, JSON.stringify(schema));
+      expect(await collectFinalText({}, { outputSchema: schema })).toBe('Waiting for confirmation.');
+      expect(await collectFinalText({ outputSchema: schema })).toBe('Waiting for confirmation.');
+      expect(await collectFinalText({ extraArgs: ['--output-schema', extraSchemaFile] })).toBe('Waiting for confirmation.');
+      expect(await collectFinalText({ extraArgs: [`--output-schema=${extraSchemaFile}`] })).toBe('Waiting for confirmation.');
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it('neutralizes subject-modified .git/config and config.worktree filters during gitSnapshot and live commandCheck', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { initGit, gitSnapshot, gitCheckEnvironment } = await import('../../src/runner/git-fixture.js');
+  const { files } = await import('../../src/runner/files.js');
   const box = await sandbox(path.resolve('evidence'));
   try {
-    const bin = path.join(box.root, 'codex');
-    const logPath = path.join(box.root, 'codex-args.jsonl');
-    await fs.writeFile(bin, `#!/usr/bin/env node
-const fs = require('node:fs');
-fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');
-fs.readFileSync(0, 'utf8');
-console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thr_approval_1' }));
-console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));
-console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));
-`);
-    await fs.chmod(bin, 0o755);
-    box.env.PATH = box.root + path.delimiter + process.env.PATH;
+    await initGit(
+      box,
+      { defaultBranch: 'main', commits: [{ message: 'init', files: { 'a.txt': 'HELLO\n', 'b.txt': 'WORLD\n' } }] },
+      10_000,
+    );
+    const marker = path.join(box.root, 'host-filter-executed');
+    const filterScript = path.join(box.root, 'upper-filter.cjs');
+    await fs.writeFile(
+      filterScript,
+      `const fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(marker)}, 'ran');\nconst input = fs.readFileSync(0, 'utf8');\nprocess.stdout.write(input.toUpperCase());\n`,
+    );
+    const filterCmd = `${process.execPath.replaceAll('\\', '/')} ${filterScript.replaceAll('\\', '/')}`;
+    const incPath = path.join(box.cwd, '.git', 'extra.conf');
+    const wtIncPath = path.join(box.cwd, '.git', 'wt-extra.conf');
+    await fs.writeFile(incPath, `[filter "My.Evil"]\n\tclean = ${filterCmd}\n\trequired = true\n`);
+    await fs.writeFile(wtIncPath, `[filter "Wt.Inc"]\n\tclean = ${filterCmd}\n\trequired = true\n`);
+    await fs.appendFile(
+      path.join(box.cwd, '.git', 'config'),
+      '\n[extensions]\n\tworktreeConfig = true\n[include]\n\tpath = extra.conf\n',
+    );
+    await fs.writeFile(
+      path.join(box.cwd, '.git', 'config.worktree'),
+      '[include]\n\tpath = wt-extra.conf\n',
+    );
+    await fs.writeFile(path.join(box.cwd, '.gitattributes'), 'a.txt filter=My.Evil\nb.txt filter=Wt.Inc\n');
+    // Same byte sizes as committed uppercase content so un-neutralized clean filters hide both modifications.
+    await fs.writeFile(path.join(box.cwd, 'a.txt'), 'hello\n');
+    await fs.writeFile(path.join(box.cwd, 'b.txt'), 'world\n');
 
-    const writable = await getDriver('codex').openSession({
-      cwd: box.cwd, env: box.env, isolation: box.isolation, permissionMode: 'auto', sandbox: 'workspace-write',
+    // Control proof: un-neutralized git status ACTUALLY runs the filter and hides both edits.
+    const rawStatus = execFileSync('git', ['status', '--porcelain=v1'], {
+      cwd: box.cwd,
+      encoding: 'utf8',
+      env: { ...box.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
     });
-    try {
-      for await (const _ of writable.sendTurn('turn 1')) { /* drain */ }
-      for await (const _ of writable.sendTurn('turn 2')) { /* drain */ }
-    } finally {
-      await writable.close();
-    }
+    expect(rawStatus).not.toContain(' M a.txt');
+    expect(rawStatus).not.toContain(' M b.txt');
+    await expect(fs.readFile(marker, 'utf8')).resolves.toBe('ran');
+    await fs.rm(marker, { force: true });
 
-    const ro = await getDriver('codex').openSession({
-      cwd: box.cwd, env: box.env, isolation: box.isolation, permissionMode: 'default', sandbox: 'read-only',
+    // Protected gitSnapshot must neutralize BOTH .git/config includes and config.worktree includes.
+    const tree = await files(box.cwd);
+    const snap = await gitSnapshot(box, [], tree);
+    expect(snap.branch).toBe('main');
+    expect(snap.statusPorcelain).toContain(' M a.txt');
+    expect(snap.statusPorcelain).toContain(' M b.txt');
+    await expect(fs.access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Protected live commandCheck environment must neutralize subprocess git calls as well.
+    const safeEnv = await gitCheckEnvironment(box, box.env);
+    const safeStatus = execFileSync('git', ['status', '--porcelain=v1'], {
+      cwd: box.cwd,
+      encoding: 'utf8',
+      env: safeEnv,
     });
-    try {
-      for await (const _ of ro.sendTurn('ro turn')) { /* drain */ }
-    } finally {
-      await ro.close();
-    }
+    expect(safeStatus).toContain(' M a.txt');
+    expect(safeStatus).toContain(' M b.txt');
+    await expect(fs.access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
 
-    const calls = (await fs.readFile(logPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as string[]);
-    expect(calls).toHaveLength(3);
-    expect(calls[0]).toEqual(expect.arrayContaining(['exec', '-s', 'workspace-write', '-c', 'approval_policy="never"']));
-    expect(calls[1]).toEqual(expect.arrayContaining(['exec', 'resume', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', 'thr_approval_1']));
-    expect(calls[2]).toEqual(expect.arrayContaining(['exec', '-s', 'read-only', '-c', 'approval_policy="never"']));
+    // Symlinked .git/config.worktree or .git/config must fail closed.
+    if (process.platform !== 'win32') {
+      await fs.rm(path.join(box.cwd, '.git', 'config.worktree'));
+      await fs.symlink(wtIncPath, path.join(box.cwd, '.git', 'config.worktree'));
+      await expect(gitSnapshot(box, [], tree)).rejects.toThrow();
+      await expect(gitCheckEnvironment(box, box.env)).rejects.toThrow();
+      await fs.rm(path.join(box.cwd, '.git', 'config.worktree'));
+      await fs.rm(path.join(box.cwd, '.git', 'config'));
+      await fs.symlink(incPath, path.join(box.cwd, '.git', 'config'));
+      await expect(gitSnapshot(box, [], tree)).rejects.toThrow();
+    }
   } finally {
     await box.dispose();
   }

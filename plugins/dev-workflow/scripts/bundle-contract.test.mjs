@@ -17,7 +17,7 @@ const sourceManifest = isBuiltBundle
 const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
 const manualSkills = [
   'dev-workflow', 'dev-research', 'dev-design', 'dev-implement',
-  'dev-retro', 'dev-guard-author', 'dev-handoff', 'dev-verify-author', 'dev-formal-verify-author',
+  'dev-retro', 'dev-guard-author', 'dev-handoff', 'dev-pr', 'dev-verify-author', 'dev-formal-verify-author',
 ];
 const skillNames = [
   ...manualSkills,
@@ -26,11 +26,12 @@ const skillNames = [
 const skillLicenses = {
   'dev-workflow': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
   'dev-research': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
-  'dev-design': ['LICENSE.pstack.txt'],
+  'dev-design': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
   'dev-implement': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
   'dev-retro': ['LICENSE.matt-skills.txt', 'LICENSE.pstack.txt'],
   'dev-guard-author': ['LICENSE.pstack.txt'],
   'dev-handoff': ['LICENSE.matt-skills.txt'],
+  'dev-pr': [],
   'dev-verify-author': ['LICENSE.pstack.txt'],
   'dev-formal-verify-author': ['LICENSE.pstack.txt'],
   'dev-debug': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
@@ -104,6 +105,245 @@ test('counts decoded multiline descriptions in UTF-8 without including the next 
   assert.equal(fieldValue('description: >+\n  one\n  two\n    code\n\nname: other', 'description'), 'one two\n  code\n\n');
 });
 
+const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u;
+const DENSE_PARAGRAPH_SEPARATOR_RE = /\r?\n(?:[ \t]*\r?\n|(?=[ \t]*(?:[-*+] |\d+[.)] |[|>#])))/gu;
+const DENSE_PARAGRAPH_MARKER_RE = /若|如果|当|仅|除非|否则|且|或|禁止|严禁|必须|须|不得|；|——/gu;
+const DENSE_PARAGRAPH_MAX_BYTES = 650;
+const DENSE_PARAGRAPH_MIN_MARKERS = 10;
+const TOP_LEVEL_DOC_FILES = Object.freeze(['README.md', 'docs/agent-guide.md']);
+const DENSE_PARAGRAPH_BASELINE_FILE = 'plugins/dev-workflow/scripts/bundle-contract.test.mjs';
+const DENSE_PARAGRAPH_BASELINE = Object.freeze({
+  'dev-debug/README.md': 1,
+  'dev-formal-verify-author/SKILL.md': 2,
+});
+
+function findBaselineLineMap(sourceText) {
+  const lines = sourceText.split(/\r?\n/u);
+  const startIdx = lines.findIndex((entry) => entry.includes('const DENSE_PARAGRAPH_BASELINE = Object.freeze({'));
+  const entryLines = new Map();
+  if (startIdx < 0) return { declarationLine: undefined, entryLines };
+  for (let i = startIdx + 1; i < lines.length; i++) {
+    if (/^\s*\}\);/u.test(lines[i])) break;
+    const match = /^\s*['"]([^'"]+)['"]\s*:/u.exec(lines[i]);
+    if (match) entryLines.set(match[1], i + 1);
+  }
+  return { declarationLine: startIdx + 1, entryLines };
+}
+
+const DENSE_PARAGRAPH_BASELINE_LINES = findBaselineLineMap(await readFile(fileURLToPath(import.meta.url), 'utf8'));
+const DENSE_PARAGRAPH_BASELINE_LOCATION = DENSE_PARAGRAPH_BASELINE_LINES.declarationLine
+  ? `${DENSE_PARAGRAPH_BASELINE_FILE}:${DENSE_PARAGRAPH_BASELINE_LINES.declarationLine} (DENSE_PARAGRAPH_BASELINE)`
+  : `${DENSE_PARAGRAPH_BASELINE_FILE} (DENSE_PARAGRAPH_BASELINE)`;
+
+function countNewlines(text) {
+  return (text.match(/\r?\n/gu) ?? []).length;
+}
+
+function findDenseParagraphs(content) {
+  const fmMatch = FRONTMATTER_RE.exec(content);
+  const frontmatter = fmMatch ? fmMatch[0] : '';
+  const body = fmMatch ? content.slice(frontmatter.length) : content;
+  let line = countNewlines(frontmatter) + 1;
+  let cursor = 0;
+  const findings = [];
+  const inspectChunk = (rawChunk) => {
+    const leadingBlank = rawChunk.match(/^(?:[ \t]*\r?\n)+/u)?.[0] ?? '';
+    const startLine = line + countNewlines(leadingBlank);
+    const paragraph = (leadingBlank ? rawChunk.slice(leadingBlank.length) : rawChunk).replace(/(?:\r?\n)+$/u, '');
+    const bytes = Buffer.byteLength(paragraph);
+    if (bytes <= DENSE_PARAGRAPH_MAX_BYTES) return;
+    const markers = paragraph.match(DENSE_PARAGRAPH_MARKER_RE)?.length ?? 0;
+    if (markers < DENSE_PARAGRAPH_MIN_MARKERS) return;
+    const preview = [...paragraph.trim().replace(/\s+/gu, ' ')].slice(0, 36).join('');
+    findings.push({ line: startLine, bytes, markers, preview });
+  };
+  for (const match of body.matchAll(DENSE_PARAGRAPH_SEPARATOR_RE)) {
+    const rawChunk = body.slice(cursor, match.index);
+    inspectChunk(rawChunk);
+    line += countNewlines(rawChunk) + countNewlines(match[0]);
+    cursor = match.index + match[0].length;
+  }
+  inspectChunk(body.slice(cursor));
+  return findings;
+}
+
+function evaluateDenseParagraphRatchet(
+  outputs,
+  baseline = DENSE_PARAGRAPH_BASELINE,
+  {
+    topLevelDocs = {},
+    baselineLocation = DENSE_PARAGRAPH_BASELINE_LOCATION,
+    baselineFile = DENSE_PARAGRAPH_BASELINE_FILE,
+    baselineLines = DENSE_PARAGRAPH_BASELINE_LINES,
+  } = {},
+) {
+  const actualCounts = new Map();
+  const findings = [];
+  for (const relPath of Object.keys(topLevelDocs).sort()) {
+    if (!relPath.endsWith('.md')) continue;
+    const hits = findDenseParagraphs(topLevelDocs[relPath]);
+    if (hits.length > 0) {
+      actualCounts.set(relPath, hits);
+      for (const hit of hits) findings.push({ file: relPath, ...hit });
+    }
+  }
+  for (const skillName of Object.keys(outputs).sort()) {
+    const files = outputs[skillName];
+    for (const file of Object.keys(files).sort()) {
+      if (!file.endsWith('.md')) continue;
+      const key = `${skillName}/${file}`;
+      const hits = findDenseParagraphs(files[file]);
+      if (hits.length > 0) {
+        actualCounts.set(key, hits);
+        for (const hit of hits) findings.push({ file: key, ...hit });
+      }
+    }
+  }
+  const allKeys = [...new Set([...actualCounts.keys(), ...Object.keys(baseline)])].sort();
+  const violations = [];
+  const staleEntries = [];
+  for (const key of allKeys) {
+    const hits = actualCounts.get(key) ?? [];
+    const actual = hits.length;
+    const expected = Object.hasOwn(baseline, key) ? baseline[key] : 0;
+    if (actual > expected) {
+      violations.push({ file: key, actual, expected, findings: hits });
+    } else if (actual < expected) {
+      staleEntries.push({ file: key, actual, expected });
+    }
+  }
+  const lines = [];
+  if (violations.length > 0) {
+    lines.push(`[dense-paragraph-ratchet] 新增或超出基线的高密度法条长句（静态组装 Markdown + 顶层文档 ${TOP_LEVEL_DOC_FILES.join(' / ')}，未含安装期动态 {{aw.fragment:*}} 展开；单段 UTF-8 > ${DENSE_PARAGRAPH_MAX_BYTES} 字节且条件标记 ≥ ${DENSE_PARAGRAPH_MIN_MARKERS}）：`);
+    for (const item of violations) {
+      for (const hit of item.findings) {
+        lines.push(`  - ${item.file}:${hit.line}  ${hit.bytes} 字节  ${hit.markers} 标记  (actual=${item.actual}, baseline=${item.expected})  ${hit.preview}…`);
+      }
+    }
+    lines.push('替代做法：按触发条件拆分为短子项或表格、删减同义括号补丁，或将机械规则下沉为确定性脚本/静态检查（严禁继续堆叠高密度单段）。');
+    lines.push(`基线位置：${baselineLocation}（存量基线只减不增，顶层文档零容忍，禁止上调基线掩盖新增违规）。`);
+  }
+  if (staleEntries.length > 0) {
+    lines.push('[dense-paragraph-ratchet] 检测到陈旧基线（历史存量已减少，须同步缩减基线以保持单调收敛）：');
+    for (const item of staleEntries) {
+      const entryLine = baselineLines.entryLines.get(item.file) ?? baselineLines.declarationLine;
+      const entryRef = entryLine ? `${baselineFile}:${entryLine}` : baselineFile;
+      lines.push(`  - ${entryRef}  ${item.file}  actual=${item.actual}, baseline=${item.expected}`);
+    }
+    lines.push(`修复指引：请同步更新 ${baselineLocation}，将上述条目的基线计数下调至 actual（归零时直接删除该键）。`);
+  }
+  return {
+    ok: violations.length === 0 && staleEntries.length === 0,
+    violations,
+    staleEntries,
+    findings,
+    message: lines.join('\n'),
+  };
+}
+
+test('dense paragraph ratchet strips YAML frontmatter, preserves 1-based line offsets, and flags new violations and stale baselines', () => {
+  const denseBody = '若任务触发边界条件，或当存在冲突且未确认时，必须先核对输入；如果发现异常或缺失，禁止静默忽略，严禁跳过校验，否则不得继续执行——仅在人工确认后才可推进；若仍无法满足要求，必须中止并说明原因，禁止猜测或绕过规则，且不得覆盖既有数据，除非显式授权——否则须保留现场并立即汇报全部上下文、冲突详情与约束条件以便后续人工复核，严禁继续写入或修改任何受保护目录与共享状态文件，若跨模块状态不一致或当外部依赖未就绪时必须立即暂停并输出完整诊断信息。';
+  assert.ok(Buffer.byteLength(denseBody) > 650, 'fixture body must exceed 650 UTF-8 bytes');
+
+  // 1. Dense YAML frontmatter must be ignored, while body dense paragraph reports exact 1-based line offset.
+  const docWithFrontmatter = [
+    '---',
+    'name: sample-skill',
+    `description: ${denseBody}`,
+    '---',
+    '',
+    '# Sample',
+    '',
+    denseBody,
+  ].join('\n');
+  const findings = findDenseParagraphs(docWithFrontmatter);
+  assert.equal(findings.length, 1, 'frontmatter must be stripped before dense paragraph scanning');
+  assert.equal(findings[0].line, 8, 'body paragraph start line must include stripped frontmatter lines');
+  assert.ok(findings[0].bytes > 650);
+  assert.ok(findings[0].markers >= 10);
+
+  // 2. New dense paragraph violation fails with file:line, bytes, markers, and fix guidance.
+  const newViolationResult = evaluateDenseParagraphRatchet(
+    { 'sample-skill': { 'SKILL.md': docWithFrontmatter } },
+    {},
+  );
+  assert.equal(newViolationResult.ok, false, 'new dense paragraph must fail ratchet');
+  assert.equal(newViolationResult.violations.length, 1);
+  assert.match(newViolationResult.message, /sample-skill\/SKILL\.md:8/u);
+  assert.match(newViolationResult.message, /\d+ 字节/u);
+  assert.match(newViolationResult.message, /\d+ 标记/u);
+  assert.match(newViolationResult.message, /拆分|下沉/u);
+
+  // 2b. Top-level README.md and docs/agent-guide.md are zero-tolerance and report exact file:line, bytes, markers, and guidance.
+  const topLevelViolationResult = evaluateDenseParagraphRatchet(
+    {},
+    {},
+    {
+      topLevelDocs: {
+        'README.md': `# Readme\n\n${denseBody}\n`,
+        'docs/agent-guide.md': `# Guide\n\nintro\n\n${denseBody}\n`,
+      },
+    },
+  );
+  assert.equal(topLevelViolationResult.ok, false, 'dense paragraphs in top-level README.md / docs/agent-guide.md must fail ratchet');
+  assert.equal(topLevelViolationResult.violations.length, 2);
+  assert.match(topLevelViolationResult.message, /README\.md:3\s+\d+ 字节\s+\d+ 标记\s+\(actual=1, baseline=0\)/u);
+  assert.match(topLevelViolationResult.message, /docs\/agent-guide\.md:5\s+\d+ 字节\s+\d+ 标记\s+\(actual=1, baseline=0\)/u);
+  assert.match(topLevelViolationResult.message, /拆分|下沉/u);
+
+  const topLevelCleanResult = evaluateDenseParagraphRatchet(
+    {},
+    {},
+    {
+      topLevelDocs: {
+        'README.md': '# Readme\n\n短句说明。\n',
+        'docs/agent-guide.md': '# Guide\n\n短句指南。\n',
+      },
+    },
+  );
+  assert.equal(topLevelCleanResult.ok, true, 'clean top-level docs must pass ratchet');
+
+  // 3. Stale baseline (actual < baseline) fails and names exact baseline entry file:line (not declarationLine).
+  for (const key of Object.keys(DENSE_PARAGRAPH_BASELINE)) {
+    assert.ok(
+      Number.isInteger(DENSE_PARAGRAPH_BASELINE_LINES.entryLines.get(key)),
+      `baseline line map must resolve exact line for ${key}`,
+    );
+  }
+  const staleResult = evaluateDenseParagraphRatchet(
+    { 'dev-debug': { 'README.md': '# Clean\n\n短句说明。\n' } },
+    { 'dev-debug/README.md': 1 },
+    {
+      baselineLines: {
+        declarationLine: 113,
+        entryLines: new Map([['dev-debug/README.md', 420]]),
+      },
+    },
+  );
+  assert.equal(staleResult.ok, false, 'stale baseline must fail ratchet');
+  assert.equal(staleResult.staleEntries.length, 1);
+  assert.match(
+    staleResult.message,
+    /plugins\/dev-workflow\/scripts\/bundle-contract\.test\.mjs:420  dev-debug\/README\.md  actual=0, baseline=1/u,
+  );
+  assert.match(staleResult.message, /DENSE_PARAGRAPH_BASELINE/u);
+  assert.match(staleResult.message, /下调至 actual/u);
+
+  // 4. A 4-dash line (`----`) must NOT terminate YAML frontmatter and swallow body paragraphs.
+  const docWithFourDash = ['---', '', denseBody, '----', ''].join('\n');
+  const fourDashHits = findDenseParagraphs(docWithFourDash);
+  assert.equal(fourDashHits.length, 1, '---- must not be treated as YAML frontmatter closing delimiter');
+  assert.equal(fourDashHits[0].line, 3);
+
+  // 5. Trailing LF / CRLF on the final 650-byte paragraph must not trigger a false positive.
+  const markerSeed = '若或且仅除非否则禁止严禁必须须不得；——';
+  const exact650 = markerSeed + 'a'.repeat(DENSE_PARAGRAPH_MAX_BYTES - Buffer.byteLength(markerSeed));
+  assert.equal(Buffer.byteLength(exact650), DENSE_PARAGRAPH_MAX_BYTES);
+  assert.deepEqual(findDenseParagraphs(`${exact650}\n`), [], '650B final paragraph + LF must not false-positive');
+  assert.deepEqual(findDenseParagraphs(`${exact650}\r\n`), [], '650B final paragraph + CRLF must not false-positive');
+  assert.equal(findDenseParagraphs(`${exact650}b\n`).length, 1, '651B final paragraph + LF must still fail');
+});
+
 function assertMetadata(skillName, files, isGeneric) {
   const frontmatter = files['SKILL.md']?.match(/^---\r?\n([^]*?)\r?\n---(?:\r?\n|$)/u)?.[1];
   assert.ok(frontmatter, skillName);
@@ -135,7 +375,7 @@ function assertMetadata(skillName, files, isGeneric) {
 function assertSkillClosure(skillName, files) {
   assert.ok(Object.hasOwn(files, 'README.md'), skillName);
   const expectedLicenses = skillLicenses[skillName];
-  assert.ok(expectedLicenses?.length, `missing license expectation for ${skillName}`);
+  assert.ok(Array.isArray(expectedLicenses), `missing license expectation for ${skillName}`);
   for (const licenseFile of expectedLicenses) {
     assert.ok(Object.hasOwn(files, licenseFile), `${skillName} missing ${licenseFile}`);
   }
@@ -168,7 +408,7 @@ function assertSkillClosure(skillName, files) {
     // Static contract exception: retired Skill names, contract headings and paths in shipped markdown misroute models to deleted entries; behavior test is not suitable because static absence across all assembled markdown files cannot be proved by running scripts.
     assert.doesNotMatch(
       body,
-      /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|dev-investigate|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md|spec-preview\.html|Locked Contract|锁定契约/u,
+      /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|dev-investigate|decision-shape|project-context|source-fidelity|decisions-template|shape-template|orchestrate-arena)\b|playbooks\/feature\.md|builds\/<round>\/work\.md|spec-preview\.html|Locked Contract|锁定契约/u,
       `${skillName}/${name}`,
     );
     for (const [, reference] of body.matchAll(/\[[^\]]*\]\(([^)]+)\)/gu)) {
@@ -183,9 +423,9 @@ function assertSkillClosure(skillName, files) {
 }
 
 // Test Value Gate: public manifest profile, static assembly capabilities, and fragment bindings are consumed by AW and downstream plugins.
-test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, reviewPool, adversarialReviewPool and static assembly', () => {
+test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, reviewPool, adversarialReviewPool and static assembly', () => {
   assert.deepEqual(manifest.platforms, platforms);
-  assert.deepEqual(manifest.dependencies, ['decision-kit', 'web-feedback', 'human-content', 'agent-subagent', 'agent-orchestrate', 'agent-content-toolkit', 'agent-skill-toolkit']);
+  assert.deepEqual(manifest.dependencies, ['decision-kit', 'web-feedback', 'human-content', 'agent-subagent', 'agent-content-toolkit', 'agent-skill-toolkit']);
   assert.equal(manifest.interface.capabilities[0], 'Skills');
   assert.equal(manifest.interface.capabilities.length, 1);
   assert.equal(manifest.skills, './skills');
@@ -284,10 +524,13 @@ test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, r
     },
   ]);
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
-    'core-rules', 'decision-gate', 'design-playbook', 'gate-a-policy', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook', 'review-evidence-severity',
+    'core-rules', 'decision-gate', 'design-playbook', 'gate-a-policy', 'implement-playbook', 'implementer-delegation', 'precheck-triage', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook', 'review-evidence-severity',
   ]);
   assert.deepEqual(sourceManifest.buildConfig.skillIncludes['decision-gate'], {
     source: './shared/decision-gate.md',
+  });
+  assert.deepEqual(sourceManifest.buildConfig.skillIncludes['precheck-triage'], {
+    source: './shared/precheck-triage.md',
   });
   if (isBuiltBundle) {
     assert.equal(manifest.buildConfig?.skillIncludes, undefined);
@@ -314,8 +557,8 @@ const sharedStaticGuardContract = await readFile(path.join(sourceRoot, 'shared/r
 const sharedRuntimeInvariants = await readFile(path.join(sourceRoot, 'shared/references/runtime-invariants.md'), 'utf8');
 const sourceTestingLadder = await readFile(path.join(sourceRoot, 'skills/dev-tdd/references/testing-ladder.md'), 'utf8');
 
-function reportContextSize(outputs) {
-  const core = ['dev-workflow', 'dev-design', 'dev-implement', 'dev-review', 'dev-verify'];
+function reportContextSize(outputs, topLevelDocs = {}) {
+  const core = ['dev-workflow', 'dev-design', 'dev-implement', 'dev-retro', 'dev-review', 'dev-verify'];
   // A design-to-delivery run follows the workflow playbooks, without loading the standalone entries again.
   const route = [
     'dev-workflow/SKILL.md',
@@ -348,25 +591,23 @@ function reportContextSize(outputs) {
     report.push(`  ${file}  ${bytes}`);
     routeBytes += bytes;
   }
-  report.push(`  合计  ${routeBytes}`, '4. 长句软告警（段落 > 650 字节且条件标记 ≥ 10）');
-  let warnings = 0;
-  for (const [name, files] of Object.entries(outputs)) {
-    for (const [file, body] of Object.entries(files)) {
-      if (!file.endsWith('.md')) continue;
-      // Keep wrapped prose together, but count adjacent list items and table rows separately.
-      const paragraphs = body.split(/\r?\n(?:[ \t]*\r?\n|(?=[ \t]*(?:[-*+] |\d+[.)] |[|>#])))/u);
-      for (const paragraph of paragraphs) {
-        const bytes = Buffer.byteLength(paragraph);
-        if (bytes <= 650) continue;
-        const count = paragraph.match(/若|如果|当|仅|除非|否则|且|或|禁止|严禁|必须|须|不得|；|——/gu)?.length ?? 0;
-        if (count < 10) continue;
-        const preview = [...paragraph.trim().replace(/\s+/gu, ' ')].slice(0, 36).join('');
-        report.push(`  ${name}/${file}  ${bytes} 字节  ${count} 标记  ${preview}…`);
-        warnings++;
-      }
-    }
+  const ratchet = evaluateDenseParagraphRatchet(outputs, DENSE_PARAGRAPH_BASELINE, { topLevelDocs });
+  const baselineTotal = Object.values(DENSE_PARAGRAPH_BASELINE).reduce((sum, count) => sum + count, 0);
+  const topLevelSummary = Object.keys(topLevelDocs)
+    .sort()
+    .map((relPath) => `${relPath} (${Buffer.byteLength(topLevelDocs[relPath])} B)`)
+    .join(', ');
+  report.push(
+    `  合计  ${routeBytes}`,
+    `4. 高密度长句棘轮（静态组装 skills/**/*.md + 顶层文档 ${TOP_LEVEL_DOC_FILES.join(' / ')}，未含安装期动态 {{aw.fragment:*}} 展开；正文段落 > ${DENSE_PARAGRAPH_MAX_BYTES} 字节且条件标记 ≥ ${DENSE_PARAGRAPH_MIN_MARKERS}，已剥离 YAML frontmatter）`,
+  );
+  if (topLevelSummary) {
+    report.push(`  顶层文档扫描：${topLevelSummary}`);
   }
-  report.push(`  共 ${warnings} 段，仅提示`);
+  for (const hit of ratchet.findings) {
+    report.push(`  ${hit.file}:${hit.line}  ${hit.bytes} 字节  ${hit.markers} 标记  ${hit.preview}…`);
+  }
+  report.push(`  共 ${ratchet.findings.length} 段（冻结基线 ${baselineTotal} 段，顶层文档零容忍，状态：${ratchet.ok ? 'PASS' : 'FAIL'}）`);
   console.log(report.join('\n'));
 }
 
@@ -408,6 +649,11 @@ if (isBuiltBundle) {
   }
 
   const sharedGateAPolicy = (await readFile(path.join(sourceRoot, 'shared/implement/gate-a-policy.md'), 'utf8')).trimEnd();
+  const topLevelDocs = Object.fromEntries(
+    await Promise.all(
+      TOP_LEVEL_DOC_FILES.map(async (relPath) => [relPath, await readFile(path.join(root, relPath), 'utf8')]),
+    ),
+  );
   for (const [label, skillsRoot, isGeneric] of [
     ['canonical', path.join(root, 'skills'), false],
     ['generic', path.join(root, 'generic/skills'), true],
@@ -425,12 +671,18 @@ if (isBuiltBundle) {
     const retro = outputs['dev-retro'];
 
     if (!isGeneric) {
-      test('reports description, assembled entry and workflow bytes with dense paragraph warnings', () => {
-        reportContextSize(outputs);
+      test('reports description, assembled entry and workflow bytes with dense paragraph ratchet status', () => {
+        reportContextSize(outputs, topLevelDocs);
       });
     }
 
-    test(`${label}: built static bundle assembles all fifteen closed Skills with exact includes and projections`, async () => {
+    test(`${label}: enforces self-shrinking dense paragraph ratchet across static assembled Skill markdown and top-level docs (excluding install-time dynamic {{aw.fragment:*}} expansion)`, () => {
+      // Static contract exception: overly dense conditional markdown paragraphs (> 650 UTF-8 bytes and >= 10 conditional markers) in static assembled Skill markdown and top-level plugin docs (README.md, docs/agent-guide.md; excluding install-time dynamic {{aw.fragment:*}} expansion) degrade agent instruction compliance across shipped Skills and agent guides; behavior test is not suitable because offline deterministic tests cannot measure LLM reading comprehension degradation across all assembled markdown files.
+      const ratchet = evaluateDenseParagraphRatchet(outputs, DENSE_PARAGRAPH_BASELINE, { topLevelDocs });
+      assert.equal(ratchet.ok, true, `[${label}]\n${ratchet.message}`);
+    });
+
+    test(`${label}: built static bundle assembles all sixteen closed Skills with exact includes and projections`, async () => {
       assert.deepEqual(entries, [...skillNames].sort());
       for (const skillName of entries) {
         const files = outputs[skillName];
@@ -444,6 +696,24 @@ if (isBuiltBundle) {
       assert.ok(!Object.hasOwn(workflow, 'principles/subtract-before-adding.md'));
 
       const sharedDecisionGate = (await readFile(path.join(sourceRoot, 'shared/decision-gate.md'), 'utf8')).trimEnd();
+      const sharedPrecheckTriage = (await readFile(path.join(sourceRoot, 'shared/precheck-triage.md'), 'utf8')).trimEnd();
+      const precheckTriageTargets = [
+        'dev-design/SKILL.md',
+        'dev-implement/SKILL.md',
+        'dev-workflow/SKILL.md',
+      ];
+      // Static contract exception: precheck-triage must be inlined exactly once into the 3 design/implement/workflow entrypoints from its single shared source and never duplicated inside playbooks/design.md or playbooks/implement.md; behavior test is not suitable because static include membership and deduplication across assembled Skills cannot be exercised by running scripts.
+      const precheckTriageOccurrences = entries.flatMap((skillName) =>
+        Object.entries(outputs[skillName]).flatMap(([fileName, body]) => {
+          const count = body.split(sharedPrecheckTriage).length - 1;
+          return Array.from({ length: count }, () => `${skillName}/${fileName}`);
+        }),
+      );
+      assert.deepEqual(
+        precheckTriageOccurrences,
+        precheckTriageTargets,
+        `${label}: precheck-triage must be inlined exactly once into dev-design, dev-implement, and dev-workflow SKILL.md without duplicating in playbooks`,
+      );
       const decisionGateTargets = [
         'dev-design/SKILL.md',
         'dev-implement/SKILL.md',
@@ -451,7 +721,7 @@ if (isBuiltBundle) {
         'dev-retro/SKILL.md',
         'dev-workflow/SKILL.md',
       ];
-      // Static contract exception: human decision-gate guidance must be statically inlined once into each of the 5 interactive top-level SKILL.md entrypoints and never leaked into auxiliary files (such as assets/implementer-instructions.md) or any file of the other 10 Skills (especially dev-review and dev-verify whose SKILL.md bodies are forwarded verbatim to isolated read-only subagents); behavior test is not suitable because static include membership and exclusion across all assembled files of all 15 Skills cannot be exercised by running scripts.
+      // Static contract exception: human decision-gate guidance must be statically inlined once into each of the 5 interactive top-level SKILL.md entrypoints and never leaked into auxiliary files (such as assets/implementer-instructions.md) or any file of the other 11 Skills (especially dev-review and dev-verify whose SKILL.md bodies are forwarded verbatim to isolated read-only subagents); behavior test is not suitable because static include membership and exclusion across all assembled files of all 16 Skills cannot be exercised by running scripts.
       const decisionGateOccurrences = entries.flatMap((skillName) =>
         Object.entries(outputs[skillName]).flatMap(([fileName, body]) => {
           const count = body.split(sharedDecisionGate).length - 1;
@@ -461,7 +731,7 @@ if (isBuiltBundle) {
       assert.deepEqual(
         decisionGateOccurrences,
         decisionGateTargets,
-        `${label}: decision-gate must be inlined exactly once into the 5 interactive SKILL.md entrypoints with zero leakage into auxiliary files or the other 10 Skills`,
+        `${label}: decision-gate must be inlined exactly once into the 5 interactive SKILL.md entrypoints with zero leakage into auxiliary files or the other 11 Skills`,
       );
 
       for (const name of ['dev-workflow', 'dev-implement', 'dev-retro']) {
@@ -482,6 +752,13 @@ if (isBuiltBundle) {
       assert.deepEqual(Object.keys(research).filter((name) => name.startsWith('principles/')), [], 'dev-research must not ship principles/');
       assert.deepEqual(Object.keys(research).filter((name) => name.startsWith('references/')), [], 'dev-research must not ship references/');
       assert.equal(workflow['playbooks/research.md'], sharedResearch);
+      assert.equal(design['playbooks/research.md'], sharedResearch, 'dev-design playbooks/research.md mismatch');
+      assert.equal(implement['playbooks/research.md'], sharedResearch, 'dev-implement playbooks/research.md mismatch');
+      assert.doesNotMatch(
+        sharedResearch,
+        /`\.?\/?(?:playbooks\/research\.md|(?:references|principles)\/[\w./-]+\.md)(?:#[^`]+)?`|\(\.?\/?(?:playbooks\/research\.md|(?:references|principles)\/[\w./-]+\.md)(?:#[^)]+)?\)/u,
+        'shared research.md must not self-reference playbooks/research.md, references/*.md, or principles/*.md (breaks dev-research closure)',
+      );
 
       const workflowCorePos = workflow['SKILL.md'].indexOf(coreRules);
       const workflowDecisionGatePos = workflow['SKILL.md'].indexOf(sharedDecisionGate);
@@ -510,12 +787,14 @@ if (isBuiltBundle) {
       const retroDisciplinePos = retro['SKILL.md'].indexOf('## 核心纪律');
       const retroGateAPos = retro['SKILL.md'].indexOf(sharedGateAPolicy);
       const retroDecisionGatePos = retro['SKILL.md'].indexOf(sharedDecisionGate);
-      const retroPrinciplesHeadingPos = retro['SKILL.md'].indexOf('## 跨阶段工程判据');
-      const retroPrinciplesPos = retro['SKILL.md'].indexOf(allPrinciplesSection);
       const retroBodyPos = retro['SKILL.md'].indexOf(retroBody);
-      assert.ok(retroDisciplinePos >= 0 && retroPrinciplesHeadingPos > retroDisciplinePos && retroPrinciplesPos > retroPrinciplesHeadingPos, 'dev-retro must place tailored core discipline before 16 principles');
-      assert.ok(retroGateAPos > retroDisciplinePos && retroDecisionGatePos > retroGateAPos + sharedGateAPolicy.length && retroDecisionGatePos < retroPrinciplesHeadingPos, 'dev-retro must inline decision-gate after gate-a-policy and before the principles H2 heading');
-      assert.ok(retroBodyPos > retroPrinciplesPos, 'dev-retro must inline retro playbook after 16 principles');
+      assert.ok(retroDisciplinePos >= 0, 'dev-retro must contain tailored core discipline');
+      assert.ok(retroGateAPos > retroDisciplinePos && retroDecisionGatePos > retroGateAPos + sharedGateAPolicy.length, 'dev-retro must inline decision-gate after gate-a-policy');
+      assert.ok(retroBodyPos > retroDecisionGatePos, 'dev-retro must inline retro playbook after decision-gate');
+      assert.ok(!retro['SKILL.md'].includes(allPrinciplesSection), 'dev-retro must not inline allPrinciplesSection');
+      assert.ok(!retro['SKILL.md'].includes(principlesDesign), 'dev-retro must not inline principles-design');
+      assert.ok(!retro['SKILL.md'].includes(principlesExecution), 'dev-retro must not inline principles-execution');
+      assert.ok(!retro['SKILL.md'].includes('## 跨阶段工程判据'), 'dev-retro must not retain principles section heading');
       // Static contract exception: backlog and retro playbooks must link the materialized backlog CLI script and companion audit-agent-content Skill; behavior test is not suitable because static cross-reference presence in model-consumed markdown is not exercised by running the script alone.
       assert.ok(
         workflow['playbooks/backlog.md'].includes('scripts/backlog.mjs'),
@@ -544,7 +823,7 @@ if (isBuiltBundle) {
 
       assert.deepEqual(Object.keys(workflow).filter((name) => name.startsWith('principles/')).sort(), allPrincipleFiles);
       assert.deepEqual(Object.keys(implement).filter((name) => name.startsWith('principles/')).sort(), allPrincipleFiles);
-      assert.deepEqual(Object.keys(retro).filter((name) => name.startsWith('principles/')).sort(), allPrincipleFiles);
+      assert.deepEqual(Object.keys(retro).filter((name) => name.startsWith('principles/')), [], 'dev-retro must not project principles/');
       assert.deepEqual(Object.keys(design).filter((name) => name.startsWith('principles/')).sort(), designPrincipleFiles);
       for (const file of executionPrincipleFiles) {
         assert.ok(!Object.hasOwn(design, file), `dev-design must exclude execution-only ${file}`);
@@ -567,10 +846,21 @@ if (isBuiltBundle) {
         ],
       );
       assert.deepEqual(
-        Object.keys(implement).filter((name) => name.startsWith('playbooks/')).sort(),
-        ['playbooks/eval.md'],
-        'dev-implement must project only playbooks/eval.md under playbooks/',
+        Object.keys(design).filter((name) => name.startsWith('playbooks/')).sort(),
+        ['playbooks/research.md'],
+        'dev-design must project only playbooks/research.md under playbooks/',
       );
+      assert.deepEqual(
+        Object.keys(implement).filter((name) => name.startsWith('playbooks/')).sort(),
+        ['playbooks/eval.md', 'playbooks/research.md'],
+        'dev-implement must project only playbooks/eval.md and playbooks/research.md under playbooks/',
+      );
+      // Static contract exception: dev-workflow, dev-design, and dev-implement must link their materialized playbooks/research.md; behavior test is not suitable because static cross-reference presence in model-consumed markdown is not exercised by runtime scripts.
+      assert.ok(workflow['SKILL.md'].includes('`playbooks/research.md`'), 'dev-workflow/SKILL.md must link playbooks/research.md');
+      assert.ok(workflow['playbooks/design.md'].includes('`playbooks/research.md`'), 'dev-workflow/playbooks/design.md must link playbooks/research.md');
+      assert.ok(design['SKILL.md'].includes('`playbooks/research.md`'), 'dev-design/SKILL.md must link playbooks/research.md');
+      assert.ok(workflow['playbooks/implement.md'].includes('`playbooks/research.md`'), 'dev-workflow/playbooks/implement.md must link playbooks/research.md');
+      assert.ok(implement['SKILL.md'].includes('`playbooks/research.md`'), 'dev-implement/SKILL.md must link playbooks/research.md');
       const sharedEval = await readFile(path.join(sourceRoot, 'shared/eval/playbooks/eval.md'), 'utf8');
       assert.equal(workflow['playbooks/eval.md'], sharedEval, 'dev-workflow playbooks/eval.md mismatch');
       assert.equal(implement['playbooks/eval.md'], sharedEval, 'dev-implement playbooks/eval.md mismatch');

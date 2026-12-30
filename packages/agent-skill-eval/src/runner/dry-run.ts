@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { loadUserConfig, resolveConfigPath, type ConfigOptions } from '../config/index.js';
 import { scrub, environmentRedactor } from './environment.js';
+import { replaysGitFixtureOnRegrade } from './git-fixture.js';
 import { digest, ensure } from '../common.js';
 import { sessionEndpoint } from '../drivers/auth.js';
 import { estimateDryRun, type EstimateStage } from '../metrics/usage-cache.js';
@@ -206,9 +207,13 @@ export async function preview(
       for (const cell of cells) {
         subjectCalls.set(cell.target, (subjectCalls.get(cell.target) ?? 0) + (turns + compactions) * pending(cell.id));
       }
-      if (c.workspace?.setupCommands?.length)
-        setupCommands.push({ caseKey, commands: c.workspace.setupCommands });
     }
+    const initializesGit = (run && count > 0) || (gradeCount > 0 && replaysGitFixtureOnRegrade(c.checks));
+    const commands = [
+      ...(run && !options.resume ? c.workspace?.setupCommands ?? [] : []),
+      ...(initializesGit ? c.workspace?.git?.setupCommands ?? [] : []),
+    ];
+    if (commands.length) setupCommands.push({ caseKey, commands });
     if ((run || replay) && c.workspace?.pathPrepend?.length)
       pathPrepend.push({ caseKey, dirs: c.workspace.pathPrepend });
     if (c.checks.some(x => x.kind === 'judge-rubric')) gradeStage.units += gradeCount;

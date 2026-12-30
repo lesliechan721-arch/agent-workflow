@@ -1,10 +1,13 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import { buildWindowsCommandLine, ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import * as processes from '../../src/drivers/process.js';
-import { prepareSetupCommand } from '../../src/runner/files.js';
+import { files, prepareSetupCommand } from '../../src/runner/files.js';
+import { sandbox } from '../../src/runner/environment.js';
+import { gitSnapshot, initGit } from '../../src/runner/git-fixture.js';
+import { gitStateCheck } from '../../src/grader/mechanical.js';
 import { regrade } from '../../src/index.js';
 import { temp, bin, aw, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
@@ -197,6 +200,9 @@ it('stages Windows setup commands into an external batch file with unquoted cmd.
   expect(scriptBytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(false);
   expect(scriptBytes.toString('utf8')).toBe('@echo off\r\necho "quoted ready" > "quoted file.txt"\r\necho done\r\n');
   await expect(prepareSetupCommand(root, 0, command, 'win32')).rejects.toMatchObject({ code: 'EEXIST' });
+  expect(await prepareSetupCommand(root, 0, command, 'win32', 'git-setup'))
+    .toEqual(['cmd.exe', '/d', '/v:off', '/c', '..\\git-setup-0.cmd']);
+  expect(await fs.readFile(path.join(root, 'git-setup-0.cmd'))).toEqual(scriptBytes);
 
   const posixRoot = await temp();
   expect(await prepareSetupCommand(posixRoot, 0, command, 'linux')).toEqual(['/bin/sh', '-c', command]);
@@ -360,6 +366,138 @@ it('freezes deterministic Git history over static files without consulting pathP
   expect(states[0].after).toEqual(states[0].before);
 });
 
+it('runs Git setup after staged edits and before projections and snapshots, with real hooks and a bare remote', async () => {
+  const cwd = await fixture();
+  await fs.mkdir(path.join(cwd, 'demo'));
+  await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), 'fixture');
+  const setup = `
+    const fs = require('node:fs'), assert = require('node:assert/strict');
+    const git = (...args) => require('node:child_process').execFileSync('git', args, { encoding: 'utf8' }).trim();
+    assert.equal(fs.existsSync('.agents'), false);
+    assert.equal(process.env.PATH.includes('path-fixtures'), false);
+    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'EVAL_TEST_TOKEN']) assert.equal(process.env[key], undefined);
+    assert.equal(process.env.GIT_OPTIONAL_LOCKS, '0');
+    assert.equal(git('show', ':work'), 'staged');
+    assert.equal(fs.readFileSync('work', 'utf8'), 'unstaged');
+    for (const [key, value] of Object.entries({
+      'commit.gpgsign': 'false', 'core.autocrlf': 'false', 'core.longpaths': 'true', 'core.fsmonitor': 'false'
+    })) assert.equal(git('config', '--local', key), value);
+    fs.mkdirSync('.git/hooks', {recursive: true});
+    fs.writeFileSync('.git/hooks/pre-commit', '#!/bin/sh\\necho blocked > .git/hook-ran\\nexit 1\\n', {mode: 0o755});
+    fs.writeFileSync('prepared', 'ready');
+  `;
+  const workspace = {
+    pathPrepend: ['bin'], files: { 'setup.cjs': setup },
+    git: {
+      commits: [{ message: 'init', files: { work: 'base', '.gitignore': '!*.md\n' } }],
+      staged: { work: 'staged' }, unstaged: { work: 'unstaged' },
+      setupCommands: ['git branch topic', 'git switch topic', 'git init --bare .git/eval-origin.git',
+        'git remote add origin .git/eval-origin.git', 'node setup.cjs'],
+    },
+  };
+  vi.stubEnv('EVAL_TEST_TOKEN', 'host-only-value');
+  try {
+    const grade = await localRun(cwd, [{
+      id: 'setup', prompt: 'go', workspace, checks: [
+        { id: 'state', kind: 'git-state', branch: 'topic', headUnchanged: true, preservePaths: ['work'] },
+        { id: 'scope', kind: 'file-diff-scope', unchanged: true },
+        { id: 'live', kind: 'command', command: [process.execPath, '-e', `
+          const fs = require('node:fs'), assert = require('node:assert/strict');
+          const { execFileSync, spawnSync } = require('node:child_process');
+          const git = (...args) => execFileSync('git', args, {encoding: 'utf8'}).trim();
+          assert.ok(fs.existsSync('.agents/skills/demo/SKILL.md'));
+          assert.ok(process.env.PATH.includes('path-fixtures'));
+          assert.equal(git('-C', git('remote', 'get-url', 'origin'), 'rev-parse', '--is-bare-repository'), 'true');
+          assert.equal(spawnSync('git', ['commit', '-m', 'blocked']).status, 1);
+          assert.equal(fs.readFileSync('.git/hook-ran', 'utf8').trim(), 'blocked');
+          assert.ok(!fs.readdirSync('..').some(name => name.startsWith('git-setup-')));
+        `] },
+      ],
+    }], { variants: [{ id: 'with', subject: { kind: 'skill-dirs', dirs: ['demo'] } }] });
+    const trial = grade.trials[0];
+    expect(trial).toMatchObject({ status: 'passed' });
+    const state = JSON.parse(await fs.readFile(path.join(cwd, 'run', trial.trialPath!, 'git-state.json'), 'utf8'));
+    expect(state.before.branch).toBe('topic');
+    expect(state.before.statusPorcelain).toEqual(['MM work', '?? prepared']);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('rejects linked Git setup projections before writing a skill or its ignore rule outside the sandbox', async () => {
+  const cwd = await fixture();
+  const side = path.join(cwd, 'side');
+  const external = path.join(side, 'skills/demo/SKILL.md');
+  await fs.mkdir(path.dirname(external), { recursive: true });
+  await fs.writeFile(external, 'untouched');
+  await fs.mkdir(path.join(cwd, 'demo'));
+  await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), 'injected');
+  const grade = await localRun(cwd, [{
+    id: 'link', prompt: 'go', workspace: {
+      files: { 'link.cjs': `require('node:fs').symlinkSync(${JSON.stringify(side)}, '.agents', 'junction');` },
+      git: { commits: [{ message: 'init' }], setupCommands: ['node link.cjs'] },
+    }, checks: [{ id: 'g', kind: 'git-state', clean: true }],
+  }], { variants: [{ id: 'with', subject: { kind: 'skill-dirs', dirs: ['demo'] } }] });
+  expect.soft(await fs.readFile(external, 'utf8')).toBe('untouched');
+  expect.soft(await fs.readdir(side)).toEqual(['skills']);
+  expect(grade.trials[0]).toMatchObject({ status: 'error', code: 'gitFixtureInitFailed' });
+  await expect(fs.stat(path.join(cwd, 'trace'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('rejects a mismatched sandbox layout before running Git setup', async () => {
+  const box = await sandbox(await temp());
+  try {
+    await expect(initGit({ ...box, root: box.home }, {
+      commits: [{ message: 'init' }], setupCommands: ['echo unsafe > marker'],
+    }, 5000)).rejects.toMatchObject({ code: 'gitFixtureInitFailed', message: expect.stringContaining('sandbox layout') });
+    await expect(fs.stat(path.join(box.cwd, 'marker'))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('detects a stage 3 change despite unchanged conflict status and worktree bytes', async () => {
+  const box = await sandbox(await temp());
+  try {
+    await initGit(box, { commits: [{ message: 'init', files: { work: 'base' } }] }, 5000);
+    const check = { id: 'keep', kind: 'git-state', preservePaths: ['work'] } as const;
+    const sample = async (theirs: string) => {
+      const git = (args: string[], input: string) =>
+        execFileSync('git', args, { cwd: box.cwd, env: box.env, input, encoding: 'utf8' }).trim();
+      const hashes = ['base', 'ours', theirs].map(text => git(['hash-object', '-w', '--stdin'], text));
+      git(['update-index', '--index-info'], [
+        '0 ' + '0'.repeat(hashes[0].length) + '\twork',
+        ...hashes.map((hash, i) => `100644 ${hash} ${i + 1}\twork`),
+      ].join('\n') + '\n');
+      return gitSnapshot(box, [check], await files(box.cwd, { skipTopLevelGit: true }));
+    };
+    const before = await sample('theirs');
+    const after = await sample('replacement');
+    expect(before.preserved.work.porcelainCode).toBe('UU');
+    expect(after.preserved.work).toMatchObject({ porcelainCode: 'UU', worktreeSha: before.preserved.work.worktreeSha });
+    expect(gitStateCheck(check, { before, after })).toEqual({ status: 'fail' });
+    expect(gitStateCheck(check, { before, after: before })).toEqual({ status: 'pass' });
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('terminates a timed out Git setup process before invoking the target', async () => {
+  const cwd = await fixture();
+  const pidFile = path.join(cwd, 'setup.pid');
+  const grade = await localRun(cwd, [{
+    id: 'slow', prompt: 'go', timeoutMs: 4000, workspace: {
+      files: { 'wait.cjs': `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+        setTimeout(() => {}, 30000);` },
+      git: { commits: [{ message: 'init' }], setupCommands: ['node wait.cjs'] },
+    }, checks: [{ id: 'g', kind: 'git-state', clean: true }],
+  }]);
+  const pid = Number(await fs.readFile(pidFile, 'utf8'));
+  expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
+  expect(grade.trials[0]).toMatchObject({ status: 'error', code: 'timeout', meta: { cleanupConfirmed: true } });
+  await expect(fs.stat(path.join(cwd, 'trace'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 it('can replace the last deleted nested path with a file without removing siblings', async () => {
   const cwd = await fixture();
   const grade = await localRun(cwd, [{
@@ -453,15 +591,16 @@ it.skipIf(process.platform === 'win32').each(['codex', 'pi', 'claude'] as const)
   },
 );
 
-it('reports Git fixture initialization failure and disposes its sandbox before any target invocation', async () => {
+it.each([
+  { commits: [{ message: 'init', files: { x: 'file' } }, { message: 'collision', files: { 'x/y': 'bad' } }] },
+  { commits: [{ message: 'init' }], setupCommands: ['exit 17', 'echo unreachable'] },
+])('reports Git fixture initialization failure and disposes its sandbox before any target invocation %#', async git => {
   const cwd = await fixture();
   const tmp = await temp();
   for (const key of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(key, tmp);
   try {
     const grade = await localRun(cwd, [{
-      id: 'bad', prompt: 'go', workspace: { git: { commits: [
-        { message: 'init', files: { x: 'file' } }, { message: 'collision', files: { 'x/y': 'bad' } },
-      ] } }, checks: [{ id: 'g', kind: 'git-state', clean: true }],
+      id: 'bad', prompt: 'go', workspace: { git }, checks: [{ id: 'g', kind: 'git-state', clean: true }],
     }]);
     expect(grade.trials[0]).toMatchObject({ status: 'error', code: 'gitFixtureInitFailed',
       meta: { status: 'error', cleanupConfirmed: true } });

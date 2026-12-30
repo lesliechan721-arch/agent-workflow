@@ -111,7 +111,7 @@ export function requiredPublicChecks(platform, scope) {
   if (scope === 'project') {
     return ['claude', 'pi', 'opencode'].includes(platform) ? [`public-${platform}-manual-skill`] : [];
   }
-  return [`public-${platform}-manual-skill`, ...(platform === 'grok' ? [] : ['public-shipped-git-toolkit-install'])];
+  return [`public-${platform}-manual-skill`, ...(platform === 'grok' ? [] : ['public-shipped-static-plugin-install'])];
 }
 
 // Discovery observations do not grade management, consumer content or scope.

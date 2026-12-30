@@ -15,7 +15,7 @@ metadata:
 - **模式分流**：
   - 目标仓尚无约定静态门禁/棘轮基线，或用户要求历史仓冷启动建基 → 按下方**建基模式（四阶段）**推进（机械合同以 `references/static-guard-contract.md` 为唯一权威源）；
   - 目标仓已有静态门禁/棘轮且用户要求阶段巡检、清理过期特例或维护 → 读取并执行 `references/maintain-guards.md`（并对照 `references/static-guard-contract.md`；阶段 1 严守零工作区写入并暂停）。
-- **边界分流**：端到端运行验证 Skill 与功能地图提示用户显式启动 `dev-verify-author`；并发交错、锁租约或状态机形式化验证 Skill 提示显式启动 `dev-formal-verify-author`；会话摩擦复盘或本仓一手 Skill 改进提示显式启动 `dev-retro`；仓库 Agent 指令盘点与消融裁枝提示显式启动 `audit-agent-content`。**绝不宣称自动静默拉起任何手动入口。**
+- **边界分流**：端到端运行验证 Skill 与功能地图提示用户显式启动 `dev-verify-author`；并发交错、锁租约或状态机形式化验证 Skill 提示显式启动 `dev-formal-verify-author`；会话环境摩擦复盘提示显式启动 `dev-retro`；Skill 行为演进与跨仓反思提示显式启动 `reflect-agent-skill`；仓库 Agent 指令盘点与消融裁枝提示显式启动 `audit-agent-content`。**绝不宣称自动静默拉起任何手动入口。**
 - **共用底线（建基与维护全程遵守）**：
   - 目标仓只落**原生可执行脚本、工具配置、基线与 CI 接线**——不在插件内打包语言级 linter，不默认生成项目 `guard-*` Skill，不维护脱离可执行命令的健康评分文档；
   - **严禁原地修改已安装插件缓存、托管运行包及 `dist/`/`plugins-dist/` 构建产物**；全程绝不自动 `git add`、`git commit`、`git push` 或建 PR；
