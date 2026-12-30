@@ -19,6 +19,7 @@ export type Closure = Awaited<ReturnType<EvalSession['close']>>;
 const OBSERVED_PROCESS_MARKER_ENV = 'AW_AGENT_SKILL_EVAL_OBSERVED_MARKER';
 
 export interface ExecuteOptions {
+  stdin?: string;
   /**
    * Observe the process tree without cooperative process-group or periodic
    * marker enforcement. Use only for trusted CLIs such as `aw` that
@@ -35,9 +36,12 @@ export async function execute(
   options: ExecuteOptions = {},
 ) {
   const windowsJobHelperPath = process.platform === 'win32' ? await prepareWindowsJobHelper() : undefined;
+  const request = {
+    executable: command[0], args: command.slice(1), ...ctx, stdin: options.stdin, timeoutMs, maxBufferBytes: 16 * 1024 * 1024,
+  };
   if (!options.allowDetachedChildren) {
     const result = await runProviderProcess(
-      { executable: command[0], args: command.slice(1), ...ctx, timeoutMs, maxBufferBytes: 16 * 1024 * 1024 },
+      request,
       {},
       { containment: 'verified-observed', processTree: { windowsJobHelperPath } },
     );
@@ -56,14 +60,7 @@ export async function execute(
   const scrub = (value: string) => value.replaceAll(marker, '[REDACTED]');
   try {
     const result = await runProviderProcess(
-      {
-        executable: command[0],
-        args: command.slice(1),
-        ...ctx,
-        env: { ...ctx.env, [OBSERVED_PROCESS_MARKER_ENV]: marker },
-        timeoutMs,
-        maxBufferBytes: 16 * 1024 * 1024,
-      },
+      { ...request, env: { ...ctx.env, [OBSERVED_PROCESS_MARKER_ENV]: marker } },
       {
         onSpawn({ pid }) {
           if (process.platform !== 'win32' && !observation) {

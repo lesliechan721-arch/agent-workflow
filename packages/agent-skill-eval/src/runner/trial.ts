@@ -297,27 +297,29 @@ export async function runTrial(
       await fs.rm(token, { force: true });
     }
     if (!cleanupConfirmed) status = 'error';
+    const liveCommands = c.checks.filter(
+      (x): x is Extract<typeof x, { kind: 'command' }> => x.kind === 'command' && !x.runOnFrozenSnapshot,
+    );
     let liveCommandEnv = commandEnv;
     try {
       if (!c.workspace?.git || gitBefore)
         after = await files(box.cwd, scan);
       if (gitBefore && after && !signal.aborted) {
         gitState = { before: gitBefore, after: await snapshot(after) };
-        liveCommandEnv = await gitCheckEnvironment(box, commandEnv, signal);
+        if (status === 'completed' && liveCommands.length)
+          liveCommandEnv = await gitCheckEnvironment(box, commandEnv, signal);
       }
     } catch (error) {
       recordFailure(error, 'unsafeWorkspace');
     }
     if (status === 'completed')
-      for (const x of c.checks) {
-        if (x.kind === 'command' && !x.runOnFrozenSnapshot) {
-          const result = await commandCheck(x, { cwd: box.cwd, env: liveCommandEnv, signal }, c.timeoutMs);
-          live.push(checkResult(x, result));
-          if (result.code === 'processCleanupUnconfirmed') {
-            status = 'error';
-            cleanupConfirmed = false;
-            diagnostics.push(result.code);
-          }
+      for (const x of liveCommands) {
+        const result = await commandCheck(x, { cwd: box.cwd, env: liveCommandEnv, signal }, c.timeoutMs);
+        live.push(checkResult(x, result));
+        if (result.code === 'processCleanupUnconfirmed') {
+          status = 'error';
+          cleanupConfirmed = false;
+          diagnostics.push(result.code);
         }
       }
     if (!cleanupConfirmed && diagnostics[0] !== 'processCleanupUnconfirmed')

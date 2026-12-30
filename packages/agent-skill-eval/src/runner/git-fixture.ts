@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import { ensure, EvalError, relative, safePath, sha, walk } from '../common.js';
 import { execute } from '../drivers/process.js';
@@ -53,10 +55,13 @@ function repository(box: Sandbox, signal?: AbortSignal, extraOptions: readonly s
     '-c', 'core.excludesFile=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=',
     ...extraOptions,
   ];
-  return async (args: string[], date?: string) => {
-    const result = await execute(['git', ...options, ...args], {
-      cwd, signal, env: date ? { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : env,
-    });
+  return async (
+    args: string[], { date, indexFile, stdin }: { date?: string; indexFile?: string; stdin?: string } = {},
+  ) => {
+    const commandEnv: NodeJS.ProcessEnv = { ...env };
+    if (date) Object.assign(commandEnv, { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+    if (indexFile) commandEnv.GIT_INDEX_FILE = indexFile;
+    const result = await execute(['git', ...options, ...args], { cwd, signal, env: commandEnv }, undefined, { stdin });
     if (result.exitCode !== 0) throw new EvalError('gitCommandFailed', 'Git failed during ' + args[0]);
     return result.stdout;
   };
@@ -64,23 +69,25 @@ function repository(box: Sandbox, signal?: AbortSignal, extraOptions: readonly s
 
 function cleanGitConfigEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const cleaned: NodeJS.ProcessEnv = { ...env };
-  delete cleaned.GIT_CONFIG_COUNT;
-  delete cleaned.GIT_CONFIG_PARAMETERS;
   for (const key of Object.keys(cleaned)) {
-    if (/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/u.test(key)) delete cleaned[key];
+    if (/^GIT_(?:INDEX_FILE|CONFIG_(?:COUNT|PARAMETERS|(?:KEY|VALUE)_\d+))$/iu.test(key)) delete cleaned[key];
   }
   return cleaned;
 }
 
 async function collectGitConfigNeutralizers(
   box: Sandbox, gitDir: string, signal?: AbortSignal, options: { disableHooks?: boolean } = {},
-): Promise<Map<string, string>> {
-  for (const name of ['config', 'config.worktree']) {
+) {
+  ensure((await fs.lstat(gitDir)).isDirectory(), 'Git directory');
+  const names = await readDirectoryNames(gitDir, { osMetadata: 'include' });
+  let indexPath: string | undefined;
+  for (const name of ['config', 'config.worktree', 'index', ...names.filter(name => /^sharedindex\./iu.test(name))]) {
     const st = await fs.lstat(path.join(gitDir, name)).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return undefined;
       throw error;
     });
-    if (st) ensure(st.isFile() && !st.isSymbolicLink(), `Git ${name}`);
+    if (st) ensure(st.isFile() && !st.isSymbolicLink() && st.nlink === 1, `Git ${name}`);
+    if (name === 'index' && st) indexPath = path.join(gitDir, name);
   }
   const env = {
     ...cleanGitConfigEnv(gitEnvironment(box)),
@@ -110,19 +117,97 @@ async function collectGitConfigNeutralizers(
   // Keep `core.hooksPath` disabled for host `gitSnapshot`; live `commandCheck` may intentionally exercise fixture hooks.
   if (options.disableHooks !== false) overrides.set('core.hooksPath', '/dev/null');
   overrides.set('core.fsmonitor', 'false');
+  overrides.set('core.ignoreStat', 'false');
+  overrides.set('core.untrackedCache', 'false');
+  overrides.set('core.splitIndex', 'false');
   overrides.set('core.attributesFile', '/dev/null');
   overrides.set('core.excludesFile', '/dev/null');
   overrides.set('core.pager', 'cat');
   overrides.set('diff.external', '');
-  return overrides;
+  const neutralizers = [...overrides].flatMap(([key, value]) => ['-c', `${key}=${value}`]);
+  return { overrides, indexPath, git: repository(box, signal, neutralizers) };
+}
+
+type Git = ReturnType<typeof repository>;
+
+// Only intent-to-add entries change between these two views of the cached diff.
+// --no-renames keeps each raw record to one metadata field and one verbatim path.
+async function intentToAddPaths(git: Git): Promise<Set<string>> {
+  async function cachedDiff(visibility: string) {
+    const raw = await git(['diff', '--cached', '--no-renames', visibility, '--raw', '-z']);
+    const fields = raw.split('\0');
+    const records = new Map<string, string>();
+    for (let i = 0; i < fields.length - 1; i += 2) records.set(fields[i + 1], fields[i]);
+    return records;
+  }
+  const invisible = await cachedDiff('--ita-invisible-in-index');
+  const visible = await cachedDiff('--ita-visible-in-index');
+  const paths = new Set([...invisible.keys(), ...visible.keys()]);
+  for (const name of paths) if (invisible.get(name) === visible.get(name)) paths.delete(name);
+  return paths;
+}
+
+const emptyBlobs = new Set([
+  'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391',
+  '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813',
+]);
+
+async function scrubbedIndex(
+  git: Git, indexPath: string | undefined, indexFile: string, purpose: 'snapshot' | 'live',
+): Promise<{ indexFile: string | undefined; stageOutput: string }> {
+  if (!indexPath) return { indexFile: undefined, stageOutput: '' };
+  const stageOutput = await git(['ls-files', '--stage', '-z']);
+  const stageEntries = stageOutput.split('\0').filter(Boolean);
+  const hasEmpty = stageEntries.some(entry => {
+    const [, hash, stage] = entry.slice(0, entry.indexOf('\t')).split(' ');
+    return stage === '0' && emptyBlobs.has(hash);
+  });
+  const itaPaths = hasEmpty ? await intentToAddPaths(git) : new Set<string>();
+  try {
+    // --index-info cannot reconstruct intent-to-add or resolve-undo (REUC).
+    // Live checks need REUC even when resolving by deletion left no entries.
+    if (purpose === 'live' || itaPaths.size) {
+      await fs.copyFile(indexPath, indexFile, fs.constants.COPYFILE_EXCL);
+      await fs.chmod(indexFile, 0o600);
+      await git(['update-index', '--no-untracked-cache', '--no-fsmonitor', '--no-split-index'], { indexFile });
+    } else if (!stageEntries.length) {
+      await git(['read-tree', '--empty'], { indexFile });
+    }
+    const entries = itaPaths.size
+      ? stageEntries.filter(entry => !itaPaths.has(entry.slice(entry.indexOf('\t') + 1)))
+      : stageEntries;
+    if (entries.length) {
+      await git(['update-index', '-z', '--index-info'], { indexFile, stdin: entries.join('\0') + '\0' });
+    }
+    if (itaPaths.size) {
+      const input = { indexFile, stdin: [...itaPaths].join('\0') + '\0' };
+      // Git 2.50 gives assume-unchanged precedence when the flags are combined.
+      await git(['update-index', '--no-assume-unchanged', '-z', '--stdin'], input);
+      await git(['update-index', '--no-skip-worktree', '-z', '--stdin'], input);
+    }
+    return { indexFile, stageOutput };
+  } catch (error) {
+    await fs.rm(indexFile, { force: true });
+    throw error;
+  }
 }
 
 export async function gitCheckEnvironment(
   box: Sandbox, baseEnv: NodeJS.ProcessEnv, signal?: AbortSignal,
 ): Promise<NodeJS.ProcessEnv> {
   const gitDir = path.join(box.cwd, '.git');
-  ensure((await fs.lstat(gitDir)).isDirectory(), 'Git directory');
-  const overrides = await collectGitConfigNeutralizers(box, gitDir, signal, { disableHooks: false });
+  const { git, overrides, indexPath } = await collectGitConfigNeutralizers(box, gitDir, signal, { disableHooks: false });
+  // Live commands may inspect other repositories, so replace only the fixture's index.
+  let { indexFile } = await scrubbedIndex(git, indexPath, path.join(gitDir, '.aw-eval-index-' + randomUUID()), 'live');
+  if (indexFile && indexPath) {
+    try {
+      if (process.platform === 'win32') await fs.chmod(indexPath, 0o600);
+      await fs.rename(indexFile, indexPath);
+      indexFile = undefined;
+    } finally {
+      if (indexFile) await fs.rm(indexFile, { force: true });
+    }
+  }
   const env: NodeJS.ProcessEnv = { ...cleanGitConfigEnv(baseEnv), GIT_ATTR_NOSYSTEM: '1' };
   const entries = [...overrides.entries()];
   env.GIT_CONFIG_COUNT = String(entries.length);
@@ -170,7 +255,7 @@ export async function initGit(
       await write(commit.files);
       await git(['add', '--force', '--all']);
       const date = new Date(Date.UTC(2000, 0, 1, 0, 0, i)).toISOString();
-      await git(['commit', '--allow-empty', '-m', commit.message], date);
+      await git(['commit', '--allow-empty', '-m', commit.message], { date });
     }
     if (spec.staged) {
       await write(spec.staged);
@@ -208,10 +293,7 @@ export async function gitSnapshot(
   signal?: AbortSignal,
 ): Promise<GitStateSnapshot> {
   const gitDir = path.join(box.cwd, '.git');
-  ensure((await fs.lstat(gitDir)).isDirectory(), 'Git directory');
-  const overrides = await collectGitConfigNeutralizers(box, gitDir, signal);
-  const neutralizers = [...overrides.entries()].flatMap(([key, value]) => ['-c', `${key}=${value}`]);
-  const git = repository(box, signal, neutralizers);
+  const { git, indexPath } = await collectGitConfigNeutralizers(box, gitDir, signal);
   const paths = new Set(checks.flatMap(x => x.kind === 'git-state' ? x.preservePaths ?? [] : []));
   // The fixture owns the primary worktree. Git lists it first, even with additional checkouts.
   const worktrees = (await git(['worktree', 'list', '--porcelain', '-z'])).split('\0\0').filter(Boolean);
@@ -220,7 +302,16 @@ export async function gitSnapshot(
   const branch = primary.find(line => line.startsWith('branch refs/heads/'))?.slice('branch refs/heads/'.length) ?? null;
   const head = primary.find(line => line.startsWith('HEAD '))?.slice(5);
   const headSha = head && !/^0+$/.test(head) ? head : null;
-  const statusPorcelain = (await git(['status', '--porcelain=v1', '-z', '--untracked-files=all'])).split('\0').filter(Boolean);
+  const { indexFile, stageOutput } = await scrubbedIndex(
+    git, indexPath, path.join(box.root, '.aw-git-index-' + randomUUID()), 'snapshot',
+  );
+  let statusPorcelain: string[];
+  try {
+    const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], { indexFile });
+    statusPorcelain = status.split('\0').filter(Boolean);
+  } finally {
+    if (indexFile) await fs.rm(indexFile, { force: true });
+  }
   const codes = new Map<string, string>();
   for (let i = 0; i < statusPorcelain.length; i++) {
     const record = statusPorcelain[i];
@@ -232,8 +323,7 @@ export async function gitSnapshot(
   const index = new Map<string, { mode: string; hash: string }>();
   const conflicts = new Map<string, GitPreservedPathState['conflictStages']>();
   if (paths.size) {
-    const staged = await git(['ls-files', '--stage', '-z']);
-    for (const entry of staged.split('\0')) {
+    for (const entry of stageOutput.split('\0')) {
       const tab = entry.indexOf('\t');
       const name = entry.slice(tab + 1);
       if (!paths.has(name)) continue;

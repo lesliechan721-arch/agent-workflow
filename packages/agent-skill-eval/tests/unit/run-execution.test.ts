@@ -6,7 +6,8 @@ import { buildWindowsCommandLine, ProviderProcessCleanupError } from '@lesliecha
 import * as processes from '../../src/drivers/process.js';
 import { files, prepareSetupCommand } from '../../src/runner/files.js';
 import { sandbox } from '../../src/runner/environment.js';
-import { gitSnapshot, initGit } from '../../src/runner/git-fixture.js';
+import * as gitFixture from '../../src/runner/git-fixture.js';
+const { gitSnapshot, initGit } = gitFixture;
 import { gitStateCheck } from '../../src/grader/mechanical.js';
 import { regrade } from '../../src/index.js';
 import { temp, bin, aw, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
@@ -552,6 +553,43 @@ it.each(['init', 'snapshot', 'status'] as const)('keeps Git %s failures separate
     expect(grade.trials[0]).toMatchObject({ status: 'error',
       code: phase === 'status' ? 'gitSnapshotFailed' : 'processCleanupUnconfirmed',
       meta: { cleanupConfirmed: phase === 'status' } });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('prepares gitCheckEnvironment only for completed trials with live command checks', async () => {
+  const git = { commits: [{ message: 'init', files: { 'a.txt': 'ok\n' } }] };
+  const spy = vi.spyOn(gitFixture, 'gitCheckEnvironment');
+  try {
+    const noLive = await localRun(await fixture(), [{
+      id: 'no-live', prompt: 'go', workspace: { git },
+      checks: [
+        { id: 'clean', kind: 'git-state', clean: true },
+        { id: 'frozen', kind: 'command', command: ['git', 'rev-parse', '--is-inside-work-tree'], runOnFrozenSnapshot: true, stdoutContains: ['true'] },
+      ],
+    }]);
+    expect(noLive.trials[0].status).toBe('passed');
+    expect(spy).toHaveBeenCalledTimes(0);
+
+    const errored = await localRun(await fixture(), [{
+      id: 'errored', prompt: 'go', workspace: { git },
+      checks: [{ id: 'live', kind: 'command', command: ['git', 'config', '--get', 'core.ignoreStat'], stdoutContains: ['false'] }],
+    }], {
+      targets: [{
+        id: 'toy', materializationPlatform: 'generic',
+        agent: { driver: 'acp', acpPreset: 'custom', acpCommand: [process.execPath, '-e', 'process.exit(1)'] },
+      }],
+    });
+    expect(errored.trials[0].status).toBe('error');
+    expect(spy).toHaveBeenCalledTimes(0);
+
+    const withLive = await localRun(await fixture(), [{
+      id: 'with-live', prompt: 'go', workspace: { git },
+      checks: [{ id: 'live', kind: 'command', command: ['git', 'config', '--get', 'core.ignoreStat'], stdoutContains: ['false'] }],
+    }]);
+    expect(withLive.trials[0].status).toBe('passed');
+    expect(spy).toHaveBeenCalledTimes(1);
   } finally {
     spy.mockRestore();
   }

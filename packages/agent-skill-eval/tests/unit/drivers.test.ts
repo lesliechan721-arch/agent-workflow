@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
@@ -10,6 +11,8 @@ import type { EvalDriverEvent } from '../../src/types.js';
 import { fake, fixture, localRun } from './run-helpers.js';
 import { getDriver, getDriverCapabilities, probeAgent } from '../../src/index.js';
 import { redactor, sandbox, type Sandbox } from '../../src/runner/environment.js';
+import { files } from '../../src/runner/files.js';
+import { gitCheckEnvironment, gitSnapshot, initGit } from '../../src/runner/git-fixture.js';
 
 it.skipIf(process.platform === 'win32').each(['codex', 'pi'] as const)(
   'grades only verified native %s expansions without a second read or replaying previous turns', async (driver) => {
@@ -2060,10 +2063,11 @@ it.skipIf(process.platform === 'win32')(
   },
 );
 
+function fixtureGit(box: Sandbox, args: string[], env = box.env, input?: string) {
+  return execFileSync('git', args, { cwd: box.cwd, encoding: 'utf8', env, input });
+}
+
 it('neutralizes subject-modified .git/config and config.worktree filters during gitSnapshot and live commandCheck', async () => {
-  const { execFileSync } = await import('node:child_process');
-  const { initGit, gitSnapshot, gitCheckEnvironment } = await import('../../src/runner/git-fixture.js');
-  const { files } = await import('../../src/runner/files.js');
   const box = await sandbox(path.resolve('evidence'));
   try {
     await initGit(
@@ -2094,33 +2098,32 @@ it('neutralizes subject-modified .git/config and config.worktree filters during 
     // Same byte sizes as committed uppercase content so un-neutralized clean filters hide both modifications.
     await fs.writeFile(path.join(box.cwd, 'a.txt'), 'hello\n');
     await fs.writeFile(path.join(box.cwd, 'b.txt'), 'world\n');
+    // Let status cache clean stats without relying on a clock tick to escape Git's racy window.
+    const past = new Date(Date.now() - 2500);
+    for (const name of ['a.txt', 'b.txt']) await fs.utimes(path.join(box.cwd, name), past, past);
 
     // Control proof: un-neutralized git status ACTUALLY runs the filter and hides both edits.
-    const rawStatus = execFileSync('git', ['status', '--porcelain=v1'], {
-      cwd: box.cwd,
-      encoding: 'utf8',
-      env: { ...box.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
-    });
+    const rawStatus = fixtureGit(box, ['status', '--porcelain=v1']);
     expect(rawStatus).not.toContain(' M a.txt');
     expect(rawStatus).not.toContain(' M b.txt');
     await expect(fs.readFile(marker, 'utf8')).resolves.toBe('ran');
     await fs.rm(marker, { force: true });
 
     // Protected gitSnapshot must neutralize BOTH .git/config includes and config.worktree includes.
-    const tree = await files(box.cwd);
+    const index = path.join(box.cwd, '.git', 'index');
+    const poisoned = await fs.readFile(index);
+    const tree = await files(box.cwd, { skipTopLevelGit: true });
     const snap = await gitSnapshot(box, [], tree);
     expect(snap.branch).toBe('main');
     expect(snap.statusPorcelain).toContain(' M a.txt');
     expect(snap.statusPorcelain).toContain(' M b.txt');
+    expect(await fs.readFile(index)).toEqual(poisoned);
     await expect(fs.access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
 
     // Protected live commandCheck environment must neutralize subprocess git calls as well.
     const safeEnv = await gitCheckEnvironment(box, box.env);
-    const safeStatus = execFileSync('git', ['status', '--porcelain=v1'], {
-      cwd: box.cwd,
-      encoding: 'utf8',
-      env: safeEnv,
-    });
+    expect(safeEnv.GIT_INDEX_FILE).toBeUndefined();
+    const safeStatus = fixtureGit(box, ['status', '--porcelain=v1'], safeEnv);
     expect(safeStatus).toContain(' M a.txt');
     expect(safeStatus).toContain(' M b.txt');
     await expect(fs.access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -2135,8 +2138,217 @@ it('neutralizes subject-modified .git/config and config.worktree filters during 
       await fs.rm(path.join(box.cwd, '.git', 'config'));
       await fs.symlink(incPath, path.join(box.cwd, '.git', 'config'));
       await expect(gitSnapshot(box, [], tree)).rejects.toThrow();
+      await expect(gitCheckEnvironment(box, box.env)).rejects.toThrow();
     }
   } finally {
+    await box.dispose();
+  }
+});
+
+function stageConflict(box: Sandbox, sources: string[]) {
+  const hashes = sources.map(name => fixtureGit(box, ['rev-parse', 'HEAD:' + name]).trim());
+  const stages = hashes.map((hash, i) => '100644 ' + hash + ' ' + (i + 1) + '\tconflict\n').join('');
+  fixtureGit(box, ['update-index', '--index-info'], box.env, stages);
+  return hashes;
+}
+
+it('scrubs cached size changes, assume-unchanged and skip-worktree in a split index and preserves resolve-undo', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const initial = { filtered: 'old\n', assumed: 'one\n', skipped: 'two\n' };
+    await initGit(box, { commits: [{ message: 'init', files: initial }] }, 10_000);
+    stageConflict(box, Object.keys(initial));
+    const conflict = fixtureGit(box, ['ls-files', '--unmerged']);
+    expect(conflict.trim().split('\n')).toHaveLength(3);
+    await fs.writeFile(path.join(box.cwd, 'conflict'), 'resolved\n');
+    fixtureGit(box, ['add', 'conflict']);
+    await fs.writeFile(path.join(box.cwd, '.gitattributes'), 'filtered filter=original\n');
+    fixtureGit(box, ['config', 'filter.original.clean', 'git show HEAD:filtered']);
+    fixtureGit(box, ['config', 'core.splitIndex', 'true']);
+    fixtureGit(box, ['config', 'core.untrackedCache', 'true']);
+    fixtureGit(box, ['update-index', '--assume-unchanged', 'assumed']);
+    fixtureGit(box, ['update-index', '--skip-worktree', 'skipped']);
+    const past = new Date(Date.now() - 2500);
+    for (const name of Object.keys(initial)) {
+      const file = path.join(box.cwd, name);
+      await fs.writeFile(file, 'longer edit\n');
+      await fs.utimes(file, past, past);
+    }
+    fixtureGit(box, ['add', 'filtered']);
+    expect(fixtureGit(box, ['status', '--porcelain=v1'])).toBe('A  conflict\n?? .gitattributes\n');
+    fixtureGit(box, ['config', 'core.ignoreStat', 'true']);
+    expect(fixtureGit(box, ['rev-parse', '--shared-index-path']).trim()).not.toBe('');
+    expect(fixtureGit(box, ['ls-files', '--resolve-undo'])).toBe(conflict);
+    const index = path.join(box.cwd, '.git', 'index');
+    const original = await fs.readFile(index);
+    const expected = [' M assumed', 'A  conflict', ' M filtered', ' M skipped', '?? .gitattributes'];
+    const tree = await files(box.cwd, { skipTopLevelGit: true });
+    expect((await gitSnapshot(box, [], tree)).statusPorcelain).toEqual(expected);
+    expect(await fs.readFile(index)).toEqual(original);
+    const env = await gitCheckEnvironment(box, box.env);
+    for (const key of ['core.ignoreStat', 'core.untrackedCache', 'core.splitIndex'])
+      expect(fixtureGit(box, ['config', '--get', key], env).trim()).toBe('false');
+    expect(fixtureGit(box, ['status', '--porcelain=v1', '-z'], env).split('\0').filter(Boolean)).toEqual(expected);
+    expect(fixtureGit(box, ['rev-parse', '--shared-index-path'], env).trim()).toBe('');
+    expect(fixtureGit(box, ['ls-files', '--resolve-undo'], env)).toBe(conflict);
+    fixtureGit(box, ['checkout', '-m', '--', 'conflict'], env);
+    expect(fixtureGit(box, ['ls-files', '--unmerged'], env)).toBe(conflict);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('preserves resolve-undo when resolving by deletion leaves an empty index', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const initial = { base: 'base\n', ours: 'ours\n', theirs: 'theirs\n' };
+    await initGit(box, { commits: [{ message: 'init', files: initial }] }, 10_000);
+    stageConflict(box, Object.keys(initial));
+    const conflict = fixtureGit(box, ['ls-files', '--unmerged']);
+    fixtureGit(box, ['rm', '-f', '--cached', '-r', '.']);
+    expect(fixtureGit(box, ['ls-files'])).toBe('');
+    expect(fixtureGit(box, ['ls-files', '--resolve-undo'])).toBe(conflict);
+    const env = await gitCheckEnvironment(box, box.env);
+    expect(fixtureGit(box, ['ls-files', '--resolve-undo'], env)).toBe(conflict);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('scrubs index flags while preserving conflict stages, staged empty files and live or deleted intent-to-add', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const initial = { base: 'base\n', ours: 'ours\n', theirs: 'theirs\n' };
+    await initGit(box, { commits: [{ message: 'init', files: initial }] }, 10_000);
+    const base = path.join(box.cwd, 'base');
+    const past = new Date(Date.now() - 2500);
+    fixtureGit(box, ['config', 'core.trustctime', 'false']);
+    await fs.utimes(base, past, past);
+    fixtureGit(box, ['update-index', '--refresh']);
+    await fs.writeFile(base, 'edit\n');
+    await fs.utimes(base, past, past);
+    expect(fixtureGit(box, ['status', '--porcelain=v1'])).toBe('');
+    const hashes = stageConflict(box, Object.keys(initial));
+    await fs.writeFile(path.join(box.cwd, 'conflict'), 'unmerged\n');
+    await fs.writeFile(path.join(box.cwd, 'empty'), '');
+    fixtureGit(box, ['add', 'empty']);
+    const intents = ['live file', 'gone', 'assumed', 'skipped'];
+    for (const name of intents) await fs.writeFile(path.join(box.cwd, name), 'pending\n');
+    fixtureGit(box, ['add', '-N', ...intents]);
+    fixtureGit(box, ['update-index', '--assume-unchanged', 'assumed', 'live file', 'base']);
+    fixtureGit(box, ['update-index', '--skip-worktree', 'skipped', 'live file', 'base']);
+    expect(fixtureGit(box, ['ls-files', '-v', '--', 'live file', 'base'])).toBe('s base\ns live file\n');
+    await fs.rm(path.join(box.cwd, 'gone'));
+    const original = fixtureGit(box, ['ls-files', '--stage', '-z']);
+    const expected = [' A assumed', ' M base', 'UU conflict', 'A  empty', ' D gone', ' A live file', ' A skipped'];
+    const tree = await files(box.cwd, { skipTopLevelGit: true });
+    const snap = await gitSnapshot(box, [{ id: 'git', kind: 'git-state', preservePaths: ['conflict', 'empty'] }], tree);
+    expect(snap.statusPorcelain).toEqual(expected);
+    expect(snap.preserved.conflict.conflictStages).toEqual(Object.fromEntries(
+      hashes.map((hash, i) => [i + 1, { mode: '100644', hash }]),
+    ));
+    expect(snap.preserved.empty.indexSha).toBe(fixtureGit(box, ['rev-parse', ':empty']).trim());
+    const env = await gitCheckEnvironment(box, box.env);
+    expect(fixtureGit(box, ['ls-files', '--stage', '-z'], env)).toBe(original);
+    expect(fixtureGit(box, ['ls-files', '-v', '--', 'live file', 'base'], env)).toBe('H base\nH live file\n');
+    expect(fixtureGit(box, ['status', '--porcelain=v1', '-z'], env).split('\0').filter(Boolean)).toEqual(expected);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.each(['absent', 'empty'])('scrubs an %s Git index without losing untracked files or staged deletions', async kind => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const index = path.join(box.cwd, '.git', 'index');
+    const absent = kind === 'absent';
+    await initGit(box, { commits: absent ? [] : [{ message: 'init', files: { file: 'content' } }] }, 10_000);
+    if (absent) await fs.writeFile(path.join(box.cwd, 'file'), 'content');
+    else fixtureGit(box, ['rm', '--cached', 'file']);
+    const expected = absent ? ['?? file'] : ['D  file', '?? file'];
+    const tree = await files(box.cwd, { skipTopLevelGit: true });
+    expect((await gitSnapshot(box, [], tree)).statusPorcelain).toEqual(expected);
+    const env = await gitCheckEnvironment(box, box.env);
+    if (absent) await expect(fs.stat(index)).rejects.toMatchObject({ code: 'ENOENT' });
+    else expect((await fs.stat(index)).isFile()).toBe(true);
+    expect(fixtureGit(box, ['status', '--porcelain=v1', '-z'], env).split('\0').filter(Boolean)).toEqual(expected);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.skipIf(process.platform === 'win32')('rejects symlinked Git index and sharedindex files before sampling or live checks', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    const target = path.join(box.root, 'external-index');
+    await fs.writeFile(target, 'external');
+    for (const name of ['index', 'sharedindex.' + '0'.repeat(40), 'SharedIndex.' + '0'.repeat(40)]) {
+      const link = path.join(box.cwd, '.git', name);
+      await fs.symlink(target, link);
+      await expect(gitSnapshot(box, [], new Map())).rejects.toThrow('Invalid Git ' + name);
+      await expect(gitCheckEnvironment(box, box.env)).rejects.toThrow('Invalid Git ' + name);
+      await fs.unlink(link);
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.skipIf(process.platform === 'win32')('scrubs only single-link Git configuration and index files', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [{ message: 'init' }] }, 10_000);
+    const gitDir = path.join(box.cwd, '.git');
+    const shared = 'sharedindex.' + '0'.repeat(40);
+    await fs.writeFile(path.join(gitDir, 'config.worktree'), '');
+    await fs.copyFile(path.join(gitDir, 'index'), path.join(gitDir, shared));
+    for (const name of ['config', 'config.worktree', 'index', shared]) {
+      const link = path.join(box.root, 'other-link');
+      await fs.link(path.join(gitDir, name), link);
+      await expect(gitSnapshot(box, [], new Map())).rejects.toThrow('Invalid Git ' + name);
+      await expect(gitCheckEnvironment(box, box.env)).rejects.toThrow('Invalid Git ' + name);
+      await fs.unlink(link);
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('scrubs mixed-case Git index and configuration overrides from the live environment', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    const overrides = {
+      Git_Index_File: 'other', Git_Config_Count: '1', Git_Config_Parameters: "'core.ignoreStat=true'",
+      Git_Config_Key_0: 'core.ignoreStat', Git_Config_Value_0: 'true',
+    };
+    const env = await gitCheckEnvironment(box, { ...box.env, ...overrides });
+    expect(Object.keys(overrides).filter(key => key in env)).toEqual([]);
+    expect(fixtureGit(box, ['config', '--get', 'core.ignoreStat'], env).trim()).toBe('false');
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('scrubs a read-only Git index with intent-to-add without changing it during sampling', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  const index = path.join(box.cwd, '.git', 'index');
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    await fs.writeFile(path.join(box.cwd, 'pending'), 'new\n');
+    fixtureGit(box, ['add', '-N', 'pending']);
+    fixtureGit(box, ['update-index', '--skip-worktree', 'pending']);
+    await fs.chmod(index, 0o444);
+    const original = await fs.readFile(index);
+    const tree = await files(box.cwd, { skipTopLevelGit: true });
+    expect((await gitSnapshot(box, [], tree)).statusPorcelain).toEqual([' A pending']);
+    expect(await fs.readFile(index)).toEqual(original);
+    expect((await fs.stat(index)).mode & 0o200).toBe(0);
+    const env = await gitCheckEnvironment(box, box.env);
+    expect(fixtureGit(box, ['status', '--porcelain=v1'], env)).toBe(' A pending\n');
+  } finally {
+    await fs.chmod(index, 0o600).catch(() => {});
     await box.dispose();
   }
 });
