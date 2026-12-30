@@ -1,16 +1,16 @@
 ---
 name: dev-retro
-description: 复盘会话环境摩擦或仓库历史重复错的快捷入口：内置完整跨阶段工程判据，高风险提案呈现前打包做独立复核并输出分桶提案，经批准后逐级硬化仓库或落地本仓一手 Skill 改进并验证。
+description: 复盘会话环境摩擦或仓库历史重复错的快捷入口：高风险提案呈现前打包做独立复核并输出分桶提案，获批后逐级硬化仓库、直修仓内 Skill 的事实纠偏或无损去重，并将行为规则摩擦记为观察卡留待专项演进。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；按需查 Git 历史，子代理委派优先经 spawn-subagent，Skill 改动依赖 agent-content-toolkit 与 agent-skill-toolkit，账本 CLI 需 Node.js 22+。
+compatibility: AW 支持的宿主；按需查 Git 历史，子代理委派优先经 spawn-subagent，Skill 校验依赖 agent-content-toolkit 与 agent-skill-toolkit，账本 CLI 需 Node.js 22+。
 metadata:
-  short-description: 复盘会话摩擦与重复错，高风险前置复核后分桶提案，获批再改
+  short-description: 复盘会话摩擦与重复错，硬化仓库并捕获 Skill 行为观察卡，获批再改
 ---
 
 # Dev Retro
 
-仓库 Agent 环境复盘快捷入口，与 `dev-workflow` 复盘路线共享权威方法与全部工程判据。
+仓库 Agent 环境复盘快捷入口，与 `dev-workflow` 复盘路线共享权威方法；复杂编码实施或 Skill 行为批改分别交由 `dev-implement`/`dev-workflow` 或 `reflect-agent-skill`。
 
 ## 核心纪律
 
@@ -29,11 +29,6 @@ metadata:
 **复杂改动执行**。阶段 1 命中强制外派则建议获批后派干净上下文实现者（限定写入白名单，禁自动提交）或带走交接。带走时按第 4 节附自包含摘要，提示显式启动 `dev-implement` 或 `dev-workflow`。未命中可获批后原地直写。主会话更新账本。复杂改动及非等义机械修正的 Agent-Facing 内容须独立 `dev-review`。
 
 {{aw.include:decision-gate}}
-
-## 跨阶段工程判据（0 跳速查 + 按需单文件展开）
-
-{{aw.include:principles-design}}
-{{aw.include:principles-execution}}
 
 ---
 

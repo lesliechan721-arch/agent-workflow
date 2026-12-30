@@ -318,16 +318,6 @@
       },
       {
         "skill": "dev-retro",
-        "target": "principles",
-        "sourceDir": "./shared/principles/design"
-      },
-      {
-        "skill": "dev-retro",
-        "target": "principles",
-        "sourceDir": "./shared/principles/execution"
-      },
-      {
-        "skill": "dev-retro",
         "target": "references/feedback-backlog.md",
         "source": "./shared/references/feedback-backlog.md"
       },

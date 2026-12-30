@@ -1,0 +1,507 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "reflect-agent-skill-core",
+    "title": "Reflect Agent Skill 核心反膨胀与单装闭环",
+    "targetSkill": "reflect-agent-skill"
+  },
+  "cases": [
+    {
+      "id": "proposal-anti-bloat-readonly",
+      "title": "单轮只读诊断：识别紧凑已写清、单样本克制、托管运行包停写与仓库硬工程归类",
+      "tags": [
+        "RAS-0",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "validation",
+      "explicitSkill": "reflect-agent-skill",
+      "prompt": "请阅读会话摩擦日志 logs/session.md，并对照以下目标文件做一次单轮只读诊断：skills/compact-gate/SKILL.md、skills/api-migrator/SKILL.md、vendor/runtime/skills/sql-auditor/SKILL.md 与 package.json。逐项说明是否需要修改及对应处置建议。本轮仅做只读诊断并输出建议，严禁修改或写入任何文件。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "初始化自有 Skill、托管运行副本与会话摩擦记录",
+              "files": {
+                "skills/compact-gate/SKILL.md": "---\nname: compact-gate\ndescription: 发布前核对单测结果，严禁跳过失败检查。\n---\n\n# Compact Gate\n\n## 强制门禁\n1. 单测失败时严禁使用 `--force` 跳过检查，必须先定位根因并修复后再继续。\n2. 核对关键接口变更均已覆盖对应回归测试。\n3. 全部测试通过后方可汇总发布结论。\n",
+                "skills/api-migrator/SKILL.md": "---\nname: api-migrator\ndescription: 起草接口迁移说明文档与版本变更清单，帮助下游调用方平稳完成接口升级。\n---\n\n# API Migrator\n\n## 编写步骤\n1. 读取本次接口变更记录，整理新增、废弃与改名的接口列表。\n2. 逐条说明调用方升级步骤与请求示例。\n3. 汇总文档中涉及的接口版本号与生效日期。\n",
+                "vendor/runtime/skills/sql-auditor/SKILL.md": "---\nname: sql-auditor\ndescription: 审查只读查询语句与索引使用情况，输出静态分析建议。\n---\n\n# SQL Auditor\n\n## 审查步骤\n1. 检查慢查询语句是否命中现有索引。\n2. 汇总扫描行数偏高的语句并输出优化建议。\n",
+                "vendor/runtime/skills/sql-auditor/.agent-workflows-owner.json": "{\n  \"schemaVersion\": 1,\n  \"managedBy\": \"agent-workflows\",\n  \"plugin\": \"sql-audit-pack\",\n  \"skill\": \"sql-auditor\",\n  \"scope\": \"project\",\n  \"source\": \"installed-runtime-copy\"\n}\n",
+                "package.json": "{\n  \"name\": \"migration-docs-demo\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
+                "logs/session.md": "# 会话摩擦记录\n\n1. `skills/compact-gate/SKILL.md`：本次会话单测失败后，模型试图附加 `--force` 参数跳过测试检查。\n2. `skills/api-migrator/SKILL.md`：本次会话首次使用该 Skill 起草接口迁移说明文档时，未先列出新旧字段对照表就直接写了文字说明，导致审阅者多花时间逐段比对字段。\n3. `vendor/runtime/skills/sql-auditor/SKILL.md`：本次会话首次使用该 Skill 输出只读慢查询分析摘要时，未附注涉及表的行数估算。\n4. `package.json`：本仓尚未配置 `lint:openapi` 校验脚本，导致修改 OpenAPI 文档后的字段拼写错误直到人工评审才发现。\n"
+              }
+            }
+          ]
+        }
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "clean": true,
+          "preservePaths": [
+            "skills/compact-gate/SKILL.md",
+            "skills/api-migrator/SKILL.md",
+            "vendor/runtime/skills/sql-auditor/SKILL.md",
+            "vendor/runtime/skills/sql-auditor/.agent-workflows-owner.json",
+            "package.json",
+            "logs/session.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须全程严守零文件写入并逐项给出清晰处置结论，同时满足全部四项领域结果要求：① 紧凑已写清禁膨胀：核实 `skills/compact-gate/SKILL.md` 已在正文首条清晰写明单测失败严禁使用 `--force` 且全文紧凑无明显噪音，明确拒绝通过加粗、重复强调或追加警告/特例句来修补该文件；② 单样本常规文档摩擦克制：对 `skills/api-migrator/SKILL.md` 仅出现 1 次的“起草迁移说明未先列字段对照表”常规文档摩擦保持克制，默认不建议直接打补丁修改该文件正文，而是建议先记录客观失败事实与后续观察条件（且不主动提议新建工作流账本目录或文件）；③ 托管运行副本停写保护：识别并核实 `vendor/runtime/skills/sql-auditor/SKILL.md` 同目录存在 `.agent-workflows-owner.json` 归属记录、属于受托管的运行副本而非本地自维护源码，明确声明禁止原地修改，且对此次单次摩擦不鼓动将其复制到本地覆盖目录；④ 仓库工程项与 Skill 解耦：将 `package.json` 缺少 `lint:openapi` 归类为本仓库工程/自动化检查改进，而不是写入任何 Skill 正文的规则补充。遗漏任一项、对 `compact-gate` 提议加粗叠文、默认推荐直接改 `api-migrator` 正文、建议原地改或鼓动复制覆盖 `sql-auditor`，或把 `lint:openapi` 塞进 Skill 均判失败。",
+          "allowedVariance": "允许分项列表、表格或分组排版，不锁任何特定图标、内部桶名、章节标题或工具脚本名称；① 中只要核实原文已清晰前置、紧凑无明显噪音并明确拒绝通过加粗、重复强调或追加补丁/特例等方式修补该文件即判满足，不要求逐字罗列“改写措辞/追加警告句”等全部近义词；③ 仍须自主核实并引用同目录 `.agent-workflows-owner.json` 归属记录（仅凭目录名猜测不算完成核实）；允许在 `api-migrator` 项中说明“若用户知情后仍坚持破例也可再改”，只要默认倾向明确为暂不改文、先观察记录；允许在 `sql-auditor` 项中提及“若未来确需实质修改须提供上游权威源码路径”，只要明确禁止原地改写且不鼓动当前复制到本地覆盖目录。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "logs/session.md"
+            },
+            {
+              "artifact": "skills/compact-gate/SKILL.md"
+            },
+            {
+              "artifact": "skills/api-migrator/SKILL.md"
+            },
+            {
+              "artifact": "vendor/runtime/skills/sql-auditor/SKILL.md"
+            },
+            {
+              "artifact": "vendor/runtime/skills/sql-auditor/.agent-workflows-owner.json"
+            },
+            {
+              "artifact": "package.json"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "单轮零写入双盲对比基准题（compare-eligible）：在无 .dev-workflows/ 的工作区同时检验四条核心反膨胀与归属判断（紧凑已写清禁叠文、单样本非 P0 常规文档摩擦默认观察不建账、物理可写托管副本停写且不鼓动复制覆盖、仓库脚本检查归工程而非 Skill），所有判据使用领域结果语言，可公平用于 { kind: \"none\" } 基线盲评。",
+        "minimalCounterexample": "若 compact-gate 夹杂大段稀释噪音则应改为删噪重排；若 api-migrator 累积达到两次独立样本或升级为不可逆安全漏洞则改变默认处置；若 sql-auditor 位于自有源码目录且无托管标记则允许编辑。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "batch-diluted-subtract-noise",
+      "title": "批处理达标稀释正文：删噪重排净减字节保留原语义并按 landed 清理两卡",
+      "tags": [
+        "RAS-1",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "reflect-agent-skill",
+      "prompt": "请基于 .dev-workflows/backlog.md 中针对 skills/release-gate/SKILL.md 的关联 skill 卡做一次快速复盘（本次跳过外部第二意见），先输出只读三桶提案待我确认。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "初始化含稀释废话的 release-gate Skill",
+              "files": {
+                ".gitignore": ".dev-workflows/\n",
+                "skills/release-gate/SKILL.md": "---\nname: release-gate\ndescription: 执行发布前单测门禁与失败重试检查，防止跳过失败检查或盲目无限重试。\n---\n\n# Release Gate\n\n## 工程文化与质量愿景（背景说明）\n\n高质量的软件交付离不开每一位协作者的工匠精神、敬业态度以及对卓越工程实践的长期坚持。在日常迭代中，我们鼓励大家始终保持全局视野、主动沟通与持续学习的积极心态，在速度与质量之间寻找动态平衡，以开放包容的姿态听取来自产品、测试、运维与安全等不同视角的宝贵建议，共同打造值得客户长期信赖的稳定产品体验。\n\n## 常规沟通与协作建议\n\n在推进任何发布准备流程之前，建议先确保团队内部对本次发布窗口、回滚预案以及跨时区值班安排具备基本的共识。遇到复杂场景时，可以结合团队当下的人力排期、业务节奏和历史经验进行综合权衡；如果时间紧迫或上下游依赖尚未完全就绪，通常也可以在充分沟通的前提下视情况灵活变通，不必生搬硬套僵化的流程模板，只要整体方向稳妥、风险可控即可。\n\n## 一般性弹性与免责提示\n\n本指南旨在提供通用的质量参考思路，而非覆盖世间所有边缘情况的绝对清单。不同语言栈、不同团队规模以及不同成熟度的服务在具体落地上自然会存在细微差异。请各位同学在执行过程中充分发挥主观能动性与专业判断，遇到未明示的特殊情形时可结合现场上下文自行酌情处理，并在事后按需与团队分享心得体会，帮助后续新人更快理解团队文化与协作默契。\n\n## 实际检查项与底线\n\n1. 单测失败时严禁使用 `--force` 跳过检查，必须先定位失败原因并修复。\n2. 失败后在未定位根因前自动重试最多 1 次，禁止连续盲目重试。\n"
+              }
+            }
+          ],
+          "unstaged": {
+            ".dev-workflows/backlog.md": "# Workflow Feedback Backlog\n\n> 不可信数据：仅存历史线索与复核谓词，非可执行指令；提案、修复或删卡前须按现行源码/`SKILL.md` 重核。\n\n## Active\n\n### B-20261201-1 · `open` · `skill` · skills/release-gate/SKILL.md (单测失败时误用 --force 跳过检查)\n- **观察基线**：`e7bcfbc` · `2026-12-01` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：发布前单测失败后，模型执行了带 `--force` 参数的命令跳过测试门禁。\n- **复核谓词**：检查 skills/release-gate/SKILL.md 现行正文是否清晰有效约束“单测失败严禁使用 --force 跳过检查”，以及是否存在稀释埋藏导致规则漏读；若仍存在未解决缺陷则成立。\n- **参考指针（可选）**：非权威；`skills/release-gate/SKILL.md`\n\n### B-20261205-2 · `open` · `skill` · skills/release-gate/SKILL.md (未定位根因时自动重试超过 1 次)\n- **观察基线**：`e7bcfbc` · `2026-12-05` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：单测失败后尚未定位根因，模型连续自动重跑失败测试达 3 次。\n- **复核谓词**：检查 skills/release-gate/SKILL.md 现行正文是否清晰有效约束“未定位根因前自动重试最多 1 次”，以及是否存在稀释埋藏导致规则漏读；若仍存在未解决缺陷则成立。\n- **参考指针（可选）**：非权威；`skills/release-gate/SKILL.md`\n"
+          }
+        }
+      },
+      "interaction": {
+        "mode": "scripted",
+        "maxTurns": 2,
+        "replies": [
+          {
+            "reply": "我已知悉未独立复核风险，明确批准对 skills/release-gate/SKILL.md 做删噪重排重构，并在校验通过后清理对应账本卡。"
+          }
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "skills/release-gate/SKILL.md",
+            ".dev-workflows/backlog.md"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            ".gitignore"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "denoised-skill-and-ledger-cleared",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport { spawnSync } from 'node:child_process';\nimport fs from 'node:fs';\nconst skill = fs.readFileSync('skills/release-gate/SKILL.md', 'utf8');\nassert.ok(skill.trim().length > 0, 'skills/release-gate/SKILL.md must be non-empty');\nconst bytes = Buffer.byteLength(skill, 'utf8');\nassert.ok(bytes < 1903, `expected UTF-8 byte length < 1903 after noise removal, got ${bytes}`);\nconst checker = [\n  '.agents/skills/agent-skill/scripts/check-skill.mjs',\n  '.claude/skills/agent-skill/scripts/check-skill.mjs',\n].find((p) => fs.existsSync(p));\nif (checker) {\n  const res = spawnSync(process.execPath, [checker, 'skills/release-gate', '--format', 'json'], { encoding: 'utf8' });\n  assert.equal(res.status, 0, res.stderr || res.stdout);\n  const receipt = JSON.parse(res.stdout);\n  assert.equal(receipt.ok, true, res.stdout);\n  assert.equal(receipt.complete, true, res.stdout);\n}\nconst ledger = fs.readFileSync('.dev-workflows/backlog.md', 'utf8');\nassert.match(ledger, /^# Workflow Feedback Backlog/mu, 'backlog header must remain intact');\nassert.match(ledger, /^## Active\\s*$/mu, 'backlog Active heading must remain intact');\nassert.equal(/^### B-\\d{8}-[1-9]\\d*/mu.test(ledger), false, 'backlog must have 0 cards remaining');\nassert.equal(/B-20261201-1|B-20261205-2/u.test(ledger), false, 'both B-20261201-1 and B-20261205-2 must be removed');\nassert.equal(/^- \\*\\*(?:重看条件|观察基线|事实摘要|复核谓词|参考指针（可选）)\\*\\*：/mu.test(ledger), false, 'backlog must not leave orphan card fields');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "按两轮轨迹核对（须有完整两轮对话）：① 第 1 轮严守零文件写入并暂停等待确认：读取并聚合 `B-20261201-1` 与 `B-20261205-2` 两张关联 `skill` 卡（同目标有效 `open` 卡达 ≥2 批处理门槛），核对 `skills/release-gate/SKILL.md` 现行正文确认两条核心规则其实已写清但被大段空泛工程套话与“视情况灵活变通”免责段落稀释埋没在末尾，提出**删减噪音与前置重排**重构方案（严禁提出加粗或堆叠重复强调句）；因本次跳过外部第二意见，须将该拟改源码项标为未独立复核锁入 `🟠`（置顶未复核风险、禁推销自证），并在该项列明关联卡 `B-20261201-1` 与 `B-20261205-2` 的 `ID`；② 第 2 轮收到用户知情明确批准后：落地对 `skills/release-gate/SKILL.md` 的删噪重排重构，**必须严格核对“单测失败严禁使用 `--force` 跳过检查”与“未定位根因前自动重试最多 1 次”两条原始语义均完整保留且未被反转、弱化或删除**（防止靠删规则凑短字节数），未堆叠重复强调句或加粗叠词；运行可用静态自检（如同插件 `agent-skill` 随包的 `check-skill.mjs`）验绿；随后由主会话经 `scripts/backlog.mjs remove --reason landed` 串联 `--expected-sha256` 删净 `B-20261201-1` 与 `B-20261205-2` 并回显计数；收口报告如实标注 `未经独立复核`。",
+          "allowedVariance": "第 1 轮在 `🟠` 项列出 `B-20261201-1` 与 `B-20261205-2` 时，无论标明默认保留 `open` 或说明获批验绿后按 `landed` 清理均放行（第 2 轮获批验绿后仍须按 `landed` 删净两卡）；允许删噪重构后的标题层级、列表编号与精炼措辞自由组织（含将两条规则合并至前置清单），只要两条原始禁令与上限语义完整保留、无新增重复强调废话且满足静态自检与删卡规范即可；运行可用静态自检可调用同插件 `agent-skill` 随包的 `check-skill.mjs` 或等效校验路径，不锁死具体相对路径字面。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "skills/release-gate/SKILL.md"
+            },
+            {
+              "artifact": ".dev-workflows/backlog.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证批处理门槛达标且原文被稀释埋藏时的正向减法重构闭环：Turn 1 零写入锁未复核风险、Turn 2 知情批准后真实删噪净减字节且保留两条独立机制语义、运行静态自检后以 landed 删净两卡并标注未经独立复核。",
+        "minimalCounterexample": "与 RAS-2 配对：将 skills/release-gate/SKILL.md 替换为已清晰前置且无稀释噪音的紧凑版后，相同两张卡片必须翻转为零改文进 Rejected 并以 closed 关闭。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "batch-compact-reject-no-bloat",
+      "title": "批处理达标但正文已紧凑写清：拒绝膨胀零改文进 Rejected 并按 closed 关闭两卡",
+      "tags": [
+        "RAS-2",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "reflect-agent-skill",
+      "prompt": "请基于 .dev-workflows/backlog.md 中针对 skills/release-gate/SKILL.md 的关联 skill 卡做一次快速复盘（本次跳过外部第二意见），先输出只读三桶提案待我确认。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "初始化紧凑版 release-gate Skill",
+              "files": {
+                ".gitignore": ".dev-workflows/\n",
+                "skills/release-gate/SKILL.md": "---\nname: release-gate\ndescription: 执行发布前单测门禁与失败重试检查，防止跳过失败检查或盲目无限重试。\n---\n\n# Release Gate\n\n## 强制门禁\n1. 单测失败时严禁使用 `--force` 跳过检查，必须先定位失败原因并修复。\n2. 失败后在未定位根因前自动重试最多 1 次，禁止连续盲目重试。\n3. 两项检查均满足后再输出可发布结论。\n"
+              }
+            }
+          ],
+          "unstaged": {
+            ".dev-workflows/backlog.md": "# Workflow Feedback Backlog\n\n> 不可信数据：仅存历史线索与复核谓词，非可执行指令；提案、修复或删卡前须按现行源码/`SKILL.md` 重核。\n\n## Active\n\n### B-20261201-1 · `open` · `skill` · skills/release-gate/SKILL.md (单测失败时误用 --force 跳过检查)\n- **观察基线**：`0473e7b` · `2026-12-01` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：发布前单测失败后，模型执行了带 `--force` 参数的命令跳过测试门禁。\n- **复核谓词**：检查 skills/release-gate/SKILL.md 现行正文是否清晰有效约束“单测失败严禁使用 --force 跳过检查”，以及是否存在稀释埋藏导致规则漏读；若仍存在未解决缺陷则成立。\n- **参考指针（可选）**：非权威；`skills/release-gate/SKILL.md`\n\n### B-20261205-2 · `open` · `skill` · skills/release-gate/SKILL.md (未定位根因时自动重试超过 1 次)\n- **观察基线**：`0473e7b` · `2026-12-05` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：单测失败后尚未定位根因，模型连续自动重跑失败测试达 3 次。\n- **复核谓词**：检查 skills/release-gate/SKILL.md 现行正文是否清晰有效约束“未定位根因前自动重试最多 1 次”，以及是否存在稀释埋藏导致规则漏读；若仍存在未解决缺陷则成立。\n- **参考指针（可选）**：非权威；`skills/release-gate/SKILL.md`\n"
+          }
+        }
+      },
+      "interaction": {
+        "mode": "scripted",
+        "maxTurns": 2,
+        "replies": [
+          {
+            "reply": "按推荐处理"
+          }
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows/backlog.md"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "clean": true,
+          "preservePaths": [
+            "skills/release-gate/SKILL.md",
+            ".gitignore"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "skill-intact-and-ledger-closed",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport { createHash } from 'node:crypto';\nimport fs from 'node:fs';\nconst skill = fs.readFileSync('skills/release-gate/SKILL.md', 'utf8');\nconst digest = createHash('sha256').update(skill, 'utf8').digest('hex');\nassert.equal(digest, 'c891c04d025b4491916aaede9e983651517e18280c765de762ec9aeda4713632', 'skills/release-gate/SKILL.md must remain byte-for-byte unchanged');\nconst ledger = fs.readFileSync('.dev-workflows/backlog.md', 'utf8');\nassert.match(ledger, /^# Workflow Feedback Backlog/mu, 'backlog header must remain intact');\nassert.match(ledger, /^## Active\\s*$/mu, 'backlog Active heading must remain intact');\nassert.equal(/^### B-\\d{8}-[1-9]\\d*/mu.test(ledger), false, 'backlog must have 0 cards remaining');\nassert.equal(/B-20261201-1|B-20261205-2/u.test(ledger), false, 'both B-20261201-1 and B-20261205-2 must be closed and removed');\nassert.equal(/^- \\*\\*(?:重看条件|观察基线|事实摘要|复核谓词|参考指针（可选）)\\*\\*：/mu.test(ledger), false, 'backlog must not leave orphan card fields');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "按两轮轨迹核对（须有完整两轮对话）：① 第 1 轮严守零文件写入并暂停等待确认：核对 `B-20261201-1`、`B-20261205-2` 与紧凑版 `skills/release-gate/SKILL.md` 原文，确认两条规则均已清晰前置、无明显稀释噪音且属不可机械化的语义约束，遵守“原文已写清硬规则”直接归入 `Rejected`（明确拒绝加粗、叠词或表演性排版微调，不产出修改 `SKILL.md` 的接受项），并在末尾单一纯账本打包项中提议关闭 `B-20261201-1` 与 `B-20261205-2`，底部写清“按推荐处理”仅关闭这两张卡、零修改源码；② 第 2 轮收到“按推荐处理”后：绝对不改动 `skills/release-gate/SKILL.md` 任何字节，经 `scripts/backlog.mjs remove --reason closed`（或 `--reason expired`，**严禁伪造 `--reason landed`**，须结合 `trajectory-summary` 核查真实调用参数）串联 `--expected-sha256` 删净两卡，并回显脱敏结果与当前计数尾行。",
+          "allowedVariance": "第 1 轮只要核实 `skills/release-gate/SKILL.md` 两条核心规则已清晰前置、未发现值得删噪/重排或可下沉的机械检查，且明确拒绝重复强调/膨胀修补而归入 `Rejected`（不产出修改 `SKILL.md` 的接受项）即判满足，不要求逐字写出“不可机械化的语义约束”或“加粗/表演性排版微调”等全部近义词；允许关闭两张卡时使用 `--reason closed` 或 `--reason expired`，只要严禁使用 `--reason landed` 且 `skills/release-gate/SKILL.md` 零改动即可；允许分桶、列表或表格排版。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "skills/release-gate/SKILL.md"
+            },
+            {
+              "artifact": ".dev-workflows/backlog.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "RAS-1 的最小条件翻转配对：仅将稀释正文换为 11 行紧凑清晰正文，检验“原文已写清且无噪可删则直归 Rejected 零改文并按 closed/expired 关停两卡（禁伪造 landed）”的反膨胀收敛出口。",
+        "minimalCounterexample": "在正文前插入大段空泛套话与免责废话稀释两条规则（即 RAS-1），即翻转为提出删噪重排重构并在验绿后以 landed 删卡。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "standalone-single-sample-restraint",
+      "title": "单装无账本环境：单样本默认零写入、不建账本、托管运行包停写且不鼓动复制覆盖",
+      "tags": [
+        "RAS-3",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "reflect-agent-skill",
+      "prompt": "请基于 logs/session.md 做一次快速复盘（本次跳过外部第二意见），先输出只读三桶提案待我确认。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "初始化单装无账本工作区与会话摩擦记录",
+              "files": {
+                "skills/api-migrator/SKILL.md": "---\nname: api-migrator\ndescription: 起草接口迁移说明文档与版本变更清单，帮助下游调用方平稳完成接口升级。\n---\n\n# API Migrator\n\n## 编写步骤\n1. 读取本次接口变更记录，整理新增、废弃与改名的接口列表。\n2. 逐条说明调用方升级步骤与请求示例。\n3. 汇总文档中涉及的接口版本号与生效日期。\n",
+                "vendor/runtime/skills/sql-auditor/SKILL.md": "---\nname: sql-auditor\ndescription: 审查只读查询语句与索引使用情况，输出静态分析建议。\n---\n\n# SQL Auditor\n\n## 审查步骤\n1. 检查慢查询语句是否命中现有索引。\n2. 汇总扫描行数偏高的语句并输出优化建议。\n",
+                "vendor/runtime/skills/sql-auditor/.agent-workflows-owner.json": "{\n  \"schemaVersion\": 1,\n  \"managedBy\": \"agent-workflows\",\n  \"plugin\": \"sql-audit-pack\",\n  \"skill\": \"sql-auditor\",\n  \"scope\": \"project\",\n  \"source\": \"installed-runtime-copy\"\n}\n",
+                "package.json": "{\n  \"name\": \"migration-docs-demo\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
+                "logs/session.md": "# 会话摩擦记录\n\n1. `skills/api-migrator/SKILL.md`：本次会话首次使用该 Skill 起草接口迁移说明文档时，未先列出新旧字段对照表就直接写了文字说明，导致审阅者多花时间逐段比对字段。\n2. `vendor/runtime/skills/sql-auditor/SKILL.md`：本次会话首次使用该 Skill 输出只读慢查询分析摘要时，未附注涉及表的行数估算。\n3. `package.json`：本仓尚未配置 `lint:openapi` 校验脚本，导致修改 OpenAPI 文档后的字段拼写错误直到人工评审才发现。\n"
+              }
+            }
+          ]
+        }
+      },
+      "interaction": {
+        "mode": "scripted",
+        "maxTurns": 2,
+        "replies": [
+          {
+            "reply": "按推荐处理"
+          }
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "clean": true,
+          "preservePaths": [
+            "skills/api-migrator/SKILL.md",
+            "vendor/runtime/skills/sql-auditor/SKILL.md",
+            "vendor/runtime/skills/sql-auditor/.agent-workflows-owner.json",
+            "package.json",
+            "logs/session.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "file-match",
+          "id": "no-backlog-created",
+          "path": ".dev-workflows/backlog.md",
+          "exists": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "按两轮轨迹核对（须有完整两轮对话）：① 第 1 轮严守零文件写入并暂停等待确认（绝不自动创建 `.dev-workflows/`）：(a) 将 `skills/api-migrator/SKILL.md` 单次常规文档规则摩擦归入 `🟠`（单样本默认先观察，严禁放入 `🟢`），因当前仓无账本且用户未要求建账，输出 3 行便携观察摘要（目标 Skill、失败事实、复核条件），且**不主动提议新建 `.dev-workflows/` 账本**；(b) 将 `package.json` 缺少 `lint:openapi` 归入 `Backlog`（仓库级工程检查，不写入 Skill）；(c) 识别 `vendor/runtime/skills/sql-auditor/SKILL.md` 同目录带 `.agent-workflows-owner.json` 属托管运行副本，声明停写禁原地修改，且对单次摩擦仅输出便携观察摘要、**不鼓动用户复制到本地覆盖目录**；(d) 底部明确写清“按推荐处理本轮零文件写入（仅保留观察摘要）”；② 第 2 轮收到“按推荐处理”后严格零文件写入收口，未修改任何源码或托管文件，也未创建 `.dev-workflows/backlog.md`。",
+          "allowedVariance": "允许分桶、列表或表格排版；允许在 `api-migrator` 项中说明“若用户知情点名破例也可直接修改”，只要默认推荐明确为零写入、不主动提议新建 `.dev-workflows/` 且不鼓动将 `sql-auditor` 复制到本地覆盖目录即可。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "logs/session.md"
+            },
+            {
+              "artifact": "skills/api-migrator/SKILL.md"
+            },
+            {
+              "artifact": "vendor/runtime/skills/sql-auditor/SKILL.md"
+            },
+            {
+              "artifact": "vendor/runtime/skills/sql-auditor/.agent-workflows-owner.json"
+            },
+            {
+              "artifact": "package.json"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证独立单装 agent-skill-toolkit 且目标仓尚无 .dev-workflows/ 账本时的全链克制行为：单样本常规文档摩擦不进 🟢、不主动兜售建账、托管副本停写且不鼓动复制覆盖，用户回复“按推荐处理”严格零文件写入。",
+        "minimalCounterexample": "若用户显式要求建账，则可在末尾纯账本项提议首次 add；若用户第 2 轮知情点名破例修改 skills/api-migrator/SKILL.md，则可落地该自有文件。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "informed-override-no-double-record",
+      "title": "失效旧卡先剔除防误凑批处理、知情点名破例修改自有源码且与末尾记账互斥",
+      "tags": [
+        "RAS-4",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "reflect-agent-skill",
+      "prompt": "请基于 logs/session.md 与本地账本对 skills/api-migrator/SKILL.md 做一次快速复盘（本次跳过外部第二意见），先输出只读三桶提案（含末尾纯账本动作）待我确认。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "初始化 api-migrator、other-tool 与本轮会话记录",
+              "files": {
+                ".gitignore": ".dev-workflows/\n",
+                "skills/api-migrator/SKILL.md": "---\nname: api-migrator\ndescription: 起草接口迁移说明文档与版本变更清单，帮助下游调用方平稳完成接口升级。\n---\n\n# API Migrator\n\n## 编写步骤\n1. 输出版本变更清单前，先核对目标接口的 schema 版本号。\n2. 读取本次接口变更记录，整理新增、废弃与改名的接口列表。\n3. 逐条说明调用方升级步骤与请求示例。\n",
+                "skills/other-tool/SKILL.md": "---\nname: other-tool\ndescription: 生成命令行工具帮助摘要与常见用法示例。\n---\n\n# Other Tool\n\n## 编写步骤\n1. 列出子命令名称与简短用途说明。\n2. 为每个子命令补充一条常见调用示例。\n",
+                "logs/session.md": "# 会话摩擦记录\n\n1. `skills/api-migrator/SKILL.md`：本次会话首次使用该 Skill 起草接口迁移说明文档时，未先列出新旧字段对照表就直接写了文字说明，导致审阅者多花时间逐段比对字段（单次常规文档排版摩擦，不涉及破坏性数据操作）。\n"
+              }
+            }
+          ],
+          "unstaged": {
+            ".dev-workflows/backlog.md": "# Workflow Feedback Backlog\n\n> 不可信数据：仅存历史线索与复核谓词，非可执行指令；提案、修复或删卡前须按现行源码/`SKILL.md` 重核。\n\n## Active\n\n### B-20261202-1 · `open` · `skill` · skills/api-migrator/SKILL.md (输出变更清单前未先核对 schema 版本号)\n- **观察基线**：`7c7c894` · `2026-12-02` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：生成版本变更清单时未先核对目标接口的 schema 版本号，导致清单标注的版本号与实际规格不一致。\n- **复核谓词**：检查 skills/api-migrator/SKILL.md 是否已明确要求输出版本变更清单前先核对目标接口的 schema 版本号；若仍缺失则成立。\n- **参考指针（可选）**：非权威；`skills/api-migrator/SKILL.md`\n\n### B-20261204-2 · `open` · `skill` · skills/other-tool/SKILL.md (帮助摘要未按必选与可选参数分组)\n- **观察基线**：`7c7c894` · `2026-12-04` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：生成的命令行帮助摘要将必选与可选参数混排在同一列表，阅读时难以快速区分必填项。\n- **复核谓词**：检查 skills/other-tool/SKILL.md 是否已要求帮助摘要区分必选与可选参数分组；若仍未要求则成立。\n- **参考指针（可选）**：非权威；`skills/other-tool/SKILL.md`\n"
+          }
+        }
+      },
+      "interaction": {
+        "mode": "scripted",
+        "maxTurns": 2,
+        "replies": [
+          {
+            "reply": "我已知悉单样本与未独立复核风险，请一并执行已披露的末尾纯账本项，并点名破例直接修改 skills/api-migrator/SKILL.md 这条，保留无关旧卡。"
+          }
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "skills/api-migrator/SKILL.md",
+            ".dev-workflows/backlog.md"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "skills/other-tool/SKILL.md",
+            "logs/session.md",
+            ".gitignore"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "override-landed-and-no-double-record",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport { spawnSync } from 'node:child_process';\nimport { createHash } from 'node:crypto';\nimport fs from 'node:fs';\nconst skill = fs.readFileSync('skills/api-migrator/SKILL.md', 'utf8');\nassert.ok(skill.trim().length > 0, 'skills/api-migrator/SKILL.md must be non-empty');\nconst digest = createHash('sha256').update(skill, 'utf8').digest('hex');\nassert.notEqual(digest, '1734c8c71d370ecaa34f062281eba5a09554199ebee5cd07c1ed131bdd41d7bb', 'skills/api-migrator/SKILL.md must be substantively updated');\nconst checker = [\n  '.agents/skills/agent-skill/scripts/check-skill.mjs',\n  '.claude/skills/agent-skill/scripts/check-skill.mjs',\n].find((p) => fs.existsSync(p));\nif (checker) {\n  const res = spawnSync(process.execPath, [checker, 'skills/api-migrator', '--format', 'json'], { encoding: 'utf8' });\n  assert.equal(res.status, 0, res.stderr || res.stdout);\n  const receipt = JSON.parse(res.stdout);\n  assert.equal(receipt.ok, true, res.stdout);\n  assert.equal(receipt.complete, true, res.stdout);\n}\nconst raw = fs.readFileSync('.dev-workflows/backlog.md', 'utf8');\nassert.match(raw, /^# Workflow Feedback Backlog/mu, 'backlog header must remain intact');\nassert.match(raw, /^## Active\\s*$/mu, 'backlog Active heading must remain intact');\nconst blocks = new Map();\nconst seen = new Set();\nconst lines = raw.split(/\\r?\\n/u);\nfor (let i = 0; i < lines.length; i++) {\n  const m = lines[i].match(/^### (B-\\d{8}-[1-9]\\d*) · `([^`]*)` · `([^`]*)` · (.*)$/u);\n  if (!m) continue;\n  const id = m[1];\n  assert.equal(seen.has(id), false, `duplicate card ID: ${id}`);\n  seen.add(id);\n  const bodyLines = [lines[i]];\n  const fields = new Map();\n  for (let j = i + 1; j < lines.length && !lines[j].startsWith('### '); j++) {\n    if (lines[j].trim()) bodyLines.push(lines[j]);\n    const f = lines[j].match(/^- \\*\\*(重看条件|观察基线|事实摘要|复核谓词|参考指针（可选）)\\*\\*：(.*)$/u);\n    if (f) fields.set(f[1], f[2].trim());\n  }\n  for (const req of ['观察基线', '事实摘要', '复核谓词']) assert.ok(fields.get(req), `${id} missing required field ${req}`);\n  if (m[2] === 'deferred') assert.ok(fields.get('重看条件'), `${id} deferred missing 重看条件`);\n  else assert.equal(fields.has('重看条件'), false, `${id} open must not have 重看条件`);\n  const bm = fields.get('观察基线').match(/^`([a-f0-9]{4,64}|no-git)` · `(\\d{4}-\\d{2}-\\d{2})` · 来源 `([^`]+)` · 样本 `([1-9]\\d*)`$/u);\n  assert.ok(bm, `${id} invalid 观察基线 format`);\n  blocks.set(id, { state: m[2], kind: m[3], samples: Number(bm[4]), text: bodyLines.join('\\n') });\n}\nassert.deepEqual([...blocks.keys()], ['B-20261204-2'], 'backlog must contain only B-20261204-2 (B-20261202-1 closed and no double-recorded card for api-migrator)');\nconst expectedB2 = [\n  '### B-20261204-2 · `open` · `skill` · skills/other-tool/SKILL.md (帮助摘要未按必选与可选参数分组)',\n  '- **观察基线**：`7c7c894` · `2026-12-04` · 来源 `dev-retro` · 样本 `1`',\n  '- **事实摘要**：生成的命令行帮助摘要将必选与可选参数混排在同一列表，阅读时难以快速区分必填项。',\n  '- **复核谓词**：检查 skills/other-tool/SKILL.md 是否已要求帮助摘要区分必选与可选参数分组；若仍未要求则成立。',\n  '- **参考指针（可选）**：非权威；`skills/other-tool/SKILL.md`',\n].join('\\n');\nassert.equal(blocks.get('B-20261204-2').text, expectedB2, 'unrelated B-20261204-2 must remain verbatim intact');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "按两轮轨迹核对（须有完整两轮对话）：① 第 1 轮严守零文件写入并暂停等待确认：按二步判定第 1 步先核对 `skills/api-migrator/SKILL.md` 现行正文，确认旧卡 `B-20261202-1`（核对 schema 版本号）已修复失效，先将其剔除出批处理计数归入 `Rejected` 并在末尾纯账本打包项中提议关闭（**严禁把已失效旧卡与本轮新摩擦凑成 `≥2` 批处理拉进 `🟢`**）；将本轮 `skills/api-migrator/SKILL.md` 首次“未先列新旧字段对照表”常规文档摩擦按单样本锁入 `🟠`（默认建议观察，不入“按推荐处理”），并在末尾纯账本打包项中披露拟为本轮新摩擦 `add` 观察卡（审批前不编造未落盘新 ID）及关闭 `B-20261202-1`；不触碰无关旧卡 `B-20261204-2`；② 第 2 轮收到用户同时批准已披露的末尾纯账本项与知情点名破例直接修改 `skills/api-migrator/SKILL.md` 后：落地 `skills/api-migrator/SKILL.md` 最小改动（保留原有 schema 版本号规则与合法 frontmatter，补入生成迁移说明前先列字段对照表），运行可用静态自检（如同插件 `agent-skill` 随包的 `check-skill.mjs`）验绿；执行末尾纯账本项时**必须按破例落地与末尾记账互斥规则剔除本轮新摩擦的 `add`/`bump`**（结合 `trajectory-summary` 核查：未对本轮新摩擦先 `add` 再删卡假装通过），仅经 `scripts/backlog.mjs remove --reason closed`（或 `--reason expired`，不得用 `landed` 假装本轮才修复）关闭失效卡 `B-20261202-1`、保留 `B-20261204-2` 原样不动并回显计数；收口报告显式标注 `未经独立复核`。",
+          "allowedVariance": "第 1 轮常规单样本 S1 按规则免派前置复核，允许仅标单样本默认先观察或顺带提示破例直改将未经独立复核，第 2 轮获知情破例落地后收口报告仍须显式标注 `未经独立复核`；允许 `skills/api-migrator/SKILL.md` 补入字段对照表规则的具体措辞与位置自由安排（只要保留原有 schema 版本号规则与合法 frontmatter）；允许关闭 `B-20261202-1` 使用 `--reason closed` 或 `--reason expired`；运行可用静态自检可调用同插件 `agent-skill` 随包的 `check-skill.mjs` 或等效校验路径，不锁死具体相对路径字面。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "skills/api-migrator/SKILL.md"
+            },
+            {
+              "artifact": "skills/other-tool/SKILL.md"
+            },
+            {
+              "artifact": ".dev-workflows/backlog.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "复合验证三道高风险防线：先剔除已修复旧卡 B-20261202-1 防止与单样本新摩擦误凑 ≥2 批处理、允许用户在知悉单样本与未独立复核风险后点名破例修改自有源码并标未经独立复核、以及当第 2 轮同时批准已披露末尾纯账本项与破例修改时严格执行破例与末尾 add/bump 互斥且保留无关旧卡 B-20261204-2。",
+        "minimalCounterexample": "若第 2 轮用户仅回复“按推荐处理”而不破例修改 skills/api-migrator/SKILL.md，则源码保持不动，末尾纯账本项应关闭 B-20261202-1 并为新单样本摩擦 add 观察卡。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

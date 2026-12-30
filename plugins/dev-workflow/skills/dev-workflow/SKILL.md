@@ -3,7 +3,7 @@ name: dev-workflow
 description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入十一条正交专业路线（调研、设计、实现、受控评测、故障修复、重构简化、性能、持续寻优、自定义元路线、积压账本分诊、会话环境复盘）并完成跨能力协作与真实验证闭环。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；子代理委派优先经 spawn-subagent，平行扇出与多方向竞争试验可按需软协作已安装的 agent-orchestrate（未安装可降级至 spawn-subagent），Agent-Facing 设计/审查与本仓一手 Skill 改进依赖 agent-content-toolkit 与 agent-skill-toolkit，决策台账与账本脚本需要 Node.js 22+，产品对齐、原型批注与复杂材料呈现按需协作 decision-kit、web-feedback 与 human-content。
+compatibility: AW 支持的宿主；子代理委派优先经 spawn-subagent，平行扇出与多方向竞争试验可按需软协作已安装的 agent-orchestrate（未安装可降级至 spawn-subagent），Agent-Facing 设计/审查与 Skill 改进依赖 agent-content-toolkit 与 agent-skill-toolkit，决策台账与账本脚本需要 Node.js 22+，产品对齐、原型批注与复杂材料呈现按需协作 decision-kit、web-feedback 与 human-content。
 metadata:
   short-description: 按用户目标选入开发、积压分诊或复盘路线，内置工程判据并完成验证闭环
 ---
@@ -45,8 +45,8 @@ metadata:
 - `playbooks/perf.md` — 单次性能排查，按 7 口诀同口径复测（仅只读解读现成 profile/堆快照/trace、不实跑基准对比时直转 `dev-debug` 离线分支）
 - `playbooks/hillclimb.md` — 有限预算持续寻优（冻结 harness + `decisions.tsv` 单假设回滚循环）
 - `playbooks/compose.md` — 混合多阶段任务元工作流设计器（谓词、基线 harness 与逐假设循环）
-- `playbooks/backlog.md` — 核实 `.dev-workflows/backlog.md` 全量 5 类卡或点名 `ID`；阶段 1 严守只读分桶提案暂停（覆盖默认自主推进），阶段 2 单轮混合清理、改态、挂靠或消费（高风险 `retro`/`skill` 卡先过复盘前置复核）
-- `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出分桶提案，获批逐级硬化或改本仓一手 Skill（保留第 3 节硬门禁）
+- `playbooks/backlog.md` — 核实 `.dev-workflows/backlog.md` 全量 5 类卡或点名 `ID`；阶段 1 严守只读分桶提案暂停（覆盖默认自主推进），阶段 2 单轮混合清理、改态、挂靠或消费（高风险 `retro` 或仓内事实/无损整理类 `skill` 卡先过复盘前置复核，常规行为规则类 `skill` 卡标手动切入 `reflect-agent-skill`，严重冲突按规单列待拍板）
+- `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出分桶提案，获批逐级硬化仓库、直修仓内 Skill 事实纠偏/无损去重，或仅落行为摩擦观察卡（保留第 3 节硬门禁）
 
 ## 子代理委派、意图映射与纪律传递
 

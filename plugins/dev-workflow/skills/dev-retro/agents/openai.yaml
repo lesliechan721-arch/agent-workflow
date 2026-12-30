@@ -1,6 +1,6 @@
 interface:
   display_name: "dev-retro"
-  short_description: "复盘会话摩擦与重复错，高风险前置复核后分桶提案，获批再改。"
-  default_prompt: "$dev-retro 复盘当前会话与近期历史暴露的仓库摩擦和重复错，先输出只读行动分桶提案待我批准。"
+  short_description: "复盘会话摩擦与重复错，硬化仓库并捕获 Skill 行为观察卡，获批再改。"
+  default_prompt: "$dev-retro 复盘当前会话与近期历史暴露的仓库摩擦、重复错与 Skill 摩擦，先输出只读分桶提案待我批准。"
 policy:
   allow_implicit_invocation: false

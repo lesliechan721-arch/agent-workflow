@@ -543,7 +543,7 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
 
 2. **机械失败短路**：任一 `required: true`（默认）机械检查判 `fail` 且未关闭 `shortCircuitOnRequiredMechanicalFailure` 时，其余 `judge-rubric` 立即标 `skipped-short-circuit`，零次调用评判模型。
 3. **发送前安全准入（`judge-rubric`）、脱敏故障诊断与评判器身份**：
-   - `trajectory-summary` 按转义后的 UTF-8 JSON 计量，上限 32 KiB。省略思考片段，完整轮只保留终答，残缺轮的连续文字片段合为 `text_partial`。单字段默认最多保留 2048 个 UTF-16 码元，截断标注省略长度且不拆代理对。超预算优先保留首尾对话，对大量重复观测给出计数和代表样本，`summary_omitted` 标明省略事件数与字节数。冻结轨迹保持完整。
+   - `trajectory-summary` 按转义后的 UTF-8 JSON 计量，上限 32 KiB。省略思考片段，完整轮只保留终答，残缺轮的连续文字片段合为 `text_partial`。工具参数与回显等非对话字段默认最多保留 2048 个 UTF-16 码元，截断标注省略长度且不拆代理对；未显式锁定 `maxFieldChars` 时，在 32 KiB 总预算内优先利用剩余字节完整保留对话轮（先保非末轮完整终答与用户输入，再保末轮），超预算时优先在首尾对话配额内保留首尾对话、对大量重复观测给出计数和代表样本，`summary_omitted` 标明省略事件数与字节数。冻结轨迹保持完整。
    - `readonly-agent` 的工作树副本排除顶层 `.git/` 和 `.aw/`。冻结命令仍在单独恢复的工作树中运行。
    - 评判驱动必须在 `openSession()` 阶段返回经核验的 `runtimeCapabilities.actualJudgeSafety` 与 `readonlyFsEnforced` 后，才允许调用 `sendTurn()` 发送 `<untrusted_candidate>` 证据；未达标即刻关闭会话且零字节发送候选数据，将该判据记 `error`（`judgeSafetyInsufficient`）。
    - **默认放行等级仅限两档**：`zero-tool-enforced`（Claude 零工具态附加 `--bare --tools "" --disable-slash-commands --strict-mcp-config --json-schema`，并在发送任何候选/不可信字节前经 `--input-format stream-json` 核验 `system/init` `tools` 仅含 `StructuredOutput` 或为空，缺失或越界立即 fail-closed 报 `judgeSafetyInsufficient`；Pi `--no-tools --no-mcp --no-extensions --no-skills`）与 `os-readonly-enforced`（Codex `-s read-only --output-schema`）。
