@@ -128,12 +128,171 @@ console.log('{"type":"turn.completed"}');
   },
 );
 
+const privateCommandText = /stdout-canary|stderr-canary|missing-canary|cause-canary/;
+
+async function checkCommandReports(cwd: string, gradeId: string) {
+  const root = path.join(cwd, 'run');
+  const grade = await loadGrade(root, gradeId);
+  const live = await fs.readFile(path.join(root, grade.trials[0].trialPath!, 'live-checks.json'), 'utf8');
+  const saved = await fs.readFile(path.join(root, 'grades', gradeId, 'grade.json'), 'utf8');
+  const report = invoke(cwd, 'report', 'run', '--grade', gradeId);
+  expect(report.exit, report.output).toBe(0);
+  const table = terminalTable(grade);
+  for (const text of [live, saved, report.output, table]) expect(text).not.toMatch(privateCommandText);
+  expect(report.data.trials).toEqual(grade.trials);
+  expect(JSON.parse(live)).toEqual(grade.trials[0].checks.filter(c => c.id.startsWith('live-')));
+  return table;
+}
+
+it('reports only exit codes and missing indices for live and replayed command failures', async () => {
+  const cwd = await fixture();
+  const cases = [
+    { expectedExitCode: 7, stdoutContains: ['ok'], diagnostic: undefined },
+    { expectedExitCode: 2, diagnostic: 'expected exitCode 2, got 7' },
+    { expectedExitCode: 7, stdoutContains: ['ok', 'missing-canary'], diagnostic: 'missing stdoutContains[1]' },
+    { stdoutContains: ['missing-canary', 'ok', 'missing-canary-2'],
+      diagnostic: 'expected exitCode 0, got 7; missing stdoutContains indices: 0, 2' },
+    { expectedExitCode: 7, stdoutContains: Array.from({ length: 18 }, (_, i) => 'missing-canary-' + i),
+      diagnostic: 'missing stdoutContains indices: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15… (18 total)' },
+  ];
+  const checks = ['live', 'replay'].flatMap(mode => cases.map(({ expectedExitCode, stdoutContains }, i) => ({
+    id: mode + '-' + i, kind: 'command', runOnFrozenSnapshot: mode === 'replay', expectedExitCode, stdoutContains,
+    command: [process.execPath, '-e', "console.log('stdout-canary ok'); console.error('stderr-canary'); process.exitCode=7"],
+  })));
+  const first = await localRun(cwd, [{ id: 'one', title: '核对结果', prompt: 'go', checks }], {
+    variants: [{ id: 'plain', label: '普通版', subject: { kind: 'none' } }],
+  });
+  for (const grade of [first, await regrade(path.join(cwd, 'run'), { gradeId: 'again' })]) {
+    const table = await checkCommandReports(cwd, grade.gradeId);
+    expect(grade.trials[0].status).toBe('failed');
+    for (const [i, check] of grade.trials[0].checks.entries()) {
+      const { diagnostic } = cases[i % cases.length];
+      if (diagnostic) {
+        expect(check).toMatchObject({ status: 'fail', diagnostic });
+        expect(table).toContain('普通版 (plain__toy)\t核对结果 (demo::one)\t' + check.id + '\tfail\trequired\t' + diagnostic);
+      } else {
+        expect(check.status).toBe('pass');
+        expect(check).not.toHaveProperty('diagnostic');
+        expect(table).not.toContain(check.id);
+      }
+    }
+  }
+});
+
+it('limits live and replayed command errors to verified process categories', async () => {
+  const cwd = await fixture();
+  const failures = [
+    ['timeout', 'SIGKILL', 'command timed out'],
+    ['abort', 'SIGTERM', 'command aborted'],
+    ['max-buffer', 'SIGTERM', 'command output exceeded max buffer'],
+    ['complete', 'SIGTERM', 'command terminated by signal SIGTERM'],
+    ['complete', null, 'command exited without exit code'],
+    ['complete', 'SIGTERM\nstderr-canary', 'command exited without exit code'],
+    [null, null, 'command failed to start'],
+    ['throw', null, 'command execution failed'],
+  ] as const;
+  const checks = ['live', 'replay'].flatMap(mode => failures.map((_, i) => ({
+    id: mode + '-' + i, kind: 'command', runOnFrozenSnapshot: mode === 'replay', command: ['probe-command', String(i)],
+  })));
+  const run = runtime.runProviderProcess;
+  const spy = vi.spyOn(runtime, 'runProviderProcess').mockImplementation(async (request, ...rest) => {
+    if (request.executable !== 'probe-command') return run(request, ...rest);
+    const [terminationReason, signal] = failures[Number(request.args[0])];
+    const output = { stdout: 'stdout-canary', stderr: 'stderr-canary' };
+    if (terminationReason === 'throw')
+      throw Object.assign(new Error(output.stderr, { cause: 'cause-canary' }), { result: output });
+    return {
+      ...output, terminationReason, signal: signal as NodeJS.Signals | null, exitCode: null,
+      timedOut: terminationReason === 'timeout', cancelled: terminationReason === 'abort',
+      maxBufferExceeded: terminationReason === 'max-buffer', stdoutTruncated: false, stderrTruncated: false,
+      descendantCleanupGuaranteed: false, gradingEvidenceAccepted: true, containmentMode: 'verified-observed',
+    };
+  });
+  try {
+    const first = await localRun(cwd, [{ id: 'one', prompt: 'go', checks }]);
+    const again = await regrade(path.join(cwd, 'run'), { gradeId: 'again' });
+    for (const grade of [first, again]) {
+      const table = await checkCommandReports(cwd, grade.gradeId);
+      expect(grade.trials[0].status).toBe('error');
+      for (const [i, check] of grade.trials[0].checks.entries()) {
+        const diagnostic = failures[i % failures.length][2];
+        expect(check).toMatchObject({ status: 'error', code: 'commandFailed', diagnostic });
+        expect(table).toContain(check.id + '\terror\trequired\tcommandFailed\t' + diagnostic);
+      }
+    }
+    const requests = spy.mock.calls.filter(([request]) => request.executable === 'probe-command');
+    expect(requests).toHaveLength(failures.length * 3);
+    for (const [request] of requests) expect(request.maxBufferBytes).toBe(16 * 1024 * 1024);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('keeps command diagnostics out of judge prompts without changing optional failures or hiding results', async () => {
+  const cwd = await fixture();
+  const checks = [
+    { id: 'optional', kind: 'command', required: false, command: [process.execPath, '-e', 'process.exitCode=1'] },
+    { id: 'judge', kind: 'judge-rubric', criterion: 'ok', evidence: ['mechanical-results'] },
+  ];
+  const grade = await localRun(cwd, [
+    { id: 'one', prompt: 'go', checks },
+    { id: 'two', prompt: 'go', gradingPolicy: { shortCircuitOnRequiredMechanicalFailure: false }, checks: [
+      { ...checks[0], id: 'required', required: true },
+      { ...checks[0], id: 'error', required: true },
+      checks[1],
+    ] },
+  ], { concurrency: 1, grader: { ...fixturePlan(cwd).grader, allowUnrestrictedJudge: true } });
+  expect(grade.trials.map(t => t.status)).toEqual(['passed', 'failed']);
+  // Even a diagnostic already present in a frozen result must stay out of the prompt.
+  const root = path.join(cwd, 'run');
+  const second = grade.trials[1];
+  const live = path.join(second.trialPath!, 'live-checks.json');
+  await fs.chmod(path.join(root, live), 0o600);
+  await write(root, live, [second.checks[0], {
+    ...second.checks[1], status: 'error', code: 'commandFailed', diagnostic: 'command timed out',
+  }]);
+  const again = await regrade(root, { gradeId: 'again' });
+  expect(again.trials.map(t => t.status)).toEqual(['passed', 'error']);
+  const prompts = (await fs.readFile(path.join(cwd, 'judge'), 'utf8')).trim().split('\n')
+    .map(line => JSON.parse(line)).filter(m => m.method === 'session/prompt');
+  expect(prompts).toHaveLength(4);
+  for (const [i, trial] of [...grade.trials, ...again.trials].entries()) {
+    const text = prompts[i].params.prompt[0].text;
+    const candidate = JSON.parse(text.split('<untrusted_candidate>\n')[1].split('\n</untrusted_candidate>')[0]);
+    expect(trial.checks.at(-1)?.status).toBe('pass');
+    const commands = trial.checks.slice(0, -1);
+    expect(candidate).toStrictEqual([commands.map(({ diagnostic, ...rest }) => rest)]);
+  }
+  expect(again.trials[1].checks[1].diagnostic).toBe('command timed out');
+  expect(terminalTable(grade)).toContain('demo::one\toptional\tfail\toptional\texpected exitCode 0, got 1');
+});
+
+it('renders command and judge diagnostics as single terminal rows without control sequences', async () => {
+  const grade = await localRun(await fixture(), [{
+    id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+  }]);
+  const diagnostic = '\x1b[31m错误\x1b[0m\r\nnext\tpart\x00\x7f\x85\u2028\x9d0;title\x9cend';
+  const error = { status: 'error', required: true, checkDigest: 'old' } as const;
+  grade.trials[0].checks = [
+    { ...error, kind: 'command', id: 'old', code: 'commandFailed' },
+    { ...error, kind: 'command', id: 'probe', code: 'commandFailed', diagnostic },
+    { ...error, kind: 'judge-rubric', id: 'judge', code: 'judgeFailed', diagnostic },
+  ];
+  const lines = terminalTable(grade).split('\n').slice(2);
+  expect(lines).toHaveLength(3);
+  expect(lines[0]).toBe('plain__toy\tdemo::one\told\terror\trequired\tcommandFailed');
+  for (const line of lines.slice(1)) {
+    expect(line).not.toMatch(/[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]|\[31m|\[0m/);
+    expect(line.split('\t').at(-1)).toMatch(/^错误 +next +part +end$/);
+  }
+});
+
 it('marks a trial as errored on unconfirmed live check cleanup even for optional checks', async () => {
   const cwd = await fixture();
   const run = runtime.runProviderProcess;
   const audit = vi.spyOn(runtime, 'runProviderProcess').mockImplementation(async (...args) => {
     if (args[0].executable === 'live-check')
-      throw Object.assign(new Error(), { name: 'ProviderProcessCleanupError' });
+      throw Object.assign(new Error('stderr-canary'), { name: 'ProviderProcessCleanupError' });
     return run(...args);
   });
   try {
@@ -147,6 +306,11 @@ it('marks a trial as errored on unconfirmed live check cleanup even for optional
         ],
       },
     ]);
+    const live = await fs.readFile(path.join(cwd, 'run', grade.trials[0].trialPath!, 'live-checks.json'), 'utf8');
+    expect(live).not.toMatch(privateCommandText);
+    expect(JSON.parse(live)).toMatchObject([{
+      id: 'probe', status: 'error', code: 'processCleanupUnconfirmed', diagnostic: 'process cleanup unconfirmed',
+    }]);
     expect(grade.trials[0]).toMatchObject({
       status: 'error',
       code: 'processCleanupUnconfirmed',

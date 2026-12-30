@@ -536,7 +536,10 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
    - `git-state` 仅用于声明 `workspace.git` 的用例，至少指定一项约束。布尔值 `headUnchanged` 比较提交 SHA 是否相同，`clean` 比较终态 `git status --porcelain=v1 -z` 是否为空，`branch` 匹配终态分支，正整数 `maxWorktrees` 限定工作树总数。`preservePaths` 为非空安全相对文件路径数组，逐项比较前后 `exists`、`worktreeSha`、`indexSha`、`indexMode` 与两位 `porcelainCode`。未合并路径还比较 `conflictStages`，按索引阶段 `1`（共同祖先）、`2`（我方）、`3`（对方）记录实际存在的 `{ mode, hash }`，任一值变化即判失败。普通 stage 0 路径省略此字段。离线重评直接读取冻结的 `git-state.json`，证据文件缺失、快照字段不完整或类型错误、指定路径未采集、任一侧冲突状态（`UU`、`AA`、`DD`、`AU`、`UA`、`DU`、`UD`）缺少对应索引阶段证据、比较提交时任一侧 SHA 为空，均将该项记为 `unscored`（`missingGitStateEvidence`）；
    - `file-match`（`exists`、`contains`、`notContains`、`regex`）；
    - `json-assert`（JSON Pointer 存在性与深度相等断言）；
-   - `command`（`expectedExitCode` 默认 `0`、`stdoutContains`、`runOnFrozenSnapshot` 默认 `false`；`runOnFrozenSnapshot: true` 时在恢复后的冻结工作区重放并前置冻结 `case-path-fixtures/` 到 `PATH`。Git 夹具只重建初始仓并叠加终态文件差异，不重放被测会话的提交、分支或暂存区变更。核验终态 Git 应使用 `git-state` 或活命令检查）；
+   - `command` 检查退出码（`expectedExitCode` 默认 `0`）与 `stdoutContains`。默认在活工作区执行（`runOnFrozenSnapshot: false`）。设为 `true` 时在恢复后的冻结工作区重放并前置冻结 `case-path-fixtures/` 到 `PATH`。Git 夹具只重建初始仓并叠加终态文件差异，不重放被测会话的提交、分支或暂存区变更。核验终态 Git 应使用 `git-state` 或活命令检查。
+     - 活命令与冻结重放使用同一判定规则。`pass` 省略 `diagnostic`。`fail` 时引擎仅在该字段列出不符的预期与实际退出码、缺失的 `stdoutContains` 零基索引（最多列前 16 个，更多时附总数），两项可并列。
+     - 命令执行出错时，`error` 的 `diagnostic` 只标明固定类别。`commandFailed` 区分超时、取消、输出超限、信号终止（附有效信号名）、启动失败、无退出码和其他执行失败。`processCleanupUnconfirmed` 表示清理未确认，即使是可选活命令也会将整个 Trial 标为 `error`。
+     - 引擎不持久化或回显检查命令的 `stdout`、`stderr`，诊断不含目标子串或原始异常。发送给评判器的 `mechanical-results` 剔除所有 `command` 的 `diagnostic`。
    - `trigger-loaded`（单 `skill` + `expectedLoaded`，或 `expectedLoadedSkills` 精确集合；复合 shell 命令尾部非零退出时，仅当存在多段命令、读段处于无前置 `&&`/`||` 门控与无前置 `exit`/`return`/`exec` 的顺序位置、且输出可归因于沙箱磁盘真实 `SKILL.md` 正文且无缺文件/权限错时保留 `skill_load`，单段失败与门控/早退分支一律丢弃）；
    - `tool-trace`（`mustCall`、`forbidCall`、`maxCalls`）。
 
@@ -579,7 +582,7 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
     2. 新增用例（无冻结 Trial）→ 不伪造运行，记 `unscored`（`missingFrozenTrial`）；
     3. 删除用例 → 从新评分集剔除；
     4. `applicableVariants` 变化 → 仅重评冻结 Trial 与新适用组合的交集；
-    5. `command` 检查若 `runOnFrozenSnapshot: false`，仅在规范化 `checkDigest` 未变时复用原 `live-checks.json` 结果，变动则记 `unscored`（`liveCheckModifiedCannotReplay`）；`runOnFrozenSnapshot: true` 则在恢复后的冻结工作区重新执行。
+    5. `command` 检查若 `runOnFrozenSnapshot: false`，仅在规范化 `checkDigest` 未变时复用原 `live-checks.json` 结果，变动则记 `unscored`（`liveCheckModifiedCannotReplay`）；`runOnFrozenSnapshot: true` 则在恢复后的冻结工作区重新执行。读取旧版 `grade.json` 或复用旧版 `live-checks.json` 时，缺省的命令 `diagnostic` 不回填。
 - **统计口径（`grades/<gradeId>/summary.json`）**：
   - `run`、`regrade` 和 `report` 的评分结果在 `summary`、`cells[cellId]` 及其 `cases[]` 同时给出两种口径。`primaryMetric` 沿用计划的 `itt`（默认）或 `valid`，终端表先列主口径并标明名称。`plannedCount` 为当前评分集的全部计划项，含 `error` 与 `unscored`。`completedCount = n = passed + failed`，`c = passed`。
   - `completionRate = completedCount / plannedCount`，`ittPassRate = passed / plannedCount`，`validPassRate = passed / completedCount`。各自分母为零时返回 `null`。例如 3 次计划中 1 次通过、1 次失败、1 次超时，完成率为 2/3，ITT 通过率为 1/3，有效通过率为 1/2。
@@ -593,7 +596,8 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
 - **读取冻结评分**。运行 `aw dev eval report <run-dir> --json` 读取 `grade.json`，无需重跑模型。默认选择 `v1`，没有 `v1` 时选 `createdAt` 最新的版本，或传 `--grade <id>` 指定版本。旧记录缺少 `resolvedJudges` 时返回空数组。
   - `run`、`regrade` 和 `report` 的 `Grade` 顶层可附 `cellLabels`（按 `cellId` 索引）。优先用组合的 `label`，其次用“变体标签 / 目标标签”。仅一侧有标签时，另一侧有多个选项才补其 ID。三者均未配置标签时省略该项，映射为空时省略整个字段。`loadGrade` 从 `plan.snapshot.json` 为旧评分补全名称，仅归档 `grades/` 或快照损坏时跳过，不改写归档。
   - `report` 和正式 `regrade` 指定 `--compare-grade <base-id>` 时，JSON 在当前评分上附加基线评分 `compareGrade` 及 Trial 级翻判明细 `flips: GradeComparisonFlip[]`（每项含 `caseKey`、`cellId`、`attempt`、`trialPath?`、`fromStatus`、`toStatus`、`changedCheckIds`）。不传 `--json` 时以终端表展示评分、脱敏评判诊断与 `warnings`。
-  - `flips` 仅在有真实标签或用例标题时分别附加 `cellLabel`、`caseTitle`，优先采用当前评分，其次采用基线。终端表和评判错误行按 `白话名 (内部ID)` 显示，缺少名称时只显示 ID。与 `caseId` 或 `caseKey` 相同的标题视为无标题。
+  - 对进入评分的 Trial（`meta.status === 'completed'`），`grade.json` 和 `report --json` 在 `trials[].checks` 保留命令安全摘要；终端表对其中有 `diagnostic` 或 `code` 的 `command` 失败和出错项，逐行显示单元、用例、检查 ID、`fail` 或 `error`、`required` 或 `optional`、可用的错误码与摘要（命令与评判错误诊断均按单行显示，去除终端控制字符和转义序列）。若活命令触发 `processCleanupUnconfirmed` 致整条 Trial 记为 `error`，`grade.json` 与 `report --json` 的 `checks` 为空且终端不输出检查行，原始活命令判定与安全摘要可从 `<trialPath>/live-checks.json` 读取。
+  - `flips` 仅在有真实标签或用例标题时分别附加 `cellLabel`、`caseTitle`，优先采用当前评分，其次采用基线。终端表和诊断行按 `白话名 (内部ID)` 显示，缺少名称时只显示 ID。与 `caseId` 或 `caseKey` 相同的标题视为无标题。
   - Agent 结合结构化结果与冻结证据说明结论、关键异常和依据。盲评按下节的匿名边界取证。
 
 ### 6.7 单/跨运行匿名双盲对比（`compare`）与 `--no-reveal` 纯盲导出

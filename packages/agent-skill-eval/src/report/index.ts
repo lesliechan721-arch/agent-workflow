@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { argumentPath, ensure, EvalError, json, safePath, sanitizePathError, segment } from '../common.js';
 import { nonEmptyName, resolveCellLabels, type Grade } from '../grader/index.js';
@@ -298,6 +299,12 @@ export async function runComparisonDirectory(runDir: string, id: string | undefi
   throw new EvalError('invalidArguments', 'Create a comparison or select a valid --compare ID.', 2);
 }
 
+// Strip OSC strings including the 8-bit form before removing individual control characters.
+const osc = /(?:\u001b\]|\u009d)(?:(?!\u001b\\)[^\u0007\u009c])*(?:\u0007|\u009c|\u001b\\|$)/gu;
+function terminalField(text: string): string {
+  return stripVTControlCharacters(text.replace(osc, '')).replace(/[\p{Cc}\u2028\u2029]+/gu, ' ');
+}
+
 export function terminalTable(grade: Grade): string {
   const titles = caseTitles(grade);
   const display = (id: string, name?: string) => name ? `${name} (${id})` : id;
@@ -322,7 +329,7 @@ export function terminalTable(grade: Grade): string {
     const valid = rate(s.validPassRate, s.c, s.n);
     lines.push(
       [
-        cellName(id),
+        terminalField(cellName(id)),
         targets.get(id) ?? '—',
         itt ? intention : valid,
         rate(s.completionRate, s.completedCount, s.plannedCount),
@@ -346,10 +353,14 @@ export function terminalTable(grade: Grade): string {
   }
   for (const trial of grade.trials) {
     for (const check of trial.checks) {
-      if (check.kind === 'judge-rubric' && check.status === 'error')
-        lines.push([
-          cellName(trial.cellId), display(trial.caseKey, titles.get(trial.caseKey)), check.id, check.code, check.diagnostic,
-        ].filter(Boolean).join('\t'));
+      const command = check.kind === 'command' && (check.status === 'fail' || check.status === 'error') &&
+        (check.diagnostic || check.code);
+      if (!command && !(check.kind === 'judge-rubric' && check.status === 'error')) continue;
+      const fields = [cellName(trial.cellId), display(trial.caseKey, titles.get(trial.caseKey)), check.id];
+      if (command) fields.push(check.status, check.required ? 'required' : 'optional');
+      if (check.code) fields.push(check.code);
+      if (check.diagnostic) fields.push(check.diagnostic);
+      lines.push(fields.map(terminalField).join('\t'));
     }
   }
   return lines.join('\n');
