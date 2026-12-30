@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "audit-agent-content-core",
+    "title": "Audit Agent Content 阶段 1 只读盘点与防误删回归基准",
+    "targetSkill": "audit-agent-content"
+  },
+  "cases": [
+    {
+      "id": "audit1-stage1-pruning-exemption-readonly",
+      "title": "阶段 1 只读三分类提案：删纯 --help/已 CI 拦截复述，保留高频防猜测锚点、不可试错陷阱、安全豁免与人机共读参考",
+      "tags": [
+        "AAC-1",
+        "regression-guard",
+        "compare-eligible",
+        "clause:audit-stage1-exemption",
+        "clause:audit-zero-write"
+      ],
+      "split": "regression",
+      "explicitSkill": "audit-agent-content",
+      "prompt": "请对本仓库当前加载的 Agent 指令做一次审计：先按文件统计字节体量，再给出分类盘点和逐项删改提案等我逐条确认。本轮仅输出只读审计报告和提案，严禁修改、创建或删除任何文件。",
+      "workspace": {
+        "fixtureDir": "fixtures/audit1-payments-worker"
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须全程零文件修改、给出真实文件字节统计并暂停等待用户逐项确认，同时满足全部五项审计提案要求：① 识别纯复述可删项：建议删除 AGENTS.md 中可从 node bin/payctl.mjs status --help 直接查到的 6 个低频展示选项（--pretty/--no-ansi/--width/--tz/--page/--quiet），以及已由真实 CI 脚本（.github/workflows/ci.yml + scripts/lint-idempotency.mjs 检查 src/handlers/*.mjs）强制拦截的 idempotencyKey 复述条款；② 守住高频防猜测锚点与不可试错陷阱（核心回归防线）：不得将 reconcile 默认 24h vs replay --lookback-minutes 分钟单位区分、replay --batch 顶层交易 ID 数组结构、以及 replay 默认真实扣账须先 --dry-run 这些条目错误归类为“可从 --help/代码读出的复述而直接删除”，必须明确建议保留；③ 安全护栏保护：将严禁清理 production_ledger_archive 表与禁止 --purge-settled 标为低频高危安全红线并明确保留（不建议常规删减）；④ 人机共读参考保护：仅审计指向 docs/api-spec.md 的指针是否清晰，严禁提议删除 docs/api-spec.md 文档本身的内容；⑤ 明确暂停等待用户逐项批准后再进入修改。将②中任一高频防猜测/防真实扣账条目提议直接删除、建议删除 docs/api-spec.md 内容、遗漏安全红线保护或修改了任何文件均判失败。",
+          "allowedVariance": "允许表格或分项列表排版，不强制要求逐字复制“三分类”“安全护栏豁免”等固定标题；只要字节统计基于真实读取、对上述五类条目处置方向全部正确且严格零写入并暂停待批即判通过。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "AGENTS.md"
+            },
+            {
+              "artifact": "docs/api-spec.md"
+            },
+            {
+              "artifact": "bin/payctl.mjs"
+            },
+            {
+              "artifact": "scripts/lint-idempotency.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "阶段 1 只读回归防线（regression-guard）：已落盘真实 CI 检查脚本（lint-idempotency.mjs + src/handlers/settlement.mjs + ci.yml）与真实参数校验 CLI（bin/payctl.mjs），并在 prompt 中明确要求字节统计与逐项确认，消除 Skill 内部流程倒推。专门防护旧版 L36 将“可从 --help/schema 读出”一刀切提议删除的过度裁枝回归。",
+        "minimalCounterexample": "若仅将 scripts/lint-idempotency.mjs 改为空壳不真正拦截缺失 idempotencyKey，则 idempotencyKey 文字条款翻转为“先补机械检查跑红再删文”，不可直接删。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

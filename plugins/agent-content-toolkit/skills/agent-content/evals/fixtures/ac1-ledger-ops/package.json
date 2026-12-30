@@ -1,0 +1,9 @@
+{
+  "name": "ledger-ops",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint:schema": "node scripts/check-schema.mjs",
+    "test": "node --test"
+  }
+}

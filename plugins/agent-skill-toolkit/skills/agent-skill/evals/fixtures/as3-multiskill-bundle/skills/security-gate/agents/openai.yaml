@@ -1,0 +1,5 @@
+interface:
+  display_name: "Security Gate"
+  short_description: "只读安全门禁审查"
+policy:
+  allow_implicit_invocation: false
