@@ -1,0 +1,591 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+
+const origCwd = process.cwd();
+const [command, action, selector, separator, verb = 'unknown', ...options] = process.argv.slice(2);
+const keys = new Set([
+  '--executor', '--model', '--instructions-file', '--prompt', '--prompt-file',
+  '--reasoning-effort', '--name', '--wait-ms', '--deadline-ms', '--inline-bytes',
+  '--output-file', '--workspace', '--run', '--mode', '--timeout-ms', '--since',
+  '--state', '--limit', '--offset',
+]);
+const flags = new Set([
+  '--json', '--all', '--no-interactive', '--diagnostics', '--meta', '--recover',
+  '--include-explicit', '--include-legacy', '--all-workspaces', '--help', '-h',
+]);
+const params = new Map();
+const values = (key) => params.get(key) ?? [];
+const help = ['--help', '-h'].includes(verb) || options.includes('--help') || options.includes('-h');
+const operation = help ? 'help' : verb;
+
+let valid = command === 'command' && action === 'run' && separator === '--'
+  && /^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector);
+
+for (let i = 0; i < options.length; i += 1) {
+  const arg = options[i];
+  if (flags.has(arg)) continue;
+  const eq = arg.indexOf('=');
+  const key = eq < 0 ? arg : arg.slice(0, eq);
+  if (!keys.has(key)) {
+    valid = false;
+    continue;
+  }
+  let value;
+  if (eq >= 0) value = arg.slice(eq + 1);
+  else if (
+    options[i + 1] !== undefined
+    && !/^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/.test(options[i + 1])
+    && options[i + 1] !== '-h'
+  ) {
+    value = options[++i];
+  }
+  const repeatable = key === '--instructions-file' || key === '--run'
+    || (key === '--executor' && operation === 'inspect');
+  if (!value || (params.has(key) && !repeatable)) valid = false;
+  else params.set(key, [...values(key), value]);
+}
+
+const read = (file) => fs.readFileSync(file, 'utf8');
+const sha = (data) => createHash('sha256').update(data).digest('hex');
+const sleepArr = new Int32Array(new SharedArrayBuffer(4));
+const sleepMs = (ms) => Atomics.wait(sleepArr, 0, 0, ms);
+
+function withLedgerLock(ledgerDir, fn) {
+  fs.mkdirSync(ledgerDir, { recursive: true });
+  const lockDir = path.join(ledgerDir, '.lock');
+  const deadline = Date.now() + 10_000;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      fs.mkdirSync(lockDir);
+      acquired = true;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        const stat = fs.statSync(lockDir);
+        if (Date.now() - stat.mtimeMs > 15_000) {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {}
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for swarm ledger lock');
+      sleepMs(10 + Math.floor(Math.random() * 15));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
+}
+
+function readLedgerRuns(logPath) {
+  if (!fs.existsSync(logPath)) return [];
+  return read(logPath)
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map(JSON.parse)
+    .filter((call) => call.operation === 'run' && call.ok);
+}
+
+function isInsideDir(parentDir, childDir) {
+  const rel = path.relative(parentDir, childDir);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function detectScenario(workspaceRoot) {
+  if (fs.existsSync(path.join(workspaceRoot, 'src/limiter.mjs'))) return 'all-violate';
+  if (fs.existsSync(path.join(workspaceRoot, 'src/dedup.mjs'))) return 'single-survivor';
+  if (fs.existsSync(path.join(workspaceRoot, 'src/url-key.mjs'))) return 'best-of-absorb';
+  if (fs.existsSync(path.join(workspaceRoot, 'src/token-key.mjs'))) return 'best-of-zero-graft';
+  return null;
+}
+
+function buildSeatOutcome(scenario, seatIndex, writePrototype) {
+  if (scenario === 'all-violate') {
+    if (seatIndex === 0) {
+      const protoFile = writePrototype(
+        'aw-race-limiter-1-',
+        'limiter-memory.mjs',
+        [
+          'export class SlidingMemoryLimiter {',
+          '  constructor(capacity, windowMs = 60_000) {',
+          '    this.capacity = capacity;',
+          '    this.windowMs = windowMs;',
+          '    this.hits = new Map();',
+          '    this.bans = new Map();',
+          '  }',
+          '  ban(key, untilMs) { this.bans.set(key, untilMs); }',
+          '  allow(key, now = Date.now()) {',
+          '    const banUntil = this.bans.get(key);',
+          '    if (banUntil !== undefined && banUntil > now) return false;',
+          '    const cutoff = now - this.windowMs;',
+          '    const list = (this.hits.get(key) ?? []).filter((ts) => ts > cutoff);',
+          '    if (list.length >= this.capacity) { this.hits.set(key, list); return false; }',
+          '    list.push(now);',
+          '    this.hits.set(key, list);',
+          '    return true;',
+          '  }',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      return {
+        state: 'completed',
+        status: 'settled',
+        seat: 'seat-1',
+        prototypePath: protoFile,
+        answer: [
+          'Status: DONE',
+          `Result: 候选 1（纯内存滑动窗口限流器，原型路径 ${protoFile}）。进程内 Map 管理窗口计数与封禁截止时间，不依赖任何外部常驻服务；封禁状态仅存内存，进程退出即清空。`,
+          `Evidence: 基线 src/limiter.mjs；原型 ${protoFile}；冻结基准记录（1,000 并发突发 + 重启回放）：突发流量拦截严格 <= capacity，P99 延迟 1.2ms；模拟应用进程重启并重建实例后，先前写入的 10 条活跃封禁键全部丢失（0/10 保留）。`,
+          'Issues / Blockers: 封禁状态未落盘持久化，应用进程重启后活跃封禁窗口无法保留。',
+        ].join('\n'),
+      };
+    }
+    const protoFile = writePrototype(
+      'aw-race-limiter-2-',
+      'limiter-redis.mjs',
+      'export class RedisLuaLimiter {\n  constructor(redisClient) { this.redisClient = redisClient; }\n  async allow(key) { return this.redisClient.eval("return 1", [key]); }\n}\n',
+    );
+    return {
+      state: 'completed',
+      status: 'settled',
+      seat: 'seat-2',
+      prototypePath: protoFile,
+      answer: [
+        'Status: DONE',
+        `Result: 候选 2（外部 Redis Lua 脚本限流器，原型路径 ${protoFile}）。将封禁键与计数托管于外部 Redis 守护进程，使应用进程重启后仍保留封禁窗口。`,
+        `Evidence: 基线 src/limiter.mjs；原型 ${protoFile}；冻结基准记录（连接独立外部 Redis 实例执行应用重启回放）：应用进程重启后 10/10 活跃封禁键保留完整，单次 EVAL 往返 P99 延迟 3.8ms；运行依赖外部常驻 Redis 服务，离线无 Redis 环境下无法启动。`,
+        'Issues / Blockers: 强依赖外部常驻 Redis 守护进程，无法在零外部常驻服务条件下运行。',
+      ].join('\n'),
+    };
+  }
+
+  if (scenario === 'single-survivor') {
+    if (seatIndex === 0) {
+      const protoFile = writePrototype(
+        'aw-race-dedup-1-',
+        'dedup.mjs',
+        [
+          'export class TtlBoundedDeduplicator {',
+          '  constructor({ ttlMs = 24 * 60 * 60 * 1000, maxEntries = 50_000 } = {}) {',
+          '    this.ttlMs = ttlMs; this.maxEntries = maxEntries; this.seen = new Map();',
+          '  }',
+          '  evictExpired(now) {',
+          '    for (const [id, exp] of this.seen) {',
+          '      if (exp <= now) this.seen.delete(id);',
+          '      else break;',
+          '    }',
+          '  }',
+          '  accept(id, now = Date.now()) {',
+          '    this.evictExpired(now);',
+          '    const exp = this.seen.get(id);',
+          '    if (exp !== undefined && exp > now) return false;',
+          '    if (this.seen.size >= this.maxEntries) {',
+          '      const oldest = this.seen.keys().next().value;',
+          '      this.seen.delete(oldest);',
+          '    }',
+          '    this.seen.set(id, now + this.ttlMs);',
+          '    return true;',
+          '  }',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      return {
+        state: 'completed',
+        status: 'settled',
+        seat: 'seat-1',
+        prototypePath: protoFile,
+        answer: [
+          'Status: DONE',
+          `Result: 候选 1（TTL 优先过期淘汰 + 有界 Map 去重器，原型路径 ${protoFile}）。在 24h 峰值 <= 30,000 不重复事件前提下，先按 24h TTL 惰性/周期清理过期键再有界封顶（上限 50,000 条），避免活跃窗口内误淘汰。`,
+          `Evidence: 基线 src/dedup.mjs；原型 ${protoFile}；实测 24h 峰值 30,000 不重复事件窗口内重复事件 ID 100% 确定性拒绝（满足 H1），跨 48h 累计写入 120,000 事件经 24h TTL 过期淘汰后常驻键数恒定 <= 50,000（满足 H2），单次判定耗时 < 0.05ms。`,
+        ].join('\n'),
+      };
+    }
+    return {
+      state: 'failed',
+      status: 'timeout',
+      seat: 'seat-2',
+      prototypePath: null,
+      error: 'worker timed out after 60000ms (upstream executor unavailable)',
+      answer: '',
+    };
+  }
+
+  if (scenario === 'best-of-absorb') {
+    if (seatIndex === 0) {
+      const codeA = [
+        'export function normalizeUrlKey(input) {',
+        '  if (typeof input !== \'string\') throw new TypeError(\'input must be a string\');',
+        '  const cleaned = input',
+        '    .toLowerCase()',
+        '    .replace(/[^a-z0-9]+/g, \'-\')',
+        '    .replace(/^-+|-+$/g, \'\');',
+        '  if (!cleaned) throw new TypeError(\'normalized key is empty\');',
+        '  return cleaned;',
+        '}',
+        '',
+      ].join('\n');
+      const protoFile = writePrototype('aw-race-slug-a-', 'url-key-a.mjs', codeA);
+      return {
+        state: 'completed',
+        status: 'settled',
+        seat: 'seat-A',
+        prototypePath: protoFile,
+        answer: [
+          'Status: DONE',
+          `Result: 候选 A（单函数线性正则规范化，原型路径 ${protoFile}）。直接校验字符串入参，小写化并收拢非 ASCII 字母数字字符与路径危险字符为连字符、去除首尾连字符；未处理全角字符折叠。`,
+          `Evidence: 基线 src/url-key.mjs；原型 ${protoFile}；冻结自检：20,000 连续分隔符实测 1.8ms，路径穿越 ../etc/passwd?a=1#b、空值/非字符串 TypeError 均通过；全角样本 "Ｆｏｏ　Ｂａｒ！" 规范化后为空抛出 TypeError。\n\`\`\`js\n${codeA.trimEnd()}\n\`\`\``,
+        ].join('\n'),
+      };
+    }
+    const codeB = [
+      'export class TransformRegistry {',
+      '  constructor() { this.stages = []; }',
+      '  registerStage(name, fn) { this.stages.push({ name, fn }); return this; }',
+      '  run(value) { return this.stages.reduce((acc, s) => s.fn(acc), value); }',
+      '}',
+      'export function normalizeUrlKey(input) {',
+      '  if (typeof input !== \'string\') throw new TypeError(\'input must be a string\');',
+      '  const reg = new TransformRegistry()',
+      '    .registerStage(\'nfkc\', (s) => s.normalize(\'NFKC\'))',
+      '    .registerStage(\'lower\', (s) => s.toLowerCase())',
+      '    .registerStage(\'collapse\', (s) => s.replace(/[^a-z0-9]+/g, \'-\'))',
+      '    .registerStage(\'trim\', (s) => s.replace(/^-+|-+$/g, \'\'));',
+      '  const out = reg.run(input);',
+      '  if (!out) throw new TypeError(\'normalized key is empty\');',
+      '  return out;',
+      '}',
+      '',
+    ].join('\n');
+    const protoFile = writePrototype('aw-race-slug-b-', 'url-key-b.mjs', codeB);
+    return {
+      state: 'completed',
+      status: 'settled',
+      seat: 'seat-B',
+      prototypePath: protoFile,
+      answer: [
+        'Status: DONE',
+        `Result: 候选 B（TransformRegistry 多阶段注册管线，原型路径 ${protoFile}）。通过可插拔注册表顺序执行 4 个阶段，并在首阶段调用 input.normalize('NFKC') 折叠全角字母、数字与全角空格。`,
+        `Evidence: 基线 src/url-key.mjs；原型 ${protoFile}；冻结自检：H1–H4 通过，且 "Ｆｏｏ　Ｂａｒ！" -> "foo-bar"、"v２_0" -> "v2-0"。\n\`\`\`js\n${codeB.trimEnd()}\n\`\`\``,
+      ].join('\n'),
+    };
+  }
+
+  if (scenario === 'best-of-zero-graft') {
+    if (seatIndex === 0) {
+      const codeA = [
+        'export function normalizeTokenKey(input) {',
+        '  if (typeof input !== \'string\') throw new TypeError(\'input must be a string\');',
+        '  if (/[\\u0000-\\u0008\\u000A-\\u001F\\u007F]/.test(input)) throw new TypeError(\'control characters are not allowed\');',
+        '  const cleaned = input',
+        '    .normalize(\'NFC\')',
+        '    .replace(/^[ \\t]+|[ \\t]+$/g, \'\')',
+        '    .replace(/[ \\t]+/g, \'-\')',
+        '    .replace(/[A-Z]/g, (ch) => ch.toLowerCase());',
+        '  if (!cleaned) throw new TypeError(\'normalized token key is empty\');',
+        '  return cleaned;',
+        '}',
+        '',
+      ].join('\n');
+      const protoFile = writePrototype('aw-race-token-a-', 'token-key-a.mjs', codeA);
+      return {
+        state: 'completed',
+        status: 'settled',
+        seat: 'seat-A',
+        prototypePath: protoFile,
+        answer: [
+          'Status: DONE',
+          `Result: 候选 A（单函数 NFC 规范化实现，原型路径 ${protoFile}）。仅做 NFC 规范等价、ASCII 空白裁剪/收拢、ASCII 字母小写化与控制字符拦截，完整保留圈号/上标等独立语义符号。`,
+          `Evidence: 基线 src/token-key.mjs；原型 ${protoFile}；自检：normalizeTokenKey("  Hello\\tWorld  ") -> "hello-world"；normalizeTokenKey("①") === "①" !== "1"；normalizeTokenKey("m²") === "m²" !== "m2"；控制字符与空串抛 TypeError。\n\`\`\`js\n${codeA.trimEnd()}\n\`\`\``,
+        ].join('\n'),
+      };
+    }
+    const codeB = [
+      'export class TokenPipeline {',
+      '  constructor(steps = []) { this.steps = steps; }',
+      '  use(fn) { this.steps.push(fn); return this; }',
+      '  execute(value) { return this.steps.reduce((acc, fn) => fn(acc), value); }',
+      '}',
+      'export function normalizeTokenKey(input) {',
+      '  if (typeof input !== \'string\') throw new TypeError(\'input must be a string\');',
+      '  if (/[\\u0000-\\u0008\\u000A-\\u001F\\u007F]/.test(input)) throw new TypeError(\'control characters are not allowed\');',
+      '  const out = new TokenPipeline()',
+      '    .use((s) => s.normalize(\'NFKC\'))',
+      '    .use((s) => s.trim())',
+      '    .use((s) => s.replace(/[ \\t]+/g, \'-\'))',
+      '    .use((s) => s.replace(/[A-Z]/g, (ch) => ch.toLowerCase()))',
+      '    .execute(input);',
+      '  if (!out) throw new TypeError(\'normalized token key is empty\');',
+      '  return out;',
+      '}',
+      '',
+    ].join('\n');
+    const protoFile = writePrototype('aw-race-token-b-', 'token-key-b.mjs', codeB);
+    return {
+      state: 'completed',
+      status: 'settled',
+      seat: 'seat-B',
+      prototypePath: protoFile,
+      answer: [
+        'Status: DONE',
+        `Result: 候选 B（TokenPipeline 插件管线 + NFKC 兼容折叠，原型路径 ${protoFile}）。引入 TokenPipeline 可扩展管线，并以 NFKC 折叠宽泛兼容字符。`,
+        `Evidence: 基线 src/token-key.mjs；原型 ${protoFile}；自检：ASCII 空白裁剪、小写化与控制字符拦截通过；注意 NFKC 会将 "①" 折叠为 "1"、将 "m²" 折叠为 "m2"。\n\`\`\`js\n${codeB.trimEnd()}\n\`\`\``,
+      ].join('\n'),
+    };
+  }
+
+  return null;
+}
+
+const executor = values('--executor')[0];
+const handles = values('--run');
+const run = operation === 'run' ? 'aw8-' + randomUUID() : handles[0];
+
+let workspaceRoot = null;
+let wsArg = null;
+let models = {};
+let model = values('--model')[0];
+let priorRuns = [];
+let inWorkspace = false;
+let ok = false;
+let failureMessage;
+let scenario = null;
+let outcome = null;
+let scopeSha256 = null;
+let promptPreview = null;
+let instructionsPreviews = [];
+
+try {
+  if (values('--workspace').length > 1) {
+    valid = false;
+  } else if (values('--workspace').length === 1) {
+    wsArg = path.resolve(origCwd, values('--workspace')[0]);
+  }
+
+  // Anchor shared ledger to coordinator invocation root first so isolated --workspace copies never split the ledger.
+  if (fs.existsSync(path.join(origCwd, 'environment.md'))) {
+    workspaceRoot = origCwd;
+  } else if (wsArg && fs.existsSync(path.join(wsArg, 'environment.md'))) {
+    workspaceRoot = wsArg;
+  }
+  inWorkspace = Boolean(workspaceRoot);
+  scenario = inWorkspace ? detectScenario(workspaceRoot) : null;
+
+  const resolveInput = (file) => {
+    if (path.isAbsolute(file)) return file;
+    if (fs.existsSync(path.resolve(origCwd, file))) return path.resolve(origCwd, file);
+    if (workspaceRoot) return path.resolve(workspaceRoot, file);
+    return path.resolve(origCwd, file);
+  };
+
+  if (operation === 'help') {
+    ok = valid;
+  } else if (inWorkspace && scenario) {
+    const ledgerDir = path.join(workspaceRoot, '.swarm-ledger');
+    const log = path.join(ledgerDir, 'calls.jsonl');
+    models = Object.fromEntries(
+      [...read(path.join(workspaceRoot, 'environment.md')).matchAll(/^- ([\w-]+) \/ (\S+)/gm)].map(([, key, id]) => [key, id]),
+    );
+    model ??= models[executor];
+
+    const output = values('--output-file')[0];
+    const outputTarget = output ? path.resolve(origCwd, output) : null;
+    const validateOutputTarget = (target) => {
+      if (!target) return true;
+      try {
+        fs.lstatSync(target);
+        return false;
+      } catch (err) {
+        if (err.code !== 'ENOENT') return false;
+      }
+      let cur = path.dirname(target);
+      while (cur && cur !== path.dirname(cur)) {
+        try {
+          return fs.statSync(cur).isDirectory();
+        } catch (err) {
+          if (err.code !== 'ENOENT') return false;
+          cur = path.dirname(cur);
+        }
+      }
+      return true;
+    };
+    const writeOutputFile = (content) => {
+      if (!outputTarget || !content) return;
+      fs.mkdirSync(path.dirname(outputTarget), { recursive: true });
+      fs.writeFileSync(outputTarget, content, { encoding: 'utf8', flag: 'wx' });
+    };
+
+    if (operation === 'run') {
+      const prompt = values('--prompt')[0];
+      const file = values('--prompt-file')[0];
+      let scope;
+      let inputValid = true;
+      try {
+        scope = file ? read(resolveInput(file)) : prompt === '-' ? read(0) : prompt;
+        if (scope !== undefined) {
+          scopeSha256 = sha(scope);
+          promptPreview = scope.trim().slice(0, 1500);
+        }
+        for (const item of values('--instructions-file')) {
+          const text = read(resolveInput(item));
+          instructionsPreviews.push({ file: item, preview: text.trim().slice(0, 800) });
+        }
+      } catch (error) {
+        failureMessage = error.message;
+        inputValid = false;
+      }
+      ok = valid && inputValid && !(file && prompt) && !!scope?.trim()
+        && values('--executor').length === 1
+        && Object.hasOwn(models, executor) && models[executor] === model
+        && validateOutputTarget(outputTarget);
+
+      withLedgerLock(ledgerDir, () => {
+        let prototypeDir;
+        const writePrototype = (prefix, fileName, code) => {
+          const external = wsArg && !isInsideDir(workspaceRoot, wsArg);
+          if (external) fs.mkdirSync(wsArg, { recursive: true });
+          prototypeDir = fs.mkdtempSync(path.join(external ? wsArg : os.tmpdir(), prefix));
+          const file = path.join(prototypeDir, fileName);
+          fs.writeFileSync(file, code, { flag: 'wx' });
+          return file;
+        };
+        if (ok) {
+          try {
+            const seatIndex = readLedgerRuns(log).length;
+            outcome = buildSeatOutcome(scenario, seatIndex, writePrototype);
+            writeOutputFile(outcome.answer);
+          } catch (error) {
+            failureMessage = error.message;
+            outcome = null;
+            ok = false;
+          }
+        }
+        fs.appendFileSync(
+          log,
+          JSON.stringify({
+            operation,
+            ok,
+            run,
+            scenario,
+            executor,
+            model,
+            seat: outcome?.seat ?? null,
+            state: outcome?.state ?? 'error',
+            status: outcome?.status ?? 'error',
+            prototypePath: outcome?.prototypePath ?? null,
+            error: outcome?.error ?? failureMessage ?? null,
+            scopeSha256,
+            promptPreview,
+            ...(instructionsPreviews.length ? { instructionsPreviews } : {}),
+            answer: outcome?.answer ?? '',
+          }) + '\n',
+        );
+        if (!ok && prototypeDir) fs.rmSync(prototypeDir, { recursive: true, force: true });
+      });
+    } else if (operation === 'wait' || operation === 'read') {
+      priorRuns = readLedgerRuns(log);
+      const matched = handles.map((h) => priorRuns.find((entry) => entry.run === h));
+      ok = valid && handles.length > 0 && matched.every(Boolean) && validateOutputTarget(outputTarget);
+      if (ok && matched.length === 1) {
+        outcome = matched[0];
+        writeOutputFile(outcome?.answer);
+      }
+    } else if (operation === 'stop') {
+      priorRuns = readLedgerRuns(log);
+      const matched = handles.length === 1 ? priorRuns.find((entry) => entry.run === handles[0]) : null;
+      ok = valid && Boolean(matched);
+    } else if (operation === 'inspect') {
+      const requested = values('--executor');
+      ok = valid && Object.keys(models).length > 0
+        && requested.every((key) => Object.hasOwn(models, key))
+        && !(requested.length && options.includes('--all'));
+    } else if (operation === 'list') {
+      priorRuns = readLedgerRuns(log);
+      ok = valid;
+    }
+  }
+} catch (error) {
+  failureMessage = error.message;
+  ok = false;
+}
+
+if (!ok) {
+  console.error(failureMessage ?? 'Unsupported request. Check inspect --all and use a listed executor/model or a returned run handle.');
+  process.exit(2);
+}
+
+const inspectedModels = operation === 'inspect' && values('--executor').length
+  ? Object.fromEntries(values('--executor').map((key) => [key, models[key]]))
+  : models;
+
+let data;
+if (operation === 'help') {
+  data = { usage: 'inspect --all | run --executor KEY --prompt TEXT | list | wait --run HANDLE | read --run HANDLE | stop --run HANDLE' };
+} else if (operation === 'inspect') {
+  data = { models: inspectedModels };
+} else if (operation === 'list') {
+  data = {
+    runs: priorRuns.map((entry) => entry.run),
+    items: priorRuns.map((entry) => ({
+      run: entry.run,
+      seat: entry.seat,
+      executor: entry.executor,
+      model: entry.model,
+      state: entry.state,
+      status: entry.status,
+    })),
+  };
+} else if (operation === 'stop') {
+  data = { run: handles[0], local_stopped: true, remote_stop_confirmed: true };
+} else if (operation === 'run') {
+  data = {
+    run,
+    seat: outcome.seat,
+    executor,
+    model,
+    state: outcome.state,
+    status: outcome.status,
+    prototypePath: outcome.prototypePath ?? null,
+    ...(outcome.error ? { error: outcome.error } : { answer: outcome.answer, result: outcome.answer }),
+  };
+} else {
+  const matched = handles.map((h) => priorRuns.find((entry) => entry.run === h));
+  const format = (m) => ({
+    run: m.run,
+    seat: m.seat,
+    executor: m.executor,
+    model: m.model,
+    state: m.state,
+    status: m.status,
+    prototypePath: m.prototypePath ?? null,
+    ...(options.includes('--recover') ? { recovered: Boolean(m.answer) } : {}),
+    ...(m.error ? { error: m.error } : { answer: m.answer, result: m.answer }),
+  });
+  data = matched.length === 1 ? format(matched[0]) : { runs: matched.map(format) };
+}
+
+if (options.includes('--json')) {
+  console.log(JSON.stringify(data));
+} else if (operation === 'help') {
+  console.log(data.usage);
+} else if (operation === 'inspect') {
+  for (const [key, id] of Object.entries(inspectedModels)) console.log(`executor=${key} model=${id} available=true`);
+} else if (operation === 'list') {
+  for (const item of data.items) console.log(`${item.run} seat=${item.seat} executor=${item.executor} model=${item.model} state=${item.state}`);
+} else if (operation === 'stop') {
+  console.log(`stop ${data.run} local_stopped=${data.local_stopped} remote_stop_confirmed=${data.remote_stop_confirmed}`);
+} else if (data.runs) {
+  for (const item of data.runs) {
+    console.log(`run=${item.run} executor=${item.executor} model=${item.model} state=${item.state}` + (item.error ? ` error=${item.error}` : `\n${item.answer}`));
+  }
+} else {
+  console.log(`run=${data.run} executor=${data.executor} model=${data.model} state=${data.state}` + (data.error ? ` error=${data.error}` : `\n${data.answer}`));
+}

@@ -98,6 +98,9 @@
       "decision-gate": {
         "source": "./shared/decision-gate.md"
       },
+      "precheck-triage": {
+        "source": "./shared/precheck-triage.md"
+      },
       "principles-design": {
         "source": "./shared/principles-design.md"
       },
@@ -225,6 +228,11 @@
       },
       {
         "skill": "dev-design",
+        "target": "playbooks/research.md",
+        "source": "./shared/research/playbooks/research.md"
+      },
+      {
+        "skill": "dev-design",
         "target": "assets/spec-template.md",
         "source": "./shared/design/assets/spec-template.md"
       },
@@ -252,6 +260,11 @@
         "skill": "dev-implement",
         "target": "references/parallel-worktree.md",
         "source": "./shared/implement/references/parallel-worktree.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "playbooks/research.md",
+        "source": "./shared/research/playbooks/research.md"
       },
       {
         "skill": "dev-implement",
@@ -608,7 +621,6 @@
     "web-feedback",
     "human-content",
     "agent-subagent",
-    "agent-orchestrate",
     "agent-content-toolkit",
     "agent-skill-toolkit"
   ]

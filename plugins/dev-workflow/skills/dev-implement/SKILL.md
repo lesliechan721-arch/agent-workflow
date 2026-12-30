@@ -3,7 +3,7 @@ name: dev-implement
 description: 显式启动的开发实现入口：从已确认规格或清晰需求出发，按需建立 plan.md 与多代理切片推进，完成按需隔离合并与独立验真审查；支持“只拆切片停在开工前”与中断零返工续跑。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；多代理委派优先经 spawn-subagent，产品对齐与编排按需协作 decision-kit 与 agent-orchestrate，账本脚本需要 Node.js 22+。
+compatibility: AW 支持的宿主；多代理委派优先经 spawn-subagent，产品对齐按需协作 decision-kit，批量分片或竞速可软协作已安装的 agent-orchestrate，账本脚本需要 Node.js 22+。
 metadata:
   short-description: 按需建 plan.md 组织实施与多代理切片交付，完成按需隔离合并与独立验真收口
 ---
@@ -12,7 +12,7 @@ metadata:
 
 独立开发实现入口：承接已确认规格或清晰目标，支持“只拆切片停在开工前”与活跃 `runs/<round>/plan.md` 零返工续跑。
 
-- **前置设计分流**：局部单点缺口用 `decision-grill` 收敛；广泛模糊或需未定型 UI/复杂状态原型校准时停在写代码前，说明缺口并建议显式启动 `dev-design`（或直接补清边界）再继续。
+- **前置设计分流**：仅限局部单点产品决策缺口用 `decision-grill` 收敛（未证技术前提或大方向未定走下文 Phase 1 两类前置分流）；广泛需求模糊或需未定型 UI/复杂状态原型校准时（含调研定方向后仍存在此类缺口），停在写代码前说明缺口并建议显式启动 `dev-design`（或直接补清边界）再继续。
 
 {{aw.include:core-rules}}
 - **收口**。按下文 Gate C 以累计改动判定独立验审。非等义机械修正的 Agent-Facing 内容哪怕只有 1 行也不豁免。
@@ -32,6 +32,11 @@ metadata:
 {{aw.include:gate-a-policy}}
 
 {{aw.include:implementer-delegation}}
+
+## 前置核验与调研分流
+
+{{aw.include:precheck-triage}}
+  - **活跃实施轮次先冻结落停点**：无活跃 `runs/<round>/plan.md` 时保持工作区零写入再开展调研；已有活跃 `runs/<round>/plan.md` 时，**先**按 `references/recovery.md` 第 2 节冻结新实施分派、落盘 `handoffs/resume.md` 并将受阻切片 `Status` 置为 `blocked`（绝不因调研零写入跳过停点），**再**按 `playbooks/research.md` 开展调研取证、探针或输出拍板方案（严禁发新实施委派）。
 
 ---
 

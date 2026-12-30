@@ -2,7 +2,8 @@
 
 本指南面向协助用户选型、配置与排错 `dev-workflow` 的 Agent。本插件为**零动态 Renderer（无 `artifacts`）、零必填配置**的开发工作流与工程验证插件（经构建期静态组装与跨插件 `fragments` 交付），支持全 8 平台（`generic` 仅交付通用 Skills）。
 
-- **同源直接依赖**：`decision-kit`、`web-feedback`、`human-content`、`agent-subagent`、`agent-orchestrate`、`agent-content-toolkit`、`agent-skill-toolkit`。
+- **同源直接依赖**：`decision-kit`、`web-feedback`、`human-content`、`agent-subagent`、`agent-content-toolkit`、`agent-skill-toolkit`。
+- **可选软协作插件**：`agent-orchestrate`（单 Skill `orchestrate-swarm`，单池双档；单装 `dev-workflow` 不会拉取它，未安装时自动无损降级至 `spawn-subagent`）。
 - **跨插件片段绑定（`fragments`）**：消费 `agent-subagent` 的 `candidate-pool` 提供方，分别向 `dev-verify`（`verify-independent`）与 `dev-review`（`review-independent`、`review-adversarial`）渲染候选池规则。
 
 ## 入口触发分层与易混边界
@@ -11,7 +12,7 @@
 
 - **主流程与资产维护入口（仅用户显式手动调用，不自动触发）**：
   - `dev-workflow` 为一站式总控，按目标路由至 11 条正交 Playbook：**`research`**（调研）、**`design`**（设计）、**`implement`**（按需切片实现）、**`eval`**（单次受控行为评测实验，零硬依赖外部评测插件，仅落 `<task>/eval-summary.md`）、**`bug-fix`**（故障修复）、**`refactor`**（重构简化）、**`perf`**（单次性能优化）、**`hillclimb`**（预算内持续寻优）、**`compose`**（自定义多阶段元路线）、**`backlog`**（全量分诊 `.dev-workflows/backlog.md` 5 类卡片或点名 `ID`，批准后清理、挂靠或就地开工）、**`retro`**（会话/历史复盘硬化）；需求模糊时自动先过前置设计。本插件不设独立 `dev-backlog` 命令。
-  - `dev-research` 对话直答不落 `spec.md`，`dev-design` 停在写代码前。
+  - `dev-research` 支持仓外 `$TMPDIR` 轻量隔离探针与须授权多方向竞争试验（产品代码与 `.git/` 零写入，对话直答不落 `spec.md`）；`dev-design` 与 `dev-implement` 均静态投影 `playbooks/research.md` 并具备两类独立前置分流（未证技术前提就地核验、前提被推翻或高返工大方向未定冻结实施并切入调研），`dev-design` 严格停在写代码前。
   - `dev-implement` 支持只拆片停在开工前、中断续跑与点名卡片 `ID` 消费。Gate B 按需建 `plan.md`。高影响 Agent-Facing（AF）或裁决型 Eval 无覆盖本范围的已审终版 `spec.md` 时，单切片也建计划，分列用户确认与可反证的工程基线。呈审或施工前做一次只读计划审，用户可显式豁免该审查。用户要求先审时获批后再按 Gate A 分工。
     - 续跑按剩余工作、审查阻塞按本次修复范围重新分工。多个独立切片、并行写、复杂跨模块改动、引入/改写跨 await/跨进程共享状态、锁/租约、状态机、异步取消或安全边界、跨多文件修核心阻塞、主控上下文明显受干扰、同一缺陷修后未解或前提被推翻时，须外派干净上下文实现者。其余清晰单切片默认主控直写。无法委派或用户指定直做时，主控接手并说明限制。
     - Gate C 按累计改动判断能否轻直收，曾外派不影响资格；涉及 Agent-facing 行为承诺时在 Phase 4 二选一切入 `playbooks/eval.md` 跑受控实测或诚实标注仅静态与合约验证。
@@ -46,7 +47,7 @@
   1. 若要在候选池使用外部执行器，必须先在 `agent-subagent` 的 `subagentCommands` 中保存该 `key`（跨插件 `valueRef` 只读上游已保存配置，不读草稿），并执行 `agent-subagent` 的 `apply` 使其运行态命令包生效。
   2. 可用 `aw plugin config suggestions <source/dev-workflow> <verifyPool|reviewPool|adversarialReviewPool>.candidates --platform <target> --json` 查询推荐组合（缺省 `--dep` 仅探测 `native`，查询外部执行器须补传 `--dep executor=<key>`）。
   3. 保存后必须运行 `aw plugin config apply <source/dev-workflow>`，AW 才会通过 `agent-subagent` 的 `candidate-pool` 片段提供方重新渲染 `dev-verify` 与 `dev-review` 的物化正文。
-- **不归本插件配置的路由**：常规切片编码/调试委派沿用 `agent-subagent`（`routingMode`、`budgetProfile`、`modelProfiles`、`defaultPool`、`native`）；平行扇出（`swarmPool`）与多方案竞争（`arenaPool`、`arenaJudgePool`）在依赖插件 `agent-orchestrate` 中配置。
+- **不归本插件配置的路由**：常规切片编码/调试委派沿用 `agent-subagent`（`routingMode`、`budgetProfile`、`modelProfiles`、`defaultPool`、`native`）；若另装可选插件 `agent-orchestrate`，其平行扇出、常规竞速与多方向竞争试验的统一候选池（`swarmPool`）在 `agent-orchestrate` 中配置。
 
 ## `verify-*`、`agent-subagent` 与工作区安全边界
 
