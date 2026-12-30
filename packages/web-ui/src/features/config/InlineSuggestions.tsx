@@ -1,62 +1,61 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useReducer, useState } from 'react';
 import type { ApiClient } from '../../api/apiClient.ts';
 import { CustomSelect } from '../../components/CustomSelect.tsx';
 import { Icon } from '../../components/Icons.tsx';
-import type { ConfigProfileDocumentDto, ContextQuery, PlatformTarget, UiLocale } from '../../types.ts';
+import type { ContextQuery, UiLocale } from '../../types.ts';
 import { deepEqual } from './configEngine.ts';
-import { collectProbes, ConfigSuggestionsController, type Probe, type SuggestionState } from './ConfigSuggestionsController.ts';
+import { collectProbes, ConfigSuggestionsController, type ProbeContext, type SuggestionState } from './ConfigSuggestionsController.ts';
 import { getConfigMessages } from './configMessages.ts';
 import type { ConfigSchemaField, ConfigSuggestionsResponseData, ObjectSuggestionChildItem, ObjectSuggestionItem } from './configTypes.ts';
 import styles from './ConfigWorkspace.module.css';
 
-interface Options {
+interface Options extends ProbeContext {
   apiClient: ApiClient;
   context: ContextQuery;
-  pluginId: string;
-  platform?: PlatformTarget;
-  profile?: ConfigProfileDocumentDto;
   fields: Record<string, ConfigSchemaField>;
   values: Record<string, unknown>;
 }
 
-export function useConfigSuggestions(options: Options | null) {
-  const [results, setResults] = useState(new Map<string, SuggestionState>());
-  const [controller] = useState(() => new ConfigSuggestionsController((key, state) =>
-    setResults(prev => new Map(prev).set(key, state))));
-  // The editor replaces the immutable document on every edit. Keep a revision
-  // across loading gaps without copying the whole draft into every cache key.
-  const [draft, setDraft] = useState({ document: options?.profile, revision: 0 });
-  if (options && options.profile !== draft.document) {
-    setDraft({ document: options.profile, revision: draft.revision + 1 });
-  }
-  const layer = options && JSON.stringify([options.pluginId, options.platform, options.context, options.profile?.id]);
-  const probes = options && collectProbes(options.fields, options.values, !options.platform, draft.revision);
+interface SuggestionHandle {
+  state: SuggestionState;
+  load: (options?: { forceRefresh?: boolean }) => void;
+  setOpen: (open: boolean) => void;
+}
 
-  function sync(refresh?: string) {
-    if (!options || !layer || !probes) return;
+export const SuggestionsContext = createContext<(path: string) => SuggestionHandle | undefined>(() => undefined);
+
+export function useConfigSuggestions(options: Options | null) {
+  const [, publish] = useReducer(n => n + 1, 0);
+  const [controller] = useState(() => new ConfigSuggestionsController(publish));
+  const probes = options ? collectProbes(options.fields, options.values, options) : [];
+  const paths = new Set(probes.map(probe => probe.fieldPath));
+  useLayoutEffect(() => () => controller.cancel(), [controller]);
+  useLayoutEffect(() => {
+    if (!options) return;
     const { apiClient, context, pluginId, platform, profile } = options;
+    const layer = JSON.stringify([pluginId, platform, context.context, context.projectRoot, profile?.id]);
     const [source, plugin] = pluginId.split('/');
-    controller.sync(layer, probes, async ({ fieldPath, deps }: Probe, signal) => {
-      const body = { ...context, fieldPath, ...(platform && { platform }), ...(Object.keys(deps).length && { deps }) };
+    controller.register(layer, probes, async ({ fieldPath, deps }, signal, refresh) => {
+      const body = { ...context, fieldPath, ...(platform && { platform }), ...(refresh && { refresh }),
+        ...(Object.keys(deps).length && { deps }) };
       const response = profile
         ? await apiClient.postProfileSuggestions(profile.id, { ...body, pluginId, draft: profile }, signal)
         : await apiClient.postPluginConfigSuggestions(source, plugin, body, signal);
       const data: ConfigSuggestionsResponseData = response.result.data;
-      if (response.result.status !== 'success' || data.status === 'unavailable') throw new Error();
+      if (response.exitCode !== 0 || response.result.status !== 'success') throw new Error();
       return data;
-    }, refresh);
+    });
+  });
+  function get(path: string): SuggestionHandle | undefined {
+    if (!paths.has(path)) return;
+    return {
+      state: controller.getState(path),
+      load: settings => controller.request(path, settings),
+      setOpen: open => controller.setOpen(path, open),
+    };
   }
-  useEffect(() => () => controller.cancel(), [controller]);
-  useEffect(() => { sync(); });
-  return (path: string) => {
-    const probe = probes?.find(p => p.fieldPath === path);
-    if (!probe || !layer) return;
-    const key = controller.key(layer, probe);
-    return { state: results.get(key) ?? 'loading', refresh: () => sync(path) };
-  };
+  return { get, invalidate: () => { controller.cancel(); publish(); } };
 }
-
-export const SuggestionsContext = createContext<ReturnType<typeof useConfigSuggestions>>(() => undefined);
 
 type Props = {
   path: string;
@@ -90,17 +89,30 @@ function preview(item: ObjectSuggestionChildItem, field: ConfigSchemaField) {
 
 export function InlineSuggestions(props: Props) {
   const { path, field, locale } = props;
+  const [open, setOpen] = useState(false);
   const result = useContext(SuggestionsContext)(path);
   const m = getConfigMessages(locale);
   const state = result?.state;
   const items = state && typeof state !== 'string' && (!state.status || state.status === 'ok') ? state.items ?? [] : [];
-  let message = !state ? undefined : state === 'loading' ? m.suggestLoading : state === 'error' ? m.suggestUnavailable
+  let message = !state || state === 'idle' ? undefined : state === 'loading' ? m.suggestLoading : state === 'error' ? m.suggestUnavailable
     : state.status === 'not-applicable' ? m.suggestNotApplicable : state.status === 'no-probe' ? m.suggestNoProbe
       : !items.length ? m.suggestEmpty : undefined;
+  const refresh = () => result?.load({ forceRefresh: true });
+  const dynamic = result && {
+    allowEmptyOpen: true,
+    onOpenChange(open: boolean) {
+      setOpen(open);
+      result.setOpen(open);
+      if (open) result.load();
+    },
+    loading: state === 'loading',
+    statusMessage: message,
+    retryAction: state === 'error' ? { label: m.btnRetryLoad, onClick: refresh } : undefined,
+  };
   let picker;
   if ('onApply' in props) {
     const combos = items.flatMap(item => 'value' in item ? [] : combinations(item));
-    if (combos.length) picker = <CustomSelect size="compact" value="" ariaLabel={m.applyCombo} placeholder={m.applyCombo}
+    if (result || combos.length) picker = <CustomSelect key={path} {...dynamic} size="compact" value="" ariaLabel={m.applyCombo} placeholder={m.applyCombo}
       options={combos.map((item, i) => ({
         value: String(i), label: item.title, description: preview(item, field),
         badge: item.recommended ? m.suggestRecommended : undefined,
@@ -116,7 +128,7 @@ export function InlineSuggestions(props: Props) {
       ? item.value.includes(v) : deepEqual(item.value, v))) : value != null && value !== '' && selected < 0;
     if (live.length && outside) message = m.suggestOutside;
     const title = field.suggestions ? field.suggestions.title ?? m.suggestBtn : m.presetValues;
-    if (candidates.length) picker = <CustomSelect size="compact" value={String(selected)}
+    if (result || candidates.length) picker = <CustomSelect key={path} {...dynamic} size="compact" value={String(selected)}
       placeholder={title} ariaLabel={props.label + ' · ' + title}
       options={candidates.map((item, i) => {
         const option = { value: String(i), label: item.title };
@@ -133,10 +145,10 @@ export function InlineSuggestions(props: Props) {
   if (!picker && !result) return null;
   return <div className={styles.recommend}>
     {picker}
-    {result && <button type="button" className={styles.textAction} onClick={result.refresh}
+    {result && <button type="button" className={styles.textAction} onClick={refresh}
       aria-label={m.suggestRefresh} title={m.suggestRefresh}>
       <Icon name="refresh" size="xs" />
     </button>}
-    {message && <span role="status">{message}</span>}
+    {message && !(open && dynamic?.statusMessage) && <span role="status">{message}</span>}
   </div>;
 }

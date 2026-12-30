@@ -122,7 +122,7 @@ describe('ConfigWorkspace with real 1,638-line agent-subagent schema & cross-plu
       },
     };
     render(<SuggestionsContext.Provider value={() => ({
-      refresh: vi.fn(),
+      load: vi.fn(), setOpen: vi.fn(),
       state: { status: 'ok', kind: 'object', items: [
         { title: 'Host default', recommended: true, unset: ['model', 'efforts', 'region'] },
         { title: 'Astra', description: 'Model details', recommended: true,
@@ -271,6 +271,7 @@ describe('ConfigWorkspace with real 1,638-line agent-subagent schema & cross-plu
     fireEvent.click(screen.getByRole('tab', { name: /外部执行器/ }));
     expect(screen.getAllByText('codex').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('pi-fast')).toBeTruthy();
+    expect(apiClient.postPluginConfigSuggestions).not.toHaveBeenCalled();
 
     // Single-pointer reorder (WCAG SC 2.5.7): move pi-fast up before codex
     fireEvent.click(screen.getByRole('button', { name: '上移 pi-fast' }));
@@ -313,15 +314,15 @@ describe('ConfigWorkspace with real 1,638-line agent-subagent schema & cross-plu
     expect(screen.getByLabelText('ACP 可执行命令')).toBeTruthy();
 
     chooseAdapter('已安装插件');
-    const pluginInput = screen.getByLabelText(/执行器插件/) as HTMLInputElement;
-    const subcmdInput = screen.getByLabelText(/执行器子命令/) as HTMLInputElement;
+    const pluginInput = screen.getByRole('textbox', { name: /执行器插件/ }) as HTMLInputElement;
+    const subcmdInput = screen.getByRole('textbox', { name: /执行器子命令/ }) as HTMLInputElement;
     fireEvent.change(pluginInput, { target: { value: 'acme/cursor-bridge' } });
     fireEvent.change(subcmdInput, { target: { value: 'agent' } });
     expect(subcmdInput.value).toBe('agent');
 
     // clearsOnChange: changing plugin clears subcommand and displays inline notice
     fireEvent.change(pluginInput, { target: { value: 'org/aider-runner' } });
-    expect((screen.getByLabelText(/执行器子命令/) as HTMLInputElement).value).toBe('');
+    expect((screen.getByRole('textbox', { name: /执行器子命令/ }) as HTMLInputElement).value).toBe('');
     expect(screen.getByText(/已自动清空关联字段：执行器子命令/)).toBeTruthy();
 
     // Level-2 nested object array (models) opens in native <dialog>, NOT nested accordion
@@ -331,7 +332,7 @@ describe('ConfigWorkspace with real 1,638-line agent-subagent schema & cross-plu
 
     // Add duplicate rule id to verify uniqueBy inside level-2 dialog
     fireEvent.click(within(dialog).getByRole('button', { name: '添加条目' }));
-    const idInputs = within(dialog).getAllByLabelText(/模型 ID 或通配模式/);
+    const idInputs = within(dialog).getAllByRole('textbox', { name: /模型 ID 或通配模式/ });
     fireEvent.change(idInputs[1]!, { target: { value: 'gpt-6.3-astra' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '完成' }));
 

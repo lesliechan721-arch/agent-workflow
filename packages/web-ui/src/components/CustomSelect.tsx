@@ -23,6 +23,11 @@ interface CustomSelectProps {
   id?: string;
   className?: string;
   size?: 'regular' | 'compact';
+  allowEmptyOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  loading?: boolean;
+  statusMessage?: string;
+  retryAction?: { label: string; onClick: () => void };
 }
 
 // Both popups need to stay inside the modal's interactive subtree.
@@ -70,6 +75,8 @@ export function useAnchoredPopup(minWidth: number) {
     }
     popup.showPopover?.();
     position();
+    const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(position) : undefined;
+    resize?.observe(popup);
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true);
     document.addEventListener('pointerdown', outside, true);
@@ -77,6 +84,7 @@ export function useAnchoredPopup(minWidth: number) {
     document.addEventListener('focusin', outside);
     document.addEventListener('keydown', escape, true);
     return () => {
+      resize?.disconnect();
       popup.hidePopover?.();
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
@@ -90,15 +98,24 @@ export function useAnchoredPopup(minWidth: number) {
 }
 
 export function CustomSelect({ options, value, onChange, placeholder, disabled, ariaLabel,
-  ariaLabelledBy, id, className, size = 'regular' }: CustomSelectProps) {
+  ariaLabelledBy, id, className, size = 'regular', allowEmptyOpen, onOpenChange,
+  loading, statusMessage, retryAction }: CustomSelectProps) {
   const popup = useAnchoredPopup(216);
   const [cursor, setCursor] = useState('');
   const selected = options.find(option => option.value === value);
   const enabled = options.filter(option => !option.disabled);
   const active = enabled.find(option => option.value === cursor) ?? enabled[0];
   const activeId = active ? popup.id + '-' + options.indexOf(active) : undefined;
-  const unavailable = disabled || !enabled.length;
+  const unavailable = disabled || (!allowEmptyOpen && !enabled.length);
   const { host, close } = popup;
+  const retry = useRef<HTMLButtonElement>(null);
+
+  // Keep the opening field's callback through rerenders, including unmount on a tab switch.
+  useLayoutEffect(() => {
+    if (!host) return;
+    onOpenChange?.(true);
+    return () => onOpenChange?.(false);
+  }, [host]);
 
   useLayoutEffect(() => {
     if (!host) return;
@@ -107,7 +124,7 @@ export function CustomSelect({ options, value, onChange, placeholder, disabled, 
   }, [host, unavailable, activeId, close]);
 
   function show(first = selected) {
-    setCursor(first && !first.disabled ? first.value : enabled[0].value);
+    setCursor(first && !first.disabled ? first.value : enabled[0]?.value ?? '');
     popup.open();
   }
   function choose(option: SelectOption) {
@@ -118,7 +135,10 @@ export function CustomSelect({ options, value, onChange, placeholder, disabled, 
   function navigate(event: KeyboardEvent<HTMLButtonElement>) {
     const key = event.key;
     if (key === 'Tab') {
-      if (host) close(false);
+      if (host && retry.current && !event.shiftKey) {
+        event.preventDefault();
+        retry.current.focus();
+      } else if (host) close(false);
       return;
     }
     if (unavailable || !['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' '].includes(key)) return;
@@ -127,7 +147,8 @@ export function CustomSelect({ options, value, onChange, placeholder, disabled, 
       if (key === 'Home') show(enabled[0]);
       else if (key === 'End' || (key === 'ArrowUp' && !selected)) show(enabled.at(-1));
       else show();
-    } else if (key === 'Enter' || key === ' ') choose(active);
+    } else if (!active) return;
+    else if (key === 'Enter' || key === ' ') choose(active);
     else {
       const index = enabled.indexOf(active);
       const next = key === 'Home' ? 0 : key === 'End' ? enabled.length - 1
@@ -146,7 +167,7 @@ export function CustomSelect({ options, value, onChange, placeholder, disabled, 
       <span>{selected?.label ?? placeholder}</span><Icon name="chevronDown" size="xs" />
     </button>
     {host && createPortal(
-      <div className={styles.panel} popover="manual" ref={popup.panel} id={popup.id} role="listbox"
+      <div className={styles.panel} popover="manual" ref={popup.panel} id={popup.id} role="listbox" aria-busy={loading}
         aria-label={ariaLabel} aria-labelledby={ariaLabelledBy}>
         {options.map((option, index) => (
           <div id={popup.id + '-' + index} key={option.value} className={styles.option}
@@ -163,6 +184,11 @@ export function CustomSelect({ options, value, onChange, placeholder, disabled, 
             {option === selected && <Icon name="check" size="sm" />}
           </div>
         ))}
+        {statusMessage && <div className={styles.status} role="status">{statusMessage}</div>}
+        {retryAction && <button ref={retry} className="btn btn-quiet" type="button" onClick={() => {
+          popup.trigger.current?.focus({ preventScroll: true });
+          retryAction.onClick();
+        }}>{retryAction.label}</button>}
       </div>, host)}
   </>;
 }

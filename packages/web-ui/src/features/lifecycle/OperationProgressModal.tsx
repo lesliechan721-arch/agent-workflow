@@ -5,8 +5,8 @@ import { CopyButton } from '../../components/TechnicalDetails.js';
 import { humanizeDiagnostic, isAdditionalRisk } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type {
-  ConfirmationEffect, HostConfigRecoverRequest, LifecycleNodeResult, LifecycleRequest, OperationProgressFrame,
-  RootTargetStatus, SourceMutationRequest, UiLocale,
+  ActiveWorkContextRef, ConfirmationEffect, HostConfigRecoverRequest, LifecycleRequest, OperationProgressFrame,
+  SourceMutationRequest, UiLocale,
 } from '../../types.ts';
 import { canProceed, failedRequests, failureCount, lifecycleBatch, recoverySyncRequest, type Receipt } from './lifecyclePlan.ts';
 import { CheckingBar, OperationProgressView, recordProgress } from './OperationProgressView.tsx';
@@ -37,6 +37,7 @@ interface OperationProps {
   operation: PendingOperationSpec | null;
   locale: UiLocale;
   apiClient: ApiClient;
+  activeContext?: ActiveWorkContextRef;
   onClose: () => void;
   onStart?: () => void;
   onCompleted: (receipt: Receipt) => Promise<void>;
@@ -52,45 +53,6 @@ type Phase =
   | { kind: 'executing'; rows: OperationProgressFrame[] }
   | { kind: 'result'; receipt: Receipt }
   | { kind: 'error'; code: string };
-
-function executionLabel(
-  node: LifecycleNodeResult,
-  rootResult: RootTargetStatus | undefined,
-  locale: UiLocale,
-): string {
-  const m = getMessages(locale);
-  if (node.execution === 'not-run' && node.blockerCodes?.length) return m.progressSkip;
-  if (node.execution === 'no-op') {
-    if (!rootResult || rootResult.summary === 'ready' || rootResult.satisfaction === 'satisfied') {
-      return m.stateUpToDate;
-    }
-    switch (rootResult.summary) {
-      case 'blocked':
-        return m.stateBlocked;
-      case 'damaged':
-      case 'action-required':
-        return m.stateDamaged;
-      case 'excluded':
-        return m.stateExcluded;
-      case 'unsupported':
-        return m.stateUnsupported;
-      case 'unconfirmed':
-        return m.stateUnconfirmed;
-      default:
-        return m.stateUpToDate;
-    }
-  }
-  switch (node.execution) {
-    case 'applied':
-      return rootResult?.summary === 'unconfirmed' ? m.stateUnconfirmed : m.stateReady;
-    case 'partial':
-      return m.statePartial;
-    case 'failed':
-      return m.outcomeFailed;
-    default:
-      return m.stateUnconfirmed;
-  }
-}
 
 function levelOf(op: PendingOperationSpec) {
   if (op.kind === 'host-config') return 'L2';
@@ -134,7 +96,7 @@ export function OperationProgressDialog({
 }
 
 export function OperationProgressModal({
-  operation: initial, apiClient, locale, onClose, onStart, onCompleted, onRetryTargets, onExecutingChange, onRefresh, onResolve, pluginDisplayNames,
+  operation: initial, apiClient, activeContext, locale, onClose, onStart, onCompleted, onRetryTargets, onExecutingChange, onRefresh, onResolve, pluginDisplayNames,
 }: OperationProps): ReactElement | null {
   const m = getMessages(locale);
   const [targeted, setTargeted] = useState<{ initial: PendingOperationSpec; next: PendingOperationSpec }>();
@@ -241,7 +203,6 @@ export function OperationProgressModal({
   const retry = () => setAttempt(n => n + 1);
   const disconnected = state.kind === 'error' && state.code === 'streamDisconnected';
   const level = levelOf(operation);
-  const effects = data?.confirmation?.effects ?? [];
   function continueSync() {
     if (!initial || !operation || !continuation) return;
     setTargeted({ initial, next: {
@@ -267,8 +228,6 @@ export function OperationProgressModal({
       pluginDisplayNames={pluginDisplayNames}
       checking={state.kind === 'previewing'}
       progress={state.kind === 'executing' ? state.rows : undefined}
-      effects={state.kind === 'confirm' ? effects : undefined}
-      disclosed={level === 'L1' ? operation.disclosedEffects ?? [] : undefined}
       footer={<>
         <button type="button" className={state.kind === 'result' ? 'btn btn-primary' : 'btn btn-quiet'}
           onClick={onClose}>{closeLabel}</button>
@@ -298,7 +257,6 @@ export function OperationProgressModal({
         {state.kind === 'result' && status && <strong>{summary[status]}</strong>}
         <div>{operation.summary}</div>
       </div>
-      {(state.kind === 'confirm' || state.kind === 'previewing') && operation.content}
       {absent && <p role="status">{m.configAbsent}</p>}
       {state.kind === 'confirm' && parseError && <p className={styles.note}>
         {humanizeDiagnostic({ code: 'hostConfigInvalid', detail: { ...parseError, path: recovery?.slotPath } }, locale).description}
@@ -307,8 +265,6 @@ export function OperationProgressModal({
         <strong>{retained ? m.secureCopy : m.backupPath}</strong>
         <div className={styles.row}><code>{savedPath}</code><CopyButton locale={locale} text={savedPath} label={m.copyPath} /></div>
       </section>}
-      {receipt && <BlockedTargets result={receipt.result} pluginDisplayNames={pluginDisplayNames}
-        locale={locale} onResolve={onResolve} continuation={continuation} />}
       {state.kind === 'result' && status !== 'success' && retries.length > 0 &&
         <strong>{m.progressFailed.replace('{n}', String(failureCount(retries)))}</strong>}
       {state.kind === 'error' && <p className="inline-error" role="alert">
@@ -317,13 +273,11 @@ export function OperationProgressModal({
       </p>}
       {state.kind === 'error' && <TechnicalDetails locale={locale} value={{ code: state.code }} />}
       {blocked && <p role="alert">{m.confirmBlockedTitle}</p>}
-      {state.kind === 'result' && data?.nodeResults?.map((node, i) => {
-        const root = data.rootResults?.find(r => r.pluginId === node.pluginId && r.target === node.target && r.requirementScope === node.scope);
-        return <div className={styles.row} key={i}>
-          <span>{node.pluginId} · {TARGET_DISPLAY_NAMES[node.target]?.[locale]}</span>
-          <span>{executionLabel(node, root, locale)}</span>
-        </div>;
-      })}
+      <BlockedTargets result={receipt?.result} pluginDisplayNames={pluginDisplayNames} locale={locale}
+        onResolve={onResolve} apiClient={apiClient} activeContext={activeContext} continuation={continuation}
+        executed={state.kind === 'result'} disclosed={level === 'L1' ? operation.disclosedEffects ?? [] : undefined}>
+        {(state.kind === 'confirm' || state.kind === 'previewing') && operation.content}
+      </BlockedTargets>
       {receipt && <TechnicalDetails key={state.kind} locale={locale} value={receipt} />}
     </OperationProgressDialog>
   );

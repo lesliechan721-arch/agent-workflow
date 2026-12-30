@@ -10,10 +10,10 @@ export function needsRepair(plugin: PluginSummaryView) {
 }
 
 export function attentionSummary(items: readonly PluginSummaryView[], unreadable: boolean) {
-  const plugins = items.filter(p => p.cleanup !== 'retired-from-source' && p.installedAny && (p.hasUpdate || needsRepair(p)));
+  const plugins = items.filter(p => p.cleanup !== 'retired-from-source' && p.installedAny && (p.hasOwnUpdate || needsRepair(p)));
   const cleanup = items.filter(p => p.cleanup);
   const issues = items.filter(p => p.cleanup || needsRepair(p)).length + Number(unreadable);
-  const upgrades = plugins.filter(p => p.hasUpdate).length;
+  const upgrades = plugins.filter(p => p.hasOwnUpdate).length;
   const byId = new Map(items.map(p => [p.item.pluginId, p]));
   const groups = new Map<PluginSummaryView, PluginSummaryView[]>();
   for (const plugin of plugins) {

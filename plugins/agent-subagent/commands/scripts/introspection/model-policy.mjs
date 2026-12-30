@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
+import { CAPABILITY_TIERS } from './capability-tiers.mjs';
 import { computeTierEfforts, effortKey, mergeEffortBounds, STANDARD_EFFORT_GRADIENT, validateEffortBounds } from './effort-policy.mjs';
 import { effectiveModelEfforts, effortSupport, supportedDefaultEffort } from './presentation.mjs';
 
-export const CAPABILITY_TIERS = Object.freeze(['fast', 'standard', 'strong', 'frontier']);
+export { CAPABILITY_TIERS };
 export const MODEL_ROUTING_SCOPES = Object.freeze(['auto', 'explicit-only', 'disabled']);
 export const BUDGET_PROFILES = Object.freeze(['economy', 'balanced', 'quality']);
 export { STANDARD_EFFORT_GRADIENT };

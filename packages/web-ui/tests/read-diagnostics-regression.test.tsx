@@ -272,6 +272,9 @@ describe('B-20261219-5: read-only diagnostics retention and OnboardingFlow guard
     );
 
     const blockedAlert = await screen.findByRole('alert');
+    expect(screen.getByText(/Plugin source unavailable/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Additional diagnostics.*1/, expanded: false }));
+    expect(screen.getByText(/Check the connection or folder/)).toBeTruthy();
     expect(blockedAlert.textContent).toContain('Active snapshot for source official is missing.');
     expect(blockedAlert.textContent).toContain('sourceActiveUnavailable');
     expect(blockedAlert.querySelector('details:not([open])')?.textContent).toContain('sourceActiveUnavailable');
@@ -345,7 +348,9 @@ describe('Agent settings recovery from plugin status', () => {
     inventory: [{ pluginId: item.pluginId, sourceId: 'team', sourceState: 'ready', blockerCodes: [issue.code],
       targetResults: [{ pluginId: item.pluginId, target: 'codex' as const, requirementScope: 'project' as const,
         summary: 'blocked' as const, blockerCodes: [issue.code],
-        own: { physicalScope: 'project' as const, alignment: { issues: [issue, projectIssue] } } }] }],
+        own: { physicalScope: 'project' as const, alignment: { inputMatch: 'unverifiable', outputHealth: 'unverifiable',
+          activationHealth: 'blocked', permissionHealth: 'not-applicable', capabilityOnlyEmpty: false,
+          intentionallyEmpty: false, issues: [issue, projectIssue] } as const } }] }],
   };
   const meta = { status: 'blocked' as const, diagnostics: [issue] };
 
@@ -380,6 +385,7 @@ describe('Agent settings recovery from plugin status', () => {
         diagnostics: [], data: { sources: [] } }, commands: [] }),
     };
     render(<App apiClient={apiClient} initialToken="test" />);
+    fireEvent.click(await screen.findByRole('button', { name: /Issues to resolve.*1/, expanded: false }));
     const reveal = await screen.findByRole('button', { name: 'Open containing folder' });
     expect(screen.getByRole('button', { name: 'Sync all' }).matches(':enabled')).toBe(true);
     fireEvent.click(reveal);
@@ -390,7 +396,7 @@ describe('Agent settings recovery from plugin status', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Copy path' }));
     expect(writeText).toHaveBeenCalledWith(issue.detail.path);
-    fireEvent.click(screen.getByRole('button', { name: 'Back up and reset' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Codex · Global · Recover settings' }));
     await waitFor(() => expect(fetchImpl.mock.calls.some(([url]) => url === '/api/targets/host-config/recover/preview')).toBe(true));
   });
 

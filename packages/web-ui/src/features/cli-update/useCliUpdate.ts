@@ -168,10 +168,12 @@ export function useCliUpdate({ apiClient, cli, locale, startupReady, idle }: Opt
   const m = getMessages(locale);
   const notice = upgradeState.kind === 'restart-required' ? m.cliRestart.replace('{version}', upgradeState.installedVersion)
     : upgradeState.kind === 'uncertain' ? m.cliUncertain : undefined;
+  const dotTone: 'update' | 'warn' | null = restart ? 'warn' : running || available ? 'update' : null;
   const indicator = upgradeState.kind === 'uncertain' ? m.stateUnconfirmed
-    : restart ? m.cliNeedsRestart : running ? m.cliRunning : available ? m.stateUpdateAvailable : undefined;
+    : restart ? m.cliRestartNeeded : running ? m.cliRunning : available ? m.cliAvailable
+      : !checkError && check.updateAvailable === false && check.latestVersion ? m.cliUpToDate : undefined;
   return {
-    phase, check, checkError, upgradeState, available, notice, indicator, running, restart,
+    phase, check, checkError, upgradeState, available, notice, indicator, dotTone, running, restart,
     open: open || running, show: () => setOpen(true), close: () => setOpen(false),
     showBanner: restart || Boolean(available && !dismissed && !running),
     dismiss: () => { remember({ cliDismissed: true }); setDismissed(true); },

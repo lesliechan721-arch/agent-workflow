@@ -362,6 +362,7 @@ Review 冻结实际组件、资源字节、输出位置、删除候选、能力�
 - **消费方声明**：在 Manifest 顶层声明 `fragments.<slotName>: { plugin, provider, configKeys?, params? }`，其中 `plugin` 必须是 `dependencies` 中显式声明的同源直接依赖裸名，`configKeys` 仅引用消费方自身非敏感配置键，`params` 由提供方脚本在运行时校验（上限 16 KiB）。消费方可以是纯静态插件（仅声明 `skills` 与可选静态 `extensions`），无需声明 `artifacts` 或 `scripts.artifacts.render`。
 - **占位符语法与扫描边界**：在非 author-only Skill Markdown 正文（不含 `SKILL.md` YAML frontmatter 及 `name`）和 `InstructionContent.content` 中，以双花括号包裹 `aw.fragment:<slotName>` 引用已声明槽位；槽位名须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,63}$`。任何以双花括号包裹 `aw.fragment` 开头的残缺语法、未声明槽位、frontmatter 内占位符或提供方缺失/未返回对应槽位均 fail-closed 拒绝物化（`fragmentReferenceInvalid` / `artifactFragment*`），绝不发布残留占位符。教学文档应将 `aw.fragment:<slot>` 与花括号分开书写。
 - **请求与响应协议**：AW 在隔离临时环境启动提供方 `scripts.fragments.render`（`AW_PLUGIN_SURFACE=artifact-fragments`），通过 stdin 传入 `ArtifactFragmentRenderRequestV1`（`schemaVersion: 1`, `platform`, `scope`, `platformCapabilities`, `consumer`, `providerPlugin`, `providerConfig`, `requests: [{ id, provider, params?, configValues }]`），stdout 只写单个 `ArtifactFragmentRenderResponseV1` JSON（`{ schemaVersion: 1, fragments: Record<string, { text: string }> }`，单槽位上限 256 KiB、总输出上限 4 MiB，且受嵌套占位符与消费方/提供方联合敏感文本扫描门禁约束）。
+- **确定性输入**：片段渲染只可依赖请求入参、对应声明与入口的静态导入闭包。不得依赖提供方版本号或读取闭包外的散文件来决定输出。AW 核对入口路径、参数、超时、可静态解析的 JS/JSON 导入及包依赖身份。仅提供方版本或闭包外文件变化时，下游片段保持当前状态。声明、脚本或导入无法核验时，先修复并同步来源，再同步插件。
 - **物化与状态统一判定**：AW 通过 `hasConfigDrivenRendering(manifest)` 统一识别动态 renderer 与声明 `fragments` 的消费方，使纯静态片段消费方同样进入完整的配置影响分析、只读输入摘要漂移判定、便携导出与 Review/Eval 物化链路。
 
 ---

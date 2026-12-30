@@ -105,5 +105,6 @@ export type {
   ConfigProfileEditRequest,
   ConfigProfileViewRequest,
   ConfigProfileSuggestionsRequest,
+  ConfigSuggestionsRequest,
   ConfigProfileApplyRequest,
 } from '../../cli/src/ui/ui-contract.ts';

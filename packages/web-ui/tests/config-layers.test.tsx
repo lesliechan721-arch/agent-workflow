@@ -15,7 +15,7 @@ const fields: Record<string, ConfigSchemaField> = {
   key: { type: 'string', title: 'Key', sensitive: true },
   size: { type: 'number', title: 'Size', default: 3, validation: { integer: true, minimum: 1 } },
 };
-function setup(schema = fields, suggestions: ReturnType<typeof vi.fn> = vi.fn(async () => ok({ items: [] }))) {
+function setup(schema = fields, suggestions: ReturnType<typeof vi.fn> = vi.fn(async () => ok({ kind: 'scalar', status: 'ok', items: [] }))) {
   let finish!: () => void;
   const patchPluginConfig = vi.fn((_s, _p, _body, _signal, progress: ProgressListener) => {
     progress({ operationId: 'save', operationKind: 'config', protocol: 'aw.progress.v1', event: 'progress',
@@ -155,23 +155,32 @@ it.each([null, undefined])('keeps the mask inert and treats %s as an explicit cr
   await act(async () => api.finish());
 });
 
-it('preloads only two probes, refreshes only changed dependencies at 350ms and reuses cached results across layers', async () => {
+it('loads two probes at a time on demand, refreshes only open changed dependencies at 350ms and reuses cached results across layers', async () => {
   const pending: (() => void)[] = [];
   const requests: { fieldPath: string; deps?: object; platform?: string }[] = [];
   const suggestions = vi.fn((_s, _p, body) => {
     requests.push(body);
     return new Promise<ReturnType<typeof ok>>(resolve => pending.push(() => resolve(ok({
-      status: 'ok', items: [{ title: 'pick ' + body.fieldPath, value: 'fast' }],
+      kind: 'scalar', status: 'ok', items: [{ title: 'pick ' + body.fieldPath, value: 'fast' }],
     }))));
   });
   setup({ ...fields, ...Object.fromEntries(['a', 'b', 'c'].map(key => [key, {
-    type: 'string', title: key, suggestions: { provider: 'demo', dependsOn: key === 'a' ? ['model'] : [] },
+    type: 'string', title: key, suggestions: { provider: 'demo', hint: key, dependsOn: key === 'a' ? ['model'] : [] },
   }])) }, suggestions);
   const model = await screen.findByLabelText('Model');
-  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests).toHaveLength(0);
+  for (const key of ['a', 'b', 'c']) fireEvent.focus(screen.getByLabelText(key));
+  expect(requests.map(request => request.fieldPath)).toEqual(['a', 'b']);
+  const picker = screen.getByRole('combobox', { name: 'a · Suggestions' });
+  fireEvent.click(picker);
+  const list = screen.getByRole('listbox');
+  expect(list.textContent).toContain('Loading suggestions');
+  expect(requests).toHaveLength(2);
   expect(model.matches(':disabled')).toBe(false);
   await act(async () => pending.shift()!());
   expect(requests).toHaveLength(3);
+  expect(screen.getByRole('listbox')).toBe(list);
+  expect(within(list).getByRole('option', { name: /pick a/ })).toBeTruthy();
   const flush = async () => { while (pending.length) await act(async () => pending.shift()!()); };
   await flush();
   vi.useFakeTimers();
@@ -186,28 +195,67 @@ it('preloads only two probes, refreshes only changed dependencies at 350ms and r
   await flush();
   vi.useRealTimers();
   click(/^Codex/);
+  await screen.findByDisplayValue('special');
+  expect(requests).toHaveLength(4);
+  for (const key of ['a', 'b', 'c']) fireEvent.focus(screen.getByLabelText(key));
   await flush();
   expect(requests.filter(r => r.platform === 'codex')).toHaveLength(3);
   click(/^Shared settings/);
   expect(requests).toHaveLength(7);
   fireEvent.click(screen.getByRole('combobox', { name: 'a · Suggestions' }));
+  expect(requests).toHaveLength(7);
   fireEvent.click(screen.getByRole('option', { name: /pick a/ }));
   expect(screen.getByDisplayValue('fast')).toBeTruthy();
 });
 
+it('shows the inapplicable hint only in the open popup and returns it to the field on close', async () => {
+  setup({ model: { ...fields.model, suggestions: { provider: 'demo' } } },
+    vi.fn(async () => ok({ kind: 'scalar', status: 'not-applicable', items: [] })));
+  const picker = await screen.findByRole('combobox', { name: 'Model · Suggestions' });
+  fireEvent.click(picker);
+  const hint = await within(screen.getByRole('listbox')).findByText(/do not apply/);
+  expect(screen.getAllByText(/do not apply/)).toEqual([hint]);
+  fireEvent.keyDown(picker, { key: 'Escape' });
+  expect(screen.getByText(/do not apply/).getAttribute('role')).toBe('status');
+});
+
+it('recovers from null and malformed candidates without losing static choices or manual input', async () => {
+  const suggestions = vi.fn()
+    .mockResolvedValueOnce(ok({ kind: 'scalar', status: 'ok', items: [null] }))
+    .mockResolvedValueOnce(ok({ kind: 'scalar', status: 'ok', items: [{ title: 'Bad', set: { model: 'bad' } }] }))
+    .mockResolvedValueOnce(ok({ kind: 'object', status: 'ok', items: [{ title: 'Wrong', unset: ['model'] }] }))
+    .mockResolvedValue(ok({ kind: 'scalar', status: 'ok', items: [{ title: 'Fixed', value: 'fast' }] }));
+  setup({ model: { ...fields.model, suggestions: { provider: 'demo' }, choices: { allowCustom: true,
+    presets: [{ id: 'std', title: 'Standard', value: 'std' }] } } }, suggestions);
+  fireEvent.click(await screen.findByRole('combobox', { name: 'Model · Suggestions' }));
+  const list = within(screen.getByRole('listbox'));
+  for (let i = 0; i < 3; i++) {
+    await list.findByText(/currently unavailable/);
+    expect(screen.getAllByText(/currently unavailable/)).toHaveLength(1);
+    expect(list.getByRole('option', { name: /Standard/ })).toBeTruthy();
+    expect(screen.getByLabelText('Model').matches(':disabled')).toBe(false);
+    fireEvent.click(list.getByRole('button', { name: 'Retry' }));
+  }
+  expect(await list.findByRole('option', { name: /Fixed/ })).toBeTruthy();
+  expect(suggestions).toHaveBeenCalledTimes(4);
+});
+
 it('offers a nonblocking retry and applies a combined object preview without opening a dialog', async () => {
   const suggestions = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(ok({
-    items: [{ title: 'Preset', set: { model: 'quick' }, children: { items: [{ title: 'Large', set: { size: 7 } }] } }],
+    status: 'ok', kind: 'object', items: [{ title: 'Preset', set: { model: 'quick' }, children: { items: [{ title: 'Large', set: { size: 7 } }] } }],
   }));
   setup({ settings: { type: 'object', title: 'Settings', default: { model: 'base', size: 3 },
     properties: { model: fields.model!, size: fields.size! }, suggestions: { provider: 'demo', targets: ['model', 'size'] } } }, suggestions);
-  await screen.findByText(/Suggestions are currently unavailable/);
-  expect(screen.getByDisplayValue('base').matches(':disabled')).toBe(false);
-  click('Refresh suggestions');
   const trigger = await screen.findByRole('combobox', { name: 'Apply recommended preset' });
-  expect(screen.queryByText(/Large/)).toBeNull();
+  expect(suggestions).not.toHaveBeenCalled();
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-  expect(screen.getByRole('option', { name: /Preset · Large/ }).textContent).toContain('Size · 7');
+  const list = screen.getByRole('listbox');
+  await within(list).findByText(/Suggestions are currently unavailable/);
+  expect(screen.getByDisplayValue('base').matches(':disabled')).toBe(false);
+  expect(screen.queryByText(/Large/)).toBeNull();
+  fireEvent.click(within(list).getByRole('button', { name: 'Retry' }));
+  expect(suggestions.mock.calls[1][2]).toMatchObject({ refresh: true });
+  expect((await within(list).findByRole('option', { name: /Preset · Large/ })).textContent).toContain('Size · 7');
   fireEvent.keyDown(trigger, { key: 'Enter' });
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByDisplayValue('quick')).toBeTruthy();
@@ -215,7 +263,7 @@ it('offers a nonblocking retry and applies a combined object preview without ope
 });
 
 it('applies child clears over parent values while previewing only the surviving assignments', async () => {
-  const suggestions = vi.fn(async () => ok({ items: [{
+  const suggestions = vi.fn(async () => ok({ status: 'ok', kind: 'object', items: [{
     title: 'Preset', set: { model: 'quick' }, unset: ['size', 'note'],
     children: { items: [{ title: 'Custom', set: { size: 7 }, unset: ['model', 'note'] }] },
   }] }));
@@ -223,7 +271,7 @@ it('applies child clears over parent values while previewing only the surviving 
     properties: { model: fields.model!, size: fields.size!, note: { type: 'string', title: 'Note' } },
     suggestions: { provider: 'demo', targets: ['model', 'size', 'note'] } } }, suggestions);
   fireEvent.click(await screen.findByRole('combobox', { name: 'Apply recommended preset' }));
-  const option = screen.getByRole('option', { name: /Preset · Custom/ });
+  const option = await screen.findByRole('option', { name: /Preset · Custom/ });
   expect(option.textContent).toContain('Size · 7');
   expect(option.textContent).not.toMatch(/Clear|Note|Model|quick/);
   fireEvent.click(option);
@@ -292,15 +340,19 @@ it('keeps a disabled action during save checks and refreshes disconnected writes
 });
 
 it('replaces presets with live choices, preserving custom input and recovering from empty, inapplicable and failed responses', async () => {
-  const live = ok({ status: 'ok', items: [{ title: 'Turbo', value: 'turbo', description: 'Low latency' }] });
-  const suggestions = vi.fn().mockResolvedValueOnce(live).mockResolvedValueOnce(ok({ status: 'ok', items: [] }))
-    .mockResolvedValueOnce(ok({ status: 'not-applicable' })).mockRejectedValueOnce(new Error()).mockResolvedValue(live);
+  const live = ok({ kind: 'scalar', status: 'ok', items: [{ title: 'Turbo', value: 'turbo', description: 'Low latency' }] });
+  const suggestions = vi.fn().mockResolvedValueOnce(live).mockResolvedValueOnce(ok({ kind: 'scalar', status: 'ok', items: [] }))
+    .mockResolvedValueOnce(ok({ kind: 'scalar', status: 'not-applicable', items: [] })).mockRejectedValueOnce(new Error()).mockResolvedValue(live);
   setup({ model: { ...fields.model, suggestions: { provider: 'demo' }, choices: { allowCustom: true,
     presets: [{ id: 'std', title: 'Standard', value: 'std' }] } } }, suggestions);
   const hint = /not in the current suggestions/i;
-  await screen.findByText(hint);
+  await screen.findByLabelText('Model');
+  expect(screen.queryByText(hint)).toBeNull();
   const picker = () => screen.getByRole('combobox', { name: 'Model · Suggestions' });
   fireEvent.click(picker());
+  expect(screen.getByRole('option', { name: /Standard/ })).toBeTruthy();
+  expect(screen.getByRole('listbox').textContent).toContain('Loading suggestions');
+  await screen.findByText(hint);
   expect(screen.queryByText('Standard')).toBeNull();
   const turbo = screen.getByRole('option', { name: 'Turbo turbo' });
   expect(turbo.textContent).not.toContain('Low latency');
@@ -317,6 +369,9 @@ it('replaces presets with live choices, preserving custom input and recovering f
     fireEvent.keyDown(picker(), { key: 'Escape' });
     expect(screen.getByDisplayValue('mine').matches(':disabled')).toBe(false);
   }
+  // Reopening after failure retries instead of retaining the failed response.
+  await screen.findByText(hint);
+  expect(suggestions).toHaveBeenCalledTimes(5);
   click('Refresh suggestions');
   await screen.findByText(hint);
   fireEvent.click(picker());
@@ -380,4 +435,21 @@ it('keeps an explicit empty choice distinct from an unset optional field', async
   expect(picker.textContent).toBe('Empty');
   click('JSON');
   expect(JSON.parse(editor().value)).toEqual({ choice: '' });
+});
+
+it('clears live choices on save without probing again until reopened', async () => {
+  const suggestions = vi.fn(async () => ok({ kind: 'scalar', status: 'ok', items: [{ title: 'Next', value: 'next' }] }));
+  const api = setup({ model: { ...fields.model, suggestions: { provider: 'demo' } } }, suggestions);
+  const open = async () => fireEvent.click(await screen.findByRole('combobox', { name: 'Model · Suggestions' }));
+  await open();
+  fireEvent.click(await screen.findByRole('option', { name: /Next/ }));
+  click('Save only');
+  expect(screen.getByRole('dialog').textContent).toMatch(/next/i);
+  click('Confirm save only');
+  await waitFor(() => expect(api.patchPluginConfig).toHaveBeenCalledOnce());
+  await act(async () => api.finish());
+  fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' })[0]);
+  expect(suggestions).toHaveBeenCalledOnce();
+  await open();
+  expect(suggestions).toHaveBeenCalledTimes(2);
 });

@@ -17,8 +17,12 @@ const SAMPLE_TARGETS: TargetAvailabilityEntry[] = [
 function createStubClient() {
   return {
     getProxy: vi.fn(async () => proxyReceipt(initial)),
-    previewTargets: vi.fn(async () => ({
-      result: { status: 'success', data: { confirmation: { required: true, effects: [] } }, diagnostics: [] },
+    previewTargets: vi.fn<ApiClient['previewTargets']>(async () => ({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2, command: 'target.set', status: 'success', diagnostics: [], nextActions: [],
+        data: { confirmation: { required: true, provided: false, effects: [] } },
+      },
     })),
     setTargets: vi.fn(async () => ({
       exitCode: 0,

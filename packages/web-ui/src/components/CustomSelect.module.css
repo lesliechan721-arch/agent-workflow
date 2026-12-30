@@ -51,3 +51,4 @@
 .option > span { font-size: var(--text-meta); background: var(--surface); padding: 1px 6px; border-radius: 6px; }
 .option[data-active="true"] { background: var(--accent-soft); outline: 1px solid var(--accent); }
 .option[aria-selected="true"] { color: var(--accent); font-weight: 500; }
+.status { padding: 7px 10px; font-size: var(--text-meta); color: var(--muted); }

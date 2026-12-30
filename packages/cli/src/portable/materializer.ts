@@ -6,10 +6,10 @@ import { stripVTControlCharacters } from 'node:util';
 import fs from 'fs-extra';
 import { createOrdinaryTempDir, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { isPlatformTarget, PLATFORM_TARGETS, resolveCatalogBundleLayoutMode, resolveSupportedPlatforms, validateCatalogPluginClosureComplete, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
-import { COMPONENT_KINDS, resolveInvocationPolicy, type InstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
+import { COMPONENT_KINDS, resolveBundlePlatformRoot, resolveInvocationPolicy, type ComponentUnmet, type InstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
 import { createIsolatedSkillEnv, materializeProfilePluginComponents, prepareSkillPluginBundle, type ComponentPreparationBinding } from '../review/skill-materialization.js';
 
-import { hasInheritableSkills } from '../lifecycle/bound-graph.js';
+import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
 import { portableJsonDigest } from './historical-materialization.js';
 import { selectPlatformInvocationPolicy } from '../generators/permissions.js';
 import { genericLifecycleCommandRecord } from '../commands/lifecycle-command-package.js';
@@ -195,13 +195,18 @@ interface CandidateTree {
   tree: DynamicSkillTree;
 }
 
+interface StaticProviderInput {
+  digest: string;
+  unmet: readonly ComponentUnmet[];
+}
+
 export interface PortableCatalogBindingInput {
   source: AwCatalogSnapshotBindingSource;
   subject: { plugin: string };
   profile: AwSourceBindingProfile & { kind: 'portable' };
   /** Read-only configuration evidence; it is not part of the materialization identity. */
   providerConfigs?: ReadonlyArray<readonly [string, string]>;
-  staticProviderInputs?: Readonly<Record<string, string>>;
+  staticProviderInputs?: Readonly<Record<string, StaticProviderInput>>;
   sourceContentDigests?: Readonly<Record<string, string>>;
   policyNotices?: Diagnostic[];
 }
@@ -512,20 +517,40 @@ export function portableStaticInputDigest(content: string, platform: PlatformTar
   return portableJsonDigest({ content, profile: getAuthoringPlatformCapabilities(platform, scope, { portable: true, managedCommands }) });
 }
 
-function staticProviderInputs(options: MaterializePortableSkillsFromCatalogOptions & { managedCommands?: boolean },
-  source: CatalogSourceResolution, plugins: PluginMeta[]): Record<string, string> {
-  const digests = options.catalogReadScope && (staticInputDigests.get(options.catalogReadScope) ?? new Map<string, string>());
-  if (options.catalogReadScope && digests) staticInputDigests.set(options.catalogReadScope, digests);
+// Local evidence can account for configuration and fragments via configDigest.
+// Cross-scope inheritance has a different, intentionally stricter contract.
+function hasDeterministicPortableSkills({ manifest }: PluginMeta, platform: PlatformTarget): boolean {
+  return Boolean(manifest.skills) && !manifest.artifacts && !manifest.scripts?.artifacts?.render
+    && !manifest.command?.platforms.includes(platform);
+}
+
+async function staticProviderInputs(options: MaterializePortableSkillsFromCatalogOptions,
+  source: CatalogSourceResolution, plugins: PluginMeta[]): Promise<Record<string, StaticProviderInput>> {
+  const { catalogReadScope, platform, scope } = options;
+  const digests = catalogReadScope && (staticInputDigests.get(catalogReadScope) ?? new Map<string, string>());
+  if (catalogReadScope && digests) staticInputDigests.set(catalogReadScope, digests);
   const contents = new Map(source.manifest.entries.map((entry) => [entry.name, entry.contentDigest]));
-  const managedCommands = options.managedCommands === true;
-  return Object.fromEntries(plugins.filter((plugin) => hasInheritableSkills(plugin)
-    && !plugin.manifest.command?.platforms.includes(options.platform)).map((plugin) => {
-    const content = contents.get(plugin.manifest.name)!;
-    const key = `${options.platform}:${options.scope}:${managedCommands ? 'managed' : 'offline'}:${content}`;
-    const digest = digests?.get(key) ?? portableStaticInputDigest(content, options.platform, options.scope, managedCommands);
+  const inputs: Record<string, StaticProviderInput> = {};
+  for (const plugin of plugins) {
+    if (!hasDeterministicPortableSkills(plugin, platform)) continue;
+    const { manifest } = plugin;
+    let unmet: readonly ComponentUnmet[] = [];
+    if (manifest.extensions || manifest.mcpServers || manifest.nativeTools) {
+      const { resourceRoot } = await resolveBundlePlatformRoot(plugin.rootDir, platform, manifest);
+      const expected = await CatalogPreparationReadScope.normalizeStaticDeclarations(catalogReadScope, plugin, {
+        platform, staticResourceRoot: resourceRoot, allowedOutputKinds: COMPONENT_KINDS,
+        capabilities: getAuthoringPlatformCapabilities(platform, scope, { portable: true, managedCommands: true }),
+      });
+      if (expected.unmet.some((gap) => !isDeliveryCapabilityGap(gap))) continue;
+      unmet = expected.unmet;
+    }
+    const content = contents.get(manifest.name)!;
+    const key = `${platform}:${scope}:${content}`;
+    const digest = digests?.get(key) ?? portableStaticInputDigest(content, platform, scope, true);
     digests?.set(key, digest);
-    return [pluginId(plugin), digest];
-  }));
+    inputs[pluginId(plugin)] = { digest, unmet };
+  }
+  return inputs;
 }
 
 export async function resolvePortableCatalogBindingInput(
@@ -556,7 +581,7 @@ export async function resolvePortableCatalogBindingInput(
         ...bindingInput, localCommandRecords,
         sourceContentDigests: Object.fromEntries(source.manifest.entries.map(({ name, contentDigest }) =>
           [`${source.sourceId}/${name}`, contentDigest])),
-        staticProviderInputs: staticProviderInputs({ ...options, managedCommands: true }, source, plugins),
+        staticProviderInputs: await staticProviderInputs(options, source, plugins),
         ...(options.platform === 'generic' ? { policyNotices: plugins.flatMap((plugin) =>
           selectPlatformInvocationPolicy(resolveInvocationPolicy(plugin.manifest, options.platform), {
             pluginId: pluginId(plugin), target: options.platform, scope: options.scope,

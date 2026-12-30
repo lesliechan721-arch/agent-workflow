@@ -9,10 +9,11 @@ import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { isProxyAgent, parseProxyEndpoint } from '../utils/network-proxy.js';
 import type { AwCliRunner, CliInput } from './cli-runner.js';
+import { suggestionsKey } from './suggestions-cache.js';
 import { availability } from './fs-browse.js';
 import { ApiError, check, only, record, type Fields } from './request.js';
 import type {
-  CliUpdateChannel, CliUpdateExecuteRequest, CliUpdatePreferencesData, CliUpdatePreferencesRequest,
+  CliReceipt, ConfigSuggestionsRequest, CliUpdateChannel, CliUpdateExecuteRequest, CliUpdatePreferencesData, CliUpdatePreferencesRequest,
   CommandPackageSyncData, ConfigProfileApplyData, ConfigProfileApplyRequest, ConfigProfileDeleteData,
   ConfigProfileCopyData, ConfigProfileCopyRequest, ConfigProfileUpdateData, ConfigProfileUpdateRequest,
   ConfigProfileEditData, ConfigProfileEditRequest, ConfigProfileListData, ConfigProfileSaveData, ConfigProfileSaveRequest,
@@ -285,7 +286,8 @@ async function readPair<A, B>(requests: [Promise<A>, Promise<B>]): Promise<[A, B
 }
 
 export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof matchRoute>, body: Fields,
-  cwd: string, signal: AbortSignal, stream?: (input: CliInput) => Promise<void>, env = process.env) {
+  cwd: string, signal: AbortSignal, stream?: (input: CliInput) => Promise<void>, env = process.env,
+  suggest?: (key: string, refresh: boolean, input: CliInput) => Promise<CliReceipt>) {
   const { action, match, mutating } = route;
   const run = <T extends object = Record<string, unknown>>(argv: readonly string[], stdinText?: string) => {
     if (signal.aborted) throw new ApiError('sessionShuttingDown', 503);
@@ -320,6 +322,17 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
   check(context === 'user' || context === 'project');
   if (context === 'project') cwd = await readyProjectRoot(body.projectRoot);
   const ctx = ['--context', context];
+  function suggestions(command: string[], profileId?: string) {
+    const { refresh = false, deps, timeoutMs } = body;
+    check(typeof refresh === 'boolean');
+    const argv = [...command, ...dependencies(deps), ...timeout(timeoutMs, '--timeout-ms')];
+    const stdinText = profileId && body.draft !== undefined ? documentInput(body, 'draft', profileId) : undefined;
+    if (profileId) argv.push(...(stdinText ? ['--profile-draft-stdin'] : ['--profile', profileId]));
+    if (!suggest) return run(argv, stdinText);
+    const key = suggestionsKey({ action, cwd, command, profileId: profileId ?? null, deps: deps ?? {}, timeoutMs: timeoutMs ?? null,
+      draft: stdinText ? JSON.parse(stdinText) : null });
+    return suggest(key, refresh, { argv, cwd, stdinText, mutating: false });
+  }
   if (action === 'proxy') {
     if (!mutating) {
       only(body, []);
@@ -355,16 +368,16 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
   if (action === 'profileView' || action === 'profileSuggestions') {
     const id = profileId(match[1]);
     const keys = [...contextKeys, 'pluginId', 'platform', 'draft'] satisfies (keyof ConfigProfileViewRequest)[];
-    const suggestions = action === 'profileSuggestions';
-    only(body, suggestions ? [...keys, 'fieldPath', 'deps', 'timeoutMs'] satisfies (keyof ConfigProfileSuggestionsRequest)[] : keys);
-    const argv = ['plugin', 'config', suggestions ? 'suggestions' : 'get', pluginId(body.pluginId)];
-    if (suggestions) argv.push(argument(body.fieldPath));
+    const isProbe = action === 'profileSuggestions';
+    only(body, isProbe ? [...keys, 'fieldPath', 'deps', 'timeoutMs', 'refresh'] satisfies (keyof ConfigProfileSuggestionsRequest)[] : keys);
+    const argv = ['plugin', 'config', isProbe ? 'suggestions' : 'get', pluginId(body.pluginId)];
+    if (isProbe) argv.push(argument(body.fieldPath));
     if (body.platform !== undefined) {
       check(isPlatformTarget(body.platform));
       argv.push('--platform', body.platform);
     }
     argv.push(...ctx);
-    if (suggestions) argv.push(...dependencies(body.deps), ...timeout(body.timeoutMs, '--timeout-ms'));
+    if (isProbe) return suggestions(argv, id);
     if (body.draft === undefined) return run([...argv, '--profile', id]);
     return run([...argv, '--profile-draft-stdin'], documentInput(body, 'draft', id));
   }
@@ -459,8 +472,8 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
   }
   const keys = [...contextKeys, 'platform'] as const;
   if (action === 'suggestions') {
-    only(body, [...keys, 'fieldPath', 'deps', 'timeoutMs']);
-    return run([...config(action), argument(body.fieldPath), ...layer, ...dependencies(body.deps), ...timeout(body.timeoutMs, '--timeout-ms')]);
+    only(body, [...keys, 'fieldPath', 'deps', 'timeoutMs', 'refresh'] satisfies (keyof ConfigSuggestionsRequest)[]);
+    return suggestions([...config(action), argument(body.fieldPath), ...layer]);
   }
   const writeKeys = [...keys, 'scriptTimeoutMs', 'yes'] as const;
   const options = [...layer, ...confirmation(body, !mutating)];

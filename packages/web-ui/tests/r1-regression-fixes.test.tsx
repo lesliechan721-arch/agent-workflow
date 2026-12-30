@@ -869,7 +869,8 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     );
     expect(screen.queryByRole('button', { name: 'Install' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Status unknown' })).toBeTruthy();
-    expect(screen.getByText(/pluginIntentStateInvalid/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Issues to resolve.*1/, expanded: false }));
+    expect(screen.getByText(/pluginIntentStateInvalid/).closest('details')?.open).toBe(false);
 
     rerenderGrid(
       <PluginsGridView
@@ -987,6 +988,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm & run' }));
     await screen.findByText('Completed');
     expect(screen.queryByText('Unconfirmed')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Execution details.*1/, expanded: false }));
     expect(screen.getByText(/Up to date/i)).toBeTruthy();
 
     // 4) OperationProgressModal: remove target retry MUST include only: 'outputs'

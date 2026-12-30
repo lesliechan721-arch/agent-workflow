@@ -1,4 +1,4 @@
-import { InlineSuggestions } from './InlineSuggestions.tsx';
+import { InlineSuggestions, SuggestionsContext } from './InlineSuggestions.tsx';
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactElement } from 'react';
 
 import { CustomSelect } from '../../components/CustomSelect.tsx';
@@ -654,6 +654,7 @@ export function SetFieldControl({
 }): ReactElement {
   const m = getConfigMessages(locale);
   const [customDraft, setCustomDraft] = useState('');
+  const suggestions = useContext(SuggestionsContext)(fieldPath);
   const selected: ConfigScalar[] = Array.isArray(value) ? (value as ConfigScalar[]) : [];
   const presets = field.suggestions ? [] : field.items?.choices?.presets ?? [];
   const allowCustom = field.items?.choices ? field.items.choices.allowCustom : true;
@@ -743,6 +744,7 @@ export function SetFieldControl({
             className="input"
             aria-label={`${label} (${m.addEntry})`}
             placeholder={m.customValuePlaceholder}
+            onFocus={() => suggestions?.load()}
             value={customDraft}
             onChange={(e) => setCustomDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -790,8 +792,9 @@ export function ScalarFieldControl(props: ScalarProps): ReactElement {
 }
 
 function ScalarInput({
-  field, label, value, localValues, externalPluginValues, error, locale, compact = false, onChange,
+  field, fieldPath, label, value, localValues, externalPluginValues, error, locale, compact = false, onChange,
 }: ScalarProps): ReactElement {
+  const suggestions = useContext(SuggestionsContext)(fieldPath);
   const m = getConfigMessages(locale);
   const inputId = useId();
 
@@ -892,6 +895,7 @@ function ScalarInput({
           step={field.validation?.integer ? 1 : 'any'}
           min={field.validation?.minimum}
           max={field.validation?.maximum}
+          onFocus={() => suggestions?.load()}
           value={strVal}
           onChange={(e) => {
             const raw = e.target.value;
@@ -946,6 +950,7 @@ function ScalarInput({
           type="text"
           className={error ? 'input has-error' : 'input'}
           aria-label={compact ? undefined : label}
+          onFocus={() => suggestions?.load()}
           value={currentStr}
           onChange={(e) => onChange(e.target.value)}
         />

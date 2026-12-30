@@ -1,7 +1,7 @@
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { CAPABILITY_TIERS } from '../commands/scripts/introspection/model-policy.mjs';
+import { CAPABILITY_TIERS } from '../commands/scripts/introspection/capability-tiers.mjs';
 import { renderCandidatePoolFragment } from './lib/candidate-pool-render.mjs';
 
 function isRecord(value) {

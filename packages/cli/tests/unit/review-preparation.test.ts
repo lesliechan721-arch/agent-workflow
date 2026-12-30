@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -9,6 +10,7 @@ import fs from 'fs-extra'
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { readPluginManifest } from '../../src/utils/manifest.js'
 import { prepareReviewTarget } from '../../src/commands/review-preparation.js'
 import { inspectReviewTarget } from '../../src/commands/review-inspection.js'
 import { resolveReviewSelection } from '../../src/review/review-selection.js'
@@ -17,6 +19,7 @@ import { writePluginConfigStore } from '../../src/utils/plugin-config.js'
 import {
   createAwSourceBindingWorkspaceValidationContext,
   readAwSourceBinding,
+  resolvePortablePluginProfileConfig,
   validateAwSourceBindingForWorkspace,
 } from '../../src/review/source-binding.js'
 
@@ -937,4 +940,30 @@ process.stdout.write(JSON.stringify({ schemaVersion: 1, fragments }));
     expect(skillText).toContain('BUNDLE-MANIFEST')
     expect(skillText).not.toContain('SOURCE-MANIFEST')
   })
+})
+
+it('binds portable fragments to the declaration and import closure and rejects unavailable scripts', async () => {
+  const { root, env } = await createWorkspace('aw-review-provider-inputs-')
+  const staged = fileURLToPath(new URL('../../plugins-dist/plugins/', import.meta.url))
+  const providerRoot = path.join(root, 'plugins', 'agent-subagent')
+  await fs.copy(path.join(staged, 'agent-subagent'), providerRoot)
+  const provider = await readPluginManifest(providerRoot, { mode: 'bundle' })
+  const plugin = await readPluginManifest(path.join(staged, 'agent-explore'), { mode: 'bundle' })
+  const digest = async () => (await resolvePortablePluginProfileConfig({
+    platform: 'generic', scope: 'user', plugin, plugins: [provider, plugin], cwd: root, env, offlineConfig: {},
+  })).digest
+  const initial = await digest()
+  const declaration = provider.manifest.fragmentProviders!['candidate-pool']!
+  declaration.providerConfigKeys = ['budgetProfile']
+  expect.soft(await digest()).not.toBe(initial)
+  declaration.providerConfigKeys = []
+  const leaf = path.join(providerRoot, 'scripts/lib/candidate-pool-render.mjs')
+  await fs.appendFile(leaf, '\n// new revision\n')
+  expect(await digest()).not.toBe(initial)
+  await fs.remove(leaf)
+  await expect.soft(digest()).rejects.toThrow(/fragment script closure/i)
+  delete provider.manifest.scripts!.fragments
+  await expect.soft(digest()).rejects.toThrow(/fragment/i)
+  delete provider.manifest.fragmentProviders
+  await expect(digest()).rejects.toThrow(/not declared/)
 })

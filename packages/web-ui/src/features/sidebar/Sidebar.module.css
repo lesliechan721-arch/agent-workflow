@@ -223,26 +223,18 @@
   gap: 4px;
 }
 
-.version { margin: 0 2px; min-width: 0; flex-wrap: wrap; }
+.version { width: 100%; min-width: 0; flex-wrap: nowrap; text-align: left; }
 
 .version > span {
+  flex: 1 1 auto;
+  min-width: 0;
   font-family: var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.version strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  margin-left: auto;
-  color: var(--accent);
-  font-weight: 500;
-}
-
-.version .warning { color: var(--amber-ink); }
+.version > i { flex: 0 0 auto; margin-left: auto; }
 
 .sideUtil {
   display: flex;

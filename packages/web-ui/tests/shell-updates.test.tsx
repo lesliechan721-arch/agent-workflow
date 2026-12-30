@@ -488,7 +488,12 @@ it('replaces the startup selection after partial execution and retries just the 
   });
   render(<App apiClient={{ ...api, previewLifecycle, executeLifecycle }} initialToken="token" />);
   fireEvent.click(await screen.findByRole('button', { name: /升级所选插件/ }));
-  fireEvent.click(await screen.findByRole('button', { name: '重试失败目标' }));
+  const retry = await screen.findByRole('button', { name: '重试失败目标' });
+  expect(screen.getByText(/Demo Plugin · Codex · 全局/)).toBeTruthy();
+  expect(screen.queryByText(/Demo Plugin · Claude Code · 全局/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /执行明细.*2/, expanded: false }));
+  expect(screen.getByText(/Demo Plugin · Claude Code · 全局/)).toBeTruthy();
+  fireEvent.click(retry);
   await waitFor(() => expect(previewLifecycle).toHaveBeenLastCalledWith(expect.objectContaining({
     plugins: ['origin/demo'], targets: ['codex'],
   }), expect.any(AbortSignal)));
@@ -570,12 +575,12 @@ const completed = { kind: 'restart-required', runningVersion: '1.0.0', installed
 const restart = '已升级至 v1.2.0，重启控制台生效';
 const uncertain = 'CLI 升级结果未确认，请停止控制台后核对版本或按指引手动复装';
 
-function cliShell(check = available, upgradeState: UiCliUpgradeState = { kind: 'none' }) {
+function cliShell(check = available, upgradeState: UiCliUpgradeState = { kind: 'none' }, version = '1.0.0') {
   const client = shell();
   client.checkSource.mockImplementation(async () => remote('a'));
   return {
     ...client,
-    getBootstrap: async () => ({ ...snapshot('/demo'), cli: { version: '1.0.0', capabilities: [], upgradeState } }),
+    getBootstrap: async () => ({ ...snapshot('/demo'), cli: { version, capabilities: [], upgradeState } }),
     getCliUpdate: vi.fn<ApiClient['getCliUpdate']>(async () => receipt(check)),
     executeCliUpdate: vi.fn<ApiClient['executeCliUpdate']>(async () => receipt(installed)),
     updateCliUpdatePreferences: vi.fn<ApiClient['updateCliUpdatePreferences']>(async ({ autoUpdate }) =>
@@ -583,6 +588,32 @@ function cliShell(check = available, upgradeState: UiCliUpgradeState = { kind: '
     shutdownSession: vi.fn(async () => ({ accepted: true, waitingForWrite: false })),
   };
 }
+
+it.each([
+  ['有新版本', 'update', { kind: 'none' }],
+  ['需重启生效', 'warn', completed],
+  ['未确认', 'warn', { kind: 'uncertain', targetVersion: '', runningVersion: '1.0.0' }],
+  ['已是最新', null, { kind: 'none' }],
+] as const)('keeps the sidebar version alone on the button and announces %s', async (status, tone, state) => {
+  const version = state.kind === 'none' ? '0.4.12-beta.1' : state.runningVersion;
+  const api = cliShell({ ...available, currentVersion: version, runningServerVersion: version,
+    latestVersion: tone ? '1.2.0' : version, updateAvailable: tone === 'update', upgradeState: state,
+    restartRequired: state.kind !== 'none' }, state, version);
+  render(<App apiClient={api} initialToken="cli-sidebar" />);
+  const sidebar = within(await screen.findByRole('complementary'));
+  const label = 'CLI 版本 · v' + version + ' · ' + status;
+  const button = await sidebar.findByRole('button', { name: label });
+  expect(button.title).toBe(label);
+  expect(button.textContent).toBe('v' + version);
+  expect(button.querySelector('strong')).toBeNull();
+  const dot = button.querySelector('.status-dot');
+  if (tone) {
+    expect(dot?.classList.contains('status-dot-' + tone)).toBe(true);
+    expect(dot?.getAttribute('aria-hidden')).toBe('true');
+  } else expect(dot).toBeNull();
+  fireEvent.click(button);
+  expect(await screen.findByRole('dialog', { name: 'CLI 版本与升级' })).toBeTruthy();
+});
 
 async function openVersion() {
   const sidebar = within(await screen.findByRole('complementary'));
