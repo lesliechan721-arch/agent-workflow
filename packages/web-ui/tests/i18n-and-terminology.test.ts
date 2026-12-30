@@ -229,6 +229,19 @@ export function auditBilingualModules(
 }
 
 describe('bilingual dictionary and terminology discipline', () => {
+  it('distinguishes dependency updates and names the disclosure sections in both languages', () => {
+    const violations: string[] = [];
+    const zh = getMessages('zh-CN');
+    const en = getMessages('en');
+    for (const key of ['dependencyUpdate', 'gridAttention', 'executionDetails', 'affectedTargets'] as const) {
+      auditLocalePair(key, zh[key], en[key], violations);
+    }
+    expect(violations).toEqual([]);
+    expect(zh.dependencyUpdate).toBe('仅依赖待更新');
+    expect(en.dependencyUpdate).toBe('Dependency update available');
+    expect(en.dependencyUpdate).not.toBe(en.pendingUpdate);
+  });
+
   it('keeps the architecture glossary aligned with both locales', () => {
     for (const pattern of FORBIDDEN_SHARED_JARGON) expect(architecture).not.toMatch(pattern);
     expect(architecture).toContain('| 全局 | Global |');

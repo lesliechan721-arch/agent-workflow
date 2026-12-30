@@ -205,7 +205,7 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
         type: 'string',
         title: '审查执行器',
         suggestions: {
-          provider: 'executors',
+          provider: 'executors', plugin: 'agent-subagent',
           title: '可用执行器推荐',
         },
       },
@@ -714,6 +714,10 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
 
     expect(await within(dialog).findByText('已保存，部分未生效')).toBeTruthy();
     expect(within(dialog).getByText('1 项失败')).toBeTruthy();
+    expect(within(dialog).getByText(/· Claude Code · 全局/)).toBeTruthy();
+    expect(within(dialog).queryByText(/· Codex · 全局/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: /执行明细.*2/, expanded: false }));
+    expect(within(dialog).getByText(/· Codex · 全局/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: '重试失败目标' }));
     await waitFor(() => expect(applyPluginConfig).toHaveBeenCalledExactlyOnceWith(
       'official', 'agent-subagent', expect.objectContaining({ targets: ['claude'], yes: true }), undefined, expect.any(Function),
@@ -936,8 +940,16 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
     // Warm the consumer cache before editing a different plugin in the same profile.
     fireEvent.click(screen.getByRole('button', { name: '开发工作流 · 通用设置' }));
     const picker = await screen.findByRole('combobox', { name: /可用执行器推荐/ });
+    expect(apiClient.postProfileSuggestions).not.toHaveBeenCalled();
+    fireEvent.click(picker);
+    expect(await screen.findByRole('option', { name: /Pi Fast Runner/, selected: true })).toBeTruthy();
+    fireEvent.keyDown(picker, { key: 'Escape' });
+    const executor = screen.getByLabelText('审查执行器');
+    fireEvent.change(executor, { target: { value: 'local' } });
+    fireEvent.change(executor, { target: { value: 'pi-fast' } });
     fireEvent.click(picker);
     expect(screen.getByRole('option', { name: /Pi Fast Runner/, selected: true })).toBeTruthy();
+    expect(apiClient.postProfileSuggestions).toHaveBeenCalledOnce();
     fireEvent.keyDown(picker, { key: 'Escape' });
     fireEvent.click(screen.getByRole('button', { name: '子代理调度 · 通用设置' }));
 
@@ -949,6 +961,7 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
     fireEvent.click(screen.getByRole('button', { name: '开发工作流 · 通用设置' }));
     expect(await screen.findByLabelText('审查执行器')).toBeTruthy();
 
+    expect(apiClient.postProfileSuggestions).toHaveBeenCalledOnce();
     // Inline recommendations must see the unsaved cross-plugin draft.
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(await screen.findByRole('combobox', { name: /可用执行器推荐/ }));
@@ -2215,6 +2228,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     expect(await within(dialog2).findByText('已切换并全部生效')).toBeTruthy();
     // Command package row MUST show terminal '已生效' (NOT stuck on '待同步'!)
     expect(within(dialog2).queryByText('待同步')).toBeNull();
+    fireEvent.click(within(dialog2).getByRole('button', { name: /执行明细.*1/, expanded: false }));
     expect(within(dialog2).getAllByText('已生效').length).toBeGreaterThanOrEqual(2);
   });
 
@@ -2323,6 +2337,8 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     // Apply -> partial diagnostic raw English MUST be strictly inside <details>, while main UI shows localized Chinese
     fireEvent.click(within(dialog).getByRole('button', { name: '确认切换并生效' }));
     expect(await within(dialog).findByText('已保存，部分未生效')).toBeTruthy();
+    expect(within(dialog).queryByText(/部分 Agent 的插件文件写入失败/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: /附带诊断.*1/, expanded: false }));
     expect(within(dialog).getByText(/部分 Agent 的插件文件写入失败/)).toBeTruthy();
     const rawDiagNode = within(dialog).queryByText(/The operation reported platformMutationFailed/);
     if (rawDiagNode) {

@@ -25,7 +25,7 @@ export function deliveryVersion(row: Delivery, locale: UiLocale, fallback: strin
   const m = getMessages(locale);
   const to = row.expectedVersion || fallback;
   if (!row.installedVersion) return to ? m.targetVersion.replace('{version}', to) : m.unknownVersion;
-  return 'v' + row.installedVersion + (to && row.installedVersion !== to ? ' → v' + to : '');
+  return 'v' + row.installedVersion + (row.summary === 'update-available' && to && row.installedVersion !== to ? ' → v' + to : '');
 }
 
 function AgentRow({ row, target, diagnostics, apiClient, activeContext, locale, summary, onOperation }: AgentProps & {
@@ -43,20 +43,29 @@ function AgentRow({ row, target, diagnostics, apiClient, activeContext, locale, 
   const text = [summary.displayName, agent, place].join(' · ');
   const ready = row.summary === 'ready';
   const excluded = row.summary === 'excluded';
-  const update = row.summary === 'update-available' || row.summary === 'dependency-update-needed';
-  const files = ready || excluded || update ? []
-    : hostConfigFiles(row.blockerCodes.includes('hostConfigInvalid') ? diagnostics : [], [row])
-      .filter(file => file.target === target && (row.requirementScope === 'project' || file.scope === 'user'));
-  const action = ready ? m.resync : excluded ? m.include : update ? m.actionUpdate : m.recover;
-  const state = {
-    ready: m.deliveryReady, excluded: m.stateExcluded, 'update-available': m.pendingUpdate,
-    'dependency-update-needed': m.pendingUpdate, 'not-installed': m.notDelivered, damaged: m.deliveryDamaged,
-    'action-required': m.stateNeedsAttention, blocked: m.stateBlocked, unconfirmed: m.stateUnconfirmed, unsupported: m.stateUnsupported,
+  const repair = { action: m.recover, tone: 'danger', button: 'amber-soft', needsRepair: true };
+  const display = {
+    ready: { state: m.deliveryReady, action: m.resync, tone: 'ready', button: 'quiet' },
+    excluded: { state: m.stateExcluded, action: m.include, tone: 'muted', button: 'accent-soft' },
+    'update-available': { state: m.pendingUpdate, action: m.actionUpdate, tone: 'update', button: 'accent-soft' },
+    'dependency-update-needed': { state: m.dependencyUpdate, action: m.actionSync, tone: 'muted', button: 'quiet' },
+    'not-installed': { state: m.notDelivered, ...repair },
+    damaged: { state: m.deliveryDamaged, ...repair },
+    'action-required': { state: m.stateNeedsAttention, ...repair },
+    blocked: { state: m.stateBlocked, ...repair },
+    unconfirmed: { state: m.stateUnconfirmed, ...repair },
+    unsupported: { state: m.stateUnsupported, ...repair },
   }[row.summary];
+  const { state, action, tone, button } = display;
+  const needsRepair = 'needsRepair' in display;
+  const files = needsRepair
+    ? hostConfigFiles(row.blockerCodes.includes('hostConfigInvalid') ? diagnostics : [], [row])
+      .filter(file => file.target === target && (row.requirementScope === 'project' || file.scope === 'user'))
+    : [];
   const reason = excluded ? m.excludedReason : row.summary === 'damaged' ? m.damagedReason
     : row.summary === 'not-installed' ? m.missingReason : row.blockerCodes.length
       ? humanizeDiagnostic({ code: row.blockerCodes[0] }, locale).description
-      : ready || update ? undefined : m.targetStatusBlockedGeneric;
+      : needsRepair ? m.targetStatusBlockedGeneric : undefined;
 
   useEffect(() => {
     if (!menu) return;
@@ -110,13 +119,13 @@ function AgentRow({ row, target, diagnostics, apiClient, activeContext, locale, 
   return <div className={styles.delivery}>
     <div className={styles.info}>
       <span>{agent}</span>
-      <span className={styles.flag} data-tone={ready ? 'ready' : excluded ? 'muted' : update ? 'update' : 'danger'}>{state}</span>
+      <span className={styles.flag} data-tone={tone}>{state}</span>
       <span className={styles.version}>{deliveryVersion(row, locale, summary.item.version)}</span>
     </div>
     <div className={styles.deliveryActions}>
       {row.deliveryPath && <PathPopover locale={locale} items={[{ label: agent + ' · ' + place, path: row.deliveryPath }]} />}
       {!files.length && <button type="button" aria-label={agent + ' · ' + action}
-        className={'btn btn-' + (ready ? 'quiet' : excluded || update ? 'accent-soft' : 'amber-soft')}
+        className={'btn btn-' + button}
         onClick={() => excluded ? setExcluded('include') : sync(ready)}>{action}</button>}
       <div className={styles.menuAnchor} ref={anchor}>
         <button type="button" className="icon-btn" aria-label={agent + ' · ' + m.moreActions}

@@ -4,6 +4,7 @@ import { humanizeDiagnostic } from '../../i18n/humanizeEffects.ts';
 import { getMessages } from '../../i18n/messages.ts';
 import type { UiLocale } from '../../types.ts';
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
+import { DisclosureSection } from '../lifecycle/OperationDisclosure.js';
 import { abnormal, dependencyCurve, dependencyGraph, dependencyGraphLayout, type GraphNode } from './dependencyGraphLayout.ts';
 import type { PluginDestination } from './PluginsGridView.tsx';
 import styles from './GlobalDependencyGraph.module.css';
@@ -94,6 +95,7 @@ export function GlobalDependencyGraph({
 
   const states: Record<GraphNode['health'], [IconName, string]> = {
     ready: ['check', m.graphHealthy], 'update-available': ['refresh', m.pendingUpdate],
+    'dependency-update-needed': ['branch', m.dependencyUpdate],
     damaged: ['warning', m.graphDamaged], blocked: ['lock', m.stateBlocked],
     'dependency-affected': ['branch', m.graphAffected], 'not-installed': ['plus', m.stateNotInstalled],
     unknown: ['warning', m.stateStatusUnknown],
@@ -103,7 +105,7 @@ export function GlobalDependencyGraph({
     const place = locationOf(s);
     const [icon, label] = states[node.health];
     const installed = s.commandEntry?.installedVersion ?? s.targetResults.find(t => t.installedVersion)?.installedVersion;
-    const version = s.item.version || installed;
+    const version = s.hasDependencyUpdate && installed ? installed : s.item.version || installed;
     return <>
       <span className={styles.badges}>
         {place !== 'none' && <span className={styles.place}>
@@ -112,10 +114,11 @@ export function GlobalDependencyGraph({
           {place === 'both' ? m.graphBoth : place === 'global' ? m.scopeUser : m.scopeProject}
         </span>}
         <span className={styles.health}><Icon name={icon} size="sm" />{label}</span>
-        {s.hasUpdate && node.health !== 'update-available' && <span>{m.pendingUpdate}</span>}
+        {s.hasOwnUpdate && node.health !== 'update-available' && <span>{m.pendingUpdate}</span>}
+        {s.hasDependencyUpdate && node.health !== 'dependency-update-needed' && <span>{m.dependencyUpdate}</span>}
       </span>
       <span className={styles.version}>{s.item.sourceId === 'official' ? m.officialSource : s.item.sourceId} · {' '}
-        {s.hasUpdate && installed && installed !== version && 'v' + installed + ' → '}
+        {s.hasOwnUpdate && installed && installed !== version && 'v' + installed + ' → '}
         {version ? 'v' + version : m.unknownVersion}
       </span>
     </>;
@@ -125,16 +128,17 @@ export function GlobalDependencyGraph({
     const reason = reasonFor(node, locale);
     const causes = [...node.dependencies].filter(abnormal).map(dep => dep.summary.displayName);
     const actionable = !s.cleanup && s.visualState !== 'unknown';
-    function links(title: string, neighbors: Set<GraphNode>) {
-      if (!neighbors.size) return null;
-      return <div>
-        <h3>{title}</h3>
-        {[...neighbors].map(next => <button key={next.id} type="button" className={styles.link} onClick={() => {
-          if (!next.summary.installedAny) onShowAll(true);
-          if (!hits.has(next.summary)) setOnlyMatching(false);
-          setSelected(next.id);
-        }}>{next.summary.displayName}<Icon name="chevronRight" size="xs" /></button>)}
-      </div>;
+    const dependencies = [...node.dependencies];
+    const pending = new Set(dependencies.filter(dep => s.hasDependencyUpdate && dep.summary.hasOwnUpdate));
+    function link(next: GraphNode) {
+      return <button key={next.id} type="button" className={styles.link} onClick={() => {
+        if (!next.summary.installedAny) onShowAll(true);
+        if (!hits.has(next.summary)) setOnlyMatching(false);
+        setSelected(next.id);
+      }}>{next.summary.displayName}<Icon name="chevronRight" size="xs" /></button>;
+    }
+    function links(title: string, neighbors: GraphNode[]) {
+      return neighbors.length ? <div><h3>{title}</h3>{neighbors.map(link)}</div> : null;
     }
     return <aside aria-label={s.displayName} className={styles.preview} data-state={node.health} data-location={locationOf(s)}>
       <header>
@@ -149,8 +153,11 @@ export function GlobalDependencyGraph({
       {indirect(s) && <p>{m.graphAutomatic}</p>}
       {reason && <p className={styles.issue}>{reason}</p>}
       {s.installedAny && !!causes.length && <p className={styles.issue}>{m.graphCause.replace('{plugins}', causes.join(locale === 'en' ? ', ' : '、'))}</p>}
-      {links(m.dependsOn, node.dependencies)}
-      {links(m.graphConsumers, node.consumers)}
+      <DisclosureSection key={node.id} title={m.pendingDependencies} count={pending.size}>
+        {[...pending].map(link)}
+      </DisclosureSection>
+      {links(m.dependsOn, dependencies.filter(dep => !pending.has(dep)))}
+      {links(m.graphConsumers, [...node.consumers])}
       {!node.dependencies.size && !node.consumers.size && <p>{m.noRelations}</p>}
       <div className={styles.actions}>
         <button type="button" className="btn btn-soft" onClick={() => onOpenDetail(s, 'overview')}>{m.graphDetails}</button>

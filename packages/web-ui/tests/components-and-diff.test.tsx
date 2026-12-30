@@ -46,7 +46,7 @@ it.each([
 ] as const)('shows and picks a falsy $type suggestion without losing its type', ({ type, value }) => {
   const change = vi.fn();
   render(<SuggestionsContext.Provider value={() => ({
-    refresh: vi.fn(), state: { status: 'ok', kind: 'scalar', items: [{ title: 'Off', value }] },
+    load: vi.fn(), setOpen: vi.fn(), state: { status: 'ok', kind: 'scalar', items: [{ title: 'Off', value }] },
   })}>
     <ScalarFieldControl fieldPath="limit" field={{ type, suggestions: { provider: 'limits' } }}
       value={undefined} label="Limit" locale="en" localValues={{}} externalPluginValues={{}} onChange={change} />
@@ -62,7 +62,7 @@ it('shows compact model IDs for a set and applies the original array', () => {
   const change = vi.fn();
   const value = ['gpt-6.3-astra', 'gpt-6-luna'];
   render(<SuggestionsContext.Provider value={() => ({
-    refresh: vi.fn(), state: { status: 'ok', kind: 'set', items: [
+    load: vi.fn(), setOpen: vi.fn(), state: { status: 'ok', kind: 'set', items: [
       { title: 'Models', value, description: 'Reasoning efforts', recommended: true },
     ] },
   })}>
@@ -80,7 +80,7 @@ it('shows compact model IDs for a set and applies the original array', () => {
 it.each(['fixed', 'empty', 'error'])('keeps static policy descriptions for %s choices', mode => {
   const fixed = mode === 'fixed';
   render(<SuggestionsContext.Provider value={() => fixed ? undefined : {
-    refresh: vi.fn(), state: mode === 'error' ? 'error' : { status: 'ok', items: [] },
+    load: vi.fn(), setOpen: vi.fn(), state: mode === 'error' ? 'error' : { status: 'ok', items: [] },
   }}>
     <ScalarFieldControl fieldPath="policy" field={{
       type: 'string', suggestions: fixed ? undefined : { provider: 'policies' },
@@ -286,4 +286,27 @@ it('waits for the matching profile schema before pairing items and falls back on
   expect(await screen.findByText('rawCommands')).toBeTruthy();
   expect(screen.queryByRole('status')).toBeNull();
   expect(container.textContent).toContain('[redacted]');
+});
+
+it.each(['ArrowDown', 'Enter', ' '])('opens empty recommendations via %s and keeps the same popup through loading and recovery', key => {
+  const onOpenChange = vi.fn();
+  const onChange = vi.fn();
+  const props = { allowEmptyOpen: true, options: [], value: '', onChange, onOpenChange, ariaLabel: 'Models' };
+  const { rerender } = render(<CustomSelect {...props} loading statusMessage="Loading" />);
+  const trigger = screen.getByRole('combobox');
+  expect(trigger.matches(':disabled')).toBe(false);
+  fireEvent.keyDown(trigger, { key });
+  expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(true);
+  const popup = screen.getByRole('listbox');
+  expect(popup.textContent).toContain('Loading');
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  expect(onChange).not.toHaveBeenCalled();
+  rerender(<CustomSelect {...props} options={[{ value: 'm', label: 'Model' }]} />);
+  expect(screen.getByRole('listbox')).toBe(popup);
+  expect(onOpenChange).toHaveBeenCalledOnce();
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  expect(onChange).toHaveBeenCalledWith('m');
+  expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
+  rerender(<CustomSelect {...props} disabled />);
+  expect(trigger.matches(':disabled')).toBe(true);
 });

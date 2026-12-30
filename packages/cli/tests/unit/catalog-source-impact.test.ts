@@ -1,10 +1,15 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
 
 import type { CatalogManifestV7 } from '../../src/types.js';
+import { computeFragmentScriptClosureDigest } from '../../src/utils/fragment-script-digest.js';
 import {
   catalogSourceImpactRequiresConfirmation,
   inspectCatalogSourceImpact,
+  readCatalogFragmentGraphSnapshot,
 } from '../../src/utils/catalog-source-impact.js';
 import {
   withCatalogGenerationStateTransaction,
@@ -442,6 +447,34 @@ describe('Catalog source impact inspection', () => {
       expect.objectContaining({ category: 'lifecycle' }),
       expect.objectContaining({ marketplaceName: 'aw-team' }),
     ]));
+  });
+
+  it('ignores fragment entry key order but binds the renderer timeout', async () => {
+    const { layout: { fixtureCwd: pluginRoot } } = getCurrentSourceTestIsolation();
+    await fs.outputFile(path.join(pluginRoot, 'render.mjs'), 'export {};');
+    const entry = { runner: 'node', path: './render.mjs', timeoutMs: 1000 } as const;
+    const initial = await computeFragmentScriptClosureDigest({ pluginRoot, entry });
+    expect(await computeFragmentScriptClosureDigest({ pluginRoot,
+      entry: { timeoutMs: 1000, path: entry.path, runner: 'node' } })).toBe(initial);
+    expect(await computeFragmentScriptClosureDigest({ pluginRoot, entry: { ...entry, timeoutMs: 2000 } })).not.toBe(initial);
+  });
+
+  it('excludes model routing policy but includes imported rendering helpers in the shipped fragment graph', async () => {
+    const { layout } = getCurrentSourceTestIsolation();
+    const staged = fileURLToPath(new URL('../../plugins-dist/', import.meta.url));
+    const name = 'agent-subagent';
+    const root = path.join(layout.fixtureCwd, 'plugins', name);
+    await fs.copy(path.join(staged, 'plugins', name), root);
+    const catalog: CatalogManifestV7 = await fs.readJson(path.join(staged, 'catalog-manifest.json'));
+    const graph = () => readCatalogFragmentGraphSnapshot(layout.fixtureCwd, {
+      ...catalog, entries: catalog.entries.filter((entry) => entry.name === name),
+    });
+    const initial = (await graph())[name]!.fragmentScriptDigest;
+    expect(initial).toBeDefined();
+    await fs.appendFile(path.join(root, 'commands/scripts/introspection/model-policy.mjs'), '\n// routing edit\n');
+    expect((await graph())[name]!.fragmentScriptDigest).toBe(initial);
+    await fs.appendFile(path.join(root, 'scripts/lib/candidate-pool-render.mjs'), '\n// renderer edit\n');
+    expect((await graph())[name]!.fragmentScriptDigest).not.toBe(initial);
   });
 
   it('ignores JSON key order changes in fragmentProviders when computing generation impact', async () => {

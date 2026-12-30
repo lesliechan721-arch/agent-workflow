@@ -4,10 +4,8 @@ import { Icon, iconForPlugin } from '../../components/Icons.tsx';
 import { formatOriginalLanguageNote, getMessages, shouldShowOriginalLanguageNote } from '../../i18n/messages.ts';
 import type { ActiveWorkContextRef, Diagnostic, UiLocale } from '../../types.ts';
 import { categories, type PluginSummaryView } from '../../utils/pluginStatus.ts';
-import { hostConfigFile, hostConfigFiles } from '../../utils/hostConfig.js';
-import { HostConfigRecoveryCard } from '../lifecycle/HostConfigRecoveryCard.js';
+import { GridAttentionBar } from '../lifecycle/OperationDisclosure.js';
 import type { PendingOperationSpec } from '../lifecycle/OperationProgressModal.js';
-import { Diagnostics, TechnicalDetails } from '../lifecycle/OperationFeedback.tsx';
 import { GlobalDependencyGraph } from './GlobalDependencyGraph.tsx';
 import styles from './PluginsGridView.module.css';
 
@@ -43,7 +41,7 @@ export function pluginLabel(entry: PluginSummaryView, locale: UiLocale) {
   if (entry.cleanup) return entry.cleanup === 'retired-from-source' ? m.retired : m.orphaned;
   if (entry.residual) return m.retainedConfig;
   if (entry.visualState === 'attention') return m.stateNeedsAttention;
-  if (entry.hasUpdate) return m.pendingUpdate;
+  if (entry.hasOwnUpdate) return m.pendingUpdate;
   return entry.installedAny ? m.stateInstalled : m.stateNotInstalled;
 }
 
@@ -68,7 +66,7 @@ export function PluginsGridView({
   const dimensions: Record<Dimension, Map<string, Choice>> = {
     status: new Map<string, Choice>([
       ['installed', { label: m.stateInstalled, match: s => s.installedAny }],
-      ['update', { label: m.pendingUpdate, match: s => s.hasUpdate }],
+      ['update', { label: m.pendingUpdate, match: s => s.hasOwnUpdate }],
       ['new', { label: m.stateNotInstalled, match: s => !s.installedAny && !s.cleanup && s.inCatalog && s.visualState !== 'unknown' }],
       ['attention', { label: m.attentionFilter, match: s => ['attention', 'unknown'].includes(s.visualState) }],
     ]),
@@ -142,7 +140,8 @@ export function PluginsGridView({
             {global && local ? m.scopeBoth : global ? m.scopeUser : m.scopeProject}</span>}
           {owners && <span className={styles.dep}>{m.dependencyLabel.replace('{owners}', owners)}</span>}
           {visualState !== 'healthy' && <span data-state={visualState}>{pluginLabel(s, locale)}</span>}
-          {s.hasUpdate && visualState === 'attention' && <span data-state="update-available">{m.pendingUpdate}</span>}
+          {s.hasDependencyUpdate && <small>{m.dependencyUpdate}</small>}
+          {s.hasOwnUpdate && visualState === 'attention' && <span data-state="update-available">{m.pendingUpdate}</span>}
         </div>
         <div className={styles.origin}><Icon name="sources" size="xs" />{sourceName(item.sourceId, locale)}
           <span>{item.version ? 'v' + item.version : m.unknownVersion}</span>
@@ -167,20 +166,11 @@ export function PluginsGridView({
         </button>
       </div>
     </header>
-    {hostConfigFiles(statusDiagnostics, summaries.flatMap(s => s.targetResults)).map(file =>
-      <HostConfigRecoveryCard key={file.key} file={file} locale={locale} activeContext={activeContext}
-        apiClient={apiClient} onOperation={onOperation} />)}
     {updates}
-    {(statusUnreadable || loadError) && <div className="notice-line notice-line-warn" role="alert">
-      <div className="notice-line-text">{loadError ? loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed : m.noticeStatusUnknown}
-        <Diagnostics items={statusDiagnostics.filter(d => !hostConfigFile(d))} locale={locale} />
-        {!!statusDiagnostics.length && <TechnicalDetails value={statusDiagnostics} locale={locale} />}
-      </div>
-      <button type="button" className="notice-action" onClick={onRefreshStatus}>{m.refresh}</button>
-    </div>}
-    {hasNoTargets && <div className="notice-line notice-line-warn">
-      <span>{m.noticeNoTargets}</span><button type="button" className="notice-action" onClick={onGoAgents}>{m.goAgents}</button>
-    </div>}
+    <GridAttentionBar summaries={summaries} locale={locale} statusDiagnostics={statusDiagnostics}
+      statusUnreadable={statusUnreadable} loadError={loadError} onRefreshStatus={onRefreshStatus}
+      apiClient={apiClient} activeContext={activeContext} onOperation={onOperation}
+      onEnableAgents={hasNoTargets ? onGoAgents : undefined} />
     {loading && !summaries.length ? <PluginLoading locale={locale} /> : !summaries.length && (statusUnreadable || loadError)
       ? <div className="empty-state"><p className="empty-title">{m.emptyStatusUnknownTitle}</p><p className="empty-desc">{m.emptyStatusUnknownDesc}</p></div>
       : <>

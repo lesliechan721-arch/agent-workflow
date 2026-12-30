@@ -1123,7 +1123,8 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
           if (gaps.length) target.componentGaps = gaps;
           if (blockingGap && !target.blockers.some((entry) => entry.code === 'portableComponentsUnmet')) target.blockers.push(diagnostic('portableComponentsUnmet'));
           const observed = portable.targets.filter((entry) => entry.agent === agent && entry.providerPluginId === root.pluginId);
-          if (observed.length && observed.every((entry) => entry.staticInputConfirmed)) {
+          const verifiedStatic = observed.length > 0 && observed.every((entry) => entry.staticInputConfirmed);
+          if (verifiedStatic) {
             target.blockers = target.blockers.filter((entry) => entry.code !== 'needs-preparation');
           }
           if (observed.some((entry) => entry.ownership === 'aw' && (entry.inputDrift
@@ -1143,9 +1144,10 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
           target.blockers.push(...observed.flatMap((entry) => entry.disposition === 'retain'
             ? [retainedOutputDiagnostic(entry.providerPluginId, agent, options.scope, entry.physicalPath, `skill.${entry.skill}`)]
             : entry.blocker ? [diagnostic(entry.blocker)] : []));
+          const confirmed = verifiedStatic ? !target.blockers.length : !portable.blockers.length;
           target.content = (['conflict', 'drifted', 'absent', 'unknown'] as const)
             .find((state) => observed.some((entry) => entry.observation === state))
-            ?? (!portable.blockers.length && (observed.length || portable.intentionalEmpty || gaps.length && !blockingGap) ? 'satisfied' : 'unknown');
+            ?? (confirmed && (observed.length || portable.intentionalEmpty || gaps.length && !blockingGap) ? 'satisfied' : 'unknown');
           if (observed.length === 0 && portable.blockers.includes('needs-preparation') && options.portableCoverage === true
             && options.portableInstalled && !options.portableInstalled.some((item) => item.pluginId === root.pluginId && item.agent === agent)) {
             target.content = 'absent'; target.blockers = target.blockers.filter((item) => item.code !== 'needs-preparation');

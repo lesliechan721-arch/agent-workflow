@@ -31,6 +31,7 @@ const effects = {
   retainInactiveCommandRestriction: copy('保留命令限制', '命令暂不可用，原有的限制仍然有效。', 'Keep command restrictions', 'Restrictions remain in place while the command is unavailable.'),
   invocationPolicyNotApplied: copy('调用限制无法生效', '此 Agent 不支持所要求的调用限制，请检查后再继续。', 'Invocation restrictions unavailable', 'Check the requested restrictions because this Agent cannot enforce them.'),
   changeCrossScopeProvider: copy('调整全局依赖', '当前操作还会更改其他项目可能使用的全局依赖。', 'Change a global dependency', 'Other projects may use the affected dependency.'),
+  removeSharedOutput: copy('移除共享插件文件', '使用这些文件的其他项目也会受到影响。', 'Remove shared plugin files', 'This also affects other projects using these files.'),
   removeOwnedOutput: copy('清理插件安装文件', '移除或替换由 AW 管理的插件文件或注册项。', 'Clean plugin files', 'Remove or replace files or registrations managed by AW.'),
   replaceSharedOutput: copy('替换共享文件', '其他使用这些文件的项目也会受到影响。', 'Replace shared files', 'This also affects other projects using these files.'),
   removeCommandPackage: copy('移除共享命令包', '依赖此命令包的入口将停止工作。', 'Remove a shared command package', 'Commands provided by this package will stop working.'),
@@ -144,7 +145,8 @@ const effectAliases: Record<string, keyof typeof effects> = {
 
 export function humanizeEffect(effect: ConfirmationEffect, locale: UiLocale, names?: ReadonlyMap<string, string>) {
   const code = effect.code === 'recoverHostConfig' && effect.impact === 'user-wide'
-    ? 'recoverGlobalHostConfig' : effectAliases[effect.code] ?? effect.code;
+    ? 'recoverGlobalHostConfig' : effect.code === 'removeOwnedOutput' && effect.impact === 'shared'
+      ? 'removeSharedOutput' : effectAliases[effect.code] ?? effect.code;
   const text = lookup(effects, code, locale);
   const { versionChange, subject } = effect;
   const target = Object.entries(TARGET_DISPLAY_NAMES).find(([key]) => key === subject?.target)?.[1][locale];

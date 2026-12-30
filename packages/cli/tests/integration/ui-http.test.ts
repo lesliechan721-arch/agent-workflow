@@ -1190,3 +1190,49 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'second SIGINT', 'POST']
       await closed;
     }
   });
+
+it('caches validated suggestion reads per session, bypasses on refresh and invalidates after writes', async () => {
+  const pluginId = 'team/demo';
+  const runJson = vi.fn().mockResolvedValue({
+    exitCode: 0, result: { schemaVersion: 2, command: 'plugin.config.suggestions', status: 'success',
+      diagnostics: [], nextActions: [], data: { pluginId, fieldPath: ['choice'], layer: 'common',
+        provider: 'modes', providerPluginId: pluginId, kind: 'scalar', status: 'ok', items: [{ title: 'A', value: 'a' }] } },
+  });
+  const session = await startUiServer({ cwd: process.cwd(), port: 0, env: process.env, version: '1',
+    runner: { runJson, runJsonStream: vi.fn() } });
+  const api = client(new URL(session.url));
+  try {
+    const plugin = '/api/plugins/team/demo/config/suggestions';
+    const profile = '/api/profiles/fast/suggestions';
+    const body = { fieldPath: 'choice', deps: { mode: 'a', size: 1 } };
+    const draft = { schemaVersion: 2, id: 'fast', name: 'Fast', plugins: {} };
+    const read = async (route: string, request: object) => {
+      const response = await api(route, 'POST', request);
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.text).result.data.items).toEqual([{ title: 'A', value: 'a' }]);
+    };
+    await read(plugin, body);
+    await read(plugin, { ...body, deps: { size: 1, mode: 'a' }, refresh: false });
+    expect(runJson).toHaveBeenCalledTimes(1);
+    await read(plugin, { ...body, refresh: true });
+    expect(runJson).toHaveBeenCalledTimes(2);
+    await read(profile, { ...body, pluginId, draft });
+    await read(profile, { ...body, pluginId, draft });
+    expect(runJson).toHaveBeenCalledTimes(3);
+    await read(profile, { ...body, pluginId, draft: { ...draft, name: 'New' } });
+    await read(profile, { ...body, pluginId, draft, refresh: true });
+    expect(runJson).toHaveBeenCalledTimes(5);
+    expect((await api(plugin, 'POST', { ...body, refresh: 'yes' })).status).toBe(400);
+    expect((await api(profile, 'POST', { ...body, pluginId, refresh: null })).status).toBe(400);
+    expect(runJson).toHaveBeenCalledTimes(5);
+    runJson.mockResolvedValueOnce({ exitCode: 0, result: { schemaVersion: 2, command: 'self.update.config',
+      status: 'success', data: { autoUpdate: true }, diagnostics: [], nextActions: [] } });
+    expect((await api('/api/cli-update/preferences', 'PUT', { autoUpdate: true })).status).toBe(200);
+    await read(plugin, body);
+    await read(profile, { ...body, pluginId, draft });
+    expect(runJson).toHaveBeenCalledTimes(8);
+  } finally {
+    await api('/api/session/shutdown', 'POST');
+    await session.closed;
+  }
+});

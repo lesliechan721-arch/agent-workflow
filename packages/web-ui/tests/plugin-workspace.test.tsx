@@ -109,9 +109,17 @@ it('groups declared categories, keeps independent facets and separates source, v
   await click('清理');
   await screen.findByRole('button', { name: '清理残留文件' });
   expect(screen.queryByText(/\/old\/files/, { ignore: 'details *' })).toBeNull();
+  expect(screen.getByText(/仅清理可确认归属 AW/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '查看路径' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /残留位置.*1/, expanded: false }));
+  await click('查看路径');
+  expect(screen.getByText('/old/files')).toBeTruthy();
+  await click('查看路径');
   await click('清理残留文件');
   const review = within(await screen.findByRole('dialog'));
   expect(review.queryByText(/\/old\/files/)).toBeNull();
+  expect(review.queryByRole('button', { name: '查看路径' })).toBeNull();
+  fireEvent.click(review.getByRole('button', { name: /残留位置.*1/, expanded: false }));
   fireEvent.click(review.getByRole('button', { name: '查看路径' }));
   expect(screen.getByText('/old/files')).toBeTruthy();
   fireEvent.click(review.getByRole('button', { name: '查看路径' }));
@@ -189,12 +197,25 @@ it.each([
   ['ready', '重新同步', { action: 'sync', rebuild: true }],
   ['damaged', '恢复', { action: 'sync' }],
   ['update-available', '更新', { action: 'sync' }],
+  ['dependency-update-needed', '同步', { action: 'sync' }],
   ['excluded', '恢复启用', { action: 'include' }],
 ] as const)('executes only the intended Agent action for %s', async (state, label, request) => {
   const client = setup(status(state));
   if (state === 'update-available' || state === 'damaged') await click('稍后处理');
   fireEvent.click(await screen.findByText('Dev Workflow'));
-  if (state === 'update-available') expect(await screen.findByText('v1.0 → v2.0')).toBeTruthy();
+  if (state === 'update-available') {
+    const version = await screen.findByText('v1.0 → v2.0');
+    expect(within(version.closest('section')!).getByText('待更新')).toBeTruthy();
+  }
+  if (state === 'dependency-update-needed') {
+    const sync = await screen.findByRole('button', { name: 'Codex · 同步' });
+    const delivery = within(sync.closest('section')!);
+    expect(delivery.getByText('仅依赖待更新')).toBeTruthy();
+    expect(delivery.getByText('v2.0')).toBeTruthy();
+    expect(delivery.queryByText(/→/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /更新$/ })).toBeNull();
+    expect(screen.getByRole('button', { name: '同步' })).toBeTruthy();
+  }
   await click('Codex · ' + label);
   if (state === 'excluded') {
     await waitFor(() => expect(client.executeTargetExclusion).toHaveBeenCalledTimes(1));
@@ -260,6 +281,8 @@ it.each(['ready', 'damaged'] as const)('reviews and streams a full sync, state %
   const dialog = await screen.findByRole('dialog', { name: '一键同步全部插件' });
   if (state === 'ready') expect(dialog.textContent).toContain('已全部同步');
   else {
+    expect(within(dialog).queryByText('Dev Workflow')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: /待同步范围.*1/, expanded: false }));
     expect(dialog.textContent).toContain('Dev Workflow');
     expect(dialog.textContent).toContain('Codex');
     expect(dialog.textContent).toContain('恢复受损文件');
@@ -353,7 +376,7 @@ it('uses known names and falls back to IDs without changing the blocked target a
   expect(screen.queryByText(/^team\/root · /)).toBeNull();
   expect(screen.getByText(/^Dev Workflow · /)).toBeTruthy();
   expect(screen.getByText(/^gone\/unknown · /)).toBeTruthy();
-  fireEvent.click(screen.getAllByRole('button', { name: '去处理' })[0]);
+  fireEvent.click(screen.getByRole('button', { name: 'Dev Workflow · Codex · 全局 · 去处理' }));
   expect(onResolve).toHaveBeenCalledWith({ pluginId: root.pluginId, target: 'codex', scope: 'user', code: 'configInvalid' });
 });
 
@@ -364,15 +387,15 @@ it('can skip a blocked target or go directly to the affected plugin from sync', 
       target: 'codex' as const, blockerCode: 'configInvalid', recoveryHintKey: 'config' }],
   } } };
   client.previewLifecycle.mockResolvedValue(partial);
-  await screen.findByText('设置无效');
+  await screen.findByText(/^设置无效 · 请核对/);
   expect.soft(screen.queryByText(/^Dev Workflow · .*Codex/)).toBeTruthy();
   await click('跳过受阻项并更新');
   await click('关闭');
   await click('一键同步');
   expect((await screen.findByRole('button', { name: '跳过受阻项并同步' })).matches(':enabled')).toBe(true);
-  expect(await screen.findByText('设置无效')).toBeTruthy();
+  expect(await screen.findByText(/^设置无效 · 请核对/)).toBeTruthy();
   expect(screen.getByText(/^Dev Workflow · .*Codex/)).toBeTruthy();
-  await click('去处理');
+  await click('Dev Workflow · Codex · 全局 · 去处理');
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(await screen.findByRole('heading', { name: 'Dev Workflow' })).toBeTruthy();
   expect(client.executeLifecycle).toHaveBeenCalledOnce();
@@ -396,13 +419,22 @@ it('offers direct cleanup of orphaned output and retired plugins without a sync 
 });
 
 it('groups dependency upgrades below their owner in the sync review', async () => {
-  const data = status();
+  const data = status('dependency-update-needed');
   data.dependencyInstallations![0].targetResults[0].summary = 'update-available';
   data.dependencyInstallations![0].targetResults[0].installedVersion = '1.0';
   setup(data);
+  const startup = within(await screen.findByRole('dialog', { name: '更新与异常提醒' }));
+  expect(startup.getByRole('checkbox', { name: 'Dev Workflow', checked: true })).toBeTruthy();
+  expect(startup.getByText('仅依赖待更新')).toBeTruthy();
+  expect(startup.getAllByText(/→/)).toHaveLength(1);
+  expect(startup.getByText('v1.0 → v2.0')).toBeTruthy();
   await click('稍后处理');
   await click('一键同步');
   const modal = within(await screen.findByRole('dialog', { name: '一键同步全部插件' }));
+  expect(modal.queryByText('Decision Kit')).toBeNull();
+  fireEvent.click(modal.getByRole('button', { name: /待同步范围.*2/, expanded: false }));
+  expect(modal.getByText(/仅依赖待更新/)).toBeTruthy();
+  expect(modal.getAllByText(/→/)).toHaveLength(1);
   expect(modal.getByText('Dev Workflow').compareDocumentPosition(modal.getByText('Decision Kit')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(modal.getByText('随主插件一并更新')).toBeTruthy();
   expect(modal.getByText(/v1.0 → v2.0/)).toBeTruthy();
@@ -565,4 +597,75 @@ it('renders downstream plugin display names from full summaries in the config sa
   const risk = within(dialog.getByRole('alert'));
   expect(risk.getByText(/Decision Kit · Codex · 全局/)).toBeTruthy();
   expect(risk.queryByText(/team\/child/)).toBeNull();
+});
+
+
+it('keeps the update entry independent and filters only own updates alongside one collapsed issue bar', () => {
+  const data = status('dependency-update-needed');
+  data.dependencyInstallations![0].targetResults[0].summary = 'update-available';
+  const summaries = buildPluginSummaries([root, child], data, 'user');
+  const issue = { code: 'hostConfigInvalid', severity: 'error', message: '', subject: { target: 'pi', scope: 'user' },
+    detail: { path: '/demo/settings.json', reasonCode: 'hostConfigSyntaxInvalid' } } as const;
+  const refresh = vi.fn();
+  render(<PluginsGridView locale="en" activeContext="user" apiClient={createApiClient({ getToken: () => null })}
+    summaries={summaries} updates={<button>Review updates</button>} statusUnreadable onRefreshStatus={refresh}
+    statusDiagnostics={[issue, issue, { code: 'nativeStateUnreadable', severity: 'error', message: '' }]}
+    loading={false} hasNoTargets={false} onOperation={vi.fn()} onOpenDetail={vi.fn()}
+    onCheckUpdates={vi.fn()} onSyncAll={vi.fn()} onGoAgents={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Review updates' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Recover settings/ })).toBeNull();
+  const bar = screen.getByRole('button', { name: /Issues to resolve.*2/, expanded: false });
+  expect(screen.getAllByRole('article')).toHaveLength(2);
+  const card = screen.getByText('Dev Workflow').closest('article')!;
+  expect(card.textContent).toContain('Dependency update available');
+  expect(card.textContent).not.toContain('→');
+  fireEvent.click(screen.getByRole('button', { name: /Update available.*1/ }));
+  expect(screen.queryByText('Dev Workflow')).toBeNull();
+  expect(screen.getByText('Decision Kit')).toBeTruthy();
+  fireEvent.click(bar);
+  expect(screen.getByRole('button', { name: /Pi.*Recover settings/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Additional diagnostics.*1/, expanded: false }));
+  expect(screen.getByText('Cannot read Agent state')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it('keeps retired locations, configuration inspection and permanent deletion warning in the cleanup review', async () => {
+  const data = status();
+  data.inventory![0].sourceState = 'missing';
+  data.residualConfigs = [{ pluginId: root.pluginId, sourceId: 'team', pluginName: root.name,
+    configState: 'valid', layers: ['common'], hasSensitive: false }];
+  const client = setup(data);
+  await click('稍后处理');
+  await click('Dev Workflow');
+  await click('清理下架插件的残留文件');
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(/仅清理可确认归属 AW/)).toBeTruthy();
+  expect(dialog.queryByRole('button', { name: '查看路径' })).toBeNull();
+  fireEvent.click(dialog.getByRole('button', { name: /残留位置.*1/, expanded: false }));
+  fireEvent.click(dialog.getByRole('button', { name: '查看路径' }));
+  expect(screen.getByText('/demo/root')).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: '查看路径' }));
+  fireEvent.click(dialog.getByRole('button', { name: '查看残留配置 JSON' }));
+  const settings = within(await screen.findByRole('dialog', { name: /配置/ }));
+  expect(await settings.findByText(/before/)).toBeTruthy();
+  fireEvent.click(settings.getByRole('button', { name: '关闭' }));
+  fireEvent.click(dialog.getByRole('checkbox', { name: '同时删除残留配置', checked: false }));
+  expect(dialog.getByRole('alert').textContent).toContain('永久删除');
+  expect(client.purgePluginConfig).not.toHaveBeenCalled();
+});
+
+it('keeps dependency-only deliveries visible in sync when no provider upgrade is listed', async () => {
+  const data = status('dependency-update-needed');
+  data.dependencyInstallations = [];
+  const client = setup(data);
+  await screen.findByText('Dev Workflow');
+  await click('一键同步');
+  const modal = within(await screen.findByRole('dialog', { name: '一键同步全部插件' }));
+  expect(modal.queryByText('已全部同步')).toBeNull();
+  fireEvent.click(modal.getByRole('button', { name: /待同步范围.*1/, expanded: false }));
+  expect(modal.getByText('仅依赖待更新')).toBeTruthy();
+  expect(modal.queryByText(/→/)).toBeNull();
+  await click('开始同步');
+  expect(client.executeLifecycle.mock.calls[0][0].rebuild).toBeUndefined();
 });

@@ -7,6 +7,7 @@ import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type { ActiveWorkContextRef, CliReceipt, LifecycleData, LifecycleRequest, UiLocale } from '../../types.ts';
 import { runWithConcurrencyLimit } from '../../utils/concurrency.ts';
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
+import { DisclosureSection } from '../lifecycle/OperationDisclosure.js';
 import type { PendingOperationSpec } from '../lifecycle/OperationProgressModal.tsx';
 import { pluginLabel } from './PluginsGridView.tsx';
 import styles from './PluginWorkspacePage.module.css';
@@ -26,7 +27,17 @@ interface Props {
   busy: boolean;
 }
 
-function ResidualJson({ summary, apiClient, activeContext, locale, onClose }: Props & { onClose: () => void }) {
+type InspectionProps = Pick<Props, 'summary' | 'apiClient' | 'activeContext' | 'locale'>;
+
+function InspectConfig(props: InspectionProps) {
+  const [inspect, setInspect] = useState(false);
+  return <>
+    <button type="button" className={styles.link} onClick={() => setInspect(true)}>{getMessages(props.locale).inspectConfig}</button>
+    {inspect && <ResidualJson {...props} onClose={() => setInspect(false)} />}
+  </>;
+}
+
+function ResidualJson({ summary, apiClient, activeContext, locale, onClose }: InspectionProps & { onClose: () => void }) {
   const m = getMessages(locale);
   const { residual, item } = summary;
   const [result, setResult] = useState<{ values: object; incomplete: boolean }>();
@@ -102,7 +113,10 @@ async function cleanResidue(api: ApiClient, summary: PluginSummaryView, activeCo
   return { ...last, result: { ...last.result,
     status: progress && last.result.status !== 'success' ? 'partial' : last.result.status,
     diagnostics: results.flatMap(r => r.diagnostics), nextActions: results.flatMap(r => r.nextActions),
-    data: { ...last.result.data, nodeResults: results.flatMap(r => r.data.nodeResults ?? []),
+    data: { ...last.result.data,
+      rootResults: results.flatMap(r => r.data.rootResults ?? []),
+      skippedBlockedTargets: results.flatMap(r => r.data.skippedBlockedTargets ?? []),
+      nodeResults: results.flatMap(r => r.data.nodeResults ?? []),
       confirmation: { required: true, provided: !!progress, effects: results.flatMap(r => r.data.confirmation?.effects ?? []) } },
   } };
 }
@@ -110,7 +124,6 @@ async function cleanResidue(api: ApiClient, summary: PluginSummaryView, activeCo
 export function PluginActions(props: Props) {
   const { summary, summaries, apiClient, activeContext, project, locale, location, onLocation, onOperation, installNow, busy } = props;
   const { item, displayName, kind, requiredBy, installedAny, installedInUser, installedInProject, cleanup, residual } = summary;
-  const [inspect, setInspect] = useState(false);
   const opened = useRef(false);
   const m = getMessages(locale);
   const ctx = contextRefToQuery(activeContext);
@@ -167,10 +180,11 @@ export function PluginActions(props: Props) {
       disclosedEffects: ['removeOwnedOutput'],
       content: <>
         <p>{m.cleanSafety}</p>
-        {outputList}
+        {residual && <InspectConfig {...props} />}
         {(residual || (cleanup === 'retired-from-source' && installedAny)) &&
           <label className="check-row"><input type="checkbox" checked={erase} onChange={e => clean(e.target.checked)} />{m.eraseResidue}</label>}
-        {erase && <p className={styles.warning}>{m.permanent}</p>}
+        {erase && <p role="alert" className={styles.warning}>{m.permanent}</p>}
+        {outputList}
       </>,
       preview: signal => cleanResidue(apiClient, summary, activeContext, erase, signal),
       execute: (_, signal, progress) => cleanResidue(apiClient, summary, activeContext, erase, signal, progress),
@@ -206,10 +220,10 @@ export function PluginActions(props: Props) {
     }] : []) : []),
   ];
   const paths = outputs.flatMap(({ label, path }) => path ? [{ label, path }] : []);
-  const outputList = <>
-    {outputs.map(({ label }, i) => <p key={i} className={styles.note}>{label}</p>)}
+  const outputList = <DisclosureSection title={m.residualLocations} count={outputs.length}>
+    <ul className={styles.outputs}>{outputs.map(({ label }, i) => <li key={i}>{label}</li>)}</ul>
     {!!paths.length && <PathPopover locale={locale} items={paths} />}
-  </>;
+  </DisclosureSection>;
   if (summary.visualState === 'unknown') return <p className={styles.warning} role="alert">{m.noticeStatusUnknown}</p>;
   return <>
     {cleanup ? <div className={styles.installBar}>
@@ -225,10 +239,11 @@ export function PluginActions(props: Props) {
         {installedInProject && <button type="button" className="btn btn-danger-quiet" disabled={busy} onClick={() => remove('project')}>{m.removeFromProject}</button>}
         {installedInUser && <button type="button" className="btn btn-danger-quiet" disabled={busy} onClick={() => remove('user')}>{m.removeFromUser}</button>}
         {owners && <button type="button" className="btn btn-soft" disabled={busy} onClick={() => install(location)}>{m.singleInstall}</button>}
-        {(summary.hasUpdate || (kind === 'command' && summary.visualState === 'attention')) &&
+        {summary.hasDependencyUpdate && <span className={styles.meta}>{m.dependencyUpdate}</span>}
+        {(summary.hasOwnUpdate || summary.hasDependencyUpdate || (kind === 'command' && summary.visualState === 'attention')) &&
           <button type="button" className="btn btn-soft" disabled={busy} onClick={() => onOperation({
             kind: 'lifecycle', title: m.confirmSyncTitle, summary: title, request: { ...ctx, action: 'sync', plugins: [item.pluginId] },
-          })}>{summary.hasUpdate ? m.actionUpdate : m.actionSync}</button>}
+          })}>{summary.hasOwnUpdate ? m.actionUpdate : m.actionSync}</button>}
       </div>
     </div> : <div className={styles.uninstalled}>
       {summary.inCatalog && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => install('user')}>{m.actionInstall}</button>}
@@ -237,12 +252,12 @@ export function PluginActions(props: Props) {
     {owners && <p className={styles.note}>{m.dependencyLabel.replace('{owners}', owners)}</p>}
     {residual && <div className={styles.residue}>
       <span>{summary.inCatalog ? m.reuseConfig : m.retainedConfig}</span>
-      <button type="button" className={styles.link} onClick={() => setInspect(true)}>{m.inspectConfig}</button>
+      <InspectConfig {...props} />
       <button type="button" className="btn btn-danger-quiet" disabled={busy} onClick={purge}>{m.purge}</button>
     </div>}
     {cleanup && <section className={styles.section}><h2>{m.residueTitle}</h2>
+      <p className={styles.note}>{m.cleanSafety}</p>
       {outputList}
     </section>}
-    {inspect && <ResidualJson {...props} onClose={() => setInspect(false)} />}
   </>;
 }

@@ -1,6 +1,7 @@
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
 
-type Health = 'ready' | 'update-available' | 'damaged' | 'blocked' | 'dependency-affected' | 'not-installed' | 'unknown';
+type Health = 'ready' | 'update-available' | 'dependency-update-needed' | 'damaged' | 'blocked'
+  | 'dependency-affected' | 'not-installed' | 'unknown';
 
 export interface GraphNode {
   id: string;
@@ -15,7 +16,8 @@ function health(summary: PluginSummaryView): Health {
   if (!summary.installedAny && !summary.cleanup) return 'not-installed';
   if (summary.worstSummary === 'damaged' || summary.commandEntry?.state === 'damaged') return 'damaged';
   if (summary.visualState === 'attention') return 'blocked';
-  return summary.hasUpdate ? 'update-available' : 'ready';
+  if (summary.hasOwnUpdate) return 'update-available';
+  return summary.hasDependencyUpdate ? 'dependency-update-needed' : 'ready';
 }
 
 export function abnormal(node: GraphNode): boolean {

@@ -133,7 +133,7 @@ export function ProfileSwitchUpgradePanel({
               </div>
               <div className={styles.modalStatusRight}>
                 <span className={`${styles.agentState} ${styles.agentStateFail} tabular`}>
-                  {blocker.installedVersion && blocker.activeVersion
+                  {blocker.installedVersion && blocker.activeVersion && blocker.installedVersion !== blocker.activeVersion
                     ? `${blocker.installedVersion} → ${blocker.activeVersion}`
                     : renderBlockerCodeLabel(blocker.code)}
                 </span>
@@ -156,6 +156,11 @@ export function ProfileSwitchUpgradePanel({
           <p className={styles.receiptCopy}>{pm.switchUpgradeConfirmDesc}</p>
         </div>
       </div>
+
+      {upgradePlan && upgradePlan.effects.length > 0 ? (
+        <EffectReview locale={locale} effects={upgradePlan.effects} pluginDisplayNames={pluginDisplayNames}
+          disclosed={['upgradePlugin', 'upgradeCommandPackage']} />
+      ) : null}
 
       {upgradePlan && upgradePlan.pluginIds.length > 0 ? (
         <>
@@ -203,11 +208,6 @@ export function ProfileSwitchUpgradePanel({
             ))}
           </div>
         </>
-      ) : null}
-
-      {upgradePlan && upgradePlan.effects.length > 0 ? (
-        <EffectReview locale={locale} effects={upgradePlan.effects} pluginDisplayNames={pluginDisplayNames}
-          disclosed={['upgradePlugin', 'upgradeCommandPackage']} />
       ) : null}
     </>
   );

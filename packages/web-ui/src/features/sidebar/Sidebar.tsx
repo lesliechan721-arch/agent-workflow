@@ -10,7 +10,7 @@ export type NavSection = 'plugins' | 'agents' | 'profiles' | 'sources';
 
 interface SidebarProps {
   cliVersion: string;
-  cliUpdate: Pick<CliUpdate, 'indicator' | 'restart' | 'show'>;
+  cliUpdate: Pick<CliUpdate, 'indicator' | 'dotTone' | 'show'>;
   locale: UiLocale;
   activeNav: NavSection;
   activeContext: ActiveWorkContextRef;
@@ -50,6 +50,7 @@ export function Sidebar({
   onRequestQuit,
 }: SidebarProps): ReactElement {
   const m = getMessages(locale);
+  const versionLabel = [m.cliVersion, 'v' + cliVersion, cliUpdate.indicator].filter(Boolean).join(' · ');
   const [expanded, setExpanded] = useState(false);
 
   const ordered = [
@@ -163,14 +164,10 @@ export function Sidebar({
 
       <div className={styles.sideFooter}>
         <button type="button" className={`${styles.utilBtn} ${styles.version}`} onClick={cliUpdate.show}
-          aria-haspopup="dialog" title={m.cliTitle}
-          aria-label={`${m.cliTitle} · v${cliVersion}${cliUpdate.indicator ? ' · ' + cliUpdate.indicator : ''}`}>
+          aria-haspopup="dialog" title={versionLabel} aria-label={versionLabel}>
           <Icon name="terminal" size="sm" />
           <span>v{cliVersion}</span>
-          {cliUpdate.indicator && <strong className={cliUpdate.restart ? styles.warning : undefined}>
-            <i className={`status-dot ${cliUpdate.restart ? 'status-dot-warn' : 'status-dot-update'}`} />
-            {cliUpdate.indicator}
-          </strong>}
+          {cliUpdate.dotTone && <i className={`status-dot status-dot-${cliUpdate.dotTone}`} aria-hidden="true" />}
         </button>
         <div className={styles.sideUtil}>
           <button

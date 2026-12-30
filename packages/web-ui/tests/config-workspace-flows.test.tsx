@@ -380,6 +380,9 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
       />,
     );
 
+    const input = await screen.findByLabelText('API Endpoint');
+    expect(postPluginConfigSuggestions).not.toHaveBeenCalled();
+    fireEvent.focus(input);
     await screen.findByText(/Loading suggestions/);
     expect(screen.queryByRole('dialog')).toBeNull();
     await waitFor(() => expect(postPluginConfigSuggestions).toHaveBeenCalledTimes(1));
@@ -410,7 +413,8 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
     fireEvent.click(await screen.findByRole('button', { name: '刷新推荐' }));
     expect(postPluginConfigSuggestions).toHaveBeenCalledTimes(2);
     const secondBody = postPluginConfigSuggestions.mock.calls[1]![2] as Record<string, unknown>;
-    expect(secondBody).toEqual(firstBody);
+    expect(secondBody).toEqual({ ...firstBody, refresh: true });
+    expect(postPluginConfigSuggestions.mock.calls[0]![3].aborted).toBe(true);
 
     // Resolve request #2 FIRST with fresh data
     resolveSecond({
@@ -420,7 +424,7 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
         command: 'plugin.config.suggestions',
         status: 'success',
         data: {
-          status: 'ok',
+          kind: 'scalar', status: 'ok',
           items: [
             { title: 'Fresh Endpoint', value: 'https://fresh.example.com', description: 'Long details', recommended: true },
             { title: 'localhost', value: 'localhost', description: 'Local details' },
@@ -444,7 +448,7 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
         command: 'plugin.config.suggestions',
         status: 'success',
         data: {
-          status: 'ok',
+          kind: 'scalar', status: 'ok',
           items: [{ title: 'Stale Endpoint', value: 'https://stale.example.com' }],
         },
         diagnostics: [],
