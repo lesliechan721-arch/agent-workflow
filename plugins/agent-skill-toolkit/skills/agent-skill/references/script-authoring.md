@@ -24,10 +24,10 @@
 
 ## 正文如何接入脚本
 
-在命中分支处写明**脚本相对路径（见 `references/skill-format.md#资源引用`）、调用条件、输入来源与结果用途**，不把完整源码或整段 `--help` 复制进正文。例如：
+在命中分支处写明**脚本相对路径（包内引用相对 Skill 根目录，见 `references/skill-format.md#资源引用`）、调用条件、输入来源与结果用途**，不把完整源码或整段 `--help` 复制进正文。若正文同时调用随包脚本与项目工作区或外部命令，须明确执行目录或统一命令路径基准（Agent Shell 默认在项目工作区根目录运行，不会自动 `cd` 到 Skill 目录）。例如：
 
 ```markdown
-整理用户提供的发票记录时，运行：
+整理用户提供的发票记录时，在 Skill 目录下运行（或按 Skill 实际所在目录补齐路径前缀）：
 `node scripts/merge-invoices.mjs <input-file> --format json`
 按结果中的 `totals` 输出分币种汇总；将 `unresolved` 中的记录交回用户确认。
 ```
