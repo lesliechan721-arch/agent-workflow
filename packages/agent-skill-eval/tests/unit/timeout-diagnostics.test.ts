@@ -148,13 +148,23 @@ it.each([
     initialization({ commands: [] }),
     JSON.stringify({ type: 'system', subtype: 'init', tools: ['Bash'] }),
   ];
-  const cleanup = vi.fn(waitForAbort);
+  const outer = new AbortController();
+  let abortedBeforeCleanup: boolean | undefined;
+  let abortedAfterCleanup: boolean | undefined;
+  const cleanup = vi.fn(async (signal: AbortSignal) => {
+    abortedBeforeCleanup = signal.aborted;
+    outer.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    abortedAfterCleanup = signal.aborted;
+  });
   vi.spyOn(transport, 'connect').mockImplementation(async (_, { signal }) =>
     testPipe(async () => frames.shift() ?? null, () => cleanup(signal!)));
   const result = await structuredSession({
-    schema, root, agent: { driver: 'claude' }, requiredSafety: 'enforced', timeoutMs: 50, prompt,
+    schema, root, agent: { driver: 'claude' }, requiredSafety: 'enforced',
+    timeoutMs: 5000, signal: outer.signal, prompt,
   });
   expect(cleanup).toHaveBeenCalledOnce();
+  expect(abortedBeforeCleanup).toBe(false);
+  expect(abortedAfterCleanup).toBe(true);
   expect(prompt).not.toHaveBeenCalled();
   expect(result).toMatchObject({ status: 'error', code });
 });
