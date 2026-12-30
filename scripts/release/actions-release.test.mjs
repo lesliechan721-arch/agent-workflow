@@ -9,7 +9,7 @@ import { computeBuildInputDigest, computeBuildOutputDigest, computeCliPackageDig
 import {
   CANDIDATE_UPLOAD_STEP_NAME, REQUIRED_CANDIDATE_PLUGIN_JOBS, REQUIRED_CANDIDATE_PREPARE_JOB, REQUIRED_CANDIDATE_SMOKE_JOBS,
 } from './actions-inspection.mjs';
-import { runActionsRelease } from './actions-release.mjs';
+import { parseBatchCliTagMessage, runActionsRelease } from './actions-release.mjs';
 import { archiveCandidate, bytesDigest, extractCandidate, verifyCandidateDirectory } from './candidate-archive.mjs';
 import { captureCommand } from './common.mjs';
 
@@ -23,13 +23,17 @@ const packages = [
 const base = '1.2.3';
 const version = `${base}-beta.7`;
 const tag = `release/cli/v${version}`;
+const catalogVersion = '4.5.6-beta.2';
+const catalogTag = `release/catalog/v${catalogVersion}`;
+const catalogBranch = `release-source/catalog/${catalogVersion}`;
+const completeBatch = ['complete-batch', '--product', 'cli', '--tag', tag];
 
 async function json(file, value) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-async function fixture(t) {
+async function fixture(t, { batch = false } = {}) {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-actions-release-'));
   t.after(() => fs.rm(temporary, { recursive: true, force: true }));
   const repoRoot = path.join(temporary, 'source');
@@ -71,10 +75,19 @@ async function fixture(t) {
     ]),
     '',
   ].join('\n'));
+  if (batch) await json(path.join(repoRoot, 'plugins/marketplace-source.json'), { catalog: { version: catalogVersion } });
   await git(repoRoot, 'add', '.');
   await git(repoRoot, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'source');
   await git(repoRoot, 'remote', 'add', 'origin', remote);
-  await git(repoRoot, '-c', 'tag.gpgsign=false', 'tag', tag);
+  const annotate = (name, message) => git(repoRoot, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'tag.gpgsign=false', 'tag', '--annotate', '--message', message, name);
+  if (batch) {
+    await annotate(tag, `Release batch\n\nAW-Catalog: ${catalogTag}`);
+    await git(repoRoot, 'branch', catalogBranch);
+    await git(repoRoot, 'push', 'origin', `refs/heads/${catalogBranch}`);
+  } else {
+    await git(repoRoot, '-c', 'tag.gpgsign=false', 'tag', tag);
+  }
   await git(repoRoot, 'push', 'origin', 'main', `refs/tags/${tag}`);
   const sourceHead = (await git(repoRoot, 'rev-parse', 'HEAD')).stdout.trim();
   const snapshot = {
@@ -92,7 +105,7 @@ async function fixture(t) {
     await captureCommand('tar', ['-czf', target, '-C', packageRoots[index], 'package']);
     return target;
   };
-  return { temporary, repoRoot, remote, sourceHead, git, snapshot, pack };
+  return { temporary, repoRoot, remote, sourceHead, git, snapshot, pack, annotate };
 }
 
 function publishArgs(archive, digest) {
@@ -147,8 +160,8 @@ test('inspect restores the latest repair archive using the original verified mat
   assert.ok(logs.some((message) => /unavailable/iu.test(message)));
 });
 
-async function preparedFixture(t) {
-  const value = await fixture(t);
+async function preparedFixture(t, options) {
+  const value = await fixture(t, options);
   const { repoRoot, temporary, snapshot, pack } = value;
   const prepared = await runActionsRelease(['prepare', '--product', 'cli', '--tag', tag], {
     repoRoot, env: {}, log() {}, withSnapshot: async (callback) => callback(snapshot),
@@ -459,14 +472,127 @@ test('repair-cli promotes legacy attempt without publicationStarted before remot
   assert.equal(JSON.parse(await fs.readFile(path.join(restored, 'cli/attempted.json'), 'utf8')).publicationStarted, true);
 });
 
+test('batch tag fields are unique, exact and optional only for standalone or historical tags', () => {
+  const association = `AW-CLI: ${tag}`;
+  assert.equal(parseBatchCliTagMessage('Catalog only'), null);
+  assert.deepEqual(parseBatchCliTagMessage(association), { cliTag: tag, cliRunId: undefined });
+  assert.deepEqual(parseBatchCliTagMessage(`Release batch\r\n${association}\r\nAW-CLI-Run: 42\r\n`), { cliTag: tag, cliRunId: '42' });
+  for (const invalid of [
+    `${association}\n${association}`, 'AW-CLI-Run: 42', `${association}\nAW-CLI-Run: 42\nAW-CLI-Run: 42`,
+    'AW-CLI:', `AW-CLI:${tag}`, `AW-CLI: ${catalogTag}`, `${association} `,
+    `${association}\nAW-CLI : ${tag}0`, `${association}\nAW-CLI\t: ${tag}`,
+    `${association}\nAW-CLI-Run : 01`, `${association}\nAW-CLI-Run\t: 42`,
+    ...['', '42', ' 42 ', ' 42\r', '  42', ' 0', ' 01', ' abc', ' 9007199254740992'].map((value) => `${association}\nAW-CLI-Run:${value}`),
+  ]) assert.throws(() => parseBatchCliTagMessage(invalid), /AW-CLI/u, invalid);
+});
+
+test('complete-batch rejects invalid Actions IDs before reading even a source tag', async () => {
+  for (const id of ['0', ' 12', '01', 'abc', '9007199254740992']) {
+    await assert.rejects(runActionsRelease(completeBatch, {
+      repoRoot: path.join(os.tmpdir(), 'no-release-checkout'), env: { GITHUB_RUN_ID: id },
+    }), /GITHUB_RUN_ID/u);
+  }
+});
+
+test('complete-batch rejects an existing link to a longer CLI version or malformed run', async (t) => {
+  for (const [message, pattern] of [
+    [`AW-CLI: ${tag}0`, /conflicts/u],
+    [`AW-CLI: ${tag}\nAW-CLI-Run: 01`, /AW-CLI-Run/u],
+    [`AW-CLI: ${tag}\nAW-CLI-Run : 01`, /Invalid AW-CLI-Run/u],
+    [`AW-CLI: ${tag}\nAW-CLI : ${tag}0`, /Invalid AW-CLI/u],
+  ]) {
+    const { repoRoot, git, annotate } = await fixture(t, { batch: true });
+    await annotate(`cli-v${version}`, 'CLI complete');
+    await annotate(catalogTag, message);
+    await git(repoRoot, 'push', 'origin', `refs/tags/cli-v${version}`, `refs/tags/${catalogTag}`);
+    await assert.rejects(runActionsRelease(completeBatch, { repoRoot, env: {} }), pattern);
+  }
+});
+
+test('complete-batch records the trusted run used by inspect and Catalog recovery skips CLI discovery', async (t) => {
+  const { repoRoot, git, annotate, sourceHead } = await fixture(t, { batch: true });
+  await annotate(`cli-v${version}`, 'CLI complete');
+  await git(repoRoot, 'push', 'origin', `refs/tags/cli-v${version}`);
+  await runActionsRelease(completeBatch, { repoRoot, env: { GITHUB_RUN_ID: '503' } });
+  await runActionsRelease(completeBatch, { repoRoot, env: { GITHUB_RUN_ID: '505' } });
+  const message = (await git(repoRoot, 'for-each-ref', '--format=%(contents)', `refs/tags/${catalogTag}`)).stdout;
+  assert.equal(message.trim(), `Release batch\n\nAW-CLI: ${tag}\nAW-CLI-Run: 503`);
+  for (const saved of [false, true]) {
+    const requests = [];
+    const logs = [];
+    const result = await runActionsRelease(['inspect', '--product', 'catalog', '--tag', catalogTag], {
+      repoRoot, log: (line) => logs.push(line), missingArtifactRetryDelaysMs: [],
+      env: { GITHUB_REPOSITORY: 'owner/repo', GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ID: '504', GITHUB_RUN_ATTEMPT: '1' },
+      githubRequest: async (endpoint) => {
+        requests.push(endpoint);
+        const push = { event: 'push', head_repository: { full_name: 'owner/repo' }, head_sha: sourceHead };
+        if (endpoint.includes('/workflows/')) {
+          return Response.json({ workflow_runs: endpoint.includes('release-catalog.yml') && endpoint.includes('event=push')
+            ? [{ ...push, id: 504, head_branch: catalogTag, run_attempt: 1 }] : [] });
+        }
+        if (endpoint.endsWith('/runs/503')) return Response.json({ ...push, id: 503, head_branch: tag, path: '.github/workflows/release-cli.yml' });
+        const cli = endpoint.includes('/runs/503/artifacts');
+        assert.ok(cli || endpoint.includes('/runs/504/artifacts'), endpoint);
+        return Response.json({ artifacts: cli || saved ? [{
+          id: cli ? 901 : 902, name: cli ? `candidate-cli-${version}` : `candidate-catalog-${catalogVersion}`,
+          expired: false, workflow_run: { head_sha: sourceHead },
+        }] : [] });
+      },
+      readArtifactDigest: async () => `sha256:${'e'.repeat(64)}`,
+    });
+    assert.equal(JSON.parse(logs[0]).product, 'catalog');
+    if (saved) {
+      assert.equal(result.recovery_artifact, '902');
+      assert.equal(result.cli_recovery_artifact, undefined);
+      assert.ok(!requests.some((url) => url.includes('release-cli.yml') || url.includes('/runs/503')));
+    } else {
+      assert.equal(result.cli_recovery_run, '503');
+      assert.equal(result.cli_recovery_artifact, '901');
+      assert.ok(logs.some((line) => line.includes(tag) && line.includes('run=503') && line.includes('artifact=901') && line.includes('archive=candidate.tar')));
+    }
+  }
+});
+
+test('Catalog prepare verifies the linked completion and consumes the downloaded five packages without Actions queries', async (t) => {
+  const { repoRoot, remote, sourceHead, git, annotate, archive, prepared } = await preparedFixture(t, { batch: true });
+  await annotate(catalogTag, `Release batch\n\nAW-CLI: ${tag}\nAW-CLI-Run: 503`);
+  const requests = [];
+  const prepare = (...args) => runActionsRelease(['prepare', '--product', 'catalog', '--tag', catalogTag, ...args], {
+    repoRoot, remoteUrl: remote, log() {}, env: { GITHUB_REPOSITORY: 'owner/repo' },
+    githubRequest: async (endpoint) => { requests.push(endpoint); assert.fail(endpoint); },
+    installCandidatePackages: async (_root, manifest) => {
+      assert.equal(manifest.toolchain.candidateHead, sourceHead);
+      assert.equal(manifest.toolchain.version, version);
+      assert.equal(manifest.files.length, 5);
+    },
+    loadToolchainCapabilities: async () => ({
+      IMPLEMENTED_AW_CAPABILITIES: ['aw.catalog-publication.v2', 'aw.catalog-snapshot.v7', 'aw.catalog-shared-platform-bundle.v1', 'aw.catalog-authoring.v2'],
+    }),
+    catalogPublicationService: {
+      readCatalogPublicationPluginHistory: async () => [],
+      prepareCatalogPublicationPlan: async () => {
+        const plan = { sourceHead, catalogVersion, channel: 'beta', planDigest: `sha256:${'b'.repeat(64)}` };
+        await json(path.join(repoRoot, '.aw/publish', catalogVersion, 'journal.json'), { descriptor: plan, planDigest: plan.planDigest });
+        return plan;
+      },
+    },
+  });
+  const inputs = ['--cli-archive', archive, '--cli-digest', prepared.bundle_digest];
+  await assert.rejects(prepare(...inputs), /completed CLI publication/u);
+  await annotate(`cli-v${version}`, 'CLI complete');
+  await git(repoRoot, 'push', 'origin', `refs/tags/cli-v${version}`);
+  await assert.rejects(prepare('--cli-archive', archive), /explicit CLI candidate/u);
+  await assert.rejects(prepare('--cli-digest', prepared.bundle_digest), /explicit CLI candidate/u);
+  await assert.rejects(prepare('--cli-archive', archive, '--cli-digest', `sha256:${'0'.repeat(64)}`), /digest/u);
+  assert.equal((await prepare(...inputs)).version, catalogVersion);
+  assert.deepEqual(requests, []);
+});
+
 // Test Value Gate: a deferred Catalog source tag must not trigger publication
 // until the exact same-batch CLI completion tag exists, without waiting for npm.
 test('same-batch Catalog starts only after the exact CLI has completed', async (t) => {
   const value = await fixture(t);
   const { repoRoot, git, sourceHead } = value;
-  const catalogVersion = '4.5.6-beta.2';
-  const catalogTag = `release/catalog/v${catalogVersion}`;
-  const catalogBranch = `release-source/catalog/${catalogVersion}`;
   await json(path.join(repoRoot, 'plugins/marketplace-source.json'), { catalog: { version: catalogVersion } });
   await git(repoRoot, 'add', '.');
   await git(repoRoot, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'Catalog source');
@@ -476,16 +602,17 @@ test('same-batch Catalog starts only after the exact CLI has completed', async (
   await git(repoRoot, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'tag.gpgsign=false', 'tag', '-a', '-m', `Release batch\n\nAW-Catalog: ${catalogTag}`, tag);
   await git(repoRoot, 'branch', catalogBranch);
   await git(repoRoot, 'push', 'origin', 'main', `refs/tags/${tag}`, `refs/heads/${catalogBranch}`);
-  const options = { repoRoot, log() {}, readPackageVersions: async () => { throw new Error('npm metadata unavailable'); } };
-  await assert.rejects(runActionsRelease(['complete-batch', '--product', 'cli', '--tag', tag], options), /must complete/u);
+  const options = { repoRoot, env: {}, log() {}, readPackageVersions: async () => { throw new Error('npm metadata unavailable'); } };
+  await assert.rejects(runActionsRelease(completeBatch, options), /must complete/u);
   assert.equal((await git(repoRoot, 'ls-remote', 'origin', `refs/tags/${catalogTag}`)).stdout.trim(), '');
   await git(repoRoot, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'tag.gpgsign=false', 'tag', '-a', '-m', 'CLI complete', `cli-v${version}`, head);
   await git(repoRoot, 'push', 'origin', `refs/tags/cli-v${version}`);
-  await runActionsRelease(['complete-batch', '--product', 'cli', '--tag', tag], options);
+  await runActionsRelease(completeBatch, options);
   const created = (await git(repoRoot, 'ls-remote', 'origin', `refs/tags/${catalogTag}^{}`)).stdout;
   assert.equal(created.trim(), `${head}\trefs/tags/${catalogTag}^{}`);
   assert.notEqual(head, sourceHead);
-  assert.match((await git(repoRoot, 'for-each-ref', '--format=%(contents)', `refs/tags/${catalogTag}`)).stdout, new RegExp(`AW-CLI: ${tag}`));
+  const message = (await git(repoRoot, 'for-each-ref', '--format=%(contents)', `refs/tags/${catalogTag}`)).stdout;
+  assert.equal(message.trim(), `Release batch\n\nAW-CLI: ${tag}`);
 
   // End-to-end regression for Run 50429802769: Catalog inspect on attempt 2 after
   // a pre-upload prepare failure allows fresh prepare and recovers a transient
@@ -519,9 +646,11 @@ test('same-batch Catalog starts only after the exact CLI has completed', async (
   const outputFile = path.join(value.temporary, 'catalog-retry-output');
   await fs.writeFile(outputFile, '');
   const catalogQueries = [];
+  let cliLists = 0;
+  const logs = [];
   const inspect = (cliRuns) => runActionsRelease(['inspect', '--product', 'catalog', '--tag', catalogTag], {
     repoRoot,
-    log() {},
+    log: (line) => logs.push(line),
     gitRetryDelaysMs: [0, 0],
     sleep: async () => {},
     env: {
@@ -547,7 +676,7 @@ test('same-batch Catalog starts only after the exact CLI has completed', async (
         if (endpoint.includes('/runs/504/artifacts')) return { artifacts: [] };
         if (endpoint.includes('/runs/503/artifacts')) return { artifacts: [cliArtifact] };
         if (endpoint.includes('release-catalog.yml') && endpoint.includes('event=push')) return { workflow_runs: [catalogRun] };
-        if (endpoint.includes('release-cli.yml') && endpoint.includes('event=push')) return { workflow_runs: cliRuns };
+        if (endpoint.includes('release-cli.yml') && endpoint.includes('event=push')) return { workflow_runs: ++cliLists === 1 ? [] : cliRuns };
         return { workflow_runs: [] };
       },
     }),
@@ -562,18 +691,21 @@ test('same-batch Catalog starts only after the exact CLI has completed', async (
   assert.equal(inspectResult.cli_recovery_artifact, '901');
   assert.equal(inspectResult.cli_recovery_run, '503');
   assert.equal(cliLsRemoteCalls, 2);
+  assert.equal(cliLists, 2);
 
   // The Catalog run can prepare again, but it cannot supply the CLI's history.
   catalogQueries.length = 0;
+  logs.length = 0;
   const previousOutput = await fs.readFile(outputFile, 'utf8');
   await assert.rejects(inspect([]), /no complete recovery artifact/u);
+  assert.ok(logs.some((line) => line.startsWith('{') && JSON.parse(line).product === 'catalog'));
   assert.equal(catalogQueries.filter((url) => url.includes('/jobs')).length, 1);
   assert.equal(catalogQueries.filter((url) => url.includes('/artifacts')).length, 1);
   assert.equal(await fs.readFile(outputFile, 'utf8'), previousOutput);
 
   // complete-batch also retries transient read-only git fetch/ls-remote failures.
   let fetchFlakes = 0;
-  await runActionsRelease(['complete-batch', '--product', 'cli', '--tag', tag], {
+  await runActionsRelease(completeBatch, {
     repoRoot,
     log() {},
     gitRetryDelaysMs: [0, 0],

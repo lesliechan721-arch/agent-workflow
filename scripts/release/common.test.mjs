@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   assertProductDependencies,
   captureCommand,
   CLI_RELEASE_PACKAGES,
+  isDirectReleaseEntry,
   isTransientGitNetworkFailure,
   redactReleaseDiagnostic,
   RELEASE_GIT_READ_TIMEOUT_MS,
@@ -415,4 +417,214 @@ test('runReadOnlyReleaseGit retries only transient network failures within timeo
   );
   assert.equal(deadlineCalls, 2);
   assert.deepEqual(deadlineTimeouts, [50, 5]);
+});
+
+test('release CLI scripts execute instead of exiting silently when invoked through symlinks and stay inert when imported', (t) => {
+  const releaseDir = path.dirname(fileURLToPath(import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-release-entry-symlink-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const linkedReleaseDir = path.join(dir, 'linked-release');
+  fs.symlinkSync(releaseDir, linkedReleaseDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const cases = [
+    ['actions-release.mjs', ['--invalid-entry-probe'], /Expected beta, source, inspect, prepare, unpack, or publish\./u],
+    ['candidate-smoke.mjs', ['--invalid-entry-probe'], /Invalid candidate smoke argument/u],
+    ['install-local-tarball.mjs', ['1', '2', '3', '4', '5', '6'], /Too many arguments/u],
+    ['pack-cli.mjs', ['--invalid-entry-probe'], /Unknown argument/u],
+    ['release.mjs', ['--invalid-entry-probe'], /Release channel must be/u],
+  ];
+
+  for (const [scriptName, args, expectedError] of cases) {
+    const linkedPath = path.join(linkedReleaseDir, scriptName);
+    const result = spawnSync(process.execPath, [linkedPath, ...args], { encoding: 'utf8' });
+    assert.equal(result.error, undefined, `${scriptName}: spawn failed`);
+    assert.equal(result.status, 1, `${scriptName}: expected exit 1 through symlinked dir, got ${result.status} (stderr=${JSON.stringify(result.stderr)})`);
+    assert.match(result.stderr, expectedError, `${scriptName}: expected CLI validation error through symlinked dir`);
+  }
+
+  if (process.platform !== 'win32') {
+    const renamedLink = path.join(dir, 'renamed-actions-entry.mjs');
+    fs.symlinkSync(path.join(releaseDir, 'actions-release.mjs'), renamedLink);
+    const direct = spawnSync(process.execPath, [renamedLink, '--invalid-entry-probe'], { encoding: 'utf8' });
+    assert.equal(direct.error, undefined);
+    assert.equal(direct.status, 1, `expected exit 1 through renamed file symlink, got ${direct.status}`);
+    assert.match(direct.stderr, /Expected beta, source, inspect, prepare, unpack, or publish\./u);
+  }
+
+  const importer = path.join(dir, 'importer.mjs');
+  fs.writeFileSync(importer, [
+    ...cases.map(([scriptName]) => `import ${JSON.stringify(pathToFileURL(path.join(linkedReleaseDir, scriptName)).href)};`),
+    `console.log('IMPORTED_OK');`,
+  ].join('\n'));
+  const imported = spawnSync(process.execPath, [importer, '--invalid-entry-probe'], { encoding: 'utf8' });
+  assert.equal(imported.error, undefined);
+  assert.equal(imported.status, 0, `expected inert import exit 0, got ${imported.status} (stderr=${JSON.stringify(imported.stderr)})`);
+  assert.equal(imported.stdout.trim(), 'IMPORTED_OK');
+  assert.equal(imported.stderr, '');
+
+  for (const [label, target] of [
+    ['real path', path.join(releaseDir, 'actions-release.mjs')],
+    ['symlinked dir path', path.join(linkedReleaseDir, 'actions-release.mjs')],
+    ['file URL', pathToFileURL(path.join(linkedReleaseDir, 'actions-release.mjs')).href],
+    ...(process.platform !== 'win32' ? [['renamed file symlink', path.join(dir, 'renamed-actions-entry.mjs')]] : []),
+  ]) {
+    const evalImported = spawnSync(
+      process.execPath,
+      [
+        '-e', `import(process.argv[1].startsWith('file:')
+          ? process.argv[1]
+          : require('node:url').pathToFileURL(process.argv[1]).href
+        ).then(() => console.log("EVAL_IMPORT_OK"))`, target, '--invalid-entry-probe',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(evalImported.error, undefined, `eval import (${label}): spawn failed`);
+    assert.equal(evalImported.status, 0, `eval import (${label}): expected exit 0, got ${evalImported.status} (stderr=${JSON.stringify(evalImported.stderr)})`);
+    assert.equal(evalImported.stdout.trim(), 'EVAL_IMPORT_OK', `eval import (${label}): expected clean stdout`);
+    assert.equal(evalImported.stderr, '', `eval import (${label}): expected empty stderr`);
+  }
+});
+
+test('isDirectReleaseEntry honors import.meta.main, blocks eval fallback, normalizes POSIX/Win32 symlinks, and rejects mismatched targets', () => {
+  let realpathCalls = 0;
+  const countingRealpath = (target) => {
+    realpathCalls += 1;
+    return target;
+  };
+  assert.equal(isDirectReleaseEntry({ url: 'file:///repo/scripts/release/actions-release.mjs', main: true }, { argv1: '/unrelated.mjs', realpathSync: countingRealpath }), true);
+  assert.equal(isDirectReleaseEntry({ url: 'file:///repo/scripts/release/actions-release.mjs', main: false }, { argv1: '/repo/scripts/release/actions-release.mjs', realpathSync: countingRealpath }), false);
+  assert.equal(isDirectReleaseEntry({ url: 'file:///repo/scripts/release/actions-release.mjs' }, { argv1: '/repo/scripts/release/actions-release.mjs', execArgv: ['-e', 'import(process.argv[1])'], pathApi: path.posix, realpathSync: countingRealpath }), false);
+  assert.equal(isDirectReleaseEntry({ url: 'file:///repo/scripts/release/actions-release.mjs' }, { argv1: '/repo/scripts/release/actions-release.mjs', execArgv: ['--eval=import(process.argv[1])'], pathApi: path.posix, realpathSync: countingRealpath }), false);
+  assert.equal(isDirectReleaseEntry({ url: 'file:///repo/scripts/release/actions-release.mjs' }, { argv1: '/repo/scripts/release/actions-release.mjs', execArgv: ['-r', './preload.cjs', '-pe', 'import(process.argv[1])'], pathApi: path.posix, realpathSync: countingRealpath }), false);
+  assert.equal(isDirectReleaseEntry({ url: 'file:///repo/scripts/release/actions-release.mjs' }, { argv1: '/repo/scripts/release/actions-release.mjs', execArgv: ['--print', 'import(process.argv[1])'], pathApi: path.posix, realpathSync: countingRealpath }), false);
+  assert.equal(isDirectReleaseEntry('file:///repo/scripts/release/actions-release.mjs', { argv1: undefined, execArgv: [], pathApi: path.posix, realpathSync: countingRealpath }), false);
+  assert.equal(isDirectReleaseEntry('file:///repo/scripts/release/actions-release.mjs', { argv1: '', execArgv: [], pathApi: path.posix, realpathSync: countingRealpath }), false);
+  assert.equal(isDirectReleaseEntry('file:///repo/scripts/release/actions-release.mjs', { argv1: null, execArgv: [], pathApi: path.posix, realpathSync: countingRealpath }), false);
+  assert.equal(realpathCalls, 0);
+
+  // Value-taking execArgv flag with value '-e' must not falsely classify direct execution as eval
+  assert.equal(
+    isDirectReleaseEntry(
+      { url: 'file:///repo/scripts/release/actions-release.mjs' },
+      { argv1: '/repo/scripts/release/actions-release.mjs', execArgv: ['-r', '-e'], pathApi: path.posix, realpathSync: (target) => target },
+    ),
+    true,
+  );
+
+  // POSIX symlinked root (e.g. macOS /var -> /private/var)
+  const posixRealpath = (target) => (target.startsWith('/var/') ? `/private${target}` : target);
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///private/var/repo/scripts/release/actions-release.mjs',
+      { argv1: '/var/repo/scripts/release/actions-release.mjs', execArgv: [], pathApi: path.posix, realpathSync: posixRealpath },
+    ),
+    true,
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///private/var/repo/scripts/release/actions-release.mjs',
+      { argv1: '/var/repo/scripts/release/release.mjs', execArgv: [], pathApi: path.posix, realpathSync: posixRealpath },
+    ),
+    false,
+  );
+
+  // Windows junction, canonical drive casing, cross-drive, UNC, and ..foo sibling directory via realpathSync.native
+  const winNativeMap = new Map([
+    ['C:\\repo\\scripts\\release\\actions-release.mjs', 'C:\\repo\\scripts\\release\\actions-release.mjs'],
+    ['C:\\junction\\actions-release.mjs', 'C:\\repo\\scripts\\release\\actions-release.mjs'],
+    ['c:\\repo\\scripts\\release\\actions-release.mjs', 'C:\\repo\\scripts\\release\\actions-release.mjs'],
+    ['D:\\repo\\scripts\\release\\actions-release.mjs', 'D:\\repo\\scripts\\release\\actions-release.mjs'],
+    ['C:\\repo\\..foo\\actions-release.mjs', 'C:\\repo\\..foo\\actions-release.mjs'],
+    ['\\\\server\\share\\scripts\\release\\actions-release.mjs', '\\\\server\\share\\scripts\\release\\actions-release.mjs'],
+    ['C:\\junction\\other.mjs', 'C:\\repo\\scripts\\release\\other.mjs'],
+  ]);
+  const winRealpath = Object.assign(
+    () => { throw new Error('expected native realpath'); },
+    { native: (target) => {
+      if (!winNativeMap.has(target)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return winNativeMap.get(target);
+    } },
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///C:/repo/scripts/release/actions-release.mjs',
+      { argv1: 'C:\\junction\\actions-release.mjs', execArgv: [], pathApi: path.win32, realpathSync: winRealpath },
+    ),
+    true,
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///C:/repo/scripts/release/actions-release.mjs',
+      { argv1: 'c:\\repo\\scripts\\release\\actions-release.mjs', execArgv: [], pathApi: path.win32, realpathSync: winRealpath },
+    ),
+    true,
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///C:/repo/scripts/release/actions-release.mjs',
+      { argv1: 'D:\\repo\\scripts\\release\\actions-release.mjs', execArgv: [], pathApi: path.win32, realpathSync: winRealpath },
+    ),
+    false,
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///C:/repo/..foo/actions-release.mjs',
+      { argv1: 'C:\\repo\\..foo\\actions-release.mjs', execArgv: [], pathApi: path.win32, realpathSync: winRealpath },
+    ),
+    true,
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file://server/share/scripts/release/actions-release.mjs',
+      { argv1: '\\\\server\\share\\scripts\\release\\actions-release.mjs', execArgv: [], pathApi: path.win32, realpathSync: winRealpath },
+    ),
+    true,
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///C:/repo/scripts/release/actions-release.mjs',
+      { argv1: 'C:\\junction\\other.mjs', execArgv: [], pathApi: path.win32, realpathSync: winRealpath },
+    ),
+    false,
+  );
+
+  // Native realpath failure falls back to JS realpathSync; broken symlink falls back to lexical path and returns false
+  const fallbackRealpath = Object.assign(
+    (target) => {
+      if (target === '/tmp/broken-link.mjs') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return target.replace(/^\/link\//u, '/real/');
+    },
+    { native: () => { throw Object.assign(new Error('ENOTSUP'), { code: 'ENOTSUP' }); } },
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///real/scripts/release/release.mjs',
+      { argv1: '/link/scripts/release/release.mjs', execArgv: [], pathApi: path.posix, realpathSync: fallbackRealpath },
+    ),
+    true,
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///real/scripts/release/release.mjs',
+      { argv1: '/tmp/broken-link.mjs', execArgv: [], pathApi: path.posix, realpathSync: fallbackRealpath },
+    ),
+    false,
+  );
+
+  // When realpath throws for both paths, identical lexical paths still match while distinct paths do not
+  const failingRealpath = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///repo/scripts/release/pack-cli.mjs',
+      { argv1: '/repo/scripts/release/../release/pack-cli.mjs', execArgv: [], pathApi: path.posix, realpathSync: failingRealpath },
+    ),
+    true,
+  );
+  assert.equal(
+    isDirectReleaseEntry(
+      'file:///repo/scripts/release/pack-cli.mjs',
+      { argv1: '/repo/scripts/release/other.mjs', execArgv: [], pathApi: path.posix, realpathSync: failingRealpath },
+    ),
+    false,
+  );
 });

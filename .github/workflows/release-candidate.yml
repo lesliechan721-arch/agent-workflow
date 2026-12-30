@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   inspection:
+    if: inputs.product == 'cli'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -65,7 +66,7 @@ jobs:
 
   prepare:
     needs: [inspection, native]
-    if: always() && needs.inspection.result == 'success' && (needs.native.result == 'success' || needs.native.result == 'skipped')
+    if: ${{ !cancelled() && (needs.inspection.result == 'success' || (inputs.product != 'cli' && needs.inspection.result == 'skipped')) && (needs.native.result == 'success' || needs.native.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:

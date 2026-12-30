@@ -1,9 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import {
   assertPublicPackageVersions,
+  isDirectReleaseEntry,
   packCli,
   packCore,
   packEval,
@@ -105,9 +105,6 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-const currentEntryPath = fileURLToPath(import.meta.url);
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;
-
-if (invokedPath === currentEntryPath) {
+if (isDirectReleaseEntry(import.meta)) {
   await main();
 }

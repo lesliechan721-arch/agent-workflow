@@ -13,6 +13,7 @@ import {
 } from './common.mjs';
 
 const GITHUB_REQUEST_TIMEOUT_MS = 45_000;
+const DEFAULT_MISSING_ARTIFACT_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
 const TRANSIENT_FETCH_NETWORK_FAILURE =
   /fetch failed|socket hang up|econnreset|etimedout|eai_again|enotfound|epipe|econnrefused|und_err_|ssl|tls|timed out/iu;
 
@@ -182,6 +183,17 @@ function candidateArtifactKind(artifact, candidate, run) {
   return null;
 }
 
+function hasExactRunId(run, expectedId) {
+  return (typeof run?.id === 'number' || typeof run?.id === 'string') && String(run.id) === expectedId;
+}
+
+function matchesReleaseRun(run, candidate, repo) {
+  return run?.head_repository?.full_name === repo && (
+    (run.event === 'push' && run.head_sha === candidate.candidateHead && run.head_branch === candidate.tag)
+    || (run.event === 'workflow_dispatch' && run.head_branch === 'main')
+  );
+}
+
 export async function releaseRuns(candidate, options = {}) {
   const repo = repository(options);
   const endpoint = `/repos/${repo}/actions/workflows/release-${candidate.product}.yml/runs`;
@@ -189,14 +201,14 @@ export async function releaseRuns(candidate, options = {}) {
     pages(`${endpoint}?head_sha=${candidate.candidateHead}&event=push`, 'workflow_runs', options),
     pages(`${endpoint}?branch=main&event=workflow_dispatch`, 'workflow_runs', options),
   ]);
-  const runs = pushes.filter((run) => run.event === 'push' && run.head_sha === candidate.candidateHead
-    && run.head_branch === candidate.tag && run.head_repository?.full_name === repo);
+  const runs = pushes.filter((run) => run.event === 'push' && matchesReleaseRun(run, candidate, repo));
   for (const run of dispatches) {
-    if (run.event !== 'workflow_dispatch' || run.head_branch !== 'main' || run.head_repository?.full_name !== repo) continue;
+    if (run.event !== 'workflow_dispatch' || !matchesReleaseRun(run, candidate, repo)) continue;
     // A repair run's event SHA is main, even though its jobs check out C.
     // Its exact candidate artifact associates that trusted run with this version.
-    const artifacts = await pages(`/repos/${repo}/actions/runs/${run.id}/artifacts`, 'artifacts', options);
-    if (artifacts.some((artifact) => ['final', 'write-intent', 'unverified'].includes(candidateArtifactKind(artifact, candidate, run)))) {
+    const artifacts = await runArtifacts(run, options);
+    if ((typeof options.knownRunId === 'string' && hasExactRunId(run, options.knownRunId))
+      || artifacts.some((artifact) => ['final', 'write-intent', 'unverified'].includes(candidateArtifactKind(artifact, candidate, run)))) {
       runs.push({ ...run, candidateArtifacts: artifacts });
     }
   }
@@ -249,40 +261,48 @@ function prepareJobNeverUploadedCandidate(job) {
     && ['skipped', 'failure', 'cancelled'].includes(uploadSteps[0].conclusion);
 }
 
-function attemptNeverCommittedCandidate(jobs) {
-  if (!Array.isArray(jobs) || jobs.length === 0) return false;
-  if (!jobs.every((job) => job.status === 'completed')) return false;
+function attemptBlockReason(jobs) {
+  if (jobs.length === 0) return 'no-jobs';
+  if (!jobs.every((job) => job.status === 'completed')) return 'incomplete-jobs';
   const publishJobs = jobs.filter((job) => /publish/iu.test(job.name));
-  if (publishJobs.length === 0 || publishJobs.some(publishJobEnteredPublication)) return false;
+  if (publishJobs.length === 0) return 'publish-missing';
+  if (publishJobs.some(publishJobEnteredPublication)) return 'publish-entered';
   const prepareJobs = jobs.filter((job) => job.name === REQUIRED_CANDIDATE_PREPARE_JOB);
-  if (prepareJobs.length === 0 || !prepareJobs.every(prepareJobNeverUploadedCandidate)) return false;
-  return true;
+  if (prepareJobs.length === 0) return 'prepare-missing';
+  if (!prepareJobs.every(prepareJobNeverUploadedCandidate)) return 'prepare-not-pre-upload';
+  return null;
 }
 
-export async function findRecoveryArtifact(candidate, options = {}) {
+async function discoverRecoveryArtifact(candidate, options, current, knownRunId) {
   const env = options.env ?? process.env;
-  const current = options.requireExisting ? null : {
-    attempt: publicationAttempt(env.GITHUB_RUN_ATTEMPT, 'GITHUB_RUN_ATTEMPT'),
-    id: String(publicationAttempt(env.GITHUB_RUN_ID, 'GITHUB_RUN_ID')),
-  };
-  const runs = options.runs ?? await releaseRuns(candidate, options);
+  const listed = options.runs ?? await releaseRuns(candidate, knownRunId ? { ...options, knownRunId } : options);
+  const runs = new Map(listed.map((run) => [String(run.id), run]));
+  if (knownRunId && !runs.has(knownRunId)) {
+    const repo = repository(options);
+    const run = await githubRequest(`/repos/${repo}/actions/runs/${knownRunId}`, options, (response) => response.json());
+    if (!hasExactRunId(run, knownRunId) || run.path !== `.github/workflows/release-${candidate.product}.yml`
+      || !matchesReleaseRun(run, candidate, repo)) {
+      throw new Error(`Associated ${candidate.product} run ${knownRunId} does not match ${candidate.tag}.`);
+    }
+    runs.set(knownRunId, run);
+  }
   const retryingPush = current?.attempt > 1 && env.GITHUB_EVENT_NAME === 'push';
   // The workflow list can lag behind the current push. Its final archive may
   // supersede an older run's candidate, even when the final has expired.
-  const runsToInspect = retryingPush && !runs.some((run) => String(run.id) === current.id)
-    ? [...runs, { id: current.id, head_sha: candidate.candidateHead }]
-    : runs;
+  if (retryingPush && !runs.has(current.id)) runs.set(current.id, { id: current.id, head_sha: candidate.candidateHead });
   const artifacts = [];
-  let preparationBlocked = false;
-  for (const run of runsToInspect) {
-    if (String(run.id) !== current?.id) {
-      preparationBlocked = true;
-    } else if (run.run_attempt !== undefined && publicationAttempt(run.run_attempt, 'run_attempt') > current.attempt) {
+  let artifactCount = 0;
+  let writeIntentCount = 0;
+  let unverifiedCount = 0;
+  for (const [id, run] of runs) {
+    if (id === current?.id && run.run_attempt !== undefined && publicationAttempt(run.run_attempt, 'run_attempt') > current.attempt) {
       throw new Error('GITHUB_RUN_ATTEMPT is older than the current Actions run. Inspect the latest attempt.');
     }
     for (const artifact of await runArtifacts(run, options)) {
+      artifactCount++;
       const kind = candidateArtifactKind(artifact, candidate, run);
-      if (kind === 'write-intent' || kind === 'unverified') preparationBlocked = true;
+      if (kind === 'write-intent') writeIntentCount++;
+      if (kind === 'unverified') unverifiedCount++;
       if (kind === 'initial' || kind === 'final') {
         artifacts.push({ ...artifact, runId: run.id, final: kind === 'final' });
       }
@@ -293,25 +313,64 @@ export async function findRecoveryArtifact(candidate, options = {}) {
   const selected = artifacts[0];
   if (selected) {
     if (selected.expired) throw new Error('The exact candidate artifact expired. Publish a new version.');
-    const digest = await (options.readArtifactDigest ?? archiveDigest)(selected, options);
-    return { recovery_run: String(selected.runId), recovery_artifact: String(selected.id), recovery_digest: digest, recovery_final: String(selected.final), recovery_archive: selected.final ? 'final.tar' : 'candidate.tar' };
+    return selected;
   }
-  if (!current || preparationBlocked || env.GITHUB_EVENT_NAME === 'workflow_dispatch' || (current.attempt > 1 && !retryingPush)) {
-    throw new Error('A previous candidate run has no complete recovery artifact. Publish a new version.');
+  function missing(reason) {
+    const diagnostic = [
+      `runs=${[...runs.keys()].join(',') || 'none'}`,
+      knownRunId && `knownRunId=${knownRunId}`,
+      `artifacts=${artifactCount}`,
+      writeIntentCount && `writeIntent=${writeIntentCount}`,
+      unverifiedCount && `unverified=${unverifiedCount}`,
+      `reason=${reason}`,
+    ].filter(Boolean).join(' ');
+    return Object.assign(new Error(
+      `A previous ${candidate.product} candidate run (${candidate.tag}) has no complete recovery artifact (${diagnostic}). Publish a new version.`,
+    ), { diagnostic });
   }
+  if (unverifiedCount) throw missing('unverified-artifact');
+  if (!current) throw Object.assign(missing('required-existing-missing'), { code: 'recoveryArtifactNotYetVisible' });
+  if (writeIntentCount || [...runs.keys()].some((id) => id !== current.id)) throw missing('preparation-blocked');
+  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') throw missing('workflow-dispatch-missing');
+  if (current.attempt > 1 && !retryingPush) throw missing('non-push-retry');
   if (retryingPush) {
     const repo = repository(options);
     for (let attempt = 1; attempt < current.attempt; attempt += 1) {
       const jobs = await pages(`/repos/${repo}/actions/runs/${current.id}/attempts/${attempt}/jobs`, 'jobs', options);
-      if (!attemptNeverCommittedCandidate(jobs)) {
-        throw new Error('A previous candidate run has no complete recovery artifact. Publish a new version.');
-      }
+      const reason = attemptBlockReason(jobs);
+      if (reason) throw missing(`prior-attempt-${attempt}-${reason}`);
     }
     (options.log ?? console.warn)(
       `Run ${current.id} attempt ${current.attempt}: earlier attempts failed before committing a recovery artifact; allowing fresh candidate preparation.`,
     );
   }
-  return { recovery_run: '', recovery_artifact: '', recovery_digest: '', recovery_final: 'false', recovery_archive: 'candidate.tar' };
+  return null;
+}
+
+export async function findRecoveryArtifact(candidate, options = {}) {
+  const env = options.env ?? process.env;
+  const knownRunId = options.knownRunId === undefined || options.knownRunId === ''
+    ? undefined : String(publicationAttempt(options.knownRunId, 'knownRunId'));
+  const current = options.requireExisting === true ? null : {
+    attempt: publicationAttempt(env.GITHUB_RUN_ATTEMPT, 'GITHUB_RUN_ATTEMPT'),
+    id: String(publicationAttempt(env.GITHUB_RUN_ID, 'GITHUB_RUN_ID')),
+  };
+  const discover = (scanOptions) => discoverRecoveryArtifact(candidate, scanOptions, current, knownRunId);
+  const selected = options.requireExisting === true && options.runs === undefined
+    ? await retryTransientRead(() => discover({ ...options, artifactsByRun: new Map() }), {
+      delaysMs: options.missingArtifactRetryDelaysMs ?? DEFAULT_MISSING_ARTIFACT_RETRY_DELAYS_MS,
+      sleep: options.sleep,
+      now: options.now,
+      deadlineAt: options.deadlineAt,
+      isRetryable: (error) => error?.code === 'recoveryArtifactNotYetVisible',
+      onRetry: ({ attempt, delayMs, error }) => (options.log ?? console.warn)(
+        `Retrying ${candidate.product} recovery for ${candidate.tag} (retry ${attempt}, waiting ${delayMs}ms): ${error.diagnostic}`,
+      ),
+    })
+    : await discover(options);
+  if (!selected) return { recovery_run: '', recovery_artifact: '', recovery_digest: '', recovery_final: 'false', recovery_archive: 'candidate.tar' };
+  const digest = await (options.readArtifactDigest ?? archiveDigest)(selected, options);
+  return { recovery_run: String(selected.runId), recovery_artifact: String(selected.id), recovery_digest: digest, recovery_final: String(selected.final), recovery_archive: selected.final ? 'final.tar' : 'candidate.tar' };
 }
 
 async function runArtifacts(run, options) {
@@ -418,7 +477,7 @@ function publishJobEnteredPublication(job) {
   return !jobWasStrictlySkipped(job);
 }
 
-function publicationAttempt(value, field) {
+export function publicationAttempt(value, field) {
   if ((typeof value !== 'string' && typeof value !== 'number')
     || !/^[1-9]\d*$/u.test(String(value))
     || !Number.isSafeInteger(Number(value))) {

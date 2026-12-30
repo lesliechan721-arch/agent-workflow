@@ -291,7 +291,7 @@ test('missing recovery artifacts fail closed when any prior attempt may have com
       }
       return { json: async () => endpoint.includes('/artifacts') ? { artifacts: [] } : { workflow_runs: [{ ...run, run_attempt: 3 }] } };
     },
-  }), /no complete recovery artifact/u);
+  }), /no complete recovery artifact.*reason=prior-attempt-1-prepare-not-pre-upload/u);
 
   // Dangling write-intent artifact (even expired) must block fresh preparation.
   const danglingWriteIntent = [{
@@ -303,7 +303,7 @@ test('missing recovery artifacts fail closed when any prior attempt may have com
   }];
   await assert.rejects(
     findRecoveryArtifact(candidate, { env: pushAttempt2, githubRequest: api(danglingWriteIntent, [preUploadFailedPrepareJob, skippedPublishJob]), log() {} }),
-    /no complete recovery artifact/u,
+    /no complete recovery artifact.*writeIntent=1.*reason=preparation-blocked/u,
   );
   await assert.rejects(
     findRecoveryArtifact(candidate, { env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: '1' }, githubRequest: api(danglingWriteIntent, []), log() {} }),
@@ -561,6 +561,152 @@ const prior = { ...run, id: 11, status: 'completed', candidateArtifacts: [initia
 const passingJobs = [REQUIRED_CANDIDATE_PREPARE_JOB, ...REQUIRED_CANDIDATE_SMOKE_JOBS, ...REQUIRED_CANDIDATE_PLUGIN_JOBS]
   .map((name) => ({ name, status: 'completed', conclusion: 'success' }));
 const verificationOptions = { env, runs: [prior], githubRequest: api([], passingJobs), log() {} };
+
+const completedCli = {
+  env, requireExisting: true, readArtifactDigest: async () => digest,
+  sleep: async () => assert.fail('unexpected visibility retry'), log() {},
+};
+
+for (const lag of ['runs', 'artifacts']) {
+  test(`completed CLI retries a stale ${lag} list with fresh evidence`, async () => {
+    const logs = [];
+    const delays = [];
+    let pushes = 0;
+    let artifacts = 0;
+    const result = await findRecoveryArtifact(candidate, {
+      ...completedCli, artifactsByRun: new Map(), missingArtifactRetryDelaysMs: [13],
+      sleep: async (ms) => delays.push(ms), log: (line) => logs.push(line),
+      githubRequest: async (endpoint) => {
+        if (endpoint.includes('event=push')) {
+          pushes++;
+          return Response.json({ workflow_runs: lag === 'runs' && pushes === 1 ? [] : [run] });
+        }
+        if (endpoint.includes('event=workflow_dispatch')) return Response.json({ workflow_runs: [] });
+        assert.match(endpoint, /\/runs\/12\/artifacts\?/u);
+        artifacts++;
+        return Response.json({ artifacts: lag === 'artifacts' && artifacts === 1 ? [] : [initial] });
+      },
+    });
+    assert.equal(result.recovery_artifact, '84');
+    assert.equal(pushes, 2);
+    assert.equal(artifacts, lag === 'runs' ? 1 : 2);
+    assert.deepEqual(delays, [13]);
+    assert.equal(logs.length, 1);
+    for (const detail of ['cli', candidate.tag, 'retry 1', '13ms', lag === 'runs' ? 'runs=none' : 'runs=12', 'artifacts=0']) {
+      assert.ok(logs[0].includes(detail), logs[0]);
+    }
+  });
+}
+
+test('completed CLI reports the last scan and respects the visibility deadline and preloaded runs', async () => {
+  for (const [options, expected] of [
+    [{}, [2000, 5000, 10000]],
+    [{ now: () => 100, deadlineAt: 200 }, []],
+    [{ runs: [run] }, []],
+  ]) {
+    const delays = [];
+    let scans = 0;
+    await assert.rejects(findRecoveryArtifact(candidate, {
+      ...completedCli, ...options, knownRunId: '12', sleep: async (ms) => delays.push(ms),
+      githubRequest: async (endpoint) => {
+        if (endpoint.includes('/artifacts')) scans++;
+        return api([{ id: 1, name: 'unrelated' }])(endpoint);
+      },
+    }), (error) => {
+      assert.ok(error.message.includes(`cli candidate run (${candidate.tag}) has no complete recovery artifact`), error.message);
+      assert.match(error.message, /runs=12\b.*knownRunId=12\b.*artifacts=1\b.*reason=required-existing-missing/u);
+      return true;
+    });
+    assert.deepEqual(delays, expected);
+    assert.equal(scans, expected.length + 1);
+  }
+});
+
+test('expired, unverifiable or corrupt CLI archives and permanent API failures never trigger visibility retries', async () => {
+  for (const workflow_run of [undefined, { head_sha: 'c'.repeat(40) }]) {
+    await assert.rejects(findRecoveryArtifact(candidate, {
+      ...completedCli, githubRequest: api([{ ...initial, workflow_run }]),
+    }), /no complete recovery artifact.*unverified=1.*reason=unverified-artifact/u);
+  }
+  await assert.rejects(findRecoveryArtifact(candidate, {
+    ...completedCli, githubRequest: api([{ ...initial, expired: true }]),
+  }), /expired/u);
+  await assert.rejects(findRecoveryArtifact(candidate, {
+    ...completedCli, githubRequest: api([initial]),
+    readArtifactDigest: async () => { throw new Error('Saved candidate archive digest is missing.'); },
+  }), /digest is missing/u);
+  for (const [response, error] of [[() => new Response(null, { status: 403 }), /403/u], [() => new Response('{'), SyntaxError]]) {
+    await assert.rejects(findRecoveryArtifact(candidate, { ...completedCli, githubRequest: response }), error);
+  }
+});
+
+const associatedRun = { ...run, path: '.github/workflows/release-cli.yml' };
+const repairRun = { ...associatedRun, event: 'workflow_dispatch', head_branch: 'main', head_sha: 'c'.repeat(40) };
+
+test('a trusted direct push or main repair supplements incomplete workflow lists without hiding a newer final', async () => {
+  for (const [direct, newer] of [[associatedRun, false], [repairRun, false], [associatedRun, true]]) {
+    const requests = [];
+    const result = await findRecoveryArtifact(candidate, {
+      ...completedCli, knownRunId: '12',
+      githubRequest: async (endpoint) => {
+        requests.push(endpoint);
+        if (endpoint.includes('event=push')) return Response.json({ workflow_runs: [] });
+        if (endpoint.includes('event=workflow_dispatch')) return Response.json({ workflow_runs: newer ? [{ ...repairRun, id: 13 }] : [] });
+        if (endpoint === '/repos/owner/repo/actions/runs/12') return Response.json(direct);
+        if (endpoint.includes('/runs/13/artifacts')) {
+          return Response.json({ artifacts: [{ id: 85, name: `final-cli-${candidate.version}-13-1`, workflow_run: { head_sha: repairRun.head_sha } }] });
+        }
+        assert.match(endpoint, /\/runs\/12\/artifacts\?/u);
+        return Response.json({ artifacts: direct === associatedRun ? [initial] : [
+          { id: 86, name: `final-cli-${candidate.version}-12-1`, workflow_run: { head_sha: direct.head_sha } },
+        ] });
+      },
+    });
+    assert.equal(result.recovery_artifact, newer ? '85' : direct === associatedRun ? '84' : '86');
+    assert.equal(requests.filter((url) => url.includes('/workflows/')).length, 2);
+    assert.equal(requests.filter((url) => url.endsWith('/runs/12')).length, 1);
+  }
+
+  // A listed main dispatch run with empty artifacts must not trigger a redundant
+  // direct /runs/<id> lookup or block recovery from another listed push run.
+  const listedRequests = [];
+  const listedResult = await findRecoveryArtifact(candidate, {
+    ...completedCli, knownRunId: '13',
+    githubRequest: async (endpoint) => {
+      listedRequests.push(endpoint);
+      if (endpoint.includes('event=push')) return Response.json({ workflow_runs: [associatedRun] });
+      if (endpoint.includes('event=workflow_dispatch')) return Response.json({ workflow_runs: [{ ...repairRun, id: 13 }] });
+      if (endpoint === '/repos/owner/repo/actions/runs/13') return new Response(null, { status: 404 });
+      if (endpoint.includes('/runs/13/artifacts')) return Response.json({ artifacts: [] });
+      assert.match(endpoint, /\/runs\/12\/artifacts\?/u);
+      return Response.json({ artifacts: [initial] });
+    },
+  });
+  assert.equal(listedResult.recovery_run, '12');
+  assert.equal(listedResult.recovery_artifact, '84');
+  assert.equal(listedRequests.some((url) => url.endsWith('/runs/13')), false);
+});
+
+test('invalid associated run IDs fail before network and untrusted direct runs fail before scanning artifacts', async () => {
+  for (const knownRunId of ['0', 'abc', '01', ' 12', '9007199254740992']) {
+    await assert.rejects(findRecoveryArtifact(candidate, {
+      ...completedCli, knownRunId, githubRequest: () => assert.fail('unexpected network request'),
+    }), /knownRunId/u);
+  }
+  for (const override of [
+    { id: 13 }, { id: [12] }, { path: '.github/workflows/release-catalog.yml' }, { head_repository: { full_name: 'fork/repo' } },
+    { head_sha: 'c'.repeat(40) }, { head_branch: 'main' }, { event: 'workflow_dispatch' }, { event: 'pull_request' },
+  ]) {
+    await assert.rejects(findRecoveryArtifact(candidate, {
+      ...completedCli, knownRunId: '12',
+      githubRequest: async (endpoint) => {
+        if (endpoint.includes('/workflows/')) return Response.json({ workflow_runs: [] });
+        assert.equal(endpoint, '/repos/owner/repo/actions/runs/12');
+        return Response.json({ ...associatedRun, ...override });
+      },
+    }), { message: `Associated cli run 12 does not match ${candidate.tag}.` });
+  }
+});
 
 test('candidate verification requires every successful job in a single completed attempt', async () => {
   assert.equal(await canReuseCandidateVerification(candidate, saved, verificationOptions), true);
@@ -848,6 +994,9 @@ test('candidate workflow gates the exact 13 checks and still downloads and verif
   assert.deepEqual(plugins.sort(), [...REQUIRED_CANDIDATE_PLUGIN_JOBS].sort());
 
   const { prepare } = jobs;
+  // Static contract exception: Catalog must reach prepare when inspection is skipped and CLI must require success; behavior test is not suitable because GitHub evaluates job dependencies and skip propagation.
+  assert.equal(jobs.inspection.if, "inputs.product == 'cli'");
+  assert.equal(prepare.if, "${{ !cancelled() && (needs.inspection.result == 'success' || (inputs.product != 'cli' && needs.inspection.result == 'skipped')) && (needs.native.result == 'success' || needs.native.result == 'skipped') }}");
   assert.equal(prepare.outputs.recovery_verified, '${{ steps.inspect.outputs.recovery_verified }}');
   const incomplete = "needs.prepare.outputs.completed != 'true'";
   const unverified = "needs.prepare.outputs.recovery_verified != 'true'";

@@ -3,6 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import {
+  canReuseCandidateVerification, canReuseMainCi, findRecoveryArtifact, publicationAttempt,
+  readRemoteCompletion, releaseRuns, resolveCliPublicationMode,
+} from './actions-inspection.mjs';
+import { isDirectReleaseEntry } from './common.mjs';
+
 const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 export function parseActionsArgs(argv) {
@@ -54,22 +60,54 @@ async function tagMessage(tag, options) {
   return (await (options.runGit ?? runReleaseGit)(['for-each-ref', '--format=%(contents)', `refs/tags/${tag}`], { ...options, cwd: options.repoRoot })).stdout;
 }
 
-async function batchCli(candidate, options) {
-  const match = /^AW-CLI: (release\/cli\/v[^\s]+)$/mu.exec(await tagMessage(candidate.tag, options));
-  if (!match) return null;
-  const cli = await candidateFor({ product: 'cli', tag: match[1] }, options);
-  if (cli.sourceHead !== candidate.sourceHead || cli.channel !== candidate.channel) throw new Error('Catalog and CLI batch source or channel differ.');
-  const inspection = await import('./actions-inspection.mjs');
-  if (!await inspection.readRemoteCompletion(cli, options)) throw new Error('This Catalog batch requires its completed CLI publication first.');
-  // Only the Catalog workflow owns the current run and its preparation history.
-  return { candidate: cli, recovery: await inspection.findRecoveryArtifact(cli, { ...options, requireExisting: true }) };
+export function parseBatchCliTagMessage(message) {
+  let cliTag;
+  let cliRunId;
+  for (const line of message.split(/\r?\n/u)) {
+    const field = /^(AW-CLI|AW-CLI-Run)([ \t]*):(.*)$/su.exec(line);
+    if (!field) continue;
+    const [, name, beforeColon, value] = field;
+    if (beforeColon) throw new Error(`Invalid ${name} in the Catalog source tag.`);
+    if (name === 'AW-CLI') {
+      if (cliTag) throw new Error('Duplicate AW-CLI in the Catalog source tag.');
+      cliTag = /^ (release\/cli\/v[^\s]+)$/u.exec(value)?.[1];
+      if (!cliTag) throw new Error('Invalid AW-CLI in the Catalog source tag.');
+    } else {
+      if (cliRunId) throw new Error('Duplicate AW-CLI-Run in the Catalog source tag.');
+      if (!value.startsWith(' ')) throw new Error('Invalid AW-CLI-Run in the Catalog source tag.');
+      cliRunId = String(publicationAttempt(value.slice(1), name));
+    }
+  }
+  if (cliRunId && !cliTag) throw new Error('AW-CLI-Run requires AW-CLI in the Catalog source tag.');
+  return cliTag ? { cliTag, cliRunId } : null;
 }
 
-async function completeBatch(candidate, options) {
+async function resolveBatchCliCandidate(candidate, options) {
+  const batch = parseBatchCliTagMessage(await tagMessage(candidate.tag, options));
+  if (!batch) return null;
+  const cli = await candidateFor({ product: 'cli', tag: batch.cliTag }, options);
+  if (cli.sourceHead !== candidate.sourceHead || cli.channel !== candidate.channel) throw new Error('Catalog and CLI batch source or channel differ.');
+  if (!await readRemoteCompletion(cli, options)) throw new Error('This Catalog batch requires its completed CLI publication first.');
+  return { candidate: cli, cliRunId: batch.cliRunId };
+}
+
+async function batchCli(candidate, options) {
+  const resolved = await resolveBatchCliCandidate(candidate, options);
+  if (!resolved) return null;
+  // Only the Catalog workflow owns the current run and its preparation history.
+  const recovery = await findRecoveryArtifact(resolved.candidate, {
+    ...options, requireExisting: true, ...(resolved.cliRunId ? { knownRunId: resolved.cliRunId } : {}),
+  });
+  return { candidate: resolved.candidate, recovery };
+}
+
+async function completeBatch(args, options) {
+  const runId = (options.env ?? process.env).GITHUB_RUN_ID;
+  const cliRunId = runId === undefined || runId === '' ? undefined : publicationAttempt(runId, 'GITHUB_RUN_ID');
+  const candidate = await candidateFor(args, options);
   if (candidate.product !== 'cli') throw new Error('Only CLI completion can release a dependent Catalog candidate.');
   const match = /^AW-Catalog: (release\/catalog\/v[^\s]+)$/mu.exec(await tagMessage(candidate.tag, options));
   if (!match) return;
-  const { readRemoteCompletion } = await import('./actions-inspection.mjs');
   if (!await readRemoteCompletion(candidate, options)) throw new Error('CLI publication must complete before Catalog starts.');
   const { parseSourceTag, validateSourceCandidate } = await import('./source-candidate.mjs');
   const parsed = parseSourceTag(match[1]);
@@ -83,10 +121,12 @@ async function completeBatch(candidate, options) {
   if (remote.stdout.trim()) {
     await readGit(['fetch', '--no-tags', options.remote ?? 'origin', `refs/tags/${match[1]}:refs/tags/${match[1]}`]);
     const existing = await validateSourceCandidate({ ...options, tag: match[1] });
-    if (existing.sourceHead !== candidate.sourceHead || !String(await tagMessage(match[1], options)).includes(`AW-CLI: ${candidate.tag}`)) throw new Error('The dependent Catalog tag conflicts with this CLI batch.');
+    const existingBatch = parseBatchCliTagMessage(await tagMessage(match[1], options));
+    if (existing.sourceHead !== candidate.sourceHead || existingBatch?.cliTag !== candidate.tag) throw new Error('The dependent Catalog tag conflicts with this CLI batch.');
     return;
   }
-  await git(['-c', 'user.name=AW Release', '-c', 'user.email=aw-release@users.noreply.github.com', '-c', 'tag.gpgSign=false', 'tag', '--annotate', '--message', `Release batch\n\nAW-CLI: ${candidate.tag}`, match[1], `refs/heads/${branch}`]);
+  const message = `Release batch\n\nAW-CLI: ${candidate.tag}` + (cliRunId ? `\nAW-CLI-Run: ${cliRunId}` : '');
+  await git(['-c', 'user.name=AW Release', '-c', 'user.email=aw-release@users.noreply.github.com', '-c', 'tag.gpgSign=false', 'tag', '--annotate', '--message', message, match[1], `refs/heads/${branch}`]);
   const catalog = await validateSourceCandidate({ ...options, tag: match[1] });
   if (catalog.sourceHead !== candidate.sourceHead) throw new Error('CLI and Catalog batch sources differ.');
   await git(['push', '--no-follow-tags', options.remote ?? 'origin', `refs/tags/${match[1]}`]);
@@ -115,7 +155,7 @@ async function prepareCandidate(candidate, options) {
   } else {
     const { prepareCatalogRelease } = await import('./catalog-publication.mjs');
     const { prepareCatalogToolchain } = await import('./catalog-toolchain.mjs');
-    const batch = await batchCli(candidate, options);
+    const batch = await resolveBatchCliCandidate(candidate, options);
     let cliBundle;
     if (batch) {
       if (!options.cliArchive || !options.cliDigest) throw new Error('This Catalog requires its explicit CLI candidate artifact.');
@@ -225,7 +265,6 @@ async function publishCandidate(args, options) {
       onCliPublicationEntered: () => { enteredPublication = true; } };
     let repairCli = args['repair-cli'];
     if (!repairCli && !args['repair-cli-tag']) {
-      const { resolveCliPublicationMode } = await import('./actions-inspection.mjs');
       const decision = await resolveCliPublicationMode(candidate, options);
       if (decision.mode === 'reject-cross-run') {
         throw new Error(`Run ${decision.blockingRunId} attempt ${decision.blockingAttempt} already entered publication. ` +
@@ -348,10 +387,9 @@ export async function runActionsRelease(argv = process.argv.slice(2), supplied =
     if (results.some((entry) => entry.error)) throw new Error('At least one product candidate could not be created. Other successful candidates remain valid.');
     return plan;
   }
+  if (args.command === 'complete-batch') return completeBatch(args, options);
   const candidate = await candidateFor(args, options);
-  if (args.command === 'complete-batch') return completeBatch(candidate, options);
   if (args.command === 'inspect') {
-    const { readRemoteCompletion, releaseRuns, findRecoveryArtifact, canReuseCandidateVerification, canReuseMainCi } = await import('./actions-inspection.mjs');
     const completed = await readRemoteCompletion(candidate, options);
     const history = completed ? null : { ...options, runs: await releaseRuns(candidate, options), artifactsByRun: new Map() };
     const recovery = completed ? { recovery_run: '', recovery_artifact: '', recovery_digest: '', recovery_archive: 'candidate.tar' }
@@ -359,14 +397,19 @@ export async function runActionsRelease(argv = process.argv.slice(2), supplied =
     const recoveryVerified = !completed && recovery.recovery_artifact !== '' && await canReuseCandidateVerification(candidate, recovery, history);
     const reuseMainCi = !completed && recovery.recovery_artifact === '' && await canReuseMainCi(candidate, options);
     await summary({ ...candidate, completed, ...recovery, reuseMainCi, recoveryVerified }, options);
-    const batch = candidate.product === 'catalog' && !completed ? await batchCli(candidate, options) : null;
+    const batch = candidate.product === 'catalog' && !completed && recovery.recovery_artifact === ''
+      ? await batchCli(candidate, options) : null;
+    if (batch) {
+      const cli = batch.recovery;
+      (options.log ?? console.log)(`Batch CLI ${batch.candidate.tag} recovery resolved: run=${cli.recovery_run}, artifact=${cli.recovery_artifact}, archive=${cli.recovery_archive}`);
+    }
     return outputs({ ...recovery, ...(batch ? { cli_recovery_run: batch.recovery.recovery_run, cli_recovery_artifact: batch.recovery.recovery_artifact, cli_recovery_digest: batch.recovery.recovery_digest, cli_recovery_archive: batch.recovery.recovery_archive } : {}), completed: String(completed), version: candidate.version, reuse_main_ci: String(reuseMainCi), recovery_verified: String(recoveryVerified) }, options);
   }
   if (args.command === 'prepare') return prepareCandidate(candidate, options);
   return publishCandidate(args, options);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isDirectReleaseEntry(import.meta)) {
   try {
     await runActionsRelease();
   } catch (error) {

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { bytesDigest, verifyCandidateDirectory } from './candidate-archive.mjs';
-import { CLI_RELEASE_PACKAGES, computePackageTarballTreeDigest } from './common.mjs';
+import { CLI_RELEASE_PACKAGES, computePackageTarballTreeDigest, isDirectReleaseEntry } from './common.mjs';
 import { validateLocalTarballBundle } from './tarball-bundle.mjs';
 
 const PACKAGE_NAMES = [
@@ -461,7 +461,7 @@ export async function runCandidateSmoke(options) {
   return report;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+if (isDirectReleaseEntry(import.meta)) {
   try {
     const report = await runCandidateSmoke(parseCandidateSmokeArgs(process.argv.slice(2)));
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

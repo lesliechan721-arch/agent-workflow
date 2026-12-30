@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 import {
   assertPublishedCliArtifactsMatch,
@@ -8,6 +8,7 @@ import {
 } from './cli-git-tag.mjs';
 import {
   cliDistRoot,
+  isDirectReleaseEntry,
   repoRoot as defaultRepoRoot,
   runCommand,
   runReleaseGit,
@@ -363,6 +364,4 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-const currentEntryPath = fileURLToPath(import.meta.url);
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;
-if (invokedPath === currentEntryPath) await main();
+if (isDirectReleaseEntry(import.meta)) await main();

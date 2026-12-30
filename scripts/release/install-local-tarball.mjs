@@ -1,9 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import {
+  isDirectReleaseEntry,
   relativeToRepo,
   runCommand,
 } from './common.mjs';
@@ -109,9 +109,6 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-const currentEntryPath = fileURLToPath(import.meta.url);
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;
-
-if (invokedPath === currentEntryPath) {
+if (isDirectReleaseEntry(import.meta)) {
   await main();
 }

@@ -79,6 +79,7 @@ pnpm qualification:windows-job
 
 ### 3.1 自动 Beta 与正式发布流程
 
+- **候选作业调度**：`release-candidate.yml` 仅为 CLI 运行独立的 `inspection`，据此决定是否启动 `native`。CLI 必须通过 `inspection` 才能进入 `prepare`。Catalog 跳过这两个作业，直接在 `prepare` 的 `inspect` 步骤检查远端完成状态和恢复包。
 - **自动 Beta 发布**：复用其精确 main 来源已通过的 CI 检查，不重复运行完整源码验证。源码 tag 记录 CI run/attempt，发布时重新查询并核对必要检查；证据缺失或查询失败时运行完整验证。候选构建、版本与产物校验、跨平台产物 smoke 仍必须通过。
 - **正式版发布**：在 `Release CLI` 或 `Release Catalog` 的 Actions 页面选择 `source`，填写精确稳定版本和 main 提交 SHA。入口准备候选后推送 `release/cli/v<version>` 或 `release/catalog/v<version>`，触发该产品的验证与发布。
 - **命令行推送候选分支**：可在已有工具构建的干净 checkout 中运行维护命令推送候选分支和 tag：
@@ -199,6 +200,10 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
 
 ### 工具链约束
 
+- **同批 Actions 关联**：CLI 完成后，`complete-batch` 在新建的 Catalog 源码 tag 中写入唯一的 `AW-CLI: release/cli/v<version>`。有 `GITHUB_RUN_ID` 时同时写入 `AW-CLI-Run: <id>`，ID 必须是无前导零的正安全整数。历史 tag 可仅含 `AW-CLI`。重复、孤立的 Run 字段或格式错误均中止发布。重跑只接受来源相同、CLI tag 精确匹配的既有关联，不改写原 Run ID。
+- **恢复包查找**：Catalog 已完成或已有自身恢复包时跳过 CLI 恢复包查询。否则 `inspect` 核对同批 CLI 的 main 来源、渠道和远端 `cli-v<version>` 完成 tag，再查询 CLI 的 push 和手动运行列表。若列表未包含关联 Run，按 ID 直查，要求 ID、`.github/workflows/release-cli.yml` 和来源仓库精确匹配。push 必须同时匹配 CLI 候选 SHA 与源码 tag，`workflow_dispatch` 仅接受 `main`。任一不符立即停止。合并去重后核验产物名称和所属 Run 的 SHA，优先选取最新的 `final-*`，其次为 `candidate-*`。
+- **列表可见性**：仅在确认 CLI 完成且要求已有恢复包（`requireExisting`）时，若本轮没有候选或最终归档、也没有身份无法核实的同名产物，按 2、5、10 秒退避，最多查询四轮。每轮重新读取 Run 和产物列表，剩余时限不足即停止。预传 Run 列表、普通发布和作业历史拦截不增加等待。过期、身份冲突、API 报错和摘要失败均不触发这组重试。日志标明产品、tag、Run ID、产物计数及原因，缺包时可据此区分 CLI 与 Catalog。
+- **下载与准备**：工作流按 `inspect` 返回的 Run 和产物 ID 下载同批 CLI 恢复包。`prepare` 命令重新核对关联、来源、渠道和远端完成 tag，使用 `--cli-archive` 和 `--cli-digest` 校验已下载归档及候选目录，直接使用其中的五包，不再查询 Actions 或下载 CLI 恢复包。
 - **Catalog-only 不编译 Go**。
 - 缺少可用渠道 CLI、渠道不符、五包不完整或能力不支持时，**必须先发布对应渠道 CLI**；不跨渠道回退，也不使用当前未发布的源码 CLI。
 - 所选 CLI 用于本次 Catalog 的 build、validate、物化 smoke 和 publisher；Catalog 内容仍来自本次源码。
@@ -266,7 +271,7 @@ Catalog 发布使用版本作用域的 Publication Journal 状态机（`.aw/publ
 
 1. **同计划恢复命令**：
    - 本地已有待恢复的 Catalog plan 时，使用原渠道的 `pnpm release <beta|release> --catalog` 续跑。命令核验原 prepared descriptor、五包和 journal，并使用原工具验证同一 plan，不再查询浮动标签。
-   - 在 Actions 中，若 `Release Catalog` 在 `inspection` 或 `prepare` 上传恢复包之前因偶发故障失败，可直接在该失败运行页点击 `Re-run failed jobs` 重新准备；若已生成恢复包并进入后续阶段，可同 Run 重跑或在 Actions 中选择 `resume` 工作流并填写原 tag 继续原 plan（当受信任历史 attempt 已全量通过 `prepare` 与 7 项候选 smoke 时，`prepare` 校验归档 SHA-256 后直接跳过重复 smoke 矩阵进入发布）。
+   - 在 Actions 中，若 `Release Catalog` 在 `prepare` 上传恢复包之前因偶发故障失败（含 `inspect` 步骤），可直接在该失败运行页点击 `Re-run failed jobs`。核实此前 attempt 未提交候选且未进入发布后即可重新准备。若已生成恢复包并进入后续阶段，可同 Run 重跑或在 Actions 中选择 `resume` 工作流并填写原 tag 继续原 plan（当受信任历史 attempt 已全量通过 `prepare` 与 7 项候选 smoke 时，`prepare` 校验归档 SHA-256 后直接跳过重复 smoke 矩阵进入发布）。
    - 若同批 CLI 尚未完成，先用 `--repair-cli` 或 `--repair-cli-tag` 修复 CLI，再恢复 Catalog；完成检查失败会保留原 CLI repair 材料。
 2. **改动计划必须提升版本**：
    若修改了源码、调整了插件列表或重新打包生成了不同 Plan，必须提升 Catalog 版本号。若要同时发布新 CLI 或修改插件，先提升 Catalog version，再使用 `--all` 或 `--plugin` 创建新候选。

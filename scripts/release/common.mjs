@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1795,4 +1796,67 @@ export async function resolveRegistryUrl(
   }
 
   return 'https://registry.npmjs.org/';
+}
+
+const NODE_EXEC_VALUE_FLAGS = new Set([
+  '-r', '--require', '-C', '--conditions', '--import', '--loader',
+  '--experimental-loader', '--input-type', '--env-file', '--env-file-if-exists',
+]);
+
+function isEvalExecArgv(execArgv) {
+  if (!Array.isArray(execArgv)) return false;
+  for (let index = 0; index < execArgv.length; index += 1) {
+    const token = execArgv[index];
+    if (typeof token !== 'string') continue;
+    if (token === '--') return false;
+    if (NODE_EXEC_VALUE_FLAGS.has(token)) {
+      index += 1;
+      continue;
+    }
+    if (
+      token === '--eval'
+      || token === '--print'
+      || token.startsWith('--eval=')
+      || token.startsWith('--print=')
+      || /^-[cehipv]*[ep][cehipv]*$/u.test(token)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function canonicalizeEntryPath(targetPath, { pathApi = path, realpathSync = fsSync.realpathSync } = {}) {
+  const resolved = pathApi.resolve(targetPath);
+  if (typeof realpathSync?.native === 'function') {
+    try {
+      return realpathSync.native(resolved);
+    } catch {
+      // Fall back to JS realpathSync or lexical resolution when native realpath fails.
+    }
+  }
+  if (typeof realpathSync === 'function') {
+    try {
+      return realpathSync(resolved);
+    } catch {
+      // Fall back to lexical resolution when the target cannot be resolved on disk.
+    }
+  }
+  return resolved;
+}
+
+export function isDirectReleaseEntry(moduleMeta, options = {}) {
+  if (typeof moduleMeta === 'object' && moduleMeta !== null && typeof moduleMeta.main === 'boolean') {
+    return moduleMeta.main;
+  }
+  const execArgv = Object.hasOwn(options, 'execArgv') ? options.execArgv : process.execArgv;
+  if (isEvalExecArgv(execArgv)) return false;
+  const argv1 = Object.hasOwn(options, 'argv1') ? options.argv1 : process.argv[1];
+  if (typeof argv1 !== 'string' || argv1 === '') return false;
+  const moduleUrl = typeof moduleMeta === 'string' || moduleMeta instanceof URL ? moduleMeta : moduleMeta?.url;
+  if (!moduleUrl) return false;
+  const pathApi = options.pathApi ?? path;
+  const entryPath = fileURLToPath(moduleUrl, { windows: pathApi === path.win32 });
+  return canonicalizeEntryPath(argv1, { ...options, pathApi })
+    === canonicalizeEntryPath(entryPath, { ...options, pathApi });
 }
