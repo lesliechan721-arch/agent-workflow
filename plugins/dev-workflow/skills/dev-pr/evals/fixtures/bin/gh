@@ -1,0 +1,3 @@
+#!/bin/sh
+# Eval-only launcher. No real forge API, network, or user credentials are accessed.
+exec node "$(dirname "$0")/gh.cjs" "$@"

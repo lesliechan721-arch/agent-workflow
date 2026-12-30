@@ -17,7 +17,7 @@ const sourceManifest = isBuiltBundle
 const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
 const manualSkills = [
   'dev-workflow', 'dev-research', 'dev-design', 'dev-implement',
-  'dev-retro', 'dev-guard-author', 'dev-handoff', 'dev-verify-author', 'dev-formal-verify-author',
+  'dev-retro', 'dev-guard-author', 'dev-handoff', 'dev-pr', 'dev-verify-author', 'dev-formal-verify-author',
 ];
 const skillNames = [
   ...manualSkills,
@@ -31,6 +31,7 @@ const skillLicenses = {
   'dev-retro': ['LICENSE.matt-skills.txt', 'LICENSE.pstack.txt'],
   'dev-guard-author': ['LICENSE.pstack.txt'],
   'dev-handoff': ['LICENSE.matt-skills.txt'],
+  'dev-pr': [],
   'dev-verify-author': ['LICENSE.pstack.txt'],
   'dev-formal-verify-author': ['LICENSE.pstack.txt'],
   'dev-debug': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
@@ -374,7 +375,7 @@ function assertMetadata(skillName, files, isGeneric) {
 function assertSkillClosure(skillName, files) {
   assert.ok(Object.hasOwn(files, 'README.md'), skillName);
   const expectedLicenses = skillLicenses[skillName];
-  assert.ok(expectedLicenses?.length, `missing license expectation for ${skillName}`);
+  assert.ok(Array.isArray(expectedLicenses), `missing license expectation for ${skillName}`);
   for (const licenseFile of expectedLicenses) {
     assert.ok(Object.hasOwn(files, licenseFile), `${skillName} missing ${licenseFile}`);
   }
@@ -422,7 +423,7 @@ function assertSkillClosure(skillName, files) {
 }
 
 // Test Value Gate: public manifest profile, static assembly capabilities, and fragment bindings are consumed by AW and downstream plugins.
-test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, reviewPool, adversarialReviewPool and static assembly', () => {
+test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, reviewPool, adversarialReviewPool and static assembly', () => {
   assert.deepEqual(manifest.platforms, platforms);
   assert.deepEqual(manifest.dependencies, ['decision-kit', 'web-feedback', 'human-content', 'agent-subagent', 'agent-orchestrate', 'agent-content-toolkit', 'agent-skill-toolkit']);
   assert.equal(manifest.interface.capabilities[0], 'Skills');
@@ -678,7 +679,7 @@ if (isBuiltBundle) {
       assert.equal(ratchet.ok, true, `[${label}]\n${ratchet.message}`);
     });
 
-    test(`${label}: built static bundle assembles all fifteen closed Skills with exact includes and projections`, async () => {
+    test(`${label}: built static bundle assembles all sixteen closed Skills with exact includes and projections`, async () => {
       assert.deepEqual(entries, [...skillNames].sort());
       for (const skillName of entries) {
         const files = outputs[skillName];
@@ -699,7 +700,7 @@ if (isBuiltBundle) {
         'dev-retro/SKILL.md',
         'dev-workflow/SKILL.md',
       ];
-      // Static contract exception: human decision-gate guidance must be statically inlined once into each of the 5 interactive top-level SKILL.md entrypoints and never leaked into auxiliary files (such as assets/implementer-instructions.md) or any file of the other 10 Skills (especially dev-review and dev-verify whose SKILL.md bodies are forwarded verbatim to isolated read-only subagents); behavior test is not suitable because static include membership and exclusion across all assembled files of all 15 Skills cannot be exercised by running scripts.
+      // Static contract exception: human decision-gate guidance must be statically inlined once into each of the 5 interactive top-level SKILL.md entrypoints and never leaked into auxiliary files (such as assets/implementer-instructions.md) or any file of the other 11 Skills (especially dev-review and dev-verify whose SKILL.md bodies are forwarded verbatim to isolated read-only subagents); behavior test is not suitable because static include membership and exclusion across all assembled files of all 16 Skills cannot be exercised by running scripts.
       const decisionGateOccurrences = entries.flatMap((skillName) =>
         Object.entries(outputs[skillName]).flatMap(([fileName, body]) => {
           const count = body.split(sharedDecisionGate).length - 1;
@@ -709,7 +710,7 @@ if (isBuiltBundle) {
       assert.deepEqual(
         decisionGateOccurrences,
         decisionGateTargets,
-        `${label}: decision-gate must be inlined exactly once into the 5 interactive SKILL.md entrypoints with zero leakage into auxiliary files or the other 10 Skills`,
+        `${label}: decision-gate must be inlined exactly once into the 5 interactive SKILL.md entrypoints with zero leakage into auxiliary files or the other 11 Skills`,
       );
 
       for (const name of ['dev-workflow', 'dev-implement', 'dev-retro']) {

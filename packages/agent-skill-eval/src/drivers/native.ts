@@ -17,6 +17,9 @@ import { getDriverCapabilities } from './capabilities.js';
 import { openRollout } from './codex-rollout.js';
 
 type Native = 'codex' | 'claude' | 'pi';
+function hasCodexOutputSchemaFlag(extraArgs?: readonly string[]): boolean {
+  return Boolean(extraArgs?.some((arg) => arg === '--output-schema' || arg.startsWith('--output-schema=')));
+}
 export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<EvalSession> {
   validateModelOptions(r);
   const scrub = r.scrub ?? redactor();
@@ -101,6 +104,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
     const extra = judge || readonly ? [] : (r.extraArgs ?? []);
     if (id === 'codex') {
       if (compact) return ['app-server', '--listen', 'stdio://'];
+      const tomlString = (value: string) => JSON.stringify(value).replaceAll('\x7f', '\\u007f');
       const format: string[] = [];
       if (schema) {
         const file = path.join(root, 'output-schema.json');
@@ -108,10 +112,25 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         format.push('--output-schema', file);
       }
       const mode = readonly ? 'read-only' : 'workspace-write';
-      const effort = r.effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(r.effort)] : [];
+      const writableRoots: string[] = [];
+      if (!readonly) {
+        const cwdReal = await fs.realpath(r.cwd).catch(() => path.resolve(r.cwd));
+        const gitDir = path.join(cwdReal, '.git');
+        const gitStat = await fs.lstat(gitDir).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+          return undefined;
+        });
+        if (!gitStat || gitStat.isDirectory()) {
+          writableRoots.push('-c', 'sandbox_workspace_write.writable_roots=[' + tomlString(gitDir) + ']');
+        }
+      }
+      const effort = r.effort ? ['-c', 'model_reasoning_effort=' + tomlString(r.effort)] : [];
       return [
         'exec',
-        ...(sessionId ? ['resume', '-c', 'sandbox_mode=' + JSON.stringify(mode)] : ['-s', mode]),
+        ...(sessionId ? ['resume', '-c', 'sandbox_mode=' + tomlString(mode)] : ['-s', mode]),
+        '-c',
+        'approval_policy="never"',
+        ...writableRoots,
         '--skip-git-repo-check',
         '--json',
         ...format,
@@ -442,7 +461,13 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
             }
           }
           if (text) {
-            finalText = text;
+            const accumulateCodexText =
+              id === 'codex' &&
+              writableSubject &&
+              !r.outputSchema &&
+              !options?.outputSchema &&
+              !hasCodexOutputSchemaFlag(r.extraArgs);
+            finalText = accumulateCodexText && finalText ? finalText + '\n\n' + text : text;
             yield* emit({ type: 'text_delta', turnIndex, text });
           }
           for (const { name, input: args, callId, result, output, isError, builtinExec } of tools) {

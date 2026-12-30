@@ -36,7 +36,6 @@ export type IconName =
   | 'pluginDefault'
   | 'pluginWorkflow'
   | 'pluginSubagent'
-  | 'pluginGit'
   | 'pluginDesign'
   | 'pluginCommand';
 
@@ -252,16 +251,6 @@ function renderPaths(name: IconName): ReactElement {
           <path d="m10 12 10 5" />
         </>
       );
-    case 'pluginGit':
-      return (
-        <>
-          <circle cx="6" cy="6" r="2.2" />
-          <circle cx="18" cy="8" r="2.2" />
-          <circle cx="6" cy="18" r="2.2" />
-          <path d="M6 8.2v7.6" />
-          <path d="M18 10.2a6 6 0 0 1-6 6H8.2" />
-        </>
-      );
     case 'pluginDesign':
       return (
         <>
@@ -293,7 +282,7 @@ function renderPaths(name: IconName): ReactElement {
 
 export function iconForPlugin(name: string, kind?: 'host' | 'command'): IconName {
   const icons: Record<string, IconName> = {
-    'dev-workflow': 'pluginWorkflow', 'git-toolkit': 'pluginGit', 'decision-kit': 'branch',
+    'dev-workflow': 'pluginWorkflow', 'decision-kit': 'branch',
     'agent-subagent': 'pluginSubagent', 'agent-orchestrate': 'agents', 'agent-advisor': 'chat', 'agent-explore': 'search',
     'frontend-design': 'pluginDesign', 'human-content': 'edit', 'agent-skill-toolkit': 'edit',
     'agent-content-toolkit': 'edit', 'aw-skill-eval-runner': 'review', 'web-feedback': 'chat', 'browser-use': 'globe',

@@ -22,8 +22,7 @@ function isKnownLegacyEvalFile(rel: string, record: Record<string, unknown>): bo
     return (isRecord(record.regression) && Array.isArray(record.cases)) ||
       (isRecord(record.profiles) && Array.isArray(record.groups));
   }
-  return /^plugins\/git-toolkit\/skills\/git-(?:commit|reconcile)\/evals\/offline-cases\.json$/u.test(rel) &&
-    typeof record.skill === 'string' && isRecord(record.policy) && Array.isArray(record.cases);
+  return false;
 }
 
 async function lstatOrNull(targetPath: string) {
@@ -273,9 +272,6 @@ it.each([
   ['agent-subagent/skills/spawn-subagent', { regression: null, cases: [] }],
   ['agent-subagent/skills/spawn-subagent', { profiles: [], groups: false }],
   ['agent-subagent/skills/spawn-subagent', { regression: {}, cases: [], suite: {} }],
-  ['git-toolkit/skills/git-commit', { skill: 1, policy: {}, cases: [] }],
-  ['git-toolkit/skills/git-reconcile', { skill: 'git-reconcile', policy: [], cases: [] }],
-  ['git-toolkit/skills/git-commit', { skill: 'git-commit', policy: {}, cases: false }],
 ] as const)('rejects malformed legacy exemptions for %s (%j)', async (skill, value) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'legacy-suites-'));
   try {

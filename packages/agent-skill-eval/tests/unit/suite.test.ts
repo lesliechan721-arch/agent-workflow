@@ -374,6 +374,16 @@ it('validates Git fixtures before execution and binds initialization separately 
   const reject = (workspace: object, check?: object) =>
     expect(() => parseSuite(suite(workspace, check))).toThrow(expect.objectContaining({ code: 'invalidArguments', exit: 2 }));
   reject({});
+  const commands = ['git branch topic', 'git switch topic'];
+  await write(root, 'suite.json', suite({ git: { ...git, setupCommands: commands } }));
+  const configured = (await loadSuites([source]))[0].cases[0];
+  expect(configured.workspace?.git?.setupCommands).toEqual(commands);
+  expect(configured.caseExecutionDigest).not.toBe(third.caseExecutionDigest);
+  expect(configured.gradingDigest).toBe(third.gradingDigest);
+  reject({ git: { setupCommands: commands } });
+  reject({ git: { commits: [], setupCommands: commands } });
+  for (const setupCommands of ['git status', [' '], [1], ['git status', 'bad\0command']])
+    reject({ git: { ...git, setupCommands } });
   for (const defaultBranch of ['-bad', 'a..b', 'a b', 'a\nb', '.hidden', 'x/.foo', 'x.lock/y', 'a//b',
     'trailing/', 'end.', 'bad@{x', 'x~', 'x?', 'x[', 'a:b', 'HEAD', 'a\\b', 'a./b',
     'topic/CON', 'nul.txt/x', 'aux', 'COM1', 'test/lpt2.tmp', 'a<b', 'a>b', 'a"b', 'a|b'])

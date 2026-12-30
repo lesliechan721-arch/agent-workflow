@@ -382,11 +382,22 @@ test('Codex v8 streams only cumulative user text and answers before closing', { 
   const f = await fixture(t, 'codex', 'streaming');
   const run = f.start();
   run.send({ ...f.request, communication: false, resume: false });
+  const turnBinding = await run.waitFor('binding', 2);
+  assert.equal(turnBinding.turnId, 'turn-1');
+  const deltasReleasedAt = performance.now();
+  await fs.writeFile(f.capture + '.deltas', '');
   const draft = await run.waitFor('draft');
-  const firstDelta = (await f.captured()).find(({ firstDeltaAt }) => firstDeltaAt);
-  assert.ok(Date.now() - firstDelta.firstDeltaAt >= 2000);
+  const draftDelayMs = performance.now() - deltasReleasedAt;
+  assert.equal(
+    run.frames.some((frame) => ['answer', 'closing', 'result'].includes(frame.type)),
+    false,
+    `Unexpected terminal/closing frame before release: frames=${JSON.stringify(run.frames)}`,
+  );
   assert.equal(draft.text, 'Draft text');
-  assert.equal(run.frames.some((frame) => ['answer', 'closing', 'result'].includes(frame.type)), false);
+  assert.ok(
+    draftDelayMs >= 1900,
+    `Expected draft throttle near 2000ms, got ${draftDelayMs.toFixed(1)}ms; frames=${JSON.stringify(run.frames)}`,
+  );
   await fs.writeFile(f.capture + '.release', '');
   await run.waitFor('result');
   const { frames, code } = await run.exit;

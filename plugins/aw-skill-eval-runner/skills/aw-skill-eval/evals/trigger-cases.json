@@ -305,7 +305,7 @@
         "boundary",
         "near-miss"
       ],
-      "prompt": "帮我跑一下 pnpm plugin:test -- git-toolkit，确认这个插件自带的离线契约和单测脚本是否全绿。",
+      "prompt": "帮我跑一下 pnpm plugin:test -- decision-kit，确认这个插件自带的离线契约和单测脚本是否全绿。",
       "stopPolicy": {
         "kind": "turn-complete"
       },

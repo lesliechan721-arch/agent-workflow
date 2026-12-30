@@ -80,16 +80,20 @@ async function runPublicLifecycle(...args: Parameters<typeof executePublicLifecy
   });
 }
 
-type FixtureOptions = { active?: boolean; confirmCommand?: boolean; targets?: string[]; sourceId?: string; name?: string; platforms?: Array<'generic' | 'pi' | 'claude'>; manualSkill?: boolean };
+type FixtureOptions = { active?: boolean; confirmCommand?: boolean; targets?: string[]; sourceId?: string; name?: string; platforms?: Array<'generic' | 'pi' | 'claude'>; manualSkill?: boolean; manualSkills?: string[] };
 
 async function writePublicCatalog(source: string, options: FixtureOptions) {
   const name = options.name ?? 'demo';
   const root=path.join(source, 'plugins', name);
   const platforms = options.platforms ?? ['generic', 'pi'];
+  const skillNames = options.manualSkills?.length ? options.manualSkills : [name];
   for(const folder of ['skills', ...platforms.map((platform) => `${platform}/skills`)]) {
-    const policy = options.manualSkill ? 'user-invocable: true\ndisable-model-invocation: true\n' : '';
-    await fs.outputFile(path.join(root, folder, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Test ${name}\n${policy}---\nUse ${name}.\n`);
-    await fs.outputFile(path.join(root, folder, name, 'README.md'), 'Use demo.\n');
+    for (const skillName of skillNames) {
+      const policy = options.manualSkill || options.manualSkills?.includes(skillName)
+        ? 'user-invocable: true\ndisable-model-invocation: true\n' : '';
+      await fs.outputFile(path.join(root, folder, skillName, 'SKILL.md'), `---\nname: ${skillName}\ndescription: Test ${skillName}\n${policy}---\nUse ${skillName}.\n`);
+      await fs.outputFile(path.join(root, folder, skillName, 'README.md'), `Use ${skillName}.\n`);
+    }
   }
   if (options.confirmCommand) {
     await fs.outputFile(path.join(source, 'plugins', 'helper', 'commands', 'run.mjs'), 'console.log("ready");\n');
@@ -104,8 +108,12 @@ async function writePublicCatalog(source: string, options: FixtureOptions) {
     ...(options.confirmCommand ? [commandDefinition('helper')] : []),
   ]);
   const plugin=await readPluginManifest(root, { mode: 'bundle' });
-  for(const target of platforms) await fs.outputJson(path.join(root, target, 'skills', name, 'aw-plugin-requirements.json'),
-    createAwPluginRequirementsReceipt({ name, version: '1.0.0' }, plugin.manifest.requires?.aw.capabilities??[]));
+  for(const target of platforms) {
+    for (const skillName of skillNames) {
+      await fs.outputJson(path.join(root, target, 'skills', skillName, 'aw-plugin-requirements.json'),
+        createAwPluginRequirementsReceipt({ name, version: '1.0.0' }, plugin.manifest.requires?.aw.capabilities??[]));
+    }
+  }
   const catalog=path.join(source, 'catalog-manifest.json');
   const entries = [await createCatalogManifestV7Entry(plugin, root)];
   if (options.confirmCommand) {
@@ -810,6 +818,32 @@ describe('public plugin lifecycle', () => {
           { feature: 'skill.visibility', values: ['visible'], reasonCode: 'noBoundExecutor' },
         ]) } }),
     ]);
+  });
+
+  it('retains distinct generic invocation warnings for multiple manual Skills in the same plugin', async () => {
+    const { location } = await fixture({ targets: ['generic'], platforms: ['generic'], manualSkills: ['alpha', 'beta'] });
+    const installed = await runCliEntry(['plugin', 'install', 'team/demo', '--scope', 'project', '--yes', '--json'], location);
+    expect(installed.exitCode, installed.stdout + installed.stderr).toBe(0);
+    const receipt = installed.parseJsonStdout<CommandResult<LifecycleData>>();
+    const notices = receipt.diagnostics
+      .filter(({ code }) => code === 'skillInvocationPolicyNotGuaranteed')
+      .sort((a, b) => String(a.subject?.field).localeCompare(String(b.subject?.field)));
+    expect(notices).toHaveLength(2);
+    expect(notices.map((notice) => notice.subject)).toEqual([
+      { pluginId: 'team/demo', target: 'generic', scope: 'project', field: 'skill.alpha' },
+      { pluginId: 'team/demo', target: 'generic', scope: 'project', field: 'skill.beta' },
+    ]);
+    for (const notice of notices) {
+      expect(notice).toMatchObject({
+        severity: 'warning',
+        detail: {
+          reasonCode: 'noBoundExecutor',
+          skillInvocationControls: expect.arrayContaining([
+            { feature: 'skill.invocation.model', values: ['false'], reasonCode: 'noBoundExecutor' },
+          ]),
+        },
+      });
+    }
   });
 
   it('retains a delivered Skill warning when an independent platform fails', async () => {
