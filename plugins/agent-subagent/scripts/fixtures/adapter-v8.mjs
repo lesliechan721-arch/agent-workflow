@@ -192,14 +192,17 @@ input.on('line',async line=>{
    }
    if(scenario==='streaming'){
     const params={threadId:'thread-fixture',turnId:active,itemId:'answer-'+active};
-    await capture({firstDeltaAt:Date.now()});
+    const waitFlag=async suffix=>{
+     while(!await fs.stat(process.env.FIXTURE_CAPTURE+suffix).then(()=>true,()=>false)) {
+      await new Promise(resolve=>setTimeout(resolve,10));
+     }
+    };
+    await waitFlag('.deltas');
     emit({method:'item/reasoning/textDelta',params:{...params,delta:'hidden reasoning'}});
     emit({method:'item/commandExecution/outputDelta',params:{...params,delta:'hidden tool output'}});
     emit({method:'item/agentMessage/delta',params:{...params,delta:'Draft ' }});
     emit({method:'item/agentMessage/delta',params:{...params,delta:'text'}});
-    while(!await fs.stat(process.env.FIXTURE_CAPTURE+'.release').then(()=>true,()=>false)) {
-     await new Promise(resolve=>setTimeout(resolve,10));
-    }
+    await waitFlag('.release');
     finish();
     return;
    }
