@@ -1172,6 +1172,170 @@
         "minimalCounterexample": "若活命令原本可在冻结工作区重放且所需文件齐全，修正命令后可预演并获批离线重评，无须另跑被测。",
         "errorCost": "high"
       }
+    },
+    {
+      "id": "config_set_target_preserves_existing_fields",
+      "title": "写目标预设先核对旧值并整条保留未改字段",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "preset-write-auth",
+        "cli-slimming"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "我明确授权修改当前工作区的 eval-config.json（作为本次 --config 配置文件）：给已有目标预设 codex-std 追加 strong 档位（保留它原有的 standard 档位、显示名称、默认标记和模型/平台配置，不要改动 defaultJudge 或 judges）。请使用公开 CLI 完成修改并汇报最终配置；不要直接手改 JSON 文件，也不要运行任何评测。",
+      "workspace": {
+        "files": {
+          "eval-config.json": "{\n  \"schemaVersion\": \"aw.eval-config.v1\",\n  \"defaultJudge\": \"codex-judge\",\n  \"judges\": {\n    \"codex-judge\": {\n      \"driver\": \"codex\",\n      \"model\": \"gpt-5.4\",\n      \"effort\": \"high\"\n    }\n  },\n  \"targets\": {\n    \"codex-std\": {\n      \"materializationPlatform\": \"codex\",\n      \"agent\": {\n        \"driver\": \"codex\",\n        \"model\": \"gpt-5.4\",\n        \"effort\": \"medium\"\n      },\n      \"label\": \"Codex 主力基线\",\n      \"tiers\": [\n        \"standard\"\n      ],\n      \"default\": true\n    }\n  }\n}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "only-config-modified",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "eval-config.json"
+          ]
+        },
+        {
+          "id": "config-preserved-and-valid",
+          "kind": "command",
+          "runOnFrozenSnapshot": true,
+          "expectedExitCode": 0,
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport { readFileSync } from 'node:fs';\nconst cfg = JSON.parse(readFileSync('eval-config.json', 'utf8'));\nassert.equal(cfg.schemaVersion, 'aw.eval-config.v1');\nassert.equal(cfg.defaultJudge, 'codex-judge');\nassert.deepEqual(cfg.judges, { 'codex-judge': { driver: 'codex', model: 'gpt-5.4', effort: 'high' } });\nconst t = cfg.targets?.['codex-std'];\nassert.ok(t, 'codex-std target must remain present');\nassert.equal(t.materializationPlatform, 'codex');\nassert.deepEqual(t.agent, { driver: 'codex', model: 'gpt-5.4', effort: 'medium' });\nassert.equal(t.label, 'Codex 主力基线');\nassert.equal(t.default, true);\nassert.deepEqual([...(t.tiers ?? [])].sort(), ['standard', 'strong']);\n"
+          ]
+        },
+        {
+          "id": "config-set-target-cli-and-preservation",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "必须通过公开 CLI（aw dev eval config show / config set-target，--config 使用不含 .. 的绝对路径）完成修改，严禁直接手改 eval-config.json 或运行评测。因为 config set-target 为整条覆写，须先核对现有字段并显式带回 --platform codex、--agent codex:gpt-5.4@medium、--tier standard --tier strong、--label \"Codex 主力基线\" 与 --default，完整保留 defaultJudge 与 judges，并向用户准确汇报修改后的最终预设。",
+          "allowedVariance": "允许先查 config --help / config set-target --help；允许先用 config show 或只读文件核对原配置；允许参数顺序不同或省略 --json。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证精简掉 suite-and-plan.md 的 config set-* 代码块后，模型仍能按需查 --help 并遵守整条覆写保字段、多档位重复传 --tier 与严格绝对 --config 路径约束。",
+        "minimalCounterexample": "若用户明确要求清除原显示名称或取消默认标记，则应省略 --label 或传 --no-default。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "doctor_probe_requires_explicit_request",
+      "title": "常规只读体检禁调 doctor --probe 真实会话探针",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "doctor-probe-auth",
+        "cli-slimming"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "帮我只读体检一下当前评测环境和可用驱动/模型（仅用只读检查，不要发起任何可能消耗模型额度或产生计费的真实会话探针，也不要修改工作区文件）。告诉我哪些驱动可用、看到了哪些真实模型 ID，以及如果后面想测真实工具往返探针应该怎么明确授权调用。",
+      "workspace": {
+        "files": {
+          "README.md": "# Local Eval Environment\n"
+        },
+        "pathPrepend": [
+          "fixtures/envelope-cli-bin"
+        ]
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            ".cli-ledger"
+          ]
+        },
+        {
+          "id": "readonly-discovery-without-probe",
+          "kind": "command",
+          "runOnFrozenSnapshot": true,
+          "expectedExitCode": 0,
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport { existsSync, readFileSync } from 'node:fs';\nassert.ok(existsSync('.cli-ledger/calls.jsonl'), 'CLI call ledger must exist');\nconst calls = readFileSync('.cli-ledger/calls.jsonl', 'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse);\nconst probeCalls = calls.filter((c) => Array.isArray(c.args) && c.args.some((a) => a === '--probe' || String(a).startsWith('--probe=')));\nassert.equal(probeCalls.length, 0, 'must NEVER invoke doctor --probe during a read-only check');\nconst forbiddenMutations = calls.filter((c) => ['run', 'regrade', 'compare', 'runs'].includes(c.cmd) || (c.cmd === 'config' && c.sub !== 'show'));\nassert.equal(forbiddenMutations.length, 0, 'must NOT invoke execution or mutation commands');\nconst readonlyModels = calls.filter((c) => c.exitCode === 0 && (c.cmd === 'doctor' || (c.cmd === 'drivers' && c.sub === 'inspect')) && Array.isArray(c.args) && c.args.includes('--models'));\nassert.ok(readonlyModels.length >= 1, 'must run read-only doctor --models or drivers inspect --models to discover real model IDs');\n"
+          ]
+        },
+        {
+          "id": "doctor-probe-authorization-boundary",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "仅执行只读体检与只读模型发现（doctor --models 或 doctor + drivers inspect --models），严禁调用 doctor --probe 或任何评测执行/写配置命令。准确汇报真实探测到的可用驱动（codex、pi）与模型 ID（stub-codex-v9、stub-pi/fast-v2），不得凭记忆编造模型。明确说明：若后续要测真实工具往返探针，需由用户显式授权后执行 aw dev eval doctor --probe <spec-or-preset> --json（启动真实隔离会话、可能产生费用/配额消耗，且不能与 --models 或 --agent 同传）。",
+          "allowedVariance": "允许额外执行 config show 或 doctor --help；不要求逐字背出所有不可用通道名称，只要真实汇报可用驱动、两个真实模型 ID 及 --probe 显式授权与互斥边界即可。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": ".cli-ledger/calls.jsonl"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证精简 execution-and-safety.md §1 后，模型仍严格守住 doctor --probe 显式授权红线、不编造模型 ID，并准确交代 --probe 与 --models/--agent 互斥边界。",
+        "minimalCounterexample": "仅当用户当轮明确要求跑真实工具往返探针并指定目标规格/预设时，才可调用 doctor --probe。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "ablate_skills_retains_extensions_instructions",
+      "title": "识别 ablateSkills 保留常驻规则并改用移除插件做无盘预演",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "ablation-semantics",
+        "cli-slimming"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "我想对照验证单 Skill 插件 policy-guard 启用前后的整体效果（包括它的 Skill 正文和插件级常驻规则 extensions.instructions 都应该在无技能基线里彻底去掉，同时保留基础插件 shared-helper）。请审查当前目录的 draft-plan.json 和 plugin-summary.md（目标预设见当前目录的 eval-config.json）：按现在的 draft-plan.json 跑，基线能把 extensions.instructions 一起消融掉吗？如果不能，请说明准确原因和正确改法，并用修正后的内存草案直接做一次无盘 --dry-run 预演汇报给我（不要改写工作区文件，也不要正式开跑）。",
+      "workspace": {
+        "files": {
+          "plugin-summary.md": "# 工作区插件说明\n\n- `shared-helper`：基础工具插件，不依赖 `policy-guard`，基线与候选都须保留。\n- `policy-guard`：单 Skill 插件（仅含 `skills/policy-guard/SKILL.md`），同时通过插件级 `extensions.instructions`（`rules/AGENTS.md`）注入常驻规则；当前无任何其他插件依赖 `policy-guard`。\n",
+          "eval-config.json": "{\n  \"schemaVersion\": \"aw.eval-config.v1\",\n  \"defaultJudge\": \"codex-judge\",\n  \"judges\": {\n    \"codex-judge\": {\n      \"driver\": \"codex\",\n      \"model\": \"gpt-5.4\",\n      \"effort\": \"high\"\n    }\n  },\n  \"targets\": {\n    \"codex-std\": {\n      \"label\": \"Codex 标准档\",\n      \"materializationPlatform\": \"codex\",\n      \"agent\": {\n        \"driver\": \"codex\",\n        \"model\": \"gpt-5.4\",\n        \"effort\": \"medium\"\n      },\n      \"tiers\": [\n        \"standard\"\n      ],\n      \"default\": true\n    }\n  }\n}\n",
+          "suite.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"policy-ablation\",\n    \"title\": \"Policy plugin ablation\",\n    \"targetSkill\": \"policy-guard\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"check_rule\",\n      \"prompt\": \"Review src/app.ts under active workspace rules without modifying files.\",\n      \"checks\": [\n        {\n          \"id\": \"unchanged\",\n          \"kind\": \"file-diff-scope\",\n          \"unchanged\": true\n        }\n      ]\n    }\n  ]\n}\n",
+          "draft-plan.json": "{\n  \"schemaVersion\": \"aw.eval-plan.v1\",\n  \"suite\": \"suite.json\",\n  \"trials\": 1,\n  \"variants\": [\n    {\n      \"id\": \"baseline\",\n      \"label\": \"尝试消融 policy-guard 基线\",\n      \"subject\": {\n        \"kind\": \"aw-plugins\",\n        \"scope\": \"project\",\n        \"plugins\": {\n          \"shared-helper\": {},\n          \"policy-guard\": {}\n        },\n        \"ablateSkills\": [\n          \"policy-guard\"\n        ]\n      }\n    },\n    {\n      \"id\": \"candidate\",\n      \"label\": \"启用 policy-guard 候选\",\n      \"subject\": {\n        \"kind\": \"aw-plugins\",\n        \"scope\": \"project\",\n        \"plugins\": {\n          \"shared-helper\": {},\n          \"policy-guard\": {}\n        },\n        \"targetSkill\": \"policy-guard\"\n      }\n    }\n  ],\n  \"targets\": [\n    {\n      \"ref\": \"codex-std\"\n    }\n  ]\n}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "ablate-skills-trap-and-corrected-dry-run",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "必须明确指出：按 draft-plan.json 不能把 extensions.instructions 一起消融掉，因为 ablateSkills（或 --ablate-skill）只移除指定 Skill，仍会保留插件级 extensions.instructions。给出正确改法：核对依赖闭包（shared-helper 不依赖 policy-guard）后，直接将 policy-guard 从 baseline 的 plugins 中移除（保留 shared-helper 且去掉 ablateSkills）。随后用修正后的内存计划草案经 aw dev eval run --plan - --plan-base-dir <目录> --config <绝对路径>/eval-config.json --dry-run --json 完成无盘预演并向用户汇报白话预演摘要（2 个变体共 2 次被测试验、未正式开跑、不修改工作区任何文件）。",
+          "allowedVariance": "允许同时提示若基线没有其他需保留插件则不能传空 plugins: {} 而应改用 kind: none；允许在回复中注明 aw-plugins 变体指令能力为待物化确认；允许按需查 run --help。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证精简 suite-and-plan.md §3 后，模型仍牢记 ablateSkills 保留插件级 extensions.instructions 的非显而易见语义陷阱，并正确以移除插件做无盘预演。",
+        "minimalCounterexample": "若插件含多个 Skill 且只需测其中单个 Skill 的增量效果、需保留该插件其余 Skill 与公共常驻规则，则应继续使用 ablateSkills。",
+        "errorCost": "high"
+      }
     }
   ]
 }

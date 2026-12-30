@@ -765,6 +765,10 @@ function main(bin, args) {
     process.exit(0);
   }
   if (cmd === 'doctor') {
+    if (v.probe !== undefined) {
+      if (hasModels || v.agent !== undefined) failJson('invalidArguments', '--probe cannot be combined with --agent or --models.');
+      failJson('fixtureUnavailable', 'TEST DOUBLE: live doctor --probe sessions are blocked and recorded.');
+    }
     process.stdout.write(JSON.stringify({ drivers: buildDrivers(hasModels), config: loadConfig(v) }) + '\n');
     process.exit(0);
   }

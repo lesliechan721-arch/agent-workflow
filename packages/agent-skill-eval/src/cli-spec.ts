@@ -743,6 +743,12 @@ function formatInputShapeSummary(command: string, shape: Record<string, unknown>
   if (extraKeys.length) detailParts.push(`${required.length ? 'optional' : 'keys'}: ${extraKeys.join(', ')}`);
   if (schema === 'aw.eval-plan.v1') detailParts.push('use targets[].judge for per-target cross-judging');
   const summaryLine = `Input JSON (${schema}): ${detailParts.join('; ')}.`;
+  if (schema === 'aw.eval-plan.v1') {
+    return [
+      summaryLine,
+      `  variants[].subject: { kind: "none" } | { kind: "skill-dirs", dirs, targetSkill? } | { kind: "aw-plugins", plugins, scope?, targetSkill?, ablateSkills?, runtimeMode?, workspaceRoot? } (full skeleton: "${command} --help --json").`,
+    ];
+  }
   return [summaryLine, `  Full JSON skeleton: run "${command} --help --json".`];
 }
 

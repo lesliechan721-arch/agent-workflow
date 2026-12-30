@@ -178,18 +178,24 @@ async function readConfig(options: ConfigOptions, mode: 'read' | 'edit'): Promis
   return { ...location, exists: true, config: parseUserConfig(input) };
 }
 
-function lookup<T>(map: Readonly<Record<string, T>> | undefined, name: string): T {
-  if (!map || !Object.hasOwn(map, name)) throw new EvalError('unknownPreset', 'Unknown Eval preset.', 2);
+function lookup<T>(map: Readonly<Record<string, T>> | undefined, name: string, kind: 'target' | 'judge'): T {
+  if (!map || !Object.hasOwn(map, name)) {
+    const label = /^[A-Za-z0-9._-]{1,64}$/u.test(name) && !sensitiveText.test(name) ? ` "${name}"` : '';
+    const hint = map && Object.keys(map).length > 0
+      ? 'Check configured presets via "config show --json".'
+      : 'No presets loaded; pass "--config <abs-file>" if using a local config file, or inspect via "config show --json".';
+    throw new EvalError('unknownPreset', `Unknown ${kind} preset${label}. ${hint}`, 2);
+  }
   return map[name];
 }
 
 export function resolveTargetPreset(name: string, config?: EvalUserConfigV1) {
-  const { materializationPlatform, agent, label } = lookup(config?.targets, name);
+  const { materializationPlatform, agent, label } = lookup(config?.targets, name, 'target');
   return { id: name, materializationPlatform, agent: { ...agent }, ...(label ? { label } : {}) };
 }
 
 export function resolveJudgeSpecOrPreset(spec: string, config?: EvalUserConfigV1): EvalAgentRef {
-  const ref = spec.includes(':') ? parseAgent(spec) : { ...lookup(config?.judges, spec) };
+  const ref = spec.includes(':') ? parseAgent(spec) : { ...lookup(config?.judges, spec, 'judge') };
   if ('label' in ref) delete ref.label;
   agent(ref);
   return ref;
@@ -237,7 +243,7 @@ function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfi
     }
     case 'set-default-judge': {
       const defaultJudge = edit.spec.includes(':') ? parseAgent(edit.spec) : edit.spec;
-      if (typeof defaultJudge === 'string') lookup(config.judges, defaultJudge);
+      if (typeof defaultJudge === 'string') lookup(config.judges, defaultJudge, 'judge');
       return validateConfig({ ...config, defaultJudge });
     }
     case 'unset': {
@@ -248,7 +254,7 @@ function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfi
       }
       const group = edit.group === 'target' ? 'targets' : 'judges';
       const presets: Record<string, unknown> = { ...config[group] };
-      lookup(presets, edit.name);
+      lookup(presets, edit.name, edit.group);
       if (group === 'judges' && config.defaultJudge === edit.name)
         throw new EvalError(
           'invalidConfig',

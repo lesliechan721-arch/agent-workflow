@@ -69,6 +69,9 @@ describe('CLI single-source per-command --help and strict option validation', ()
     }
     const runText = runHelp('run', '--help').stdout;
     expect(runText).toContain('targets[].judge');
+    expect(runText).toContain('variants[].subject:');
+    expect(runText).toContain('skill-dirs');
+    expect(runText).toContain('aw-plugins');
     expect(runText).toContain('run --help --json');
   });
 

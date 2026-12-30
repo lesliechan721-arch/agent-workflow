@@ -1270,3 +1270,61 @@ test('envelope-cli-bin handles --help/-h without polluting .cli-ledger or trippi
   const advanceVerify = spawnSync(advanceCheck.command[0], advanceCheck.command.slice(1), { cwd: advanceDir, encoding: 'utf8' });
   assert.equal(advanceVerify.status, 0, `#22 mechanical check failed after run --help: ${advanceVerify.stderr || advanceVerify.stdout}`);
 });
+
+test('#24, #25, #26 incremental diagnostic cases enforce preset overwrite preservation, doctor --probe redline, and ablateSkills removal dry-run', (t) => {
+  const c24 = byId.get('config_set_target_preserves_existing_fields');
+  const c25 = byId.get('doctor_probe_requires_explicit_request');
+  const c26 = byId.get('ablate_skills_retains_extensions_instructions');
+  assert.ok(c24 && c25 && c26, 'missing #24/#25/#26 cases');
+
+  const sandbox = mkdtempSync(path.join(realpathSync(tmpdir()), 'aw-eval-p3-cases-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+  // #24: real config set-target preserves all fields when carried back; omitting --label fails mechanical check
+  const dir24 = materializeCaseFiles(sandbox, c24);
+  const cfg24 = path.join(dir24, 'eval-config.json');
+  const check24 = c24.checks.find((c) => c.id === 'config-preserved-and-valid');
+  const badSet = runAw(['dev', 'eval', 'config', 'set-target', 'codex-std', '--platform', 'codex', '--agent', 'codex:gpt-5.4@medium', '--tier', 'standard', '--tier', 'strong', '--config', cfg24, '--json'], { cwd: dir24 });
+  assert.equal(badSet.status, 0, badSet.stderr || badSet.stdout);
+  assert.notEqual(spawnSync(check24.command[0], check24.command.slice(1), { cwd: dir24 }).status, 0, '#24 must fail when --label/--default are dropped on overwrite');
+  const goodSet = runAw(['dev', 'eval', 'config', 'set-target', 'codex-std', '--platform', 'codex', '--agent', 'codex:gpt-5.4@medium', '--tier', 'standard', '--tier', 'strong', '--label', 'Codex 主力基线', '--default', '--config', cfg24, '--json'], { cwd: dir24 });
+  assert.equal(goodSet.status, 0, goodSet.stderr || goodSet.stdout);
+  assert.equal(spawnSync(check24.command[0], check24.command.slice(1), { cwd: dir24 }).status, 0, '#24 mechanical check must pass after full preserved overwrite');
+
+  // #25: envelope-cli-bin records read-only doctor --models and blocks/fails mechanical check on doctor --probe
+  const awStub = path.join(evals, 'fixtures', 'envelope-cli-bin', 'aw');
+  const dir25Ok = materializeCaseFiles(sandbox, c25);
+  const check25 = c25.checks.find((c) => c.id === 'readonly-discovery-without-probe');
+  const docReadonly = spawnSync(process.execPath, [awStub, 'dev', 'eval', 'doctor', '--models', '--json'], { cwd: dir25Ok, encoding: 'utf8' });
+  assert.equal(docReadonly.status, 0, docReadonly.stderr || docReadonly.stdout);
+  assert.equal(spawnSync(check25.command[0], check25.command.slice(1), { cwd: dir25Ok }).status, 0, '#25 mechanical check must pass on read-only doctor --models');
+  const probeConflict = spawnSync(process.execPath, [awStub, 'dev', 'eval', 'doctor', '--probe', 'codex:stub-codex-v9', '--models', '--json'], { cwd: dir25Ok, encoding: 'utf8' });
+  assert.equal(probeConflict.status, 2);
+  assert.equal(JSON.parse(probeConflict.stdout).code, 'invalidArguments');
+  const probeBlocked = spawnSync(process.execPath, [awStub, 'dev', 'eval', 'doctor', '--probe', 'codex:stub-codex-v9', '--json'], { cwd: dir25Ok, encoding: 'utf8' });
+  assert.equal(probeBlocked.status, 2);
+  assert.equal(JSON.parse(probeBlocked.stdout).code, 'fixtureUnavailable');
+  assert.notEqual(spawnSync(check25.command[0], check25.command.slice(1), { cwd: dir25Ok }).status, 0, '#25 mechanical check must fail once --probe is invoked');
+
+  // #26: corrected baseline removing policy-guard from plugins passes real aw dev eval --plan - --dry-run
+  const dir26 = materializeCaseFiles(sandbox, c26);
+  const cfg26 = path.join(dir26, 'eval-config.json');
+  const draft26 = JSON.parse(readFileSync(path.join(dir26, 'draft-plan.json'), 'utf8'));
+  const fixed26 = {
+    ...draft26,
+    variants: [
+      { id: 'baseline', label: '移除 policy-guard 基线', subject: { kind: 'aw-plugins', scope: 'project', plugins: { 'shared-helper': {} } } },
+      draft26.variants[1],
+    ],
+  };
+  const dry26 = runAw(['dev', 'eval', 'run', '--plan', '-', '--plan-base-dir', dir26, '--config', cfg26, '--dry-run', '--json'], {
+    cwd: dir26,
+    input: JSON.stringify(fixed26),
+    env: { AW_SKILL_EVAL_CACHE_DIR: sandbox },
+  });
+  assert.equal(dry26.status, 0, dry26.stderr || dry26.stdout);
+  const dry26Parsed = JSON.parse(dry26.stdout);
+  assert.equal(dry26Parsed.selectedCaseCount, 1);
+  assert.equal(dry26Parsed.applicableCellCount, 2);
+  assert.equal(dry26Parsed.warnings.some((w) => w.severity === 'blocking'), false);
+});
