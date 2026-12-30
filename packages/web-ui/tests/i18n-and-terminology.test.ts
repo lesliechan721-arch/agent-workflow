@@ -315,6 +315,184 @@ describe('bilingual dictionary and terminology discipline', () => {
     expect(violations).toEqual([]);
   });
 
+  it('distinguishes the retained Grok wrapper allow rule from separate inner command review', () => {
+    const violations: string[] = [];
+    const reasonCode = 'grok-wrapper-target-not-covered';
+    const [zh, en] = LOCALES.map(locale => humanizeDiagnostic({
+      code: 'invocationPolicyNotApplied', detail: { reasonCode, skippedPermissionActions: ['allow'] },
+    }, locale));
+    expect(zh.description).toMatch(/保留.*外层命令.*放行.*附加参数.*内部命令.*单独审核/);
+    expect(en.description).toMatch(/keeps.*allow rule.*outer command.*reviews.*inner command.*additional arguments.*separately/i);
+    expect(zh.description).not.toContain('跳过');
+    expect(en.description).not.toMatch(/skipped/i);
+    auditLocalePair(reasonCode, zh.title, en.title, violations);
+    auditLocalePair(reasonCode, zh.description, en.description, violations);
+    expect(violations).toEqual([]);
+  });
+
+  it.each([
+    ['opencode-manual-restriction-preserved', /OpenCode.*手工限制.*匹配.*优先/, /manual OpenCode restrictions.*precedence.*match/i],
+    ['opencode-additional-rules-unverified', /未能读取.*附加.*OpenCode.*规则.*可能影响.*审批/, /additional OpenCode.*rules.*could not be read.*may affect.*approval/i],
+    ['antigravity-rule-precedence', /Antigravity.*更严格.*优先/, /stricter Antigravity.*precedence/i],
+    ['antigravity-user-rule-precedence', /用户.*Antigravity.*优先/, /your Antigravity.*precedence/i],
+  ] as const)('explains host permission impact for %s', (reasonCode, zhImpact, enImpact) => {
+    const violations: string[] = [];
+    const path = reasonCode.startsWith('opencode') ? '/project/opencode.json' : '/home/user/.gemini/antigravity-cli/settings.json';
+    const [zh, en] = LOCALES.map(locale => humanizeDiagnostic({
+      code: 'hostPermissionAdditionalImpact', detail: { reasonCode, path, permissionResource: 'git *', permissionAction: 'allow' },
+    }, locale));
+    expect(zh.description).toContain(path);
+    expect(en.description).toContain(path);
+    expect(zh.description).toMatch(zhImpact);
+    expect(en.description).toMatch(enImpact);
+    if (reasonCode === 'opencode-additional-rules-unverified') {
+      expect(zh.description).not.toMatch(/配置文件|此文件/);
+      expect(en.description).not.toMatch(/file/i);
+    }
+    auditLocalePair(reasonCode, zh.title, en.title, violations);
+    auditLocalePair(reasonCode, zh.description, en.description, violations);
+    expect(violations).toEqual([]);
+  });
+
+  it('explains invocationPolicyNotApplied reasons and advisory/degraded status diagnostics without falling back to unknown', () => {
+    const violations: string[] = [];
+    const unknownZh = humanizeDiagnostic({ code: 'unknown' }, 'zh-CN').title;
+    const unknownEn = humanizeDiagnostic({ code: 'unknown' }, 'en').title;
+
+    const reasons = [
+      'delivery-unavailable',
+      'command-route-unreachable',
+      'grok-project-trust-required',
+      'permission-rule-conflict',
+      'antigravity-strict-mode',
+      'antigravity-cli-global-only',
+      'permission-config-path-unconfirmed',
+      'antigravity-config-path-unconfirmed',
+    ] as const;
+    const zhDescriptions = new Set<string>();
+    const enDescriptions = new Set<string>();
+    for (const reasonCode of reasons) {
+      const detail = reasonCode === 'permission-rule-conflict'
+        ? { reasonCode, path: '/project/opencode.json' }
+        : { reasonCode };
+      const [zh, en] = LOCALES.map(locale => humanizeDiagnostic({ code: 'invocationPolicyNotApplied', detail }, locale));
+      expect(zh.title).not.toBe(unknownZh);
+      expect(en.title).not.toBe(unknownEn);
+      zhDescriptions.add(zh.description);
+      enDescriptions.add(en.description);
+      auditLocalePair(`invocationPolicyNotApplied.${reasonCode}`, zh.title, en.title, violations);
+      auditLocalePair(`invocationPolicyNotApplied.${reasonCode}`, zh.description, en.description, violations);
+      if (reasonCode === 'delivery-unavailable') {
+        expect(zh.description).toMatch(/无需修复插件安装/);
+        expect(en.description).toMatch(/no plugin repair is needed/i);
+        expect(zh.description).not.toMatch(/插件已正常交付/);
+        expect(en.description).not.toMatch(/plugin is delivered/i);
+      }
+      if (reasonCode === 'command-route-unreachable') {
+        expect(zh.description).toMatch(/命令入口|路由/);
+        expect(en.description).toMatch(/command route/i);
+        expect(zh.description).not.toMatch(/无需修复|已正常交付/);
+        expect(en.description).not.toMatch(/no .*repair|delivered/i);
+      }
+      if (reasonCode === 'permission-rule-conflict') {
+        expect(zh.description).toContain('/project/opencode.json');
+        expect(en.description).toContain('/project/opencode.json');
+      }
+    }
+    expect(zhDescriptions.size).toBe(reasons.length);
+    expect(enDescriptions.size).toBe(reasons.length);
+
+    // Default invocationPolicyNotApplied must stay neutral (not claim overall delivery success or no repair needed).
+    const [policyDefaultZh, policyDefaultEn] = LOCALES.map(locale => humanizeDiagnostic({ code: 'invocationPolicyNotApplied' }, locale));
+    expect(policyDefaultZh.description).not.toMatch(/已正常交付|无需修复/);
+    expect(policyDefaultEn.description).not.toMatch(/plugin is delivered|no .*repair/i);
+
+    // Pi agent consumer notice must distinguish missing extension vs disabled vs access denied vs unsupported vs trust vs config unreadable.
+    const piReasons = [
+      'piAgentConsumerMissing',
+      'piAgentConsumerDisabled',
+      'piAgentPackageAccessDenied',
+      'piAgentPackageSourceUnsupported',
+      'piProjectTrustRequired',
+      'piConfigurationUnconfirmed',
+    ] as const;
+    const piZh = new Set<string>();
+    const piEn = new Set<string>();
+    for (const reasonCode of piReasons) {
+      const [zh, en] = LOCALES.map(locale => humanizeDiagnostic({ code: 'piAgentConsumerUnavailable', detail: { reasonCode } }, locale));
+      piZh.add(zh.title + '|' + zh.description);
+      piEn.add(en.title + '|' + en.description);
+      auditLocalePair(`piAgentConsumerUnavailable.${reasonCode}`, zh.title, en.title, violations);
+      auditLocalePair(`piAgentConsumerUnavailable.${reasonCode}`, zh.description, en.description, violations);
+      if (reasonCode === 'piConfigurationUnconfirmed') {
+        expect(zh.title).not.toContain('缺少角色执行扩展');
+        expect(zh.description).toMatch(/无法读取|未确认/);
+        expect(en.description).toMatch(/could not be read|unknown/i);
+      }
+      if (reasonCode === 'piAgentPackageAccessDenied') {
+        expect(zh.title).not.toContain('缺少角色执行扩展');
+        expect(zh.description).toMatch(/访问/);
+        expect(en.description).toMatch(/access/i);
+      }
+    }
+    expect(piZh.size).toBe(piReasons.length);
+    expect(piEn.size).toBe(piReasons.length);
+
+    // Grok additional permission impact must distinguish unreadable config vs preserved manual restriction vs rule matching impact.
+    const [grokUnverifiedZh, grokUnverifiedEn] = LOCALES.map(locale => humanizeDiagnostic({
+      code: 'hostPermissionAdditionalImpact',
+      detail: { reasonCode: 'grok-additional-rules-unverified', path: '/project/.grok/settings.json' },
+    }, locale));
+    expect(grokUnverifiedZh.description).toContain('/project/.grok/settings.json');
+    expect(grokUnverifiedZh.description).toMatch(/未能读取|无法读取/);
+    expect(grokUnverifiedZh.description).not.toMatch(/匹配相近命令/);
+    expect(grokUnverifiedEn.description).toContain('/project/.grok/settings.json');
+    expect(grokUnverifiedEn.description).toMatch(/could not be read/i);
+    auditLocalePair('hostPermissionAdditionalImpact.grok-additional-rules-unverified', grokUnverifiedZh.title, grokUnverifiedEn.title, violations);
+    auditLocalePair('hostPermissionAdditionalImpact.grok-additional-rules-unverified', grokUnverifiedZh.description, grokUnverifiedEn.description, violations);
+
+    const [grokManualZh, grokManualEn] = LOCALES.map(locale => humanizeDiagnostic({
+      code: 'hostPermissionAdditionalImpact',
+      detail: { reasonCode: 'grok-manual-restriction-preserved' },
+    }, locale));
+    expect(grokManualZh.description).not.toBe(humanizeDiagnostic({ code: 'hostPermissionAdditionalImpact' }, 'zh-CN').description);
+    expect(grokManualEn.description).not.toBe(humanizeDiagnostic({ code: 'hostPermissionAdditionalImpact' }, 'en').description);
+    auditLocalePair('hostPermissionAdditionalImpact.grok-manual-restriction-preserved', grokManualZh.title, grokManualEn.title, violations);
+    auditLocalePair('hostPermissionAdditionalImpact.grok-manual-restriction-preserved', grokManualZh.description, grokManualEn.description, violations);
+
+    for (const code of [
+      'invocationPolicyNotApplied',
+      'skillInvocationPolicyNotGuaranteed',
+      'hostPermissionAdditionalImpact',
+      'piAgentConsumerUnavailable',
+      'opencodeNativeObservationRequired',
+      'configInventoryUnavailable',
+      'permissionOwnershipDegraded',
+      'permissionConfigurationConflict',
+      'permissionOwnershipWriteFailed',
+      'deploymentOwnershipConflict',
+      'supplementOwnershipConflict',
+      'grokProjectAuthorizationDenied',
+      'nativeActivationBlocked',
+      'componentOutputUnconfirmed',
+      'dynamicExpectationUnconfirmed',
+      'platformExpectationUnconfirmed',
+      'nativePackageContentUnconfirmed',
+      'nativeRegistrationUnconfirmed',
+      'nativeActivationUnconfirmed',
+      'codexProjectActivationUnconfirmed',
+      'platformPreparationPartial',
+      'fragmentProviderUnavailable',
+    ]) {
+      const [zh, en] = LOCALES.map(locale => humanizeDiagnostic({ code }, locale));
+      expect(zh.title, code).not.toBe(unknownZh);
+      expect(en.title, code).not.toBe(unknownEn);
+      auditLocalePair(code, zh.title, en.title, violations);
+      auditLocalePair(code, zh.description, en.description, violations);
+    }
+    expect(violations).toEqual([]);
+  });
+
   it('names both installation locations consistently', () => {
     expect(LOCALES.map((l) => [getMessages(l).scopeUser, getMessages(l).scopeProject])).toEqual([
       ['全局', '当前项目'], ['Global', 'Current project'],
