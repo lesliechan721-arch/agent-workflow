@@ -11,7 +11,9 @@ it('requires explicit headless startup and rejects invalid arguments before list
   expect(blocked.stderr).toContain('--no-open');
   expect((await runCliEntry(['ui'], { ...createTtyRuntimeStreams(), env: { CI: 'true' } })).exitCode).toBe(3);
   for (const args of [['--json'], ['--port', '0'], ['--port', '65536'], ['--port', '1abc'], ['--cwd', 'missing']]) {
-    expect((await runCliEntry(['ui', ...args])).exitCode).toBe(2);
+    const result = await runCliEntry(['ui', ...args]);
+    expect(result.exitCode).toBe(2);
+    if (args[0] === '--port') expect(result.stderr).toContain('omit --port');
   }
 });
 
