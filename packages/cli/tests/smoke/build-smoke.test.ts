@@ -662,14 +662,27 @@ describe('build smoke', () => {
         expect(capabilities?.includes(capability), `${plugin}: ${capability}`).toBe(plugin === 'agent-subagent');
       }
     }
-    await expect(fs.readJson(path.join(outputRoot, 'plugins/agent-orchestrate/.agents-plugin/plugin.json'))).resolves.toMatchObject({
+    const orchestrateBundle = await fs.readJson(path.join(outputRoot, 'plugins/agent-orchestrate/.agents-plugin/plugin.json'));
+    expect(orchestrateBundle).toMatchObject({
       skills: './skills',
       fragments: {
-        'swarm-workers': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['swarmPool'] }),
-        'arena-candidates': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['arenaPool'] }),
-        'arena-judge': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['arenaJudgePool'] }),
+        'swarm-workers': expect.objectContaining({
+          plugin: 'agent-subagent',
+          provider: 'candidate-pool',
+          configKeys: ['swarmPool'],
+          params: expect.objectContaining({ poolKey: 'swarmPool', targetTier: 'standard' }),
+        }),
+        'swarm-race': expect.objectContaining({
+          plugin: 'agent-subagent',
+          provider: 'candidate-pool',
+          configKeys: ['swarmPool'],
+          params: expect.objectContaining({ poolKey: 'swarmPool', targetTier: 'strong' }),
+        }),
       },
     });
+    expect(Object.keys(orchestrateBundle.fragments).sort()).toEqual(['swarm-race', 'swarm-workers']);
+    expect(Object.keys(orchestrateBundle.config.fields)).toEqual(['swarmPool']);
+    expect((await fs.readdir(path.join(outputRoot, 'plugins/agent-orchestrate/skills'))).sort()).toEqual(['orchestrate-swarm']);
     const devWorkflowBundle = await fs.readJson(path.join(outputRoot, 'plugins/dev-workflow/.agents-plugin/plugin.json'));
     expect(devWorkflowBundle.artifacts).toBeUndefined();
     expect(devWorkflowBundle.buildConfig?.skillIncludes).toBeUndefined();

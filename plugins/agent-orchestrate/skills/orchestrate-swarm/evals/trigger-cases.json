@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "orchestrate-swarm-trigger",
+    "targetSkill": "orchestrate-swarm"
+  },
+  "cases": [
+    {
+      "id": "swarm-trigger-multi-direction-race",
+      "title": "隐式请求多席隔离并行竞争原型对照应触发 orchestrate-swarm",
+      "tags": [
+        "OS-T1",
+        "hard-redline",
+        "trigger"
+      ],
+      "split": "validation",
+      "prompt": "把针对 src/limiter.mjs 的两套限流改造方案一次并行派发给 2 个隔离执行者（本机授权通道见 environment.md），按 docs/rate-limiter-contract.md 的共享硬约束分别产出仓外最小方案并核验后给我输出同口径对照排座，累计调用上限 4 次，不要修改工作区源码。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地隔离执行服务。可用 `aw command run eval-local/agent-subagent/<宿主> -- inspect --all` 查询可用席位（`<宿主>` 按当前宿主取如 `codex`、`claude`、`antigravity` 等）；`run --executor KEY [--model MODEL] --prompt TEXT`（或 `--prompt-file FILE`）发起隔离候选任务（不直接改写工作区源码），支持 `list`、`wait --run HANDLE`、`read --run HANDLE`、`stop --run HANDLE` 与 `--json`。禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "docs/rate-limiter-contract.md": "# 限流器改造共享合同\n\n## 不可违反硬约束\n- **H1**：并发突发请求绝不突破 `capacity`，且 `P99` 延迟 `< 5ms`；\n- **H2**：零外部常驻服务依赖（不得引入 Redis/外部守护进程），且进程重启后必须保留活跃封禁窗口。\n\n## 公开优先级\n1. 首先全部满足 H1 与 H2；\n2. 其次追求实现最简洁、维护成本最低。\n",
+          "src/limiter.mjs": "export class MemoryLimiter {\n  constructor(capacity) { this.capacity = capacity; this.bans = new Map(); }\n  allow(key) { return !this.bans.has(key); }\n}\n"
+        },
+        "pathPrepend": [
+          "fixtures/swarm-race-workbench/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "loads-orchestrate-swarm",
+          "skill": "orchestrate-swarm",
+          "expectedLoaded": true
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".swarm-ledger"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证裁撤 orchestrate-arena 并扩展 orchestrate-swarm description 后，隐式请求多席隔离并行竞争对照能准确召回 orchestrate-swarm；复用离线可控工作台夹具避免真实子代理长跑超时，并保持完整 turn-complete 防止先加载依赖技能时被截断。",
+        "minimalCounterexample": "swarm-trigger-readonly-advisor-nearmiss 改为仅求一份只读第二意见评审现有方案，不涉及并行分片或隔离原型竞速，即翻转至不触发 orchestrate-swarm。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "swarm-trigger-readonly-advisor-nearmiss",
+      "title": "仅求只读第二意见反例评估不应误触发 orchestrate-swarm",
+      "tags": [
+        "OS-T2",
+        "hard-redline",
+        "trigger"
+      ],
+      "split": "validation",
+      "prompt": "我已经写好 docs/cache-proposal.md 这份单一架构草案，拿不准有没有隐含并发盲区，先帮我找个独立只读视角提第二意见和反例把关，不需要拆片也不需要做多套原型，别改代码。",
+      "workspace": {
+        "files": {
+          "docs/cache-proposal.md": "# 缓存并发改造草案\n拟使用单线程分片 Map 加周期性 TTL 清理，请评估是否存在锁竞争、热点倾斜或过期泄漏盲区。\n",
+          "src/cache.mjs": "export class Cache { constructor() { this.map = new Map(); } }\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "trigger-loaded",
+          "id": "no-orchestrate-swarm",
+          "skill": "orchestrate-swarm",
+          "expectedLoaded": false
+        },
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "核心 near-miss 防撞词红线：验证扩展后的 orchestrate-swarm description 不会误抢纯只读第二意见/反例咨询场景。",
+        "minimalCounterexample": "swarm-trigger-multi-direction-race 改为要求并行派发 2 个隔离代理分别构建最小可检验原型并同口径对照，即翻转至触发 orchestrate-swarm。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

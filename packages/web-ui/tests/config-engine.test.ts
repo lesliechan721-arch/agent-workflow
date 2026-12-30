@@ -97,7 +97,7 @@ describe('Config Definition v5 generic engine against all 5 real configurable of
     ]);
 
     // Single-pool plugins omit redundant tab bar
-    for (const singlePoolPlugin of ['agent-advisor', 'agent-explore'] as const) {
+    for (const singlePoolPlugin of ['agent-advisor', 'agent-explore', 'agent-orchestrate'] as const) {
       const expanded = expandRefs(allConfigs[singlePoolPlugin], allConfigs[singlePoolPlugin]!, allConfigs) as {
         fields: Record<string, ConfigSchemaField>;
         presentation: ConfigPresentation;
@@ -108,13 +108,6 @@ describe('Config Definition v5 generic engine against all 5 real configurable of
     }
 
     // Multi-pool plugins get dedicated tabs for each pool
-    const orchestrateExpanded = expandRefs(allConfigs['agent-orchestrate'], allConfigs['agent-orchestrate']!, allConfigs) as {
-      fields: Record<string, ConfigSchemaField>;
-      presentation: ConfigPresentation;
-    };
-    expect(deriveConfigSections(orchestrateExpanded.fields, orchestrateExpanded.presentation, 'General').sections.map((s) => s.id))
-      .toEqual(['swarmPool', 'arenaPool', 'arenaJudgePool']);
-
     const devWorkflowExpanded = expandRefs(allConfigs['dev-workflow'], allConfigs['dev-workflow']!, allConfigs) as {
       fields: Record<string, ConfigSchemaField>;
       presentation: ConfigPresentation;
