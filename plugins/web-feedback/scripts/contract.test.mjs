@@ -3,13 +3,14 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmod, cp, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, posix as posixPath, resolve, win32 as win32Path } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { exportExtension } from '../commands/lib/extension-export.mjs';
 import { packHtml } from '../commands/lib/pack.mjs';
 import { removeFile, writeBatch } from '../commands/lib/store.mjs';
 import { bundleOverlay } from '../overlay/build.mjs';
+import { findLeakedSessions, parseActiveSessions, selectSessionsToClose } from './browser-smoke.mjs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -511,6 +512,85 @@ test('checked-in and staged overlay.js are byte-for-byte identical to determinis
   assert.equal(staged, rebuilt, 'staged commands/assets/overlay.js diverged from deterministic bundleOverlay() output');
 });
 
+test('overlay/build.mjs supports --help and prints actionable install guidance when esbuild is missing', async (t) => {
+  const dir = await temp(t);
+  const isolatedBuild = join(dir, 'build.mjs');
+  await cp(join(sourceRoot, 'overlay', 'build.mjs'), isolatedBuild);
+
+  const runBuild = (args) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [isolatedBuild, ...args], {
+      cwd: dir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10_000,
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (exit) => resolve({ exit, stdout, stderr }));
+  });
+
+  const help = await runBuild(['--help']);
+  assert.equal(help.exit, 0, help.stderr);
+  assert.match(help.stdout, /--write/);
+
+  const missing = await runBuild(['--out', join(dir, 'overlay.js')]);
+  assert.notEqual(missing.exit, 0);
+  assert.match(missing.stderr, /pnpm plugins:install -- --offline/);
+  assert.match(missing.stderr, /--ignore-workspace --frozen-lockfile/);
+});
+
+test('browser-smoke session cleanup parses exact session names and avoids double-closing stopped sessions', () => {
+  const sessions = ['wf-smoke-abc-quick', 'wf-smoke-abc-layer', 'wf-smoke-abc-layer-compare'];
+  const plainActive = parseActiveSessions('Active sessions:\n  wf-smoke-abc-layer-compare\n');
+  assert.deepEqual([...plainActive], ['wf-smoke-abc-layer-compare']);
+
+  const jsonStringActive = parseActiveSessions(JSON.stringify({
+    success: true,
+    data: { sessions: ['wf-smoke-abc-layer-compare'] },
+  }));
+  assert.deepEqual([...jsonStringActive], ['wf-smoke-abc-layer-compare']);
+
+  const jsonObjectActive = parseActiveSessions(JSON.stringify({
+    success: true,
+    data: {
+      sessions: [
+        { session: 'wf-smoke-abc-layer-compare', active: true },
+        { session: 'wf-smoke-abc-layer', active: false },
+      ],
+    },
+  }));
+  assert.deepEqual([...jsonObjectActive], ['wf-smoke-abc-layer-compare']);
+  assert.equal(parseActiveSessions('No active sessions\n').size, 0);
+
+  // Prefix session name "layer" must NOT match "layer-compare" during cleanup or leak reporting.
+  assert.deepEqual(
+    selectSessionsToClose(sessions, new Set(), plainActive),
+    ['wf-smoke-abc-layer-compare'],
+  );
+  assert.deepEqual(findLeakedSessions(sessions, plainActive), ['wf-smoke-abc-layer-compare']);
+
+  // Already-closed sessions still tearing down asynchronously must NOT be closed a second time,
+  // while remaining visible to the final leak check until their daemon exits.
+  const tearingDown = new Set(['wf-smoke-abc-quick', 'wf-smoke-abc-layer-compare']);
+  const closed = new Set(['wf-smoke-abc-quick']);
+  assert.deepEqual(
+    selectSessionsToClose(sessions, closed, tearingDown),
+    ['wf-smoke-abc-layer-compare'],
+  );
+  assert.deepEqual(
+    findLeakedSessions(sessions, tearingDown),
+    ['wf-smoke-abc-quick', 'wf-smoke-abc-layer-compare'],
+  );
+
+  // Fallback when session list fails: close only sessions not already explicitly closed.
+  assert.deepEqual(
+    selectSessionsToClose(sessions, closed, null),
+    ['wf-smoke-abc-layer', 'wf-smoke-abc-layer-compare'],
+  );
+});
+
 test('independent ingest processes share immutable batch numbers and a persistent key index', async (t) => {
   const out = await temp(t);
   const original = payload();
@@ -704,6 +784,64 @@ async function resolveBuiltCliArtifacts() {
   return null;
 }
 
+async function dirExists(filePath) {
+  try {
+    return (await stat(filePath)).isDirectory();
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+function isAbsoluteStoreDir(value, pathApi = process.platform === 'win32' ? win32Path : posixPath) {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  if (pathApi === win32Path) {
+    return /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/u.test(value);
+  }
+  return pathApi.isAbsolute(value);
+}
+
+function parsePnpmModulesStoreDir(raw, pathApi = process.platform === 'win32' ? win32Path : posixPath) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && typeof parsed.storeDir === 'string') {
+      const candidate = parsed.storeDir.trim();
+      return isAbsoluteStoreDir(candidate, pathApi) ? candidate : null;
+    }
+  } catch {
+    // Fall through to line-oriented YAML parsing.
+  }
+  for (const line of raw.split(/\r?\n/u)) {
+    const match = /^\s*storeDir:\s*(.+?)\s*$/u.exec(line);
+    if (!match) continue;
+    let candidate = match[1].trim();
+    if (candidate.startsWith('"') && candidate.endsWith('"') && candidate.length >= 2) {
+      try {
+        candidate = JSON.parse(candidate);
+      } catch {
+        return null;
+      }
+    } else if (candidate.startsWith("'") && candidate.endsWith("'") && candidate.length >= 2) {
+      candidate = candidate.slice(1, -1).replace(/''/gu, "'");
+    }
+    candidate = candidate.trim();
+    return isAbsoluteStoreDir(candidate, pathApi) ? candidate : null;
+  }
+  return null;
+}
+
+async function readPnpmModulesStoreDir(modulesYamlPath) {
+  try {
+    const raw = await readFile(modulesYamlPath, 'utf8');
+    const storeDir = parsePnpmModulesStoreDir(raw);
+    if (storeDir && await dirExists(storeDir)) return storeDir;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+  }
+  return null;
+}
+
 function runAwCli(cliEntry, args, { env, cwd, stdin, timeout = 30_000 } = {}) {
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn(process.execPath, [cliEntry, ...args], {
@@ -717,12 +855,20 @@ function runAwCli(cliEntry, args, { env, cwd, stdin, timeout = 30_000 } = {}) {
     child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
     child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     child.on('error', rejectRun);
-    child.on('close', (exit) => {
-      resolveRun({ exit, stdout, stderr });
+    child.on('close', (exit, signal) => {
+      resolveRun({ exit, signal, timeoutMs: timeout, stdout, stderr });
     });
     child.stdin.on('error', () => {});
     child.stdin.end(stdin);
   });
+}
+
+function formatAwCliFailure(label, res) {
+  return [
+    `${label} failed (exit=${res.exit}, signal=${res.signal ?? 'none'}, timeoutMs=${res.timeoutMs})`,
+    res.stdout.trim() ? `stdout:\n${res.stdout.trim()}` : '',
+    res.stderr.trim() ? `stderr:\n${res.stderr.trim()}` : '',
+  ].filter(Boolean).join('\n');
 }
 
 async function waitForProcessExit(pid) {
@@ -739,24 +885,82 @@ async function waitForProcessExit(pid) {
   assert.fail(`receiver pid ${pid} did not exit cleanly`);
 }
 
-async function resolvePnpmStoreDir() {
-  const configured = process.env.npm_config_store_dir?.trim();
-  if (configured) return configured;
-  const inheritedPnpm = process.env.npm_config_user_agent?.startsWith('pnpm/') && process.env.npm_execpath?.trim()
-    ? resolve(process.env.npm_execpath.trim())
+async function resolvePnpmStoreDir({ env = process.env, sourceRootDir = sourceRoot, cliEntry = null } = {}) {
+  const configured = env.npm_config_store_dir?.trim() || env.NPM_CONFIG_STORE_DIR?.trim();
+  if (configured && await dirExists(configured)) return configured;
+
+  const manifestCandidates = [];
+  if (sourceRootDir) {
+    manifestCandidates.push(
+      join(sourceRootDir, 'overlay', 'node_modules', '.modules.yaml'),
+      join(resolve(sourceRootDir, '..', '..'), 'node_modules', '.modules.yaml'),
+    );
+  }
+  if (cliEntry) {
+    manifestCandidates.push(join(resolve(dirname(cliEntry), '..', '..', '..'), 'node_modules', '.modules.yaml'));
+  }
+  for (const manifestPath of new Set(manifestCandidates)) {
+    const storeDir = await readPnpmModulesStoreDir(manifestPath);
+    if (storeDir) return storeDir;
+  }
+
+  const inheritedPnpm = env.npm_config_user_agent?.startsWith('pnpm/') && env.npm_execpath?.trim()
+    ? resolve(env.npm_execpath.trim())
     : null;
   const result = await new Promise((resolveRun) => {
     const child = inheritedPnpm
-      ? spawn(process.execPath, [inheritedPnpm, 'store', 'path'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
-      : spawn('pnpm', ['store', 'path'], { stdio: ['ignore', 'pipe', 'ignore'], shell: process.platform === 'win32', timeout: 10_000 });
+      ? spawn(process.execPath, [inheritedPnpm, 'store', 'path'], { env, stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
+      : spawn('pnpm', ['store', 'path'], { env, stdio: ['ignore', 'pipe', 'ignore'], shell: process.platform === 'win32', timeout: 10_000 });
     let stdout = '';
     child.stdout?.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
     child.on('error', () => resolveRun(null));
     child.on('close', (code) => resolveRun(code === 0 ? stdout.trim() : null));
   });
-  if (result && await pathExists(result)) return result;
+  if (result && await dirExists(result)) return result;
   return null;
 }
+
+test('resolvePnpmStoreDir reads .modules.yaml under isolated HOME and runAwCli preserves timeout diagnostics', async (t) => {
+  assert.equal(parsePnpmModulesStoreDir('{"storeDir":"/tmp/pnpm/v10"}', posixPath), '/tmp/pnpm/v10');
+  assert.equal(parsePnpmModulesStoreDir('layoutVersion: 5\nstoreDir: /var/pnpm/v10\n', posixPath), '/var/pnpm/v10');
+  assert.equal(parsePnpmModulesStoreDir("storeDir: '/opt/o''b/store'\n", posixPath), "/opt/o'b/store");
+  assert.equal(parsePnpmModulesStoreDir('storeDir: "C:\\\\pnpm\\\\v10"\n', win32Path), 'C:\\pnpm\\v10');
+  assert.equal(parsePnpmModulesStoreDir('storeDir: "\\\\server\\share\\store"\n', win32Path), null);
+  assert.equal(parsePnpmModulesStoreDir('storeDir: "\\\\\\\\server\\\\share\\\\store"\n', win32Path), '\\\\server\\share\\store');
+  assert.equal(parsePnpmModulesStoreDir('storeDir: relative/store\n', posixPath), null);
+  assert.equal(parsePnpmModulesStoreDir('storeDir: C:relative\\store\n', win32Path), null);
+  assert.equal(parsePnpmModulesStoreDir('storeDir: \\root-relative\\store\n', win32Path), null);
+
+  const root = await temp(t);
+  const isolatedHome = join(root, 'empty-home');
+  const fakeRepo = join(root, 'repo');
+  const fakeSourceRoot = join(fakeRepo, 'plugins', 'web-feedback');
+  const overlayStore = join(root, 'overlay-store');
+  const repoStore = join(root, 'repo-store');
+  await Promise.all([
+    mkdir(isolatedHome, { recursive: true }),
+    mkdir(join(fakeSourceRoot, 'overlay', 'node_modules'), { recursive: true }),
+    mkdir(join(fakeRepo, 'node_modules'), { recursive: true }),
+    mkdir(overlayStore, { recursive: true }),
+    mkdir(repoStore, { recursive: true }),
+  ]);
+  await writeFile(join(fakeRepo, 'node_modules', '.modules.yaml'), JSON.stringify({ storeDir: repoStore }));
+  const isolatedEnv = { PATH: process.env.PATH ?? '', HOME: isolatedHome, USERPROFILE: isolatedHome };
+
+  // Without overlay/.modules.yaml, falls back to repo root .modules.yaml even under isolated HOME.
+  assert.equal(await resolvePnpmStoreDir({ env: isolatedEnv, sourceRootDir: fakeSourceRoot }), repoStore);
+
+  // When overlay/.modules.yaml exists and points to a real directory, prefers it over repo root.
+  await writeFile(join(fakeSourceRoot, 'overlay', 'node_modules', '.modules.yaml'), `storeDir: ${JSON.stringify(overlayStore)}\n`);
+  assert.equal(await resolvePnpmStoreDir({ env: isolatedEnv, sourceRootDir: fakeSourceRoot }), overlayStore);
+
+  // Timeout termination preserves signal and timeoutMs in diagnostics instead of opaque null !== 0.
+  const timedOut = await runAwCli('-e', ['setTimeout(() => {}, 10_000)'], { timeout: 100 });
+  assert.equal(timedOut.exit, null);
+  assert.ok(timedOut.signal, 'expected signal when child exceeds timeout');
+  const message = formatAwCliFailure('dev catalog build', timedOut);
+  assert.match(message, /dev catalog build failed \(exit=null, signal=(?!none\b)\S+, timeoutMs=100\)/u);
+});
 
 test('built aw CLI installs web-feedback on generic + native targets and runs all 5 command groups in isolated AW_HOME', { timeout: 90_000 }, async (t) => {
   const cliEntry = await resolveBuiltCliArtifacts();
@@ -792,7 +996,10 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     await chmod(opencodeShim, 0o755);
   }
 
-  const pnpmStoreDir = await resolvePnpmStoreDir();
+  const pnpmStoreDir = await resolvePnpmStoreDir({ sourceRootDir: sourceRoot, cliEntry });
+  if (process.env.AW_PLUGIN_SOURCE_ROOT) {
+    assert.ok(pnpmStoreDir, 'expected offline pnpm store under managed plugin tests');
+  }
   const sep = process.platform === 'win32' ? ';' : ':';
   const env = {
     ...process.env,
@@ -806,7 +1013,14 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     CODEX_HOME: join(root, 'codex-home'),
     CLAUDE_CONFIG_DIR: join(root, 'claude-home'),
     PATH: `${binDir}${sep}${process.env.PATH ?? ''}`,
-    ...(pnpmStoreDir ? { npm_config_store_dir: pnpmStoreDir, npm_config_offline: 'true' } : {}),
+    ...(pnpmStoreDir ? {
+      npm_config_store_dir: pnpmStoreDir,
+      npm_config_offline: 'true',
+      COREPACK_ENABLE_NETWORK: '0',
+      HTTP_PROXY: 'http://127.0.0.1:1',
+      HTTPS_PROXY: 'http://127.0.0.1:1',
+      ALL_PROXY: 'http://127.0.0.1:1',
+    } : {}),
   };
 
   const aw = (args, stdin, options) => runAwCli(cliEntry, args, { env, cwd: workDir, stdin, ...options });
@@ -814,7 +1028,7 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
   const workspace = join(root, 'workspace');
   await mkdir(workspace);
   const createRes = await aw(['dev', 'catalog', 'create', '--workspace-root', workspace, '--owner-name', 'Test', '--json']);
-  assert.equal(createRes.exit, 0, createRes.stdout + createRes.stderr);
+  assert.equal(createRes.exit, 0, formatAwCliFailure('dev catalog create', createRes));
 
   // Copy authoring inputs only. The staged bundle already has a Skill receipt that catalog build regenerates.
   const pluginDir = join(workspace, 'plugins', 'web-feedback');
@@ -837,26 +1051,26 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
   }
   const localCatalog = join(workspace, 'local-catalog');
   const buildRes = await aw(['dev', 'catalog', 'build', '--workspace-root', workspace, '--out', localCatalog, '--json'], undefined, { timeout: 60_000 });
-  assert.equal(buildRes.exit, 0, buildRes.stdout + buildRes.stderr);
+  assert.equal(buildRes.exit, 0, formatAwCliFailure('dev catalog build', buildRes));
   const catalog = JSON.parse(await readFile(join(localCatalog, 'catalog-manifest.json'), 'utf8'));
   assert.deepEqual(catalog.entries.map((entry) => entry.name), ['web-feedback']);
 
   const addRes = await aw(['source', 'add', 'wf-local', '--path', localCatalog, '--no-auto-check', '--json']);
-  assert.equal(addRes.exit, 0, addRes.stdout + addRes.stderr);
+  assert.equal(addRes.exit, 0, formatAwCliFailure('source add', addRes));
 
   const syncRes = await aw(['source', 'sync', 'wf-local', '--yes', '--json']);
-  assert.equal(syncRes.exit, 0, syncRes.stdout + syncRes.stderr);
+  assert.equal(syncRes.exit, 0, formatAwCliFailure('source sync', syncRes));
 
   const targets = useNativeOpencode ? ['generic', 'opencode'] : ['generic'];
   const targetSetRes = await aw(['target', 'set', ...targets, '--context', 'user', '--json']);
-  assert.equal(targetSetRes.exit, 0, targetSetRes.stdout + targetSetRes.stderr);
+  assert.equal(targetSetRes.exit, 0, formatAwCliFailure('target set', targetSetRes));
 
   const targetArgs = targets.flatMap((target) => ['--target', target]);
   const installRes = await aw([
     'plugin', 'install', 'wf-local/web-feedback',
     '--scope', 'user', '--context', 'user', ...targetArgs, '--yes', '--json',
   ]);
-  assert.equal(installRes.exit, 0, installRes.stdout + installRes.stderr);
+  assert.equal(installRes.exit, 0, formatAwCliFailure('plugin install', installRes));
   const installReceipt = JSON.parse(installRes.stdout);
   assert.equal(installReceipt.status, 'success', installRes.stdout);
   assert.ok(installReceipt.data.commandResults.some((item) => item.selector === 'wf-local/web-feedback' && item.state === 'completed'));

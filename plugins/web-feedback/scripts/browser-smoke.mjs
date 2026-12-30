@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -45,13 +45,70 @@ async function runCliJson(args, stdin) {
   return { code: res.code, receipt: JSON.parse(res.stdout), stdout: res.stdout, stderr: res.stderr };
 }
 
+const closedSessions = new Set();
+
+export function parseActiveSessions(stdout) {
+  const clean = String(stdout ?? '').replace(/\u001b\[[0-9;]*m/g, '').trim();
+  const active = new Set();
+  if (!clean) return active;
+
+  if (clean.startsWith('{') || clean.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(clean);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.data?.sessions)
+          ? parsed.data.sessions
+          : Array.isArray(parsed?.sessions)
+            ? parsed.sessions
+            : null;
+      if (list) {
+        for (const entry of list) {
+          if (typeof entry === 'string') {
+            const name = entry.trim();
+            if (name) active.add(name);
+          } else if (entry && typeof entry === 'object' && entry.active !== false) {
+            const name = typeof entry.session === 'string'
+              ? entry.session.trim()
+              : typeof entry.name === 'string'
+                ? entry.name.trim()
+                : '';
+            if (name) active.add(name);
+          }
+        }
+        return active;
+      }
+    } catch {
+      // Fall through to plain-text line parsing.
+    }
+  }
+
+  for (const rawLine of clean.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^(active sessions:?|no active sessions\.?)$/i.test(line)) continue;
+    const token = line.replace(/^[-*•>→]+\s*/, '').split(/\s+/)[0];
+    if (token) active.add(token);
+  }
+  return active;
+}
+
+export function selectSessionsToClose(sessions, closed, activeSessions) {
+  return sessions.filter((name) => !closed.has(name) && (activeSessions === null || activeSessions.has(name)));
+}
+
+export function findLeakedSessions(sessions, activeSessions) {
+  return sessions.filter((name) => activeSessions.has(name));
+}
+
 async function ab(session, args, { stdin, timeout = 30_000 } = {}) {
   const launch = args.includes('open') ? ['--download-path', process.env.AGENT_BROWSER_DOWNLOAD_PATH] : [];
   const fullArgs = ['--session', session, ...launch, ...args];
+  if (args[0] !== 'close') closedSessions.delete(session);
   const res = await runProcess('agent-browser', fullArgs, { stdin, timeout });
   if (res.code !== 0) {
     throw new Error(`agent-browser [${fullArgs.join(' ')}] failed (exit ${res.code}):\nSTDOUT: ${res.stdout}\nSTDERR: ${res.stderr}`);
   }
+  if (args[0] === 'close') closedSessions.add(session);
   return res.stdout;
 }
 
@@ -1208,6 +1265,7 @@ async function readDownload(dir) {
 }
 
 async function main() {
+  closedSessions.clear();
   const existingExports = new Set(await systemExports());
   const runId = randomUUID().slice(0, 8);
   const workDir = await mkdtemp(join(await realpath(tmpdir()), `wf-browser-smoke-${runId}-`));
@@ -4597,12 +4655,14 @@ async function main() {
       }
     }
     // A second close on an already stopped session can launch another daemon.
-    // Keep every name for the final leak assertion, including early closes.
-    const running = await runProcess('agent-browser', ['session', 'list']);
-    for (const s of sessions) {
-      if (running.code === 0 && !running.stdout.includes(s)) continue;
+    // Match exact session names and skip sessions already closed explicitly,
+    // while keeping every name for the final leak assertion.
+    const running = await runProcess('agent-browser', ['session', 'list', '--json']);
+    const activeSessions = running.code === 0 ? parseActiveSessions(running.stdout) : null;
+    for (const s of selectSessionsToClose(sessions, closedSessions, activeSessions)) {
       try {
         await runProcess('agent-browser', ['--session', s, 'close'], { timeout: 10_000 });
+        closedSessions.add(s);
       } catch {
         // Ignore already-closed sessions
       }
@@ -4625,9 +4685,9 @@ async function main() {
   let leaked = [];
   const leakDeadline = Date.now() + 3000;
   while (Date.now() < leakDeadline) {
-    const sessionList = await runProcess('agent-browser', ['session', 'list']);
+    const sessionList = await runProcess('agent-browser', ['session', 'list', '--json']);
     assert.equal(sessionList.code, 0, sessionList.stderr);
-    leaked = sessions.filter((name) => sessionList.stdout.includes(name));
+    leaked = findLeakedSessions(sessions, parseActiveSessions(sessionList.stdout));
     if (leaked.length === 0) break;
     await delay(100);
   }
@@ -4636,7 +4696,13 @@ async function main() {
   console.log('\nALL WEB-FEEDBACK BROWSER SMOKE CHECKS PASSED');
 }
 
-main().catch((error) => {
-  console.error('\nBROWSER SMOKE FAILED:\n', error);
-  process.exitCode = 1;
-});
+function isMain(url) {
+  return Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(url);
+}
+
+if (isMain(import.meta.url)) {
+  main().catch((error) => {
+    console.error('\nBROWSER SMOKE FAILED:\n', error);
+    process.exitCode = 1;
+  });
+}
