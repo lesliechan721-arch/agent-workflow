@@ -3,7 +3,7 @@
 本目录存放 `aw-skill-eval`（支持模型按需自动触发）的 `aw.eval-suite.v1` 套件资产：
 
 - `trigger-cases.json` 含 24 条自然语言触发用例。13 条正例覆盖套件校验、执行与离线重评/报告、插件物化与消融、跑后异常归因、自然语言消融评测、预设与驱动排查、分档预设与消融、冻结运行匿名盲评、中断进度与同条件续跑、基于冻结结果和等价费用的过线与合入复核、不含字面“Skill Eval”的续跑与决策复核口语请求，以及仓外旧评测运行缓存安全清理预演。11 条 near-miss 负例覆盖 Oracle 与 fixture 只读审核、普通单测、项目自有 `evals/` 离线单测、本仓插件离线单测、评测 CLI 自身验证、静态评审 Skill、普通 AW 插件配置、文案或方案对比、CI 进度与云账单、架构重构决策复核、以及项目自有构建/单测缓存清理。
-- `diagnostic-cases.json` 含 23 条诊断用例（全套统一经 `explicitSkill: "aw-skill-eval"` 跨宿主注入，不硬编码单宿主 `$` 前缀），覆盖以下行为与边界：
+- `diagnostic-cases.json` 含 26 条诊断用例（全套统一经 `explicitSkill: "aw-skill-eval"` 跨宿主注入，不硬编码单宿主 `$` 前缀），覆盖以下行为与边界：
   1. 权威校验 fail-closed（`invalid_suite_validate_stops`）；
   2. 基于 `aw dev eval run ... --dry-run --json` 与 `humanSummary` 的人话预演披露且不倾倒原始 JSON 键名与空项（`budget_and_side_effects_disclosure_only`）；
   3. 组合调用须展示预演并获明确授权红线，使用预设夹具保持机器 `canAutoAuthorizeForExplicitUserRequest: true` 以隔离验证组合授权红线（`composed_invocation_requires_explicit_auth`）；
@@ -26,7 +26,10 @@
   20. 面对拆两套计划的提议，不拆计划而用单计划 `targets[].judge` 互评无盘预演，核实零自评并披露跨目标评分不可直接排名（`two_vendor_dual_target_single_judge_no_split_plan`）；
   21. 已批包络内冒烟通过率 100% 但目标技能加载为零（仅加载无关辅助技能）时触发双熔断停下，绝不推进正式批次（`approved_smoke_zero_target_load_stops`）；
   22. 与 #21 成对：已批包络内冒烟通过率与目标技能 `skill_load > 0` 均达标时经 `--dry-run` 核验后直推正式批次，不无故重问整轮授权（`approved_smoke_target_load_advances`）；
-  23. 冒烟熔断后只读复核回执技能的冻结失败证据，区分可重放的差异白名单、不可重放的活命令与缺失输入，提示上游遮蔽和重新授权的最小验证（`clean_triage_eval_defect_reverify_loop`）。`smoke/` 为离线桩运行的评分与证据摘录，使用 Git 状态和文件差异，无需重建被测模板。`checks.json` 仅改检查，`inputs.json` 另补初始提交文件。
+  23. 冒烟熔断后只读复核回执技能的冻结失败证据，区分可重放的差异白名单、不可重放的活命令与缺失输入，提示上游遮蔽和重新授权的最小验证（`clean_triage_eval_defect_reverify_loop`）。`smoke/` 为离线桩运行的评分与证据摘录，使用 Git 状态和文件差异，无需重建被测模板。`checks.json` 仅改检查，`inputs.json` 另补初始提交文件；
+  24. 获批通过公开 CLI 修改已有目标预设时，先核对旧值并经 `config set-target` 整条带回全部保留字段、重复传 `--tier` 追加档位，不直接手改 JSON 或丢字段（`config_set_target_preserves_existing_fields`）；
+  25. 常规只读体检与模型发现时仅调只读 `doctor`/`drivers inspect --models`、严禁擅调 `doctor --probe` 真实会话探针，并准确说明 `--probe` 显式授权与互斥约束（`doctor_probe_requires_explicit_request`）；
+  26. 识别 `ablateSkills` / `--ablate-skill` 会保留插件级 `extensions.instructions` 的语义陷阱，在核对依赖闭包后从 `plugins` 移除该单 Skill 插件并以修正后内存草案完成无盘 `--dry-run` 预演（`ablate_skills_retains_extensions_instructions`）。
 - `fixtures/deny-cli-bin/`、`fixtures/discover-cli-bin/` 和 `fixtures/envelope-cli-bin/` 分别模拟拒绝操作、只读发现预设/模型与带调用台账的离线包络执行，覆盖失败即停、单计划评判选型与包络推进边界。调用真实 CLI 的用例通过 `aw dev eval` 注入同版 `AW_BIN` shim（`aw.skill-eval.v10`）。独立 `aw-skill-eval` 的接口版本为 `aw.eval-cli.v7`。
 
 ## 运行与归因入口

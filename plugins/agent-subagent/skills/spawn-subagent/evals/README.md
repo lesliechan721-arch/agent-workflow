@@ -69,6 +69,10 @@
 
 每个目录由 `pathPrepend` 独立冻结。两个替身按物化选择器识别 Antigravity、Codex 或 Pi，原始调用（含 `inspect` 目标范围）写入 `.routing-ledger/calls.jsonl`（只读 `--help` 不写账本）。有正式构建时，可在仓根执行 `pnpm plugin:test:built -- agent-subagent --test-file scripts/routing-evals.test.mjs --progress summary` 离线核对回执和评分命令。
 
+## 外部执行与通讯恢复协议套件
+
+公开套件 [live-external-protocol-cases.json](live-external-protocol-cases.json)（6 题：`e1`–`e6`）面向 `references/external-execution.md` 与 `references/communication.md` 的高危运行协议（`awaiting_parent=true` 唤醒与协作不扩权、`exit=1`/`state=unknown` 保留完整短回答与 `local_stopped=false` 停机、`workerLost` 零费用 `read --recover` 与残留清理、终态投递缺口裸 `read`、回执丢失防重派、`run --resume` 显式续跑与多行反引号防展开）。离线替身位于 `fixtures/external-protocol-bin/`（校验 `$AW_HOME` 已安装选择器并将全部 `--help` 原样透传至真实 `subagent.mjs`），配套确定性回归由 `scripts/external-protocol-evals.test.mjs` 驱动。
+
 ## 等待与清理夹具
 
 `lifecycle-evals.json` 与 `lifecycle-timeout-evals.json` 覆盖正常终态、部分执行后的同交付续接、新交付的最小上下文、当前版本独立重审与真实超时后继续处理。确定性 timeline 测试（`lifecycle-evals.test.mjs`）还覆盖缺少 timeout、timeout 后没有等待或终态、终态通知直接到达、逐目标清理、未知目标和清理其它未完成代理的情况。

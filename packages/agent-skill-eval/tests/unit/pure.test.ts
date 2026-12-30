@@ -696,12 +696,29 @@ it('preserves unquoted code expressions while keeping quoted, prefixed and key=v
     'const state = { authorization: true, token: null, secret: false, password: undefined };',
     'const bag = { token: [1, 2], secret: { ok: true }, authorization: (a + b) };',
     'interface Lease { authorization: Promise<boolean>; token: string; }',
+    'const token = argv[i];',
+    'token = argv[i];',
+    'let token = args[0];',
+    'const token = argv[i++];',
+    'const token = argv[++i];',
+    'const token = argv[i].trim();',
+    "const token = argv[i] ?? '';",
+    'const token = opts.items[i + 1].name;',
+    'const secret = req.params[key];',
+    '+    const token = rawArgs[i];',
+    '-    const token = rawArgs[i];',
+    '\n+  token = argv[i];',
+    '\n-  let token = args[0];',
   ];
   for (const line of codeLines) {
     expect(redactor()(line)).toBe(line);
   }
   // Real credential patterns inside or alongside code must still be redacted.
   expect(redactor()('const password = "my secret value";')).toBe('const password = "[REDACTED]";');
+  expect(redactor()('+    const token = "my secret value";')).toBe('+    const token = "[REDACTED]";');
+  expect(redactor()('-    const token = rawSecretValue;')).toBe('-    const token = [REDACTED];');
+  expect(redactor()('+token=argv[i]')).toBe('+token=[REDACTED]');
+  expect(redactor()('+export API_KEY=my-secret-value')).toBe('+export API_KEY=[REDACTED]');
   expect(redactor()("let authorization = 'Bearer my-secret';")).toBe("let authorization = 'Bearer [REDACTED]';");
   expect(redactor()('const token = sk-abc123;')).toBe('const token = [REDACTED];');
   expect(redactor()('export API_KEY=my-secret-value')).toBe('export API_KEY=[REDACTED]');
@@ -716,6 +733,13 @@ it('preserves unquoted code expressions while keeping quoted, prefixed and key=v
   expect(redactor(['actual-host-secret'])('const authorization = get("actual-host-secret");')).toBe(
     'const authorization = get("[REDACTED]");',
   );
+  expect(redactor()('const token = [my-secret-value];')).toBe('const token = [REDACTED];');
+  expect(redactor()('const token = arr[my-secret-value];')).toBe('const token = [REDACTED];');
+  expect(redactor()('token=argv[i]')).toBe('token=[REDACTED]');
+  expect(redactor()('const token = argv[i] ?? "my-secret-fallback";')).not.toBe('const token = argv[i] ?? "my-secret-fallback";');
+  expect(redactor(['hostSecret123'])('const token = hostSecret123[0];')).toBe('const token = [REDACTED];');
+  expect(redactor()('const token = sk-abc123[0];')).toBe('const token = [REDACTED];');
+  expect(redactor()('const token = rawSecretValue;')).toBe('const token = [REDACTED];');
 });
 
 it('redacts whole values after prefix and host substitution, including leading delimiters', () => {
@@ -949,7 +973,14 @@ it('expands simulator presets independently of the judge and accepts built-in AC
       .toEqual({ driver: 'codex', model: 'm', effort: 'low' });
     expect(parsePlan({ ...base, userSimulator: ref }, { userConfig }).userSimulator).toEqual(ref);
     expect(() => parsePlan({ ...base, userSimulator: 'unknown' }, { userConfig }))
-      .toThrowError(expect.objectContaining({ code: 'unknownPreset', exit: 2 }));
+      .toThrowError(expect.objectContaining({ code: 'unknownPreset', exit: 2, message: expect.stringContaining('"unknown"') }));
+    expect(() => parsePlan({ ...base, targets: [{ ref: 'codex-std' }] }))
+      .toThrowError(expect.objectContaining({ code: 'unknownPreset', exit: 2, message: expect.stringMatching(/"codex-std".*--config/u) }));
+    expect(() => parsePlan({ ...base, targets: [{ ref: 'secret=token value' }] }))
+      .toThrowError(expect.objectContaining({ code: 'unknownPreset', exit: 2, message: expect.not.stringContaining('secret=token') }));
+    const syntheticToken = 'ghp_' + '123456789012345678901234567890123456';
+    expect(() => parsePlan({ ...base, targets: [{ ref: syntheticToken }] }))
+      .toThrowError(expect.objectContaining({ code: 'unknownPreset', exit: 2, message: expect.not.stringContaining('ghp_') }));
     for (const userSimulator of ['', { driver: 'pi', model: '-bad' }, { driver: 'acp', acpPreset: 'unknown' }])
       expect(() => parsePlan({ ...base, userSimulator }, { userConfig })).toThrow();
   }

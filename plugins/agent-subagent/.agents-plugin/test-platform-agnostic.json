@@ -11,6 +11,7 @@
   "scripts/communication-command.test.mjs",
   "scripts/communication-permissions.test.mjs",
   "scripts/config-suggestions.test.mjs",
+  "scripts/external-protocol-evals.test.mjs",
   "scripts/lifecycle-evals.test.mjs",
   "scripts/model-policy.test.mjs",
   "scripts/pi-adapter.test.mjs",

@@ -92,6 +92,6 @@ export async function waitForCommunication(response, command, { timeoutMs = 6000
     if (run.state === 'running' && run.communication === true) return;
     const remaining = deadline - Date.now();
     if (remaining <= 0) resultFailure('commandTimeout', resultDetails(value, run));
-    value = await command(['wait', '--run', response.handle, '--timeout-ms', String(Math.min(1000, remaining))]);
+    value = await command(['wait', '--run', response.handle, '--wait-ms', String(Math.min(1000, remaining))]);
   }
 }

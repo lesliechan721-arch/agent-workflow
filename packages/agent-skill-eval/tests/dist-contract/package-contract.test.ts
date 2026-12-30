@@ -103,14 +103,14 @@ it('keeps doctor positionals and implicit config loading separate from drivers i
     ])
       expect
         .soft(call('doctor', ...args, '--no-config'))
-        .toMatchObject({ exit: 2, code: 'invalidArguments' });
+        .toMatchObject({ exit: 2, exitCode: 2, code: 'invalidArguments' });
     for (const args of [['pi'], ['--agent', 'pi:m']]) {
       const result = call('drivers', 'inspect', ...args);
       expect.soft(result).toMatchObject({ exit: 0, drivers: [{ driver: 'pi', version: null }] });
       expect(result).not.toHaveProperty('config');
     }
     for (const args of [['doctor'], ['drivers', 'inspect', '--config', config]])
-      expect(call(...args)).toMatchObject({ exit: 3, code: 'invalidConfig' });
+      expect(call(...args)).toMatchObject({ exit: 3, exitCode: 3, code: 'invalidConfig' });
     expect(call('doctor', '--no-config', '--agent', 'acp', '--acp-command', process.execPath)).toMatchObject({
       exit: 0,
       drivers: [{ driver: 'acp', acpPreset: 'custom', available: true, version: null }],
@@ -140,21 +140,31 @@ it('exposes the standalone CLI version and capabilities via the public bin entry
     expect(json.stderr).toBe('');
     expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'] });
   }
-  const help = spawnSync(process.execPath, ['dist/bin.js', '--help'], { encoding: 'utf8' });
-  expect(help.status).toBe(0);
-  const compare = spawnSync(process.execPath, [entry, 'compare', '--help'], { encoding: 'utf8' });
+  const helpText = spawnSync(process.execPath, ['dist/bin.js', '--help'], { encoding: 'utf8' });
+  expect(helpText.status).toBe(0);
+  expect(helpText.stdout).toContain('Usage: aw-skill-eval <command>');
+  const helpJson = spawnSync(process.execPath, ['dist/bin.js', '--help', '--json'], { encoding: 'utf8' });
+  expect(helpJson.status).toBe(0);
+  const overview = JSON.parse(helpJson.stdout);
+  expect(overview.commands).toHaveLength(17);
+  for (const id of ['version', 'status', 'runs clean', 'pricing sync', 'pricing show', 'doctor', 'run', 'regrade', 'compare', 'report'])
+    expect(overview.commands.some((entry: { command: string }) => entry.command === id)).toBe(true);
+  const compare = spawnSync(process.execPath, [entry, 'compare', '--help', '--json'], { encoding: 'utf8' });
   expect(compare.status).toBe(0);
-  const { commands } = JSON.parse(compare.stdout);
-  expect(commands).toHaveLength(17);
-  for (const prefix of ['status ', 'runs clean ', 'pricing sync ', 'pricing show '])
-    expect(commands.some((line: string) => line.startsWith(prefix))).toBe(true);
-  for (const [cmd, flag] of [['doctor', '--probe'], ['run', '--no-pricing-fetch'], ['report', '--breakdown'],
-    ['run', '--resume'], ['regrade', '--resume'], ['compare', '--resume']])
-    expect(commands.find((line: string) => line.startsWith(cmd + ' '))).toContain(flag);
-  expect(commands).toContainEqual(expect.stringMatching(/^compare .*--cells .*--out .*--no-reveal/u));
-  expect(JSON.parse(help.stdout).commands).toEqual(expect.arrayContaining([
-    expect.stringMatching(/^version(?: |$)/u),
-  ]));
+  const compareDoc = JSON.parse(compare.stdout);
+  expect(compareDoc.command).toBe('compare');
+  const compareFlags = compareDoc.options.map((opt: { flag: string }) => opt.flag);
+  expect(compareFlags).toEqual(expect.arrayContaining(['--cells', '--out', '--resume', '--no-reveal', '--dry-run', '--json']));
+  const runDoc = JSON.parse(spawnSync(process.execPath, [entry, 'run', '--help', '--json'], { encoding: 'utf8' }).stdout);
+  expect(runDoc.options.map((opt: { flag: string }) => opt.flag)).toEqual(
+    expect.arrayContaining(['--no-pricing-fetch', '--resume', '--plan', '--dry-run']),
+  );
+  const regradeDoc = JSON.parse(spawnSync(process.execPath, [entry, 'regrade', '--help', '--json'], { encoding: 'utf8' }).stdout);
+  expect(regradeDoc.options.map((opt: { flag: string }) => opt.flag)).toContain('--resume');
+  const doctorDoc = JSON.parse(spawnSync(process.execPath, [entry, 'doctor', '--help', '--json'], { encoding: 'utf8' }).stdout);
+  expect(doctorDoc.options.map((opt: { flag: string }) => opt.flag)).toContain('--probe');
+  const reportDoc = JSON.parse(spawnSync(process.execPath, [entry, 'report', '--help', '--json'], { encoding: 'utf8' }).stdout);
+  expect(reportDoc.options.map((opt: { flag: string }) => opt.flag)).toContain('--breakdown');
 });
 
 it('ships strict output schemas with matching SHA-256 digests', async () => {

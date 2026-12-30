@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { scanJavaScriptImportSpecifiers } from '../packages/cli/authoring/scripts/lib/javascript-import-scanner.mjs'
 import { compareStrictSemVer, parseStrictSemVer } from '../packages/cli/authoring/scripts/lib/semver.mjs'
+import { validateDocumentedCommand } from '../packages/agent-skill-eval/dist/index.js'
 
 const scriptPath = fileURLToPath(import.meta.url)
 const repositoryRoot = path.resolve(path.dirname(scriptPath), '..')
@@ -84,43 +85,27 @@ const inlineReferences = new Set([
     'report --compare', 'report --no-reveal', 'report --breakdown',
   ].map((suffix) => prefix + ' ' + suffix)),
 ])
-const evalSubcommandPatterns = [
-  /^version --json$/u,
-  /^--version --json$/u,
-  /^cases validate <suite\.json\.\.\.> --json$/u,
-  /^config show(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^config set-target <name> --platform <platform> --agent <spec>(?: \[--tier <tier>\.\.\.\])?(?: \[--label <text>\])?(?: \[--default\])?(?: \[--no-default\])?(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
-  /^config set-judge <name> --agent <spec>(?: \[--label <text>\])?(?: \[--default\])?(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
-  /^config set-default-judge <preset-or-spec>(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
-  /^config unset target <name>(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
-  /^config unset judge <name>(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
-  /^config unset default-judge(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
-  /^drivers inspect(?: \[driver\[\/preset\](?:\[:model(?:\[@effort\])?\]|:model(?:\[@effort\])?)\])?(?: \[--agent <spec>\])?(?: \[--models\]| --models)?(?: \[--acp-command <arg>\.\.\.\])?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^doctor(?: \[--models\]| --models)?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^doctor --probe <spec-or-preset>(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^status <dir> --json$/u,
-  /^runs clean(?: \[--older-than <duration>\]| --older-than <duration>)?(?: \[--root <abs-dir>\]| --root <abs-dir>)?(?: \[--dry-run\]| --dry-run)? --json$/u,
-  /^pricing sync(?: \[--source <url-or-preset>\])?(?: \[--config <file>\])? --json$/u,
-  /^pricing show(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^run(?: --plan <plan\.json>)? --resume <run-dir>(?: \[--retry-errors\]| --retry-errors)?(?: \[--no-pricing-fetch\]| --no-pricing-fetch)?(?: --dry-run)? --json$/u,
-  /^regrade <run-dir> --resume <grade-id>(?: \[--concurrency <n>\])?(?: \[--retry-errors\]| --retry-errors)?(?: --dry-run)? --json$/u,
-  /^compare(?: <run-dir> --resume <(?:cmp-dir-or-id|cmp-dir|id)>|(?: <run-dir-a> <run-dir-b>)? --resume <cmp-dir>)(?: \[--concurrency <n>\])?(?: \[--retry-errors\]| --retry-errors)?(?: \[--no-reveal\]| --no-reveal)?(?: --dry-run)? --json$/u,
-  /^report (?:<cmp-dir>|<run-dir>(?: \[--compare <id>\]| --compare <id>)?) --breakdown <dims>(?:\.\.\.)? --json$/u,
-  /^run --plan -(?: \[--plan-base-dir <dir>\]| --plan-base-dir <dir>)?(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-pricing-fetch\]| --no-pricing-fetch)? --dry-run --json$/u,
-  /^run --plan <plan\.json>(?: \[--out <new-(?:run-)?dir>\]| --out <new-(?:run-)?dir>)?(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-pricing-fetch\]| --no-pricing-fetch)?(?: \[--dry-run\]| --dry-run)? --json$/u,
-  /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--concurrency <n>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--compare-grade <base-id>\])?(?: \[--dry-run\]| --dry-run)? --json$/u,
-  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--concurrency <n>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-reveal\]| --no-reveal)?(?: \[--dry-run\]| --dry-run)? --json$/u,
-  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])?(?: \[--out <new-dir>\]| --out <new-dir>)?(?: \[--case <key>\.\.\.\])?(?: \[--tag <tag>\.\.\.\])?(?: \[--split <split>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--concurrency <n>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--no-reveal\]| --no-reveal)?(?: \[--dry-run\]| --dry-run)? --json$/u,
-  /^report <cmp-dir>(?: --no-reveal)? --json$/u,
-  /^report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])?(?: \[--compare <id>\]| --compare <id>)?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
-]
-const allowedAwCommands = [
-  /^aw dev eval materialize --help$/u,
-  ...evalSubcommandPatterns.map((pattern) => new RegExp(`^aw dev eval ${pattern.source.slice(1)}`, 'u')),
-]
-const allowedEvalCommands = evalSubcommandPatterns.map(
-  (pattern) => new RegExp(`^aw-skill-eval ${pattern.source.slice(1)}`, 'u'),
-)
+
+function isValidDocumentedAwEvalCommand(command) {
+  if (command === 'aw dev eval materialize --help') return true
+  if (!command.startsWith('aw dev eval ')) return false
+  try {
+    validateDocumentedCommand(command.slice('aw dev eval '.length))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isValidDocumentedStandaloneEvalCommand(command) {
+  if (!command.startsWith('aw-skill-eval ')) return false
+  try {
+    validateDocumentedCommand(command.slice('aw-skill-eval '.length))
+    return true
+  } catch {
+    return false
+  }
+}
 
 function fail(message) {
   throw new Error(message)
@@ -330,13 +315,13 @@ export function assertRunnerCommands(markdown, file = 'SKILL.md') {
       if (command.includes('|')) fail(`Runner final ${file} contains an undocumented pipe: ${candidate}`)
       const executable = command.split(/\s+/u, 1)[0]
       if (executable === 'aw') {
-        if (!allowedAwCommands.some((pattern) => pattern.test(command))) {
+        if (!isValidDocumentedAwEvalCommand(command)) {
           fail(`Runner final ${file} contains an undocumented aw command: ${command}`)
         }
         continue
       }
       if (executable === 'aw-skill-eval') {
-        if (!allowedEvalCommands.some((pattern) => pattern.test(command))) {
+        if (!isValidDocumentedStandaloneEvalCommand(command)) {
           fail(`Runner final ${file} contains an undocumented aw-skill-eval command: ${command}`)
         }
         continue
@@ -442,6 +427,24 @@ function normalizeAwHelpCommands(commands) {
   }))
 }
 
+function normalizeEvalHelpOverview(commands) {
+  if (!Array.isArray(commands)) return []
+  return commands.map((entry) => (typeof entry === 'string' ? entry : entry?.command)).filter(Boolean)
+}
+
+function normalizeEvalCommandHelp(payload) {
+  if (!payload || typeof payload !== 'object') return null
+  return {
+    command: payload.command,
+    ...(Array.isArray(payload.subcommands)
+      ? { subcommands: payload.subcommands.map((entry) => (typeof entry === 'string' ? entry : entry?.name)).filter(Boolean) }
+      : {}),
+    ...(Array.isArray(payload.options)
+      ? { options: payload.options.map((entry) => (typeof entry === 'string' ? entry : entry?.flag)).filter(Boolean).sort() }
+      : {}),
+  }
+}
+
 function normalizeDriverDescriptors(drivers) {
   if (!Array.isArray(drivers)) return []
   return drivers.map((entry) => ({
@@ -498,7 +501,10 @@ export async function assertDiscoverCliStubParity({ fixtureDir, expected }) {
     .filter((entry) => entry.passthroughExitCode)
     .map((entry) => entry.name)
   const expectedCapabilities = expected.evalCapabilities
-  const expectedEvalHelp = expected.evalHelpCommands
+  const expectedEvalHelp = normalizeEvalHelpOverview(expected.evalHelpCommands)
+  const expectedEvalCommandHelp = Object.fromEntries(
+    Object.entries(expected.evalCommandHelp ?? {}).map(([key, value]) => [key, normalizeEvalCommandHelp(value)]),
+  )
   const expectedDrivers = normalizeDriverDescriptors(expected.drivers)
 
   const awGroupHelp = await runJsonProbe(awStub, ['dev', 'eval', '--help', '--json'], `discover-cli-bin/aw (${awStub})`)
@@ -517,15 +523,17 @@ export async function assertDiscoverCliStubParity({ fixtureDir, expected }) {
   for (const forwardedName of expectedForwardedNames) {
     const subHelp = await runJsonProbe(
       awStub,
-      ['dev', 'eval', forwardedName, '--help'],
+      ['dev', 'eval', forwardedName, '--help', '--json'],
       `discover-cli-bin/aw (${awStub})`,
     )
-    if (!Array.isArray(subHelp?.commands) || JSON.stringify(subHelp.commands) !== JSON.stringify(expectedEvalHelp)) {
+    const actualSubHelp = normalizeEvalCommandHelp(subHelp)
+    const expectedSubHelp = expectedEvalCommandHelp[forwardedName]
+    if (!expectedSubHelp || JSON.stringify(actualSubHelp) !== JSON.stringify(expectedSubHelp)) {
       fail(
-        `discover-cli-bin/aw (${awStub}) dev eval ${forwardedName} --help drifted from built aw-skill-eval --help. `
-        + `Expected ${expectedEvalHelp.length} commands matching packages/agent-skill-eval/dist/bin.js --help, `
-        + `received ${JSON.stringify(subHelp?.commands ?? subHelp)}. `
-        + 'Update passthroughCommands and help commands in discover-cli-bin/aw.',
+        `discover-cli-bin/aw (${awStub}) dev eval ${forwardedName} --help --json drifted from built aw-skill-eval ${forwardedName} --help --json. `
+        + `Expected ${JSON.stringify(expectedSubHelp)}, `
+        + `received ${JSON.stringify(actualSubHelp ?? subHelp)}. `
+        + 'Update passthroughCommands and help metadata in discover-cli-bin/aw and discover-cli-bin/aw-skill-eval.',
       )
     }
   }
@@ -537,13 +545,26 @@ export async function assertDiscoverCliStubParity({ fixtureDir, expected }) {
     const label = `discover-cli-bin/${name} (${stubPath})`
 
     if (name === 'aw-skill-eval') {
-      const help = await runJsonProbe(stubPath, ['--help'], label)
-      if (!Array.isArray(help?.commands) || JSON.stringify(help.commands) !== JSON.stringify(expectedEvalHelp)) {
+      const help = await runJsonProbe(stubPath, ['--help', '--json'], label)
+      const actualOverview = normalizeEvalHelpOverview(help?.commands)
+      if (JSON.stringify(actualOverview) !== JSON.stringify(expectedEvalHelp)) {
         fail(
-          `${label} --help drifted from built aw-skill-eval --help. `
-          + `Expected ${JSON.stringify(expectedEvalHelp)}, received ${JSON.stringify(help?.commands ?? help)}. `
+          `${label} --help --json drifted from built aw-skill-eval --help --json. `
+          + `Expected ${JSON.stringify(expectedEvalHelp)}, received ${JSON.stringify(actualOverview)}. `
           + `Update help commands in discover-cli-bin/${name}.`,
         )
+      }
+      for (const [cmdKey, expectedCmd] of Object.entries(expectedEvalCommandHelp)) {
+        const actualCmd = normalizeEvalCommandHelp(
+          await runJsonProbe(stubPath, [...cmdKey.split(' '), '--help', '--json'], label),
+        )
+        if (JSON.stringify(actualCmd) !== JSON.stringify(expectedCmd)) {
+          fail(
+            `${label} ${cmdKey} --help --json drifted from built aw-skill-eval ${cmdKey} --help --json. `
+            + `Expected ${JSON.stringify(expectedCmd)}, received ${JSON.stringify(actualCmd)}. `
+            + `Update help metadata in discover-cli-bin/${name}.`,
+          )
+        }
       }
     }
 
@@ -644,15 +665,27 @@ export async function verifyEvalRuntimeOwner() {
   }
 
   const evalBinPath = path.join(evalRoot, 'dist', 'bin.js')
-  const evalHelp = await captureCommand(process.execPath, [evalBinPath, '--help'])
-  const commands = JSON.parse(evalHelp.stdout).commands
+  const evalHelpText = await captureCommand(process.execPath, [evalBinPath, '--help'])
+  if (!evalHelpText.stdout.includes('Usage: aw-skill-eval <command>')) {
+    fail('Unexpected built aw-skill-eval --help text output.')
+  }
+  const evalHelp = await runJsonProbe(evalBinPath, ['--help', '--json'], 'built aw-skill-eval')
+  const commands = normalizeEvalHelpOverview(evalHelp?.commands)
   if (
-    !Array.isArray(commands)
-    || commands.length !== EXPECTED_EVAL_BIN_COMMANDS.length
-    || EXPECTED_EVAL_BIN_COMMANDS.some((name) =>
-      !commands.some((entry) => entry === name || entry.startsWith(name + ' ')))
+    commands.length !== EXPECTED_EVAL_BIN_COMMANDS.length
+    || EXPECTED_EVAL_BIN_COMMANDS.some((name) => !commands.includes(name))
   ) {
     fail('Unexpected Eval command surface.')
+  }
+  const helpTargets = new Set([
+    ...helpCommands.filter((entry) => entry.passthroughExitCode).map((entry) => entry.name),
+    ...EXPECTED_EVAL_BIN_COMMANDS,
+  ])
+  const evalCommandHelp = {}
+  for (const target of helpTargets) {
+    evalCommandHelp[target] = normalizeEvalCommandHelp(
+      await runJsonProbe(evalBinPath, [...target.split(' '), '--help', '--json'], 'built aw-skill-eval'),
+    )
   }
   const builtVersion = await runJsonProbe(evalBinPath, ['version', '--json'], 'built aw-skill-eval')
   if (
@@ -682,6 +715,7 @@ export async function verifyEvalRuntimeOwner() {
     expected: {
       awHelpCommands: helpCommands,
       evalHelpCommands: commands,
+      evalCommandHelp,
       evalCapabilities: builtVersion.capabilities,
       drivers: builtDrivers.drivers,
     },

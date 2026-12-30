@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 2,
+  "idempotencyKey": "22222222-3333-4444-8555-666666666666",
+  "source": "offline-html",
+  "title": "订单卡片原型",
+  "revision": "r1",
+  "candidates": null,
+  "preference": null,
+  "choices": null,
+  "choiceAnswers": null,
+  "annotations": [
+    {
+      "id": "ann-existing-1",
+      "createdAt": "2026-12-30T01:20:00.000Z",
+      "pagePath": "/order-card.html",
+      "candidateId": null,
+      "viewport": {
+        "w": 1280,
+        "h": 720
+      },
+      "target": {
+        "kind": "page",
+        "precision": "page"
+      },
+      "comment": "首版留档意见：顶部留白减半",
+      "attachments": [
+        {
+          "id": "37efa7f6-727c-4446-8e9a-5a0439c20203",
+          "filename": "header-gap.png",
+          "mime": "image/png",
+          "bytes": 68,
+          "sha256": "63ef318d96b5d0d0ceba6e04a4e622b1158335cdc67c49e27839132c6f655058",
+          "relPath": "attachments/37efa7f6-727c-4446-8e9a-5a0439c20203.png"
+        }
+      ]
+    }
+  ],
+  "summaryNote": null,
+  "verdictSemantics": "feedback-only",
+  "batchId": "batch-001",
+  "submittedAt": "2026-12-29T18:20:08.429Z"
+}

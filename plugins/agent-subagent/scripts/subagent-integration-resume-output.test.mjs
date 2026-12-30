@@ -174,7 +174,7 @@ test('first and repeated session confirmations do not repeat the ready notificat
   const f = await fixture(t);
   const first = await f.run({ resume: true, sessionAfterReady: true, repeatSessionOnInput: true });
   await f.initialized(first); await first.published();
-  successful(await f.command(['wait', '--run', first.run, '--timeout-ms', '0']), 'wait');
+  successful(await f.command(['wait', '--run', first.run, '--wait-ms', '0']), 'wait');
   const run = await f.evidence(first.run);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(run.directory, 'binding.json'), 'utf8')), { recoverable: false });
   for (const [index, text] of ['Bind the first session.', 'Confirm the same session.'].entries()) {
@@ -182,7 +182,7 @@ test('first and repeated session confirmations do not repeat the ready notificat
     await first.inputs(index + 1);
     await eventually(async () => (await fs.readdir(path.join(run.directory, 'outbox'))).length === 0, 'session input delivery');
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(run.directory, 'binding.json'), 'utf8')), { recoverable: false, sessionId: 'fixture-session' });
-    const observed = await f.command(['wait', '--run', first.run, '--timeout-ms', '0']);
+    const observed = await f.command(['wait', '--run', first.run, '--wait-ms', '0']);
     successful(observed, 'wait'); assert.equal(field(observed.stdout, 'status'), 'timeout');
   }
   await first.finish(); await f.stopped(first.run);

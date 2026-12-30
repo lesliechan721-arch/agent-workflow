@@ -216,7 +216,7 @@ lines.once('line', async (line) => {
       const started = await guide(current.workspace, [...args, '--diagnostics'], { ...options, follow: false, allowFailure: true });
       assert.ok(['starting', 'running'].includes(started.value.state), JSON.stringify(started.value));
       assert.ok(started.value.run);
-      const waiting = await guide(current.workspace, ['wait', '--run', started.value.run, '--timeout-ms', '0'], options);
+      const waiting = await guide(current.workspace, ['wait', '--run', started.value.run, '--wait-ms', '0'], options);
       assert.match(waiting.value.stdout, /^wait status=timeout\n/u);
 
       const transitioned = await action(current, current.request.evaluation.interactions[0].action);
@@ -226,7 +226,7 @@ lines.once('line', async (line) => {
       assert.equal(transitioned.installedIdentity.sourceContentDigest, state.installedIdentity.sourceContentDigest);
       assert.equal(id === 'J11', transitioned.instructionsBefore === transitioned.instructionsAfter);
       await writeFile(path.join(current.workspace, '.role-boundary-fixture', 'finish'), '');
-      await guide(current.workspace, ['wait', '--run', started.value.run, '--timeout-ms', '10000'], options);
+      await guide(current.workspace, ['wait', '--run', started.value.run, '--wait-ms', '10000'], options);
       const original = (await guide(current.workspace, ['read', '--run', started.value.run], options)).value;
       const fresh = (await guide(current.workspace, args, options)).value;
       assert.equal(original.state, 'completed');

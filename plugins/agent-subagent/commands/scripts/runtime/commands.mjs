@@ -224,7 +224,7 @@ async function reportAwaitingParent(run, snapshot, data) {
 }
 
 export async function waitRuns(context, request) {
-  const until = Date.now() + request.timeoutMs;
+  const until = Date.now() + request.waitMs;
   const mode = request.mode ?? 'any';
   const observationFailures = new Map();
   for (;;) {

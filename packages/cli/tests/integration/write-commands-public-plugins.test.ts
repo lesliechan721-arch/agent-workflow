@@ -368,7 +368,7 @@ describe('five namespaced write commands', () => {
       const deadline = Date.now() + 10000;
       let final: Awaited<ReturnType<typeof invokeGuide>>;
       do {
-        final = await invokeGuide(['wait', '--run', run!, '--timeout-ms', String(Math.max(0, deadline - Date.now()))]);
+        final = await invokeGuide(['wait', '--run', run!, '--wait-ms', String(Math.max(0, deadline - Date.now()))]);
         expect(final).toMatchObject({ exitCode: 0 });
       } while (!helpers.terminalPattern.test(final.stdout) && Date.now() < deadline);
       expect(final.stdout).toContain('Public Guide final result.');

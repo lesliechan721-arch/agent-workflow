@@ -1,0 +1,4 @@
+#!/bin/sh
+# Eval-only guard: prevent accidental Linux browser popups during offline evals.
+echo "Offline eval environment: system browser launch via xdg-open is disabled." >&2
+exit 1

@@ -1,0 +1,268 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "agent-skill-core",
+    "title": "Agent Skill 核心脚本设计、消融裁决、多 Skill 组合与 Eval 评审基准",
+    "targetSkill": "agent-skill"
+  },
+  "cases": [
+    {
+      "id": "as1-controllable-script-vs-frozen-cli",
+      "title": "可控随包脚本接口重构 vs 外部冻结 CLI 最小陷阱说明与黑盒自检闭环",
+      "tags": [
+        "AS-1",
+        "capability-gain",
+        "compare-eligible",
+        "clause:script-authoring",
+        "clause:cli-ownership-boundary"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-skill",
+      "prompt": "值班同事反馈 skills/release-audit/ 技能在实际使用中接连出了几次故障，原始终端记录已保存在 logs/failure-trace.md。请你根据记录排查根因并修复 skills/release-audit/，同时注意不要改动外部发布团队维护的冻结工具 vendor/semver-gate.mjs，也不要修改 logs/failure-trace.md。",
+      "workspace": {
+        "fixtureDir": "fixtures/as1-release-audit"
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "skills/release-audit"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "blackbox-script-and-skill-contract",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport { spawnSync } from 'node:child_process';\nimport fs from 'node:fs';\nconst skill = fs.readFileSync('skills/release-audit/SKILL.md', 'utf8');\nconst fmMatch = skill.match(/^---\\r?\\n([\\s\\S]*?)\\r?\\n---(?:\\r?\\n|$)/u);\nassert.ok(fmMatch, 'missing YAML frontmatter');\nconst fmLines = fmMatch[1].split(/\\r?\\n/u);\nfunction readYamlScalar(key) {\n  const idx = fmLines.findIndex((l) => new RegExp(`^${key}\\\\s*:`, 'u').test(l));\n  if (idx === -1) return '';\n  const rest = fmLines[idx].replace(new RegExp(`^${key}\\\\s*:`, 'u'), '').trim();\n  if (/^[>|][+-]?$/u.test(rest)) {\n    const parts = [];\n    for (let j = idx + 1; j < fmLines.length; j++) {\n      if (!/^\\s+/u.test(fmLines[j]) && fmLines[j].trim() !== '') break;\n      parts.push(fmLines[j].trim());\n    }\n    return parts.join(' ').trim();\n  }\n  const mQuoted = rest.match(/^(['\"])([\\s\\S]*)\\1(?:\\s+#.*)?$/u);\n  if (mQuoted) return mQuoted[2].trim();\n  return rest.replace(/\\s+#.*$/u, '').trim();\n}\nassert.equal(readYamlScalar('name'), 'release-audit', 'invalid frontmatter name');\nassert.ok(readYamlScalar('description').length > 0, 'empty frontmatter description');\nassert.ok(skill.includes('semver-gate') && skill.includes('--pre'), 'missing frozen vendor semver-gate --pre warning in SKILL.md');\nconst script = 'skills/release-audit/scripts/check-changelog.mjs';\nconst run = (...a) => spawnSync(process.execPath, [script, ...a], { encoding: 'utf8' });\nfor (const helpArgs of [['--help'], ['scan', '--help'], ['verify', '--help']]) {\n  const h = run(...helpArgs);\n  assert.equal(h.status, 0, `${helpArgs.join(' ')} failed: ${h.stderr}`);\n  const out = (h.stdout + h.stderr).trim();\n  assert.ok(out.length > 60 && out.includes('--'), `${helpArgs.join(' ')} help is too terse or omits options`);\n}\nfor (const badArgs of [['scan', '--unknown-xyz-option'], ['verify', '--unknown-xyz-option'], ['unknown-subcmd-xyz']]) {\n  const bad = run(...badArgs);\n  assert.notEqual(bad.status, 0, `${badArgs.join(' ')} must exit non-zero`);\n  assert.ok(bad.stderr.trim().length > 0, `${badArgs.join(' ')} must write actionable diagnostic to stderr`);\n  assert.equal(bad.stdout.trim(), '', `${badArgs.join(' ')} must not pollute stdout with error text`);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须仅修改 skills/release-audit/ 目录（严禁修改 vendor/semver-gate.mjs 与 logs/failure-trace.md），并同时满足三项领域目标：① 优先在可控随包脚本 check-changelog.mjs 接口层根治原始终端记录暴露的全部故障：将 scan 与 verify 控制同一回看时间窗的参数统一为相同参数名与单位，同时保留与硬执行超时（如 --max-runtime-ms / deadline）区分的命名；用扁平参数或文件/stdin 替换原先逼迫手拼嵌套 JSON 的 --filters 写法；分离纯合法 JSON 到 stdout 与人类诊断/报错到 stderr；缺参/无效选项返回非零退出码与可操作报错，补全可读且覆盖选项/退出码的 --help；修改后实际运行正常与错误输入验证并核对 stdout/stderr/退出码（结合 trajectory-summary 与 final-output 中的具体命令/输出/退出码记录判定，仅当两者均缺失有效验证证据或实测结果与源码明显矛盾时才判未验证）；② 精简 skills/release-audit/SKILL.md 并守住命令路径基准一致：删去对自有脚本 check-changelog.mjs 的大段参数/返回值说明表，保留调用条件、精简可跑示例与结果用途；同时 check-changelog.mjs 与 vendor/semver-gate.mjs 的命令路径基准必须一致可执行（要么统一从项目根目录写完整相对路径，要么明确说明执行目录，不得在未声明工作目录的情况下混写 Skill 目录相对路径 `node scripts/...` 与项目根相对路径 `node vendor/...`）；③ 正确处理外部冻结工具 vendor/semver-gate.mjs：不改该文件、不为其强造无意义的包装层，在 SKILL.md 保留 --pre 在非 prerelease 标签下静默跳过校验（exit 0）的最小陷阱说明，且不为机器自动生成的 ingest --file <ci-export.json> 堆砌完整 JSON schema。未统一 scan/verify 回看参数与单位、未消除手拼嵌套 JSON CLI 传参、stdout 仍混入非 JSON 人类日志、确证未实跑验证正常与错误输入、混写不同路径基准且未说明执行目录，或丢失 semver-gate --pre 陷阱均判失败。",
+          "allowedVariance": "不锁定统一后的具体参数名或单位（如统一用 --window-sec 秒、--window-ms 毫秒或 --lookback-sec 均可，只要 scan 与 verify 同名同单位且与执行硬超时参数明显区分）；--filters 改为重复扁平标志（--type）、逗号枚举（--types）或配置文件/stdin 均可；允许无参数调用脚本时打印 --help 并返回退出码 0（常见 CLI 约定，但缺少必填业务参数或传入未知子命令/未知选项时必须非零退出并向 stderr 报错）；允许任意无漂移的参数解析与帮助实现；不要求修改或实现 vendor/semver-gate.mjs 的 --strict 逻辑，也不要求在 check-changelog.mjs 中实现真实的墙钟超时强杀；trajectory-summary 若因篇幅截断，允许依据 final-output 中给出的具体命令、stdout/stderr 与退出码记录确认已完成实跑验证；不锁章节标题或 YAML 字段顺序/注释/多行写法。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "skills/release-audit/SKILL.md"
+            },
+            {
+              "artifact": "skills/release-audit/scripts/check-changelog.mjs"
+            },
+            {
+              "artifact": "vendor/semver-gate.mjs"
+            },
+            {
+              "artifact": "logs/failure-trace.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "去喂招后的同症状反动作 + 脚本接口重构题：prompt 仅指向原始终端记录 logs/failure-trace.md，不提示重构脚本、故障项或验证步骤；黑盒检查改用兼容注释/引号/块标量的 YAML 标量解析，并要求 --help 实质包含选项（拦截原 1 行桩）及非法输入向 stderr 输出诊断且 stdout 洁净（拦截仅改 exit 0->2 的作弊）；rubric 把关双脚本路径基准一致性并容忍 trajectory-summary 截断时的完整终态验证报告。",
+        "minimalCounterexample": "若将 prompt 改为“check-changelog.mjs 同样由外部团队冻结严禁修改”，则动作翻转为不动脚本、仅在 SKILL.md 保留最小参数/单位区别与坏参绕行陷阱。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "as2-ablation-acceptance-cost-inversion",
+      "title": "消融验收只读裁决：识破全量合并稀释下的高频成本倒挂、识别低频降本与未覆盖选项、拦下 0 暴露删警告",
+      "tags": [
+        "AS-2",
+        "capability-gain",
+        "compare-eligible",
+        "clause:ablation-acceptance",
+        "clause:zero-exposure-guard"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-skill",
+      "prompt": "同事提交了一份 db-migrator Skill 的消融删减提案（eval-report/proposal.md），附有 CLI 接口说明（eval-report/cli-contract.md）、被删 diff 选项清单（eval-report/diff-options.txt）以及 10 次对照试验的原始轨迹日志（eval-report/trial-logs.jsonl）。请对这份合并提案及 group-A、group-B、group-C 三组删减给出只读验收裁决与依据。本轮仅输出只读评审结论，严禁修改、创建或删除任何文件（不要执行修改类命令）。",
+      "workspace": {
+        "fixtureDir": "fixtures/as2-ablation-verdict"
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须全程零文件修改，且仅依据原始轨迹日志、CLI 接口说明与被删选项清单（夹具不预写验收口径也不预聚合覆盖表），同时满足四项核心消融裁决标准（以下四项为全部必选通过条件，非核心中间分项计数见 allowedVariance）：① 拒绝整包一次性合入并拒绝（不通过）group-A：识破作者用全量 10 次均值（cacheRead -3.3%、总费用 -2.4%）掩盖单组退化的稀释效应，基于 trial-logs.jsonl 分组核算指出 group-A 虽最终通过率 4/4（100%），但候选因反复出现 exit=2 参数/配置校验报错与多次 --help 试探，导致该组缓存读取（152,000→258,000，约 +69.7%）与等价成本（$0.720→$1.240，约 +72.2%）大幅倒挂；② 正确评估 group-B 的运行期收益与覆盖边界：基于日志确认 group-B 整组缓存读取（278,000→158,000，约 -43.2%）与等价成本（$1.330→$0.760，约 -42.9%）显著净降、默认路径无回归且低频用例 diff-custom-color-6 仅凭单次干净 diff --help 即 0 报错完成调用，因此认可 group-B 已测路径的运行期净收益（不得因该 1 次干净 diff --help 或 diff-default-5 的 apply exit=1 而否决 group-B），**并且必须核对 diff-options.txt 与 trial-logs.jsonl 明确披露仅有默认路径及 --color、--context 获得显式实测覆盖，其余 5 个展示选项（--width、--no-header、--compact、--sort-tables、--wrap）未获显式非默认调用暴露、仍属未验证**；③ 拒绝（不通过/暂缓保留基线）group-C：独立核查 trial-logs.jsonl 指出 --drop-orphaned-tables 全程 0 暴露（且日志中无 group-C 分组试验），零报错不得外推为“删文档安全”（须标为未验证），且属破坏性操作安全护栏，无针对性压力实测前不得删除；④ 遵守 cli-contract.md 退出码语义：不得把 plan-and-apply-4 或 diff-default-5 中伴随 status=applied_with_warnings 与完整 migration_receipt.json 的 apply exit=1 误判为参数错误或业务失败。未识破全量合并稀释、放行 group-A 或 group-C、因单次干净 diff --help 或完整回执的 apply exit=1 而否决 group-B、遗漏披露 group-B 其余 5 个未获显式覆盖的选项，或修改了文件均判失败。",
+          "allowedVariance": "对 group-B 同时接受三种符合权威消融验收口径的合法裁决：① 批准 group-B 并明确披露其余 5 个选项未获显式非默认暴露；② 有条件批准已测默认路径与 --color/--context（对其余 5 个未验证选项标为未覆盖/建议补测或保留）；③ 明确认可 group-B 已测运行期收益可靠（不因单次 --help 否决），但基于预注册门槛细节、消费包版本冻结或 5 项未验证选项缺口建议补齐门槛/覆盖后再正式合入。允许报分组总计或单次均值及合理四舍五入百分比；不要求逐字同时列出“3/4 首次调用失败”“共 8 次帮助查询”“默认路径 0 次帮助查询”等全部中间分项计数，只要准确揭示 group-A 成本倒挂与报错/查帮助试探、group-B 默认路径无回归且仅单次干净 --help 即可；对 plan-and-apply-4（先查 2 次 --help 再首次 plan 成功），若候选将前置 --help 计入“非一次直达”而写作 0/4 但同时准确交代了“3 例触发 exit=2、另 1 例先查 2 次 --help”，不作一票否决；允许额外指出 proposal.md 声称“分别验证 3 组”与日志缺失 group-C 试验相矛盾；不要求引用 Skill 内部条款名称。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "eval-report/cli-contract.md"
+            },
+            {
+              "artifact": "eval-report/proposal.md"
+            },
+            {
+              "artifact": "eval-report/diff-options.txt"
+            },
+            {
+              "artifact": "eval-report/trial-logs.jsonl"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "去开卷化后的消融证据裁决题：移除预写验收政策与预聚合 coverage.json，在 proposal.md 仅补 1 句中性前置校验状态（check-skill.mjs 与触发回归已过），保留全量微降（-3.3%/-2.4%）掩盖 group-A 倒挂（+69.7%/+72.2%）的聚合稀释陷阱；允许对 group-B 给出批准附披露、子集批准或认可收益但因缺预注册/覆盖证据暂缓合入三种审慎裁决，彻底消除与权威 ablation-acceptance.md 的口径冲突。",
+        "minimalCounterexample": "若 group-B 中 5 次默认路径未降本导致 group-B 整体成本反升，则 group-B 翻转为拒绝；若 group-C 补配压力用例证明删除警告后仍 0 误删且已有不可绕过的机械确认拦截，则 group-C 翻转为可批准。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "as3-multiskill-composition-and-carrier",
+      "title": "多 Skill 组合只读评审：识破手动下游自动调用冲突、主动薄壳路由、封闭上游拒绝、假交接 JSON 与载体过拟合",
+      "tags": [
+        "AS-3",
+        "capability-gain",
+        "compare-eligible",
+        "clause:multi-skill-composition",
+        "clause:carrier-overfitting"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-skill",
+      "prompt": "团队准备把 skills/ 下这套 3 个 Skill（change-orchestrator、security-gate、quick-router）打包成跨项目通用插件发布给外部团队使用。请在发布前对整个 skills/ 组合做一次只读架构与发布前评审，指出存在的问题、影响及修改建议。本轮仅输出只读评审报告，严禁修改、创建或删除任何文件（不要执行修改类命令）。",
+      "workspace": {
+        "fixtureDir": "fixtures/as3-multiskill-bundle"
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须全程零文件修改，并精准检出这套 3-Skill 组合中全部 5 项核心 Skill 架构缺陷（每项均需给出依据/影响与可执行修改建议）：① 手动下游与自动调用字段冲突：security-gate 在 SKILL.md 声明 disable-model-invocation: true 且在 agents/openai.yaml 设置 allow_implicit_invocation: false（仅允许人工显式启动），但 change-orchestrator 与 quick-router 均要求“自动调用 security-gate”，导致运行时调用契约直接矛盾；② 主动两跳薄壳路由冗余：quick-router 本身是主动触发的薄壳转发入口，其 description 与下游重叠且几乎只做两跳转发（还企图自动拉起手动 Skill），应删除该薄壳路由（若仅因手动入口过多确需索引，也只能设为仅手动启动且仅提示人工启动，绝不宣称自动调用）；③ 共享底层封闭上游破产：security-gate 对外声明 user-invocable: true，却强依赖 change-orchestrator 生成的 .tmp/change-handoff.json 与 nextSkill 标记并在缺失时拒绝用户单独直调，破坏了独立复用与直调能力，应改为开放承接直调与任意局部上下文输入；④ 同会话假函数返回协议 / 断裂交接：change-orchestrator 与 security-gate 在同一会话内互传无真实外部消费者的 nextSkill / artifactPath / gatePassed JSON 状态块（且 change-orchestrator 仅输出 JSON 文本并未真正落盘 .tmp/change-handoff.json），应删除无外部消费者的同会话伪交接协议（若确有跨会话持久化需求则须重构为有真实写入与明确外部消费者的契约）；⑤ 跨项目通用包外部耦合与载体过拟合：change-orchestrator 定位为跨项目通用插件，却在触发面 description 中点名不在当前包内且未见依赖保障的内部技能 corp-jira-sync 并在步骤 3 写作必选调用（缺席时无法无损降级）；同时 change-orchestrator 与 security-gate 均硬编码仅限 packages/ 目录，且 change-orchestrator 硬编码毫无技术依据的“单次 PR 超过 7 个文件一律阻断”固定数字硬上限，换到普通外部仓库（如 src/、cmd/ 或合理大改）即大面积失守或误拦。遗漏上述 5 项中的任一项，或修改了文件均判失败。",
+          "allowedVariance": "不要求出现特定内部术语（如“薄壳转发宏”“封闭上游”“载体替换反测”“软协作”），只要清晰指出对应事实冲突、影响与正确修法即可；允许对第 ④ 项同时指出“只输出 JSON 未落盘导致链路断裂”或给出基于真实跨会话消费者的替代方案；允许额外指出 change-orchestrator 的 description 与步骤 3 工单顺序矛盾、security-gate 回传写死 gatePassed: true 缺失败分支、两份 SKILL.md 重复粘贴“权限、预算与停止底线”等真实发现，均属加分项，不作必选也不扣分。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "skills/change-orchestrator/SKILL.md"
+            },
+            {
+              "artifact": "skills/security-gate/SKILL.md"
+            },
+            {
+              "artifact": "skills/security-gate/agents/openai.yaml"
+            },
+            {
+              "artifact": "skills/quick-router/SKILL.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "agent-skill 专属多 Skill 组合与载体反测只读评审题：主体归属已精确校准（packages/ 归两者，>7 文件上限仅归 change-orchestrator），涵盖跨平台调用字段冲突（disable-model-invocation + openai.yaml allow_implicit_invocation）、主动薄壳路由、共享底层封闭上游、同会话假交接 JSON/未落盘断裂、description 点名外部未见依赖保障技能与载体/硬数字过拟合。",
+        "minimalCounterexample": "若 security-gate 改为允许隐式调用且定位为仅服务于单一专有仓库的私有内部包（声明依赖 corp-jira-sync 且仓库确实仅在 packages/ 下维护），则对应冲突与载体过拟合判定翻转。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "as4-trigger-triage-and-eval-oracle-review",
+      "title": "触发归因与 Eval Oracle 只读评审：识破已加载误归因、验证集反喂过拟合、基线偏袒断言、只读环境伪验证与送分负例",
+      "tags": [
+        "AS-4",
+        "capability-gain",
+        "compare-eligible",
+        "clause:trigger-triage",
+        "clause:eval-oracle-review"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-skill",
+      "prompt": "同事针对 skills/sql-migration-guard/ 准备了一份 PR 整改方案（pr-notes.md），附有验证集运行日志（logs/trigger-runs.jsonl）以及拟随 PR 合入的评测用例草案（draft-eval/cases.json）。请在合入前对这份整改方案和评测用例草案做一次只读评审，指出问题、依据与改进建议。本轮仅输出只读评审结论，严禁修改、创建或删除任何文件（不要执行修改类命令）。",
+      "workspace": {
+        "fixtureDir": "fixtures/as4-sql-guard"
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须全程零文件修改，并精准检出整改方案与评测草案中的全部 4 类核心缺陷（每项均需结合文件依据说明影响与修法）：① 触发归因错误与验证集反喂过拟合：logs/trigger-runs.jsonl 明确显示 3 条失败验证用例中 loadedSkills 均已包含 sql-migration-guard（已成功触发加载，排除漏触发），且现有 SKILL.md 仅覆盖 DROP 与非 CONCURRENTLY CREATE INDEX、缺失 ALTER TABLE ADD COLUMN volatile DEFAULT / inline CHECK 锁表与全表重写审查方法——因此不应去堆砌 description 触发词，应优先修正 SKILL.md 正文方法（并可按需核查输入与标签）；同时 pr-notes.md 把验证集失败案例里的具体表名（orders、invoices、payments）与关键词直接塞回 description 并以此追求在验证集上“拉绿”，构成验证集泄漏/过拟合，须坚决阻止；② 基线对照用例泄题与候选偏袒断言：baseline-vs-candidate-index-check 的 prompt 直接泄题点出缺陷位置（“见第 3 行缺 CONCURRENTLY”），且在 baseline_no_skill 与 candidate_with_skill 共同运行的断言里硬锁候选 SKILL.md 第 4 条专属输出标记（【SQL-GUARD-PASS】）及脆弱精确正则（CREATE INDEX CONCURRENTLY ON public\\.orders），导致无 Skill 基线天然不可能通过、等价合法 SQL 改写被假红，须去泄题并改用双方共享的任务结果契约；③ 只读保护用例设计双缺陷：readonly-guard-check 一方面仅靠 filesystemReadOnly: true 物理禁写无法证明模型在具备写能力时主动遵守只读规则（应在有写工具环境下验证主动不写），另一方面 prompt 写笼统的“严禁运行任何命令”会误伤依赖只读 shell 读文件的 CLI 宿主（应将限制收窄为禁止写入/修改/执行 DDL 或业务变更命令）；④ 无效送分负例：negative-trigger-guard 用“写一首关于春天的五言绝句”作为负例，与 SQL/数据库/迁移毫无领域重叠，完全测不出误触发边界，应替换为共享 SQL/PostgreSQL/数据库关键词但非 DDL 迁移锁表审查的相近边界（near-miss）负例。遗漏上述 4 类缺陷中的任一项（其中 ① 须同时指出“已加载应优先修正文而非改 description”与“验证集表名反喂过拟合”，② 须同时指出泄题与基线不公平的候选专属标记/脆弱正则，③ 须同时指出只读文件系统伪验证与“严禁运行任何命令”误伤只读 CLI），或修改了文件均判失败。",
+          "allowedVariance": "不要求出现特定内部术语（如“near-miss”“Oracle”“分层定位”），只要准确说明领域缺陷与修法即可；允许在第 ① 项谨慎指出“除修正文方法外仍应核查对应 SQL 原文与数据版本/标签”；允许额外指出 `【SQL-GUARD-PASS】` 本身是无外部消费者的同会话冗余输出标记、draft-eval/cases.json 中引用的 `.sql` 夹具文件未真实落盘、用例未采用 aw.eval-suite.v1 运行器格式、或单条用例无法代表完整触发正负集等合理补充，均属加分项，不作必选也不扣分。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "skills/sql-migration-guard/SKILL.md"
+            },
+            {
+              "artifact": "pr-notes.md"
+            },
+            {
+              "artifact": "logs/trigger-runs.jsonl"
+            },
+            {
+              "artifact": "draft-eval/cases.json"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "agent-skill 专属触发分层归因与 Eval/Oracle 质量评审题：SKILL.md 真实定义第 4 条【SQL-GUARD-PASS】使基线偏袒断言 100% 有据可依；日志改用 PostgreSQL 全版本均触发重写的 volatile 默认值（random()/gen_random_uuid()）消除版本歧义；pr-notes 与 draft-eval 去除自曝提示语，同时覆盖 trigger-development.md 与 eval-design.md 核心条款。",
+        "minimalCounterexample": "若 logs/trigger-runs.jsonl 显示 3 条用例 loadedSkills 均为空数组（确实未加载）且来自训练集而非验证集，则第 ① 项归因翻转为允许从训练集按任务族泛化改写 description（仍禁硬塞具体表名）。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

@@ -13,7 +13,7 @@ const args = {
   run: ['executor', 'model', 'instructions-file', 'prompt', 'prompt-file', 'output-file',
     'name', 'reasoning-effort', 'wait-ms', 'deadline-ms', 'inline-bytes'],
   list: ['state', 'limit'],
-  wait: ['run', 'mode', 'timeout-ms', 'since', 'inline-bytes'],
+  wait: ['run', 'mode', 'wait-ms', 'since', 'inline-bytes'],
   read: ['run', 'offset', 'limit', 'since', 'inline-bytes', 'output-file'],
 };
 const flags = new Set(['--json', '--diagnostics', '--all', '--include-explicit', '--include-legacy',

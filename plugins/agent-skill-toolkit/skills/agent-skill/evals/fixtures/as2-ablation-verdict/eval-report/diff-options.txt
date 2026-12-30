@@ -1,0 +1,7 @@
+--color
+--context
+--width
+--no-header
+--compact
+--sort-tables
+--wrap

@@ -184,7 +184,7 @@ it('runs only selected setup scripts with a bare skill directory and no AW', asy
   );
   expect(failed.status, failed.stdout + failed.stderr).toBe(2);
   const failedDoc = JSON.parse(failed.stdout);
-  expect(failedDoc).toEqual({ code: 'invalidArguments', message: 'Invalid setup command (exit 17)' });
+  expect(failedDoc).toEqual({ code: 'invalidArguments', exitCode: 2, message: 'Invalid setup command (exit 17)' });
   expect(failed.stdout + failed.stderr).not.toMatch(/setup-boom|my secret value|sk-secret1234567890/);
 });
 

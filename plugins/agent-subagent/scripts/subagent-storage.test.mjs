@@ -836,7 +836,7 @@ test('concurrent turn invalidation during privateFile verification does not fail
     return stat;
   });
   try {
-    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], timeoutMs: 0, mode: 'any', json: true });
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], waitMs: 0, mode: 'any', json: true });
     assert.equal(waited.exitCode, 0, waited.text);
     const body = JSON.parse(waited.text);
     assert.equal(body.status, 'timeout');
@@ -945,7 +945,7 @@ test('concurrent turn invalidation during privateFile verification does not fail
     return stat;
   });
   try {
-    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], timeoutMs: 0, mode: 'any', json: true });
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], waitMs: 0, mode: 'any', json: true });
     assert.equal(waited.exitCode, 1, waited.text);
     const body = JSON.parse(waited.text);
     assert.equal(body.status, 'error');
@@ -973,7 +973,7 @@ test('concurrent turn invalidation during privateFile verification does not fail
     return stat;
   });
   try {
-    const waited = await waitRuns(dirFixture.context, { operation: 'wait', runs: [dirFixture.run.handle], timeoutMs: 0, mode: 'any', json: true });
+    const waited = await waitRuns(dirFixture.context, { operation: 'wait', runs: [dirFixture.run.handle], waitMs: 0, mode: 'any', json: true });
     assert.equal(waited.exitCode, 1, waited.text);
     const body = JSON.parse(waited.text);
     assert.equal(body.status, 'error');
@@ -1175,7 +1175,7 @@ test('concurrent workerLost finalization never wakes waitRuns as awaiting_parent
   });
 
   try {
-    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], timeoutMs: 0, mode: 'any', json: true });
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], waitMs: 0, mode: 'any', json: true });
     assert.equal(waited.exitCode, 0, waited.text);
     const body = JSON.parse(waited.text);
     assert.notEqual(body.status, 'events', 'Must not wake with status=events after final.json (workerLost) exists.');
@@ -1210,7 +1210,7 @@ test('concurrent workerLost finalization never wakes waitRuns as awaiting_parent
   });
 
   try {
-    const waited = await waitRuns(context, { operation: 'wait', runs: [run2.handle], timeoutMs: 0, mode: 'any', json: true });
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run2.handle], waitMs: 0, mode: 'any', json: true });
     assert.equal(waited.exitCode, 0, waited.text);
     const body = JSON.parse(waited.text);
     assert.notEqual(body.status, 'events', 'Must not wake with status=events when final.json was published.');
@@ -1256,7 +1256,7 @@ test('observeRun and waitRuns refresh stale owner metadata when final.json appea
   });
 
   try {
-    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], timeoutMs: 0, mode: 'any', json: true });
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], waitMs: 0, mode: 'any', json: true });
     assert.equal(waited.exitCode, 0, waited.text);
     const body = JSON.parse(waited.text);
     assert.equal(body.status, 'settled', waited.text);

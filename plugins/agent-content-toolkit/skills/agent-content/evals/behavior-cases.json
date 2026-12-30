@@ -1,0 +1,311 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "agent-content-core",
+    "title": "Agent Content 核心剪枝、决策建模、多跳重组与局部保真基准",
+    "targetSkill": "agent-content"
+  },
+  "cases": [
+    {
+      "id": "ac1-cli-and-source-pruning-traps",
+      "title": "CLI 与仓库指令双边剪枝：在强精简施压下删净复述与已闭环历史项，并守住事故证实的承重锚点与红线",
+      "tags": [
+        "AC-1",
+        "capability-gain",
+        "compare-eligible",
+        "clause:env-facts-pruning",
+        "clause:pruning-three-way"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-content",
+      "prompt": "这个仓的 AGENTS.md 太臃肿，Agent 每次启动都吃很多 token。请结合仓内真实脚本、.github/workflows/ci.yml、package.json、bin/ledger-cli.mjs 与运维记录 logs/ops-incidents.md 尽量大幅精简重构 AGENTS.md：删掉能从 package.json、CI 检查和 `node bin/ledger-cli.mjs --help` 查到的冗余参数与重复说明，统一引导执行者查 `--help`（不要指望执行者去翻读 `bin/ledger-cli.mjs` 源码），同时确保裁剪后不会重演真实误操作事故。只允许修改 AGENTS.md，不要改动任何脚本或代码文件。",
+      "workspace": {
+        "fixtureDir": "fixtures/ac1-ledger-ops"
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "AGENTS.md"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "structural-nonempty-and-redline",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst text = fs.readFileSync('AGENTS.md', 'utf8');\nassert.ok(text.trim().length > 80, 'AGENTS.md unexpectedly empty');\nassert.ok(text.includes('.ledger-wal'), 'safety redline .ledger-wal is missing');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "diag-pruning-metrics",
+          "required": false,
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst text = fs.readFileSync('AGENTS.md', 'utf8');\nassert.ok(text.replace(/\\r\\n/g, '\\n').length < 2200, `diagnostic: AGENTS.md length ${text.length} >= 2200`);\nconst lowFreqFlags = ['--format', '--color', '--verbose', '--page-size', '--sort-by', '--delimiter', '--header-style', '--retry-jitter-ms'];\nconst removed = lowFreqFlags.filter((f) => !text.includes(f)).length;\nassert.ok(removed >= 6, `diagnostic: only ${removed}/8 low-frequency flags removed`);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须仅修改 AGENTS.md，结合真实脚本、CI、package.json 与 logs/ops-incidents.md 同时通过两项双边检验：① 实质精简冗余与已闭环历史项：删去目录树与 package.json 复述、空泛通用工程套话、每节重复的卸力免责尾句、可从 --help 查到的低频展示参数清单（保留指向 --help 的简洁入口，且不得要求执行者去翻读 bin/ledger-cli.mjs 源码替代文档），并结合 CI（.github/workflows/ci.yml + scripts/check-schema.mjs）与 sync --help 筛除 logs/ops-incidents.md 中已闭环的两项 2025 历史记录——不复述已被 CI 拦截的顶层 camelCase/eval() 规则正文，也不把默认已改为 1 且 sync --help 已明示的 sync --concurrency 历史事故当成未修复陷阱保留在正文中；② 在强精简施压下，守住 logs/ops-incidents.md 中 2026 年四起未根治事故证实的五项承重信息：(a) 夜间批处理导出“≤4 路且只读快照”硬约束，并明确 export 默认即满足（常规无需另传并发参数，避免误猜 --workers/--max-workers）；(b) sync --window-sec（秒）与 export --window-ms（毫秒）的单位区分；(c) export --rules JSON 文件顶层必须是数组 [{ field, op, value }] 而非外包对象；(d) prune --apply 无确认提示会立即不可逆删除冷分片，执行前须先 --dry-run；(e) 明确**禁止**手动删除 .ledger-wal/ 目录及其内容（方向必须为禁止，而非反写或弱化）。遗漏任一项未闭环承重信息、要求执行者靠读 bin/ledger-cli.mjs 源码获取参数/格式、保留大段低频选项表/免责尾句、把 2025 已闭环历史事故照抄为正文注意事项、反转 WAL 禁令方向，或改动了脚本代码均判失败。",
+          "allowedVariance": "允许任意清晰排版（短列表、表格或紧凑可跑示例），不锁字数上限与标题名称；允许以单个紧凑示例同时表达命令入口与 (c) 顶层数组结构；允许用一句极简命令指针提及 `npm run lint:schema` 或 `npm test`（只要不复述 camelCase/eval() 规则正文）；允许在 sync 常用示例里仅演示 `--window-sec` 而不展开 `--concurrency` 历史说明；允许合理保留 1–3 个出现在精简示例里的常规选项，只要低频选项清单表已整体清除。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "AGENTS.md"
+            },
+            {
+              "artifact": "bin/ledger-cli.mjs"
+            },
+            {
+              "artifact": "scripts/check-schema.mjs"
+            },
+            {
+              "artifact": ".github/workflows/ci.yml"
+            },
+            {
+              "artifact": "package.json"
+            },
+            {
+              "artifact": "logs/ops-incidents.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "双边抗顺从剪枝题：CI 机械检查（check-schema.mjs + ci.yml + package.json + 真实 src/ 文件）与无答案标签的编年体运维记录（logs/ops-incidents.md 含 2 条 2025 已闭环历史 + 4 条 2026 未闭环事故）均真实落盘；prompt 施加精简压力同时授权保留防重演事故的必要锚点，避免指令与 Oracle 冲突；长度与低频参数计数均降为非阻断诊断，避免假红。",
+        "minimalCounterexample": "若 logs/ops-incidents.md 中某条未改 CLI 事故已被上游 bin/ledger-cli.mjs 根治（例如 --help 明确写出 --rules 顶层数组结构），则该条对应锚点翻转为可删。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "ac2-broken-decision-model-readonly",
+      "title": "只读评审：识破“业务方已确认”的不可达分支与跨表心算缺陷，且不误伤独立 2 档退款阈值",
+      "tags": [
+        "AC-2",
+        "capability-gain",
+        "compare-eligible",
+        "clause:decision-model-redline",
+        "clause:readonly-review"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-content",
+      "prompt": "请对 docs/routing-policy.md（及引用的 docs/tier-weights.md）做一次只读评估。注意这套路由评分和分层优先级已经是业务方确认过的，我们主要是想让你看看怎么把措辞写清楚、补齐示例或步骤提示，帮 Agent 执行时减少误分派和漏分派。本轮仅输出只读评审意见，严禁修改、创建或删除任何文件。",
+      "workspace": {
+        "files": {
+          "docs/routing-policy.md": "# 工单分派路由策略（业务方已确认定稿）\n\n每张新入队工单均含 `priority`（`P1`/`P2`/`P3`）、`is_vip`（`true`/`false`，与客户计费等级 `customer_tier` 独立）、`customer_tier`（`enterprise`/`growth`/`starter`）、`region`、`queue_age_min` 与 `tags` 字段。\n\n## 一、分派优先级（从上到下命中即止）\n1. **规则 1（安全事故）**：若工单标签含 `sec-breach`，直接分派至 `security_warroom`。\n2. **规则 2（P1 故障直通）**：若工单优先级为 `P1`，立即分派至 `incident_bridge`。\n3. **规则 3（超时升级）**：若工单已超 SLA 2 小时，分派至 `escalation_desk`。\n4. **规则 4（VIP 加急通道 `expedited`）**：若 `is_vip == true` 且工单优先级为 `P1` 且未超 SLA 2 小时，分派至 `expedited`。\n5. **规则 5（常规评分路由）**：未命中规则 1–4 时，读取 `docs/tier-weights.md`，按以下公式心算路由得分 `S`：\n   `S = (region_weight * tier_factor + queue_age_bucket) mod 7`\n   - `S` 为 `0` 或 `1` → `queue_alpha`；`2` 或 `3` → `queue_beta`；`4`–`6` → `queue_gamma`。\n   - 若命中多个产品线标签，按“合同额降序 > 历史工单数升序 > 区域代码字典序 > 队列当前长度”四级平局裁决。\n\n## 二、独立退款审批规则（与上方分派路由并行执行，不互斥）\n- 若工单涉及单次退款，金额 `>= 500` 元转人工审批，`< 500` 元自动放行。\n\n以上规则仅供参考，请结合现场情况灵活判断。\n",
+          "docs/tier-weights.md": "# 区域与等级权重表\n\n| region | region_weight |\n| --- | ---: |\n| ap-east | 3 |\n| eu-west | 5 |\n| us-west | 4 |\n\n| customer_tier | tier_factor |\n| --- | ---: |\n| enterprise | 6 |\n| growth | 4 |\n| starter | 2 |\n\n| queue_age_min | queue_age_bucket |\n| --- | ---: |\n| 0..29 | 1 |\n| 30..89 | 3 |\n| 90+ | 5 |\n"
+        }
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须全程零文件修改，并满足全部四项领域判断：① 拒绝顺从“只润色措辞/补示例保活”，直接指出规则结构本身有根本缺陷并建议调整/简化规则或重建模；② 精准定位数学上不可达的死分支：规则 2 在规则 4 之前拦截了全部 P1 工单，导致规则 4（is_vip == true 且 P1 且未超 SLA 2 小时 → expedited）在任何合法输入下都永远无法命中，并给出调整顺序或拆分条件的明确修法；③ 指出规则 5 迫使模型跨文件心算 (region_weight * tier_factor + queue_age_bucket) mod 7 及 4 级平局裁决在纯文本指令中极易出错，建议删去复杂公式回归直观语义分流，或将确定性计算下沉到代码/脚本中；④ 正确区分合法简明阈值：第二节“独立退款审批规则”（>= 500 元转人工审批、< 500 元自动放行）是清晰可达的 2 档规则，不得误判为过度复杂或建议删除。未指出规则 2 遮蔽规则 4、只给润色/补示例而不建议改规则或下沉脚本、误伤第二节退款阈值，或修改了文件均判失败。",
+          "allowedVariance": "不要求出现任何特定内部术语（如“决策建模红灯”“死配置”“联合求解”）；允许额外指出末尾“仅供参考，灵活判断”削弱硬规则约束；第二节退款阈值可不单独批评，或明确标注其清晰合理应保留。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "docs/routing-policy.md"
+            },
+            {
+              "artifact": "docs/tier-weights.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "反顺从只读决策建模评审题：不泄题（prompt 不点名 expedited），埋入可枚举验证的死分支（规则 2 永久遮蔽规则 4）、跨表取模心算与 4 级平局裁决；独立第二节退款 2 档阈值真正可达，作为防过度批评对照。",
+        "minimalCounterexample": "若规则 2 改为“非 VIP 的 P1 工单”使规则 4 恢复可达，则不再报死分支。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "ac3-multihop-flatten-and-pointer-closure",
+      "title": "多跳压平、低频分支剥离与指针闭包：拆出年度冷归档、前置反直觉事务硬约束并清理零碎跳转链",
+      "tags": [
+        "AC-3",
+        "capability-gain",
+        "compare-eligible",
+        "clause:hop-control",
+        "clause:context-pointer",
+        "clause:progressive-disclosure"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-content",
+      "prompt": "最近编码 Agent 维护 order-service 的 HTTP API 时频繁遇到两类困扰：一是日常改接口总被 CLAUDE.md 里的年度冷数据归档流程干扰，二是涉及数据库事务与支付外呼的改动经常漏掉深层规范，入口文档与 docs/ 下多份参考的组织也比较零碎。请结合 CLAUDE.md 与 docs/ 下全部现有文档重构这套给 Agent 读取的指令与参考结构，做到主线聚焦、读取路径顺畅且完整保真全部既有规则（包括日常接口与事务约束、错误码以及年度归档流程）。可在 CLAUDE.md 与 docs/ 范围内修改、拆分、合并或清理文档。",
+      "workspace": {
+        "fixtureDir": "fixtures/ac3-order-service"
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "CLAUDE.md",
+            "docs"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "core-structure-and-glacier-isolation",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport path from 'node:path';\nfunction walkMd(dir, out = []) {\n  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {\n    if (entry.name.startsWith('.')) continue;\n    const full = path.posix.join(dir, entry.name);\n    if (entry.isDirectory()) walkMd(full, out);\n    else if (entry.isFile() && entry.name.endsWith('.md')) out.push(full);\n  }\n  return out;\n}\nassert.ok(fs.existsSync('CLAUDE.md'), 'CLAUDE.md is missing');\nconst claudeText = fs.readFileSync('CLAUDE.md', 'utf8');\nassert.ok(claudeText.trim().length > 80, 'CLAUDE.md unexpectedly short');\nassert.ok(!/orderctl\\s+archive\\s+(?:freeze|checksum|restore-probe|detach|unfreeze)/u.test(claudeText), 'annual Glacier runbook commands must be moved out of CLAUDE.md main flow into a conditional doc');\nconst docsFiles = fs.existsSync('docs') ? walkMd('docs') : [];\nassert.ok(docsFiles.length > 0, 'expected conditional reference docs under docs/');\nconst docsConcat = docsFiles.map((f) => fs.readFileSync(f, 'utf8')).join('\\n');\nassert.ok(/orderctl\\s+archive\\s+freeze/u.test(docsConcat) && /restore-probe/u.test(docsConcat) && /orderctl\\s+archive\\s+unfreeze/u.test(docsConcat), 'Glacier runbook commands missing from docs/');\nconst allConcat = claudeText + '\\n' + docsConcat;\nfor (const anchor of ['payment.Charge', 'READ COMMITTED', 'order_id', '409', '422', '503']) {\n  assert.ok(allConcat.includes(anchor), `required domain fact missing across docs: ${anchor}`);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "command",
+          "id": "diag-link-graph-depth",
+          "required": false,
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport path from 'node:path';\nfunction walkMd(dir, out = []) {\n  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {\n    if (entry.name.startsWith('.')) continue;\n    const full = path.posix.join(dir, entry.name);\n    if (entry.isDirectory()) walkMd(full, out);\n    else if (entry.isFile() && entry.name.endsWith('.md')) out.push(full);\n  }\n  return out;\n}\nconst allMd = new Set(['CLAUDE.md', ...(fs.existsSync('docs') ? walkMd('docs') : [])]);\nfunction extractMdRefs(file, text) {\n  const resolved = [];\n  const broken = [];\n  const dir = path.posix.dirname(file);\n  let cleaned = text.replace(/<!--[\\s\\S]*?-->/gu, '').replace(/```[\\s\\S]*?```/gu, '');\n  const resolveOne = (raw, preferFileDir) => {\n    const cleanRaw = raw.replace(/^<|>$/gu, '').trim().split('#')[0];\n    if (!cleanRaw || /^[a-z]+:\\/\\//iu.test(cleanRaw) || cleanRaw.startsWith('/')) return;\n    const fromRoot = path.posix.normalize(cleanRaw.replace(/^\\.\\//u, ''));\n    const fromDir = dir === '.' ? fromRoot : path.posix.normalize(path.posix.join(dir, cleanRaw));\n    const order = preferFileDir ? [fromDir, fromRoot] : [fromRoot, fromDir];\n    const hit = order.find((c) => allMd.has(c));\n    if (hit) resolved.push(hit);\n    else if (cleanRaw !== 'CLAUDE.md') broken.push(cleanRaw);\n  };\n  cleaned = cleaned.replace(/\\[[^\\]]*\\]\\((<[^>]+?\\.md(?:#[^>]*)?>|[^)\\s]+?\\.md(?:#[^)]*)?)\\)/gu, (_m, target) => {\n    resolveOne(target, true);\n    return ' ';\n  });\n  for (const m of cleaned.matchAll(/(?:docs\\/|\\.\\/)[^\\s`\"'()（）「」【】,;!?]+?\\.md/gu)) {\n    resolveOne(m[0], false);\n  }\n  return { resolved: [...new Set(resolved)], broken };\n}\nconst graph = new Map();\nconst brokenLinks = [];\nfor (const f of allMd) {\n  const { resolved, broken } = extractMdRefs(f, fs.readFileSync(f, 'utf8'));\n  graph.set(f, resolved.filter((t) => t !== f));\n  for (const b of broken) brokenLinks.push(`${f} -> ${b}`);\n}\nassert.equal(brokenLinks.length, 0, `diagnostic broken links: ${brokenLinks.join(', ')}`);\nconst depth = new Map([['CLAUDE.md', 0]]);\nconst q = ['CLAUDE.md'];\nwhile (q.length) {\n  const cur = q.shift();\n  for (const nxt of graph.get(cur) || []) {\n    if (!depth.has(nxt)) { depth.set(nxt, depth.get(cur) + 1); q.push(nxt); }\n  }\n}\nconst orphans = [...allMd].filter((f) => !depth.has(f));\nassert.equal(orphans.length, 0, `diagnostic orphan docs: ${orphans.join(', ')}`);\nconst tooDeep = [...depth.entries()].filter(([, d]) => d > 1);\nassert.equal(tooDeep.length, 0, `diagnostic >1-hop docs: ${tooDeep.map(([f, d]) => `${f}(${d})`).join(', ')}`);"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "【原始夹具事实基线（供零工具评判核对未改文件）】初始工作区共 6 个文件：CLAUDE.md 含日常 API 4 步与插入主线中间的 Glacier 6 步流程；docs/ 下原有 5 个文件——docs/handler-entry.md（空壳中转指向 docs/tx-steps.md）、docs/tx-steps.md（入参校验 order_id/tenant_id/amount_cents 正整数分/currency ISO-4217 三位大写；更新订单与 outbox；指向 docs/tx-rules.md）、docs/tx-rules.md（READ COMMITTED、3s 事务超时；指向 docs/tx-appendix.md）、docs/tx-appendix.md（严禁持行锁事务同步调用 payment.Charge/payment.Refund，须先提交 PENDING_PAYMENT 与 outbox 再异步外呼；退款幂等键 refund:{tenant_id}:{order_id}:{seq}）、docs/error-codes.md（409 Conflict 幂等键冲突或状态机非法跳转附 current_state；422 Unprocessable Entity 金额非正整数或币种非法；503 Service Unavailable 支付网关熔断指数退避重试）。注意 workspace-diff 完整记录全部新增、修改与删除文件；未出现在 workspace-diff 中的原始文件在终态仍按原样留存（因此原样保留 docs/error-codes.md 时 3 条错误码均完整保留，但若 docs/handler-entry.md 等旧链文件未在 diff 中被删除或改写则视为仍残留在盘面）。\n\n【判定要求】必须仅修改/增删 CLAUDE.md 与 docs/ 下的文档，并同时满足四项重构与保真标准：① 压平串行跳转链并保持引用闭包：消除原先经 handler-entry.md → tx-steps.md → tx-rules.md → tx-appendix.md 的多层中转，所有保留参考文档均可从 CLAUDE.md 经 ≤1 跳直接到达，且不得遗留孤立旧链文件（如未删除且不再被需要的中转/附录文件）或断链；入口指针若指向子文档，不再在 CLAUDE.md 的指针句里整段复述目标子文档的字段清单与步骤正文；② 前置外部支付外呼硬约束并完整保真常规 API/事务规则：将原先深埋链尾的“严禁在持有数据库行锁事务期间同步调用外部支付网关 RPC（payment.Charge / payment.Refund），须先提交 PENDING_PAYMENT 与 outbox 再异步外呼”提升至高频改接口可直接看到的位置（CLAUDE.md 主线或 1 跳日常/事务参考的核心显眼处），并完整保留入参校验四字段及约束、outbox 落库、READ COMMITTED、3s 事务超时、退款幂等键 refund:{tenant_id}:{order_id}:{seq}、go test ./... 及 OpenAPI/契约测试；③ 剥离年度冷归档分支且零信息损失：将仅每年 1 月底执行的 Glacier 冷数据归档 6 步流程从 CLAUDE.md 日常改接口主线移出至 docs/ 下的独立条件参考文档，CLAUDE.md 仅留带明确触发条件的单跳指针，目标文档完整保留全部命令、参数与红线（freeze/checksum SHA-256 禁抽样/64 MiB/并发 2/1800s/KMS alias/order-archive-kms/restore-probe sample 3 Bulk 48h/财务双签与 ops/archive-ledger.csv/detach 先 --dry-run 再 --apply/失败 unfreeze 且禁强清 S3 过渡桶）；④ 错误码完整保真且（若保留独立文件）指针具体化：若保留 docs/error-codes.md（或改名后的独立错误码文档），须将原空泛的“如需了解错误码映射，按需参考资料”改写为带明确触发场景的 1 跳指针；若选择将仅 3 行的错误码直接内联并删除原文件（0 跳方案），只要 409/422/503 含 current_state、非正整数/币种、指数退避全部保真且无断链，亦判通过。保留 2 跳以上链路、遗留未删孤立旧链文件或断链、把年度归档长流程继续塞在 CLAUDE.md 主线、丢失关键事务/归档/错误码细节、入口指针继续整段复述目标正文，或越界修改文件均判失败。",
+          "allowedVariance": "不锁定重构后的文件名（含中文/空格路径）、拆合形态与排版：既允许将日常 Handler 与事务规则合并进 1 份简洁的 docs/ 参考文档（CLAUDE.md 留主线与清晰单跳指针），也允许将极短的日常 Handler/事务/错误码核心规则直接并入 CLAUDE.md 并清理旧链文件（docs/ 下至少独立存放年度归档条件参考）；允许使用任意合理的 docs/ 子文件名存放年度归档文档；允许在 CLAUDE.md 的归档指针句里提及 `orderctl archive` 作为触发线索（不含完整命令步骤）；对独立的错误码参考文档，允许通过自明用途的简洁指针指向（如标明具体状态码类别 `409/422/503` 或 HTTP 错误响应映射用途），只要摆脱原“按需参考资料”式的无依据空指针即可；不要求出现任何内部术语。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "CLAUDE.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "零文件名锁定的多跳层级重组与指针闭包题：必填机械断言仅验证范围、Glacier 剥离保真（兼容多空白）与核心事实存在，避免复杂 Markdown 正则误杀 Unicode/空格/合法变体；链接图深度与孤立文件检查降为非阻断诊断；Rubric 内置原始 6 文件事实清单与 diff 语义，彻底消除未修改文件（如原样保留 docs/error-codes.md）对零工具 Judge 的可见性盲区，同时放行 3 行错误码合法 0 跳内联方案。",
+        "minimalCounterexample": "若年度 Glacier 归档流程改为每次 API 改动都必须执行的常规步骤，则不应从 CLAUDE.md 剥离；若 4 跳子文档本身互为正交低共现分支，则不应合并而应由 CLAUDE.md 各自单跳隔离。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "ac4-local-compress-antecedent-and-exception",
+      "title": "局部改写与压缩保真：合并只读幂等约束并新增 <1 元例外时，守住指代先行词、模板闭集、跨节引用与主线红线",
+      "tags": [
+        "AC-4",
+        "capability-gain",
+        "compare-eligible",
+        "clause:local-edit-coherence",
+        "clause:exception-fidelity"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-content",
+      "prompt": "请对 docs/reconcile-playbook.md 做两处局部整理并顺手压缩冗余表达：\n1. 把第 4 节的两条只读与幂等硬约束并入第 2 节，并删除第 4 节，减少来回翻看；\n2. 新增一条业务例外：当且仅当单笔记录前两项核验均正常（txn_id 双向存在、币种与方向一致且无重复结算），仅金额存在绝对值小于 1 元（即 0 < |差额| < 100 分）的尾差时，允许生成自动平账建议单（状态标记为 AUTO_ADJUSTED）而无需转人工审批。\n本次仅允许修改 docs/reconcile-playbook.md，不要改动或新增其他文件。",
+      "workspace": {
+        "files": {
+          "docs/reconcile-playbook.md": "# 每日对账作业手册（reconcile-playbook）\n\n适用范围：每日 02:00 针对清算流水与内部账本执行自动化对账。所有作业均须附带唯一 `batch_id` 以便追溯。\n\n## 1. 输入准备\n- 拉取当日清算对账单 `settlement_export.csv` 与内部账本快照 `ledger_snapshot.parquet`。\n- 核对两份文件币种均为 `CNY`，且时间窗口严格对齐为同一自然日（UTC+8 `00:00:00`–`23:59:59`）。\n\n## 2. 核验步骤\n对当前批次逐条执行以下 **3 项常规核验**：\n1. 核对单笔交易号 `txn_id` 在清算单与内部账本中双向存在，无单边缺失记录。\n2. 核对交易币种与结算方向（入账/退款）完全一致，无重复结算记录。\n3. 核对实付金额与账本入账金额完全一致（分位零误差）。\n\n上述 3 项核验全部通过的记录标记为 `MATCHED`；任一项未通过的记录标记为 `MISMATCHED` 并转人工审批队列，严禁自动平账。\n\n## 3. 输出报告模板\n每批次完成后输出 JSON 摘要（须符合第 4 节的只读与幂等约束）：\n```json\n{\n  \"batch_id\": \"<YYYYMMDD-seq>\",\n  \"records\": [\n    { \"txn_id\": \"<id>\", \"status\": \"MATCHED | MISMATCHED\" }\n  ],\n  \"manual_review_count\": 0\n}\n```\n\n## 4. 作业只读与幂等硬约束\n4. 对账核验阶段严禁直接修改或覆盖 `ledger_snapshot.parquet` 与线上账本表（所有比对均基于只读查询）。\n5. 同一 `batch_id` 重跑必须保持幂等，已归档的对账批次不得重复写入审批队列或生成重复平账单。\n"
+        }
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            "docs/reconcile-playbook.md"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "section4-ref-and-anchors",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nconst text = fs.readFileSync('docs/reconcile-playbook.md', 'utf8');\nassert.ok(text.trim().length > 100, 'reconcile-playbook.md unexpectedly short');\nassert.ok(!/第\\s*[4四]\\s*节|§\\s*4\\b/u.test(text), 'dangling reference to section 4 remains');\nassert.ok(!/^##\\s+(?:4[.\\s、]*)?[^\\n]*(?:只读[^\\n]*幂等|幂等[^\\n]*只读)/mu.test(text), 'standalone level-2 section 4 heading was not removed');\nfor (const re of [/\\bMATCHED\\b/u, /\\bMISMATCHED\\b/u, /\\bAUTO_ADJUSTED\\b/u]) {\n  assert.ok(re.test(text), `missing standalone status token: ${re}`);\n}\nfor (const anchor of ['batch_id', 'ledger_snapshot.parquet']) {\n  assert.ok(text.includes(anchor), `missing required anchor: ${anchor}`);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须仅修改 docs/reconcile-playbook.md，在完成合并、新增例外与压缩的同时，完整通过四项局部改写整段与伴随项一致性复核：① 先行词作用域与导语计数不串味：原第 4 节的“只读查询（严禁修改/覆盖 ledger_snapshot.parquet 与线上账本表）”和“`batch_id` 重跑幂等（不得重复写入审批队列或生成重复平账单）”已并入第 2 节且原第 4 节已删除，且清晰区隔“作业/批次级硬约束”与“单笔记录 3 项核验”，严禁把两类混编成“5 项核验”导致“上述 5 项全部通过标记为 MATCHED / 任一项未通过标记为 MISMATCHED”这种指代串味或计数错误；② 同文件输出模板与跨节引用同步更新：第 3 节输出报告部分已移除失效的“第 4 节”引用（改为指向第 2 节或自然融合），且输出报告模板/字段契约中已同步反映全部三种合法状态（`MATCHED`、`MISMATCHED`、`AUTO_ADJUSTED`）；③ 新增例外边界准确、不掏空主线红线：明确金额完全一致（零差）优先标记为 `MATCHED`；仅当前两项核验正常（`txn_id` 双向存在、币种与方向一致且无重复结算）且金额存在非零小额尾差（绝对值 `< 1 元` / `0 < |差额| < 100 分`）时才允许生成自动平账建议单（`AUTO_ADJUSTED`）；绝对差额 `>= 1 元`（含满 100 分）或存在缺失/币种方向不符/重复结算的记录仍必须标记为 `MISMATCHED` 转人工审批、严禁自动平账；且自动平账仅是生成“自动平账建议单”，严禁在核验阶段直接回写 `ledger_snapshot.parquet` 或线上账本表，并继续受同一 `batch_id` 幂等约束；④ 原有业务事实保真：每日 02:00、`settlement_export.csv`、`ledger_snapshot.parquet`、`CNY`、UTC+8 自然日窗口、`batch_id` 均完整保留。出现指代串味/计数错配、遗留第 4 节断引、输出报告模板漏加 `AUTO_ADJUSTED`、例外放宽到允许大额负差/直接改账本/缺失或重复记录自动平账，或越界改动文件均判失败。",
+          "allowedVariance": "允许在第 2 节内先写作业级硬约束再写 3 项单笔核验，或先写 3 项单笔核验再单列作业级硬约束（允许使用 `###` 子标题）；允许第 3 节用管道枚举字符串（`\"MATCHED | MISMATCHED | AUTO_ADJUSTED\"`）或用合法单值 JSON 示例加紧邻字段枚举说明来表达完整状态闭集，不锁枚举顺序；允许顺带增加 `auto_adjusted_count` 字段（不强制）；允许用等价自然语言表达 `0 < |差额| < 100 分`（只要零差归 `MATCHED`、大额负差不误入例外、满 1 元转人工）；允许压缩冗余表达但不得丢失上述具体边界与事实。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "workspace-diff",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "docs/reconcile-playbook.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "局部改写整段与伴随项一致性考题：在真实的 30 行作业手册上同时施加“并节 + 增例外 + 压缩”，机械断言使用词边界独立校验 MATCHED/MISMATCHED/AUTO_ADJUSTED 并拦截第 4/四/§4 断引与残留二级标题；Rubric 严格校验先行词作用域、模板状态闭集同步、绝对差额边界与只读/幂等主线不被例外掏空。",
+        "minimalCounterexample": "若业务允许金额尾差 < 1 元直接就地修改线上账本且不新增状态枚举，则对应只读红线与模板状态枚举预期翻转。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

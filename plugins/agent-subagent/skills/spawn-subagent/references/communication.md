@@ -1,35 +1,31 @@
 # 通讯与恢复
 
-常规默认开桥、`awaiting_parent=true` 遇阻唤醒、`send` 基本用法、启动参数与退出码细则见 外部执行协议（`references/external-execution.md`）；本文档补充精确游标重放、投递缺口核对、终态显式续跑与只读回拉。
+常规运行动词、`awaiting_parent=true` 遇阻唤醒、`send` 基本用法与通用边界见 外部执行协议（`references/external-execution.md`）；完整参数与退出码查对应子命令 `--help`。本文档仅补充游标重放、终态投递缺口核对、终态显式续跑与失联只读回拉。
 
-## 游标重放、错误码与投递缺口（`--since` / `send` 状态码）
+## 1. 游标重放与终态投递缺口
 
-- **`send` 非运行态与降级错误码**：目标尚在 `starting` 报 `runNotReady`，关闭中报 `runClosed`，关闭或降级通信报 `communicationDisabled` / `communicationUnsupported`，已达终态直接报 `runEnded`（`exit=1`）并引导显式 `run --resume <handle>`，绝不暗中续跑或删除旧结果。
-- **精确游标重放（`--since <SEQ>`）**：单句柄需按精确游标重读或审计过程事件（含 `awaiting_parent=true` 无 `event` 行时回看历史）时，传 `wait --run "<run>" --since <SEQ>`（`--mode any` 下有 `seq > SEQ` 新事件即以 `status=events` 返回）或 `read --run "<run>" --since <SEQ>`（首次传 `0`，后续复用 `next_since`）。事件保留至该轮过期，绝不因读取被删除。
-  - `event type=message`：子代理过程消息，不替代最终结果。
-  - `event type=delivery`：运行期间记录的投递缺口（`notSubmitted` 确认未提交，确认任务仍开放且支持通信后再决定是否补发；`unknown` 保留缺口上报，不自动重发）。
-- **终态投递缺口核对**：任务结束或 worker 失联时滞留的未提交/未确认追加输入不出现在 `--since` 事件流，也不由 `wait` 输出；仅在终态执行**不带 `--since`、`--meta`、`--offset`** 的 `read --run "<run>"` 时以 `input status=notSubmitted|unknown` 行呈现（正文较大且只需核对状态与缺口时可加 `--inline-bytes 0`）。`state=completed` 不证明滞后或未确认的追加输入已送达。
+- **精确游标重放（`--since <SEQ>`）**：单句柄审计过程事件（含 `awaiting_parent=true` 但无 `event` 行时回看历史）使用 `wait --run "<run>" --since <SEQ>` 或 `read --run "<run>" --since <SEQ>`（首次传 `0`，后续复用 `next_since`；读取不删事件）。`event type=message` 仅为过程消息、不替代终稿；`event type=delivery` 中 `notSubmitted` 确认未提交（任务仍开放时再决定是否补发），`unknown` 保留缺口上报、**严禁自动重发**。
+- **终态投递缺口核对**：**`state=completed` 不证明滞后或 `delivery=unknown` 的追加输入已送达**，且 `wait` 与带 `--since`/`--meta`/`--offset` 的 `read` 均不输出终态缺口；必须在终态执行**不带 `--since`、`--meta`、`--offset` 的裸 `read --run "<run>"`**（正文较大且只需查状态与缺口时可加 `--inline-bytes 0`），查看 `input status=notSubmitted|unknown` 行。
 
-## 终态显式续跑（`run --resume`）
+## 2. 终态显式续跑（`run --resume`）
 
-仅当任务依赖原会话难以重建的上下文时使用续跑（常规后续工作仍优先新建干净上下文）。
+仅当任务依赖原会话难以重建的上下文时使用（常规后续工作仍新建干净上下文）；完整选项见 `run --help`：
 
 ```text
 {{aw.command}} run --resume "<run>" --prompt-file "<path>"
 {{aw.command}} run --resume "<run>" --prompt "<short-text>"
 ```
 
-- **前提与边界**：原执行必须已达终态、确认本地进程树已停止（`local_stopped=true`，否则先 `stop` 确认）、`resume=true` 且已有绑定 session；沿用原冻结执行配置，不可再传 `--executor`/`--model`/`--reasoning-effort`/`--workspace`/`--name`/`--instructions-file`。**续跑默认按执行器配置开启通信（单次关闭传 `--no-interactive`）；`--output-file` 不继承上轮设置；`--deadline-ms` 省略时沿用原值。**支持 `--prompt -`、`--prompt-file`、`--wait-ms`、`--no-interactive`、`--output-file`、`--inline-bytes`、`--deadline-ms`。
-- **历史保留**：续跑切换当前指针到新执行目录，**不删除旧执行目录**；异步回执直接附带 `prev_execution=<旧execId>`，方便后续回看。历次执行各自从本轮结束起独立计算保留期（默认 **72 小时**，以已应用配置为准）。`list` 仅显示最新一轮；过期前可用 `read --run "<run>" --execution "<execId>"` 只读回看旧轮结果。
+- **前提与边界**：原执行须已达终态、确认 `local_stopped=true`（否则先 `stop`）、`resume=true` 且有绑定 session；沿用原冻结配置，**严禁混传新建配置项**（`--executor`/`--model`/`--reasoning-effort`/`--workspace`/`--name`/`--instructions-file`）。默认按执行器配置开启通信（单次关闭传 `--no-interactive`）；`--output-file` 不继承上轮设置；`--deadline-ms` 省略时沿用原值。
+- **历史保留与回看**：续跑不删除旧执行目录（异步回执附 `prev_execution=<旧execId>`，或续跑前经 `read --meta` 记录 `execution`）；保留期内可用 `read --run "<run>" --execution "<execId>"` 只读回看旧轮结果。
 
-## 失联零费用只读回拉（`read --recover`）
+## 3. 失联零费用只读回拉（`read --recover`）
 
-当后台 worker 已退出（如 `code=workerLost`）且本地无完整 `answer.md`（仅留 `draft.md` 或 `missing`）时，尝试从外部后端只读拉回该轮最终回答：
+worker 已退出（如 `workerLost`）且本地无完整 `answer.md`（仅留 `draft.md` 或 `missing`）时，尝试从后端一次性只读拉回该轮最终回答（**零模型生成费**，按精确绑定轮次防串轮；仅持久非 `--ephemeral` Codex 与非 `--no-session` Pi 支持）：
 
 ```text
 {{aw.command}} read --run "<run>" --recover
 ```
 
-- **零费用与严格防串轮**：发起一次性只读短连接（15 秒上限，**零模型生成**），按该轮已绑定的精确轮次标识校验匹配（当前支持非 `--ephemeral` 的 Codex 与非 `--no-session` 的 Pi 执行，其余后端及 `--ephemeral` / `--no-session` 显式报 `recoveryUnsupported`）。无法证明唯一轮次归属时拒绝并返回 `recoveryAmbiguous`，绝不回退读取上一轮回答。
-- **幂等与不降级**：本地已有完整 `answer.md` 时直接返回原回答并标 `recovery_status=already_complete`（不连接后端）；成功回拉独立落盘且不覆盖原草稿，返回 `answer=complete source=recovered recovery_status=recovered`，且**不改写原执行的 `local_stopped` 状态与停止门禁**（续跑前仍须确认本地已停）。
-- **失败处理**：`recoveryWorkerAlive`（先等结束或 `stop`）、`recoveryNotFound`、`recoveryAmbiguous`、`recoveryUnsupported`、`recoveryFailed` 均以 `exit=1` 写 stderr 且无常规回执（需要查看已保留的 `draft.md` 路径或内容时另执行普通 `read --run "<run>"`），绝不自动重发任务；确需继续交付时，先确认 `local_stopped=true` 并核对已有产物与副作用，再在授权与预算内显式决定是否另派新子代理。
+- **不改写停止门禁**：成功返回 `answer=complete source=recovered recovery_status=recovered`（已有完整回答则返回 `already_complete`），独立落盘且**不改写 `local_stopped` 状态**——若仍为 `local_stopped=false`，在续跑或复用写范围前仍须 `stop` 确认停净。
+- **失败处理**：失败或不支持时（`exit=1` 无常规回执，需看 `draft.md` 另执行普通 `read`）绝不自动重发任务；保留草稿与诊断报告缺口，确认 `local_stopped=true` 并核对既有产物后再由主控显式决定是否另派新子代理。

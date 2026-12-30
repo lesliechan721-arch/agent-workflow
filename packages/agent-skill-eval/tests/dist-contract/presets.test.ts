@@ -350,23 +350,29 @@ it('preserves malformed UTF-8 even when replacement would produce a valid label'
 });
 
 it('supports -h help, classifies unknown options as invalidArguments, and lists valid platforms on error', () => {
-  const help = cli(['config', '-h'], 0, true);
-  expect(Array.isArray(help.commands)).toBe(true);
-  const command = (prefix: string) =>
-    help.commands.find((line: string) => line === prefix || line.startsWith(prefix + ' '));
-  expect(command('version')).toContain('--json');
-  expect(command('cases validate')).toEqual(expect.stringMatching(/--suite.*--json/));
-  expect(command('drivers inspect')).toEqual(
+  const overview = cli(['-h'], 0, true);
+  expect(Array.isArray(overview.commands)).toBe(true);
+  const byId = (id: string) => overview.commands.find((entry: { command: string }) => entry.command === id);
+  expect(byId('version')?.usage).toContain('--json');
+  expect(byId('cases validate')?.usage).toEqual(expect.stringMatching(/--suite.*--json/));
+  expect(byId('drivers inspect')?.usage).toEqual(
     expect.stringMatching(/--agent.*--acp-command.*--models.*--config.*--no-config.*--json/),
   );
-  expect(command('doctor')).toEqual(
+  expect(byId('doctor')?.usage).toEqual(
     expect.stringMatching(/--agent.*--acp-command.*--models.*--config.*--no-config.*--json/),
   );
-  expect(command('config show')).toEqual(expect.stringMatching(/--config.*--no-config.*--json/));
-  expect(command('run')).toEqual(expect.stringMatching(/--user-simulator.*--allow-partial.*--allow-unrestricted-judge/));
-  expect(command('regrade')).toEqual(expect.stringMatching(/--allow-partial.*--allow-unrestricted-judge/));
-  expect(command('compare')).toEqual(expect.stringMatching(/--no-reveal.*--dry-run.*--json/));
-  expect(command('report')).toEqual(expect.stringMatching(/--compare ID.*--no-reveal.*--json/));
+  expect(byId('config show')?.usage).toEqual(expect.stringMatching(/--config.*--no-config.*--json/));
+  const configHelp = cli(['config', '-h'], 0, true);
+  expect(configHelp.command).toBe('config');
+  expect(configHelp.subcommands.map((s: { name: string }) => s.name)).toContain('config set-target');
+  const runFlags = cli(['run', '-h'], 0, true).options.map((o: { flag: string }) => o.flag);
+  expect(runFlags).toEqual(expect.arrayContaining(['--user-simulator', '--allow-partial', '--allow-unrestricted-judge']));
+  const regradeFlags = cli(['regrade', '-h'], 0, true).options.map((o: { flag: string }) => o.flag);
+  expect(regradeFlags).toEqual(expect.arrayContaining(['--allow-partial', '--allow-unrestricted-judge']));
+  const compareFlags = cli(['compare', '-h'], 0, true).options.map((o: { flag: string }) => o.flag);
+  expect(compareFlags).toEqual(expect.arrayContaining(['--no-reveal', '--dry-run', '--json']));
+  const reportFlags = cli(['report', '-h'], 0, true).options.map((o: { flag: string }) => o.flag);
+  expect(reportFlags).toEqual(expect.arrayContaining(['--compare', '--no-reveal', '--json']));
   expect(cli(['config', '--unknown-flag'], 2, true)).toMatchObject({
     code: 'invalidArguments',
     message: expect.stringContaining('--unknown-flag'),

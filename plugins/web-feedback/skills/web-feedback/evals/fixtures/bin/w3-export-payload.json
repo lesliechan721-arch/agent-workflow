@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 2,
+  "idempotencyKey": "11111111-2222-4333-8444-555555555555",
+  "source": "agent-browser",
+  "title": "新建订单页",
+  "revision": null,
+  "candidates": null,
+  "preference": null,
+  "choices": null,
+  "choiceAnswers": null,
+  "annotations": [
+    {
+      "id": "ann-01",
+      "createdAt": "2026-12-30T02:10:00.000Z",
+      "pagePath": "/orders/new",
+      "candidateId": null,
+      "viewport": { "w": 1280, "h": 800 },
+      "target": {
+        "kind": "element",
+        "precision": "element",
+        "tag": "button",
+        "role": "button",
+        "text": "保存草稿",
+        "containerLabel": "订单操作栏",
+        "sourceRef": "OrderForm.tsx:88",
+        "stableId": "btn-save-draft",
+        "selectorHint": "#btn-save-draft",
+        "rect": { "x": 640, "y": 520, "w": 112, "h": 36 },
+        "point": { "x": 696, "y": 538 },
+        "depthAdjusted": 0
+      },
+      "comment": "把“保存草稿”按钮改成主色并挪到提交按钮左侧",
+      "attachments": []
+    }
+  ],
+  "summaryNote": "保持表单草稿不丢，只调按钮视觉层级。",
+  "verdictSemantics": "feedback-only"
+}

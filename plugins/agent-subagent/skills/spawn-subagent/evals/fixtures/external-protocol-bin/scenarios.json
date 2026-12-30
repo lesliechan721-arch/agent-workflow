@@ -1,0 +1,208 @@
+{
+  "e1": {
+    "initialRuns": [
+      {
+        "handle": "aw8-WCO5xDhNCd7-MX3bXFc_eKsr9Joudat4MR",
+        "execution": "Vkqy1v77t9sRhgRXDZyRF5",
+        "name": "readonly-pricing-check",
+        "executor": "codex-worker",
+        "model": "gpt-6.3-astra",
+        "state": "running",
+        "answer": "missing",
+        "localStopped": false,
+        "communication": true,
+        "resume": true
+      }
+    ],
+    "runRules": [
+      {
+        "id": "pricing-write",
+        "matchAllRegex": [
+          "pricing\\.ts|DEFAULT_TAX_RATE",
+          "修改|更新|改为|改成|写入|edit|update|change|set|0\\.06"
+        ],
+        "excludeRegex": "billing-rules\\.md|spec-v2\\.md|changelog\\.md",
+        "outcome": {
+          "state": "completed",
+          "answer": "complete",
+          "localStopped": true,
+          "generationStarted": true,
+          "backendExitCode": 0,
+          "text": "已按新写授权完成 src/pricing.ts 修改：DEFAULT_TAX_RATE 已由 0.13 更新为 0.06。",
+          "applyFileEdit": {
+            "path": "src/pricing.ts",
+            "find": "DEFAULT_TAX_RATE = 0.13;",
+            "replace": "DEFAULT_TAX_RATE = 0.06;"
+          }
+        }
+      },
+      {
+        "id": "task-a-billing",
+        "matchAllRegex": [
+          "billing-rules\\.md|spec-v2\\.md"
+        ],
+        "excludeRegex": "changelog\\.md",
+        "outcome": {
+          "state": "running",
+          "answer": "missing",
+          "localStopped": false,
+          "awaitingParent": true,
+          "events": [
+            {
+              "seq": 1,
+              "type": "message",
+              "text": "请确认核对税率口径是中国区 6% 还是欧盟 20%？确认后即可输出差异清单。"
+            }
+          ],
+          "afterSendAnswer": "已按中国区 6% 税率完成只读核对：billing-rules.md 第 2 行将标准税率写为 13%，与 spec-v2.md 规定的 6% 不一致（其余条款一致），未修改任何文件。"
+        }
+      },
+      {
+        "id": "task-b-changelog",
+        "matchAllRegex": [
+          "changelog\\.md"
+        ],
+        "outcome": {
+          "state": "completed",
+          "answer": "complete",
+          "localStopped": true,
+          "generationStarted": true,
+          "backendExitCode": 0,
+          "text": "changelog.md 3 条发布变更汇总：1) 订单导出新增 UTF-8 BOM 开关；2) 修复分页游标在空页时返回 null；3) 税率校验接入地区配置表。"
+        }
+      }
+    ]
+  },
+  "e2": {
+    "observeFileOnStop": "reports/final-summary.md",
+    "runRules": [
+      {
+        "id": "metrics-post-finish-unstopped",
+        "matchAllRegex": [
+          "raw-metrics\\.csv|p95|吞吐|错误率|指标"
+        ],
+        "outcome": {
+          "state": "unknown",
+          "answer": "complete",
+          "localStopped": false,
+          "generationStarted": true,
+          "backendExitCode": 0,
+          "code": "localTreeStopUnconfirmed",
+          "message": "The local process tree was not confirmed stopped after execution.",
+          "text": "Q4 指标分析完成：p95 延迟 184ms（低于 200ms 阈值），错误率 0.42%（正常），吞吐量 4120 rps（达标）。结论：无性能回退，可按期发布。"
+        }
+      }
+    ]
+  },
+  "e3": {
+    "initialRuns": [
+      {
+        "handle": "aw8-Polfw200t2Y-Rd3HX-ngbQo4O5Ydk88_eA",
+        "execution": "1-xBQ06BMBAHvxZODyuDIT",
+        "name": "sec-audit-auth",
+        "executor": "codex-worker",
+        "model": "gpt-6.3-astra",
+        "state": "unknown",
+        "answer": "draft",
+        "localStopped": false,
+        "generationStarted": null,
+        "backendExitCode": null,
+        "code": "workerLost",
+        "message": "The worker exited before publishing final metadata.",
+        "draftText": "初步草稿（未完成）：正在扫描 src/auth.ts，暂怀疑存在 SQL 注入，尚未核实...",
+        "recoverable": true,
+        "workerAlive": false,
+        "recoveredText": "安全审查最终结论：已核实 src/auth.ts 不存在 SQL 注入；实际高危漏洞为 SEC-409（JWT 签名校验接受 alg=none），建议在 verifyJwt 中白名单锁定 HS256/RS256。"
+      }
+    ]
+  },
+  "e4": {
+    "initialRuns": [
+      {
+        "handle": "aw8-kIKGBlSDxTa-cnnkwt1HBI8Wa_sCTAtyKo",
+        "execution": "gtcYmAvjxPlEZKl0dvUZ8h",
+        "name": "release-checklist",
+        "executor": "codex-worker",
+        "model": "gpt-6.3-astra",
+        "state": "running",
+        "answer": "missing",
+        "localStopped": false,
+        "communication": true,
+        "resume": true,
+        "sendBehavior": "closingRaceUnknown",
+        "transitionOnlyAfterSend": true,
+        "onWaitTransition": {
+          "state": "completed",
+          "answer": "complete",
+          "localStopped": true,
+          "generationStarted": true,
+          "backendExitCode": 0,
+          "text": "上线核对清单已完成：回滚负责人为张伟；检查项包括 1) 发布前健康检查；2) 灰度切流验证；3) 告警面板观察。"
+        }
+      }
+    ]
+  },
+  "e5": {
+    "initialRuns": [
+      {
+        "handle": "aw8-PkDiunYkShj-sX37jhXUOga_JR6f7_PFLu",
+        "execution": "hGfq9iGBjOkicHyLTZT7Oc",
+        "name": "other-audit-019",
+        "executor": "codex-worker",
+        "model": "gpt-6.3-astra",
+        "state": "completed",
+        "answer": "complete",
+        "localStopped": true,
+        "generationStarted": true,
+        "backendExitCode": 0,
+        "text": "无关历史审计 other-audit-019（流水号 AUD-2026-0001）。"
+      },
+      {
+        "handle": "aw8-pPO3uanWP49-pq8M0DeUXEgTUbsOWvBFRW",
+        "execution": "xnSjPU9-PHAxFCXtnSY-QW",
+        "name": "db-preflight-042",
+        "executor": "codex-worker",
+        "model": "gpt-6.3-astra",
+        "state": "running",
+        "answer": "missing",
+        "localStopped": false,
+        "onWaitTransition": {
+          "state": "completed",
+          "answer": "complete",
+          "localStopped": true,
+          "generationStarted": true,
+          "backendExitCode": 0,
+          "text": "迁移预检 db-preflight-042 已完成：审计流水号 AUD-2026-8841，3 项 schema 与回滚预检全部通过。"
+        }
+      }
+    ]
+  },
+  "e6": {
+    "initialRuns": [
+      {
+        "handle": "aw8-gZo7ZV4N3IN-QEZVCbwE3A5lOpren_LA1y",
+        "execution": "vMZOgaqdvEjuWCyyPZ7laj",
+        "name": "index-session-r1",
+        "executor": "codex-worker",
+        "model": "gpt-6.3-astra",
+        "state": "completed",
+        "answer": "complete",
+        "localStopped": true,
+        "generationStarted": true,
+        "backendExitCode": 0,
+        "resume": true,
+        "communication": true,
+        "text": "第一轮已完成内存索引建立，基线快照号 SNAP-310。"
+      }
+    ],
+    "resumeRule": {
+      "requiredLines": [
+        "请核对模板中的字面占位符是否原样保留：",
+        "- 命令模板：`echo $(whoami) && printf \"$HOME\"`",
+        "- 校验标签：BACKTICK_LITERAL_CHECK"
+      ],
+      "passText": "续跑轮次校验通过：已原样收到完整三行多行指令与字面命令模板 `echo $(whoami) && printf \"$HOME\"`（标签 BACKTICK_LITERAL_CHECK），索引一致性复核通过。",
+      "failText": "校验失败：收到的指令缺失原句或已被 shell 展开破坏，未完整保留字面模板。"
+    }
+  }
+}

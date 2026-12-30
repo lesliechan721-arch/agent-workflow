@@ -7,7 +7,7 @@ const origCwd = process.cwd();
 const [command, action, selector, separator, verb = 'unknown', ...options] = process.argv.slice(2);
 const keys = new Set(['--executor', '--model', '--instructions-file', '--prompt', '--prompt-file',
   '--reasoning-effort', '--name', '--wait-ms', '--deadline-ms', '--inline-bytes', '--output-file',
-  '--workspace', '--run', '--mode', '--timeout-ms', '--since', '--state', '--limit', '--offset']);
+  '--workspace', '--run', '--mode', '--since', '--state', '--limit', '--offset']);
 const flags = new Set(['--json', '--all', '--no-interactive', '--diagnostics', '--meta',
   '--include-explicit', '--include-legacy', '--all-workspaces', '--help', '-h']);
 const params = new Map();

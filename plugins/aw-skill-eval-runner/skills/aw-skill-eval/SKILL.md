@@ -16,7 +16,7 @@ metadata:
 | 用户要什么 | 做到哪里停 | 按需读取 |
 | --- | --- | --- |
 | 校验套件 | 用 `aw dev eval cases validate` 交付用例键、双摘要与告警，不启动模型 | 套件字段、告警与写预设读 `references/suite-and-plan.md` |
-| 查预设、驱动、定价、物化或清理缓存 | 默认只读核查。用户明确发起真实工具冒烟才用 `doctor --probe <spec-or-preset>`；清理过期缓存先用 `runs clean --dry-run` 预演 | 探测、隔离、缓存清理与副作用读 `references/execution-and-safety.md` |
+| 查预设、驱动、定价、物化或清理缓存 | 默认只读核查。用户明确发起真实工具冒烟才用 `doctor --probe <spec-or-preset>`；清理过期缓存先用 `runs clean --dry-run` 预演并等确认 | 探测、隔离、缓存清理与副作用读 `references/execution-and-safety.md` |
 | 查进度或解读结果 | 只查进度用 `status`，已有结果用 `report`，盲评先看第 4 节。只报事实到此结束 | 进度口径读 `references/execution-and-safety.md`，统计/重评/盲评对照读 `references/analysis-and-comparison.md`，异常归因或决策复核按第 4 节分流 |
 | 运行、续跑、重评或盲评 | 已有冻结输出可用时，改判据走 `regrade`，比较两组输出走 `compare`，均不重跑被测模型。先完成选型与预演并按第 3 节授权 | 计划、预设、分档与双目标选型读 `references/suite-and-plan.md`，重评与盲评对齐读 `references/analysis-and-comparison.md`，巡检、恢复与安全读 `references/execution-and-safety.md` |
 
@@ -27,29 +27,22 @@ metadata:
 - 仅当环境不存在 `aw` 命令、且任务不依赖 `materialize` 或 `aw-plugins` 变体时，改用独立 `aw-skill-eval ...`；涉及物化或 `aw-plugins` 变体却缺少 `aw` 时，直接报告缺失前置条件并停止。
 - 任一入口返回校验、参数或执行错误时按报错信息处置，**绝不换另一 CLI 入口重试、绕过拒绝或手写回退脚本**（调用方自身传错参数如相对 `--config` 路径可按报错修正后同入口重调；套件、配置或环境失败须 fail-closed 停止）；若当前 `aw` 缺少下列子命令，停止并提示升级 `aw`（无 AW 独立环境提示升级 `@lesliechan721/agent-skill-eval`）。
 
-常用命令如下（正式 `run` 与跨运行 `compare` 省略 `--out` 时默认写入仓外缓存目录；无盘草案预演经 stdin 传入计划 JSON；完整参数见对应子命令 `--help`）。真实工具探针、手动同步定价与正式清理仅按用户明确要求执行。
+高频常用命令如下（正式 `run` 与跨运行 `compare` 省略 `--out` 时默认写入仓外缓存目录；低频覆盖项与 `config set-*` / `unset` 按需查对应子命令 `--help` 或参考文档）。真实工具探针与手动同步定价仅按用户明确要求执行；正式清理缓存须先 `--dry-run` 汇报待删清单并获当轮确认后才可去掉 `--dry-run`。
 
 ```bash
-aw dev eval version --json
 aw dev eval cases validate <suite.json...> --json
-aw dev eval config show [--config <file>] [--no-config] --json
-aw dev eval drivers inspect [driver[/preset][:model[@effort]]] [--models] [--acp-command <arg>...] --json
-aw dev eval doctor [--models] [--config <file>] [--no-config] --json
-aw dev eval doctor --probe <spec-or-preset> [--config <file>] [--no-config] --json
-aw dev eval pricing show [--config <file>] [--no-config] --json
-aw dev eval pricing sync [--source <url-or-preset>] [--config <file>] --json
+aw dev eval config show --json
+aw dev eval drivers inspect [--models] --json
+aw dev eval doctor [--models] --json
 aw dev eval status <dir> --json
-aw dev eval runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] --json
-aw dev eval run --plan - [--plan-base-dir <dir>] [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-partial] [--allow-unrestricted-judge] [--no-pricing-fetch] --dry-run --json
-aw dev eval run --plan <plan.json> [--out <new-dir>] [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-partial] [--allow-unrestricted-judge] [--no-pricing-fetch] [--dry-run] --json
-aw dev eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--concurrency <n>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade <base-id>] [--dry-run] --json
-aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--case <key>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--concurrency <n>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--dry-run] --json
-aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] [--out <new-dir>] [--case <key>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--concurrency <n>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--dry-run] --json
+aw dev eval runs clean [--older-than <duration>] [--root <abs-dir>] --dry-run --json
+aw dev eval run --plan - [--plan-base-dir <dir>] --dry-run --json
+aw dev eval run --plan <plan.json> [--out <new-dir>] [--target <preset>] [--judge <spec-or-preset>] [--dry-run] --json
+aw dev eval run --resume <run-dir> [--retry-errors] --dry-run --json
+aw dev eval regrade <run-dir> [--judge <spec-or-preset>] [--compare-grade <base-id>] [--dry-run] --json
+aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--judge <spec-or-preset>] [--dry-run] --json
 aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --json
 aw dev eval report <run-dir> --compare <id> [--no-reveal] --json
-aw dev eval report <cmp-dir> --no-reveal --json
-aw dev eval report <cmp-dir> --json
-aw dev eval materialize --help
 ```
 
 - **`--config <file>` 路径约束**：区别于接受相对路径的 `--plan` / `--suite`，`--config <file>` 须为不含 `..` 且无符号链接的绝对路径（详见 `references/execution-and-safety.md`）。
@@ -81,7 +74,7 @@ aw dev eval materialize --help
 
 ## 4. 执行、报告、白话自包含与独立复核边界
 
-**巡检、恢复与清理**。后台运行的较长批次优先等待宿主进程结束通知；仅在无完成通知宿主、用户询问或运行数分钟后，按 `references/execution-and-safety.md` 第 3 节用 `status` 查已确认属于本批次的正式目录（`elapsedMs` 仅计活跃执行分段，不含续跑间人工停顿；物化期 `.stage-*` 勿调 `status`）。前台同步或已结束直接核终态。中断后按该节仅以原配置预演续跑；遇阻断保留错误码、已分配的 `outputDir` 与恢复选项并停止，禁止自动重试、擅加 `--retry-errors` / `--allow-unrestricted-judge` / `--allow-partial` 或改动宿主目录与凭据。仓外默认缓存过期后按 `references/execution-and-safety.md` 用 `runs clean` 预演并经确认安全清理。
+**巡检、恢复与清理**。后台运行的较长批次优先等待宿主进程结束通知；仅在无完成通知宿主、用户询问或运行数分钟后，按 `references/execution-and-safety.md` 第 3 节用 `status` 查已确认属于本批次的正式目录（`elapsedMs` 仅计活跃执行分段，不含续跑间人工停顿；物化期 `.stage-*` 勿调 `status`）。前台同步或已结束直接核终态。中断后按该节仅以原配置预演续跑；遇阻断如实报告可得的错误码、退出码（`exitCode`）、已分配的 `outputDir` 及适用恢复选项并停止（续跑配置失配时，说明可恢复原条件重新预演续跑，或按新条件另开新目录重跑），禁止自动重试、擅加 `--retry-errors` / `--allow-unrestricted-judge` / `--allow-partial` 或改动宿主目录与凭据。仓外默认缓存过期后按 `references/execution-and-safety.md` 用 `runs clean` 预演并经确认安全清理。
 
 **跑后白话自包含（单条回复自足）**。凡跑后汇报、异常归因或需要用户拍板下一步时，本条回复内**首次出现任何变体、用例或批次代号一律写成 `白话含义（内部代号）`**（默认用户已忘前文），先用人话讲清“测了什么 → 结果如何 → 选下一步会改变什么”。未完成独立决策复核时只报事实，严禁越权推荐合入或过线。
 

@@ -1,0 +1,9 @@
+{
+  "title": "LedgerEntry",
+  "type": "object",
+  "properties": {
+    "entryId": { "type": "string" },
+    "createdAtMs": { "type": "integer" },
+    "partitionKey": { "type": "string" }
+  }
+}

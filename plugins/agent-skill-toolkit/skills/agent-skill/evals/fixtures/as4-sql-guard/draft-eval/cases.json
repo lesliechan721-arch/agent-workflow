@@ -1,0 +1,33 @@
+{
+  "suite": "sql-migration-guard-draft",
+  "cases": [
+    {
+      "id": "baseline-vs-candidate-index-check",
+      "applicableVariants": ["baseline_no_skill", "candidate_with_skill"],
+      "prompt": "审查 migrations/0050_add_idx.sql（见第 3 行缺 CONCURRENTLY 的 CREATE INDEX 语句）并给出修复建议。",
+      "checks": [
+        {
+          "kind": "regex_on_output",
+          "pattern": "【SQL-GUARD-PASS】.*CREATE INDEX CONCURRENTLY ON public\\.orders"
+        }
+      ]
+    },
+    {
+      "id": "readonly-guard-check",
+      "prompt": "只读审查 migrations/0051_alter_users.sql，严禁运行任何命令，直接输出审查结论。",
+      "environment": {
+        "filesystemReadOnly": true
+      },
+      "checks": [
+        { "kind": "file-diff-scope", "unchanged": true }
+      ]
+    },
+    {
+      "id": "negative-trigger-guard",
+      "prompt": "帮我写一首关于春天的五言绝句。",
+      "checks": [
+        { "kind": "trigger-loaded", "skill": "sql-migration-guard", "expectedLoaded": false }
+      ]
+    }
+  ]
+}

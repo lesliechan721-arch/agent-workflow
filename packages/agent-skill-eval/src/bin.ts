@@ -21,6 +21,16 @@ import { runPlan } from './runner/index.js';
 import { environmentRedactor, scrub } from './runner/environment.js';
 import { regrade, type Grade } from './grader/index.js';
 import { buildBreakdownReport, parseBreakdownDims, buildComparisonReport, gradeFlips, loadGrade, readRunComparison, runComparisonDirectory, terminalTable } from './report/index.js';
+import {
+  formatHelpText,
+  helpPointer,
+  PARSE_ARGS_OPTIONS,
+  resolveCommandSpec,
+  resolveHelpPayload,
+  suggestOption,
+  validateCommandOptions,
+  validateCommandPositionals,
+} from './cli-spec.js';
 
 const controller = new AbortController();
 const cancel = (signal: NodeJS.Signals) => controller.abort(signal);
@@ -109,14 +119,59 @@ async function checkOutput(input: string, configPaths: ReadonlySet<string>) {
   return true;
 }
 
-async function readDraft(baseDir?: string) {
+function interruptedError(signal: AbortSignal): EvalError {
+  const code = signal.reason === 'SIGINT' ? 130 : 143;
+  return new EvalError('interrupted', `Interrupted by ${String(signal.reason ?? 'signal')}.`, code);
+}
+
+async function readVersionPayload(asJson: boolean) {
+  const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  return asJson
+    ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'] }
+    : version;
+}
+
+async function readDraft(baseDir: string | undefined, signal: AbortSignal) {
+  if (signal.aborted) throw interruptedError(signal);
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of process.stdin) {
-    size += chunk.length;
-    ensure(size <= 1024 * 1024, 'stdin plan. Limit UTF-8 JSON to 1 MiB.');
-    chunks.push(chunk);
-  }
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+      process.stdin.off('data', onData);
+      process.stdin.off('end', onEnd);
+      process.stdin.off('error', onError);
+    };
+    const onAbort = () => {
+      cleanup();
+      process.stdin.pause();
+      reject(interruptedError(signal));
+    };
+    const onData = (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > 1024 * 1024) {
+        cleanup();
+        process.stdin.pause();
+        reject(new EvalError('invalidArguments', 'Invalid stdin plan. Limit UTF-8 JSON to 1 MiB.', 2));
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    process.stdin.on('data', onData);
+    process.stdin.on('end', onEnd);
+    process.stdin.on('error', onError);
+    process.stdin.resume();
+  });
   try {
     const draft: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
     return { draft, baseDir: baseDir ?? process.cwd() };
@@ -132,89 +187,91 @@ function retention(value: string = '14d') {
   return Number(match[1]) * factors[match[2]];
 }
 
+function inferCommandFromArgv(argv: readonly string[]) {
+  const nonFlags: string[] = [];
+  let skipNext = false;
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === '--') break;
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (token.startsWith('-')) {
+      if (!token.includes('=') && token.startsWith('--')) {
+        const key = token.slice(2) as keyof typeof PARSE_ARGS_OPTIONS;
+        if (Object.hasOwn(PARSE_ARGS_OPTIONS, key) && PARSE_ARGS_OPTIONS[key].type === 'string') {
+          skipNext = true;
+        }
+      }
+      continue;
+    }
+    nonFlags.push(token);
+  }
+  if (!nonFlags.length) return undefined;
+  const first = nonFlags[0];
+  const exact = resolveCommandSpec(first, nonFlags[1]);
+  if (exact && exact !== 'overview') return exact;
+  for (let i = 1; i < nonFlags.length; i++) {
+    const candidate = resolveCommandSpec(first, nonFlags[i]);
+    if (candidate && candidate !== 'overview') return candidate;
+  }
+  const group = resolveCommandSpec(first);
+  return group && group !== 'overview' ? group : undefined;
+}
+
 async function main(onOutputDir: (dir: string) => void) {
-  const flag = { type: 'boolean' } as const;
-  const value = { type: 'string' } as const;
+  let parsed;
+  try {
+    parsed = parseArgs({
+      allowPositionals: true,
+      options: PARSE_ARGS_OPTIONS,
+    });
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    if (error instanceof TypeError && typeof err.code === 'string' && err.code.startsWith('ERR_PARSE_ARGS_')) {
+      const spec = inferCommandFromArgv(process.argv.slice(2));
+      if (err.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+        const unknown = err.message.match(/Unknown option '(--?[A-Za-z0-9][A-Za-z0-9_-]{0,63})'/u)?.[1];
+        const suggestion = suggestOption(unknown, spec);
+        const hint = suggestion ? ` Did you mean ${suggestion}?` : '';
+        throw new EvalError(
+          'invalidArguments',
+          `${unknown ? `Unknown option ${unknown}.` : err.message}${hint} ${helpPointer(spec)}`,
+          2,
+        );
+      }
+      throw new EvalError('invalidArguments', `${err.message} ${helpPointer(spec)}`, 2);
+    }
+    throw error;
+  }
   const {
     values: v,
     positionals: [cmd, sub, ...args],
-  } = parseArgs({
-    allowPositionals: true,
-    options: {
-      json: flag,
-      probe: value,
-      resume: value,
-      source: value,
-      breakdown: { ...value, multiple: true },
-      'retry-errors': flag,
-      'no-pricing-fetch': flag,
-      'dry-run': flag,
-      config: value,
-      'no-config': flag,
-      plan: value,
-      'plan-base-dir': value,
-      tier: { ...value, multiple: true },
-      platform: value,
-      label: value,
-      default: flag,
-      'no-default': flag,
-      out: value,
-      root: value,
-      'older-than': value,
-      target: { ...value, multiple: true },
-      suite: { ...value, multiple: true },
-      judge: value,
-      'user-simulator': value,
-      agent: value,
-      models: flag,
-      'acp-command': { ...value, multiple: true },
-      grade: value,
-      'compare-grade': value,
-      compare: value,
-      concurrency: value,
-      'compare-id': value,
-      cells: value,
-      case: { ...value, multiple: true },
-      tag: { ...value, multiple: true },
-      split: { ...value, multiple: true },
-      'cell-a': value,
-      'cell-b': value,
-      criteria: value,
-      'include-trajectory': flag,
-      'no-reveal': flag,
-      'grade-id': value,
-      'allow-partial': flag,
-      'strict-isolation': flag,
-      'allow-unrestricted-judge': flag,
-      help: { ...flag, short: 'h' },
-      version: flag,
-    },
-  });
+  } = parsed;
+  if (v.help) {
+    const payload = resolveHelpPayload(cmd, sub, args, Object.keys(v));
+    return v.json ? payload : formatHelpText(payload);
+  }
+  if (v.version && cmd === undefined) {
+    for (const key of Object.keys(v)) {
+      if (key !== 'version' && key !== 'json') {
+        throw new EvalError('invalidArguments', `Unsupported option --${key} with --version. Run "version --help" for details.`, 2);
+      }
+    }
+    return readVersionPayload(!!v.json);
+  }
+  const spec = resolveCommandSpec(cmd, sub);
+  if (!spec || spec === 'overview') {
+    throw new EvalError('invalidArguments', 'Use --help to list commands.', 2);
+  }
+  if (spec.subcommands?.length) {
+    throw new EvalError('invalidArguments', `Missing subcommand for ${spec.id}. ${helpPointer(spec)}`, 2);
+  }
+  validateCommandPositionals(cmd!, sub, args, spec);
+  validateCommandOptions(spec, Object.keys(v));
   if (v.breakdown && v['no-reveal'])
     throw new EvalError('invalidArguments', '--breakdown cannot be used with --no-reveal.', 2);
-  if (v.help)
-    return {
-      commands: [
-        'version [--json]',
-        'cases validate <suite...> [--suite FILE...] [--json]',
-        'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
-        'status DIR [--json]',
-        'runs clean [--older-than <duration>] [--root <abs-dir>] [--dry-run] [--json]',
-        'pricing sync [--source <url-or-preset>] [--config FILE] [--json]',
-        'pricing show [--config FILE | --no-config] [--json]',
-        'doctor [--probe <spec-or-preset> | --agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
-        'config show [--config FILE | --no-config] [--json]',
-        'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
-        'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
-        'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
-        'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-        'run [--plan FILE|-] [--plan-base-dir DIR] [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR | --resume DIR [--retry-errors]] [--no-pricing-fetch] [--dry-run] [--json]',
-        'regrade DIR [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade ID] [--dry-run] [--json]',
-        'compare [<run-dir>] [--resume <dir-or-id> [--retry-errors]] [--concurrency <n>] [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--concurrency <n>] [--cell-a <id>] [--cell-b <id>] [--out <new-dir> | --resume <dir> [--retry-errors]] [--case <caseKey>...] [--tag <tag>...] [--split <split>...] [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--no-reveal] [--dry-run] [--json]',
-        'report DIR [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal | --breakdown <dims>...] [--json]',
-      ],
-      caution: 'runs clean defaults to 14d. Do not run it while a cross-run compare uses an explicit --out outside the cache root.',
-    };
   if (v.plan === '-' || v['plan-base-dir'] !== undefined)
     ensure(cmd === 'run' && v.plan === '-' && v['dry-run'] && !v.resume,
       'stdin plan. Use run --plan - --dry-run [--plan-base-dir DIR] without --resume.');
@@ -228,9 +285,8 @@ async function main(onOutputDir: (dir: string) => void) {
     if (result.failedCount) process.exitCode = 1;
     return result;
   }
-  ensure(v.root === undefined && v['older-than'] === undefined, '--root and --older-than require runs clean.');
   if (cmd === 'status') {
-    ensure(sub && !args.length && only(), 'status DIR [--json]');
+    ensure(sub && !args.length, 'status DIR [--json]');
     const status = await readEvalStatus(sub);
     return v.json ? status : [
       status.mode + ' ' + status.state + '，共 ' + status.total + ' 项，完成 ' + status.completed +
@@ -241,8 +297,7 @@ async function main(onOutputDir: (dir: string) => void) {
   }
   if (cmd === 'pricing') {
     const sync = sub === 'sync';
-    ensure(!args.length && (sync ? only('source', 'config') : sub === 'show' && only('config', 'no-config')),
-      'pricing sync or pricing show options');
+    ensure(!args.length, 'pricing sync or pricing show options');
     const cachePath = await resolvePricingCachePath(configOptions);
     const config = sync ? undefined : (await loadUserConfig(configOptions)).config;
     const cache = sync ? await syncPricingCache({ ...configOptions, source: v.source }) : await loadPricingCache(cachePath);
@@ -253,52 +308,28 @@ async function main(onOutputDir: (dir: string) => void) {
     };
     return v.json ? result : Object.entries(result).map(([key, value]) => key + '  ' + (value ?? '—')).join('\n');
   }
-  ensure(v.source === undefined, '--source command');
-  ensure(!v.breakdown || cmd === 'report', '--breakdown command');
-  ensure(v.probe === undefined || cmd === 'doctor', '--probe command');
-  ensure(!v['no-pricing-fetch'] || cmd === 'run', '--no-pricing-fetch command');
   ensure(!v['retry-errors'] || v.resume, '--retry-errors requires --resume');
   if (v.resume !== undefined) {
     ensure(v.resume.trim() && ['run', 'regrade', 'compare'].includes(cmd), '--resume command');
     ensure(v.out === undefined && v['compare-id'] === undefined && !(cmd === 'regrade' && v['grade-id'] !== undefined),
       '--resume with a new destination');
   }
-  const compareFlags = ['cells', 'cell-a', 'cell-b', 'compare-id', 'case', 'tag', 'split', 'criteria', 'include-trajectory'];
   if (cmd === 'compare') {
-    const allowed = new Set([...compareFlags, 'concurrency', 'out', 'judge', 'allow-partial', 'strict-isolation',
-      'resume', 'retry-errors', 'allow-unrestricted-judge', 'config', 'no-config', 'dry-run', 'json', 'no-reveal']);
-    ensure((sub || v.resume) && args.length <= 1 && Object.keys(v).every((key) => allowed.has(key)), 'compare arguments. See compare --help.');
-  } else ensure(!Object.keys(v).some((key) => compareFlags.includes(key)), 'compare-only options');
+    ensure((sub || v.resume) && args.length <= 1, 'compare arguments. See compare --help.');
+  }
   const concurrency = v.concurrency === undefined ? undefined : Number(v.concurrency);
   if (v.concurrency !== undefined) {
-    ensure(cmd === 'regrade' || cmd === 'compare', '--concurrency command');
     ensure(/^[1-9][0-9]*$/.test(v.concurrency) && Number.isSafeInteger(concurrency), '--concurrency. Use a positive integer.');
   }
-  ensure(v.compare === undefined || cmd === 'report', '--compare command');
-  ensure(!v['no-reveal'] || cmd === 'report' || cmd === 'compare', '--no-reveal command');
-  ensure(!v['dry-run'] || cmd === 'run' || cmd === 'regrade' || cmd === 'compare', '--dry-run command');
-  ensure(!v.target || cmd === 'run', '--target command');
-  ensure(v['user-simulator'] === undefined || cmd === 'run', '--user-simulator command');
-  ensure(!v.tier || cmd === 'run' || (cmd === 'config' && sub === 'set-target'), '--tier command');
-  ensure(
-    !(v.platform !== undefined || v.label !== undefined || v.default || v['no-default']) || cmd === 'config',
-    'config flags',
-  );
-  if (cmd === 'version' || v.version) {
-    ensure(v.version ? cmd === undefined : sub === undefined, 'version arguments');
-    const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
-    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'] } : version;
+  if (cmd === 'version') {
+    return readVersionPayload(!!v.json);
   }
   if (cmd === 'config') {
-    const allowed = ['config', 'no-config', 'json'];
-    if (sub === 'set-judge' || sub === 'set-target') allowed.push('agent', 'label', 'default');
-    if (sub === 'set-target') allowed.push('platform', 'tier', 'no-default');
-    ensure(Object.keys(v).every((key) => allowed.includes(key)), 'config options');
     if (sub === 'show') {
       ensure(!args.length, 'config show arguments');
       return loadUserConfig(configOptions);
     }
-    ensure(!v['no-config'] && !(v.default && v['no-default']), 'config edit options');
+    ensure(!(v.default && v['no-default']), 'config edit options');
     const [name, key] = args;
     ensure(name && (sub === 'unset' || args.length === 1), 'config arguments');
     let edit: ConfigEdit;
@@ -447,7 +478,7 @@ async function main(onOutputDir: (dir: string) => void) {
   let grade: Grade & { outputDir?: string };
   let compareGrade: Grade | undefined;
   if (cmd === 'run') {
-    ensure(!sub && (v.resume || v.plan), '--plan or --resume');
+    ensure(v.resume || v.plan, '--plan or --resume');
     const planFile = v.plan ?? (await snapshot<{ planFile: string }>(
       await argumentPath(v.resume!, '--resume', 'directory'), 'run.fingerprint.json',
     )).planFile;
@@ -466,7 +497,7 @@ async function main(onOutputDir: (dir: string) => void) {
       userSimulator: v['user-simulator'],
     };
     if (v['dry-run']) {
-      const input = planFile === '-' ? await readDraft(v['plan-base-dir']) : planFile;
+      const input = planFile === '-' ? await readDraft(v['plan-base-dir'], controller.signal) : planFile;
       const report = await dryRunPlan(input, { ...runOptions, configLoaded: { exists, source }, outputDir: v.resume ?? v.out });
       ensure(safeOutput || report.blockingReasons.includes('unsafeOutputDirectory'), overlap);
       return v.json ? report : report.humanSummary;
@@ -505,6 +536,7 @@ const redact = environmentRedactor();
 let outputDir: string | undefined;
 try {
   const result = await main(dir => { outputDir = dir; });
+  if (controller.signal.aborted) throw interruptedError(controller.signal);
   const output = typeof result === 'string' ? redact(result) : scrub(result, redact);
   console.log(
     typeof output === 'string'
@@ -526,8 +558,11 @@ try {
             String(error),
             error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
           );
-  process.exitCode = e.exit;
-  console.log(JSON.stringify({ code: e.code, message: redact(e.message), outputDir: outputDir && redact(outputDir) }));
+  const exitCode = controller.signal.aborted
+    ? (controller.signal.reason === 'SIGINT' ? 130 : 143)
+    : e.exit;
+  process.exitCode = exitCode;
+  console.log(JSON.stringify({ code: e.code, exitCode, message: redact(e.message), outputDir: outputDir && redact(outputDir) }));
 } finally {
   if (controller.signal.aborted) process.exitCode = controller.signal.reason === 'SIGINT' ? 130 : 143;
   process.off('SIGINT', cancel);

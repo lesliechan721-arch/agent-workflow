@@ -499,7 +499,7 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
   async function waitTerminal(run) {
     const results = [];
     for (let index = 0; index < 20; index++) {
-      const result = await command(['wait', '--run', run, '--timeout-ms', '1000']);
+      const result = await command(['wait', '--run', run, '--wait-ms', '1000']);
       successful(result, 'wait'); bounded(result); results.push(result);
       if (terminalPattern.test(result.stdout)) return results;
     }

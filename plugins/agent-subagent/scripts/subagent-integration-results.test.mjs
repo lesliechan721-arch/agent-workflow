@@ -322,7 +322,7 @@ test('wait any reports a handle error before the timeout', { timeout: testTimeou
   await f.initialized(run);
   const missing = 'aw8-' + 'z'.repeat(11) + '-' + 'z'.repeat(22);
   const timeoutMs = 10000;
-  const waited = await f.command(['wait', '--run', run.run, '--run', missing, '--mode', 'any', '--timeout-ms', String(timeoutMs), '--json']);
+  const waited = await f.command(['wait', '--run', run.run, '--run', missing, '--mode', 'any', '--wait-ms', String(timeoutMs), '--json']);
   assert.equal(waited.code, 1);
   assert.ok(waited.elapsedMs < timeoutMs, 'wait should end on the handle error');
   const data = JSON.parse(waited.stdout);
@@ -330,13 +330,13 @@ test('wait any reports a handle error before the timeout', { timeout: testTimeou
   assert.equal(data.runs[0].state, 'running');
   assert.equal(data.runs[1].code, 'runUnavailable');
 
-  const singleMissing = await f.command(['wait', '--run', missing, '--timeout-ms', '0', '--json']);
+  const singleMissing = await f.command(['wait', '--run', missing, '--wait-ms', '0', '--json']);
   assert.equal(singleMissing.code, 1);
   assert.equal(JSON.parse(singleMissing.stdout).status, 'error');
 
   await run.finish();
   await f.stopped(run.run);
-  const allMixed = await f.command(['wait', '--run', run.run, '--run', missing, '--mode', 'all', '--timeout-ms', '0', '--json']);
+  const allMixed = await f.command(['wait', '--run', run.run, '--run', missing, '--mode', 'all', '--wait-ms', '0', '--json']);
   assert.equal(allMixed.code, 1);
   assert.equal(JSON.parse(allMixed.stdout).status, 'error');
 });
@@ -353,7 +353,7 @@ test('blocking runs collect expired answers and standalone wait leaves them on d
 
   f.snapshot.values.subagentRetentionHours = 1;
   await f.save();
-  const waited = await f.command(['wait', '--run', expired.run, '--timeout-ms', '0', '--json']);
+  const waited = await f.command(['wait', '--run', expired.run, '--wait-ms', '0', '--json']);
   assert.equal(waited.code, 1);
   assert.equal(JSON.parse(waited.stdout).runs[0].code, 'runExpired');
   await fs.access(answer);
@@ -393,7 +393,7 @@ test('wait does not inline draft text before a run reaches a terminal state', { 
   await f.initialized(run);
   const { directory } = await f.evidence(run.run);
   await eventually(() => fs.stat(path.join(directory, 'draft.md')), 'saved draft.md');
-  const waited = await f.command(['wait', '--run', run.run, '--timeout-ms', '0', '--json']);
+  const waited = await f.command(['wait', '--run', run.run, '--wait-ms', '0', '--json']);
   successful(waited, 'wait');
   const running = JSON.parse(waited.stdout);
   assert.equal(running.status, 'timeout');
@@ -409,7 +409,7 @@ test('wait does not inline draft text before a run reaches a terminal state', { 
 
   await run.finish();
   await f.stopped(run.run);
-  const settled = await f.command(['wait', '--run', run.run, '--timeout-ms', '0', '--json']);
+  const settled = await f.command(['wait', '--run', run.run, '--wait-ms', '0', '--json']);
   successful(settled, 'wait');
   const final = JSON.parse(settled.stdout);
   assert.equal(final.status, 'settled');
@@ -462,7 +462,7 @@ test('run --wait-ms 60000 interrupted by SIGTERM prints the handle and leaves wo
     assert.equal(JSON.parse(live.stdout).state, 'running');
 
     await fs.writeFile(path.join(runDirectory, 'finish'), '');
-    const done = await f.command(['wait', '--run', handle, '--timeout-ms', '10000', '--json']);
+    const done = await f.command(['wait', '--run', handle, '--wait-ms', '10000', '--json']);
     successful(done, 'wait');
     const settled = JSON.parse(done.stdout);
     assert.equal(settled.status, 'settled');
