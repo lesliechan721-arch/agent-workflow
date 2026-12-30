@@ -2,9 +2,173 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
+import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
+import * as processes from '../../src/drivers/process.js';
 import * as judges from '../../src/grader/judge.js';
 import { runPlan, regrade, dryRunPlan, dryRunRegrade, loadGrade, terminalTable } from '../../src/index.js';
 import { temp, bin, plan, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
+
+const preparedFile = { id: 'file', kind: 'file-exact', path: 'prepared', expectedContent: 'ready' };
+const frozenCommand = { id: 'frozen', kind: 'command', command: ['git', 'branch', '--show-current'],
+  stdoutContains: ['topic'], runOnFrozenSnapshot: true };
+
+async function gitReplay(checks: object[], extraCases: object[] = [], timeoutMs?: number) {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const log = path.join(cwd, 'setup.log');
+  const mode = path.join(cwd, 'mode');
+  const pidFile = path.join(cwd, 'pid');
+  const first = await localRun(cwd, [{
+    id: 'one', prompt: 'go', timeoutMs, workspace: {
+      files: { 'setup.cjs': `
+        const fs = require('node:fs');
+        fs.appendFileSync(${JSON.stringify(log)}, process.argv[2] + '\\n');
+        if (process.argv[2] === 'git') {
+          fs.writeFileSync('prepared', 'ready');
+          fs.writeFileSync('data.json', '{"ready":true}');
+          const mode = ${JSON.stringify(mode)};
+          if (fs.existsSync(mode)) {
+            if (fs.readFileSync(mode, 'utf8') === 'fail') process.exit(17);
+            fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+            setTimeout(() => fs.writeFileSync(mode, 'finished'), 30000);
+          }
+        }
+      ` },
+      setupCommands: ['node setup.cjs static'],
+      git: { commits: [{ message: 'init' }], setupCommands: ['git switch -c topic', 'node setup.cjs git'] },
+    }, checks,
+  }, ...extraCases], { concurrency: 1 });
+  expect(first.trials[0].status).toBe('passed');
+  return { root, log, mode, pidFile };
+}
+
+it('replays Git setup for both file checks and independent frozen commands without rerunning static setup', async () => {
+  const { root, log } = await gitReplay([preparedFile, frozenCommand]);
+  const grade = await regrade(root, { gradeId: 'again' });
+  expect(grade.trials[0].checks).toMatchObject([{ status: 'pass' }, { status: 'pass' }]);
+  expect(await fs.readFile(log, 'utf8')).toBe('static\ngit\ngit\ngit\ngit\ngit\n');
+});
+
+it.each([preparedFile, frozenCommand])('cancels in-flight Git setup for $kind and drains it before returning', async check => {
+  const { root, mode, pidFile } = await gitReplay([check]);
+  await fs.writeFile(mode, 'waiting');
+  const controller = new AbortController();
+  const pending = regrade(root, { gradeId: 'cancel', signal: controller.signal });
+  const reason = new Error('cancel replay');
+  try {
+    await vi.waitFor(async () => expect(await fs.readFile(pidFile, 'utf8')).toMatch(/^\d+$/), { timeout: 10000 });
+  } finally {
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+  }
+  const pid = Number(await fs.readFile(pidFile, 'utf8'));
+  expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
+  expect(await fs.readFile(mode, 'utf8')).toBe('waiting');
+  await expect(fs.stat(path.join(root, 'grades/cancel/grade.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each(['fail', 'timeout', 'cleanup'])('publishes and resumes shared Git restore errors on %s', async failure => {
+  const judge = vi.spyOn(judges, 'judge').mockResolvedValue({ status: 'pass' });
+  const diff = { id: 'scope', kind: 'file-diff-scope', unchanged: true };
+  const execute = processes.execute;
+  const spy = vi.spyOn(processes, 'execute');
+  try {
+    const { root, mode, pidFile } = await gitReplay([
+      preparedFile, { id: 'match', kind: 'file-match', path: 'prepared', exists: true },
+      { id: 'json', kind: 'json-assert', path: 'data.json', assertions: [{ pointer: '/ready', equals: true }] },
+      diff, { id: 'git', kind: 'git-state', branch: 'topic' },
+      ...(failure === 'cleanup' ? [frozenCommand] : []),
+      { id: 'review', kind: 'judge-rubric', criterion: 'ok', evidence: ['final-output'] },
+    ], [{ id: 'next', prompt: 'go', checks: [diff] }], failure === 'timeout' ? 8000 : undefined);
+    expect(judge).toHaveBeenCalledOnce();
+    judge.mockClear();
+    if (failure === 'cleanup') {
+      vi.stubEnv('EVAL_TEST_TOKEN', 'cleanup-canary');
+      spy.mockImplementation(async (args, ...rest) => {
+        if (args[0] === 'cmd.exe' || args[0] === '/bin/sh') {
+          spy.mockRestore();
+          throw new ProviderProcessCleanupError('cleanup failed cleanup-canary', undefined);
+        }
+        return execute(args, ...rest);
+      });
+    } else await fs.writeFile(mode, failure);
+    const gradeId = 'replay';
+    const grade = await regrade(root, { gradeId });
+    const error = failure === 'cleanup'
+      ? { status: 'error', code: 'processCleanupUnconfirmed', diagnostic: 'cleanup failed [REDACTED]' }
+      : { status: 'error', code: 'gitFixtureInitFailed', diagnostic: expect.stringContaining(failure === 'fail' ? '17' : 'timeout') };
+    const pass = { status: 'pass' };
+    expect(grade.trials).toMatchObject([
+      { status: 'error', checks: [error, error, error, pass, pass, ...(failure === 'cleanup' ? [pass] : []), error] },
+      { caseKey: 'demo::next', status: 'passed' },
+    ]);
+    expect(JSON.parse(await fs.readFile(path.join(root, 'grades/replay/grade.json'), 'utf8')).trials).toEqual(grade.trials);
+    expect((await regrade(root, { resume: gradeId })).trials).toEqual(grade.trials);
+    expect(judge).not.toHaveBeenCalled();
+    if (failure === 'timeout') {
+      const pid = Number(await fs.readFile(pidFile, 'utf8'));
+      expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
+    }
+  } finally {
+    spy.mockRestore();
+    judge.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('blocks damaged Git fixtures before replaying a frozen command', async () => {
+  const cwd = await fixture();
+  const mode = path.join(cwd, 'damage');
+  const marker = path.join(cwd, 'replayed');
+  const grade = await localRun(cwd, [{
+    id: 'damage', prompt: 'go', workspace: {
+      files: { 'damage.cjs': `
+        const fs = require('node:fs'), mode = ${JSON.stringify(mode)};
+        if (fs.existsSync(mode)) {
+          const damage = fs.readFileSync(mode, 'utf8');
+          if (damage === 'nested') fs.mkdirSync('sub/.git', { recursive: true });
+          else {
+            fs.renameSync('.git', '../repo');
+            if (damage === 'link') fs.symlinkSync(require('node:path').resolve('../repo'), '.git', 'junction');
+            if (damage === 'file') fs.writeFileSync('.git', 'gitdir: ../repo');
+          }
+        }
+      ` },
+      git: { commits: [{ message: 'init' }], setupCommands: ['node damage.cjs'] },
+    }, checks: [{ ...frozenCommand, command: [process.execPath, '-e',
+      `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'ran'); console.log('topic')`] }],
+  }]);
+  expect(grade.trials[0].status).toBe('passed');
+  for (const gradeId of ['missing', 'link', 'file', 'nested']) {
+    await fs.writeFile(mode, gradeId);
+    const result = await regrade(path.join(cwd, 'run'), { gradeId });
+    expect.soft(result.trials[0].checks, gradeId).toMatchObject([{ status: 'error', code: 'gitFixtureInitFailed' }]);
+  }
+  expect(await fs.readFile(marker, 'utf8')).toBe('ran');
+});
+
+it('keeps Git initialization and process cleanup errors distinct during frozen command replay', async () => {
+  const { root, mode } = await gitReplay([frozenCommand]);
+  await fs.writeFile(mode, 'fail');
+  const failed = await regrade(root, { gradeId: 'failure' });
+  expect(failed.trials[0].checks).toMatchObject([
+    { status: 'error', code: 'gitFixtureInitFailed', diagnostic: expect.stringContaining('17') },
+  ]);
+  const execute = processes.execute;
+  const spy = vi.spyOn(processes, 'execute').mockImplementation(async (args, ...rest) => {
+    if (args[0] === 'cmd.exe' || args[0] === '/bin/sh')
+      throw new ProviderProcessCleanupError('cleanup failed', undefined);
+    return execute(args, ...rest);
+  });
+  try {
+    const cleanup = await regrade(root, { gradeId: 'cleanup' });
+    expect(cleanup.trials[0].checks).toMatchObject([
+      { status: 'error', code: 'processCleanupUnconfirmed', diagnostic: 'cleanup failed' },
+    ]);
+  } finally {
+    spy.mockRestore();
+  }
+});
 
 it('persists explicit cell labels only on the grade for both run and regrade', async () => {
   const cwd = await fixture();

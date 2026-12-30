@@ -232,6 +232,7 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
             commits: list(shape({ message: string, 'files?': workspaceFiles, 'delete?': list(file) }), 1),
             'staged?': workspaceFiles,
             'unstaged?': workspaceFiles,
+            'setupCommands?': strings,
           }),
           'fixtureDir?': file,
           'setupCommands?': strings,

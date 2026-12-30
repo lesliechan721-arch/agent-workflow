@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { repoRoot, sha256 } from './native-platform-runtime.mjs';
 import { installReceiptCodes, nativePath, readInstalled, targetOf, nativePackage, checkSettled, runGrokCommand, grokUserRegistration } from './native-platform-public-state.mjs';
-import { addOfficialCatalog, officialSource } from './native-platform-shipped-git.mjs';
+import { addOfficialCatalog, officialSource } from './native-platform-shipped-static.mjs';
 
 const manifestFile = '.agents-plugin/plugin.json';
 // Candidate plugins own no native roles (all deliver Skills and/or main-session instructions only).

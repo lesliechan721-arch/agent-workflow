@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { addOfficialCatalog, qualifyShippedGitInstall, manualGitSkills, ordinaryGitSkills as ordinarySkills } from './native-platform-shipped-git.mjs';
+import { addOfficialCatalog, qualifyShippedStaticInstall, shippedStaticPluginName, manualShippedSkills, ordinaryShippedSkills as ordinarySkills } from './native-platform-shipped-static.mjs';
 import { renderExpectedFragments, shippedDynamicPlugins } from './native-platform-public-catalog.mjs';
 import { executePublicAw } from './native-platform-public-process.mjs';
 import { prepareEnvironment, repoRoot, sha256 } from './native-platform-runtime.mjs';
@@ -108,11 +108,11 @@ async function declaredSkills(directory, includes = null) {
   return skills;
 }
 
-async function assertGitProjection({ adapter, ctx, binding, unit, capabilities, prepared, manifest, stage, declared }) {
+async function assertStaticPluginProjection({ adapter, ctx, binding, unit, capabilities, prepared, manifest, stage, declared }) {
   const platform = adapter.platform;
-  const expectedSkills = [...manualGitSkills, ...ordinarySkills].sort();
+  const expectedSkills = [...manualShippedSkills, ...ordinarySkills].sort();
   assert.deepEqual([...declared.keys()].sort(), expectedSkills);
-  for (const manual of manualGitSkills) {
+  for (const manual of manualShippedSkills) {
     assert.equal(declared.get(manual).fields['user-invocable'], true, manual);
     assert.equal(declared.get(manual).fields['disable-model-invocation'], true, manual);
   }
@@ -129,7 +129,7 @@ async function assertGitProjection({ adapter, ctx, binding, unit, capabilities, 
       : projection.supplements.find(item => item.componentIds.includes(component.id)).stagingPath;
     const { fields, body } = skillFields(await fs.readFile(path.join(directory, 'SKILL.md'), 'utf8'));
     assert.equal(body, declared.get(name).body);
-    if (!manualGitSkills.includes(name)) {
+    if (!manualShippedSkills.includes(name)) {
       assert.notEqual(fields['disable-model-invocation'], true);
     } else if (platform === 'generic') {
       assert.equal(fields['user-invocable'], undefined);
@@ -204,7 +204,7 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
     plugins.push({ ...plugin, sourceId: 'official', pluginId: `official/${entry.name}`, sourceIdentity });
   }
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-shipped-catalog-user-')));
-  const report = { level: staticOnly ? 'static-preparation-with-simulated-darwin-arm64-cli-discovery' : 'candidate-projection-with-simulated-darwin-arm64-cli-discovery', scopes: ['user', 'project'], plugins: {}, projectPlugins: {}, gitToolkit: {} };
+  const report = { level: staticOnly ? 'static-preparation-with-simulated-darwin-arm64-cli-discovery' : 'candidate-projection-with-simulated-darwin-arm64-cli-discovery', scopes: ['user', 'project'], plugins: {}, projectPlugins: {}, shippedStaticPlugin: {} };
   try {
     const ctx = { env: await prepareEnvironment(root), cwd: root };
     const checkedStatic = new Set();
@@ -254,7 +254,7 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
           let resolvedRenderConfig = null;
           const hasFragments = Object.keys(manifest.fragments ?? {}).length > 0;
           const needsRendering = Boolean(manifest.scripts?.artifacts?.render) || hasFragments;
-          if (!staticOnly && (needsRendering || manifest.name === 'git-toolkit')) {
+          if (!staticOnly && (needsRendering || manifest.name === shippedStaticPluginName)) {
             const config = await resolveArtifactRenderConfig({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
               pluginName: manifest.name, manifest, platform, ...ctx, referencePlugins: plugins, scope: unit.renderScope.kind });
             if (claudeSubagent) config.values.subagentCommands = [{ key: 'qualification', adapter: 'codex' }];
@@ -392,10 +392,10 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
               .filter(([, { fields }]) => Object.hasOwn(fields, 'user-invocable') || Object.hasOwn(fields, 'disable-model-invocation'))
               .map(([name, { fields }]) => [name, { userInvocable: fields['user-invocable'],
                 disableModelInvocation: fields['disable-model-invocation'] }]));
-            if (!staticOnly && manifest.name === 'git-toolkit' && scope === 'user') {
+            if (!staticOnly && manifest.name === shippedStaticPluginName && scope === 'user') {
               const proven = capabilities.features['skill.invocation.model'];
               assert.equal(proven.status === 'supported' && proven.values.includes('false'), expectation.manual, label);
-              report.gitToolkit[platform] = await assertGitProjection({ adapter, ctx, binding, unit, capabilities, prepared,
+              report.shippedStaticPlugin[platform] = await assertStaticPluginProjection({ adapter, ctx, binding, unit, capabilities, prepared,
                 manifest, declared, stage: path.join(root, 'projection', platform) });
             }
           }
@@ -447,7 +447,7 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
       }
     }
     if (staticOnly) return report;
-    assert.deepEqual(Object.keys(report.gitToolkit).sort(), Object.keys(userTargets).sort());
+    assert.deepEqual(Object.keys(report.shippedStaticPlugin).sort(), Object.keys(userTargets).sort());
     // Generic has a real local writer and needs no host CLI. Its public receipt
     // and installed files catch errors downstream from adapter projection.
     const generic = { ...ctx, root, project: root, platform: 'generic', async aw(args, cwd = root, expectation = {}) {
@@ -461,7 +461,7 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
     } };
     await addOfficialCatalog(generic);
     await generic.aw(['target', 'set', 'generic']);
-    report.publicGeneric = await qualifyShippedGitInstall(generic);
+    report.publicGeneric = await qualifyShippedStaticInstall(generic);
     return report;
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -474,5 +474,5 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   const output = args.find(arg => arg !== '--static-only');
   const report = await qualifyShippedCatalog({ staticOnly });
   if (output) await fs.writeFile(output, JSON.stringify(report, null, 2) + '\n');
-  console.log(JSON.stringify({ level: report.level, plugins: Object.keys(report.plugins), gitToolkit: report.gitToolkit }));
+  console.log(JSON.stringify({ level: report.level, plugins: Object.keys(report.plugins), shippedStaticPlugin: report.shippedStaticPlugin }));
 }

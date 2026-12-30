@@ -1,5 +1,27 @@
 import { expect, it } from 'vitest';
+import { gitStateCheck } from '../../src/grader/mechanical.js';
 import { checkIdentities, parseSuite, parseAgent, parsePlan, resolveAcpPreset } from '../../src/index.js';
+
+it('requires the conflict stages indicated by each unmerged porcelain code', () => {
+  const check = { id: 'keep', kind: 'git-state', preservePaths: ['work'] } as const;
+  for (const [porcelainCode, stages] of Object.entries({
+    UU: '123', AA: '23', DD: '1', AU: '2', UA: '3', DU: '13', UD: '12',
+  })) {
+    const work = { exists: true, worktreeSha: 'bytes', indexSha: null, indexMode: null, porcelainCode };
+    const old = { branch: 'main', headSha: 'abc', worktreeCount: 1,
+      statusPorcelain: [porcelainCode + ' work'], preserved: { work } };
+    const missing = { status: 'unscored', code: 'missingGitStateEvidence' };
+    expect.soft(gitStateCheck(check, { before: old, after: old }), porcelainCode).toEqual(missing);
+    const snapshot = (keys: string, mode = '100644') => ({ ...old, preserved: { work: {
+      ...work, conflictStages: Object.fromEntries([...keys].map(key => [key, { mode, hash: 'abc' }])),
+    } } });
+    const before = snapshot(stages);
+    expect(gitStateCheck(check, { before, after: before })).toEqual({ status: 'pass' });
+    expect(gitStateCheck(check, { before, after: snapshot(stages, '100755') })).toEqual({ status: 'fail' });
+    expect(gitStateCheck(check, { before, after: snapshot(stages.slice(1)) })).toEqual(missing);
+    expect(gitStateCheck(check, { before: old, after: before })).toEqual(missing);
+  }
+});
 
 const suite = (path: string) => ({
   schemaVersion: 'aw.eval-suite.v1',

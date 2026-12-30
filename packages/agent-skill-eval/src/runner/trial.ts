@@ -17,7 +17,7 @@ import { isCompact, type ResolvedCase } from '../suite/index.js';
 import type { EvalAgentRef, EvalTarget, EvalSession, IsolationLevel, ScriptedReplyStep } from '../types.js';
 import { files, freezeDiff, instantiate } from './files.js';
 import { environmentRedactor, redactor, sandbox, scrub } from './environment.js';
-import { gitSnapshot, type GitEvidence } from './git-fixture.js';
+import { gitCheckEnvironment, gitSnapshot, type GitEvidence } from './git-fixture.js';
 import { createSimulator } from './simulator.js';
 
 export function checkIsolation(level: IsolationLevel, strict: boolean, conflicts: string[]) {
@@ -297,18 +297,21 @@ export async function runTrial(
       await fs.rm(token, { force: true });
     }
     if (!cleanupConfirmed) status = 'error';
+    let liveCommandEnv = commandEnv;
     try {
       if (!c.workspace?.git || gitBefore)
         after = await files(box.cwd, scan);
-      if (gitBefore && after && !signal.aborted)
+      if (gitBefore && after && !signal.aborted) {
         gitState = { before: gitBefore, after: await snapshot(after) };
+        liveCommandEnv = await gitCheckEnvironment(box, commandEnv, signal);
+      }
     } catch (error) {
       recordFailure(error, 'unsafeWorkspace');
     }
     if (status === 'completed')
       for (const x of c.checks) {
         if (x.kind === 'command' && !x.runOnFrozenSnapshot) {
-          const result = await commandCheck(x, { cwd: box.cwd, env: commandEnv, signal }, c.timeoutMs);
+          const result = await commandCheck(x, { cwd: box.cwd, env: liveCommandEnv, signal }, c.timeoutMs);
           live.push(checkResult(x, result));
           if (result.code === 'processCleanupUnconfirmed') {
             status = 'error';

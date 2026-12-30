@@ -252,6 +252,7 @@ export interface WorkspaceGitSpec {
   readonly commits: readonly WorkspaceGitCommitSpec[];
   readonly staged?: Readonly<Record<string, string>>;
   readonly unstaged?: Readonly<Record<string, string>>;
+  readonly setupCommands?: readonly string[];
 }
 
 export interface GitStateCheck {
@@ -270,6 +271,7 @@ export interface GitPreservedPathState {
   readonly worktreeSha: string | null;
   readonly indexSha: string | null;
   readonly indexMode: string | null;
+  readonly conflictStages?: Readonly<Partial<Record<'1' | '2' | '3', { readonly mode: string; readonly hash: string }>>>;
   readonly porcelainCode: string | null;
 }
 

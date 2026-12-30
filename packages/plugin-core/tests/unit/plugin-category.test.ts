@@ -20,7 +20,7 @@ describe('plugin categories', () => {
 
   it('publishes the official plugins in their assigned categories', async () => {
     const assignments = {
-      workflow: ['dev-workflow', 'decision-kit', 'git-toolkit'],
+      workflow: ['dev-workflow', 'decision-kit'],
       agents: ['agent-subagent', 'agent-orchestrate', 'agent-advisor', 'agent-explore'],
       'design-content': ['frontend-design', 'human-content'],
       authoring: ['agent-skill-toolkit', 'agent-content-toolkit', 'aw-development-toolkit'],

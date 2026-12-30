@@ -473,7 +473,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         targets={[{ id: 'codex', selected: false, availability: 'available' }]}
         targetsLoading={false}
         recommendedPlugins={[
-          { pluginId: 'official/git-toolkit', sourceId: 'official', name: 'git-toolkit', version: '1.0.0', displayName: 'Git Toolkit' },
+          { pluginId: 'official/decision-kit', sourceId: 'official', name: 'decision-kit', version: '1.0.0', displayName: 'Decision Kit' },
         ]}
         apiClient={apiClient}
         onToggleLocale={vi.fn()}
@@ -492,7 +492,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     expect(await screen.findByText('Step 2 of 2')).toBeTruthy();
 
     // Select plugin and click install -> preview returns blocked -> must NOT call executeLifecycle or dismiss!
-    fireEvent.click(screen.getByRole('button', { name: /Git Toolkit/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Decision Kit/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Install selected & continue' }));
     expect((await screen.findByText(/Catalog source damaged/)).closest('details')?.open).toBe(false);
     expect(executeLifecycle).not.toHaveBeenCalled();
