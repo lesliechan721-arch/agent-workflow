@@ -41,10 +41,10 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
         status: 'partial' as const,
         data: {
           nodeResults: [
-            { pluginId: 'official/git-toolkit', target: 'codex' as const, scope: 'user' as const, execution: 'applied' as const },
-            { pluginId: 'official/git-toolkit', target: 'claude' as const, scope: 'user' as const, execution: 'failed' as const },
+            { pluginId: 'official/decision-kit', target: 'codex' as const, scope: 'user' as const, execution: 'applied' as const },
+            { pluginId: 'official/decision-kit', target: 'claude' as const, scope: 'user' as const, execution: 'failed' as const },
           ],
-          remainingTargets: [{ pluginId: 'official/git-toolkit', target: 'claude' as const, scope: 'user' as const }],
+          remainingTargets: [{ pluginId: 'official/decision-kit', target: 'claude' as const, scope: 'user' as const }],
         },
         diagnostics: [{ code: 'targetFailed', severity: 'error' as const, message: 'Claude timed out.' }],
         nextActions: [],
@@ -59,8 +59,8 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     const op: PendingOperationSpec = {
       kind: 'lifecycle',
       title: 'Confirm installation',
-      summary: 'Git Toolkit (official/git-toolkit)',
-      request: { action: 'install', plugins: ['official/git-toolkit'], scope: 'user', context: 'user' },
+      summary: 'Decision Kit (official/decision-kit)',
+      request: { action: 'install', plugins: ['official/decision-kit'], scope: 'user', context: 'user' },
     };
 
     render(

@@ -34,6 +34,63 @@ async function setup() {
 }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
+it('discloses Git setup alongside static setup only when each phase can run', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const workspace = {
+    setupCommands: ['echo base > seed'],
+    git: { commits: [{ message: 'init' }], setupCommands: ['git branch topic'] },
+  };
+  const live = { id: 'live', kind: 'command', command: ['git', 'branch', '--list', 'topic'] };
+  const c = { id: 'one', prompt: 'go', workspace, checks: [{ id: 'git', kind: 'git-state', clean: true }, live] };
+  await localRun(cwd, [c]);
+  const run = await dryRunPlan(path.join(cwd, 'plan.json'), { noConfig: true });
+  expect(run.sideEffects.setupCommands).toEqual([
+    { caseKey: 'demo::one', commands: ['echo base > seed', 'git branch topic'] },
+  ]);
+  expect(run.humanSummary).toContain('git branch topic');
+  const reuse = await dryRunRegrade(root);
+  expect(reuse.sideEffects).toMatchObject({ setupCommands: [], commandChecks: [], hasAnyExternalSideEffects: false });
+  expect(reuse.humanSummary).not.toContain('git branch topic');
+  expect(reuse.canAutoAuthorizeForExplicitUserRequest).toBe(true);
+
+  for (const check of [
+    { id: 'exact', kind: 'file-exact', path: 'seed', expectedContent: 'base' },
+    { id: 'match', kind: 'file-match', path: 'seed', exists: true },
+    { id: 'json', kind: 'json-assert', path: 'data.json', assertions: [{ pointer: '/x', equals: 1 }] },
+    { id: 'rubric', kind: 'judge-rubric', criterion: 'ok', evidence: ['final-output'] },
+    { ...live, runOnFrozenSnapshot: true },
+  ]) {
+    await write(cwd, 'updated.json', { ...suiteDoc, cases: [{ ...c, checks: [check] }] });
+    const report = await dryRunRegrade(root, { suite: [path.join(cwd, 'updated.json')] });
+    expect(report.sideEffects.setupCommands).toEqual([{ caseKey: 'demo::one', commands: ['git branch topic'] }]);
+    expect(report.sideEffects.hasAnyExternalSideEffects).toBe(true);
+    expect(report.blockingReasons).toContain('externalSideEffects');
+    expect(report.canAutoAuthorizeForExplicitUserRequest).toBe(false);
+    expect(report.humanSummary).toContain('git branch topic');
+    expect(report.humanSummary).not.toContain('echo base');
+  }
+});
+
+it('discloses only Git setup needed for pending grades on run resume', async () => {
+  const cwd = await fixture();
+  const resume = path.join(cwd, 'run');
+  const workspace = {
+    setupCommands: ['echo base > seed'],
+    git: { commits: [{ message: 'init' }], setupCommands: ['git branch topic'] },
+  };
+  const grade = await localRun(cwd, [
+    { id: 'reuse', prompt: 'go', workspace, checks: [{ id: 'git', kind: 'git-state', clean: true }] },
+    { id: 'restore', prompt: 'go', workspace, checks: [{ id: 'file', kind: 'file-match', path: 'seed', exists: true }] },
+  ]);
+  expect(grade.trials.map(t => t.status)).toEqual(['passed', 'passed']);
+  await fs.unlink(path.join(resume, 'grades/v1/grade.json'));
+  const report = await dryRunPlan(path.join(cwd, 'plan.json'), { resume });
+  expect(report.estimatedCalls.subjectTrials).toBe(0);
+  expect(report.sideEffects.setupCommands).toEqual([{ caseKey: 'demo::restore', commands: ['git branch topic'] }]);
+  expect(report.humanSummary).not.toContain('echo base');
+});
+
 it('separates exclusions, pending and verified injections without materialization', async () => {
   const { file } = await setup();
   const spy = vi.spyOn(materialization, 'materialize');

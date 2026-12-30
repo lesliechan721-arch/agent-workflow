@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import { argumentPath, digest, ensure, EvalError, json, publish, publishPrivateJson, safePath, save, segment } from '../common.js';
 import { selectedCases, type Plan, type PlanOptions } from '../plan/index.js';
 import type { ConfigOptions } from '../config/index.js';
@@ -10,6 +11,7 @@ import type { EvalAgentRef, EvalJudgeIdentity, EvalJudgingOptions, EvalWarning, 
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import type { TrialRef } from '../runner/trial.js';
 import { freezeExpected, restore, type Change } from '../runner/files.js';
+import { needsWorkspaceForChecks } from '../runner/git-fixture.js';
 import { sandbox, environmentRedactor } from '../runner/environment.js';
 import { checkResult, commandCheck, eventCheck, fileCheck, gitStateCheck } from './mechanical.js';
 import { agentBindings, clearCheckpoints, matching, verifySnapshot } from '../runner/resume.js';
@@ -190,6 +192,13 @@ async function gradeTrial(
     .filter(Boolean)
     .map((line) => JSON.parse(line));
   const box = await sandbox(root);
+  function fixtureFailure(error: unknown): Outcome | undefined {
+    if (opts.signal?.aborted) throw error;
+    if (error instanceof ProviderProcessCleanupError)
+      return { status: 'error', code: 'processCleanupUnconfirmed', diagnostic: redact(error.message) };
+    if (error instanceof EvalError && error.code === 'gitFixtureInitFailed')
+      return { status: 'error', code: error.code, diagnostic: redact(error.message) };
+  }
   try {
     const gitState = c.checks.some(x => x.kind === 'git-state')
       ? await json(await safePath(trial, 'git-state.json')).catch((error: NodeJS.ErrnoException) => {
@@ -198,10 +207,18 @@ async function gradeTrial(
         })
       : undefined;
     // Pure Git and diff checks can be regraded without a Git executable or replaying any commits.
-    const needsWorkspace = !c.workspace?.git || c.checks.some(x => x.kind === 'file-exact' ||
-      x.kind === 'file-match' || x.kind === 'json-assert' || x.kind === 'judge-rubric');
-    const changes = needsWorkspace ? await restore(root, trial, box, c, ref.subject)
-      : await json<Change[]>(await safePath(trial, 'workspace-diff.json'));
+    const needsWorkspace = !c.workspace?.git || needsWorkspaceForChecks(c.checks);
+    let workspaceError: Outcome | undefined;
+    let changes: Change[] | undefined;
+    if (needsWorkspace) {
+      try {
+        changes = await restore(root, trial, box, c, ref.subject, opts.signal);
+      } catch (error) {
+        workspaceError = fixtureFailure(error);
+        if (!workspaceError) throw error;
+      }
+    }
+    changes ??= await json<Change[]>(await safePath(trial, 'workspace-diff.json'));
     for (const x of c.checks) {
       opts.signal?.throwIfAborted();
       if (x.kind === 'judge-rubric') continue;
@@ -212,7 +229,7 @@ async function gradeTrial(
           if (x.runOnFrozenSnapshot) {
             const replay = await sandbox(root);
             try {
-              await restore(root, trial, replay, c, ref.subject);
+              await restore(root, trial, replay, c, ref.subject, opts.signal);
               result = await commandCheck(
                 x,
                 { cwd: replay.cwd, env: replay.env, signal: opts.signal },
@@ -229,9 +246,10 @@ async function gradeTrial(
           }
         } else if (x.kind === 'trigger-loaded' || x.kind === 'tool-trace')
           result = eventCheck(x, events, meta);
+        else if (workspaceError && x.kind !== 'file-diff-scope') result = workspaceError;
         else result = await fileCheck(x, box.cwd, path.join(expected, 'expected-files', c.caseDir), changes);
-      } catch {
-        result = { status: 'error', code: 'mechanicalCheckFailed' };
+      } catch (error) {
+        result = fixtureFailure(error) ?? { status: 'error', code: 'mechanicalCheckFailed' };
       }
       checks.push(checkResult(x, result));
     }
@@ -246,7 +264,7 @@ async function gradeTrial(
           continue;
         }
         const { agent } = selectJudge(x, plan, opts.judge, cell.target);
-        const outcome = await judge(x, agent, {
+        const outcome = workspaceError ?? await judge(x, agent, {
           root,
           trial,
           work: box.cwd,

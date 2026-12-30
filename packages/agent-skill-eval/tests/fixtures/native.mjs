@@ -97,6 +97,12 @@ if (id === 'codex') {
       type: 'item.started',
       item: { id: 'u1', type: 'command_execution', command: 'cat /x/demo/SKILL.md' },
     });
+  } else if (prompt === 'multi-message') {
+    send({ type: 'item.completed', item: { type: 'agent_message', text: 'PR preview: src/timeout.js 5000->15000' } });
+    send({ type: 'item.completed', item: { id: 'm1', type: 'tool_call', tool: 'request_user_input_async', arguments: {} } });
+    send({ type: 'item.completed', item: { type: 'agent_message', text: 'Waiting for confirmation.' } });
+    send({ type: 'turn.completed', usage: { input_tokens: 20, cached_input_tokens: 0, output_tokens: 10 } });
+    process.exit(0);
   } else if (!args.includes('--output-schema')) {
     const item = { id: 'bad', type: 'command_execution', command: 'cat /x/missing/SKILL.md' };
     send({ type: 'item.started', item });

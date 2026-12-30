@@ -69,9 +69,10 @@ export async function prepareSetupCommand(
   index: number,
   command: string,
   platform: NodeJS.Platform = process.platform,
+  prefix: 'setup' | 'git-setup' = 'setup',
 ): Promise<string[]> {
   if (platform !== 'win32') return ['/bin/sh', '-c', command];
-  const name = `setup-${index}.cmd`;
+  const name = `${prefix}-${index}.cmd`;
   await fs.writeFile(
     path.join(tempRoot, name),
     `@echo off\r\n${command.replace(/\r\n|\r|\n/g, '\r\n')}\r\n`,
@@ -136,7 +137,7 @@ export async function freezeCases(
 export async function instantiate(root: string, box: Sandbox, c: ResolvedCase, subject: Subject, signal?: AbortSignal) {
   const source = await safePath(root, subject.path);
   await copyTree(await safePath(root, 'case-workspaces/' + c.caseDir), box.cwd, 'workspace');
-  if (c.workspace?.git) await initGit(box, c.workspace.git, signal);
+  if (c.workspace?.git) await initGit(box, c.workspace.git, c.timeoutMs, signal);
   await copyTree(path.join(source, 'workspace'), box.cwd);
   if (subject.claude && subject.skills.length) {
     await copyTree(path.join(box.cwd, '.agents/skills'), path.join(box.cwd, '.claude/skills'));
@@ -248,9 +249,11 @@ export async function freezeDiff(
   await fs.writeFile(path.join(stage, 'workspace-diff.patch'), redact(patch));
 }
 
-export async function restore(root: string, trial: string, box: Sandbox, c: ResolvedCase, subject: Subject) {
+export async function restore(
+  root: string, trial: string, box: Sandbox, c: ResolvedCase, subject: Subject, signal?: AbortSignal,
+) {
   // Replay starts from the fixture repository. Final Git history and index live only in git-state.json.
-  await instantiate(root, box, c, subject);
+  await instantiate(root, box, c, subject, signal);
   const changes = await json<Change[]>(await safePath(trial, 'workspace-diff.json'));
   // Clear old nodes deepest first, including file/directory replacements.
   for (const item of changes.filter(c => c.kind !== 'added').sort((a, b) => b.path.length - a.path.length)) {

@@ -7,9 +7,10 @@ import { repoRoot, sha256 } from './native-platform-runtime.mjs';
 const yaml = createRequire(path.join(repoRoot, 'packages/cli/package.json'))('yaml');
 
 export const officialSource = 'qualification-official';
-export const gitPluginId = `${officialSource}/git-toolkit`;
-export const manualGitSkills = ['git-commit', 'git-pr'];
-export const ordinaryGitSkills = ['git-reconcile'];
+export const shippedStaticPluginName = 'agent-content-toolkit';
+export const shippedStaticPluginId = `${officialSource}/${shippedStaticPluginName}`;
+export const manualShippedSkills = ['audit-agent-content'];
+export const ordinaryShippedSkills = ['agent-content'];
 
 export async function addOfficialCatalog(ctx) {
   const catalog = path.join(ctx.root, 'official-candidate');
@@ -28,10 +29,10 @@ function skillDocument(source) {
   return { fields: yaml.parse(match[1]), body: match[2] };
 }
 
-async function assertPublishedGitSkills(platform, directory, required) {
+async function assertPublishedStaticSkills(platform, directory, required) {
   const { resolveBundlePlatformRoot } = await import('../../packages/plugin-core/dist/bundle-platform-layout.js');
-  const gitToolkitRoot = path.join(repoRoot, 'packages/cli/plugins-dist/plugins/git-toolkit');
-  const resolved = await resolveBundlePlatformRoot(gitToolkitRoot, platform, { skills: './skills' });
+  const pluginRoot = path.join(repoRoot, 'packages/cli/plugins-dist/plugins', shippedStaticPluginName);
+  const resolved = await resolveBundlePlatformRoot(pluginRoot, platform, { skills: './skills' });
   const entries = await fs.readdir(directory, { withFileTypes: true });
   assert.deepEqual(entries.filter(entry => entry.isDirectory()).map(entry => entry.name).sort(), required);
   for (const name of required) {
@@ -42,7 +43,7 @@ async function assertPublishedGitSkills(platform, directory, required) {
     assert.equal(actual.fields.name, name);
     assert.equal(actual.body, authored.body);
     assert.deepEqual(await fs.readFile(path.join(published, 'README.md')), await fs.readFile(path.join(source, 'README.md')));
-    if (platform === 'generic' && manualGitSkills.includes(name)) {
+    if (platform === 'generic' && manualShippedSkills.includes(name)) {
       assert.equal(actual.fields.metadata['skill.invocation.manual'], 'true');
       assert.equal(actual.fields.metadata['skill.visibility'], 'visible');
       assert.equal(actual.fields.metadata['skill.invocation.model'], 'false');
@@ -51,32 +52,32 @@ async function assertPublishedGitSkills(platform, directory, required) {
   }
 }
 
-export async function qualifyShippedGitInstall(ctx) {
+export async function qualifyShippedStaticInstall(ctx) {
   const scope = ctx.scope ?? 'user';
-  const result = await ctx.aw(['plugin', 'install', gitPluginId, '--scope', scope, '--target', ctx.platform, '--yes'], ctx.project,
+  const result = await ctx.aw(['plugin', 'install', shippedStaticPluginId, '--scope', scope, '--target', ctx.platform, '--yes'], ctx.project,
     { timeoutMs: 180_000 });
   assert.equal(result.command, 'plugin.install');
   assert.equal(result.data.schemaVersion, 3);
   const targets = result.data.nodeResults;
   assert.equal(targets.length, 1);
   const [target] = targets;
-  assert.equal(target.pluginId, gitPluginId);
+  assert.equal(target.pluginId, shippedStaticPluginId);
   assert.equal(target.target, ctx.platform);
   assert.equal(target.scope, scope);
   assert.equal(target.execution, 'applied');
   assert.equal(result.data.changes.outputs, 'changed');
   assert.equal(result.data.allSatisfied, true);
-  const required = [...manualGitSkills, ...ordinaryGitSkills].sort();
+  const required = [...manualShippedSkills, ...ordinaryShippedSkills].sort();
   const notices = result.diagnostics.filter(item => item.code === 'skillInvocationPolicyNotGuaranteed');
   const sortedNotices = [...notices].sort((a, b) => a.subject.field.localeCompare(b.subject.field));
   // The manual-only preferences are supported by every native writer.
   // A standalone generic directory has no bound executor.
   const expectedWarning = ctx.platform === 'generic';
   if (expectedWarning) {
-    assert.equal(notices.length, manualGitSkills.length);
+    assert.equal(notices.length, manualShippedSkills.length);
     assert.deepEqual(
       sortedNotices.map(notice => notice.subject),
-      [...manualGitSkills].sort().map(name => ({ pluginId: gitPluginId, target: ctx.platform, scope, field: `skill.${name}` })),
+      [...manualShippedSkills].sort().map(name => ({ pluginId: shippedStaticPluginId, target: ctx.platform, scope, field: `skill.${name}` })),
     );
     for (const notice of sortedNotices) {
       assert.equal(notice.severity, 'warning');
@@ -86,7 +87,7 @@ export async function qualifyShippedGitInstall(ctx) {
   } else assert.deepEqual(notices, []);
   if (ctx.platform === 'generic') {
     assert.deepEqual(target.componentGaps ?? [], []);
-    await assertPublishedGitSkills('generic', path.join(ctx.env.HOME, '.agents', 'skills'), required);
+    await assertPublishedStaticSkills('generic', path.join(ctx.env.HOME, '.agents', 'skills'), required);
     return { level: 'public-AW-install-and-portable-writer-readback', execution: target.execution, skills: required, notice: sortedNotices[0], notices: sortedNotices };
   }
   const expected = target.deploymentPlans.flatMap(plan => plan.expected.components).map(component => component.name).sort();
@@ -101,15 +102,15 @@ export async function qualifyShippedGitInstall(ctx) {
   const relative = path.relative(await fs.realpath(ctx.root), location);
   assert(relative && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`),
     'Published native package must be inside this isolated fixture.');
-  await assertPublishedGitSkills(ctx.platform, path.join(location, 'skills'), required);
+  await assertPublishedStaticSkills(ctx.platform, path.join(location, 'skills'), required);
   if (ctx.platform === 'antigravity' && scope === 'project') {
     assert.equal(path.dirname(location), path.join(await fs.realpath(ctx.project), '.agents', 'plugins'));
     assert.equal(published[0].after.registration, 'not-applicable');
   }
   if (ctx.platform === 'antigravity' && scope === 'user') {
     assert.equal(published[0].after.nativePackage, 'present');
-    const consumed = path.join(ctx.env.HOME, '.gemini', 'config', 'plugins', 'git-toolkit', 'skills');
-    await assertPublishedGitSkills('antigravity', consumed, required);
+    const consumed = path.join(ctx.env.HOME, '.gemini', 'config', 'plugins', shippedStaticPluginName, 'skills');
+    await assertPublishedStaticSkills('antigravity', consumed, required);
   }
   return { level: 'public-AW-install-receipt-and-published-package-bytes', execution: target.execution, skills: expected, gaps,
     ...(sortedNotices.length > 0 ? { notice: sortedNotices[0], notices: sortedNotices } : {}) };

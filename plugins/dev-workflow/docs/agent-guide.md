@@ -16,7 +16,7 @@
   - `dev-implement` 支持只拆片停在开工前、中断续跑与点名卡片 `ID` 消费。Gate B 按需建 `plan.md`。高影响 Agent-Facing（AF）或裁决型 Eval 无覆盖本范围的已审终版 `spec.md` 时，单切片也建计划，分列用户确认与可反证的工程基线。呈审或施工前做一次只读计划审，用户可显式豁免该审查。用户要求先审时获批后再按 Gate A 分工。
     - 续跑按剩余工作、审查阻塞按本次修复范围重新分工。多个独立切片、并行写、复杂跨模块改动、引入/改写跨 await/跨进程共享状态、锁/租约、状态机、异步取消或安全边界、跨多文件修核心阻塞、主控上下文明显受干扰、同一缺陷修后未解或前提被推翻时，须外派干净上下文实现者。其余清晰单切片默认主控直写。无法委派或用户指定直做时，主控接手并说明限制。
     - Gate C 按累计改动判断能否轻直收，曾外派不影响资格；涉及 Agent-facing 行为承诺时在 Phase 4 二选一切入 `playbooks/eval.md` 跑受控实测或诚实标注仅静态与合约验证。
-  - `dev-retro`（复盘快捷入口，与 `dev-workflow` `retro` 路线共用权威复盘正文与 16 条工程判据；仅按需读 `retro` 与本仓一手 `skill` 卡片，不做全量 5 类分诊）、`dev-guard-author`（历史仓建基与常态维护原生静态门禁、自缩减棘轮、双形态行内特例与 CI 接线；维护期阶段 1 严守零工作区写入暂停、运行/形式化验证资产与 Agent 指令文档漂移只探不代劳）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
+  - `dev-retro`（复盘快捷入口，与 `dev-workflow` `retro` 路线共用权威复盘正文与 16 条工程判据；仅按需读 `retro` 与本仓一手 `skill` 卡片，不做全量 5 类分诊）、`dev-guard-author`（历史仓建基与常态维护原生静态门禁、自缩减棘轮、双形态行内特例与 CI 接线；维护期阶段 1 严守零工作区写入暂停、运行/形式化验证资产与 Agent 指令文档漂移只探不代劳）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-pr`（只读预检并展示预览确认后按需普通推送及创建/更新远端 PR，确认前零写入、禁强推与默认主分支、禁静默提交未提交改动，离线降级本地草稿）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
 - **专项工程与验证入口（模型可自动触发，也可显式调用）的高频易混分流**：
 
 | 易混对 | 选型分界 |
@@ -53,7 +53,7 @@
 - **与 `agent-subagent` 的裁决优先级**：所有候选池均服从基座裁决——任务明确禁外发最高，`agent-subagent` 的 `routingMode: "native-only"` 全局拦截所有外部候选池成员；包括本机 `generic` 在内的全部 8 个本机目标均完整保留池内外部执行器，仅在任务禁外发或 `native-only` 剥离外部条目导致 `strict` 池受损时按基座规则回落 `prefer` 防死锁。
 - **账本读写与审批边界**：`.dev-workflows/backlog.md` 统一落主工作树根（含 linked worktree），常规开发启动**零读取**，`dev-workflow`（全量 5 类整理/复盘或点名 `ID`）、`dev-implement`（点名 `ID`）、`dev-retro`、`dev-guard-author` 与验证作者入口按需读取；显式启用自动记卡的写入型开发收口在安全条件（账本已被忽略，或确认为非 Git 目录且账本已存在，均不得涉及必过门禁失败）下由主会话免确认直记并附分档回执。Git 状态不明时退回确认。只读入口、未授权入口与未忽略的 Git 仓（含已跟踪账本）仍须写前确认（独立子代理严禁写账本，严禁改动 `.gitignore`）。`backlog`/`retro` 路线、`dev-retro` 与 `dev-guard-author` 维护模式阶段 1 严格只读暂停（高风险复盘项呈现前自动打包做独立复核）；命中专用手动入口（`dev-guard-author`、`audit-agent-content`、`dev-verify-author`、`dev-formal-verify-author` 或 `reflect-agent-skill`）时仅提示手动切换，**绝不宣称自动静默拉起**。
 - **本仓 Skill 与插件缓存红线**：复盘或分诊获批后仅允许改本仓一手 Skill 权威源码，**严禁原地修改已安装插件缓存与构建生成物**；仅见缓存副本或需跨仓深度复盘既有 Skill 时停下，改由用户提供权威源码路径、确认复制到本地覆盖目录，或切入依赖插件 `agent-skill-toolkit` 的手动入口 `reflect-agent-skill`。
-- **只读、过程目录与 Git 底线**：`dev-research`、`dev-design`、`dev-review` 与自动收口中的独立 `dev-verify` 严守不改产品源码；未入 Git 追踪的 `.dev-workflows/<task>/` 过程目录与 `.dev-workflows/backlog.md` 默认锚定主工作树根且不自动 `git add`/提交（过程目录遇沙箱禁写可显式降级 `<wt>` 并在交付时提醒删树前回迁，账本永不在 `<wt>` 另建副本）；实施中绝不自动 `git push` 或建 PR。
+- **只读、过程目录与 Git 底线**：`dev-research`、`dev-design`、`dev-review` 与自动收口中的独立 `dev-verify` 严守不改产品源码；未入 Git 追踪的 `.dev-workflows/<task>/` 过程目录与 `.dev-workflows/backlog.md` 默认锚定主工作树根且不自动 `git add`/提交（过程目录遇沙箱禁写可显式降级 `<wt>` 并在交付时提醒删树前回迁，账本永不在 `<wt>` 另建副本）；实施中绝不自动 `git push` 或建 PR，远端推送与 PR 创建/更新由用户显式调用 `dev-pr` 经预览确认后执行。
 
 ## 常见故障排错
 
@@ -63,4 +63,4 @@
 | 改完 `verifyPool` / `reviewPool` / `adversarialReviewPool` 但审查或验证仍沿用旧路由 | 保存后未 `apply`，或 `agent-subagent` 未同步 | 执行 `aw plugin config apply <source/dev-workflow>`；若片段渲染报错，先同步 `agent-subagent` |
 | 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或修改候选池后尚未 `apply` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，并确认已执行 `aw plugin config apply <source/dev-workflow>` |
 | `dev-review` 升级独立边界实测时无可用候选 | `adversarialReviewPool`（或回退的 `reviewPool`）`scope: "strict"` 且全部条目填了互斥 `useWhen`（或对应执行器不可用） | 放宽为 `"prefer"`，单独配置 `adversarialReviewPool`，或补充留空 `useWhen` 的异构候选 |
-| 日常对话未自动触发 `dev-workflow` / `dev-research` / `dev-design` / `dev-implement` / `dev-retro` / `dev-guard-author`，或找不到 `dev-backlog` | 主流程、只读调研、复盘与资产维护入口按设计关闭了模型隐式调用，且本插件不设独立 `dev-backlog` | 提示用户显式调用（如 `$dev-workflow`、`$dev-research`、`$dev-workflow 整理 backlog`、`$dev-retro`、`$dev-guard-author` 或 `/dev-workflow:dev-design`） |
+| 日常对话未自动触发 `dev-workflow` / `dev-research` / `dev-design` / `dev-implement` / `dev-retro` / `dev-guard-author` / `dev-pr`，或找不到 `dev-backlog` | 主流程、只读调研、PR 交付、复盘与资产维护入口按设计关闭了模型隐式调用，且本插件不设独立 `dev-backlog` | 提示用户显式调用（如 `$dev-workflow`、`$dev-research`、`$dev-pr`、`$dev-workflow 整理 backlog`、`$dev-retro`、`$dev-guard-author` 或 `/dev-workflow:dev-design`） |
