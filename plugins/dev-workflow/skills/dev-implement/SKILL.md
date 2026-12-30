@@ -16,7 +16,9 @@ metadata:
 
 {{aw.include:core-rules}}
 - **收口**。按下文 Gate C 以累计改动判定独立验审。非等义机械修正的 Agent-Facing 内容哪怕只有 1 行也不豁免。
-- **延后线索与旧债**。常规启动不读 `.dev-workflows/backlog.md`。点名卡片 `ID` 时开工前先读 `references/feedback-backlog.md` 定位重核（点名删卡按协议直办；未携获批复盘交接或规格的高风险 `retro`/`skill` 卡、专用手动入口卡或仓库复盘停在写代码前提示切 `dev-retro` / `dev-workflow` 或对应手动入口）。交付收口有实证跨范围或延后线索时，回复前先读该协议判权去重，符合条件免确认直记并附 ⚡/📦 回执，否则询问，无发现静默。
+- **延后线索与旧债**。常规启动不读 `.dev-workflows/backlog.md`：
+  - **点名卡片 `ID` 或复盘**：开工前先读 `references/feedback-backlog.md` 定位重核；点名删卡按协议直办。未携获批方案/交接或规格的高风险 `retro` 卡或仓库复盘提示切 `dev-retro`，行为型 `skill` 卡提示切 `reflect-agent-skill`（或 `dev-workflow` 整理 backlog），专用手动入口卡提示切对应手动入口，均停在写代码前。
+  - **交付收口记账**：有实证跨范围或延后线索时，回复前先读该协议判权去重，符合条件免确认直记并附 ⚡/📦 回执，否则询问；无发现静默。
 
 {{aw.include:decision-gate}}
 
