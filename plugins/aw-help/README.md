@@ -30,7 +30,7 @@ aw plugin install aw-help --scope user
 ```
 
 ```text
-帮我安装 official/git-toolkit 到当前用户环境，先告诉我影响范围再执行。
+帮我安装 official/human-content 到当前用户环境，先告诉我影响范围再执行。
 ```
 
 ## 边界
