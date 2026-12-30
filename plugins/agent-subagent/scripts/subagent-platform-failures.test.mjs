@@ -588,7 +588,7 @@ test('multi-target wait rechecks permissions after a polling delay', async (t) =
     runs.push(run);
   }
   const { waitRuns } = await import('../commands/scripts/runtime/commands.mjs');
-  const result = await waitRuns({ root, owner }, { operation: 'wait', json: true, runs: runs.map(({ handle }) => handle), timeoutMs: 5000 });
+  const result = await waitRuns({ root, owner }, { operation: 'wait', json: true, runs: runs.map(({ handle }) => handle), waitMs: 5000 });
   assert.equal(result.exitCode, 1);
   const outcomes = JSON.parse(result.text).runs;
   assert.equal(await fs.readFile(outcomes[0].path, 'utf8'), 'Healthy target answer.');
@@ -633,7 +633,7 @@ test('wait bounds consecutive observation failures per handle', async (t) => {
       }));
       runs.push(run.handle);
     }
-    const response = await waitRuns({ root, owner }, { operation: 'wait', json: true, runs, mode, timeoutMs: 5000 });
+    const response = await waitRuns({ root, owner }, { operation: 'wait', json: true, runs, mode, waitMs: 5000 });
     const result = JSON.parse(response.text);
     assert.equal(round, rounds, response.text);
     assert.deepEqual(result.runs.map(({ run }) => run), runs);

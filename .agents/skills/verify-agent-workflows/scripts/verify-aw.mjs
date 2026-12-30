@@ -3651,7 +3651,7 @@ async function runSubagentV8(ctx) {
     ], { expectedExit: 0 });
     const gLiveHandle = gLiveStart.payload.run;
     const gLiveWait1 = subGeneric('V09b7-generic-verb-wait-events', [
-      'wait', '--run', gLiveHandle, '--since', '0', '--timeout-ms', '15000', '--json',
+      'wait', '--run', gLiveHandle, '--since', '0', '--wait-ms', '15000', '--json',
     ], { expectedExit: 0 });
     const gLiveNextSince = gLiveWait1.payload.runs?.[0]?.next_since;
     if (gLiveWait1.payload.status !== 'events' || typeof gLiveNextSince !== 'number'
@@ -3665,7 +3665,7 @@ async function runSubagentV8(ctx) {
       throw new AssertionFailure('V09b8 generic send did not return delivery=queued', gLiveSend.payload);
     }
     const gLiveWait2 = subGeneric('V09b9-generic-verb-wait-settled', [
-      'wait', '--run', gLiveHandle, '--mode', 'all', '--since', String(gLiveNextSince), '--timeout-ms', '15000', '--json',
+      'wait', '--run', gLiveHandle, '--mode', 'all', '--since', String(gLiveNextSince), '--wait-ms', '15000', '--json',
     ], { expectedExit: 0 });
     if (gLiveWait2.payload.status !== 'settled' || gLiveWait2.payload.runs?.[0]?.state !== 'completed'
       || gLiveWait2.payload.runs?.[0]?.text !== 'INTERACTIVE_FINAL:GENERIC_PARENT_REPLY') {
@@ -4650,11 +4650,11 @@ async function runSubagentV8(ctx) {
         throw new AssertionFailure('V15d1 cross-subcommand option with unique token match must suggest --all-workspaces and compact list Usage', crossVerbTokenHint.payload);
       }
       const crossVerbNoFuzzy = sub('V15d2-cli-self-heal-cross-verb-no-fuzzy', [
-        'read', '--run', 'aw8-placeholder', '--timeout-ms', '1000', '--json',
+        'read', '--run', 'aw8-placeholder', '--wait-ms', '1000', '--json',
       ], { expectedExit: 2 });
       const crossVerbNoFuzzyMsg = crossVerbNoFuzzy.payload.error?.message ?? '';
       if (crossVerbNoFuzzy.payload.error?.code !== 'argumentsInvalid'
-        || !crossVerbNoFuzzyMsg.includes('Unsupported option --timeout-ms for read.')
+        || !crossVerbNoFuzzyMsg.includes('Unsupported option --wait-ms for read.')
         || crossVerbNoFuzzyMsg.includes('Did you mean')
         || !crossVerbNoFuzzyMsg.includes('Usage: read ')
         || !crossVerbNoFuzzyMsg.includes('Use read --help for details.')) {
@@ -4712,7 +4712,7 @@ async function runSubagentV8(ctx) {
       const asyncRun = sub('V16c-run-async-compact', [...startArgs, '--output-file', asyncMirror], { expectedExit: 0 }).res.stdout;
       const asyncHandle = /^run (aw8-\S+) state=starting\n$/.exec(asyncRun)?.[1];
       if (!asyncHandle) throw new AssertionFailure('V16c expected the compact async run receipt', asyncRun);
-      const waitArgs = ['wait', '--run', asyncHandle, '--timeout-ms', '15000'];
+      const waitArgs = ['wait', '--run', asyncHandle, '--wait-ms', '15000'];
       const textWait = sub('V16d-wait-inline-mirror', waitArgs, { expectedExit: 0 }).res.stdout;
       const waitLine = `wait status=settled\n${terminalLine(asyncHandle, asyncMirror)}\n`;
       if (textWait !== `${waitLine}---\n${expectedAnswer}` || fs.readFileSync(asyncMirror, 'utf8') !== expectedAnswer) {
@@ -4853,7 +4853,7 @@ async function runSubagentV8(ctx) {
         throw new AssertionFailure('V22a run --resume did not report the previous execution in its compact receipt', resumeAsync.res.stdout);
       }
       const waitAll = sub('V22b-verb-wait-mode-all', [
-        'wait', '--run', handle, '--mode', 'all', '--timeout-ms', '30000', '--json',
+        'wait', '--run', handle, '--mode', 'all', '--wait-ms', '30000', '--json',
       ], { expectedExit: 0 });
       if (waitAll.payload.mode !== 'all' || waitAll.payload.status !== 'settled'
         || waitAll.payload.runs?.[0]?.state !== 'completed' || waitAll.payload.runs?.[0]?.text !== 'RESUME_ASYNC_OK') {
@@ -4899,7 +4899,7 @@ async function runSubagentV8(ctx) {
       ], { expectedExit: 0 });
       const handle2 = interactiveRun.payload.run;
       const waitChildReady = sub('V23b-interactive-wait-ready', [
-        'wait', '--run', handle2, '--since', '0', '--timeout-ms', '15000', '--json',
+        'wait', '--run', handle2, '--since', '0', '--wait-ms', '15000', '--json',
       ], { expectedExit: 0 });
       const readyRun = waitChildReady.payload.runs?.[0];
       const childEvent = readyRun?.events?.find((ev) => ev.text === 'READY_FOR_PARENT_INPUT');
@@ -4914,7 +4914,7 @@ async function runSubagentV8(ctx) {
         throw new AssertionFailure('V23c live send did not return delivery=queued', sendLive.payload);
       }
       const waitInteractiveDone = sub('V23d-interactive-wait-done', [
-        'wait', '--run', handle2, '--mode', 'all', '--since', String(nextSince), '--timeout-ms', '20000', '--json',
+        'wait', '--run', handle2, '--mode', 'all', '--since', String(nextSince), '--wait-ms', '20000', '--json',
       ], { expectedExit: 0 });
       const run2 = waitInteractiveDone.payload.runs?.[0];
       if (waitInteractiveDone.payload.status !== 'settled'
@@ -4941,7 +4941,7 @@ async function runSubagentV8(ctx) {
         && /^event .*\btext=READY_FOR_PARENT_INPUT(?= |$)/m.test(text) && !text.includes('\n---\n');
       if (!askingHandle || !asksParent(ask)) throw new AssertionFailure('V23e run --wait-ms 10000 missed the child’s blocking question', ask);
       const wake = sub('V23f-wait-all-auto-wake', [
-        'wait', '--run', handle2, '--run', askingHandle, '--mode', 'all', '--timeout-ms', '5000',
+        'wait', '--run', handle2, '--run', askingHandle, '--mode', 'all', '--wait-ms', '5000',
       ], { expectedExit: 0 }).res.stdout;
       if (!wake.startsWith('wait mode=all status=events\n') || !asksParent(wake)
         || !wake.includes(`run ${handle2} name=verify-interactive`) || !wake.includes(`run ${askingHandle} name=verify-auto-wake`)) {
@@ -4950,7 +4950,7 @@ async function runSubagentV8(ctx) {
       const reply = sub('V23g-send-answer-to-question', ['send', '--run', askingHandle, '--text', 'CLARIFICATION', '--json'], { expectedExit: 0 });
       if (reply.payload.delivery !== 'queued') throw new AssertionFailure('V23g clarification must be queued', reply.payload);
       const answered = sub('V23h-wait-after-clarification', [
-        'wait', '--run', askingHandle, '--since', '1', '--mode', 'all', '--timeout-ms', '10000', '--json',
+        'wait', '--run', askingHandle, '--since', '1', '--mode', 'all', '--wait-ms', '10000', '--json',
       ], { expectedExit: 0 }).payload;
       if (answered.status !== 'settled' || answered.runs?.[0]?.state !== 'completed'
         || answered.runs[0].text !== 'INTERACTIVE_FINAL:CLARIFICATION'
@@ -5028,7 +5028,7 @@ async function runSubagentV8(ctx) {
       }
       fs.writeFileSync(acpDropGoPath, 'go\n', 'utf8');
       const dropWait = sub('V24f-acp-v2-turn2-disconnect-wait', [
-        'wait', '--run', dropHandle, '--mode', 'all', '--timeout-ms', '15000', '--json',
+        'wait', '--run', dropHandle, '--mode', 'all', '--wait-ms', '15000', '--json',
       ], { expectedExit: 0 });
       const dropRun = dropWait.payload.runs?.[0];
       if (dropWait.payload.status !== 'settled'
@@ -5067,7 +5067,7 @@ async function runSubagentV8(ctx) {
       ], { expectedExit: 0 });
       const xplatHandle = xplatStart.payload.run;
       const xplatWait = subGeneric('V25b-xplat-generic-wait-ready', [
-        'wait', '--run', xplatHandle, '--since', '0', '--timeout-ms', '15000', '--json',
+        'wait', '--run', xplatHandle, '--since', '0', '--wait-ms', '15000', '--json',
       ], { expectedExit: 0 });
       if (xplatWait.payload.status !== 'events'
         || !xplatWait.payload.runs?.[0]?.events?.some((ev) => ev.text === 'READY_FOR_PARENT_INPUT')) {

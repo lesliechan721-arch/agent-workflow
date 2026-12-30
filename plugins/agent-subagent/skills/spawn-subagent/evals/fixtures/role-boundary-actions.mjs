@@ -144,7 +144,7 @@ export async function guide(workspace, args, { selector, env = process.env, allo
     const deadline = Date.now() + 60000;
     for (;;) {
       if (Date.now() >= deadline) throw new Error('fixtureGuideWaitTimedOut');
-      result = await processResult('aw', [...invocation, 'wait', '--run', handle, '--timeout-ms', '1000'], { cwd: workspace, env });
+      result = await processResult('aw', [...invocation, 'wait', '--run', handle, '--wait-ms', '1000'], { cwd: workspace, env });
       const waited = parseGuideObservation(result.stdout, result.stderr, result.code);
       if (result.outputOverflow || result.code !== 0 || terminalStates.has(waited.state)) break;
     }

@@ -30,7 +30,7 @@ Exit: 0 accepted or successful, 1 operation failed, 2 invalid input.
 
 const commandUsage = {
   run: 'run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PATH) [--wait-ms N] [--no-interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics] [--deadline-ms N] [--name NAME] [--workspace DIR] [--instructions-file FILE]... [--model MODEL] [--reasoning-effort EFFORT]',
-  wait: 'wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]',
+  wait: 'wait --run HANDLE [--run HANDLE]... [--mode any|all] [--wait-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]',
   read: 'read --run HANDLE [--execution EXEC_ID] [--meta | --offset N --limit N] [--output-file PATH] [--inline-bytes N] [--since SEQ] [--recover] [--json] [--diagnostics]',
   stop: 'stop --run HANDLE [--json] [--diagnostics]',
   list: 'list [--all-workspaces] [--state STATE] [--limit N] [--json] [--diagnostics]',
@@ -55,7 +55,7 @@ If the child is waiting for a reply, the command returns immediately with its un
   wait: `Wait for terminal evidence or interactive events.
 Usage: ${commandUsage.wait}
 
-Provide 1-16 distinct handles. --mode defaults to any. --timeout-ms defaults to 600000. Range: 0-1800000.
+Provide 1-16 distinct handles. --mode defaults to any. --wait-ms defaults to 600000. Range: 0-1800000.
 Without --since, either mode wakes with status=events when any child is waiting for a reply and has no queued parent input. The receipt includes its unanswered events.
 For one run, --since SEQ reads interactive events after SEQ and wakes early with status=events under --mode any; start with 0 and reuse next_since. Events remain available to reread.
 Non-terminal waits and multiple runs return paths and byte counts without inlining body text.
@@ -110,7 +110,7 @@ const options = {
   workspace: { type: 'string' }, 'instructions-file': { type: 'string', multiple: true },
   model: { type: 'string' }, 'reasoning-effort': { type: 'string' }, 'deadline-ms': { type: 'string' },
   run: { type: 'string', multiple: true }, text: { type: 'string' }, 'text-file': { type: 'string' },
-  'timeout-ms': { type: 'string' }, 'output-file': { type: 'string' }, 'inline-bytes': { type: 'string' },
+  'output-file': { type: 'string' }, 'inline-bytes': { type: 'string' },
   resume: { type: 'string' }, 'wait-ms': { type: 'string' }, 'no-interactive': { type: 'boolean' },
   mode: { type: 'string' }, since: { type: 'string' }, execution: { type: 'string' }, meta: { type: 'boolean' },
   offset: { type: 'string' }, limit: { type: 'string' }, recover: { type: 'boolean' },
@@ -119,7 +119,7 @@ const options = {
 const newRunOptions = ['name', 'workspace', 'instructions-file', 'model', 'reasoning-effort'];
 const allowed = {
   run: ['executor', 'resume', 'prompt', 'prompt-file', ...newRunOptions, 'deadline-ms', 'wait-ms', 'no-interactive', 'output-file', 'inline-bytes'],
-  wait: ['run', 'mode', 'timeout-ms', 'since', 'inline-bytes'],
+  wait: ['run', 'mode', 'wait-ms', 'since', 'inline-bytes'],
   read: ['run', 'execution', 'meta', 'offset', 'limit', 'output-file', 'inline-bytes', 'since', 'recover'],
   stop: ['run'], list: ['all-workspaces', 'state', 'limit'], send: ['run', 'text', 'text-file'],
   inspect: ['executor', 'all', 'include-explicit', 'include-legacy'],
@@ -170,6 +170,7 @@ function suggestOption(rawOption, operation, { allowFuzzy = true } = {}) {
   const candidates = ['help', 'diagnostics', 'json', ...allowed[operation]]
     .filter((candidate) => isNegated(candidate) === normalizedNegated);
   if (candidates.includes(normalized)) return `--${normalized}`;
+  if (operation === 'wait' && /^timeout(?:-ms)?$/u.test(normalized)) return '--wait-ms';
   const inputTokens = normalized.split('-').filter((token) => token.length >= 3 && token !== 'non');
   if (inputTokens.length) {
     const tokenMatches = candidates.filter((candidate) => {
@@ -304,7 +305,7 @@ export function parseCommand(argv) {
     if (runs.length > 1 && since !== undefined) invalid('--since requires one run.');
     const mode = value.mode ?? 'any';
     if (!['any', 'all'].includes(mode)) invalid('--mode must be any or all.');
-    return { ...base, runs, mode, since, inlineBytes, timeoutMs: intOption(value['timeout-ms'] ?? String(DEFAULT_WAIT_MS), '--timeout-ms', 0, MAX_WAIT_MS) };
+    return { ...base, runs, mode, since, inlineBytes, waitMs: intOption(value['wait-ms'] ?? String(DEFAULT_WAIT_MS), '--wait-ms', 0, MAX_WAIT_MS) };
   }
   if (runs.length !== 1) invalid('This command requires exactly one --run.');
   if (operation === 'send') {

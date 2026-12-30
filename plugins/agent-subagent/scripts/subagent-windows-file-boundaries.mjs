@@ -217,7 +217,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
     let echo = false;
     const echoDeadline = Date.now() + 60000;
     while (!echo) {
-      const waited = await command(['wait', '--run', handle, '--timeout-ms', '1000', '--since', '0']);
+      const waited = await command(['wait', '--run', handle, '--wait-ms', '1000', '--since', '0']);
       requireTrue(waited.exit === 0);
       echo = receipt(waited).runs?.[0]?.events?.some((event) => event.type === 'message' && event.text === message);
       if (!echo && Date.now() >= echoDeadline) fail('commandTimeout');
@@ -225,7 +225,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
     requireTrue(JSON.parse(await fs.readFile(input, 'utf8')).text === message);
     emit('cross-volume.send-wait-crlf', true, 'ok');
     await fs.writeFile(finish, '');
-    const settled = await command(['wait', '--run', handle, '--timeout-ms', '60000']);
+    const settled = await command(['wait', '--run', handle, '--wait-ms', '60000']);
     requireTrue(settled.exit === 0 && receipt(settled).status === 'settled', 'commandTimeout');
     const result = await command(['read', '--run', handle]);
     emit('cross-volume.result-read', true, 'ok', checkQualificationResult(result, final));

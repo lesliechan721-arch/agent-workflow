@@ -144,12 +144,12 @@ test('seven public commands reject invalid flags and preserve the explicit contr
     { code: 'argumentsInvalid', message: /positional arguments.*Use wait --help/u },
   );
   assert.throws(
-    () => parseCommand(['wait', '--run', handle, '--wait-ms', '600000']),
-    { code: 'argumentsInvalid', message: /--wait-ms.*Use wait --help/u },
+    () => parseCommand(['wait', '--run', handle, '--deadline-ms', '600000']),
+    { code: 'argumentsInvalid', message: /Unsupported option --deadline-ms for wait\..*Use wait --help/u },
   );
   assert.throws(
     () => parseCommand(['wait', '--run', handle, '--wait_ms', '600000']),
-    { code: 'argumentsInvalid', message: /--wait_ms.*Use wait --help/u },
+    { code: 'argumentsInvalid', message: /Unknown option --wait_ms\. Did you mean --wait-ms\?.*Use wait --help/u },
   );
   assert.throws(
     () => parseCommand(['send', '--run', handle, '--text', 'a', '--text', 'b']),
@@ -259,7 +259,34 @@ test('seven public commands reject invalid flags and preserve the explicit contr
   assert.deepEqual(parseCommand([...run, '--instructions-file', './-', '--instructions-file', 'a.md']).instructionsFiles, ['./-', 'a.md']);
   assert.equal(parseCommand(['run', '--executor', 'x', '--prompt-file', './-']).promptFile, './-');
   assert.equal(parseCommand(['run', '--resume', handle, '--prompt', 'input']).resume, handle);
-  assert.equal(parseCommand(['wait', '--run', handle]).timeoutMs, 600000);
+  assert.equal(parseCommand(['wait', '--run', handle]).waitMs, 600000);
+  assert.equal(parseCommand(['wait', '--run', handle, '--wait-ms', '0']).waitMs, 0);
+  assert.throws(
+    () => parseCommand(['wait', '--run', handle, '--timeout-ms', '600000']),
+    { code: 'argumentsInvalid', message: /^Unknown option --timeout-ms\. Did you mean --wait-ms\? Usage: wait .*Use wait --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['wait', '--run', handle, '--timeout', '600000']),
+    { code: 'argumentsInvalid', message: /^Unknown option --timeout\. Did you mean --wait-ms\? Usage: wait .*Use wait --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex', '--prompt', 'task', '--timeout-ms', '1000']),
+    (error) => {
+      assert.equal(error.code, 'argumentsInvalid');
+      assert.doesNotMatch(error.message, /Did you mean/u);
+      assert.match(error.message, /^Unknown option --timeout-ms\. Usage: run .*Use run --help/u);
+      return true;
+    },
+  );
+  assert.throws(
+    () => parseCommand(['read', '--run', handle, '--wait-ms', '1000']),
+    (error) => {
+      assert.equal(error.code, 'argumentsInvalid');
+      assert.doesNotMatch(error.message, /Did you mean/u);
+      assert.match(error.message, /^Unsupported option --wait-ms for read\. Usage: read .*Use read --help/u);
+      return true;
+    },
+  );
   assert.equal(parseCommand(['wait', '--run', handle]).mode, 'any');
   assert.equal(parseCommand(['read', '--run', handle, '--inline-bytes', '0']).inlineBytes, 0);
 

@@ -59,7 +59,7 @@ test('installed run preserves UTF-8 input, environment and one captured executio
   assert.equal(await fs.stat(path.join(f.workspace, 'escaped')).catch(() => null), null);
   await fs.writeFile(path.join(f.directory, 'instructions.md'), 'changed role');
   f.snapshot.values.subagentCommands = []; await f.save();
-  const initialized = await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
+  const initialized = await f.command(['wait', '--run', started.run, '--wait-ms', '0']);
   successful(initialized, 'wait');
   assert.equal(field(initialized.stdout, 'communication'), 'unsupported');
   await started.finish(); await f.waitTerminal(started.run);
@@ -312,7 +312,7 @@ test('multi-target wait distinguishes any, all, timeout and unavailable runs', {
   successful(compact, 'wait');
   assert.equal(compact.stdout.split('\n')[0], 'wait mode=any status=ready');
   assert.equal(compact.stdout.split('\n')[2], `run ${b.run} name=duplicate state=running resume=false`);
-  const timeout = JSON.parse((await f.command([...args, '--mode', 'all', '--timeout-ms', '0'])).stdout);
+  const timeout = JSON.parse((await f.command([...args, '--mode', 'all', '--wait-ms', '0'])).stdout);
   assert.equal(timeout.status, 'timeout');
   assert.equal(timeout.runs[0].bytes, Buffer.byteLength('A complete.'));
   assert.ok(path.isAbsolute(timeout.runs[0].path));
@@ -367,7 +367,7 @@ test('completed read retains unresolved input delivery exactly once per receipt'
   await fs.writeFile(path.join(f.workspace, 'reply.txt'), input);
   successful(await f.command(['send', '--run', started.run, '--text-file', 'reply.txt']), 'send');
   await started.inputs(1);
-  const notification = await f.command(['wait', '--run', started.run, '--timeout-ms', '1000', '--since', '0']);
+  const notification = await f.command(['wait', '--run', started.run, '--wait-ms', '1000', '--since', '0']);
   successful(notification, 'wait');
   assert.match(notification.stdout, /event .*status=unknown/);
   assert.deepEqual(blocks(notification.stdout, 'INPUT'), [input]);
@@ -443,7 +443,7 @@ test('installed communication opt-outs reject send and preserve result, resume a
   assert.equal(observed.request.communication, false);
   assert.equal(observed.request.runtime.communication, undefined);
   assert.equal(observed.request.runtime.toolkit, undefined);
-  const ready = await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
+  const ready = await f.command(['wait', '--run', started.run, '--wait-ms', '0']);
   assert.equal(field(ready.stdout, 'communication'), undefined);
   const json = await f.command(['read', '--run', started.run, '--meta', '--json']);
   assert.equal(JSON.parse(json.stdout).communication, false);
@@ -496,7 +496,7 @@ test('installed ACP v1 can receive again in a second turn without ACP updates', 
     } });
     successful(started, 'run');
     const { directory } = await f.evidence(started.run);
-    const waitArgs = ['wait', '--run', started.run, '--timeout-ms', waitMs];
+    const waitArgs = ['wait', '--run', started.run, '--wait-ms', waitMs];
     const first = await f.command([...waitArgs, '--since', '0']);
     assert.deepEqual(blocks(first.stdout, 'MESSAGE'), ['blocked on the parent'], first.stdout + first.stderr);
     successful(await f.command(['send', '--run', started.run, '--text', 'Start another turn.']), 'send');
@@ -528,7 +528,7 @@ test('wait ignores stale awaiting flags outside running and closing clears a liv
     const target = path.join(directory, 'snapshot.json');
     await fs.writeFile(target, JSON.stringify({ ...snapshot, awaitingParent: true }));
     try {
-      const receipt = await wait('--timeout-ms', '0');
+      const receipt = await wait('--wait-ms', '0');
       const data = JSON.parse(receipt.stdout);
       assert.equal(data.status, 'timeout');
       assert.equal(data.runs[0].state, state);
@@ -544,7 +544,7 @@ test('wait ignores stale awaiting flags outside running and closing clears a liv
   const receive = spawn(command, [...args, 'receive'], { cwd: f.workspace, stdio: 'ignore', windowsHide: true });
   const closed = new Promise((resolve, reject) => { receive.once('close', resolve); receive.once('error', reject); });
   t.after(() => { if (receive.exitCode === null) receive.kill(); });
-  assert.equal(JSON.parse((await wait('--timeout-ms', windows ? '30000' : '5000')).stdout).runs[0].awaiting_parent, true);
+  assert.equal(JSON.parse((await wait('--wait-ms', windows ? '30000' : '5000')).stdout).runs[0].awaiting_parent, true);
   await started.finish();
   await eventually(async () => (await f.evidence(started.run)).snapshot.state === 'closing', 'worker enters closing');
   await checkStaleFlag('closing');
@@ -728,7 +728,7 @@ if (process.argv[3] === 'show') {
   assert.equal(field(started.stdout, 'next_since'), '1');
   assert.deepEqual(blocks(started.stdout, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
   const wait = async (options = []) => {
-    const response = await f.command(['wait', '--run', started.run, '--timeout-ms', waitMs, ...options], { env });
+    const response = await f.command(['wait', '--run', started.run, '--wait-ms', waitMs, ...options], { env });
     successful(response, 'wait');
     assert.equal(field(response.stdout, 'status'), 'events');
     return response.stdout;
@@ -741,7 +741,7 @@ if (process.argv[3] === 'show') {
   }
   const missing = 'aw8-' + 'z'.repeat(11) + '-' + 'z'.repeat(22);
   for (const mode of ['any', 'all']) {
-    const mixed = await f.command(['wait', '--run', started.run, '--run', missing, '--mode', mode, '--timeout-ms', '0', '--json'], { env });
+    const mixed = await f.command(['wait', '--run', started.run, '--run', missing, '--mode', mode, '--wait-ms', '0', '--json'], { env });
     assert.equal(mixed.code, 1);
     const receipt = JSON.parse(mixed.stdout);
     assert.equal(receipt.status, 'events');
@@ -755,7 +755,7 @@ if (process.argv[3] === 'show') {
     assert.equal(beforeUnlink.awaitingParent, false);
     assert.equal(beforeUnlink.lastDeliveredSeq, 1);
     await eventually(() => fs.stat(path.join(runStateDir, 'first-response')), 'child observing its receive response');
-    const pending = await f.command(['wait', '--run', started.run, '--timeout-ms', '0'], { env });
+    const pending = await f.command(['wait', '--run', started.run, '--wait-ms', '0'], { env });
     successful(pending, 'wait');
     assert.equal(field(pending.stdout, 'status'), 'timeout');
     assert.deepEqual(blocks(pending.stdout, 'MESSAGE'), []);
@@ -775,7 +775,7 @@ if (process.argv[3] === 'show') {
   );
   assert.equal(midTurnObserved.midTurn, 'Mid-turn reply via MCP.');
   assert.equal(midTurnObserved.followUp, 'Second MCP reply.');
-  const noWake = await f.command(['wait', '--run', started.run, '--timeout-ms', '0'], { env });
+  const noWake = await f.command(['wait', '--run', started.run, '--wait-ms', '0'], { env });
   assert.equal(field(noWake.stdout, 'status'), 'timeout');
   assert.equal(field(noWake.stdout, 'awaiting_parent'), undefined);
   // Send a second parent message while Turn 1 is still active (no receive_parent waiting).
@@ -837,7 +837,7 @@ test('legacy outbox records without ackSeq fall back to 0 instead of swallowing 
   });
   const secondDone = new Promise((resolve, reject) => { second.once('close', resolve); second.once('error', reject); });
   t.after(() => { if (second.exitCode === null) second.kill(); });
-  const woke = await f.command(['wait', '--run', started.run, '--timeout-ms', windows ? '30000' : '5000']);
+  const woke = await f.command(['wait', '--run', started.run, '--wait-ms', windows ? '30000' : '5000']);
   successful(woke, 'wait');
   assert.equal(field(woke.stdout, 'status'), 'events');
   assert.equal(field(woke.stdout, 'awaiting_parent'), 'true');

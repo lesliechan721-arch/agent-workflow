@@ -17,7 +17,7 @@ const USAGE = {
   root: 'Usage: aw native [models | --model ID [--reasoning-effort E] (--prompt TEXT | --prompt-file PATH)] | aw command run <selector> -- <run|wait|read|stop|list|send|inspect> [options]',
   native: 'Usage: aw native [models | --model ID [--reasoning-effort E] (--prompt TEXT | --prompt-file PATH) [--instructions-file FILE]... [--json]]',
   run: 'Usage: run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PATH) [--wait-ms N] [--no-interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics] [--deadline-ms N] [--name NAME] [--workspace DIR] [--instructions-file FILE]... [--model MODEL] [--reasoning-effort EFFORT]',
-  wait: 'Usage: wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]',
+  wait: 'Usage: wait --run HANDLE [--run HANDLE]... [--mode any|all] [--wait-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]',
   read: 'Usage: read --run HANDLE [--execution EXEC_ID] [--meta | --offset N --limit N] [--output-file PATH] [--inline-bytes N] [--since SEQ] [--recover] [--json] [--diagnostics]',
   stop: 'Usage: stop --run HANDLE [--json] [--diagnostics]',
   list: 'Usage: list [--all-workspaces] [--state STATE] [--limit N] [--json] [--diagnostics]',
@@ -33,7 +33,7 @@ const EXT_OPTIONS = {
   workspace: { type: 'string' }, 'instructions-file': { type: 'string', multiple: true },
   model: { type: 'string' }, 'reasoning-effort': { type: 'string' }, 'deadline-ms': { type: 'string' },
   run: { type: 'string', multiple: true }, text: { type: 'string' }, 'text-file': { type: 'string' },
-  'timeout-ms': { type: 'string' }, 'output-file': { type: 'string' }, 'inline-bytes': { type: 'string' },
+  'output-file': { type: 'string' }, 'inline-bytes': { type: 'string' },
   resume: { type: 'string' }, 'wait-ms': { type: 'string' }, 'no-interactive': { type: 'boolean' },
   mode: { type: 'string' }, since: { type: 'string' }, execution: { type: 'string' }, meta: { type: 'boolean' },
   offset: { type: 'string' }, limit: { type: 'string' }, recover: { type: 'boolean' },
@@ -42,7 +42,7 @@ const EXT_OPTIONS = {
 const NEW_RUN_OPTIONS = ['name', 'workspace', 'instructions-file', 'model', 'reasoning-effort'];
 const ALLOWED = {
   run: ['executor', 'resume', 'prompt', 'prompt-file', ...NEW_RUN_OPTIONS, 'deadline-ms', 'wait-ms', 'no-interactive', 'output-file', 'inline-bytes'],
-  wait: ['run', 'mode', 'timeout-ms', 'since', 'inline-bytes'],
+  wait: ['run', 'mode', 'wait-ms', 'since', 'inline-bytes'],
   read: ['run', 'execution', 'meta', 'offset', 'limit', 'output-file', 'inline-bytes', 'since', 'recover'],
   stop: ['run'], list: ['all-workspaces', 'state', 'limit'], send: ['run', 'text', 'text-file'],
   inspect: ['executor', 'all', 'include-explicit', 'include-legacy'],
@@ -335,8 +335,8 @@ function dispatch() {
     if (!['any', 'all'].includes(mode) || handles.length > 16 || new Set(handles).size !== handles.length || (handles.length > 1 && v.since !== undefined)) {
       return finish(call, 'Invalid wait arguments.', 2, 'argumentsInvalid');
     }
-    if (v['timeout-ms'] !== undefined && parseIntBound(v['timeout-ms'], 0, MAX_WAIT_MS) === null) {
-      return finish(call, '--timeout-ms must be 0..1800000.', 2, 'argumentsInvalid');
+    if (v['wait-ms'] !== undefined && parseIntBound(v['wait-ms'], 0, MAX_WAIT_MS) === null) {
+      return finish(call, '--wait-ms must be 0..1800000.', 2, 'argumentsInvalid');
     }
     call.run = handles[0];
     const matched = handles.map((h) => extRuns.find((c) => c.run === h));

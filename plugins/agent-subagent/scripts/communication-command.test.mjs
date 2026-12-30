@@ -48,7 +48,7 @@ try {
   const { env } = await fixtureCommandHost(f.directory, { entrypoint });
   const started = await f.run({}, { env });
   successful(started, 'run');
-  const event = await f.command(['wait', '--run', started.run, '--since', '0', '--timeout-ms', '10000']);
+  const event = await f.command(['wait', '--run', started.run, '--since', '0', '--wait-ms', '10000']);
   successful(event, 'wait');
   assert.deepEqual(blocks(event.stdout, 'MESSAGE'), ['Which fixture mode should I use?']);
   successful(await f.command(['send', '--run', started.run, '--text', 'Use the exact reply.']), 'send');

@@ -350,7 +350,7 @@ test('cross-platform wait and read preserve runs outside the current retention s
   successful(crossPlatform, 'read');
   assert.deepEqual(blocks(crossPlatform.stdout, 'FINAL'), ['Pi report.']);
   const options = { platform: 'pi', env: future.environment };
-  const mixed = await f.command(['wait', '--run', pi.run, '--run', codex.run, '--timeout-ms', '0'], options);
+  const mixed = await f.command(['wait', '--run', pi.run, '--run', codex.run, '--wait-ms', '0'], options);
   assert.equal(mixed.code, 1);
   assert.match(mixed.stdout, /runExpired/);
   assert.deepEqual(blocks(mixed.stdout, 'FINAL'), []);
@@ -394,7 +394,7 @@ test('default run survives simulated time and a caller wait timeout', { timeout:
   const started = await f.run({ echo: true }, { env: workerClock.environment });
   await f.initialized(started);
   assert.equal((await started.observed()).request.run.deadlineAt, null);
-  successful(await f.command(['wait', '--run', started.run, '--timeout-ms', '0']), 'wait');
+  successful(await f.command(['wait', '--run', started.run, '--wait-ms', '0']), 'wait');
   const callerClock = await f.clock(['wait'], { stepMs: 100000 });
   const timeout = await f.command(['wait', '--run', started.run], { env: callerClock.environment });
   assert.equal(timeout.code, 0); assert.equal(field(timeout.stdout, 'status'), 'timeout');

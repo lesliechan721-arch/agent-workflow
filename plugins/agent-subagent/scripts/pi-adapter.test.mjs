@@ -418,7 +418,7 @@ for (const scenario of ['clamp', 'retry', 'superseded']) nativeTest('Pi worker h
     }
     await sendInput(context, { operation: 'send', runs, text: 'Second turn' });
   }
-  const waited = await waitRuns(context, { operation: 'wait', json: true, runs, timeoutMs: timeout / 2 });
+  const waited = await waitRuns(context, { operation: 'wait', json: true, runs, waitMs: timeout / 2 });
   const { status, runs: [result] } = JSON.parse(waited.text);
   assert.equal(status, 'settled', waited.text);
   assert.equal(result.local_stopped, true, waited.text);
