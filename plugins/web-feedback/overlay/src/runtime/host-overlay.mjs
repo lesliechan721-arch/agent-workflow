@@ -1,10 +1,14 @@
-import { createAnchorHighlighter, locateAnchorInDocument } from '../core/anchor.mjs';
+import { createAnchorHighlighter, locateAnchorInDocument, releaseAnchorSpace } from '../core/anchor.mjs';
 import {
   buildChoiceAnswersPayload,
+  buildQuickChoiceSteps,
+  countQuickChoiceProgress,
   countAnsweredVisibleDimensions,
   hasAnyChoiceDraft,
   normalizeClientChoices,
+  resolveQuickChoiceStepKey,
   serializeChoiceOption,
+  shouldRenderQuickChoicesSurface,
   toggleDimensionChoice,
 } from '../core/choices.mjs';
 import { COMPARE_CHANNEL, MAX_BATCH_IMAGES, MAX_IMAGE_BYTES, MAX_PAYLOAD_BYTES, VERSION } from '../core/constants.mjs';
@@ -39,6 +43,7 @@ import { getUseConstructableStyles, h, svgIcon } from '../styles/overlay.css.mjs
 import { createComposerController } from '../ui/composer.mjs';
 import { renderDock } from '../ui/dock.mjs';
 import { createMoveCardController } from '../ui/move-card.mjs';
+import { renderQuickChoices } from '../ui/quick-choices.mjs';
 import { renderQuickList } from '../ui/quick-list.mjs';
 import { renderModal, updateModalFooter } from '../ui/summary-modal.mjs';
 import { createCaptureEngine } from './capture.mjs';
@@ -58,6 +63,7 @@ export function bootHostOverlay(config, rawAutoPair) {
     : null;
   const isMulti = Boolean(candidates);
   const choices = normalizeClientChoices(config.choices, candidates);
+  const hasQuickChoices = isMulti || Boolean(choices);
   const selectionMode = config.selectionMode === 'multi' ? 'multi' : 'single';
   const nonce = config.nonce ? String(config.nonce) : '';
   const source = config.source || 'agent-browser';
@@ -95,6 +101,11 @@ export function bootHostOverlay(config, rawAutoPair) {
     visible: true,
     tool: 'browse',
     listOpen: false,
+    quickChoicesOpen: hasQuickChoices && window.innerWidth > 860,
+    quickChoicesAlign: 'center',
+    quickChoicesStepKey: null,
+    quickChoicesOverview: false,
+    framesWithEditor: new Set(),
     summaryOpen: false,
     summaryCollapsedForCompare: false,
     compareOriginalMode: false,
@@ -145,6 +156,7 @@ export function bootHostOverlay(config, rawAutoPair) {
   const bannerEl = h('div', { className: 'wf-mode-banner', hidden: true });
   const dragShieldEl = h('div', { className: 'wf-drag-shield', hidden: true });
   const dockRoot = h('div');
+  const choicesRoot = h('div');
   const listRoot = h('div');
   const modalRoot = h('div');
   const dirtyGuardRoot = h('div');
@@ -546,6 +558,7 @@ export function bootHostOverlay(config, rawAutoPair) {
         onOpen: clearToast,
         onDirtyChange: (dirty) => {
           state.hostMoveCardDirty = Boolean(dirty);
+          syncQuickVisibility();
           syncTopLayer();
         },
         onVisualChange: () => {
@@ -594,6 +607,7 @@ export function bootHostOverlay(config, rawAutoPair) {
     onHideHover: () => { if (capture) capture.hideHoverBox(); },
     onDirtyChange: (dirty) => {
       state.hostComposerDirty = Boolean(dirty);
+      syncQuickVisibility();
       syncTopLayer();
     },
     onStartMove: isCompareHost
@@ -799,7 +813,7 @@ export function bootHostOverlay(config, rawAutoPair) {
     });
   }
 
-  stage.append(bannerEl, dragShieldEl, dockRoot, listRoot, modalRoot, dirtyGuardRoot, toastEl);
+  stage.append(bannerEl, dragShieldEl, choicesRoot, dockRoot, listRoot, modalRoot, dirtyGuardRoot, toastEl);
 
   function syncTopLayer() {
     topLayer.setActiveState({
@@ -1100,7 +1114,7 @@ export function bootHostOverlay(config, rawAutoPair) {
     markDraftMutated();
     state.choiceDraftsByDim = toggleDimensionChoice(state.choiceDraftsByDim, dim, kind, optId);
     saveDraft();
-    renderModalView();
+    renderAll();
   }
 
   const highlightAnchor = createAnchorHighlighter(stage, capture);
@@ -1113,11 +1127,13 @@ export function bootHostOverlay(config, rawAutoPair) {
     highlightAnchor(null);
   }
 
-  function viewCandidateFromChoice(candId, anchor) {
+  function viewCandidateFromChoice(candId, anchor, { closeSummary = true } = {}) {
     const targetId = candId || state.activeCandidateId;
     const switched = targetId !== state.activeCandidateId;
-    state.summaryOpen = false;
-    state.summaryCollapsedForCompare = false;
+    if (closeSummary) {
+      state.summaryOpen = false;
+      state.summaryCollapsedForCompare = false;
+    }
     if (switched) switchCandidate(targetId);
     else renderAll();
 
@@ -1141,14 +1157,16 @@ export function bootHostOverlay(config, rawAutoPair) {
         showToast(switched ? `已切换至 ${short}（${msg}）` : msg);
       }
     };
+    const card = choicesRoot.firstElementChild;
+    const avoidBottomPx = card ? window.innerHeight - card.getBoundingClientRect().top + 12 : 0;
     const timeout = 2000;
     const deadline = Date.now() + timeout;
     pendingAnchor = { requestId, targetId, anchor, finish, timer: setTimeout(() => finish(false), timeout) };
     if (isMulti) {
-      postToFrame(targetId, 'wf:locate-anchor', { requestId, anchor, deadline });
+      postToFrame(targetId, 'wf:locate-anchor', { requestId, anchor, deadline, avoidBottomPx });
     } else {
       const isStale = () => pendingAnchor?.requestId !== requestId || Date.now() >= deadline;
-      locateAnchorInDocument(document, window, host, anchor, isStale).then(({ visible, element }) => {
+      locateAnchorInDocument(document, window, host, anchor, isStale, { avoidBottomPx }).then(({ visible, element }) => {
         if (isStale()) return;
         highlightAnchor(element);
         finish(visible);
@@ -1278,6 +1296,8 @@ export function bootHostOverlay(config, rawAutoPair) {
       }
       if (JSON.stringify(state.choiceDraftsByDim) === submittedChoicesSig) {
         state.choiceDraftsByDim = Object.create(null);
+        state.quickChoicesStepKey = null;
+        state.quickChoicesOverview = false;
       }
       state.lockedForPull = false;
       state.lockedPayload = null;
@@ -1425,7 +1445,7 @@ export function bootHostOverlay(config, rawAutoPair) {
         e.stopPropagation();
         if (e.target === backdrop) {
           state.dirtyGuardOpen = false;
-          renderDirtyGuard();
+          renderAll();
         }
       },
     }, [
@@ -1438,7 +1458,7 @@ export function bootHostOverlay(config, rawAutoPair) {
             'aria-label': '关闭提醒',
             onClick: () => {
               state.dirtyGuardOpen = false;
-              renderDirtyGuard();
+              renderAll();
             },
           }, svgIcon('close', 14)),
         ]),
@@ -1490,8 +1510,76 @@ export function bootHostOverlay(config, rawAutoPair) {
     }, '退出 (Esc)'));
   }
 
+  function quickChoicesVisible() {
+    return shouldRenderQuickChoicesSurface({
+      ...state, hasQuickChoices,
+      composerOpen: Boolean(composerCtrl.getComposer()) || state.framesWithEditor.has(state.activeCandidateId),
+      moveCardOpen: Boolean(moveCardCtrl?.getCard()),
+    });
+  }
+
+  function syncQuickVisibility() {
+    if (quickChoicesVisible() !== Boolean(choicesRoot.firstElementChild)) renderDockView();
+  }
+
+  function toggleQuickChoices() {
+    if (quickChoicesVisible()) {
+      cancelAnchor();
+      state.quickChoicesOpen = false;
+      renderDockView();
+      dockRoot.querySelector('[data-wf-choices-toggle]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (hasHostDirtyEditor() || state.dirtyFrames.has(state.activeCandidateId)) {
+      showToast('当前有未保存批注，请先保存或取消');
+      return;
+    }
+    state.quickChoicesOpen = true;
+    state.listOpen = false;
+    state.summaryOpen = false;
+    state.summaryCollapsedForCompare = false;
+    composerCtrl.close();
+    moveCardCtrl?.close();
+    if (isCompareHost) postToFrame(state.activeCandidateId, 'wf:close-clean-popovers');
+    setTool('browse');
+    choicesRoot.querySelector('button')?.focus({ preventScroll: true });
+  }
+
   function renderDockView({ restoreSwitcherFocus = false } = {}) {
+    const steps = buildQuickChoiceSteps({
+      isMulti, candidates, choices, preference: buildPreferencePayload(), choiceDraftsByDim: state.choiceDraftsByDim,
+    });
+    state.quickChoicesStepKey = resolveQuickChoiceStepKey(steps, state.quickChoicesStepKey);
+    const expanded = quickChoicesVisible();
+    toastEl.classList.toggle('is-top', expanded);
+    if (!getUseConstructableStyles()) {
+      toastEl.style.top = expanded ? '16px' : 'auto';
+      toastEl.style.bottom = expanded ? 'auto' : '66px';
+    }
+    if (expanded) {
+      renderQuickChoices({
+        choicesRoot, state, steps, thin: !choices,
+        onAlign: (side) => { state.quickChoicesAlign = side; renderDockView(); },
+        onCollapse: toggleQuickChoices,
+        onStep: (key) => {
+          state.quickChoicesStepKey = key;
+          state.quickChoicesOverview = false;
+          renderDockView();
+        },
+        onOverview: () => { state.quickChoicesOverview = !state.quickChoicesOverview; renderDockView(); },
+        onTogglePreference: togglePreference,
+        onToggleChoice: toggleChoice,
+        onView: (id, anchor) => viewCandidateFromChoice(id, anchor, { closeSummary: false }),
+      });
+    } else if (choicesRoot.firstElementChild) {
+      choicesRoot.replaceChildren();
+      releaseAnchorSpace(document);
+      if (isCompareHost) postToAllFrames('wf:release-anchor-space');
+    }
     renderDock({
+      quickProgress: hasQuickChoices ? countQuickChoiceProgress(steps) : null,
+      quickExpanded: expanded,
+      onToggleQuickChoices: toggleQuickChoices,
       dockRoot,
       dragShieldEl,
       state,
@@ -1509,6 +1597,8 @@ export function bootHostOverlay(config, rawAutoPair) {
       onToggleList: () => {
         state.listOpen = !state.listOpen;
         if (state.listOpen) {
+          cancelAnchor();
+          state.quickChoicesOpen = false;
           clearToast();
           state.summaryOpen = false;
           state.summaryCollapsedForCompare = false;
@@ -1573,12 +1663,12 @@ export function bootHostOverlay(config, rawAutoPair) {
       onClose: () => {
         state.summaryOpen = false;
         state.summaryCollapsedForCompare = false;
-        renderModalView();
+        renderAll();
       },
       onToggleCompareOriginal: toggleCompareOriginal,
       onBackToSummary: () => {
         state.summaryCollapsedForCompare = false;
-        renderModalView();
+        renderAll();
       },
       onRestoreHidden: restoreHiddenAnnotation,
       onTogglePreference: togglePreference,
@@ -1663,6 +1753,9 @@ export function bootHostOverlay(config, rawAutoPair) {
           pendingAnchor.finish(msg.visible === true);
         }
       } else if (msg.type === 'wf:frame-ready') {
+        state.dirtyFrames.delete(senderCandId);
+        state.framesWithEditor.delete(senderCandId);
+        syncQuickVisibility();
         applyCandidateFrameVisibility();
         postToFrame(senderCandId, 'wf:set-frame-active', { active: senderCandId === state.activeCandidateId });
         postToFrame(senderCandId, 'wf:set-tool', { tool: senderCandId === state.activeCandidateId && state.tool !== 'page' ? state.tool : 'browse' });
@@ -1671,6 +1764,9 @@ export function bootHostOverlay(config, rawAutoPair) {
       } else if (msg.type === 'wf:composer-dirty') {
         if (msg.dirty) state.dirtyFrames.add(senderCandId);
         else state.dirtyFrames.delete(senderCandId);
+        if (msg.hasOpenComposer) state.framesWithEditor.add(senderCandId);
+        else state.framesWithEditor.delete(senderCandId);
+        syncQuickVisibility();
       } else if (msg.type === 'wf:set-tool-state') {
         if (senderCandId === state.activeCandidateId && typeof msg.tool === 'string') {
           state.tool = msg.tool;
@@ -1798,7 +1894,7 @@ export function bootHostOverlay(config, rawAutoPair) {
   function handleGlobalEscape() {
     if (state.dirtyGuardOpen) {
       state.dirtyGuardOpen = false;
-      renderDirtyGuard();
+      renderAll();
       return true;
     }
     if (moveCardCtrl && moveCardCtrl.getCard()) {
@@ -1814,13 +1910,17 @@ export function bootHostOverlay(config, rawAutoPair) {
     if (state.summaryOpen) {
       state.summaryOpen = false;
       state.summaryCollapsedForCompare = false;
-      renderModalView();
+      renderAll();
       return true;
     }
     if (state.listOpen) {
       state.listOpen = false;
       renderQuickListView();
       renderDockView();
+      return true;
+    }
+    if (quickChoicesVisible()) {
+      toggleQuickChoices();
       return true;
     }
     if (state.tool !== 'browse') {
@@ -1859,6 +1959,7 @@ export function bootHostOverlay(config, rawAutoPair) {
   window.addEventListener('beforeunload', (e) => {
     const hasUnsaved = state.annotations.length > 0
       || Boolean(state.summaryNote && state.summaryNote.trim())
+      || state.prefStatus !== 'unanswered'
       || hasAnyChoiceDraft(state.choiceDraftsByDim)
       || hasAnyDirtyDraft();
     if (hasUnsaved) {
@@ -1921,6 +2022,7 @@ export function bootHostOverlay(config, rawAutoPair) {
       if (capture) capture.syncMaskVisibility();
       if (isCompareHost) postToAllFrames('wf:close-clean-popovers');
       syncTopLayer();
+      syncQuickVisibility();
       host.style.display = 'none';
     },
     toggle() {
@@ -2010,6 +2112,10 @@ export function bootHostOverlay(config, rawAutoPair) {
         dirtyGuardOpen: state.dirtyGuardOpen,
         hasDirtyDraft: hasAnyDirtyDraft(),
         listOpen: state.listOpen,
+        quickChoicesOpen: state.quickChoicesOpen,
+        quickChoicesAlign: state.quickChoicesAlign,
+        quickChoicesStepKey: state.quickChoicesStepKey,
+        quickChoicesOverview: state.quickChoicesOverview,
         composerOpen: Boolean(composerCtrl.getComposer()),
         moveCardOpen: Boolean(moveCardCtrl && moveCardCtrl.getCard()),
         lockedForPull: state.lockedForPull,

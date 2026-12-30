@@ -8,7 +8,64 @@ export function setUseConstructableStyles(value) {
   useConstructableStyles = Boolean(value);
 }
 
+// Keep the card's layout identical when CSP or an older engine prevents
+// adopting the stylesheet. Only selectors with a single class belong here.
+const quickStyles = {
+  'wf-quick-choices': {
+    position: 'fixed', bottom: '74px', zIndex: '2147483644', width: '552px',
+    maxWidth: 'calc(100vw - 24px)', maxHeight: 'min(50vh, calc(100vh - 100px))',
+    borderRadius: '16px', display: 'flex', flexDirection: 'column', overflow: 'auto',
+    fontSize: '13px', lineHeight: '1.4', overflowWrap: 'anywhere', overscrollBehavior: 'contain',
+  },
+  'wf-qc-left': { left: '12px' },
+  'wf-qc-center': { left: '50%', transform: 'translateX(-50%)' },
+  'wf-qc-right': { right: '12px' },
+  'wf-qc-open': { background: '#2563eb', color: '#fff' },
+  'wf-qc-symbol': { display: 'inline-flex' },
+  'wf-qc-row': { display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap', flexShrink: '0' },
+  'wf-qc-head': { padding: '6px 10px', borderBottom: '1px solid #e4e4e7', fontSize: '12px', flexWrap: 'nowrap' },
+  'wf-qc-button': {
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px', boxSizing: 'border-box',
+    font: 'inherit', color: '#3f3f46', minHeight: '28px', padding: '4px 7px', border: 'none',
+    background: 'transparent', borderRadius: '6px', cursor: 'pointer', maxWidth: '100%', overflowWrap: 'anywhere',
+  },
+  'wf-qc-tabs': { display: 'flex', gap: '2px', minWidth: '0', flex: '1', overflowX: 'auto', scrollbarWidth: 'thin' },
+  'wf-qc-tab': { flexShrink: '0', maxWidth: '120px', whiteSpace: 'nowrap' },
+  'wf-qc-truncate': { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  'wf-qc-dot': { width: '7px', height: '7px', border: '1px solid #71717a', borderRadius: '50%', flexShrink: '0' },
+  'wf-qc-position': { display: 'flex', marginLeft: 'auto', flexShrink: '0' },
+  'wf-qc-icon': { padding: '4px', width: '26px', flexShrink: '0' },
+  'wf-qc-body': { padding: '8px 14px', overflowY: 'auto', minHeight: '48px' },
+  'wf-qc-title': { marginBottom: '4px', gap: '8px' },
+  'wf-qc-item': { minHeight: '32px' },
+  'wf-qc-option': { flex: '1 1 160px', textAlign: 'left', justifyContent: 'flex-start', gap: '7px' },
+  'wf-qc-mark': {
+    width: '14px', height: '14px', borderRadius: '50%', border: '1px solid #a1a1aa', flexShrink: '0',
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center', boxSizing: 'border-box',
+  },
+  'wf-qc-square': { borderRadius: '3px' },
+  'wf-qc-view': {
+    background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: '99px',
+    padding: '2px 8px', fontSize: '11px', fontWeight: '600', minHeight: '24px',
+  },
+  'wf-qc-foot': { padding: '6px 10px', borderTop: '1px solid #e4e4e7', fontSize: '12px' },
+  'wf-qc-prev': { marginLeft: 'auto' },
+  'wf-qc-primary': { background: '#2563eb', color: '#fff', padding: '5px 10px' },
+  'wf-qc-selected': { background: '#eff6ff', color: '#1d4ed8', fontWeight: '600' },
+  'wf-qc-line': { width: '100%', gap: '12px', textAlign: 'left', padding: '8px', borderBottom: '1px solid #f4f4f5' },
+  'wf-qc-summary': { flex: '1', color: '#52525b', textAlign: 'right' },
+  'wf-qc-thin': { padding: '7px 10px', fontSize: '12px', gap: '3px' },
+  'wf-qc-compact': { flex: '0 1 auto', padding: '4px', gap: '4px' },
+};
+
+const quickCss = Object.entries(quickStyles).map(([name, style]) => {
+  const declarations = Object.entries(style).map(([prop, value]) =>
+    prop.replace(/[A-Z]/g, (letter) => '-' + letter.toLowerCase()) + ':' + value);
+  return '.' + name + '{' + declarations.join(';') + '}';
+}).join('\n');
+
 export const FALLBACK_STYLES = {
+  ...quickStyles,
   'wf-stage': {
     position: 'fixed', inset: '0', display: 'block', width: '100%', height: '100%',
     maxWidth: 'none', maxHeight: 'none', margin: '0', padding: '0', border: '0', outline: 'none',
@@ -380,6 +437,11 @@ export const FALLBACK_NARROW_STYLES = {
     maxWidth: 'calc(100vw - 8px)', overflowX: 'auto'
   },
   'wf-grip': { display: 'none' },
+  'wf-qc-symbol': { display: 'none' },
+  'wf-qc-toggle-word': { display: 'none' },
+  'wf-qc-toggle': { fontSize: '11px', gap: '0' },
+  'wf-seg': { minWidth: '0', flexShrink: '1', overflowX: 'auto' },
+  'wf-quick-choices': { bottom: '60px' },
   'wf-lbl': { display: 'none' },
   'wf-btn-label': { display: 'none' },
   'wf-cand-prefix': { display: 'none' },
@@ -459,6 +521,11 @@ export const ICON_PATHS = {
   undo: ['M9 14L4 9l5-5', 'M4 9h10.5a5.5 5.5 0 0 1 0 11H11'],
   eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'],
   arrowRight: ['M5 12h14', 'M13 6l6 6-6 6'],
+  'align-left': ['M2 4h20v16H2zM5 10h4v7H5z'],
+  'align-center': ['M2 4h20v16H2zM10 10h4v7h-4z'],
+  'align-right': ['M2 4h20v16H2zM15 10h4v7h-4z'],
+  chevronLeft: ['M15 5l-7 7 7 7'],
+  chevronDown: ['M5 9l7 7 7-7'],
   chevron: ['M9 18l6-6-6-6']
 };
 
@@ -840,6 +907,23 @@ export const OVERLAY_CSS = `
     box-shadow: 0 18px 42px rgba(9, 9, 11, 0.18), 0 2px 8px rgba(9, 9, 11, 0.08);
     pointer-events: auto;
   }
+
+  ${quickCss}
+  .wf-dock .wf-qc-open { background: #2563eb; color: white; }
+  .wf-dock .wf-seg { min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
+  .wf-seg .wf-cand-btn { flex-shrink: 0; }
+  .wf-qc-button:focus-visible { outline-offset: -2px; }
+  .wf-qc-button:hover:not(:disabled) { background: #f4f4f5; }
+  .wf-qc-view:hover:not(:disabled), .wf-qc-selected:hover:not(:disabled) { background: #dbeafe; }
+  .wf-qc-primary:hover:not(:disabled) { background: #1d4ed8; }
+  .wf-qc-button:disabled { opacity: .5; cursor: default; }
+  .wf-qc-tab.wf-qc-selected { box-shadow: inset 0 -2px #2563eb; border-radius: 5px 5px 0 0; }
+  .wf-qc-tab svg { color: #2563eb; flex-shrink: 0; }
+  .wf-qc-title small { background: #eff6ff; color: #1d4ed8; padding: 1px 6px; border-radius: 4px; }
+  .wf-qc-selected .wf-qc-mark { background: #2563eb; border-color: #2563eb; color: white; }
+  .wf-qc-line strong { max-width: 45%; }
+  .wf-quick-choices.is-thin { width: max-content; min-width: min(552px, calc(100vw - 24px)); }
+  .wf-qc-compact .wf-qc-label { max-width: 106px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* Quick List Popover above bottom capsule */
   .wf-list-popover {
@@ -2065,6 +2149,10 @@ export const OVERLAY_CSS = `
       max-width: calc(100vw - 8px);
       overflow-x: auto;
     }
+    .wf-qc-symbol, .wf-qc-toggle-word { display: none; }
+    .wf-quick-choices { bottom: 60px; }
+    .wf-qc-head { padding: 5px 6px; gap: 2px; }
+    .wf-qc-tab { max-width: 100%; }
     .wf-tool-btn .wf-lbl, .wf-cta-extra, .wf-grip { display: none; }
     .wf-cand-btn { padding: 0 5px; height: 26px; font-size: 11px; max-width: 72px; white-space: nowrap; }
     .wf-tool-btn { min-width: 25px; padding: 0 4px; height: 28px; gap: 3px; font-size: 11px; }
@@ -2075,4 +2163,5 @@ export const OVERLAY_CSS = `
     .wf-toast, .wf-toast.is-below-banner { bottom: 54px; }
     .wf-modal-head, .wf-modal-body, .wf-modal-foot { padding: 10px 12px; }
   }
+  .wf-toast.is-top { top: 16px; bottom: auto; overflow-wrap: anywhere; }
 `;

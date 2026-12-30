@@ -1,4 +1,4 @@
-import { createAnchorHighlighter, locateAnchorInDocument } from '../core/anchor.mjs';
+import { createAnchorHighlighter, locateAnchorInDocument, releaseAnchorSpace } from '../core/anchor.mjs';
 import { COMPARE_CHANNEL } from '../core/constants.mjs';
 import { createShadowMount, isEventInEditable, isImeEvent } from '../core/dom.mjs';
 import { installCompareNavGuard } from '../core/nav-guard.mjs';
@@ -53,6 +53,7 @@ export function bootCompareFrame(config) {
     clearToast();
     topLayer.setActiveState({ surfaceActive: true });
     postToHost('wf:clear-toast');
+    queueMicrotask(reportAggregateDirty);
   }
 
   function postToHost(type, extra) {
@@ -374,12 +375,15 @@ export function bootCompareFrame(config) {
     if (msg.type === 'wf:set-frame-active') {
       topLayer.setActiveState({ frameActive: msg.active === true });
       if (!msg.active) cancelAnchor();
+    } else if (msg.type === 'wf:release-anchor-space') {
+      cancelAnchor();
+      releaseAnchorSpace(document);
     } else if (msg.type === 'wf:locate-anchor') {
       const { requestId, anchor, deadline } = msg;
       if (typeof requestId !== 'string' || typeof anchor !== 'string' || !Number.isFinite(deadline)) return;
       anchorRequestId = requestId;
       const isStale = () => anchorRequestId !== requestId || Date.now() >= deadline || !isFrameActuallyVisible();
-      locateAnchorInDocument(document, window, host, anchor, isStale).then(({ found, visible, element }) => {
+      locateAnchorInDocument(document, window, host, anchor, isStale, { avoidBottomPx: msg.avoidBottomPx }).then(({ found, visible, element }) => {
         if (isStale()) return;
         highlightAnchor(element);
         postToHost('wf:locate-anchor-result', { requestId, anchor, found, visible });

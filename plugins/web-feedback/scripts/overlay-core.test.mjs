@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { normalizeBatch, renderMarkdown, validateStyleValue as serverValidateStyleValue } from '../commands/lib/schema.mjs';
-import { locateAnchorInDocument, normalizeAnchor } from '../overlay/src/core/anchor.mjs';
+import { locateAnchorInDocument, normalizeAnchor, releaseAnchorSpace } from '../overlay/src/core/anchor.mjs';
 import {
   buildChoiceAnswersPayload,
   choicesSignature,
@@ -27,7 +27,7 @@ import {
   describeMoveShort,
   isInvalidMovePair,
 } from '../overlay/src/core/move-intent.mjs';
-import { applyStageMode, resolveStageMode } from '../overlay/src/core/top-layer.mjs';
+import { applyStageMode, inertControlAt, resolveStageMode } from '../overlay/src/core/top-layer.mjs';
 import { classifyLinkNavigation } from '../overlay/src/core/nav-guard.mjs';
 import {
   applyTextOverrideSafe,
@@ -97,6 +97,31 @@ test('stage transitions never overlap native modes and hiding releases the top l
   assert.equal(showing, true);
   applyStageMode(stage, 'popover', { visible: false });
   assert.equal(showing, false);
+});
+
+test('inert overlay hit testing clips scrolled tabs and options before routing dialog clicks', (t) => {
+  const previous = globalThis.getComputedStyle;
+  t.after(() => {
+    if (previous) globalThis.getComputedStyle = previous;
+    else delete globalThis.getComputedStyle;
+  });
+  globalThis.getComputedStyle = (el) => el.style;
+  const stage = { querySelectorAll: (selector) => selector === '.wf-quick-choices button' ? controls : [] };
+  const box = (parentElement, left, top, width, height, overflow = {}) => ({
+    parentElement, style: { visibility: 'visible', overflowX: 'visible', overflowY: 'visible', ...overflow },
+    getBoundingClientRect: () => ({ left, top, right: left + width, bottom: top + height, width, height }),
+  });
+  const tabs = box(stage, 0, 100, 100, 30, { overflowX: 'auto' });
+  const body = box(stage, 0, 130, 200, 100, { overflowY: 'scroll' });
+  const row = box(body, 0, 50, 200, 30);
+  const controls = [
+    box(tabs, 80, 100, 70, 30), box(stage, 110, 100, 40, 30),
+    box(row, 0, 50, 150, 30), box(body, 0, 220, 150, 40), box(stage, 0, 230, 150, 30),
+  ];
+  const names = ['tab', 'collapse', 'hidden option', 'option', 'next'];
+  const hit = (clientX, clientY) => names[controls.indexOf(inertControlAt(stage, { clientX, clientY }))] ?? 'page';
+  assert.deepEqual([hit(90, 110), hit(120, 110), hit(50, 60), hit(50, 225), hit(50, 240)],
+    ['tab', 'collapse', 'page', 'option', 'next']);
 });
 
 function createMemoryStorage() {
@@ -882,5 +907,96 @@ test('Markdown annotates each selected option once in declared candidate order o
   const expected = '布局：双栏（方案 A） \\+ 共用（方案 B / 方案 A） \\+ 方案 A · 窄栏 \\+ 方案 B / 方案 A · 共享 \\+ 方案 A / B · 共享';
   for (const md of [buildOfflineMarkdown(batch), renderMarkdown(normalizeBatch(batch).batch)]) {
     assert.ok(md.split('\n').some((line) => line.endsWith(expected)), md);
+  }
+});
+
+test('quick choices track only visible answers, restore conditional summaries and recover focus', async () => {
+  const { buildQuickChoiceSteps, countQuickChoiceProgress, resolveQuickChoiceStepKey } = await import('../overlay/src/core/choices.mjs');
+  const candidates = [{ id: 'A', label: '甲' }, { id: 'B', label: '乙' }];
+  const options = [{ id: 'x', label: '紧凑' }, { id: 'y', label: '宽松' }];
+  const choices = normalizeClientChoices([
+    { id: 'density', label: '密度', whenCandidate: 'A', options },
+    { id: 'layout', label: '布局', options },
+  ], candidates);
+  const choiceDraftsByDim = toggleDimensionChoice({}, choices[0], 'preferred', 'x');
+  const stepsFor = (preference) => buildQuickChoiceSteps({ isMulti: true, candidates, choices, preference, choiceDraftsByDim });
+  const preferred = stepsFor({ status: 'preferred', mode: 'single', candidateIds: ['A'] });
+  assert.deepEqual(preferred.map((s) => s.key), ['__pref__', 'density', 'layout']);
+  assert.equal(resolveQuickChoiceStepKey(preferred, 'density'), 'density');
+  assert.match(preferred[0].summary, /方案 A/);
+  assert.equal(preferred[1].summary, '紧凑');
+  assert.deepEqual(countQuickChoiceProgress(preferred), { answered: 2, total: 3 });
+  const hidden = stepsFor({ status: 'deferred' });
+  assert.equal(resolveQuickChoiceStepKey(hidden, 'density'), '__pref__');
+  assert.deepEqual(hidden.map((s) => s.summary), ['暂不选', '未选']);
+  assert.equal(hidden[1].index, 1);
+  assert.deepEqual(countQuickChoiceProgress(hidden), { answered: 1, total: 2 });
+  assert.deepEqual(stepsFor({ status: 'preferred', mode: 'single', candidateIds: ['A'] }), preferred);
+  const single = buildQuickChoiceSteps({ isMulti: false, choices: choices.slice(1), preference: null, choiceDraftsByDim });
+  assert.equal(resolveQuickChoiceStepKey(single, null), 'layout');
+  assert.equal(resolveQuickChoiceStepKey([], null), null);
+  assert.deepEqual(countQuickChoiceProgress(single), { answered: 0, total: 1 });
+  const deferred = buildQuickChoiceSteps({
+    isMulti: false, choices: choices.slice(1), preference: null, choiceDraftsByDim: { layout: { status: 'deferred' } },
+  });
+  assert.equal(deferred[0].summary, '暂不选');
+  const collision = buildQuickChoiceSteps({
+    isMulti: true, candidates, choices: [{ ...choices[1], id: '__pref__' }], preference: { status: 'none_fit' }, choiceDraftsByDim,
+  });
+  assert.notEqual(collision[0].key, collision[1].key);
+  assert.equal(collision[0].summary, '都不合适');
+});
+
+test('quick choices yield to tools, editors, guard and other surfaces without losing open intent', async () => {
+  const { shouldRenderQuickChoicesSurface } = await import('../overlay/src/core/choices.mjs');
+  const open = { visible: true, hasQuickChoices: true, quickChoicesOpen: true, tool: 'browse' };
+  assert.equal(shouldRenderQuickChoicesSurface(open), true);
+  for (const [key, value] of Object.entries({
+    visible: false, hasQuickChoices: false, quickChoicesOpen: false, tool: 'area', listOpen: true,
+    summaryOpen: true, dirtyGuardOpen: true, composerOpen: true, moveCardOpen: true,
+  })) {
+    assert.equal(shouldRenderQuickChoicesSurface({ ...open, [key]: value }), false, key);
+  }
+});
+
+test('anchors use native centering without a card and center above a visible card', async () => {
+  let scroll;
+  const el = {
+    getBoundingClientRect: () => ({ width: 100, height: 80, top: 920 }),
+    scrollIntoView: (opts) => { scroll = opts; },
+  };
+  const doc = { querySelectorAll: () => [], getElementById: () => el, scrollingElement: { scrollHeight: 2000 } };
+  const win = {
+    innerHeight: 800, scrollY: 100, getComputedStyle: () => ({ visibility: 'visible' }),
+    scrollTo: (opts) => { scroll = opts; },
+  };
+  await locateAnchorInDocument(doc, win, null, 'target');
+  assert.equal(scroll.block, 'center');
+  await locateAnchorInDocument(doc, win, null, 'target', undefined, { avoidBottomPx: 300 });
+  assert.equal(scroll.top, 810);
+  assert.equal(scroll.behavior, 'smooth');
+  el.parentElement = { scrollHeight: 900, clientHeight: 200 };
+  win.getComputedStyle = () => ({ visibility: 'visible', overflowY: 'auto' });
+  await locateAnchorInDocument(doc, win, null, 'target', undefined, { avoidBottomPx: 300 });
+  assert.equal(scroll.block, 'start');
+});
+
+test('releasing extra scroll space removes the bottom anchor tail and permits a fresh lookup', async () => {
+  const children = new Set();
+  const doc = {
+    querySelectorAll: () => [],
+    getElementById: () => ({ getBoundingClientRect: () => ({ top: 950, height: 50, width: 100 }) }),
+    scrollingElement: { scrollHeight: 1000 },
+    documentElement: { appendChild: (el) => children.add(el) },
+    createElement: () => ({
+      style: {}, setAttribute() {}, get isConnected() { return children.has(this); }, remove() { children.delete(this); },
+    }),
+  };
+  const win = { innerHeight: 800, scrollY: 0, scrollTo() {}, getComputedStyle: () => ({ visibility: 'visible' }) };
+  for (let i = 0; i < 2; i++) {
+    await locateAnchorInDocument(doc, win, null, '#end', undefined, { avoidBottomPx: 300 });
+    assert.equal(children.size, 1);
+    releaseAnchorSpace(doc);
+    assert.equal(children.size, 0);
   }
 });

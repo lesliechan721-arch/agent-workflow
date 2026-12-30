@@ -328,8 +328,10 @@ async function checkTopLayer(session, workDir, compare) {
   await check("__wf.getState().tool === 'move-pick-dest' && dialog.open && !stage.matches(':modal')");
   await click('#other', 'doc');
   await check("root.querySelector('.wf-move-card') && stage.matches(':modal')");
+  if (compare) await check("!host.querySelector('[data-wf-quick-choices]')");
   await escape();
   await check("dialog.open && !root.querySelector('.wf-move-card') && !stage.matches(':modal')");
+  if (compare) await check("host.querySelector('[data-wf-quick-choices]')");
   await page("dialog.append(menu); menu.showPopover()");
   await tool('element');
   await check("menu.matches(':popover-open') && dialog.open && __wf.getState().tool === 'element'");
@@ -469,6 +471,280 @@ async function checkLegacyStage(session) {
     'none', 'none', 'rgba(0, 0, 0, 0)', true, true]);
 }
 
+async function checkQuickChoices(session, workDir) {
+  const input = join(workDir, 'quick.html');
+  const choices = join(workDir, 'quick.json');
+  await writeFile(input, `<!doctype html><meta charset="utf-8"><button id="page">Page</button>
+    <dialog><button onclick="this.textContent='clicked'">Dialog</button></dialog>
+    <style>#late:not(:target){display:none}</style>
+    <div style="height:1500px"></div><div id="late">Late</div><div id="end" style="height:48px">End</div>`);
+  const pair = ['--candidate', `A:横向=${input}`, '--candidate', `B:纵向=${input}`];
+  const load = async (name, args) => {
+    const output = join(workDir, name + '.html');
+    const pack = await runCliJson(['pack', ...args, '--out', output]);
+    assert.equal(pack.code, 0, pack.stdout);
+    await ab(session, ['open', pathToFileURL(output).href]);
+  };
+  const page = (body) => abEval(session, `(async () => {
+    const root = document.getElementById('wf-overlay-host').shadowRoot;
+    const $ = selector => root.querySelector(selector);
+    const click = selector => $(selector).click();
+    const pressed = selector => $(selector)?.getAttribute('aria-pressed');
+    const state = () => __wf.getState();
+    const card = () => $('[data-wf-quick-choices="1"]');
+    const progress = () => $('[data-wf-choices-toggle]').textContent.trim();
+    const esc = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    const wait = async predicate => {
+      const end = performance.now() + 2500;
+      while (!predicate() && performance.now() < end) await new Promise(requestAnimationFrame);
+      if (!predicate()) throw Error('quick choices timed out: ' + predicate);
+    };
+    ${body}
+  })()`);
+  await load('quick-plain', ['--input', input]);
+  assert.equal(await page("return !!(card() || $('[data-wf-choices-toggle]'))"), false);
+  await ab(session, ['set', 'viewport', '1440', '900']);
+  const options = [{ id: 'end', label: '底栏', anchor: '#end' }, { id: 'missing', label: '缺失', anchor: 'missing' }];
+  const late = { id: 'late', label: '延迟显示', anchor: '#late' };
+  await writeFile(choices, JSON.stringify([
+    { id: 'layout', label: '布局', options: [{ ...options[0], candidateIds: ['A', 'B'] }, options[1], late] },
+    { id: 'details', label: '细节', whenCandidate: 'A', mode: 'multi', options },
+  ]));
+  await load('quick-compare', [...pair, '--choices', choices]);
+  assert.deepEqual(await page(`
+    const initial = [!!card(), progress(), state().quickChoicesStepKey];
+    click('[data-wf-quick-next]');
+    click('[data-wf-quick-prev]');
+    click('[data-wf-quick-collapse]');
+    if (card()) throw Error('collapse did not hide the quick choices card');
+    click('[data-wf-choices-toggle]');
+    click('[data-wf-quick-pref="A"]');
+    click('[data-wf-quick-next]');
+    click('[data-wf-quick-option="end"]');
+    click('[data-wf-quick-view="B"]');
+    const win = frames[1];
+    const target = win.document.getElementById('end');
+    const box = win.document.getElementById('wf-overlay-host').shadowRoot.querySelector('.wf-hover-box');
+    await wait(() => card() && !box.hidden && target.getBoundingClientRect().bottom < card().getBoundingClientRect().top
+      && Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) < 4 && !$('.wf-toast').hidden);
+    const toast = $('.wf-toast');
+    const aligned = toast.getBoundingClientRect().bottom < 100 && target.getBoundingClientRect().top > 0;
+    click('[data-wf-quick-view=""]');
+    await wait(() => toast.textContent.includes('未在当前视图找到锚点'));
+    return [...initial, progress(), state().activeCandidateId, aligned, !!card(), toast.classList.contains('is-top')];
+  `), [true, '选择 0/2', '__pref__', '选择 2/3', 'B', true, true, true]);
+  assert.deepEqual(await page(`
+    click('[data-wf-quick-step="details"]');
+    click('[data-wf-quick-neutral="deferred"]');
+    click('[data-wf-quick-overview]');
+    const overview = [...root.querySelectorAll('[data-wf-quick-jump]')].map(b => b.textContent);
+    click('[data-wf-quick-jump="details"]');
+    click('[data-wf-summary-btn]');
+    const modal = [!card(), pressed('[data-wf-pref-cand="A"]'), pressed('[data-wf-choice-opt="layout:end"]'),
+      pressed('[data-wf-choice-neutral="details:deferred"]'), $('[data-wf-choices-count]').textContent];
+    click('[data-wf-pref-cand="B"]');
+    click('[data-wf-choice-opt="layout:end"]');
+    const reduced = progress();
+    esc();
+    const fallback = [state().quickChoicesStepKey, !!$('[data-wf-quick-step="details"]'), pressed('[data-wf-quick-pref="B"]')];
+    click('[data-wf-quick-pref="A"]');
+    click('[data-wf-quick-step="details"]');
+    return [overview.map((text,i) => text.includes(['方案 A', '底栏', '暂不选'][i])), modal, reduced, fallback,
+      pressed('[data-wf-quick-neutral="deferred"]'), progress()];
+  `), [[true, true, true], [true, 'true', 'true', 'true', '已选 2 / 2'], '选择 1/2', ['__pref__', false, 'true'], 'true', '选择 2/3']);
+  await ab(session, ['reload']);
+  assert.deepEqual(await page(`
+    const restored = progress();
+    const positions = ['left','right','center'].map(side => {
+      click('[data-wf-quick-align="' + side + '"]');
+      const r = card().getBoundingClientRect();
+      return side === 'left' ? r.left < 25 : side === 'right' ? r.right > innerWidth - 25 : Math.abs(r.left + r.right - innerWidth) < 2;
+    });
+    click('[data-wf-list-toggle]');
+    const list = state().listOpen && !card();
+    click('[data-wf-choices-toggle]');
+    const back = !state().listOpen && !!card();
+    const tools = ['element','area','text','move','page'].map(tool => {
+      click('[data-wf-tool="' + tool + '"]');
+      const hidden = !card();
+      esc();
+      return hidden && !!card() && state().tool === 'browse';
+    });
+    click('[data-wf-summary-btn]');
+    esc();
+    const afterSummary = !!card();
+    click('[data-wf-tool="page"]');
+    const input = $('.wf-composer-popover textarea');
+    input.value = 'unsaved';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    click('[data-wf-summary-btn]');
+    const guarded = state().dirtyGuardOpen && !card();
+    esc();
+    const editor = !state().dirtyGuardOpen && !card() && state().composerOpen;
+    esc();
+    const restoredAfterEditor = !!card();
+    esc();
+    const collapsed = !card();
+    click('[data-wf-list-toggle]');
+    esc();
+    return [restored, positions, list, back, tools, afterSummary, guarded && editor && restoredAfterEditor && collapsed && !state().listOpen && !card()];
+  `), ['选择 2/3', [true, true, true], true, true, [true, true, true, true, true], true, true]);
+  await ab(session, ['set', 'viewport', '860', '900']);
+  await ab(session, ['reload']);
+  assert.equal(await page("return !card() && !!$('[data-wf-choices-toggle]')"), true);
+  await ab(session, ['set', 'viewport', '390', '844']);
+  await ab(session, ['reload']);
+  const fits = { overflow: 0, visible: ['方案 A', '方案 B'] };
+  const narrow = await page(`
+    const measure = () => {
+      const seg = $('.wf-seg');
+      const bounds = seg.getBoundingClientRect();
+      const visible = [...seg.querySelectorAll('.wf-cand-btn')].filter(button => {
+        const r = button.getBoundingClientRect();
+        return r.width > 0 && r.left >= bounds.left && r.right <= bounds.right && button.scrollWidth <= button.clientWidth;
+      }).map(button => button.textContent);
+      return { overflow: seg.scrollWidth - seg.clientWidth, visible };
+    };
+    const collapsed = !card() && measure();
+    click('[data-wf-choices-toggle]');
+    click('[data-wf-quick-step="layout"]');
+    const expanded = !!card() && measure();
+    const clipped = [...root.querySelectorAll('.wf-dock, .wf-quick-choices, .wf-qc-row')]
+      .filter(el => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > innerWidth || el.getBoundingClientRect().left < 0)
+      .map(el => el.className);
+    return { collapsed, expanded, clipped };
+  `);
+  assert.deepEqual(narrow, { collapsed: fits, expanded: fits, clipped: [] });
+  logStep('390×844 switcher', JSON.stringify(narrow));
+  // Let the real :target lookup run past its deferred animation frame after dismissal.
+  const checkCancelled = async (win, dismiss) => assert.equal(await page(`
+    const win = ${win};
+    const doc = win.document;
+    win.location.hash = '';
+    const height = doc.scrollingElement.scrollHeight;
+    $('[data-wf-quick-option="late"]').parentElement.querySelector('[data-wf-quick-view]').click();
+    click('${dismiss}');
+    await wait(() => win.location.hash === '#late');
+    await new Promise(resolve => win.setTimeout(() => win.requestAnimationFrame(resolve), 0));
+    return doc.scrollingElement.scrollHeight === height + doc.getElementById('late').offsetHeight
+      && doc.getElementById('wf-overlay-host').shadowRoot.querySelector('.wf-hover-box').hidden;
+  `), true, win + ' must release pending anchor space on ' + dismiss);
+  await checkCancelled('frames[0]', '[data-wf-quick-collapse]');
+  await ab(session, ['set', 'viewport', '1440', '900']);
+  for (const mode of ['single', 'multi']) {
+    await load('quick-' + mode, [...pair, '--selection-mode', mode]);
+    assert.deepEqual(await page(`
+      const beforeUnloadBlocked = () => {
+        const ev = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      };
+      const thin = card().classList.contains('is-thin') && card().offsetHeight < 60;
+      const beforeInitial = beforeUnloadBlocked();
+      click('[data-wf-quick-pref="A"]');
+      const beforePreferred = beforeUnloadBlocked();
+      click('[data-wf-quick-pref="B"]');
+      const ids = state().preference.candidateIds;
+      click('[data-wf-quick-neutral="none_fit"]');
+      const beforeNeutral = beforeUnloadBlocked();
+      const neutral = [state().preference.status, progress()];
+      click('[data-wf-quick-neutral="none_fit"]');
+      const beforeCleared = beforeUnloadBlocked();
+      return [thin, ids, neutral, progress(), [beforeInitial, beforePreferred, beforeNeutral, beforeCleared]];
+    `), [true, mode === 'multi' ? ['A', 'B'] : ['B'], ['none_fit', '选择 1/1'], '选择 0/1', [false, true, true, false]]);
+    if (mode === 'single') {
+      const targetPt = await page(`
+        click('[data-wf-tool="element"]');
+        const r = frames[0].document.getElementById('page').getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2].map(Math.round);
+      `);
+      await ab(session, ['mouse', 'move', ...targetPt.map(String)]);
+      await ab(session, ['mouse', 'down', 'left']);
+      await ab(session, ['mouse', 'up', 'left']);
+      assert.deepEqual(await page(`
+        await wait(() => !!frames[0].document.getElementById('wf-overlay-host')?.shadowRoot?.querySelector('.wf-composer-popover textarea'));
+        const ta = frames[0].document.getElementById('wf-overlay-host').shadowRoot.querySelector('.wf-composer-popover textarea');
+        ta.value = 'unsaved frame draft';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        await wait(() => state().hasDirtyDraft);
+        const oldDoc = frames[0].document;
+        const frameEl = document.querySelector('iframe.wf-candidate-frame[data-candidate-id="A"]');
+        frameEl.srcdoc = frameEl.srcdoc;
+        await wait(() => frames[0].document !== oldDoc && !!frames[0].document.getElementById('wf-overlay-host')?.shadowRoot?.querySelector('.wf-stage'));
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const dirtyAfterReload = state().hasDirtyDraft;
+        click('[data-wf-summary-btn]');
+        return { dirtyAfterReload, summaryOpen: state().summaryOpen, dirtyGuardOpen: state().dirtyGuardOpen };
+      `), { dirtyAfterReload: false, summaryOpen: true, dirtyGuardOpen: false });
+    }
+  }
+  await writeFile(choices, JSON.stringify([{ id: 'single', label: '单页', options: [...options, late] }]));
+  await load('quick-dialog', ['--input', input, '--choices', choices]);
+  assert.equal(await page(`
+    const views = () => root.querySelectorAll('[data-wf-quick-view]');
+    views()[1].focus();
+    views()[1].click();
+    return root.activeElement === views()[1];
+  `), true, 'the second locate button must retain focus');
+  const point = await page(`
+    document.querySelector('dialog').showModal();
+    await new Promise(requestAnimationFrame);
+    const rect = $('[data-wf-quick-option="end"]').getBoundingClientRect();
+    return [rect.left + rect.width / 2, rect.top + rect.height / 2].map(Math.round);
+  `);
+  await ab(session, ['mouse', 'move', ...point.map(String)]);
+  await ab(session, ['mouse', 'down', 'left']);
+  await ab(session, ['mouse', 'up', 'left']);
+  assert.deepEqual(await page(`
+    const active = !!document.querySelector('dialog:modal') && !$('.wf-stage:modal');
+    document.querySelector('dialog').close();
+    click('[data-wf-quick-view]');
+    await wait(() => document.getElementById('end').getBoundingClientRect().bottom < card().getBoundingClientRect().top);
+    return [active, progress(), !!$('[data-wf-quick-pref]'), state().quickChoicesStepKey, $('[data-wf-quick-view]').textContent];
+  `), [true, '选择 1/1', false, 'single', '定位查看 ↗']);
+  await load('quick-summary', ['--input', input, '--choices', choices]);
+  assert.equal(await page(`
+    click('[data-wf-summary-btn]');
+    click('.wf-dim-view-btn');
+    const target = document.getElementById('end');
+    const box = $('.wf-hover-box');
+    await wait(() => card() && !box.hidden && target.getBoundingClientRect().bottom < card().getBoundingClientRect().top
+      && Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) < 4);
+    return !state().summaryOpen && target.getBoundingClientRect().top > 0;
+  `), true, 'summary must locate #end above the restored card');
+  await load('quick-cancel', ['--input', input, '--choices', choices]);
+  await checkCancelled('window', '[data-wf-quick-collapse]');
+  await page("click('[data-wf-choices-toggle]')");
+  await checkCancelled('window', '[data-wf-list-toggle]');
+  await writeFile(choices, JSON.stringify(Array.from({ length: 8 }, (_, i) => ({
+    id: 'step' + i, label: '需要仔细对比的布局维度' + i, options,
+  }))));
+  await load('quick-overflow', ['--input', input, '--choices', choices]);
+  const collapse = await page(`
+    document.querySelector('dialog').showModal();
+    await new Promise(requestAnimationFrame);
+    const tabs = $('.wf-qc-tabs');
+    const r = $('[data-wf-quick-collapse]').getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2);
+    const y = Math.round(r.top + r.height / 2);
+    const overlaps = [...tabs.children].some(tab => {
+      const rect = tab.getBoundingClientRect();
+      return rect.left <= x && x < rect.right && rect.top <= y && y < rect.bottom;
+    });
+    if (tabs.scrollWidth <= tabs.clientWidth || !overlaps) throw Error('expected a clipped tab at the collapse button');
+    return [x, y];
+  `);
+  await ab(session, ['mouse', 'move', ...collapse.map(String)]);
+  await ab(session, ['mouse', 'down', 'left']);
+  await ab(session, ['mouse', 'up', 'left']);
+  assert.equal(await page("return !!document.querySelector('dialog:modal') && !card() && state().quickChoicesStepKey === 'step0'"),
+    true, 'a clipped tab must not intercept collapse over a native dialog');
+  assert.deepEqual(await abErrors(session), []);
+  assert.deepEqual(await abConsoleErrors(session), []);
+  await ab(session, ['close']);
+  logStep('Quick choices', 'desktop, conditional drafts, summary sync, overview, alignment, tools, Esc, 860/390px, thin bars, native modal, bottom anchors');
+}
+
 async function checkStandaloneAnchors(session, workDir) {
   const input = join(workDir, 'legacy.html');
   const output = join(workDir, 'legacy-packed.html');
@@ -484,10 +760,28 @@ async function checkStandaloneAnchors(session, workDir) {
   assert.equal(pack.code, 0, pack.stdout);
   await ab(session, ['open', pathToFileURL(output).href]);
   await ab(session, ['set', 'viewport', '390', '844']);
+  await ab(session, ['reload']);
   await checkLegacyStage(session);
+  assert.deepEqual(await abEval(session, `(async () => {
+    const root = document.getElementById('wf-overlay-host').shadowRoot;
+    const collapsed = !root.querySelector('[data-wf-quick-choices]');
+    const toggle = root.querySelector('[data-wf-choices-toggle]');
+    const compact = toggle.innerText.trim() === '0/1' && toggle.getAttribute('aria-label') === '选择 0/1';
+    toggle.click();
+    const panel = root.querySelector('[data-wf-quick-choices]');
+    const rect = panel.getBoundingClientRect();
+    const overflow = [...root.querySelectorAll('.wf-quick-choices, .wf-qc-row, .wf-dock')]
+      .filter(el => el.scrollWidth > el.clientWidth).map(el => el.className);
+    root.querySelectorAll('[data-wf-quick-view]')[1].click();
+    await new Promise(requestAnimationFrame);
+    const toast = root.querySelector('.wf-toast');
+    return [collapsed, compact, rect.left >= 0 && rect.right <= innerWidth && rect.bottom < innerHeight,
+      overflow, !toast.hidden && toast.getBoundingClientRect().bottom < 100];
+  })()`), [true, true, true, [], true]);
   const result = await abEval(session, `(async () => {
     const root = document.getElementById('wf-overlay-host').shadowRoot;
     const open = () => root.querySelector('[data-wf-summary-btn]').click();
+    root.querySelector('[data-wf-quick-collapse]').click();
     open();
     const overflow = [...root.querySelectorAll('.wf-modal, .wf-modal-columns, .wf-modal-foot, .wf-dim-opt-row')]
       .filter(el => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > innerWidth).map(el => el.className);
@@ -498,18 +792,21 @@ async function checkStandaloneAnchors(session, workDir) {
     const box = root.querySelector('.wf-hover-box');
     const target = document.getElementById('tab');
     const deadline = performance.now() + 2500;
-    while (performance.now() < deadline && (box.hidden || Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) > 4
-      || Math.abs(target.getBoundingClientRect().top + target.offsetHeight / 2 - innerHeight / 2) > 4)) {
+    const aligned = () => scrollY > 0 && !box.hidden && Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) < 4
+      && Math.abs(target.getBoundingClientRect().top + target.offsetHeight / 2 - innerHeight / 2) < 4;
+    while (performance.now() < deadline && !aligned()) {
       await new Promise(resolve => requestAnimationFrame(resolve));
     }
     const toast = root.querySelector('.wf-toast').textContent;
-    const aligned = scrollY > 0 && !box.hidden && Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) < 4;
+    if (!aligned()) throw Error('Expected centered #tab: ' + JSON.stringify({
+      scrollY, innerHeight, hidden: box.hidden, box: box.getBoundingClientRect(), target: target.getBoundingClientRect(),
+    }));
     open();
     root.querySelectorAll('.wf-dim-view-btn')[1].click();
     await new Promise(resolve => setTimeout(resolve, 0));
-    return { overflow, label, toast, aligned, hash: location.hash, missing: root.querySelector('.wf-toast').textContent };
+    return { overflow, label, toast, hash: location.hash, missing: root.querySelector('.wf-toast').textContent };
   })()`);
-  assert.deepEqual(result, { overflow: [], label: '定位查看 ↗', toast: '已定位到 #tab', aligned: true, hash: '#tab',
+  assert.deepEqual(result, { overflow: [], label: '定位查看 ↗', toast: '已定位到 #tab', hash: '#tab',
     missing: '未在当前视图找到锚点「missing」，可能位于其他页签或弹窗内' });
   // A short, vertically centered modal can shift when a pairing error makes the footer taller.
   const [x, y] = await abEval(session, `(() => {
@@ -642,6 +939,7 @@ async function checkChoiceNavigation(session, workDir) {
       input.dispatchEvent(new Event('input', { bubbles: true }));
       button('连接').click();
     };
+    $('[data-wf-quick-collapse]')?.click();
     open();
     pair(23456);
     button('连接').click();
@@ -852,6 +1150,35 @@ async function checkChoiceNavigation(session, workDir) {
     assert.deepEqual(result, action === 'switch' ? [['detail'], false] : [[], true], 'stale Hash recheck after ' + action);
     if (action === 'tool') await page("$('[data-wf-tool=element]').click()");
   }
+  assert.deepEqual(await page(`
+    if (!state().summaryOpen) open();
+    pair(23459); await pending.shift()(true);
+    close();
+    $('[data-wf-choices-toggle][aria-expanded="false"]')?.click();
+    $('[data-wf-quick-step="d"]').click();
+    const progress = () => $('[data-wf-choices-toggle]').textContent;
+    const before = progress();
+    const drafts = () => {
+      const { preference, choiceAnswers } = __wf.exportRaw();
+      return JSON.stringify([preference, choiceAnswers]);
+    };
+    const original = drafts();
+    open(); await pending.shift()(true);
+    $('[data-wf-submit-btn]').click();
+    close();
+    const controls = [...root.querySelectorAll('[data-wf-quick-option], [data-wf-quick-view], [data-wf-quick-neutral]')];
+    const disabled = controls.length > 0 && controls.every(el => el.disabled);
+    await finishSubmit(500); await tick();
+    const preserved = progress() === before && drafts() === original && state().quickChoicesStepKey === 'd'
+      && !$('[data-wf-quick-option]').disabled;
+    open(); await pending.shift()(true);
+    $('[data-wf-submit-btn]').click();
+    await finishSubmit(201); await tick();
+    const cleared = [progress(), state().quickChoicesStepKey, state().preference.status, state().choiceAnswerCount];
+    await pending.shift()(true);
+    return [disabled, preserved, cleared];
+  `), [true, true, ['选择 0/2', '__pref__', 'unanswered', 0]]);
+  logStep('Quick delivery', 'disabled during POST, drafts kept after HTTP 500, cleared after HTTP 201');
   assert.deepEqual(await abErrors(session), []);
   assert.deepEqual(await abConsoleErrors(session), []);
   await ab(session, ['close']);
@@ -898,6 +1225,7 @@ async function main() {
   try {
     await mkdir(downloads);
     process.env.AGENT_BROWSER_DOWNLOAD_PATH = downloads;
+    await checkQuickChoices(newSession('quick'), workDir);
     await checkStandaloneAnchors(newSession('anchor-single'), workDir);
     await checkChoiceNavigation(newSession('anchors'), workDir);
     await checkTopLayer(newSession('layer'), workDir, false);
@@ -1017,6 +1345,7 @@ async function main() {
     assert.equal(cspPageErrors.length, 0, `Strict CSP page errors: ${JSON.stringify(cspPageErrors)}`);
     assert.equal(cspConsoleErrors.length, 0, `Strict CSP console errors: ${JSON.stringify(cspConsoleErrors)}`);
     assert.equal(cspCheck.mounted, true);
+    assert.equal(await abEval(sCsp, "!!document.getElementById('wf-overlay-host').shadowRoot.querySelector('[data-wf-choices-toggle], [data-wf-quick-choices]')"), false);
     assert.equal(cspCheck.hasDock, true);
     assert.equal(cspCheck.candSwitch, 0, 'single-page mode must hide candidate switcher');
     assert.equal(cspCheck.prefSection, 0, 'single-page mode must hide preference chips');
@@ -2351,6 +2680,7 @@ async function main() {
       } };
     })()`);
     await ab(extension, ['eval', '--stdin'], { stdin: overlaySource });
+    assert.equal(await abEval(extension, "!!document.getElementById('wf-overlay-host').shadowRoot.querySelector('[data-wf-choices-toggle], [data-wf-quick-choices]')"), false);
     assert.deepEqual(await abEval(extension, `(async () => {
       const root = document.getElementById('wf-overlay-host').shadowRoot;
       const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -4266,8 +4596,11 @@ async function main() {
         receiverErrors.push(error);
       }
     }
-    // Close all agent-browser sessions created by this smoke script
+    // A second close on an already stopped session can launch another daemon.
+    // Keep every name for the final leak assertion, including early closes.
+    const running = await runProcess('agent-browser', ['session', 'list']);
     for (const s of sessions) {
+      if (running.code === 0 && !running.stdout.includes(s)) continue;
       try {
         await runProcess('agent-browser', ['--session', s, 'close'], { timeout: 10_000 });
       } catch {
