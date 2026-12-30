@@ -1,4 +1,5 @@
 import { normalizeAnchor } from './anchor.mjs';
+import { formatCandidateDisplay } from './utils.mjs';
 
 export function getOptionCandidateIds(opt) {
   return opt.candidateIds ?? (opt.candidateId == null ? [] : [opt.candidateId]);
@@ -195,4 +196,49 @@ export function hasAnyChoiceDraft(draftsByDim) {
     const entry = draftsByDim[key];
     return Boolean(entry && entry.status && entry.status !== 'unanswered');
   });
+}
+
+export const PREFERENCE_STEP_KEY = '__pref__';
+
+function describeAnswer(status, labels) {
+  if (status === 'deferred') return '暂不选';
+  if (status === 'none_fit') return '都不合适';
+  return labels.join('、') || '未选';
+}
+
+export function buildQuickChoiceSteps({ isMulti, candidates, choices, preference, choiceDraftsByDim }) {
+  const steps = [];
+  if (isMulti) {
+    const labels = preference.candidateIds?.map((id) => formatCandidateDisplay(id, candidates)) ?? [];
+    steps.push({
+      key: PREFERENCE_STEP_KEY, kind: 'preference', shortLabel: '偏好', title: '候选偏好',
+      answered: preference.status !== 'unanswered', summary: describeAnswer(preference.status, labels),
+    });
+  }
+  for (const [i, dim] of getVisibleDimensions(choices, preference).entries()) {
+    const draft = getDictEntry(choiceDraftsByDim, dim.id);
+    const labels = dim.options.filter((opt) => draft?.optionIds?.includes(opt.id)).map((opt) => opt.label);
+    // Dimension IDs are user-defined. Escape the reserved prefix without changing draft keys.
+    const key = isMulti && dim.id.startsWith(PREFERENCE_STEP_KEY) ? PREFERENCE_STEP_KEY + dim.id : dim.id;
+    steps.push({
+      key, kind: 'dimension', index: i + 1, dim,
+      answered: Boolean(draft && draft.status !== 'unanswered'), summary: describeAnswer(draft?.status, labels),
+    });
+  }
+  return steps;
+}
+
+export function resolveQuickChoiceStepKey(steps, currentKey) {
+  return steps.some((step) => step.key === currentKey) ? currentKey : steps[0]?.key ?? null;
+}
+
+export function countQuickChoiceProgress(steps) {
+  return { answered: steps.filter((step) => step.answered).length, total: steps.length };
+}
+
+export function shouldRenderQuickChoicesSurface({
+  visible, hasQuickChoices, quickChoicesOpen, listOpen, summaryOpen, dirtyGuardOpen, tool, composerOpen, moveCardOpen,
+}) {
+  return visible && hasQuickChoices && quickChoicesOpen && !listOpen && !summaryOpen
+    && !dirtyGuardOpen && tool === 'browse' && !composerOpen && !moveCardOpen;
 }

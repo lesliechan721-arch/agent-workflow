@@ -71,16 +71,27 @@
     if ((!visible || raise) && stage.matches(":popover-open")) stage.hidePopover();
     if (visible && !stage.matches(":popover-open")) stage.showPopover();
   }
-  var CONTROLS = [".wf-contrast-bar button", ".wf-dock button", ".wf-mode-banner button", ".wf-rescue-btn", ".wf-pin"];
+  var CONTROLS = [".wf-contrast-bar button", ".wf-dock button", ".wf-quick-choices button", ".wf-mode-banner button", ".wf-rescue-btn", ".wf-pin"];
   var CONTROL_SELECTOR = CONTROLS.join(",");
-  function containsPoint(el, event) {
+  var CLIPS_OVERFLOW = /^(auto|scroll|hidden|clip)$/;
+  function containsPoint(el, { clientX: x, clientY: y }, stage) {
     const r = el.getBoundingClientRect();
-    return r.width && r.height && event.clientX >= r.left && event.clientX < r.right && event.clientY >= r.top && event.clientY < r.bottom && getComputedStyle(el).visibility === "visible";
+    if (x < r.left || x >= r.right || y < r.top || y >= r.bottom || getComputedStyle(el).visibility !== "visible") return false;
+    for (let parent = el.parentElement; parent && parent !== stage; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      const clipX = CLIPS_OVERFLOW.test(style.overflowX);
+      const clipY = CLIPS_OVERFLOW.test(style.overflowY);
+      if (!clipX && !clipY) continue;
+      const bounds = parent.getBoundingClientRect();
+      if (clipX && (x < bounds.left || x >= bounds.right)) return false;
+      if (clipY && (y < bounds.top || y >= bounds.bottom)) return false;
+    }
+    return true;
   }
   function inertControlAt(stage, event) {
     for (const selector of CONTROLS) {
       for (const el of stage.querySelectorAll(selector)) {
-        if (containsPoint(el, event)) return el;
+        if (containsPoint(el, event, stage)) return el;
       }
     }
     return null;
@@ -139,7 +150,7 @@
       if (control) {
         if (kind === "panel") event.stopPropagation();
         else stop(event);
-        if (control.isConnected && containsPoint(control, event)) control.click();
+        if (control.isConnected && containsPoint(control, event, stage)) control.click();
       }
     }, options);
     window.addEventListener("click", (event) => {
@@ -309,7 +320,94 @@
   function setUseConstructableStyles(value) {
     useConstructableStyles = Boolean(value);
   }
+  var quickStyles = {
+    "wf-quick-choices": {
+      position: "fixed",
+      bottom: "74px",
+      zIndex: "2147483644",
+      width: "552px",
+      maxWidth: "calc(100vw - 24px)",
+      maxHeight: "min(50vh, calc(100vh - 100px))",
+      borderRadius: "16px",
+      display: "flex",
+      flexDirection: "column",
+      overflow: "auto",
+      fontSize: "13px",
+      lineHeight: "1.4",
+      overflowWrap: "anywhere",
+      overscrollBehavior: "contain"
+    },
+    "wf-qc-left": { left: "12px" },
+    "wf-qc-center": { left: "50%", transform: "translateX(-50%)" },
+    "wf-qc-right": { right: "12px" },
+    "wf-qc-open": { background: "#2563eb", color: "#fff" },
+    "wf-qc-symbol": { display: "inline-flex" },
+    "wf-qc-row": { display: "flex", gap: "4px", alignItems: "center", flexWrap: "wrap", flexShrink: "0" },
+    "wf-qc-head": { padding: "6px 10px", borderBottom: "1px solid #e4e4e7", fontSize: "12px", flexWrap: "nowrap" },
+    "wf-qc-button": {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: "4px",
+      boxSizing: "border-box",
+      font: "inherit",
+      color: "#3f3f46",
+      minHeight: "28px",
+      padding: "4px 7px",
+      border: "none",
+      background: "transparent",
+      borderRadius: "6px",
+      cursor: "pointer",
+      maxWidth: "100%",
+      overflowWrap: "anywhere"
+    },
+    "wf-qc-tabs": { display: "flex", gap: "2px", minWidth: "0", flex: "1", overflowX: "auto", scrollbarWidth: "thin" },
+    "wf-qc-tab": { flexShrink: "0", maxWidth: "120px", whiteSpace: "nowrap" },
+    "wf-qc-truncate": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+    "wf-qc-dot": { width: "7px", height: "7px", border: "1px solid #71717a", borderRadius: "50%", flexShrink: "0" },
+    "wf-qc-position": { display: "flex", marginLeft: "auto", flexShrink: "0" },
+    "wf-qc-icon": { padding: "4px", width: "26px", flexShrink: "0" },
+    "wf-qc-body": { padding: "8px 14px", overflowY: "auto", minHeight: "48px" },
+    "wf-qc-title": { marginBottom: "4px", gap: "8px" },
+    "wf-qc-item": { minHeight: "32px" },
+    "wf-qc-option": { flex: "1 1 160px", textAlign: "left", justifyContent: "flex-start", gap: "7px" },
+    "wf-qc-mark": {
+      width: "14px",
+      height: "14px",
+      borderRadius: "50%",
+      border: "1px solid #a1a1aa",
+      flexShrink: "0",
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      boxSizing: "border-box"
+    },
+    "wf-qc-square": { borderRadius: "3px" },
+    "wf-qc-view": {
+      background: "#eff6ff",
+      color: "#1d4ed8",
+      border: "1px solid #bfdbfe",
+      borderRadius: "99px",
+      padding: "2px 8px",
+      fontSize: "11px",
+      fontWeight: "600",
+      minHeight: "24px"
+    },
+    "wf-qc-foot": { padding: "6px 10px", borderTop: "1px solid #e4e4e7", fontSize: "12px" },
+    "wf-qc-prev": { marginLeft: "auto" },
+    "wf-qc-primary": { background: "#2563eb", color: "#fff", padding: "5px 10px" },
+    "wf-qc-selected": { background: "#eff6ff", color: "#1d4ed8", fontWeight: "600" },
+    "wf-qc-line": { width: "100%", gap: "12px", textAlign: "left", padding: "8px", borderBottom: "1px solid #f4f4f5" },
+    "wf-qc-summary": { flex: "1", color: "#52525b", textAlign: "right" },
+    "wf-qc-thin": { padding: "7px 10px", fontSize: "12px", gap: "3px" },
+    "wf-qc-compact": { flex: "0 1 auto", padding: "4px", gap: "4px" }
+  };
+  var quickCss = Object.entries(quickStyles).map(([name, style]) => {
+    const declarations = Object.entries(style).map(([prop, value]) => prop.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase()) + ":" + value);
+    return "." + name + "{" + declarations.join(";") + "}";
+  }).join("\n");
   var FALLBACK_STYLES = {
+    ...quickStyles,
     "wf-stage": {
       position: "fixed",
       inset: "0",
@@ -1215,6 +1313,11 @@
       overflowX: "auto"
     },
     "wf-grip": { display: "none" },
+    "wf-qc-symbol": { display: "none" },
+    "wf-qc-toggle-word": { display: "none" },
+    "wf-qc-toggle": { fontSize: "11px", gap: "0" },
+    "wf-seg": { minWidth: "0", flexShrink: "1", overflowX: "auto" },
+    "wf-quick-choices": { bottom: "60px" },
     "wf-lbl": { display: "none" },
     "wf-btn-label": { display: "none" },
     "wf-cand-prefix": { display: "none" },
@@ -1292,6 +1395,11 @@
     undo: ["M9 14L4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
     eye: ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"],
     arrowRight: ["M5 12h14", "M13 6l6 6-6 6"],
+    "align-left": ["M2 4h20v16H2zM5 10h4v7H5z"],
+    "align-center": ["M2 4h20v16H2zM10 10h4v7h-4z"],
+    "align-right": ["M2 4h20v16H2zM15 10h4v7h-4z"],
+    chevronLeft: ["M15 5l-7 7 7 7"],
+    chevronDown: ["M5 9l7 7 7-7"],
     chevron: ["M9 18l6-6-6-6"]
   };
   function svgIcon(name, size) {
@@ -1671,6 +1779,23 @@
     box-shadow: 0 18px 42px rgba(9, 9, 11, 0.18), 0 2px 8px rgba(9, 9, 11, 0.08);
     pointer-events: auto;
   }
+
+  ${quickCss}
+  .wf-dock .wf-qc-open { background: #2563eb; color: white; }
+  .wf-dock .wf-seg { min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
+  .wf-seg .wf-cand-btn { flex-shrink: 0; }
+  .wf-qc-button:focus-visible { outline-offset: -2px; }
+  .wf-qc-button:hover:not(:disabled) { background: #f4f4f5; }
+  .wf-qc-view:hover:not(:disabled), .wf-qc-selected:hover:not(:disabled) { background: #dbeafe; }
+  .wf-qc-primary:hover:not(:disabled) { background: #1d4ed8; }
+  .wf-qc-button:disabled { opacity: .5; cursor: default; }
+  .wf-qc-tab.wf-qc-selected { box-shadow: inset 0 -2px #2563eb; border-radius: 5px 5px 0 0; }
+  .wf-qc-tab svg { color: #2563eb; flex-shrink: 0; }
+  .wf-qc-title small { background: #eff6ff; color: #1d4ed8; padding: 1px 6px; border-radius: 4px; }
+  .wf-qc-selected .wf-qc-mark { background: #2563eb; border-color: #2563eb; color: white; }
+  .wf-qc-line strong { max-width: 45%; }
+  .wf-quick-choices.is-thin { width: max-content; min-width: min(552px, calc(100vw - 24px)); }
+  .wf-qc-compact .wf-qc-label { max-width: 106px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* Quick List Popover above bottom capsule */
   .wf-list-popover {
@@ -2896,6 +3021,10 @@
       max-width: calc(100vw - 8px);
       overflow-x: auto;
     }
+    .wf-qc-symbol, .wf-qc-toggle-word { display: none; }
+    .wf-quick-choices { bottom: 60px; }
+    .wf-qc-head { padding: 5px 6px; gap: 2px; }
+    .wf-qc-tab { max-width: 100%; }
     .wf-tool-btn .wf-lbl, .wf-cta-extra, .wf-grip { display: none; }
     .wf-cand-btn { padding: 0 5px; height: 26px; font-size: 11px; max-width: 72px; white-space: nowrap; }
     .wf-tool-btn { min-width: 25px; padding: 0 4px; height: 28px; gap: 3px; font-size: 11px; }
@@ -2906,6 +3035,7 @@
     .wf-toast, .wf-toast.is-below-banner { bottom: 54px; }
     .wf-modal-head, .wf-modal-body, .wf-modal-foot { padding: 10px 12px; }
   }
+  .wf-toast.is-top { top: 16px; bottom: auto; overflow-wrap: anywhere; }
 `;
 
   // src/core/dom.mjs
@@ -3302,7 +3432,41 @@
     }
     return { found, visible: false, element: null };
   }
-  async function locateAnchorInDocument(doc, win, overlayHost, anchor, isStale = () => false) {
+  var scrollTails = /* @__PURE__ */ new WeakMap();
+  function releaseAnchorSpace(doc) {
+    scrollTails.get(doc)?.remove();
+    scrollTails.delete(doc);
+  }
+  function scrollToAnchor(doc, win, element, avoidBottomPx) {
+    const options = { behavior: "smooth", block: "center", inline: "nearest" };
+    if (!Number.isFinite(avoidBottomPx) || avoidBottomPx <= 0) return element.scrollIntoView(options);
+    const root = doc.scrollingElement;
+    for (let parent = element.parentElement; parent && parent !== root; parent = parent.parentElement) {
+      if (parent.scrollHeight > parent.clientHeight && /^(auto|scroll|overlay)$/.test(win.getComputedStyle(parent).overflowY)) {
+        return element.scrollIntoView({ ...options, block: "start" });
+      }
+    }
+    const rect = element.getBoundingClientRect();
+    const available = Math.max(1, win.innerHeight - avoidBottomPx);
+    const top = Math.max(0, win.scrollY + rect.top - Math.max(0, (available - rect.height) / 2));
+    if (root && top + win.innerHeight > root.scrollHeight) {
+      const tail = scrollTails.get(doc) ?? doc.createElement("div");
+      tail.setAttribute("aria-hidden", "true");
+      Object.assign(tail.style, {
+        position: "absolute",
+        left: "0",
+        top: Math.ceil(top + win.innerHeight - 1) + "px",
+        width: "1px",
+        height: "1px",
+        visibility: "hidden",
+        pointerEvents: "none"
+      });
+      if (!tail.isConnected) doc.documentElement.appendChild(tail);
+      scrollTails.set(doc, tail);
+    }
+    win.scrollTo({ top, behavior: options.behavior });
+  }
+  async function locateAnchorInDocument(doc, win, overlayHost, anchor, isStale = () => false, { avoidBottomPx = 0 } = {}) {
     const target = normalizeAnchor(anchor);
     if (!target || isStale()) return { anchor, hashChanged: false, found: false, visible: false, element: null };
     let result = findAnchor(doc, win, overlayHost, target);
@@ -3317,7 +3481,7 @@
       } catch {
       }
     }
-    if (!isStale()) result.element?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+    if (!isStale() && result.element) scrollToAnchor(doc, win, result.element, avoidBottomPx);
     return { ...result, anchor: target.anchor, hashChanged };
   }
   function createAnchorHighlighter(stage, capture) {
@@ -7479,6 +7643,7 @@
       clearToast();
       topLayer.setActiveState({ surfaceActive: true });
       postToHost("wf:clear-toast");
+      queueMicrotask(reportAggregateDirty);
     }
     function postToHost(type, extra) {
       try {
@@ -7791,12 +7956,15 @@
       if (msg.type === "wf:set-frame-active") {
         topLayer.setActiveState({ frameActive: msg.active === true });
         if (!msg.active) cancelAnchor();
+      } else if (msg.type === "wf:release-anchor-space") {
+        cancelAnchor();
+        releaseAnchorSpace(document);
       } else if (msg.type === "wf:locate-anchor") {
         const { requestId, anchor, deadline } = msg;
         if (typeof requestId !== "string" || typeof anchor !== "string" || !Number.isFinite(deadline)) return;
         anchorRequestId = requestId;
         const isStale = () => anchorRequestId !== requestId || Date.now() >= deadline || !isFrameActuallyVisible();
-        locateAnchorInDocument(document, window, host, anchor, isStale).then(({ found, visible, element }) => {
+        locateAnchorInDocument(document, window, host, anchor, isStale, { avoidBottomPx: msg.avoidBottomPx }).then(({ found, visible, element }) => {
           if (isStale()) return;
           highlightAnchor(element);
           postToHost("wf:locate-anchor-result", { requestId, anchor, found, visible });
@@ -8112,6 +8280,59 @@
       const entry = draftsByDim[key];
       return Boolean(entry && entry.status && entry.status !== "unanswered");
     });
+  }
+  var PREFERENCE_STEP_KEY = "__pref__";
+  function describeAnswer(status, labels) {
+    if (status === "deferred") return "\u6682\u4E0D\u9009";
+    if (status === "none_fit") return "\u90FD\u4E0D\u5408\u9002";
+    return labels.join("\u3001") || "\u672A\u9009";
+  }
+  function buildQuickChoiceSteps({ isMulti, candidates, choices, preference, choiceDraftsByDim }) {
+    const steps = [];
+    if (isMulti) {
+      const labels = preference.candidateIds?.map((id) => formatCandidateDisplay(id, candidates)) ?? [];
+      steps.push({
+        key: PREFERENCE_STEP_KEY,
+        kind: "preference",
+        shortLabel: "\u504F\u597D",
+        title: "\u5019\u9009\u504F\u597D",
+        answered: preference.status !== "unanswered",
+        summary: describeAnswer(preference.status, labels)
+      });
+    }
+    for (const [i, dim] of getVisibleDimensions(choices, preference).entries()) {
+      const draft = getDictEntry(choiceDraftsByDim, dim.id);
+      const labels = dim.options.filter((opt) => draft?.optionIds?.includes(opt.id)).map((opt) => opt.label);
+      const key = isMulti && dim.id.startsWith(PREFERENCE_STEP_KEY) ? PREFERENCE_STEP_KEY + dim.id : dim.id;
+      steps.push({
+        key,
+        kind: "dimension",
+        index: i + 1,
+        dim,
+        answered: Boolean(draft && draft.status !== "unanswered"),
+        summary: describeAnswer(draft?.status, labels)
+      });
+    }
+    return steps;
+  }
+  function resolveQuickChoiceStepKey(steps, currentKey) {
+    return steps.some((step) => step.key === currentKey) ? currentKey : steps[0]?.key ?? null;
+  }
+  function countQuickChoiceProgress(steps) {
+    return { answered: steps.filter((step) => step.answered).length, total: steps.length };
+  }
+  function shouldRenderQuickChoicesSurface({
+    visible,
+    hasQuickChoices,
+    quickChoicesOpen,
+    listOpen,
+    summaryOpen,
+    dirtyGuardOpen,
+    tool,
+    composerOpen,
+    moveCardOpen
+  }) {
+    return visible && hasQuickChoices && quickChoicesOpen && !listOpen && !summaryOpen && !dirtyGuardOpen && tool === "browse" && !composerOpen && !moveCardOpen;
   }
 
   // src/core/draft-store.mjs
@@ -8476,6 +8697,9 @@
     onSwitchCandidate,
     onCycleCandidate,
     onSetTool,
+    quickProgress,
+    quickExpanded,
+    onToggleQuickChoices,
     onToggleList,
     onOpenSummary,
     restoreSwitcherFocus = false
@@ -8585,6 +8809,23 @@
       dock.appendChild(btn);
     }
     dock.appendChild(h("span", { className: "wf-div" }));
+    if (quickProgress) {
+      const progress = `${quickProgress.answered}/${quickProgress.total}`;
+      dock.appendChild(h("button", {
+        type: "button",
+        className: "wf-tool-btn wf-qc-toggle" + (quickExpanded ? " wf-qc-open" : ""),
+        dataset: { wfChoicesToggle: "1" },
+        "aria-expanded": String(quickExpanded),
+        "aria-label": "\u9009\u62E9 " + progress,
+        title: quickExpanded ? "\u6536\u8D77\u9009\u62E9" : "\u5C55\u5F00\u9009\u62E9",
+        onPointerdown: preventFocusSteal,
+        onMousedown: preventFocusSteal,
+        onClick: onToggleQuickChoices
+      }, [
+        h("span", { className: "wf-qc-symbol" }, svgIcon("sliders", 13)),
+        h("span", { className: "tabular" }, [h("span", { className: "wf-qc-toggle-word" }, "\u9009\u62E9 "), progress])
+      ]));
+    }
     const listTip = `\u6279\u6CE8\u8F7B\u6E05\u5355\uFF08\u5171 ${state.annotations.length} \u6761\uFF09`;
     const listBtn = h("button", {
       type: "button",
@@ -8629,6 +8870,164 @@
       if (activeBtn && typeof activeBtn.focus === "function") {
         activeBtn.focus({ preventScroll: true });
       }
+    }
+  }
+
+  // src/ui/quick-choices.mjs
+  function button(className, dataset, onClick, content, { pressed, title, disabled } = {}) {
+    return h("button", {
+      type: "button",
+      className: "wf-qc-button " + className + (pressed ? " wf-qc-selected" : ""),
+      dataset,
+      onClick,
+      disabled,
+      title,
+      "aria-label": title,
+      "aria-pressed": pressed == null ? null : String(pressed)
+    }, content);
+  }
+  function titleOf(step) {
+    return step.kind === "preference" ? step.title : step.dim.label;
+  }
+  function renderQuickChoices({
+    choicesRoot,
+    state,
+    steps,
+    thin,
+    onAlign,
+    onCollapse,
+    onOverview,
+    onStep,
+    onTogglePreference,
+    onToggleChoice,
+    onView
+  }) {
+    const index = steps.findIndex((item) => item.key === state.quickChoicesStepKey);
+    const step = steps[index];
+    const pref = step.kind === "preference";
+    const { candidates, submitting, quickChoicesAlign: align, quickChoicesOverview: overview } = state;
+    const draft = pref ? { status: state.prefStatus, optionIds: state.prefCandidateIds } : state.choiceDraftsByDim[step.dim.id];
+    const toggle = pref ? onTogglePreference : (kind, id) => onToggleChoice(step.dim.id, kind, id);
+    const multi = (pref ? state.selectionMode : step.dim.mode) === "multi";
+    const options = pref ? candidates : step.dim.options;
+    const choice = (item) => {
+      const pressed = draft?.status === "preferred" && draft.optionIds.includes(item.id);
+      const label = pref ? formatCandidateDisplay(item, candidates) : item.label;
+      return button(
+        thin ? "wf-qc-option wf-qc-compact" : "wf-qc-option",
+        pref ? { wfQuickPref: item.id } : { wfQuickOption: item.id },
+        () => toggle("preferred", item.id),
+        [
+          h("span", { className: "wf-qc-mark" + (multi ? " wf-qc-square" : "") }, pressed && svgIcon("check", 12)),
+          h("span", { className: "wf-qc-label" }, thin ? formatCandidateShort(item, candidates) : label)
+        ],
+        { pressed, disabled: submitting, title: label }
+      );
+    };
+    const neutral = [["deferred", "\u6682\u4E0D\u9009"], ["none_fit", "\u90FD\u4E0D\u5408\u9002"]].map(([kind, label]) => button(
+      "wf-qc-neutral",
+      { wfQuickNeutral: kind },
+      () => toggle(kind),
+      label,
+      { pressed: draft?.status === kind, disabled: submitting }
+    ));
+    const position = h(
+      "div",
+      { className: "wf-qc-position", role: "group", "aria-label": "\u6D6E\u5361\u505C\u9760\u4F4D\u7F6E" },
+      [["left", "\u5DE6\u4E0B"], ["center", "\u5C45\u4E2D"], ["right", "\u53F3\u4E0B"]].map(([side, name]) => button(
+        "wf-qc-icon",
+        { wfQuickAlign: side },
+        () => onAlign(side),
+        svgIcon("align-" + side, 15),
+        { title: "\u505C\u9760" + name, pressed: align === side }
+      ))
+    );
+    const collapse = button("wf-qc-icon", { wfQuickCollapse: "1" }, onCollapse, svgIcon("chevronDown", 16), { title: "\u6536\u8D77\u9009\u62E9" });
+    const card = h("section", {
+      className: "wf-card wf-quick-choices wf-qc-" + align + (thin ? " is-thin" : ""),
+      dataset: { wfQuickChoices: "1" },
+      "aria-label": "\u5FEB\u6377\u9009\u62E9",
+      onPointerdown: (e) => e.stopPropagation(),
+      onMousedown: (e) => e.stopPropagation(),
+      onClick: (e) => e.stopPropagation()
+    });
+    if (thin) {
+      card.append(h("div", { className: "wf-qc-row wf-qc-thin" }, [
+        h("strong", null, "\u5019\u9009\u504F\u597D"),
+        ...options.map(choice),
+        ...neutral,
+        position,
+        collapse
+      ]));
+    } else {
+      const tabs = h("div", { className: "wf-qc-tabs" }, steps.map((item) => button("wf-qc-tab", { wfQuickStep: item.key }, () => onStep(item.key), [
+        item.answered ? svgIcon("check", 14) : h("span", { className: "wf-qc-dot" }),
+        h("span", { className: "wf-qc-truncate" }, item.shortLabel ?? item.index + " " + titleOf(item))
+      ], { title: titleOf(item) + (item.answered ? " \xB7 \u5DF2\u9009" : " \xB7 \u672A\u9009"), pressed: item === step && !overview })));
+      card.append(h("div", { className: "wf-qc-row wf-qc-head" }, [
+        tabs,
+        button("", { wfQuickOverview: "1" }, onOverview, [svgIcon("list", 14), overview ? "\u8FD4\u56DE\u9010\u9898" : "\u5168\u90E8\u7EF4\u5EA6"]),
+        position,
+        collapse
+      ]));
+      if (overview) {
+        card.append(h("div", { className: "wf-qc-body" }, steps.map((item) => button("wf-qc-line", { wfQuickJump: item.key }, () => onStep(item.key), [
+          h("strong", null, titleOf(item)),
+          h("span", { className: "wf-qc-summary" }, item.summary),
+          svgIcon("chevron", 14)
+        ]))));
+      } else {
+        const rows = options.map((item) => {
+          const ids = pref ? [item.id] : getOptionCandidateIds(item);
+          const targets = !ids.length && item.anchor ? [step.dim.whenCandidate] : ids;
+          const views = targets.map((id) => {
+            const short = formatCandidateShort(id, candidates);
+            const label = !id ? "\u5B9A\u4F4D\u67E5\u770B \u2197" : item.anchor ? short + " \xB7 \u5B9A\u4F4D \u2197" : short + " \u2197";
+            return button(
+              "wf-qc-view",
+              { wfQuickView: id ?? "", wfQuickViewOpt: item.id },
+              () => onView(id, item.anchor),
+              label,
+              { title: label + " \xB7 " + item.label, disabled: submitting }
+            );
+          });
+          return h("div", { className: "wf-qc-row wf-qc-item" }, [choice(item), ...views]);
+        });
+        const only = step.dim?.whenCandidate;
+        card.append(
+          h("div", { className: "wf-qc-body", role: "group", "aria-label": titleOf(step) }, [
+            h("div", { className: "wf-qc-row wf-qc-title" }, [
+              h("strong", null, titleOf(step)),
+              only && h("small", null, "\u4EC5" + formatCandidateShort(only, candidates)),
+              multi && h("small", null, "\u53EF\u591A\u9009")
+            ]),
+            ...rows
+          ]),
+          h("div", { className: "wf-qc-row wf-qc-foot" }, [
+            ...neutral,
+            button(
+              "wf-qc-prev",
+              { wfQuickPrev: "1" },
+              () => onStep(steps[index - 1].key),
+              [svgIcon("chevronLeft", 13), "\u4E0A\u4E00\u9879"],
+              { disabled: index === 0 }
+            ),
+            steps[index + 1] ? button("wf-qc-primary", { wfQuickNext: "1" }, () => onStep(steps[index + 1].key), ["\u4E0B\u4E00\u9879", svgIcon("chevron", 13)]) : button("wf-qc-primary", { wfQuickAll: "1" }, onOverview, "\u5168\u90E8\u7EF4\u5EA6")
+          ])
+        );
+      }
+    }
+    const focused = choicesRoot.getRootNode().activeElement;
+    const hadFocus = choicesRoot.contains(focused);
+    const scrollTop = choicesRoot.querySelector(".wf-qc-body")?.scrollTop;
+    const sameStep = choicesRoot.querySelector('[data-wf-quick-step][aria-pressed="true"]')?.dataset.wfQuickStep === step.key;
+    choicesRoot.replaceChildren(card);
+    if (sameStep && scrollTop && !overview) card.querySelector(".wf-qc-body").scrollTop = scrollTop;
+    const active = card.querySelector('[data-wf-quick-step][aria-pressed="true"]');
+    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (hadFocus) {
+      const next = [...card.querySelectorAll("button")].find((el) => !el.disabled && JSON.stringify(el.dataset) === JSON.stringify(focused.dataset));
+      (next ?? active ?? card.querySelector("button"))?.focus({ preventScroll: true });
     }
   }
 
@@ -9493,6 +9892,7 @@
     const candidates = isCompareHost && Array.isArray(config.candidates) && config.candidates.length >= 2 ? config.candidates.map((c) => ({ id: String(c.id), label: String(c.label || c.id) })) : null;
     const isMulti = Boolean(candidates);
     const choices = normalizeClientChoices(config.choices, candidates);
+    const hasQuickChoices = isMulti || Boolean(choices);
     const selectionMode = config.selectionMode === "multi" ? "multi" : "single";
     const nonce = config.nonce ? String(config.nonce) : "";
     const source = config.source || "agent-browser";
@@ -9522,6 +9922,11 @@
       visible: true,
       tool: "browse",
       listOpen: false,
+      quickChoicesOpen: hasQuickChoices && window.innerWidth > 860,
+      quickChoicesAlign: "center",
+      quickChoicesStepKey: null,
+      quickChoicesOverview: false,
+      framesWithEditor: /* @__PURE__ */ new Set(),
       summaryOpen: false,
       summaryCollapsedForCompare: false,
       compareOriginalMode: false,
@@ -9570,6 +9975,7 @@
     const bannerEl = h("div", { className: "wf-mode-banner", hidden: true });
     const dragShieldEl = h("div", { className: "wf-drag-shield", hidden: true });
     const dockRoot = h("div");
+    const choicesRoot = h("div");
     const listRoot = h("div");
     const modalRoot = h("div");
     const dirtyGuardRoot = h("div");
@@ -9934,6 +10340,7 @@
       onOpen: clearToast,
       onDirtyChange: (dirty) => {
         state.hostMoveCardDirty = Boolean(dirty);
+        syncQuickVisibility();
         syncTopLayer();
       },
       onVisualChange: () => {
@@ -9985,6 +10392,7 @@
       },
       onDirtyChange: (dirty) => {
         state.hostComposerDirty = Boolean(dirty);
+        syncQuickVisibility();
         syncTopLayer();
       },
       onStartMove: isCompareHost ? null : ({ sourceEl, sourceSnapshot, comment, attachments }) => {
@@ -10177,7 +10585,7 @@
         onToast: showToast
       });
     }
-    stage.append(bannerEl, dragShieldEl, dockRoot, listRoot, modalRoot, dirtyGuardRoot, toastEl);
+    stage.append(bannerEl, dragShieldEl, choicesRoot, dockRoot, listRoot, modalRoot, dirtyGuardRoot, toastEl);
     function syncTopLayer() {
       topLayer.setActiveState({
         visible: state.visible,
@@ -10464,7 +10872,7 @@
       markDraftMutated();
       state.choiceDraftsByDim = toggleDimensionChoice(state.choiceDraftsByDim, dim, kind, optId);
       saveDraft();
-      renderModalView();
+      renderAll();
     }
     const highlightAnchor = createAnchorHighlighter(stage, capture);
     let pendingAnchor = null;
@@ -10474,11 +10882,13 @@
       pendingAnchor = null;
       highlightAnchor(null);
     }
-    function viewCandidateFromChoice(candId, anchor) {
+    function viewCandidateFromChoice(candId, anchor, { closeSummary = true } = {}) {
       const targetId = candId || state.activeCandidateId;
       const switched = targetId !== state.activeCandidateId;
-      state.summaryOpen = false;
-      state.summaryCollapsedForCompare = false;
+      if (closeSummary) {
+        state.summaryOpen = false;
+        state.summaryCollapsedForCompare = false;
+      }
       if (switched) switchCandidate(targetId);
       else renderAll();
       const candidate = candidates?.find((c) => c.id === targetId);
@@ -10501,14 +10911,16 @@
           showToast(switched ? `\u5DF2\u5207\u6362\u81F3 ${short}\uFF08${msg}\uFF09` : msg);
         }
       };
+      const card = choicesRoot.firstElementChild;
+      const avoidBottomPx = card ? window.innerHeight - card.getBoundingClientRect().top + 12 : 0;
       const timeout = 2e3;
       const deadline = Date.now() + timeout;
       pendingAnchor = { requestId, targetId, anchor, finish, timer: setTimeout(() => finish(false), timeout) };
       if (isMulti) {
-        postToFrame(targetId, "wf:locate-anchor", { requestId, anchor, deadline });
+        postToFrame(targetId, "wf:locate-anchor", { requestId, anchor, deadline, avoidBottomPx });
       } else {
         const isStale = () => pendingAnchor?.requestId !== requestId || Date.now() >= deadline;
-        locateAnchorInDocument(document, window, host, anchor, isStale).then(({ visible, element }) => {
+        locateAnchorInDocument(document, window, host, anchor, isStale, { avoidBottomPx }).then(({ visible, element }) => {
           if (isStale()) return;
           highlightAnchor(element);
           finish(visible);
@@ -10620,6 +11032,8 @@
         }
         if (JSON.stringify(state.choiceDraftsByDim) === submittedChoicesSig) {
           state.choiceDraftsByDim = /* @__PURE__ */ Object.create(null);
+          state.quickChoicesStepKey = null;
+          state.quickChoicesOverview = false;
         }
         state.lockedForPull = false;
         state.lockedPayload = null;
@@ -10747,7 +11161,7 @@
           e.stopPropagation();
           if (e.target === backdrop) {
             state.dirtyGuardOpen = false;
-            renderDirtyGuard();
+            renderAll();
           }
         }
       }, [
@@ -10760,7 +11174,7 @@
               "aria-label": "\u5173\u95ED\u63D0\u9192",
               onClick: () => {
                 state.dirtyGuardOpen = false;
-                renderDirtyGuard();
+                renderAll();
               }
             }, svgIcon("close", 14))
           ]),
@@ -10819,8 +11233,87 @@
         onClick: () => setTool("browse")
       }, "\u9000\u51FA (Esc)"));
     }
+    function quickChoicesVisible() {
+      return shouldRenderQuickChoicesSurface({
+        ...state,
+        hasQuickChoices,
+        composerOpen: Boolean(composerCtrl.getComposer()) || state.framesWithEditor.has(state.activeCandidateId),
+        moveCardOpen: Boolean(moveCardCtrl?.getCard())
+      });
+    }
+    function syncQuickVisibility() {
+      if (quickChoicesVisible() !== Boolean(choicesRoot.firstElementChild)) renderDockView();
+    }
+    function toggleQuickChoices() {
+      if (quickChoicesVisible()) {
+        cancelAnchor();
+        state.quickChoicesOpen = false;
+        renderDockView();
+        dockRoot.querySelector("[data-wf-choices-toggle]")?.focus({ preventScroll: true });
+        return;
+      }
+      if (hasHostDirtyEditor() || state.dirtyFrames.has(state.activeCandidateId)) {
+        showToast("\u5F53\u524D\u6709\u672A\u4FDD\u5B58\u6279\u6CE8\uFF0C\u8BF7\u5148\u4FDD\u5B58\u6216\u53D6\u6D88");
+        return;
+      }
+      state.quickChoicesOpen = true;
+      state.listOpen = false;
+      state.summaryOpen = false;
+      state.summaryCollapsedForCompare = false;
+      composerCtrl.close();
+      moveCardCtrl?.close();
+      if (isCompareHost) postToFrame(state.activeCandidateId, "wf:close-clean-popovers");
+      setTool("browse");
+      choicesRoot.querySelector("button")?.focus({ preventScroll: true });
+    }
     function renderDockView({ restoreSwitcherFocus = false } = {}) {
+      const steps = buildQuickChoiceSteps({
+        isMulti,
+        candidates,
+        choices,
+        preference: buildPreferencePayload(),
+        choiceDraftsByDim: state.choiceDraftsByDim
+      });
+      state.quickChoicesStepKey = resolveQuickChoiceStepKey(steps, state.quickChoicesStepKey);
+      const expanded = quickChoicesVisible();
+      toastEl.classList.toggle("is-top", expanded);
+      if (!getUseConstructableStyles()) {
+        toastEl.style.top = expanded ? "16px" : "auto";
+        toastEl.style.bottom = expanded ? "auto" : "66px";
+      }
+      if (expanded) {
+        renderQuickChoices({
+          choicesRoot,
+          state,
+          steps,
+          thin: !choices,
+          onAlign: (side) => {
+            state.quickChoicesAlign = side;
+            renderDockView();
+          },
+          onCollapse: toggleQuickChoices,
+          onStep: (key) => {
+            state.quickChoicesStepKey = key;
+            state.quickChoicesOverview = false;
+            renderDockView();
+          },
+          onOverview: () => {
+            state.quickChoicesOverview = !state.quickChoicesOverview;
+            renderDockView();
+          },
+          onTogglePreference: togglePreference,
+          onToggleChoice: toggleChoice,
+          onView: (id, anchor) => viewCandidateFromChoice(id, anchor, { closeSummary: false })
+        });
+      } else if (choicesRoot.firstElementChild) {
+        choicesRoot.replaceChildren();
+        releaseAnchorSpace(document);
+        if (isCompareHost) postToAllFrames("wf:release-anchor-space");
+      }
       renderDock({
+        quickProgress: hasQuickChoices ? countQuickChoiceProgress(steps) : null,
+        quickExpanded: expanded,
+        onToggleQuickChoices: toggleQuickChoices,
         dockRoot,
         dragShieldEl,
         state,
@@ -10840,6 +11333,8 @@
         onToggleList: () => {
           state.listOpen = !state.listOpen;
           if (state.listOpen) {
+            cancelAnchor();
+            state.quickChoicesOpen = false;
             clearToast();
             state.summaryOpen = false;
             state.summaryCollapsedForCompare = false;
@@ -10901,12 +11396,12 @@
         onClose: () => {
           state.summaryOpen = false;
           state.summaryCollapsedForCompare = false;
-          renderModalView();
+          renderAll();
         },
         onToggleCompareOriginal: toggleCompareOriginal,
         onBackToSummary: () => {
           state.summaryCollapsedForCompare = false;
-          renderModalView();
+          renderAll();
         },
         onRestoreHidden: restoreHiddenAnnotation,
         onTogglePreference: togglePreference,
@@ -10989,6 +11484,9 @@
             pendingAnchor.finish(msg.visible === true);
           }
         } else if (msg.type === "wf:frame-ready") {
+          state.dirtyFrames.delete(senderCandId);
+          state.framesWithEditor.delete(senderCandId);
+          syncQuickVisibility();
           applyCandidateFrameVisibility();
           postToFrame(senderCandId, "wf:set-frame-active", { active: senderCandId === state.activeCandidateId });
           postToFrame(senderCandId, "wf:set-tool", { tool: senderCandId === state.activeCandidateId && state.tool !== "page" ? state.tool : "browse" });
@@ -10997,6 +11495,9 @@
         } else if (msg.type === "wf:composer-dirty") {
           if (msg.dirty) state.dirtyFrames.add(senderCandId);
           else state.dirtyFrames.delete(senderCandId);
+          if (msg.hasOpenComposer) state.framesWithEditor.add(senderCandId);
+          else state.framesWithEditor.delete(senderCandId);
+          syncQuickVisibility();
         } else if (msg.type === "wf:set-tool-state") {
           if (senderCandId === state.activeCandidateId && typeof msg.tool === "string") {
             state.tool = msg.tool;
@@ -11122,7 +11623,7 @@
     function handleGlobalEscape() {
       if (state.dirtyGuardOpen) {
         state.dirtyGuardOpen = false;
-        renderDirtyGuard();
+        renderAll();
         return true;
       }
       if (moveCardCtrl && moveCardCtrl.getCard()) {
@@ -11138,13 +11639,17 @@
       if (state.summaryOpen) {
         state.summaryOpen = false;
         state.summaryCollapsedForCompare = false;
-        renderModalView();
+        renderAll();
         return true;
       }
       if (state.listOpen) {
         state.listOpen = false;
         renderQuickListView();
         renderDockView();
+        return true;
+      }
+      if (quickChoicesVisible()) {
+        toggleQuickChoices();
         return true;
       }
       if (state.tool !== "browse") {
@@ -11173,7 +11678,7 @@
       }
     }, true);
     window.addEventListener("beforeunload", (e) => {
-      const hasUnsaved = state.annotations.length > 0 || Boolean(state.summaryNote && state.summaryNote.trim()) || hasAnyChoiceDraft(state.choiceDraftsByDim) || hasAnyDirtyDraft();
+      const hasUnsaved = state.annotations.length > 0 || Boolean(state.summaryNote && state.summaryNote.trim()) || state.prefStatus !== "unanswered" || hasAnyChoiceDraft(state.choiceDraftsByDim) || hasAnyDirtyDraft();
       if (hasUnsaved) {
         e.preventDefault();
         e.returnValue = "";
@@ -11229,6 +11734,7 @@
         if (capture) capture.syncMaskVisibility();
         if (isCompareHost) postToAllFrames("wf:close-clean-popovers");
         syncTopLayer();
+        syncQuickVisibility();
         host.style.display = "none";
       },
       toggle() {
@@ -11318,6 +11824,10 @@
           dirtyGuardOpen: state.dirtyGuardOpen,
           hasDirtyDraft: hasAnyDirtyDraft(),
           listOpen: state.listOpen,
+          quickChoicesOpen: state.quickChoicesOpen,
+          quickChoicesAlign: state.quickChoicesAlign,
+          quickChoicesStepKey: state.quickChoicesStepKey,
+          quickChoicesOverview: state.quickChoicesOverview,
           composerOpen: Boolean(composerCtrl.getComposer()),
           moveCardOpen: Boolean(moveCardCtrl && moveCardCtrl.getCard()),
           lockedForPull: state.lockedForPull,

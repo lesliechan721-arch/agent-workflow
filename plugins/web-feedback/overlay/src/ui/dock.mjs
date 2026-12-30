@@ -91,6 +91,9 @@ export function renderDock({
   onSwitchCandidate,
   onCycleCandidate,
   onSetTool,
+  quickProgress,
+  quickExpanded,
+  onToggleQuickChoices,
   onToggleList,
   onOpenSummary,
   restoreSwitcherFocus = false,
@@ -215,6 +218,24 @@ export function renderDock({
   }
 
   dock.appendChild(h('span', { className: 'wf-div' }));
+
+  if (quickProgress) {
+    const progress = `${quickProgress.answered}/${quickProgress.total}`;
+    dock.appendChild(h('button', {
+      type: 'button',
+      className: 'wf-tool-btn wf-qc-toggle' + (quickExpanded ? ' wf-qc-open' : ''),
+      dataset: { wfChoicesToggle: '1' },
+      'aria-expanded': String(quickExpanded),
+      'aria-label': '选择 ' + progress,
+      title: quickExpanded ? '收起选择' : '展开选择',
+      onPointerdown: preventFocusSteal,
+      onMousedown: preventFocusSteal,
+      onClick: onToggleQuickChoices,
+    }, [
+      h('span', { className: 'wf-qc-symbol' }, svgIcon('sliders', 13)),
+      h('span', { className: 'tabular' }, [h('span', { className: 'wf-qc-toggle-word' }, '选择 '), progress]),
+    ]));
+  }
 
   const listTip = `批注轻清单（共 ${state.annotations.length} 条）`;
   const listBtn = h('button', {

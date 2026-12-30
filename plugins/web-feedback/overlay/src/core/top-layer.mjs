@@ -18,20 +18,32 @@ export function applyStageMode(stage, mode, { visible, raise = false }) {
   if (visible && !stage.matches(':popover-open')) stage.showPopover();
 }
 
-const CONTROLS = ['.wf-contrast-bar button', '.wf-dock button', '.wf-mode-banner button', '.wf-rescue-btn', '.wf-pin'];
+const CONTROLS = ['.wf-contrast-bar button', '.wf-dock button', '.wf-quick-choices button', '.wf-mode-banner button', '.wf-rescue-btn', '.wf-pin'];
 const CONTROL_SELECTOR = CONTROLS.join(',');
 
-function containsPoint(el, event) {
+const CLIPS_OVERFLOW = /^(auto|scroll|hidden|clip)$/;
+
+function containsPoint(el, { clientX: x, clientY: y }, stage) {
   const r = el.getBoundingClientRect();
-  return r.width && r.height && event.clientX >= r.left && event.clientX < r.right
-    && event.clientY >= r.top && event.clientY < r.bottom && getComputedStyle(el).visibility === 'visible';
+  if (x < r.left || x >= r.right || y < r.top || y >= r.bottom || getComputedStyle(el).visibility !== 'visible') return false;
+  // A scrolled-out control still has a bounding rect, possibly over a different button.
+  for (let parent = el.parentElement; parent && parent !== stage; parent = parent.parentElement) {
+    const style = getComputedStyle(parent);
+    const clipX = CLIPS_OVERFLOW.test(style.overflowX);
+    const clipY = CLIPS_OVERFLOW.test(style.overflowY);
+    if (!clipX && !clipY) continue;
+    const bounds = parent.getBoundingClientRect();
+    if (clipX && (x < bounds.left || x >= bounds.right)) return false;
+    if (clipY && (y < bounds.top || y >= bounds.bottom)) return false;
+  }
+  return true;
 }
 
-function inertControlAt(stage, event) {
+export function inertControlAt(stage, event) {
   // Inert descendants cannot be returned by elementFromPoint. Check the uppermost groups first.
   for (const selector of CONTROLS) {
     for (const el of stage.querySelectorAll(selector)) {
-      if (containsPoint(el, event)) return el;
+      if (containsPoint(el, event, stage)) return el;
     }
   }
   return null;
@@ -102,7 +114,7 @@ function installPointerBridge(stage, layer, signal, dismissTarget) {
     if (control) {
       if (kind === 'panel') event.stopPropagation();
       else stop(event);
-      if (control.isConnected && containsPoint(control, event)) control.click();
+      if (control.isConnected && containsPoint(control, event, stage)) control.click();
     }
   }, options);
   window.addEventListener('click', (event) => {
