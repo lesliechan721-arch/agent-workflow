@@ -20,6 +20,7 @@ import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
 import type { CatalogSourceResolution, PluginMeta, Scope } from '../types.js'
+import { normalizeFragmentProvider } from '../utils/fragment-script-digest.js'
 import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js'
 import { resolveArtifactRenderConfig, type ResolvedArtifactRenderConfig } from '../utils/artifact-renderer.js'
 import { configIssueDiagnostic, configStatusDiagnostics, configReadDiagnostic, PluginConfigDiagnosticError } from '../utils/plugin-config-diagnostics.js'
@@ -520,11 +521,11 @@ function portableConfigDigest(
 
 async function resolvePortableFragmentDigestInputs(
   options: PortablePluginConfigOptions,
+  consumerConfig: ResolvedArtifactRenderConfig,
 ): Promise<Array<Record<string, unknown>>> {
   const fragments = options.plugin.manifest.fragments
   if (!fragments || Object.keys(fragments).length === 0) return []
   const items: Array<Record<string, unknown>> = []
-  const providerDigests = new Map<string, string>()
   const providerResolved = new Map<string, ResolvedArtifactRenderConfig>()
   for (const [id, binding] of Object.entries(fragments).sort(([left], [right]) => left.localeCompare(right))) {
     const providerPlugin = options.plugins?.find((candidate) => candidate.manifest.name === binding.plugin
@@ -537,12 +538,11 @@ async function resolvePortableFragmentDigestInputs(
     if (!providerDecl) {
       throw new Error(`Fragment provider "${binding.provider}" is not declared by "${binding.plugin}".`)
     }
-    let providerBundleDigest = providerDigests.get(providerPlugin.manifest.name)
-    if (!providerBundleDigest) {
-      providerBundleDigest = await CatalogPreparationReadScope.bundleFingerprint(options.catalogReadScope, providerPlugin)
-      providerDigests.set(providerPlugin.manifest.name, providerBundleDigest)
-    }
-    const providerKeys = [...(providerDecl.providerConfigKeys ?? [])].sort((left, right) => left.localeCompare(right))
+    const providerScriptDigest = await CatalogPreparationReadScope.fragmentScriptDigest(options.catalogReadScope, providerPlugin)
+    const providerDeclaration = normalizeFragmentProvider(providerDecl)
+    const providerKeys = providerDeclaration.providerConfigKeys
+    const consumerConfigValues = Object.fromEntries((binding.configKeys ?? [])
+      .filter((key) => Object.hasOwn(consumerConfig.values, key)).map((key) => [key, consumerConfig.values[key]]))
     const providerConfigValues: Record<string, unknown> = {}
     const providerConfigSources: Record<string, unknown> = {}
     if (providerKeys.length > 0) {
@@ -601,9 +601,11 @@ async function resolvePortableFragmentDigestInputs(
       id,
       plugin: binding.plugin,
       provider: binding.provider,
-      providerVersion: providerPlugin.manifest.version,
-      providerBundleDigest,
-      ...(providerKeys.length ? { providerConfigValues, providerConfigSources } : {}),
+      providerDeclaration,
+      providerScriptDigest,
+      consumerConfigValues,
+      providerConfigValues,
+      providerConfigSources,
       ...(binding.params ? { params: binding.params } : {}),
     })
   }
@@ -615,7 +617,11 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
   if (!resolveSupportedPlatforms(options.plugin.manifest).has(options.platform)) {
     throw new Error(`Plugin "${options.plugin.manifest.name}" does not support platform "${options.platform}".`)
   }
-  const fragmentInputs = await resolvePortableFragmentDigestInputs(options)
+  const withDigest = async (config: ResolvedArtifactRenderConfig) => ({
+    config,
+    digest: portableConfigDigest(options.platform, options.scope, config,
+      await resolvePortableFragmentDigestInputs(options, config), options.managedCommands),
+  })
   if (options.offlineConfig !== undefined) {
     const resolved = resolveReviewPluginProfileConfig({ plugin: options.plugin, plugins: options.plugins,
       platform: options.platform, scope: options.scope, config: options.offlineConfig })
@@ -626,7 +632,7 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
         ...resolved.sources,
       }, issues: [], stores: {},
     }
-    return { config, digest: portableConfigDigest(options.platform, options.scope, config, fragmentInputs, options.managedCommands) }
+    return withDigest(config)
   }
   const sourceId = options.sourceId ?? options.plugin.sourceId
   const subject = { pluginId: options.plugin.pluginId ?? (sourceId ? `${sourceId}/${options.plugin.manifest.name}` : options.plugin.manifest.name), target: options.platform, scope: options.scope }
@@ -646,10 +652,7 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
   const blocker = configIssueDiagnostic(config.issues)
   if (blocker) throw new PluginConfigDiagnosticError({ ...blocker, subject },
     configStatusDiagnostics(config.issues).map((diagnostic) => ({ ...diagnostic, subject })))
-  return {
-    config,
-    digest: portableConfigDigest(options.platform, options.scope, config, fragmentInputs, options.managedCommands),
-  }
+  return withDigest(config)
 }
 
 export async function resolvePortableProfileBindingInputs(options: {

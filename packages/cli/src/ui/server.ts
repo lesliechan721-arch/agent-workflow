@@ -18,6 +18,7 @@ import { pickDirectory, type SpawnPicker } from './os-folder-picker.js';
 import { directory } from './fs-browse.js';
 import { ApiError, check, only, readBody, type Fields } from './request.js';
 import { revealHostConfigFolder, type SpawnLauncher } from './reveal-folder.js';
+import { SuggestionsSessionCache } from './suggestions-cache.js';
 import { openUiState } from './ui-state-store.js';
 import type {
   BootstrapResponse, CliInstallMethod, CliReceipt, CliUpdateApplyData, CliUpdateCheckData,
@@ -114,7 +115,13 @@ export async function startUiServer(options: {
   let writing = false;
   let cliUpgradeState: CliUpgradeState = { phase: 'idle' };
   let readers = new AbortController();
-  const pendingReads = new Set<Promise<void>>();
+  const suggestionsCache = new SuggestionsSessionCache();
+  const pendingReads = new Set<Promise<unknown>>();
+  async function trackRead<T>(read: Promise<T>): Promise<T> {
+    pendingReads.add(read);
+    try { return await read; }
+    finally { pendingReads.delete(read); }
+  }
   const shutdown = new AbortController();
   const force = new AbortController();
   const runner = options.runner ?? createAwCliRunner(options.env, force.signal);
@@ -256,10 +263,7 @@ export async function startUiServer(options: {
     const signal = AbortSignal.any([shutdown.signal, disconnected.signal, readers.signal]);
     if (!mutating) {
       const read = method === 'GET' ? dispatch(Object.fromEntries(url.searchParams)) : readPost();
-      pendingReads.add(read);
-      try { await read; }
-      finally { pendingReads.delete(read); }
-      return;
+      return trackRead(read);
     }
     let body = await readBody(req);
     if (route.action === 'profileDelete' && url.searchParams.size) {
@@ -271,6 +275,7 @@ export async function startUiServer(options: {
     writing = true;
     try { await dispatch(body); }
     finally {
+      if (route.action !== 'state') suggestionsCache.invalidateAll();
       writing = false;
       if (shutdown.signal.aborted && server.listening) closeHttp();
     }
@@ -288,6 +293,15 @@ export async function startUiServer(options: {
       try { fields = await readBody(req); }
       finally { signal.removeEventListener('abort', abort); }
       if (!signal.aborted) return dispatch(fields);
+    }
+
+    function suggest(key: string, refresh: boolean, input: CliInput) {
+      if (signal.aborted) throw new ApiError('commandAborted', 503);
+      return suggestionsCache.getOrRun({
+        key, refresh, callerSignal: disconnected.signal, serverAbortSignals: [shutdown.signal, readers.signal],
+        // The last client can disconnect before the child exits. Upgrades must still drain it.
+        run: upstream => trackRead(runner.runJson({ ...input, signal: upstream })),
+      });
     }
 
     async function dispatch(body: Fields): Promise<void> {
@@ -331,7 +345,7 @@ export async function startUiServer(options: {
       const stream = streaming ? (input: CliInput) => streamOperation(res, send => runner.runJsonStream(input, send)) : undefined;
       const data = route.action === 'state'
         ? await state.update(method, url.pathname, body)
-        : await cliRoute(runner, route, body, options.cwd, signal, stream, options.env);
+        : await cliRoute(runner, route, body, options.cwd, signal, stream, options.env, suggest);
       if (!res.destroyed && !res.headersSent) json(res, 200, data);
     }
   }

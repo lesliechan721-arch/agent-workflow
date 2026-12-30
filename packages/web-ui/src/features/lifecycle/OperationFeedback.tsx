@@ -1,118 +1,110 @@
-import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
-import type { ReactElement } from 'react';
-import { humanizeDiagnostic, humanizeEffect, isAdditionalRisk } from '../../i18n/humanizeEffects.ts';
-import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
-import type { ConfirmationEffect, Diagnostic, LifecycleRequest, PlatformTarget, UiLocale } from '../../types.ts';
-import { hostConfigFile, hostConfigFiles, type HostConfigFile } from '../../utils/hostConfig.js';
+import type { ReactElement, ReactNode } from 'react';
+import type { ApiClient } from '../../api/apiClient.js';
+import { CopyButton } from '../../components/TechnicalDetails.js';
+import { humanizeDiagnostic, humanizeEffect } from '../../i18n/humanizeEffects.js';
+import { getMessages } from '../../i18n/messages.js';
+import type { ActiveWorkContextRef, ConfirmationEffect, Diagnostic, LifecycleRequest, PlatformTarget, UiLocale } from '../../types.js';
+import type { HostConfigFile } from '../../utils/hostConfig.js';
+import type { PluginSummaryView } from '../../utils/pluginStatus.js';
 import type { Receipt } from './lifecyclePlan.js';
+import {
+  buildOperationAttentionModel, uniqueDiagnostics,
+  type GroupedConfirmationEffect, type OperationAttentionViewModel,
+} from './operationAttentionModel.js';
+import { DisclosureSection, OperationNodeResults, RootCauseBlockerList } from './OperationDisclosure.js';
 import styles from './OperationProgressModal.module.css';
 
-export { TechnicalDetails } from '../../components/TechnicalDetails.tsx';
+export { TechnicalDetails } from '../../components/TechnicalDetails.js';
 
-export function Diagnostics({ items, locale }: { items: readonly Diagnostic[]; locale: UiLocale }): ReactElement {
-  const unique = new Map<string, Diagnostic>();
-  for (const item of items) {
-    const { code, subject, detail } = item;
-    const key = JSON.stringify([code, subject?.target, subject?.scope, detail?.path, detail?.reasonCode]);
-    if (!unique.has(key)) unique.set(key, item);
-  }
-  return <>
-    {[...unique].map(([key, item]) => {
-      const text = humanizeDiagnostic(item, locale);
-      return <p className={styles.note} key={key}><strong>{text.title}</strong> · {text.description}</p>;
-    })}
-  </>;
+export function Diagnostics({ items, locale, collapsed }: {
+  items: readonly Diagnostic[];
+  locale: UiLocale;
+  collapsed?: boolean;
+}): ReactElement {
+  const diagnostics = uniqueDiagnostics(items);
+  const rows = diagnostics.map((item, i) => {
+    const text = humanizeDiagnostic(item, locale);
+    return <p className={styles.note} key={i}><strong>{text.title}</strong> · {text.description}</p>;
+  });
+  return collapsed
+    ? <DisclosureSection title={getMessages(locale).secondaryDiagnostics} count={rows.length}>{rows}</DisclosureSection>
+    : <>{rows}</>;
 }
 
-export function EffectReview({ effects, locale, disclosed, pluginDisplayNames }: {
-  effects: readonly ConfirmationEffect[];
+interface ReviewProps {
   locale: UiLocale;
   disclosed?: readonly string[];
   pluginDisplayNames: ReadonlyMap<string, string> | undefined;
-}): ReactElement | null {
+}
+
+function EffectSections({ model, locale, disclosed, pluginDisplayNames, children }: ReviewProps & {
+  model: OperationAttentionViewModel;
+  children?: ReactNode;
+}) {
   const m = getMessages(locale);
-  const extra = disclosed && effects.filter(e => isAdditionalRisk(e, disclosed));
-  const expected = effects.filter(e => !extra?.includes(e));
-  function rows(items: readonly ConfirmationEffect[]) {
-    return items.map((item, i) => {
-      const { title, description, context } = humanizeEffect(item, locale, pluginDisplayNames);
-      const globalReset = item.code === 'recoverHostConfig' && item.impact === 'user-wide';
-      return <div className={globalReset ? styles.risk + ' ' + styles.error : styles.row} key={i}
-        role={globalReset ? 'alert' : undefined}>
-        <div><strong>{title}</strong>{context && ` · ${context}`}<div>{description}</div></div>
-      </div>;
-    });
+  const { highRiskEffects, routineEffects } = model;
+  const routineCount = routineEffects.reduce((sum, item) => sum + item.count, 0);
+  function row({ effect, count }: GroupedConfirmationEffect, i: number) {
+    const { title, description, context } = humanizeEffect(effect, locale, pluginDisplayNames);
+    return <div className={styles.effectItem} key={i}>
+      <div className={styles.effectHead}>
+        <span><strong>{title}</strong>{context && ` · ${context}`}</span>
+        {count > 1 && <span className={styles.effectCount}>{m.effectCount.replace('{n}', String(count))}</span>}
+      </div>
+      <div>{description}</div>
+    </div>;
   }
   return <>
-    {!!extra?.length && <section className={styles.risk} role="alert">
-      <strong>{m.extraImpact}</strong>{rows(extra)}
+    {!!highRiskEffects.length && <section className={styles.risk + ' ' + styles.error} role="alert">
+      {disclosed && highRiskEffects.some(e => e.additionalRisk) && <strong>{m.extraImpact}</strong>}
+      {highRiskEffects.map(row)}
     </section>}
-    {!!expected.length && <section className={styles.note}>
-      <strong>{m.confirmEffectsHeading}</strong>{rows(expected)}
-    </section>}
+    {children}
+    <DisclosureSection title={m.routineEffects} count={routineCount}>{routineEffects.map(row)}</DisclosureSection>
   </>;
+}
+
+export function EffectReview({ effects, ...props }: ReviewProps & { effects: readonly ConfirmationEffect[] }) {
+  const model = buildOperationAttentionModel({
+    effects, locale: props.locale, disclosedEffects: props.disclosed,
+    pluginDisplayNames: props.pluginDisplayNames, hasResolveHandler: false,
+  });
+  return <EffectSections {...props} model={model} />;
 }
 
 export type ResolveIssue =
   | (HostConfigFile & { pluginId?: string })
   | { pluginId: string; target?: PlatformTarget | null; scope?: 'user' | 'project'; code?: string };
 
-export function BlockedTargets({ result, locale, onResolve, pluginDisplayNames, continuation }: {
-  result: Receipt['result'];
+export function BlockedTargets({ result, locale, onResolve, pluginDisplayNames, continuation, apiClient, activeContext,
+  disclosed, executed, children }: ReviewProps & {
+  result?: Receipt['result'];
   continuation?: LifecycleRequest;
-  locale: UiLocale;
-  pluginDisplayNames: ReadonlyMap<string, string> | undefined;
   onResolve?: (issue: ResolveIssue) => void;
+  apiClient?: ApiClient;
+  activeContext?: ActiveWorkContextRef;
+  executed?: boolean;
+  children?: ReactNode;
 }) {
   const m = getMessages(locale);
-  const { data, diagnostics } = result;
-  const skipped = data.skippedBlockedTargets ?? [];
-  const files = hostConfigFiles(diagnostics, data.rootResults);
-  const actions = result.status === 'blocked' || result.status === 'partial'
-    ? result.nextActions.filter(action => {
-      if (action.kind !== 'command') return true;
-      const [aw, command, verb, target, flag, scope] = action.argv;
-      if (aw !== 'aw') return true;
-      if (continuation && command === 'plugin' && verb === 'sync') {
-        const args = [...continuation.plugins ?? [], '--context', continuation.context, '--target', continuation.targets?.[0]];
-        return action.argv.length !== args.length + 3 || args.some((arg, i) => arg !== action.argv[i + 3]);
-      }
-      return !(onResolve && command === 'target' && verb === 'recover-config' && flag === '--scope'
-        && files.some(file => file.target === target && file.scope === scope));
-    }) : [];
-  function row(key: string, issue: ResolveIssue, diagnostic: Pick<Diagnostic, 'code' | 'detail'>) {
-    const { pluginId, target, scope } = issue;
-    const reason = humanizeDiagnostic(diagnostic, locale);
-    const name = pluginId && (pluginDisplayNames?.get(pluginId) ?? pluginId);
-    const label = [name, target && TARGET_DISPLAY_NAMES[target][locale], scope === 'user' ? m.scopeUser : m.scopeProject].filter(Boolean).join(' · ');
-    return <div key={key} className={styles.risk}>
-      <div className={styles.row}>
-        <strong>{label}</strong>
-        {onResolve && <button className="btn btn-soft" type="button" onClick={() => onResolve(issue)}
-          aria-label={'path' in issue ? label + ' · ' + m.recoverSettings : undefined}>
-          {'path' in issue ? m.recoverSettings : m.resolveIssue}
-        </button>}
-      </div>
-      <strong>{reason.title}</strong> · {reason.description}
-    </div>;
-  }
+  const model = buildOperationAttentionModel({ result, locale, continuation, hasResolveHandler: !!onResolve,
+    pluginDisplayNames, disclosedEffects: disclosed, effects: executed ? [] : undefined });
+  const { rootCauseBlockers, nodeSummary, secondaryDiagnostics, fallbackActions } = model;
   return <>
-    {files.map(({ key, diagnostic, code, target, scope, path }) => {
-      const pluginId = diagnostic.subject?.pluginId
-        ?? skipped.find(item => item.target === target && item.blockerCode === code)?.pluginId
-        ?? data.rootResults?.find(item => item.target === target && item.blockerCodes.includes(code))?.pluginId
-        ?? data.nodeResults?.find(item => item.target === target && item.blockerCodes?.includes(code))?.pluginId;
-      return row(key, { pluginId, target, scope, path, code }, diagnostic);
-    })}
-    {skipped.map(({ pluginId, target, blockerCode: code, scope }, index) =>
-      files.some(file => file.target === target && file.code === code) ? null
-        : row(String(index), { pluginId, target, scope, code }, { code }))}
-    <Diagnostics items={diagnostics.filter(d => !hostConfigFile(d))} locale={locale} />
-    {!!actions.length && <section className={styles.note}>
-      <strong>{m.nextSteps}</strong>
-      {actions.map((action, index) => action.kind === 'manual' ? <p key={index}>{action.message}</p>
-        : <div key={index}><code>{action.argv.join(' ')}</code></div>)}
-    </section>}
+    <EffectSections model={model} locale={locale} disclosed={disclosed} pluginDisplayNames={pluginDisplayNames}>
+      <RootCauseBlockerList blockers={rootCauseBlockers} locale={locale} onResolve={onResolve}
+        apiClient={apiClient} activeContext={activeContext} />
+      {executed && <OperationNodeResults summary={nodeSummary} locale={locale} pluginDisplayNames={pluginDisplayNames} />}
+      {children}
+    </EffectSections>
+    <Diagnostics collapsed items={secondaryDiagnostics} locale={locale} />
+    <DisclosureSection title={m.nextSteps} count={fallbackActions.length}>
+      {fallbackActions.map((action, i) => {
+        if (action.kind === 'manual') return <p key={i}>{action.message}</p>;
+        const command = action.argv.join(' ');
+        return <div key={i} className={styles.row}><code>{command}</code><CopyButton text={command} locale={locale} /></div>;
+      })}
+    </DisclosureSection>
   </>;
 }
 
@@ -122,8 +114,10 @@ export function CleanupLinks({ items, locale, onResolve }: {
   onResolve: (issue: ResolveIssue) => void;
 }) {
   const m = getMessages(locale);
-  return <>{items.map(p => <div key={p.item.pluginId} className={styles.row}>
-    <span>{p.displayName} · {p.cleanup === 'retired-from-source' ? m.retired : m.orphaned}</span>
-    <button className="btn btn-soft" type="button" onClick={() => onResolve({ pluginId: p.item.pluginId })}>{m.resolveIssue}</button>
-  </div>)}</>;
+  return <DisclosureSection title={m.cleanupPending} count={items.length} defaultExpanded={items.length <= 2}>
+    {items.map(p => <div key={p.item.pluginId} className={styles.row}>
+      <span>{p.displayName} · {p.cleanup === 'retired-from-source' ? m.retired : m.orphaned}</span>
+      <button className="btn btn-soft" type="button" onClick={() => onResolve({ pluginId: p.item.pluginId })}>{m.resolveIssue}</button>
+    </div>)}
+  </DisclosureSection>;
 }

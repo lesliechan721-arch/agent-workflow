@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { readRawStaticPluginDeclarations, partitionRawStaticPluginDeclarations, RawStaticPluginFileReadScope, type ExpectedComponentSet, type normalizeStaticPluginComponents } from '@lesliechan721/aw-plugin-core/manifest';
+import { readRawStaticPluginDeclarations, partitionRawStaticPluginDeclarations, RawStaticPluginFileReadScope, type ExpectedComponentSet, type FragmentScriptEntry, type normalizeStaticPluginComponents } from '@lesliechan721/aw-plugin-core/manifest';
 import {
   resolveCatalogBundleLayoutMode,
   validateCatalogPluginBundleComplete,
@@ -18,6 +18,7 @@ import type {
   CatalogSourceResolution,
   PluginMeta,
 } from '../types.js';
+import { computeFragmentScriptClosureDigest } from './fragment-script-digest.js';
 import { calculatePluginBundleFingerprint } from './bundle-integrity.js';
 import { calculateCatalogEntryManifestDigest } from './catalog-digests.js';
 import { ensurePluginName, readPluginManifest, resolvePluginKind, validatePluginManifest } from './manifest.js';
@@ -345,7 +346,7 @@ export class CatalogPreparationReadScope {
   #verifiedScriptBundles = new Map<string, Promise<PluginMeta>>();
   #verifiedPortableGenerationClosures = new Set<string>();
   readonly #staticDeclarations = new Map<string, { files: RawStaticPluginFileReadScope; variants: Map<string, Promise<ExpectedComponentSet>> }>();
-  readonly #bundleFingerprints = new Map<string, Promise<string>>();
+  readonly #bundleDigests = new Map<string, Promise<string>>();
   #snapshotBindingSources = new Map<string, Promise<unknown>>();
   // Keep source object identity as the binding authority, but allow lookup by
   // exact plugin path within this short-lived read scope.
@@ -858,7 +859,7 @@ export class CatalogPreparationReadScope {
   /** A new read window or an opaque script must never reuse previous bundle bytes. */
   invalidateBundleReads(): void {
     this.#invalidationEpoch += 1;
-    this.#bundleFingerprints.clear();
+    this.#bundleDigests.clear();
     this.#staticDeclarations.clear();
     this.#manifestReads.clear();
     this.#manifestOnlyEntries = new Map();
@@ -891,26 +892,38 @@ export class CatalogPreparationReadScope {
     }
   }
 
+  static async fragmentScriptDigest(readScope: CatalogPreparationReadScope | undefined, plugin: PluginMeta): Promise<string> {
+    const entry = plugin.manifest.scripts?.fragments?.render;
+    if (!entry) throw new Error(`Missing scripts.fragments.render for fragment provider "${plugin.manifest.name}".`);
+    return CatalogPreparationReadScope.readDigest(readScope, plugin, entry);
+  }
+
   static async bundleFingerprint(readScope: CatalogPreparationReadScope | undefined, plugin: PluginMeta): Promise<string> {
-    const signal = readScope ? readScope.#options.signal : undefined;
+    return CatalogPreparationReadScope.readDigest(readScope, plugin);
+  }
+
+  private static async readDigest(readScope: CatalogPreparationReadScope | undefined, plugin: PluginMeta,
+    entry?: FragmentScriptEntry): Promise<string> {
+    const input = entry ? { pluginRoot: plugin.rootDir, entry, packageRoot: plugin.manifest.scripts?.node?.packageRoot }
+      : plugin.rootDir;
+    const read = () => typeof input === 'string' ? calculatePluginBundleFingerprint(input) : computeFragmentScriptClosureDigest(input);
+    if (!readScope) return read();
+    const { signal } = readScope.#options;
     signal?.throwIfAborted();
-    const digest = readScope ? readScope.#validatedSnapshotDigest(plugin) : undefined;
-    let result: Promise<string> | undefined;
-    if (readScope && digest) {
-      const key = JSON.stringify([digest, plugin.rootDir]);
-      result = readScope.#bundleFingerprints.get(key);
-      if (!result) {
-        const pending = calculatePluginBundleFingerprint(plugin.rootDir);
-        readScope.#bundleFingerprints.set(key, pending);
-        void pending.catch(() => {
-          if (readScope.#bundleFingerprints.get(key) === pending) readScope.#bundleFingerprints.delete(key);
-        });
-        result = pending;
+    const snapshot = readScope.#validatedSnapshotDigest(plugin);
+    const cache = readScope.#bundleDigests;
+    const key = snapshot && JSON.stringify([snapshot, input]);
+    let pending = key ? cache.get(key) : undefined;
+    if (!pending) {
+      pending = read();
+      if (key) {
+        cache.set(key, pending);
+        void pending.catch(() => { if (cache.get(key) === pending) cache.delete(key); });
       }
     }
-    const fingerprint = await (result ?? calculatePluginBundleFingerprint(plugin.rootDir));
+    const value = await pending;
     signal?.throwIfAborted();
-    return fingerprint;
+    return value;
   }
 
   /** Reuse an immutable Active snapshot marker read within this validated observation window. */

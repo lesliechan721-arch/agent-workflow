@@ -29,6 +29,7 @@ import type {
   ConfigProfileSaveRequest,
   ConfigProfileShowData,
   ConfigProfileSuggestionsRequest,
+  ConfigSuggestionsRequest,
   ConfigProfileViewRequest,
   ContextQuery,
   CliUpdateChannel,
@@ -348,12 +349,7 @@ export function createApiClient(options: ApiClientOptions) {
     postPluginConfigSuggestions(
       sourceId: string,
       pluginName: string,
-      body: ContextQuery & {
-        fieldPath: string;
-        deps?: Record<string, unknown>;
-        timeoutMs?: number;
-        platform?: PlatformTarget;
-      },
+      body: ConfigSuggestionsRequest,
       signal?: AbortSignal,
     ): Promise<CliReceipt> {
       return request<CliReceipt>(

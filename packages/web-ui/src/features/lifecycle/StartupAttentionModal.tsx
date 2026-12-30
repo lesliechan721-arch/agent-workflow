@@ -6,7 +6,7 @@ import type { ActiveWorkContextRef, LifecycleRequest, OperationProgressFrame, Ui
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
 import { needsRepair, updateSummary, type Attention } from './attention.ts';
 import { canProceed, failedRequests, failureCount, lifecycleBatch, type Receipt } from './lifecyclePlan.ts';
-import { BlockedTargets, CleanupLinks, type ResolveIssue, EffectReview, TechnicalDetails } from './OperationFeedback.tsx';
+import { BlockedTargets, CleanupLinks, type ResolveIssue, TechnicalDetails } from './OperationFeedback.tsx';
 import { CheckingBar, OperationProgressView, recordProgress } from './OperationProgressView.tsx';
 import ui from './OperationProgressModal.module.css';
 import styles from './StartupAttentionModal.module.css';
@@ -17,7 +17,7 @@ type Phase =
   | { kind: 'ready'; previews: Receipt[] }
   | { kind: 'running'; rows: OperationProgressFrame[] }
   | { kind: 'rechecking' }
-  | { kind: 'error'; code: string; receipt?: Receipt }
+  | { kind: 'error'; code: string; previews?: Receipt[] }
   | { kind: 'result'; receipt: Receipt; retries: LifecycleRequest[] }
   | { kind: 'done'; count: number };
 
@@ -35,6 +35,26 @@ interface Props {
   onRefresh: () => Promise<{ attention: Attention; updates: SourceUpdate[] } | undefined>;
   onResolve: (issue: ResolveIssue) => void;
   onClose: () => void;
+}
+
+// The execution loop still needs one approval per source. Only the view combines previews.
+function previewFeedback(previews: readonly Receipt[]): Receipt['result'] | undefined {
+  if (previews.length < 2) return previews[0]?.result;
+  const results = previews.map(r => r.result);
+  return {
+    ...results[0],
+    diagnostics: results.flatMap(r => r.diagnostics),
+    nextActions: results.flatMap(r => r.nextActions),
+    data: {
+      rootResults: results.flatMap(r => r.data.rootResults ?? []),
+      skippedBlockedTargets: results.flatMap(r => r.data.skippedBlockedTargets ?? []),
+      nodeResults: results.flatMap(r => r.data.nodeResults ?? []),
+      confirmation: {
+        required: results.some(r => r.data.confirmation?.required), provided: false,
+        effects: results.flatMap(r => r.data.confirmation?.effects ?? []),
+      },
+    },
+  };
 }
 
 function version({ item, targetResults, commandEntry }: PluginSummaryView) {
@@ -110,8 +130,8 @@ export function StartupAttentionModal({
         previews.push(await lifecycleBatch(apiClient, targeted ?? [sync], signal));
       }
       if (signal.aborted) return;
-      const failed = previews.find(r => !canProceed(r));
-      setPhase(failed ? { kind: 'error', code: 'blocked', receipt: failed } : { kind: 'ready', previews });
+      const failed = previews.some(r => !canProceed(r));
+      setPhase(failed ? { kind: 'error', code: 'blocked', previews } : { kind: 'ready', previews });
     }
     void preview().catch(error => {
       if (!signal.aborted) setPhase({ kind: 'error', code: error instanceof ApiClientError ? error.code : 'requestFailed' });
@@ -182,8 +202,8 @@ export function StartupAttentionModal({
   }
 
   if (automatic && checking) return null;
-  const previews = phase.kind === 'ready' ? phase.previews : [];
-  const outcome = phase.kind === 'error' || phase.kind === 'result' ? phase.receipt : undefined;
+  const previews = phase.kind === 'ready' || phase.kind === 'error' ? phase.previews ?? [] : [];
+  const outcome = phase.kind === 'result' ? phase.receipt : done ? receipts.at(-1) : undefined;
   const skipped = previews.some(r => r.result.data.skippedBlockedTargets?.length);
   const repairs = available.plugins.some(p => needsRepair(p) && selected.includes(p.item.pluginId));
   const title = done ? m.updateDone : phase.kind === 'rechecking' ? m.rechecking
@@ -236,33 +256,37 @@ export function StartupAttentionModal({
         {phase.retries.length ? m.progressFailed.replace('{n}', String(failureCount(phase.retries)))
           : phase.receipt.result.status === 'partial' ? m.outcomePartial : phase.receipt.result.status === 'blocked' ? m.outcomeBlocked : m.outcomeFailed}
       </strong>}
-      <div className={styles.changes}>
-        {Array.from(available.groups).map(([main, children]) => {
-          const ids = [main, ...children].filter(p => available.plugins.includes(p)).map(p => p.item.pluginId);
-          const checked = ids.some(id => selected.includes(id));
-          return <section key={main.item.pluginId}>
-            <div className={ui.row}>
-              {sources ? <span>{main.displayName}</span> : <label className="check-row">
-                <input type="checkbox" checked={checked} disabled={disconnected} onChange={e => {
-                  setSelected(e.target.checked ? [...selected.filter(id => !ids.includes(id)), ...ids] : selected.filter(id => !ids.includes(id)));
-                  checkAgain();
-                }} /><span>{main.displayName}</span>
-              </label>}
-              {main.hasUpdate && version(main)}
-              {needsRepair(main) && <span>{repairLabel(main)}</span>}
-            </div>
-            {children.map(child => <div key={child.item.pluginId} className={styles.dependency}>
-              <span>{child.displayName}</span>{version(child)}<small>{child.hasUpdate ? m.withMain : repairLabel(child)}</small>
-            </div>)}
-          </section>;
-        })}
-      </div>
-      <CleanupLinks items={available.cleanup} locale={locale} onResolve={onResolve} />
-      {(outcome ? [outcome] : previews).map((receipt, i) => <BlockedTargets key={i} pluginDisplayNames={displayNames}
-        result={receipt.result} locale={locale} onResolve={onResolve} />)}
-      <EffectReview locale={locale} effects={previews.flatMap(r => r.result.data.confirmation?.effects ?? [])}
-        pluginDisplayNames={displayNames} disclosed={sources ? ['changeSource'] : ['upgradePlugin']} />
     </>}
+    {!busy && <BlockedTargets result={outcome?.result ?? previewFeedback(previews)} locale={locale}
+      pluginDisplayNames={displayNames} executed={!!outcome} onResolve={onResolve} apiClient={apiClient}
+      activeContext={activeContext} disclosed={sources ? ['changeSource'] : ['upgradePlugin', 'refreshTarget']}>
+      {!done && <>
+        <div className={styles.changes}>
+          {Array.from(available.groups).map(([main, children]) => {
+            const ids = [main, ...children].filter(p => available.plugins.includes(p)).map(p => p.item.pluginId);
+            const checked = ids.some(id => selected.includes(id));
+            return <section key={main.item.pluginId}>
+              <div className={ui.row}>
+                {sources ? <span>{main.displayName}</span> : <label className="check-row">
+                  <input type="checkbox" checked={checked} disabled={disconnected} onChange={e => {
+                    setSelected(e.target.checked ? [...selected.filter(id => !ids.includes(id)), ...ids] : selected.filter(id => !ids.includes(id)));
+                    checkAgain();
+                  }} /><span>{main.displayName}</span>
+                </label>}
+                {main.hasOwnUpdate && version(main)}
+                {main.hasDependencyUpdate && <small>{m.dependencyUpdate}</small>}
+                {needsRepair(main) && <span>{repairLabel(main)}</span>}
+                {children.map(child => <span key={child.item.pluginId} className={styles.dependency}>
+                  <span>{child.displayName}</span>{child.hasOwnUpdate && version(child)}
+                  <small>{child.hasOwnUpdate ? m.withMain : repairLabel(child)}</small>
+                </span>)}
+              </div>
+            </section>;
+          })}
+        </div>
+        <CleanupLinks items={available.cleanup} locale={locale} onResolve={onResolve} />
+      </>}
+    </BlockedTargets>}
     {!busy && <TechnicalDetails locale={locale} value={{ previews, receipts, error: phase.kind === 'error' ? phase : undefined }} />}
   </ModalDialog>;
 }

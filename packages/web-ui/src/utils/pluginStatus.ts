@@ -101,6 +101,8 @@ export interface PluginSummaryView {
   cleanup: 'retired-from-source' | 'orphaned-output' | null;
   residual?: NonNullable<PluginStatusData['residualConfigs']>[number];
   extra: NonNullable<PluginStatusData['extraObserved']>;
+  hasOwnUpdate: boolean;
+  hasDependencyUpdate: boolean;
   hasUpdate: boolean;
   installedInUser: boolean;
   installedInProject: boolean;
@@ -136,11 +138,6 @@ const ATTENTION_SUMMARIES = new Set<RootSummaryState>([
   'action-required',
 ]);
 
-const UPDATE_SUMMARIES = new Set<RootSummaryState>([
-  'update-available',
-  'dependency-update-needed',
-]);
-
 const SUMMARY_PRIORITY: readonly RootSummaryState[] = [
   'blocked',
   'damaged',
@@ -153,6 +150,19 @@ const SUMMARY_PRIORITY: readonly RootSummaryState[] = [
   'excluded',
   'unsupported',
 ];
+
+function ownUpdate({ summary, own }: RootTargetStatus): boolean {
+  if (summary === 'update-available') return true;
+  // A dependency may outrank the provider update in the root summary. Follow assessmentSummary's precedence.
+  const alignment = own?.alignment;
+  if (!alignment || alignment.outputHealth !== 'intact' || alignment.capabilityOnlyEmpty || alignment.intentionallyEmpty) return false;
+  const { inputMatch, activationHealth, permissionHealth, issues } = alignment;
+  if (activationHealth === 'blocked' || activationHealth === 'unverifiable' || activationHealth === 'disabled'
+    || permissionHealth === 'degraded' || permissionHealth === 'output-missing'
+    || issues.some(({ severity, code }) => severity === 'error' || code === 'projectSkillDuplicatePending'
+      || code === 'antigravityProjectPackageMigrationPending')) return false;
+  return inputMatch === 'outdated' || permissionHealth === 'input-drift';
+}
 
 export function buildPluginSummaries(
   items: readonly PluginCatalogItem[],
@@ -255,19 +265,20 @@ export function buildPluginSummaries(
     }
     const worstSummary = SUMMARY_PRIORITY.find(state => targetResults.some(t => t.summary === state))
       ?? (blockers.size ? 'blocked' : null);
-    const hasUpdate = !unknown && !retired && (commandEntry?.state === 'outdated'
-      || targetResults.some(t => UPDATE_SUMMARIES.has(t.summary)));
+    const hasOwnUpdate = !unknown && !retired && (commandEntry?.state === 'outdated' || targetResults.some(ownUpdate));
+    const hasDependencyUpdate = !unknown && !retired && !hasOwnUpdate
+      && targetResults.some(t => t.summary === 'dependency-update-needed');
     const needsAttention = cleanup || residual || blockers.size || (worstSummary && ATTENTION_SUMMARIES.has(worstSummary))
       || (installedAny && worstSummary === 'not-installed')
       || (commandEntry && !['installed', 'outdated', 'uninstalled'].includes(commandEntry.state))
       || (installedAny && commandEntry?.state === 'uninstalled');
     const visualState: PluginVisualState = unknown ? 'unknown' : needsAttention ? 'attention'
-      : hasUpdate ? 'update-available' : installedAny ? 'healthy' : 'not-installed';
+      : hasOwnUpdate ? 'update-available' : installedAny ? 'healthy' : 'not-installed';
 
     return { item, kind, category: resolvePluginCategory(item.category), inCatalog: catalog.has(pluginId),
       displayName: getPluginDisplayName(item), shortDescription: getPluginShortDescription(item),
       installedInUser, installedInProject, installedAny, installedInActiveScope, visualState,
-      hasUpdate, cleanup, residual, extra, requiredBy, commandEntry,
+      hasOwnUpdate, hasDependencyUpdate, hasUpdate: hasOwnUpdate, cleanup, residual, extra, requiredBy, commandEntry,
       worstSummary, blockerCodes: [...blockers], targetResults };
   });
 }

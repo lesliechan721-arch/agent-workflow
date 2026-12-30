@@ -3,6 +3,8 @@ import type { ReactElement, ReactNode } from 'react';
 import { Icon } from '../../components/Icons.tsx';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type { ConfigProfileApplyData, ConfigProfileUpdateData, Diagnostic } from '../../types.ts';
+import { DisclosureSection, OperationNodeResults } from '../lifecycle/OperationDisclosure.js';
+import { groupOperationNodes } from '../lifecycle/operationAttentionModel.js';
 import { EffectReview } from '../lifecycle/OperationFeedback.tsx';
 import { ProfileDiff } from './ProfileDiff.tsx';
 import { formatProfileDiagnosticMessage } from './profileHelpers.ts';
@@ -61,16 +63,15 @@ export function ProfileSwitchResultPanel({
   const pm = getProfileMessages(locale);
   const gm = getMessages(locale);
   const previewError = phase === 'preview-error' || phase === 'preview-blocked';
-  const extraDiagnostics = previewError ? diagnostics.slice(1) : diagnostics;
-  const diagnosticList = phase !== 'ready' && extraDiagnostics.length > 0 ? (
-    <ul className={styles.diagList}>
-      {extraDiagnostics.map((d, idx) => (
-        <li key={`${d.code}-${idx}`} className={styles.diagItem}>
-          <span>{formatProfileDiagnosticMessage(d, locale, pluginDisplayNames)}</span>
-        </li>
-      ))}
-    </ul>
-  ) : null;
+  const diagnosticMessages = new Set(diagnostics.map(d => formatProfileDiagnosticMessage(d, locale, pluginDisplayNames)));
+  if (errorMsg) diagnosticMessages.delete(errorMsg);
+  const diagnosticList = (
+    <DisclosureSection title={gm.secondaryDiagnostics} count={diagnosticMessages.size}>
+      <ul className={styles.diagList}>
+        {Array.from(diagnosticMessages, message => <li key={message} className={styles.diagItem}>{message}</li>)}
+      </ul>
+    </DisclosureSection>
+  );
 
   if (previewError) {
     const title = phase === 'preview-blocked'
@@ -82,6 +83,7 @@ export function ProfileSwitchResultPanel({
     </>;
   }
 
+  const nodeSummary = finalData?.apply && groupOperationNodes(finalData.apply);
   const writeDetails = finalData?.configWriteDetails;
   const joinedCommandRows = joinCommandPackageRows(previewData?.previewCommandPackages ?? [], finalData, phase);
   const pendingConfigPlugins = previewData?.configWriteDetails
@@ -160,6 +162,13 @@ export function ProfileSwitchResultPanel({
           description={errorMsg} />
       )}
 
+      <OperationNodeResults summary={nodeSummary} locale={locale} pluginDisplayNames={pluginDisplayNames} />
+
+      {previewData?.confirmation?.effects?.length && phase === 'ready' ? (
+        <EffectReview locale={locale} effects={previewData.confirmation.effects} pluginDisplayNames={pluginDisplayNames}
+          disclosed={['writeConfig', 'writePluginConfig', 'refreshTarget']} />
+      ) : null}
+
       {phase === 'ready' ? (
         <>
           <p className="modal-copy">{fileOnly ? pm.fileOnly : pm.fullSwitch} {gm.profileKeys}</p>
@@ -190,7 +199,7 @@ export function ProfileSwitchResultPanel({
         </>
       ) : null}
 
-      {agentRows.length > 0 ? (
+      {!nodeSummary && agentRows.length > 0 ? (
         <>
           <div className={styles.modalSectionHead}>
             <span className={styles.modalSectionTitle}>
@@ -246,11 +255,6 @@ export function ProfileSwitchResultPanel({
             ))}
           </div>
         </>
-      ) : null}
-
-      {previewData?.confirmation?.effects?.length && phase === 'ready' ? (
-        <EffectReview locale={locale} effects={previewData.confirmation.effects} pluginDisplayNames={pluginDisplayNames}
-          disclosed={['writeConfig', 'writePluginConfig', 'refreshTarget']} />
       ) : null}
 
       {diagnosticList}

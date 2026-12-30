@@ -652,6 +652,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     // Switch to Project-C whose getPlugins fails -> MUST NOT keep Project-B's plugins; MUST show explicit error + Retry!
     fireEvent.click(screen.getByRole('button', { name: 'Project-C' }));
     const main = screen.getByRole('main');
+    fireEvent.click(await within(main).findByRole('button', { name: /Issues to resolve.*1/, expanded: false }));
     await within(main).findByRole('alert');
     expect(within(main).queryByRole('button', { name: 'Install' })).toBeNull();
     expect(within(main).queryByRole('button', { name: 'View' })).toBeNull();

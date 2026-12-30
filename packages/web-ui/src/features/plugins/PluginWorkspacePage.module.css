@@ -169,7 +169,10 @@
 .choice small, .reviewItem small { display: block; margin-top: 3px; }
 .choice:has(:checked) { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-press); }
 .choice:has(:disabled) { cursor: default; background: var(--sidebar-bg); color: var(--muted); border-color: var(--line); }
-.review { margin-top: 18px; }
+.outputs { margin: 0 0 6px; padding: 0; list-style: none; }
+.outputs li { padding: 6px 0; }
+.outputs li + li { border-top: 1px solid var(--line); }
+.review { margin-top: 8px; }
 .review h2 { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .reviewItem { display: grid; grid-template-columns: 142px minmax(0, 1fr); align-items: baseline; gap: 6px 12px; padding: 9px 0; }
 .reviewItem + .reviewItem { border-top: 1px solid var(--line); }

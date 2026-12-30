@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { contextRefToQuery } from '../../api/apiClient.ts';
 import { Icon, iconForPlugin } from '../../components/Icons.tsx';
 import { RecommendedCommands } from '../../components/RecommendedCommands.tsx';
+import { humanizeDiagnostic } from '../../i18n/humanizeEffects.js';
 import { formatOriginalLanguageNote, getMessages, shouldShowOriginalLanguageNote } from '../../i18n/messages.ts';
 import type { PluginDetailResponse } from '../../types.ts';
 import { entityKey, LatestAsyncTask } from '../../utils/latestAsyncTask.ts';
@@ -121,7 +122,8 @@ export function PluginWorkspacePage(props: Props) {
       </header>
       {show && (show.status === 'blocked' || show.status === 'failed') && <div role="alert" className="notice-line notice-line-warn">
         <div>{m.actionDetails} · {show.status === 'blocked' ? m.outcomeBlocked : m.outcomeFailed}
-          <Diagnostics items={show.diagnostics} locale={locale} />
+          {show.diagnostics[0] && <strong> · {humanizeDiagnostic(show.diagnostics[0], locale).title}</strong>}
+          <Diagnostics collapsed items={show.diagnostics} locale={locale} />
           <TechnicalDetails value={show} locale={locale} />
         </div>
       </div>}

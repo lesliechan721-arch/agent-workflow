@@ -1014,7 +1014,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
       <OperationProgressModal
         pluginDisplayNames={pluginDisplayNames}
-        operation={pendingOp} onResolve={resolveIssue} onRefresh={refreshOperation}
+        operation={pendingOp} activeContext={activeContext} onResolve={resolveIssue} onRefresh={refreshOperation}
         onStart={pendingOp?.kind === 'source' || (pendingOp?.kind === 'lifecycle' && pendingOp.request.refresh) ? invalidate : undefined}
         locale={locale}
         apiClient={apiClient}

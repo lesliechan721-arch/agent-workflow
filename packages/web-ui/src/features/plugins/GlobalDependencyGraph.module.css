@@ -51,6 +51,7 @@
 }
 .body [data-state="ready"] { --tone: var(--accent-press); --edge: #478064; --wash: #f5fbf7; }
 .body [data-state="update-available"] { --tone: #124d97; --edge: #4876ad; --wash: #eaf3ff; }
+.body [data-state="dependency-update-needed"] .health { color: var(--muted); font-weight: 400; }
 .body [data-state="damaged"] { --tone: var(--danger-press); --edge: var(--danger); --wash: #ffe6ea; }
 .body [data-state="blocked"] { --tone: #8f3809; --edge: #a65a12; --wash: #ffedd5; }
 .body [data-state="dependency-affected"] { --tone: #693399; --edge: #8b55af; --wash: #f6eeff; }

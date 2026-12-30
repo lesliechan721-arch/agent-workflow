@@ -250,6 +250,8 @@ export function ProfileEditorView({
   const suggestions = useConfigSuggestions(isLayerViewReady && activePluginId ? {
     apiClient, context: contextQuery, pluginId: activePluginId, platform: activePlatform,
     fields, values: localValues, profile: draftDoc,
+    isSensitive: (plugin, layer, key) => Boolean(schemasByLayerKey.get(makeLayerKey(plugin, layer))?.fields?.[key]?.sensitive)
+      || unresolvedRedactedKeySet.has(makeRedactedFieldKey(plugin, layer, key)),
   } : null);
   // Only the current plugin's included locations belong in its JSON export.
   const [copyRequest, setCopyRequest] = useState<{ key: string }>();
@@ -411,6 +413,7 @@ export function ProfileEditorView({
   }
 
   function acceptSaved(savedDoc: ConfigProfileDocumentDto) {
+    suggestions.invalidate();
     setBaselineDoc(cloneValue(savedDoc));
     setDraftDoc(cloneValue(savedDoc));
     setBaselineRedacted([]);
@@ -501,7 +504,7 @@ export function ProfileEditorView({
                   current={currentJson} layers={copyLayers} complete={copyComplete}
                   onOpenJson={() => { if (!copyComplete) setCopyRequest({ key: viewKey }); }}
                   onEdit={editJson} onInvalid={setInvalidJson}>
-                  <SuggestionsContext.Provider value={suggestions}>
+                  <SuggestionsContext.Provider value={suggestions.get}>
                     <ProfileEditorFields locale={locale} saving={saving} activeLayerKey={activeLayerKey}
                       activeSectionId={activeSectionId} onSectionChange={setActiveSectionId}
                       fields={fields} entriesByKey={layerView.entriesByKey} presentation={layerView.schema?.presentation}

@@ -2,11 +2,10 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { computeFragmentScriptClosureDigest, normalizeFragmentProvider } from './fragment-script-digest.js';
 import {
   canonicalizeIdentityValue,
   readPluginManifest,
-  scanNodeImportContract,
   type FragmentProviderDeclaration,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
@@ -316,111 +315,6 @@ export type CatalogFragmentGraphSnapshot = Readonly<Record<string, CatalogFragme
 
 const FRAGMENTS_CAPABILITY = 'aw.artifact-fragments.v1';
 
-async function collectBundleScriptFiles(rootDir: string): Promise<{
-  files: Record<string, string>;
-  filePaths: string[];
-  digests: Map<string, string>;
-}> {
-  const files: Record<string, string> = {};
-  const filePaths: string[] = [];
-  const digests = new Map<string, string>();
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    const entries = await readDirectoryEntries(dir);
-    for (const entry of entries.sort((left, right) => compareText(left.name, right.name))) {
-      if (entry.name === '.git' || entry.name === 'node_modules') continue;
-      const fullPath = path.join(dir, entry.name);
-      const info = await fs.lstat(fullPath);
-      if (info.isSymbolicLink()) continue;
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (info.isDirectory()) {
-        await walk(fullPath, relative);
-      } else if (info.isFile()) {
-        filePaths.push(relative);
-        if (/\.(?:[cm]?js|json)$/iu.test(entry.name)) {
-          const content = await fs.readFile(fullPath);
-          files[relative] = content.toString('utf8');
-          digests.set(relative, `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`);
-        }
-      }
-    }
-  };
-  await walk(rootDir, '');
-  return { files, filePaths, digests };
-}
-
-async function computeFragmentScriptClosureDigest(
-  pluginRoot: string,
-  entry: NonNullable<NonNullable<NonNullable<Awaited<ReturnType<typeof readPluginManifest>>['manifest']['scripts']>['fragments']>['render']>,
-  packageRoot?: string,
-): Promise<string> {
-  const { files, filePaths, digests } = await collectBundleScriptFiles(pluginRoot);
-  const entryFile = entry.path.replace(/^\.\//u, '');
-  const normalizedPackageRoot = packageRoot
-    ? packageRoot.replace(/^\.\//u, '').replace(/\/+$/u, '')
-    : undefined;
-  const packageJsonRelative = normalizedPackageRoot !== undefined
-    ? (normalizedPackageRoot ? `${normalizedPackageRoot}/package.json` : 'package.json')
-    : undefined;
-  const pkgJson = packageJsonRelative && files[packageJsonRelative]
-    ? JSON.parse(files[packageJsonRelative]!) as Record<string, unknown>
-    : undefined;
-  const dependencies = pkgJson && typeof pkgJson.dependencies === 'object' && pkgJson.dependencies
-    ? Object.keys(pkgJson.dependencies as Record<string, unknown>).sort() : [];
-  const devDependencies = pkgJson && typeof pkgJson.devDependencies === 'object' && pkgJson.devDependencies
-    ? Object.keys(pkgJson.devDependencies as Record<string, unknown>).sort() : [];
-  const scan = scanNodeImportContract({
-    files,
-    filePaths,
-    entryFiles: [entryFile],
-    dependencies,
-    devDependencies,
-  });
-  if (scan.errors.length > 0) {
-    throw new Error(`Invalid fragment script closure: ${scan.errors.join('; ')}`);
-  }
-  const closureDigests: Array<[string, string]> = [];
-  for (const file of scan.files) {
-    let digest = digests.get(file);
-    if (!digest) {
-      const content = await fs.readFile(path.join(pluginRoot, ...file.split('/')));
-      digest = `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`;
-    }
-    closureDigests.push([file, digest]);
-  }
-  const packageIdentity: Array<[string, string]> = [];
-  if (normalizedPackageRoot !== undefined) {
-    const metaCandidates = [
-      packageJsonRelative!,
-      ...[
-        'pnpm-lock.yaml',
-        'package-lock.json',
-        'npm-shrinkwrap.json',
-      ].map((name) => (normalizedPackageRoot ? `${normalizedPackageRoot}/${name}` : name)),
-    ];
-    for (const rel of metaCandidates) {
-      const fullPath = path.join(pluginRoot, ...rel.split('/'));
-      if (!await fs.pathExists(fullPath)) continue;
-      const content = await fs.readFile(fullPath);
-      packageIdentity.push([rel, `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`]);
-    }
-    for (const specifier of [...scan.bareSpecifiers].sort()) {
-      const depPkgRel = normalizedPackageRoot
-        ? `${normalizedPackageRoot}/node_modules/${specifier}/package.json`
-        : `node_modules/${specifier}/package.json`;
-      const depPkgPath = path.join(pluginRoot, ...depPkgRel.split('/'));
-      if (await fs.pathExists(depPkgPath)) {
-        const content = await fs.readFile(depPkgPath);
-        packageIdentity.push([depPkgRel, `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`]);
-      }
-    }
-  }
-  return `sha256:${crypto.createHash('sha256').update(JSON.stringify({
-    entry,
-    files: closureDigests,
-    ...(packageIdentity.length > 0 ? { packageIdentity } : {}),
-  })).digest('hex')}`;
-}
-
 export async function readCatalogFragmentGraphSnapshot(
   snapshotRoot: string,
   manifest: CatalogManifestV7,
@@ -432,14 +326,13 @@ export async function readCatalogFragmentGraphSnapshot(
     const plugin = await readPluginManifest(pluginRoot, { mode: 'bundle' });
     const snapshot: CatalogFragmentPluginSnapshot = {};
     if (plugin.manifest.fragmentProviders) {
-      snapshot.fragmentProviders = plugin.manifest.fragmentProviders;
+      snapshot.fragmentProviders = Object.fromEntries(Object.entries(plugin.manifest.fragmentProviders)
+        .map(([name, declaration]) => [name, normalizeFragmentProvider(declaration)]));
     }
     if (plugin.manifest.scripts?.fragments?.render) {
-      snapshot.fragmentScriptDigest = await computeFragmentScriptClosureDigest(
-        pluginRoot,
-        plugin.manifest.scripts.fragments.render,
-        plugin.manifest.scripts.node?.packageRoot,
-      );
+      snapshot.fragmentScriptDigest = await computeFragmentScriptClosureDigest({
+        pluginRoot, entry: plugin.manifest.scripts.fragments.render, packageRoot: plugin.manifest.scripts.node?.packageRoot,
+      });
     }
     if (plugin.manifest.fragments) {
       snapshot.fragmentBindings = Object.entries(plugin.manifest.fragments)

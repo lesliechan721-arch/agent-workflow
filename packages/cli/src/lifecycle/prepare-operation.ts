@@ -213,11 +213,9 @@ export interface VerifiedHealthyNoopContext {
   readonly options: RecoveryOptions;
   readonly observedStatus: RecoveryStatus;
   readonly demand: JointDemandPlan;
-  readonly dependencyGraph: ReturnType<typeof indexJointDependencies>;
   readonly activationOnlyTargets: ReadonlyArray<{ pluginId: string; platform: PlatformName; scope: Scope }>;
   readonly providerChecks: ReadonlyArray<{ pluginId: string; target: AgentId }>;
   readonly rebuildTargets?: ReadonlyArray<{ pluginId: string; agent: AgentId; scope: Scope }>;
-  readonly allPluginsById: ReadonlyMap<string, PluginMeta>;
   readonly unchangedStaticCommands?: ReadonlyMap<string, GenericCommandPublication>;
 }
 
@@ -307,43 +305,11 @@ export function isVerifiedHealthyNoopTarget(
     entry.pluginId === node.pluginId && entry.platform === node.target && entry.scope === node.scope)) return false;
   if (context.providerChecks.some((entry) => entry.target === node.target)) return false;
 
-  // Walk the target and every transitive dependency (placement providers, manifest
-  // dependencies, and declared fragment providers). Dynamic command packages and
-  // unverified/changed static command packages fail closed.
-  const closureIds = new Set<string>([node.pluginId]);
-  for (const provider of context.dependencyGraph.providers(node)) {
-    closureIds.add(provider.pluginId);
-  }
-  const queue = [...closureIds];
-  while (queue.length > 0) {
-    const currentId = queue.pop()!;
-    const plugin = context.allPluginsById.get(currentId);
-    if (!plugin) return false;
-    if (plugin.manifest.command) {
-      if (plugin.manifest.command.mode === 'dynamic') return false;
-      if (plugin.manifest.command.platforms.includes(node.target)
-        && !context.unchangedStaticCommands?.has(currentId)) {
-        return false;
-      }
-    }
-    const sourceId = plugin.sourceId ?? parsePluginId(currentId).sourceId;
-    for (const depName of plugin.manifest.dependencies ?? []) {
-      const depId = depName.includes('/') ? depName : sourceId ? `${sourceId}/${depName}` : depName;
-      if (!closureIds.has(depId)) {
-        closureIds.add(depId);
-        queue.push(depId);
-      }
-    }
-    if (hasDeclaredFragments(plugin.manifest)) {
-      for (const fragment of Object.values(plugin.manifest.fragments!)) {
-        const providerId = fragment.plugin.includes('/') ? fragment.plugin : sourceId ? `${sourceId}/${fragment.plugin}` : fragment.plugin;
-        if (!closureIds.has(providerId)) {
-          closureIds.add(providerId);
-          queue.push(providerId);
-        }
-      }
-    }
-  }
+  // Companion commands belong to their host placement. Standalone command
+  // dependencies still require the explicit graph check below.
+  const command = node.plugin.manifest.command;
+  if (command && (command.mode === 'dynamic'
+    || command.platforms.includes(node.target) && !context.unchangedStaticCommands?.has(node.pluginId))) return false;
 
   const graphNode = context.demand.graph.providers.get(providerKey(node.target, node.scope, node.pluginId));
   if (!graphNode || graphNode.kind !== 'host') return false;
@@ -1095,11 +1061,6 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         entry.root === item.pluginId && entry.scope === item.scope);
     }).map((item) => ({ pluginId: item.pluginId, agent: item.target, scope: item.scope })) : undefined;
 
-    const allPluginsById = new Map<string, PluginMeta>(
-      [...snapshot.user.plugins, ...(snapshot.project?.plugins ?? []), ...demand.placements.map((item) => item.plugin)]
-        .filter((plugin): plugin is PluginMeta & { pluginId: string } => Boolean(plugin.pluginId))
-        .map((plugin) => [plugin.pluginId, plugin] as const),
-    );
     const unchangedStaticCommands = new Map<string, GenericCommandPublication>();
     const isUnchangedStaticCommand = (entry: GenericCommandPublication): boolean =>
       entry.action.kind === 'syncManagedCommandPackage'
@@ -1168,11 +1129,9 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       options,
       observedStatus: currentStatus,
       demand,
-      dependencyGraph,
       activationOnlyTargets,
       providerChecks,
       rebuildTargets,
-      allPluginsById,
       unchangedStaticCommands,
     };
     const staticNoopCandidates = new Set<JointPlacement>(

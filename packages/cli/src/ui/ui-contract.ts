@@ -307,6 +307,15 @@ export type RootSummaryState =
 export type RootSatisfactionState = 'satisfied' | 'pending' | 'not-applicable' | 'unknown';
 
 export interface StatusProviderAssessment {
+  readonly alignment?: {
+    readonly inputMatch: 'current' | 'outdated' | 'not-applicable' | 'unverifiable';
+    readonly outputHealth: 'intact' | 'missing' | 'damaged' | 'conflict' | 'unverifiable';
+    readonly activationHealth: 'active' | 'disabled' | 'blocked' | 'not-applicable' | 'unverifiable';
+    readonly permissionHealth: 'aligned' | 'input-drift' | 'output-missing' | 'degraded' | 'not-applicable';
+    readonly capabilityOnlyEmpty: boolean;
+    readonly intentionallyEmpty: boolean;
+    readonly issues: readonly Diagnostic[];
+  };
   readonly expectedVersion?: string;
   readonly physicalScope?: 'user' | 'project';
   readonly deployments?: ReadonlyArray<{
@@ -939,13 +948,61 @@ export interface ConfigProfileViewRequest extends ContextQuery {
   draft?: ConfigProfileDocumentDto;
 }
 
-export interface ConfigProfileSuggestionsRequest extends ContextQuery {
-  pluginId: string;
+export interface ConfigSuggestionsRequest extends ContextQuery {
   fieldPath: string;
   platform?: PlatformTarget;
   deps?: Record<string, unknown>;
   timeoutMs?: number;
+  refresh?: boolean;
+}
+
+export interface ConfigProfileSuggestionsRequest extends ConfigSuggestionsRequest {
+  pluginId: string;
   draft?: ConfigProfileDocumentDto;
+}
+
+function suggestionRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function scalar(value: unknown): boolean {
+  return typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value);
+}
+
+function setValue(value: unknown): boolean {
+  return Array.isArray(value) ? value.every(scalar) : scalar(value);
+}
+
+function hasPresentation(item: unknown): item is Record<string, unknown> {
+  return suggestionRecord(item) && typeof item.title === 'string' && item.title.trim().length > 0
+    && (item.recommended === undefined || typeof item.recommended === 'boolean')
+    && (item.description === undefined || typeof item.description === 'string')
+    && (item.source === undefined || typeof item.source === 'string');
+}
+
+function validPatch(item: unknown, inherited?: boolean): boolean {
+  if (!hasPresentation(item) || 'value' in item) return false;
+  const { set = {}, unset = [], children } = item;
+  if (!suggestionRecord(set) || !Object.values(set).every(setValue)
+    || !Array.isArray(unset) || !unset.every(key => typeof key === 'string' && !Object.hasOwn(set, key))) return false;
+  const hasChanges = Object.keys(set).length > 0 || unset.length > 0;
+  if (children === undefined) return hasChanges || inherited === true;
+  // Only a top-level group can have children. A child may inherit the whole parent patch.
+  return inherited === undefined && suggestionRecord(children)
+    && (children.title === undefined || typeof children.title === 'string')
+    && Array.isArray(children.items) && children.items.length > 0
+    && children.items.every(child => validPatch(child, hasChanges));
+}
+
+/** Validate the projected JSON before either the server or the browser reuses it. */
+export function validSuggestions(data: unknown): boolean {
+  if (!suggestionRecord(data) || !Array.isArray(data.items)) return false;
+  const { kind, status, items } = data;
+  if (kind !== 'scalar' && kind !== 'set' && kind !== 'object') return false;
+  if (status !== 'ok') return (status === 'no-probe' || status === 'not-applicable') && !items.length;
+  if (kind === 'object') return items.every(item => validPatch(item));
+  return items.every(item => hasPresentation(item) && !('set' in item || 'unset' in item || 'children' in item)
+    && (kind === 'scalar' ? scalar(item.value) : setValue(item.value)));
 }
 
 export interface ConfigProfileApplyRequest extends ContextQuery {

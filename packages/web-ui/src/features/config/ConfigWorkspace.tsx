@@ -190,6 +190,7 @@ function ConfigSession(props: ConfigWorkspaceProps) {
   }
 
   function complete(banner: ConfigReceiptBanner, kind: ConfigAction['kind']) {
+    if (banner.savedOk) suggestions.invalidate();
     if (banner.savedOk && kind !== 'apply') {
       discard();
       reload();
@@ -256,7 +257,7 @@ function ConfigSession(props: ConfigWorkspaceProps) {
           </button>;
         })}
       </div>}
-      <SuggestionsContext.Provider value={suggestions}>
+      <SuggestionsContext.Provider value={suggestions.get}>
         <KvDraftContext.Provider value={kv}>
           <fieldset disabled={locked} className={styles.formFieldset}>
             <div role={showTabs ? 'tabpanel' : undefined} className={styles.settingList}>

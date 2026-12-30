@@ -8,6 +8,7 @@ import {
   type CommandRoutes, type ComponentUnmet, type PlatformCapabilitiesV3, type PluginComponent, type PluginConfigValue,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
+import { normalizeFragmentProvider } from './fragment-script-digest.js';
 import { CatalogPreparationReadScope } from './catalog-operation-context.js';
 import type { PluginMeta } from '../types.js';
 import type { DeploymentBinding, ProjectionResult, RenderUnit } from '../platforms/contracts.js';
@@ -164,7 +165,6 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
   const fragmentEntries = hasDeclaredFragments(manifest)
     ? Object.entries(manifest.fragments!).sort(([left], [right]) => left.localeCompare(right))
     : [];
-  const providerBundleDigests = new Map<string, string>();
   const providerConfigs = new Map<string, ResolvedArtifactRenderConfig>();
   const resolveReadOnlyFragmentInputs = async (
     selectedEntries: ReadonlyArray<readonly [string, NonNullable<typeof manifest.fragments>[string]]>,
@@ -175,8 +175,8 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
       id: string;
       provider: string;
       providerPluginId: string;
-      providerVersion: string;
-      providerBundleDigest: string;
+      providerDeclaration: ReturnType<typeof normalizeFragmentProvider>;
+      providerScriptDigest: string;
       consumerConfigValues: Record<string, PluginConfigValue>;
       providerConfigValues: Record<string, PluginConfigValue>;
       params?: Record<string, PluginConfigValue>;
@@ -198,24 +198,22 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
           `Fragment provider "${fragmentBinding.provider}" is not declared by "${fragmentBinding.plugin}".`,
         );
       }
-      let providerBundleDigest = providerBundleDigests.get(providerPlugin.manifest.name);
-      if (!providerBundleDigest) {
-        try {
-          providerBundleDigest = await CatalogPreparationReadScope.bundleFingerprint(input.catalogReadScope, providerPlugin);
-        } catch (cause) {
-          throw new FragmentInputEvidenceUnavailableError(
-            fragmentBinding.plugin,
-            `Fragment provider bundle "${fragmentBinding.plugin}" cannot be read.`,
-            { cause },
-          );
-        }
-        providerBundleDigests.set(providerPlugin.manifest.name, providerBundleDigest);
+      let providerScriptDigest: string;
+      try {
+        providerScriptDigest = await CatalogPreparationReadScope.fragmentScriptDigest(input.catalogReadScope, providerPlugin);
+      } catch (cause) {
+        throw new FragmentInputEvidenceUnavailableError(
+          fragmentBinding.plugin,
+          `Fragment provider script "${fragmentBinding.plugin}" cannot be verified.`,
+          { cause },
+        );
       }
       const consumerConfigValues: Record<string, PluginConfigValue> = {};
       for (const key of fragmentBinding.configKeys ?? []) {
         if (Object.hasOwn(consumerConfig.values, key)) consumerConfigValues[key] = consumerConfig.values[key]!;
       }
-      const providerKeys = [...(providerDeclaration.providerConfigKeys ?? [])].sort((left, right) => left.localeCompare(right));
+      const declaration = normalizeFragmentProvider(providerDeclaration);
+      const providerKeys = declaration.providerConfigKeys;
       const providerConfigValues: Record<string, PluginConfigValue> = {};
       if (providerKeys.length > 0) {
         const scopeCwd = renderScope.kind === 'project' ? renderScope.projectRoot : (input.cwd ?? process.cwd());
@@ -262,8 +260,8 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
         id,
         provider: fragmentBinding.provider,
         providerPluginId: providerPlugin.pluginId ?? `${providerPlugin.sourceId ?? 'authoring'}/${providerPlugin.manifest.name}`,
-        providerVersion: providerPlugin.manifest.version,
-        providerBundleDigest,
+        providerDeclaration: declaration,
+        providerScriptDigest,
         consumerConfigValues,
         providerConfigValues,
         ...(fragmentBinding.params !== undefined ? { params: fragmentBinding.params } : {}),

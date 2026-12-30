@@ -6,6 +6,7 @@ import { OperationProgressModal, type PendingOperationSpec } from '../src/featur
 import { SourcesView } from '../src/features/sources/SourcesView.tsx';
 import type { SourceStatusEntry } from '../src/types.ts';
 import { StartupAttentionModal } from '../src/features/lifecycle/StartupAttentionModal.tsx';
+import { SyncAllModal } from '../src/features/plugins/SyncAllModal.js';
 import { Diagnostics } from '../src/features/lifecycle/OperationFeedback.tsx';
 import { attentionSummary } from '../src/features/lifecycle/attention.ts';
 import { buildPluginSummaries } from '../src/utils/pluginStatus.ts';
@@ -25,7 +26,9 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
           confirmation: {
             required: true,
             provided: false,
-            effects: [{ code: 'replaceSharedOutput', message: 'Updates shared output.', impact: 'shared' as const }],
+            effects: [{ code: 'replaceSharedOutput', message: 'Updates shared output.', impact: 'shared' as const },
+              { code: 'removeOwnedOutput', impact: 'shared' as const, message: 'Retire shared package' },
+              { code: 'refreshTarget', message: 'Refresh', impact: 'selected-scope' as const }],
           },
         },
         diagnostics: [],
@@ -58,7 +61,7 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
 
     const op: PendingOperationSpec = {
       kind: 'lifecycle',
-      title: 'Confirm installation',
+      title: 'Confirm installation', disclosedEffects: ['refreshTarget'],
       summary: 'Decision Kit (official/decision-kit)',
       request: { action: 'install', plugins: ['official/decision-kit'], scope: 'user', context: 'user' },
     };
@@ -75,7 +78,11 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
       />,
     );
 
-    expect(await screen.findByText('Replace shared files')).toBeTruthy();
+    expect((await screen.findByText('Replace shared files')).closest('[role=alert]')).toBeTruthy();
+    expect(screen.getByText('Remove shared plugin files').closest('[role=alert]')?.textContent).toContain('other projects');
+    expect(screen.queryByText('Refresh Agent files')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Routine changes.*1/, expanded: false }));
+    expect(screen.getByText('Refresh Agent files')).toBeTruthy();
     expect(screen.getByText(/Updates shared output/).closest('details')?.open).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & run' }));
@@ -255,6 +262,12 @@ it('keeps the sync action visible during checking and isolates retries across pl
   expect(screen.getByRole('button', { name: 'Checking…' }).matches(':disabled')).toBe(true);
   fireEvent.click(await screen.findByRole('button', { name: 'Confirm & run' }));
   expect(await screen.findByText('2 failed')).toBeTruthy();
+  expect(screen.queryByText(/^team\/a · Claude/)).toBeNull();
+  expect(screen.getByText(/^team\/a · Codex/)).toBeTruthy();
+  const details = screen.getByRole('button', { name: /Execution details.*5/, expanded: false });
+  fireEvent.click(details);
+  expect(screen.getByText(/^team\/a · Claude/)).toBeTruthy();
+  expect(screen.getByText('Skipped')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Retry failed targets' }));
   await waitFor(() => expect(previewLifecycle).toHaveBeenCalledWith(expect.objectContaining({
     plugins: ['team/a'], targets: ['codex'],
@@ -311,17 +324,42 @@ describe('Agent settings recovery', () => {
         pluginDisplayNames={displayNames}
         updates={[]} locale="en" automatic={false} attention={attentionSummary(summaries, false)} onResolve={onResolve}
         onPresent={vi.fn()} onActivated={vi.fn()} onClose={vi.fn()} onBusyChange={vi.fn()} onRefresh={vi.fn()} />
-      : <OperationProgressModal apiClient={apiClient} operation={{ kind: 'lifecycle', title: 'Sync', summary: 'All',
-        request: { action: 'sync', context: 'project', projectRoot: '/project' } }}
+      : <SyncAllModal apiClient={apiClient} summaries={summaries} updates={[]}
+        activeContext={{ kind: 'project', projectRoot: '/project' }}
         pluginDisplayNames={displayNames}
         locale="en" onResolve={onResolve} onClose={vi.fn()} onCompleted={vi.fn()} />);
     const recover = await screen.findByRole('button', { name: /Demo Plugin · Pi · Global · Recover settings/ });
     expect(recover.getAttribute('aria-label')).not.toContain(pluginId);
+    expect(screen.getByRole('button', { name: 'Open containing folder' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy path' })).toBeTruthy();
+    expect(screen.getByText('Affected items: 1')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Additional diagnostics/ })).toBeNull();
     fireEvent.click(recover);
     expect(onResolve).toHaveBeenCalledWith({ pluginId, target: 'pi', scope: 'user', path, code: issue.code });
+    expect(screen.queryByText('Review the file in your editor.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Next steps.*2/, expanded: false }));
     expect(screen.getByText('Review the file in your editor.')).toBeTruthy();
     expect(screen.getByText('aw plugin status')).toBeTruthy();
     expect(screen.queryByText(/^aw target recover-config/)).toBeNull();
+  });
+
+  it('combines source preview diagnostics across the startup dialog into a single actionable cause', async () => {
+    const apiClient: ApiClient = { ...createApiClient({ getToken: () => null }), previewSourceMutation: async ({ id }) => ({
+      exitCode: 0, result: { schemaVersion: 2, command: 'source.sync', status: 'success',
+        diagnostics: [{ ...issue, subject: { ...issue.subject, pluginId: id + '/demo' } },
+          { code: 'nativeStateUnreadable', message: '', severity: 'warning' }],
+        data: { sourceId: id, dryRun: true }, nextActions: [] },
+    }) };
+    render(<StartupAttentionModal apiClient={apiClient} activeContext="user" pluginDisplayNames={undefined}
+      updates={['one', 'two'].map(sourceId => ({ source: { sourceId }, remote: { sourceId, checked: true } }))}
+      locale="en" automatic={false} attention={attentionSummary([], false)} onResolve={vi.fn()}
+      onPresent={vi.fn()} onActivated={vi.fn()} onClose={vi.fn()} onBusyChange={vi.fn()} onRefresh={vi.fn()} />);
+    expect(await screen.findAllByRole('button', { name: /Recover settings/ })).toHaveLength(1);
+    expect(screen.getByText('Affected items: 2')).toBeTruthy();
+    expect(screen.queryByText('Cannot read Agent state')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Additional diagnostics.*1/, expanded: false }));
+    expect(screen.getByText('Cannot read Agent state')).toBeTruthy();
+    expect(screen.getAllByText(/Damaged Agent settings file/)).toHaveLength(1);
   });
 
   it.each(['partial', 'blocked', 'failed', 'moved-unverified', 'empty', 'missing'])('streams recovery, preserves the copy and avoids re-isolation after %s', async outcome => {
@@ -381,6 +419,7 @@ describe('Agent settings recovery', () => {
       expect(screen.queryByRole('button', { name: /continue sync|retry|check again/i })).toBeNull();
     } else if (unknownRoots) {
       expect(screen.queryByRole('button', { name: /continue sync|retry|check again/i })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /Next steps.*1/, expanded: false }));
       expect(screen.getByText('aw plugin status --context project')).toBeTruthy();
       expect(fetchImpl.mock.calls.slice(before).map(([url]) => url)).toEqual(['/api/targets/host-config/recover']);
     } else {
