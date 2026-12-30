@@ -96,10 +96,10 @@
     {
       "name": "agent-orchestrate",
       "source": "./plugins/agent-orchestrate",
-      "description": "面向任意工作的通用多代理并发编排：提供平行分片覆盖与同题竞速聚合（orchestrate-swarm）以及多候选竞争与手工嫁接融合（orchestrate-arena），零必填配置，经统一候选池与 agent-subagent 路由协作。",
+      "description": "面向任意工作的通用多代理并发编排：通过 orchestrate-swarm 提供平行分片覆盖、常规竞速聚合与复杂方案多方向竞争试验，零必填配置，经单一候选池与 agent-subagent 路由协作。",
       "interface": {
         "displayName": "Agent Orchestrate",
-        "shortDescription": "跨平台、全领域的通用多代理并发编排：平行扇出聚合与多候选竞争融合",
+        "shortDescription": "跨平台、全领域的通用多代理并发编排：平行分片、竞速与多方向方案对照",
         "capabilities": [
           "Skills"
         ]
@@ -108,7 +108,6 @@
       "tags": [
         "orchestrate",
         "swarm",
-        "arena",
         "parallel",
         "subagent",
         "cross-model",

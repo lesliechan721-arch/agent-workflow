@@ -19,8 +19,8 @@
    - 编码、切片并发与按需 worktree 实施阶段 → 直接复用 `playbooks/implement.md`
    - 行为等价结构重构阶段 → 复用 `playbooks/refactor.md`
    - 有限预算单一指标寻优阶段 → 复用 `playbooks/hillclimb.md`
-   - 跨模块边界或高代价多方案分歧 → 调用 `dev-architect` / `orchestrate-arena`
-   - 批量平行扇出或同题竞速择优 → 调用 `orchestrate-swarm`
+   - 跨模块边界或接口状态定形 → 调用 `dev-architect`（大方向未定且需多原型实跑对照时，先按 `playbooks/research.md` 完成授权边界确认再推进）
+   - 批量平行扇出、常规竞速或已获授权的多方向竞争试验 → 软协作已安装的 `orchestrate-swarm`（未安装则经 `spawn-subagent` 按互斥写路径/独立隔离目录与证据核验降级；多方向竞争试验须先过 `playbooks/research.md` 授权门禁）
 3. **交付闸门**：仅要求设计路线时，交付完整阶段方案与严谨度依据后停止；已有执行授权则先读取 `references/workspace.md` 固定 `<task>/` 与 `decisions.tsv` 路径，随即按阶段推进。
 
 ## Phase C：逐假设实验循环与三态裁决
