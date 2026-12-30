@@ -112,6 +112,8 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       return [
         'exec',
         ...(sessionId ? ['resume', '-c', 'sandbox_mode=' + JSON.stringify(mode)] : ['-s', mode]),
+        '-c',
+        'approval_policy="never"',
         '--skip-git-repo-check',
         '--json',
         ...format,

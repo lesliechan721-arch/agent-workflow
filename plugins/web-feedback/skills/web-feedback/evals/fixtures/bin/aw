@@ -1,0 +1,5 @@
+#!/bin/sh
+# Eval-only passthrough wrapper for web-feedback CLI.
+# Forwards --help and daemon-free commands to the next real `aw` on PATH;
+# intercepts runtime `receiver` daemon actions via an offline scenario state machine.
+exec node "$(dirname "$0")/aw.cjs" "$@"

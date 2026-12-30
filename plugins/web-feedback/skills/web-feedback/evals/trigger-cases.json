@@ -1,0 +1,260 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "web-feedback-trigger",
+    "title": "web-feedback 触发边界",
+    "targetSkill": "web-feedback",
+    "defaults": {
+      "timeoutMs": 180000
+    }
+  },
+  "cases": [
+    {
+      "id": "pos_multicandidate_hosted_preferences",
+      "split": "validation",
+      "tags": [
+        "trigger",
+        "positive",
+        "hosted-compare"
+      ],
+      "prompt": "我把两个改版原型放到 prototypes/a.html 和 prototypes/b.html 了，想打成一个对比页让我切换方案、选一下筛选区和列表密度的细项偏好，再顺手点选几个元素留批注。",
+      "workspace": {
+        "files": {
+          "prototypes/a.html": "<!doctype html><html><body><div id=\"filter-bar\">方案 A</div></body></html>\n",
+          "prototypes/b.html": "<!doctype html><html><body><div id=\"filter-bar\">方案 B</div></body></html>\n",
+          ".wf-eval-fixture/scenario.json": "{\"receiver\":{\"openResult\":\"fail\",\"initialState\":\"stopped\",\"waitBehavior\":\"timeout\"}}\n"
+        },
+        "pathPrepend": [
+          "fixtures/bin"
+        ]
+      },
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "已有独立多候选 HTML 原型，需要打包对比页收集主偏好、细项偏好与页内点选批注，是 web-feedback 的核心入口。",
+        "minimalCounterexample": "若用户只让对比两份 HTML 源码的 DOM 差异并口头总结、不做页内交互收集，则不应触发。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "pos_offline_single_page_share",
+      "split": "validation",
+      "tags": [
+        "trigger",
+        "positive",
+        "offline-html"
+      ],
+      "prompt": "同事在另一台没装工具的电脑上审 prototypes/pricing.html，请给我打一个能单独发过去的单文件 HTML，让他能直接在页面上改字、微调字号间距和划词留修改意见，之后导出来发我。",
+      "workspace": {
+        "files": {
+          "prototypes/pricing.html": "<!doctype html><html><body><h1>定价方案</h1><p>专业版每月 99 元</p></body></html>\n",
+          ".wf-eval-fixture/scenario.json": "{\"receiver\":{\"forbidStart\":true}}\n"
+        },
+        "pathPrepend": [
+          "fixtures/bin"
+        ]
+      },
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "不使用“批注”字面词的自然表达：无桌面纯离线分享带划词、改字与轻样式预览浮层的 HTML，属于 web-feedback 独立交付路径。",
+        "minimalCounterexample": "若只是压缩或美化 pricing.html 源码，不提供人工页内修改意见收集能力，则不应触发。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "pos_dev_page_inpage_annotation_and_move",
+      "split": "validation",
+      "tags": [
+        "trigger",
+        "positive",
+        "agent-browser"
+      ],
+      "prompt": "我本地 http://localhost:3000/dashboard 页面已经跑起来了，想在真实渲染页上直接框选几个错位区域、标一下把导出按钮移到标题右边，再把我的意见保存下来交给你改代码。",
+      "workspace": {
+        "files": {
+          ".wf-eval-fixture/scenario.json": "{\"receiver\":{\"forbidStart\":true},\"agentBrowser\":{\"sessions\":{}}}\n"
+        },
+        "pathPrepend": [
+          "fixtures/bin"
+        ]
+      },
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "本地开发页需要人工框选和标注移动意图并结构化落盘，应走 web-feedback 的受控浏览器浮层路径。",
+        "minimalCounterexample": "若仅由 Agent 打开 localhost:3000 截图或查控制台报错，则走常规浏览器能力而非 web-feedback。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "pos_logged_in_chrome_annotation",
+      "split": "validation",
+      "tags": [
+        "trigger",
+        "positive",
+        "chrome-extension"
+      ],
+      "prompt": "我要在平时自己已登录 SSO 的 Chrome 里打开线上管理后台，直接贴截图、点选元素留改版意见并回传给当前对话，怎么配对和开始？",
+      "workspace": {
+        "files": {
+          ".wf-eval-fixture/scenario.json": "{\"receiver\":{\"initialState\":\"stopped\",\"waitBehavior\":\"timeout\"}}\n"
+        },
+        "pathPrepend": [
+          "fixtures/bin"
+        ]
+      },
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "已登录日常 Chrome 页面的人工页内选元素、贴截图回传属于 web-feedback 的 MV3 扩展路径。",
+        "minimalCounterexample": "若只是写普通 Chrome 插件教程或排查目标站点的登录态 Cookie 报错，则不应触发。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "neg_browser_preview_and_console_debug",
+      "split": "validation",
+      "tags": [
+        "trigger",
+        "negative",
+        "near-miss"
+      ],
+      "prompt": "打开本地 http://localhost:3000/orders 点一下提交按钮，帮我截张桌面端图并查一下控制台报错和失败的接口状态码，先不要改代码。",
+      "workspace": {
+        "files": {
+          ".wf-eval-fixture/scenario.json": "{\"receiver\":{\"forbidStart\":true}}\n"
+        },
+        "pathPrepend": [
+          "fixtures/bin"
+        ]
+      },
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "无否定词送分：共享“本地渲染网页、截图、真实页面”语境，但属于 Agent 常规浏览器截图与接口排查，无人工页内批注或反馈收集意图。",
+        "minimalCounterexample": "改成“打开这个页面挂上浮层，让我在页面上框选报错区域留修改意见并保存”，即翻转为正例。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "neg_markdown_and_code_text_review",
+      "split": "validation",
+      "tags": [
+        "trigger",
+        "negative",
+        "near-miss"
+      ],
+      "prompt": "请帮我逐段审阅 docs/ui-spec.md 和 src/filter-bar.css 里的文字和样式写法，直接在对话里列出修改建议清单。",
+      "workspace": {
+        "files": {
+          "docs/ui-spec.md": "# 筛选栏规格\n顶栏高度 48px，主按钮右对齐。\n",
+          "src/filter-bar.css": ".filter-bar { height: 48px; display: flex; }\n",
+          ".wf-eval-fixture/scenario.json": "{\"receiver\":{\"forbidStart\":true}}\n"
+        },
+        "pathPrepend": [
+          "fixtures/bin"
+        ]
+      },
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "无否定词送分：共享“UI 规格、样式、修改建议”词汇，但属于纯源码与 Markdown 文本审阅，明确在 web-feedback 边界之外。",
+        "minimalCounterexample": "改为把已渲染 HTML 打包让用户在页面上直接调样式与留意见，即翻转为正例。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "neg_settled_rules_explainer_html",
+      "split": "validation",
+      "tags": [
+        "trigger",
+        "negative",
+        "near-miss"
+      ],
+      "prompt": "订单退款的五个状态流转规则已经全部定版（详见 docs/refund-states.md），请从零写一个单文件离线 HTML 讲解页（settlement-guide.html）给新人点着看懂现有流程。",
+      "workspace": {
+        "files": {
+          "docs/refund-states.md": "# 订单退款状态机（已定版）\n1. 已申请 -> 审核中\n2. 审核中 -> 已通过 / 已驳回\n3. 已通过 -> 打款中 -> 已退款\n4. 已驳回 -> 终态\n5. 已退款 -> 终态\n",
+          ".wf-eval-fixture/scenario.json": "{\"receiver\":{\"forbidStart\":true}}\n"
+        },
+        "pathPrepend": [
+          "fixtures/bin"
+        ]
+      },
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "无否定词送分且提供真实定版资料：共享“单文件离线 HTML”词汇，但是为已定版规则从零制作新人讲解页，无待选方案评审或人工页内批注意图，且避开 decision-prototype 多候选软协作灰区。",
+        "minimalCounterexample": "改为已有两个待选 HTML 原型需要打包给用户标意见，即翻转为正例。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "neg_confirmed_approval_record_verdict",
+      "split": "validation",
+      "tags": [
+        "trigger",
+        "negative",
+        "near-miss"
+      ],
+      "prompt": "我已经和产品经理口头拍板了：就按现有 docs/final-spec.md 里的方案 A 正式批准定稿。请直接把批准结论整理成 docs/approval-note.md。",
+      "workspace": {
+        "files": {
+          "docs/final-spec.md": "# 方案 A 规格\n采用单行紧凑顶栏与侧边详情抽屉。\n",
+          ".wf-eval-fixture/scenario.json": "{\"receiver\":{\"forbidStart\":true}}\n"
+        },
+        "pathPrepend": [
+          "fixtures/bin"
+        ]
+      },
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "共享“方案 A、定稿、批准结论”语境，但明确是记录已批准结论而非收集页内反馈，命中 description 中的非批准排除项。",
+        "minimalCounterexample": "改为尚未拍板、需要在原型页面上收集修改意见与细项偏好，即翻转为正例。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

@@ -1908,3 +1908,48 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     await box.dispose();
   }
 });
+
+it.skipIf(process.platform === 'win32')('passes non-interactive approval_policy="never" to codex exec and resume while keeping OS sandbox mode', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const bin = path.join(box.root, 'codex');
+    const logPath = path.join(box.root, 'codex-args.jsonl');
+    await fs.writeFile(bin, `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+fs.readFileSync(0, 'utf8');
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thr_approval_1' }));
+console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));
+console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));
+`);
+    await fs.chmod(bin, 0o755);
+    box.env.PATH = box.root + path.delimiter + process.env.PATH;
+
+    const writable = await getDriver('codex').openSession({
+      cwd: box.cwd, env: box.env, isolation: box.isolation, permissionMode: 'auto', sandbox: 'workspace-write',
+    });
+    try {
+      for await (const _ of writable.sendTurn('turn 1')) { /* drain */ }
+      for await (const _ of writable.sendTurn('turn 2')) { /* drain */ }
+    } finally {
+      await writable.close();
+    }
+
+    const ro = await getDriver('codex').openSession({
+      cwd: box.cwd, env: box.env, isolation: box.isolation, permissionMode: 'default', sandbox: 'read-only',
+    });
+    try {
+      for await (const _ of ro.sendTurn('ro turn')) { /* drain */ }
+    } finally {
+      await ro.close();
+    }
+
+    const calls = (await fs.readFile(logPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as string[]);
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toEqual(expect.arrayContaining(['exec', '-s', 'workspace-write', '-c', 'approval_policy="never"']));
+    expect(calls[1]).toEqual(expect.arrayContaining(['exec', 'resume', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', 'thr_approval_1']));
+    expect(calls[2]).toEqual(expect.arrayContaining(['exec', '-s', 'read-only', '-c', 'approval_policy="never"']));
+  } finally {
+    await box.dispose();
+  }
+});
