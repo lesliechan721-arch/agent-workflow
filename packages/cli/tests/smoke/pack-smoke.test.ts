@@ -16,6 +16,10 @@ import {
   createAwPluginRequirementsReceipt,
   readPluginManifest,
 } from '../../src/utils/manifest.js';
+import {
+  candidateSmokeEnvironment,
+  checkInstalledEntrypoints,
+} from '../../../../scripts/release/candidate-smoke.mjs';
 
 let commands: TestCommandDiagnostics;
 let npmLogSource: { directory: string; cache: string } | undefined;
@@ -1738,6 +1742,42 @@ describe('pack smoke', () => {
     expect(evalHelp.stderr).toBe('');
 
     expect((await fs.lstat(installedEvalRoot)).isSymbolicLink()).toBe(false);
+
+    // Test Value Gate: exercise the real release candidate-smoke entrypoint probe
+    // against packed & installed aw / aw-skill-eval closures so CLI help/version
+    // contract changes cannot drift silently behind mocked unit stubs.
+    markStage('candidate-smoke entrypoints start');
+    const candidateEntrypointRootRaw = path.join(tempRoot, 'candidate-smoke-entrypoints');
+    await fs.ensureDir(candidateEntrypointRootRaw);
+    const candidateEntrypointRoot = await fs.realpath(candidateEntrypointRootRaw);
+    registerSmokeWritableRoot(candidateEntrypointRoot, 'candidate-smoke entrypoint verification root');
+    for (const [bin, sourceModules, consumer] of [
+      ['aw', globalNodeModules, '@lesliechan721/aw'],
+      ['aw-skill-eval', evalModules, '@lesliechan721/agent-skill-eval'],
+    ] as const) {
+      const prefix = path.join(candidateEntrypointRoot, bin);
+      await fs.ensureDir(prefix);
+      await fs.move(sourceModules, path.join(prefix, 'node_modules'));
+      await fs.writeJson(path.join(prefix, 'package.json'), { private: true });
+      await execFileAsync(process.execPath, [npmCli, 'rebuild', '--ignore-scripts', consumer], {
+        cwd: prefix,
+        env: envWithoutNodePath,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+    }
+    const candidateBaseEnv = {
+      ...Object.fromEntries(Object.entries(envWithoutNodePath).filter(([key]) => key.toLowerCase() !== 'path')),
+      PATH: [externalNodeBin, ...systemToolDirectories].join(path.delimiter),
+    };
+    const candidateEnv = candidateSmokeEnvironment(candidateEntrypointRoot, candidateBaseEnv);
+    await Promise.all([
+      fs.ensureDir(candidateEnv.HOME),
+      fs.ensureDir(candidateEnv.AW_HOME),
+      fs.ensureDir(candidateEnv.AW_CODEX_HOME),
+      fs.ensureDir(candidateEnv.AW_CLAUDE_HOME),
+    ]);
+    await checkInstalledEntrypoints(candidateEntrypointRoot, candidateEnv);
+    markStage('candidate-smoke entrypoints end');
   }), process.platform === 'win32' ? 600_000 : 300_000);
 
   it('packs the CLI tarball without the staged plugins-dist snapshot', smokeCase(async () => {

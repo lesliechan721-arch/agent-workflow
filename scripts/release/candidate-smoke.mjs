@@ -184,7 +184,7 @@ export async function checkInstalledEntrypoints(root, env) {
     const packageRoot = packagePath(prefix, PACKAGE_NAMES[index]);
     if (index === 1) await assert.rejects(fs.access(packagePath(prefix, PACKAGE_NAMES[0])), { code: 'ENOENT' });
     const metadata = JSON.parse(await fs.readFile(path.join(packageRoot, 'package.json'), 'utf8'));
-    const args = index === 0 ? ['--version', '--json'] : ['--help'];
+    const args = index === 0 ? ['--version', '--json'] : ['--help', '--json'];
     if (typeof metadata.bin?.[bin] !== 'string') throw new Error(`Missing installed bin: ${bin}.`);
     const entry = path.resolve(packageRoot, metadata.bin[bin]);
     assert.ok(entry.startsWith(`${packageRoot}${path.sep}`));
@@ -205,15 +205,26 @@ export async function checkInstalledEntrypoints(root, env) {
       assert.equal(version.data.version, metadata.version);
       assert.equal(version.data.resultSchemaVersion, 2);
     } else {
-      const { commands } = JSON.parse(result.stdout);
-      for (const name of ['cases validate', 'drivers inspect', 'doctor', 'run', 'regrade', 'report']) {
-        assert.ok(commands.some((item) => item === name || item.startsWith(name + ' ')), name);
+      const overview = JSON.parse(result.stdout);
+      assert.equal(overview.command, 'aw-skill-eval');
+      assert.ok(Array.isArray(overview.commands), 'aw-skill-eval --help --json must list commands');
+      for (const name of ['cases validate', 'drivers inspect', 'doctor', 'run', 'regrade', 'report', 'compare', 'runs clean']) {
+        assert.ok(overview.commands.some((item) => item?.command === name), name);
       }
     }
-    const compareArgs = index === 0 ? ['dev', 'eval', 'compare', '--help'] : ['compare', '--help'];
-    const { commands } = JSON.parse((await invoke(compareArgs)).stdout);
-    assert.ok(commands.some((item) => /^compare(?: |$)/u.test(item)), `${bin} compare help`);
-    assert.ok(commands.some((item) => /^runs clean(?: |$)/u.test(item)), `${bin} runs clean help`);
+    const evalPrefix = index === 0 ? ['dev', 'eval'] : [];
+    const compareHelp = JSON.parse((await invoke([...evalPrefix, 'compare', '--help', '--json'])).stdout);
+    assert.equal(compareHelp.command, 'compare', `${bin} compare help`);
+    assert.ok(
+      Array.isArray(compareHelp.options) && compareHelp.options.some((item) => item?.flag === '--cells'),
+      `${bin} compare help options`,
+    );
+    const runsCleanHelp = JSON.parse((await invoke([...evalPrefix, 'runs', 'clean', '--help', '--json'])).stdout);
+    assert.equal(runsCleanHelp.command, 'runs clean', `${bin} runs clean help`);
+    assert.ok(
+      Array.isArray(runsCleanHelp.options) && runsCleanHelp.options.some((item) => item?.flag === '--older-than'),
+      `${bin} runs clean help options`,
+    );
     const versionArgs = index === 0 ? ['dev', 'eval', 'version', '--json'] : ['--version', '--json'];
     assert.deepEqual(JSON.parse((await invoke(versionArgs)).stdout), {
       name: PACKAGE_NAMES[1], version: metadata.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],

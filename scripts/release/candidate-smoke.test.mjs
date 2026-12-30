@@ -151,13 +151,33 @@ test('installed entrypoints require a successful JSON version result matching th
   const cliRoot = path.join(installed, 'aw', 'node_modules', ...names[0].split('/'));
   const evalRoot = path.join(installed, 'aw-skill-eval', 'node_modules', ...names[1].split('/'));
   const forwardedRoot = path.join(installed, 'aw', 'node_modules', names[1]);
-  const writeEngine = (root, version, supportsCompare = true) => fs.writeFile(path.join(root, 'bin.js'), [
+  const writeEngine = (
+    root,
+    version,
+    { supportsCompare = true, supportsRunsClean = true, helpAsJson = true } = {},
+  ) => fs.writeFile(path.join(root, 'bin.js'), [
     '#!/usr/bin/env node',
-    'const commands = ["cases validate","drivers inspect","doctor","run","report","regrade","runs clean","compare"];',
-    `if (process.argv.at(-2) === "compare" && !${supportsCompare}) commands.pop();`,
-    `console.log(JSON.stringify(process.argv.includes('--help') ? { commands } : ${JSON.stringify({
+    'const argv = process.argv.slice(2);',
+    'if (argv.includes("--help")) {',
+    `  if (!${helpAsJson} || !argv.includes("--json")) {`,
+    '    console.log("Run double-blind pairwise comparison on frozen outputs without re-running subject models.");',
+    '    process.exit(0);',
+    '  }',
+    '  if (argv[0] === "compare") {',
+    `    console.log(JSON.stringify({ command: "compare", options: ${supportsCompare} ? [{ flag: "--cells" }] : [] }));`,
+    '  } else if (argv[0] === "runs" && argv[1] === "clean") {',
+    `    console.log(JSON.stringify({ command: "runs clean", options: ${supportsRunsClean} ? [{ flag: "--older-than" }] : [] }));`,
+    '  } else {',
+    '    const ids = ["cases validate", "drivers inspect", "doctor", "run", "report", "regrade"];',
+    `    if (${supportsRunsClean}) ids.push("runs clean");`,
+    `    if (${supportsCompare}) ids.push("compare");`,
+    '    console.log(JSON.stringify({ command: "aw-skill-eval", commands: ids.map((command) => ({ command })) }));',
+    '  }',
+    '} else {',
+    `  console.log(JSON.stringify(${JSON.stringify({
       name: names[1], version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
     })}));`,
+    '}',
   ].join('\n'));
   await writeEngine(evalRoot, manifest.version);
   await writeEngine(forwardedRoot, manifest.version);
@@ -175,7 +195,15 @@ test('installed entrypoints require a successful JSON version result matching th
     '#!/usr/bin/env node',
     'import assert from "node:assert/strict";',
     'if (process.argv[2] === "dev") {',
-    '  assert.deepEqual(process.argv.slice(2), ["dev", "eval", ...(process.argv[4] === "compare" ? ["compare", "--help"] : ["version", "--json"])]);',
+    '  const forwarded = process.argv.slice(4);',
+    '  assert.equal(process.argv[3], "eval");',
+    '  assert.ok(',
+    '    JSON.stringify(forwarded) === JSON.stringify(["compare", "--help", "--json"])',
+    '      || JSON.stringify(forwarded) === JSON.stringify(["runs", "clean", "--help", "--json"])',
+    '      || JSON.stringify(forwarded) === JSON.stringify(["version", "--json"]),',
+    '    `unexpected forwarded args: ${JSON.stringify(forwarded)}`,',
+    '  );',
+    '  process.argv.splice(2, 2);',
     `  await import("${names[1]}/bin");`,
     '} else {',
     'assert.deepEqual(process.argv.slice(2), ["--version", "--json"]);',
@@ -185,8 +213,12 @@ test('installed entrypoints require a successful JSON version result matching th
   await writeVersion(`${JSON.stringify(result)}\n`);
   await checkInstalledEntrypoints(installed, env);
   for (const root of [forwardedRoot, evalRoot]) {
-    await writeEngine(root, manifest.version, false);
+    await writeEngine(root, manifest.version, { supportsCompare: false });
     await assert.rejects(checkInstalledEntrypoints(installed, env), { code: 'ERR_ASSERTION' });
+    await writeEngine(root, manifest.version, { supportsRunsClean: false });
+    await assert.rejects(checkInstalledEntrypoints(installed, env), { code: 'ERR_ASSERTION' });
+    await writeEngine(root, manifest.version, { helpAsJson: false });
+    await assert.rejects(checkInstalledEntrypoints(installed, env), SyntaxError);
     await writeEngine(root, manifest.version);
   }
   await writeEngine(forwardedRoot, '9.2.0-beta.4');
