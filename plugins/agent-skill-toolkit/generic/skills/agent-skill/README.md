@@ -8,4 +8,4 @@
 
 例如：“根据这些接口坑点创建部署检查 Skill。”、“重构这组 Skill，去掉空话并合并多余薄壳入口。”或“只读评审这个 Skill 包的方法与触发边界，不改文件。”
 
-从真实会话复盘并提炼既有 Skill 改动请显式调用 `reflect-agent-skill`；纯 `AGENTS.md` / prompt 等非 Skill 文档直接使用 `agent-content`。Eval 用例设计与通用 Oracle 质量复核由 `agent-skill` 负责；执行模型评测需使用兼容运行器并先完成跑前预演与明确预算/副作用授权，不会自动安装依赖、提交、发布或消费未授权的模型预算。
+针对目标 Skill 做批量积压演进、跨项目专题反思或独立单会话复盘请显式调用 `reflect-agent-skill`；纯 `AGENTS.md` / prompt 等非 Skill 文档直接使用 `agent-content`。Eval 用例设计与通用 Oracle 质量复核由 `agent-skill` 负责；执行模型评测需使用兼容运行器并先完成跑前预演与明确预算/副作用授权，不会自动安装依赖、提交、发布或消费未授权的模型预算。

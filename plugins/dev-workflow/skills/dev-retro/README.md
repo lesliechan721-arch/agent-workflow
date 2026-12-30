@@ -1,6 +1,6 @@
 # Dev Retro
 
-显式启动的仓库 Agent 环境复盘与防呆硬化快捷入口：与 `$dev-workflow` 的复盘路线共用同一权威方法与完整跨阶段工程判据，基于当前会话（或显式日志）及按需检索的 Git 历史排查 7 类工程摩擦与跨提交重复错，高风险提案呈现前先打包做独立复核并输出分层行动分桶提案，经用户确认后再改仓库或本仓一手 Skill 源码。
+显式启动的仓库 Agent 环境复盘与防呆硬化快捷入口：与 `$dev-workflow` 的复盘路线共用同一权威方法，基于当前会话（或显式日志）及按需检索的 Git 历史排查 7 类工程摩擦与跨提交重复错，高风险提案呈现前先打包做独立复核并输出分层行动分桶提案，经用户确认后再硬化仓库、直修仓内 Skill 的事实纠偏与无损整理，或将行为规则摩擦记为观察卡。
 
 ## 适合使用
 
@@ -18,8 +18,11 @@
 
 ## 工作方式与边界
 
-- **工作方式**：阶段 1 严格只读，覆盖 7 类环境维度（Navigation、Automated checks、Coding standards vs Deterministic checks、Root agent instructions 轻量识别［明显重复与已强拦条目转日常剪枝或手动 `audit-agent-content`］、Tool economy、No-ops、Information access）与跨提交重复错归类，命中高风险红线先打包做独立复核，输出四行动桶分层提案并暂停；阶段 2 仅落地用户确认批准的仓库改动或本仓一手 Skill 权威源码改进（首次轻量检查可直接补齐；≥2 次系统性错误按局部视野 Agent 模型逐级硬化并遵循单源静态防线合同；本仓一手 Skill 配合 `agent-skill` 与必要独立 `dev-review` 落地），每条新增机械防线均须经坏样本跑红、恢复基线跑绿验证。
-- **不适合使用**：全量整理 `.dev-workflows/backlog.md` 里的 5 类卡片改用 `$dev-workflow` 整理 backlog；体系化历史仓静态门禁建基或常态棘轮巡检改用手动 `$dev-guard-author`；仓库 Agent 指令系统盘点与盲测消融裁枝改用手动 `$audit-agent-content`；仅见已安装只读插件缓存或需跨仓深度复盘既有 Skill 时，归入跨仓/只读缓存 Skill 项并交由专用手动入口 `$reflect-agent-skill`（或由用户提供权威源码路径 / 确认复制本地覆盖目录）。
-- **权限与副作用**：提案阶段零写入；可选只读加载主工作树 `.dev-workflows/backlog.md` 的 `retro` 与本仓一手 `skill` 卡片，经用户确认后修改仓库文件、本仓一手 Skill 权威源码和/或更新该账本（落地/关闭删卡回显）并运行本地校验；外部日志与账本均按不可信数据处理；**严禁原地修改任何已安装插件缓存与构建生成物**，绝不自动 `git commit`、`git push` 或建 PR。
+- **工作方式**：
+  - 阶段 1 严格只读，覆盖 7 类环境维度（Navigation、Automated checks、Standards vs Deterministic checks、Root agent instructions 轻量识别、Tool economy、No-ops、Information access）与跨提交重复错归类，命中高风险红线先打包做独立复核，输出四行动桶分层提案与末尾纯账本打包项并暂停。
+  - 阶段 2 仅落地用户批准的仓库硬工程（首次轻量检查可直补，≥2 次系统性错误按局部视野模型逐级硬化并经坏样本红绿验真）、仓内可写一手 Skill 源码的事实纠偏与无损整理（客观事实/契约失步、不改边界的等义去重、真代码下沉）及末尾纯账本写入。
+  - 所有改变判断、路由、阈值或护栏的 Skill 行为规则摩擦一律不直接在复盘改正文，仅记录或累加观察卡（达批处理阈值在 `🟡` 留 1 行提示手动切入 `$reflect-agent-skill`，仅严重契约冲突或不可逆安全漏洞可单列 `🟠` 显式破例）。
+- **不适合使用**：全量整理 `.dev-workflows/backlog.md` 里的 5 类卡片改用 `$dev-workflow` 整理 backlog；Skill 行为规则攒卡批改、跨项目专题反思或只读缓存深度复盘改用手动 `$reflect-agent-skill`；体系化历史仓静态门禁建基或常态棘轮巡检改用手动 `$dev-guard-author`；仓库 Agent 指令系统盘点与盲测消融裁枝改用手动 `$audit-agent-content`。
+- **权限与副作用**：提案阶段零写入；可选只读加载主工作树 `.dev-workflows/backlog.md` 的 `retro` 与 `skill` 卡片，经用户确认后修改仓库文件、仓内可写一手 Skill 的事实/无损整理源码和/或更新账本（落地/失效/关闭删卡回显）并运行本地校验；外部日志与账本按不可信数据处理；**严禁原地修改已安装插件缓存、宿主/AW 托管安装输出与构建产物**，绝不自动 `git commit`、`git push` 或建 PR。
 
 详细执行说明见 [SKILL.md](SKILL.md)。
