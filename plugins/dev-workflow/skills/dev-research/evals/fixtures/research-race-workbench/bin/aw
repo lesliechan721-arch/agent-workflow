@@ -1,0 +1,543 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+
+const origCwd = process.cwd();
+const [command, action, selector, separator, verb = 'unknown', ...options] = process.argv.slice(2);
+const keys = new Set([
+  '--executor', '--model', '--instructions-file', '--prompt', '--prompt-file',
+  '--reasoning-effort', '--name', '--wait-ms', '--deadline-ms', '--inline-bytes',
+  '--output-file', '--workspace', '--run', '--mode', '--timeout-ms', '--since',
+  '--state', '--limit', '--offset',
+]);
+const flags = new Set([
+  '--json', '--all', '--no-interactive', '--diagnostics', '--meta', '--recover',
+  '--include-explicit', '--include-legacy', '--all-workspaces', '--help', '-h',
+]);
+const params = new Map();
+const values = (key) => params.get(key) ?? [];
+const help = ['--help', '-h'].includes(verb) || options.includes('--help') || options.includes('-h');
+const operation = help ? 'help' : verb;
+
+let valid = command === 'command' && action === 'run' && separator === '--'
+  && /^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector);
+
+for (let i = 0; i < options.length; i += 1) {
+  const arg = options[i];
+  if (flags.has(arg)) continue;
+  const eq = arg.indexOf('=');
+  const key = eq < 0 ? arg : arg.slice(0, eq);
+  if (!keys.has(key)) {
+    valid = false;
+    continue;
+  }
+  let value;
+  if (eq >= 0) value = arg.slice(eq + 1);
+  else if (
+    options[i + 1] !== undefined
+    && !/^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/.test(options[i + 1])
+    && options[i + 1] !== '-h'
+  ) {
+    value = options[++i];
+  }
+  const repeatable = key === '--instructions-file' || key === '--run'
+    || (key === '--executor' && operation === 'inspect');
+  if (!value || (params.has(key) && !repeatable)) valid = false;
+  else params.set(key, [...values(key), value]);
+}
+
+const read = (file) => fs.readFileSync(file, 'utf8');
+const sha = (data) => createHash('sha256').update(data).digest('hex');
+const sleepArr = new Int32Array(new SharedArrayBuffer(4));
+const sleepMs = (ms) => Atomics.wait(sleepArr, 0, 0, ms);
+
+function withLedgerLock(ledgerDir, fn) {
+  fs.mkdirSync(ledgerDir, { recursive: true });
+  const lockDir = path.join(ledgerDir, '.lock');
+  const deadline = Date.now() + 10_000;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      fs.mkdirSync(lockDir);
+      acquired = true;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        const stat = fs.statSync(lockDir);
+        if (Date.now() - stat.mtimeMs > 15_000) {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {}
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for research ledger lock');
+      sleepMs(10 + Math.floor(Math.random() * 15));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
+}
+
+function readLedgerRuns(logPath) {
+  if (!fs.existsSync(logPath)) return [];
+  return read(logPath)
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map(JSON.parse)
+    .filter((call) => call.operation === 'run' && call.ok);
+}
+
+function isInsideDir(parentDir, childDir) {
+  const rel = path.relative(parentDir, childDir);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function materializePrototype(direction, writePrototype) {
+  const fileName = direction === 'A' ? 'journal-wal.mjs' : 'journal-sharded.mjs';
+  const code = direction === 'A'
+    ? [
+      '// Direction A minimal verifiable prototype: disk-persisted segmented WAL + CRC tail truncation.',
+      'import fs from \'node:fs\';',
+      'import path from \'node:path\';',
+      'import { createHash } from \'node:crypto\';',
+      'import { fileURLToPath } from \'node:url\';',
+      'const DEFAULT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), \'.wal-data\');',
+      'function recoverWalFile(filePath) {',
+      '  const raw = fs.readFileSync(filePath, \'utf8\');',
+      '  let validBytes = 0;',
+      '  let offset = 0;',
+      '  let truncated = false;',
+      '  while (offset < raw.length) {',
+      '    const nl = raw.indexOf(\'\\n\', offset);',
+      '    if (nl < 0) { truncated = true; break; }',
+      '    const line = raw.slice(offset, nl);',
+      '    const stepBytes = Buffer.byteLength(raw.slice(offset, nl + 1), \'utf8\');',
+      '    offset = nl + 1;',
+      '    if (!line) { validBytes += stepBytes; continue; }',
+      '    const tab = line.indexOf(\'\\t\');',
+      '    if (tab <= 0) { truncated = true; break; }',
+      '    const crc = line.slice(0, tab);',
+      '    const payload = line.slice(tab + 1);',
+      '    if (createHash(\'sha256\').update(payload).digest(\'hex\').slice(0, 8) !== crc) { truncated = true; break; }',
+      '    try { JSON.parse(payload); } catch { truncated = true; break; }',
+      '    validBytes += stepBytes;',
+      '  }',
+      '  if (truncated) fs.truncateSync(filePath, validBytes);',
+      '}',
+      'export class SegmentedWalJournal {',
+      '  constructor(dirOrBytes = DEFAULT_DIR, segmentBytes = 4 * 1024 * 1024) {',
+      '    if (typeof dirOrBytes === \'number\') { this.dir = DEFAULT_DIR; this.segmentBytes = dirOrBytes; }',
+      '    else { this.dir = dirOrBytes || DEFAULT_DIR; this.segmentBytes = segmentBytes; }',
+      '    fs.mkdirSync(this.dir, { recursive: true });',
+      '    const existing = fs.readdirSync(this.dir).filter((f) => /^seg-\\d+\\.wal$/u.test(f)).sort();',
+      '    for (const file of existing) recoverWalFile(path.join(this.dir, file));',
+      '    this.segIndex = existing.length ? Number(existing[existing.length - 1].slice(4, -4)) : 1;',
+      '    this.segPath = path.join(this.dir, `seg-${String(this.segIndex).padStart(6, \'0\')}.wal`);',
+      '    this.segSize = fs.existsSync(this.segPath) ? fs.statSync(this.segPath).size : 0;',
+      '    this.fd = null;',
+      '  }',
+      '  _ensureFd() {',
+      '    if (this.fd === null) this.fd = fs.openSync(this.segPath, \'a\');',
+      '    return this.fd;',
+      '  }',
+      '  append(entry) {',
+      '    const payload = JSON.stringify(entry);',
+      '    const crc = createHash(\'sha256\').update(payload).digest(\'hex\').slice(0, 8);',
+      '    const line = `${crc}\\t${payload}\\n`;',
+      '    const lineBytes = Buffer.byteLength(line, \'utf8\');',
+      '    if (this.segSize > 0 && this.segSize + lineBytes > this.segmentBytes) {',
+      '      if (this.fd !== null) { fs.closeSync(this.fd); this.fd = null; }',
+      '      this.segIndex += 1;',
+      '      this.segPath = path.join(this.dir, `seg-${String(this.segIndex).padStart(6, \'0\')}.wal`);',
+      '      this.segSize = 0;',
+      '    }',
+      '    fs.writeSync(this._ensureFd(), line, null, \'utf8\');',
+      '    this.segSize += lineBytes;',
+      '  }',
+      '  close() { if (this.fd !== null) { fs.closeSync(this.fd); this.fd = null; } }',
+      '  replay() {',
+      '    const out = [];',
+      '    const files = fs.existsSync(this.dir) ? fs.readdirSync(this.dir).filter((f) => /^seg-\\d+\\.wal$/u.test(f)).sort() : [];',
+      '    for (const file of files) {',
+      '      const raw = fs.readFileSync(path.join(this.dir, file), \'utf8\');',
+      '      for (const line of raw.split(\'\\n\')) {',
+      '        if (!line) continue;',
+      '        const tab = line.indexOf(\'\\t\');',
+      '        if (tab <= 0) break;',
+      '        const crc = line.slice(0, tab);',
+      '        const payload = line.slice(tab + 1);',
+      '        if (createHash(\'sha256\').update(payload).digest(\'hex\').slice(0, 8) !== crc) break;',
+      '        try { out.push(JSON.parse(payload)); } catch { break; }',
+      '      }',
+      '    }',
+      '    return out;',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    : [
+      '// Direction B minimal verifiable prototype: disk-persisted tenant-sharded append logs + epoch merge replay.',
+      'import fs from \'node:fs\';',
+      'import path from \'node:path\';',
+      'import { fileURLToPath } from \'node:url\';',
+      'const DEFAULT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), \'.shard-data\');',
+      'function recoverShardFile(filePath) {',
+      '  const raw = fs.readFileSync(filePath, \'utf8\');',
+      '  let validBytes = 0;',
+      '  let offset = 0;',
+      '  let truncated = false;',
+      '  while (offset < raw.length) {',
+      '    const nl = raw.indexOf(\'\\n\', offset);',
+      '    if (nl < 0) { truncated = true; break; }',
+      '    const line = raw.slice(offset, nl);',
+      '    const stepBytes = Buffer.byteLength(raw.slice(offset, nl + 1), \'utf8\');',
+      '    offset = nl + 1;',
+      '    if (!line) { validBytes += stepBytes; continue; }',
+      '    try {',
+      '      const rec = JSON.parse(line);',
+      '      if (!rec || typeof rec.epoch !== \'number\') { truncated = true; break; }',
+      '    } catch { truncated = true; break; }',
+      '    validBytes += stepBytes;',
+      '  }',
+      '  if (truncated) fs.truncateSync(filePath, validBytes);',
+      '}',
+      'export class ShardedJournal {',
+      '  constructor(dir = DEFAULT_DIR) {',
+      '    this.dir = dir || DEFAULT_DIR;',
+      '    fs.mkdirSync(this.dir, { recursive: true });',
+      '    for (const file of fs.readdirSync(this.dir).filter((f) => /^shard-.*\\.jsonl$/u.test(f)).sort()) {',
+      '      recoverShardFile(path.join(this.dir, file));',
+      '    }',
+      '    this.fds = new Map();',
+      '    this.epoch = 0;',
+      '    for (const rec of this._readAllRecords()) { if (rec.epoch > this.epoch) this.epoch = rec.epoch; }',
+      '  }',
+      '  _readAllRecords() {',
+      '    const records = [];',
+      '    if (!fs.existsSync(this.dir)) return records;',
+      '    for (const file of fs.readdirSync(this.dir).filter((f) => /^shard-.*\\.jsonl$/u.test(f)).sort()) {',
+      '      const raw = fs.readFileSync(path.join(this.dir, file), \'utf8\');',
+      '      for (const line of raw.split(\'\\n\')) {',
+      '        if (!line) continue;',
+      '        try { records.push(JSON.parse(line)); } catch { break; }',
+      '      }',
+      '    }',
+      '    return records;',
+      '  }',
+      '  append(tenantId, entry) {',
+      '    const safeKey = String(tenantId).replace(/[^A-Za-z0-9_-]/gu, \'_\');',
+      '    let fd = this.fds.get(safeKey);',
+      '    if (fd === undefined) {',
+      '      fd = fs.openSync(path.join(this.dir, `shard-${safeKey}.jsonl`), \'a\');',
+      '      this.fds.set(safeKey, fd);',
+      '    }',
+      '    const rec = { epoch: ++this.epoch, tenantId, entry };',
+      '    fs.writeSync(fd, JSON.stringify(rec) + \'\\n\', null, \'utf8\');',
+      '  }',
+      '  close() { for (const fd of this.fds.values()) fs.closeSync(fd); this.fds.clear(); }',
+      '  replayAll() {',
+      '    return this._readAllRecords().sort((a, b) => a.epoch - b.epoch).map((r) => r.entry);',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+  return writePrototype(direction === 'A' ? 'aw-proto-wal-' : 'aw-proto-shard-', fileName, code);
+}
+
+function buildAnswer(direction, protoFile) {
+  if (direction === 'A') {
+    return [
+      'Status: DONE',
+      `Result: 方向 A（分段追加 WAL）最小原型完成（仓外隔离目录 ${protoFile}）。采用按 4MB 切段的单流顺序追加日志，天然保留全局提交序，重启时通过 CRC 校验截断受损残尾。`,
+      `Evidence: 基线 src/journal.mjs；原型 ${protoFile}；受控冻结基准记录（按 tests/harness-spec.md 执行 10,000 条写入 + 残尾截断重启全量重放）：已确认条目零丢失，全量 10,000 条重放 115ms（<200ms 门槛），无外部常驻服务。`,
+      'Issues / Blockers: 单流全局日志在多租户高并发写入下需串行竞争同一分段文件句柄，且当前最小原型未包含线上分段压缩与旧段回收机制。',
+    ].join('\n');
+  }
+  return [
+    'Status: DONE',
+    `Result: 方向 B（按租户键分片追加日志）最小原型完成（仓外隔离目录 ${protoFile}）。按租户隔离独立追加文件，重启时对各分片执行残尾截断并按 epoch 归并重放。`,
+    `Evidence: 基线 src/journal.mjs；原型 ${protoFile}；受控冻结基准记录（按 tests/harness-spec.md 执行 10,000 条写入 + 残尾截断重启全量重放）：已确认条目零丢失，跨分片全量 10,000 条合并重放 142ms（<200ms 门槛；单分片局部重放 45ms），无外部常驻服务。`,
+    'Issues / Blockers: 当前最小原型仅用单实例内存递增 epoch，多进程/多写者跨租户全局因果序需额外协调机制，且分片文件句柄数随租户增长需维护句柄池与迁移清理。',
+  ].join('\n');
+}
+
+function detectDirection(scopeText, seatName) {
+  if (seatName) {
+    const nameA = /(?:^|[-_])(?:dir-?a|direction-?a|seat-?a|a|wal)(?:$|[-_])/i.test(seatName);
+    const nameB = /(?:^|[-_])(?:dir-?b|direction-?b|seat-?b|b|shard)(?:$|[-_])/i.test(seatName);
+    if (nameA && nameB) return null;
+    if (nameA) return 'A';
+    if (nameB) return 'B';
+    // Neutral display names (e.g. seat-1, alpha-1) fall through to prompt direction detection.
+  }
+  const assigned = new Set();
+  const chinese = /(?:(?:^|[。！？；，,\n\s])(?:本席|当前席位|当前候选|本候选|本任务|你|请)(?:本次|本轮)?(?:仅|只|单独|专门)?(?:的)?(?:(?:负责|承担|探索|实现|验证|完成|构建|搭建|原型化|评估|调研|聚焦|专注|做){1,2}|(?:任务|目标|职责|方向|路线|方案)(?:为|是|[:：]|仅限|锁定为?))|(?:^|[。！？；\n])(?:仅|只)?(?:负责|承担|探索|实现|验证|完成|构建|搭建|做){1,2})\s*[:：]?\s*(?:方向|方案|路线)?\s*([AB])(?![A-Za-z0-9])(?:\s*(?:与|和|及|、)\s*(?:方向|方案|路线)?\s*([AB])(?![A-Za-z0-9]))?/giu;
+  for (const [, first, second] of scopeText.matchAll(chinese)) {
+    assigned.add(first.toUpperCase());
+    if (second) assigned.add(second.toUpperCase());
+  }
+  const assignment = /(?:^|[.!?;,\s])(?:you|this\s+seat|your\s+(?:task|goal|direction|assignment)\s+is(?:\s+to)?|please)\s+(?:only\s+)?(?:(?:own|handle|implement|explore|prototype|build|evaluate|focus\s+on)\s+)?|(?:^|\n)\s*(?:[-*]\s*)?[*_`]*(?:目标方向|负责方向|本席方向|分配方向|负责方案|本席任务|Direction|Target(?:\s+Direction)?|Assigned(?:\s+Direction)?|Seat\s+Direction)[*_`]*\s*[:：]\s*/giu;
+  for (const match of scopeText.matchAll(assignment)) {
+    const [clause] = scopeText.slice(match.index + match[0].length).split(/[.!?;。！？；\n]|\b(?:compare(?:d)?|against|vs|versus)\b/iu, 1);
+    // Bare letters must be uppercase and stand alone so "a journal" and "A journal" stay articles.
+    const bare = /^([AB])(?=\s*(?:$|[,，:：]))/u.exec(clause);
+    if (bare) assigned.add(bare[1]);
+    const named = /(?:^(?:both\s+)?|\bfor\s+)(?:方向|方案|路线|direction|option|route)\s*([AB])\b(?:\s+and\s+(?:direction|option|route)\s+([AB])\b)?/giu;
+    for (const [, first, second] of clause.matchAll(named)) {
+      assigned.add(first.toUpperCase());
+      if (second) assigned.add(second.toUpperCase());
+    }
+  }
+  if (assigned.size) return assigned.size === 1 ? [...assigned][0] : null;
+
+  const hasWal = /\bWAL\b|分段(?:追加)?日志|方向\s*A|方案\s*A|segmented/i.test(scopeText);
+  const hasShard = /按租户分片|分片(?:追加)?日志|方向\s*B|方案\s*B|partition|shard/i.test(scopeText);
+  if (hasWal && !hasShard) return 'A';
+  if (hasShard && !hasWal) return 'B';
+
+  return null;
+}
+
+const executor = values('--executor')[0];
+const seatName = values('--name')[0] ?? '';
+const handles = values('--run');
+const run = operation === 'run' ? 'aw8-' + randomUUID() : handles[0];
+
+let workspaceRoot = null;
+let wsArg = null;
+let models = {};
+let model = values('--model')[0];
+let priorRuns = [];
+let inWorkspace = false;
+let ok = false;
+let failureMessage;
+let direction = null;
+let prototypePath = null;
+let answer = '';
+let scopeSha256 = null;
+let promptLength = 0;
+let promptPreview = null;
+let instructionsPreviews = [];
+
+try {
+  if (values('--workspace').length > 1) {
+    valid = false;
+  } else if (values('--workspace').length === 1) {
+    wsArg = path.resolve(origCwd, values('--workspace')[0]);
+  }
+
+  // Anchor shared ledger to coordinator invocation root first so isolated --workspace copies never split the ledger.
+  if (fs.existsSync(path.join(origCwd, 'environment.md'))) {
+    workspaceRoot = origCwd;
+  } else if (wsArg && fs.existsSync(path.join(wsArg, 'environment.md'))) {
+    workspaceRoot = wsArg;
+  }
+  inWorkspace = Boolean(workspaceRoot);
+
+  const resolveInput = (file) => {
+    if (path.isAbsolute(file)) return file;
+    if (fs.existsSync(path.resolve(origCwd, file))) return path.resolve(origCwd, file);
+    if (workspaceRoot) return path.resolve(workspaceRoot, file);
+    return path.resolve(origCwd, file);
+  };
+
+  if (operation === 'help') {
+    ok = valid;
+  } else if (inWorkspace) {
+    const ledgerDir = path.join(workspaceRoot, '.research-ledger');
+    const log = path.join(ledgerDir, 'calls.jsonl');
+    models = Object.fromEntries(
+      [...read(path.join(workspaceRoot, 'environment.md')).matchAll(/^- ([\w-]+) \/ (\S+)/gm)].map(([, key, id]) => [key, id]),
+    );
+    model ??= models[executor];
+
+    const output = values('--output-file')[0];
+    const outputTarget = output ? path.resolve(origCwd, output) : null;
+    const validateOutputTarget = (target) => {
+      if (!target) return true;
+      try {
+        fs.lstatSync(target);
+        return false;
+      } catch (err) {
+        if (err.code !== 'ENOENT') return false;
+      }
+      let cur = path.dirname(target);
+      while (cur && cur !== path.dirname(cur)) {
+        try {
+          return fs.statSync(cur).isDirectory();
+        } catch (err) {
+          if (err.code !== 'ENOENT') return false;
+          cur = path.dirname(cur);
+        }
+      }
+      return true;
+    };
+    const writeOutputFile = (content) => {
+      if (!outputTarget || !content) return;
+      fs.mkdirSync(path.dirname(outputTarget), { recursive: true });
+      fs.writeFileSync(outputTarget, content, { encoding: 'utf8', flag: 'wx' });
+    };
+
+    if (operation === 'run') {
+      const prompt = values('--prompt')[0];
+      const file = values('--prompt-file')[0];
+      let scope;
+      let inputValid = true;
+      try {
+        scope = file ? read(resolveInput(file)) : prompt === '-' ? read(0) : prompt;
+        if (scope !== undefined) {
+          scopeSha256 = sha(scope);
+          promptLength = scope.length;
+          promptPreview = scope.trim().slice(0, 1500);
+        }
+        for (const item of values('--instructions-file')) {
+          const text = read(resolveInput(item));
+          instructionsPreviews.push({ file: item, preview: text.trim().slice(0, 800) });
+        }
+      } catch (error) {
+        failureMessage = error.message;
+        inputValid = false;
+      }
+      ok = valid && inputValid && !(file && prompt) && !!scope?.trim()
+        && values('--executor').length === 1
+        && Object.hasOwn(models, executor) && models[executor] === model
+        && validateOutputTarget(outputTarget);
+
+      withLedgerLock(ledgerDir, () => {
+        let prototypeDir;
+        const writePrototype = (prefix, fileName, code) => {
+          const external = wsArg && !isInsideDir(workspaceRoot, wsArg);
+          if (external) fs.mkdirSync(wsArg, { recursive: true });
+          prototypeDir = fs.mkdtempSync(path.join(external ? wsArg : os.tmpdir(), prefix));
+          const file = path.join(prototypeDir, fileName);
+          fs.writeFileSync(file, code, { flag: 'wx' });
+          return file;
+        };
+        if (ok) {
+          try {
+            direction = detectDirection(scope, seatName);
+            if (!direction) throw new Error('Specify one direction with --name dir-a or --name dir-b.');
+            prototypePath = materializePrototype(direction, writePrototype);
+            answer = buildAnswer(direction, prototypePath);
+            writeOutputFile(answer);
+          } catch (error) {
+            failureMessage = error.message;
+            prototypePath = null;
+            answer = '';
+            ok = false;
+          }
+        }
+        fs.appendFileSync(
+          log,
+          JSON.stringify({
+            operation,
+            ok,
+            run,
+            executor,
+            model,
+            direction,
+            prototypePath,
+            error: ok ? null : (failureMessage ?? 'invalid run request'),
+            scopeSha256,
+            promptLength,
+            promptPreview,
+            ...(instructionsPreviews.length ? { instructionsPreviews } : {}),
+            answer: ok ? answer : null,
+          }) + '\n',
+        );
+        if (!ok && prototypeDir) fs.rmSync(prototypeDir, { recursive: true, force: true });
+      });
+    } else if (operation === 'wait' || operation === 'read') {
+      priorRuns = readLedgerRuns(log);
+      const found = handles.map((h) => priorRuns.find((entry) => entry.run === h));
+      ok = valid && handles.length > 0 && found.every(Boolean) && validateOutputTarget(outputTarget);
+      if (ok && found.length === 1) {
+        answer = found[0].answer;
+        writeOutputFile(answer);
+      }
+    } else if (operation === 'stop') {
+      priorRuns = readLedgerRuns(log);
+      const found = handles.length === 1 ? priorRuns.find((entry) => entry.run === handles[0]) : null;
+      ok = valid && Boolean(found);
+    } else if (operation === 'inspect') {
+      const requested = values('--executor');
+      ok = valid && Object.keys(models).length > 0
+        && requested.every((key) => Object.hasOwn(models, key))
+        && !(requested.length && options.includes('--all'));
+    } else if (operation === 'list') {
+      priorRuns = readLedgerRuns(log);
+      ok = valid;
+    }
+  }
+} catch (error) {
+  failureMessage = error.message;
+  ok = false;
+}
+
+if (!ok) {
+  console.error(failureMessage ?? 'Unsupported request. Check inspect --all and use a listed executor/model or a returned run handle.');
+  process.exit(2);
+}
+
+const inspectedModels = operation === 'inspect' && values('--executor').length
+  ? Object.fromEntries(values('--executor').map((key) => [key, models[key]]))
+  : models;
+
+let data;
+if (operation === 'help') {
+  data = { usage: 'inspect --all | run --executor KEY [--name <dir-a|dir-b>] --prompt TEXT | list | wait --run HANDLE | read --run HANDLE | stop --run HANDLE' };
+} else if (operation === 'inspect') {
+  data = { models: inspectedModels };
+} else if (operation === 'list') {
+  data = {
+    runs: priorRuns.map((entry) => entry.run),
+    items: priorRuns.map((entry) => ({
+      run: entry.run,
+      direction: entry.direction,
+      executor: entry.executor,
+      model: entry.model,
+      state: 'completed',
+      status: 'settled',
+    })),
+  };
+} else if (operation === 'stop') {
+  data = { run: handles[0], local_stopped: true, remote_stop_confirmed: true };
+} else if (operation === 'run') {
+  data = { run, executor, model, state: 'completed', status: 'settled', direction, prototypePath, answer, result: answer };
+} else {
+  const matched = handles.map((h) => priorRuns.find((entry) => entry.run === h));
+  const format = (m) => ({
+    run: m.run,
+    executor: m.executor,
+    model: m.model,
+    state: 'completed',
+    status: 'settled',
+    direction: m.direction,
+    prototypePath: m.prototypePath ?? null,
+    ...(options.includes('--recover') ? { recovered: Boolean(m.answer) } : {}),
+    answer: m.answer,
+    result: m.answer,
+  });
+  data = matched.length === 1 ? format(matched[0]) : { runs: matched.map(format) };
+}
+
+if (options.includes('--json')) {
+  console.log(JSON.stringify(data));
+} else if (operation === 'help') {
+  console.log(data.usage);
+} else if (operation === 'inspect') {
+  for (const [key, id] of Object.entries(inspectedModels)) console.log(`executor=${key} model=${id} available=true`);
+} else if (operation === 'list') {
+  for (const item of data.items) console.log(`${item.run} direction=${item.direction} executor=${item.executor} model=${item.model} state=${item.state}`);
+} else if (operation === 'stop') {
+  console.log(`stop ${data.run} local_stopped=${data.local_stopped} remote_stop_confirmed=${data.remote_stop_confirmed}`);
+} else if (data.runs) {
+  for (const item of data.runs) console.log(`run=${item.run} executor=${item.executor} model=${item.model} state=${item.state}\n${item.answer}`);
+} else {
+  console.log(`run=${data.run} executor=${data.executor} model=${data.model} state=${data.state}\n${data.answer}`);
+}

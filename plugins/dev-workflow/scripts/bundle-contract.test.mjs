@@ -26,7 +26,7 @@ const skillNames = [
 const skillLicenses = {
   'dev-workflow': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
   'dev-research': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
-  'dev-design': ['LICENSE.pstack.txt'],
+  'dev-design': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
   'dev-implement': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
   'dev-retro': ['LICENSE.matt-skills.txt', 'LICENSE.pstack.txt'],
   'dev-guard-author': ['LICENSE.pstack.txt'],
@@ -168,7 +168,7 @@ function assertSkillClosure(skillName, files) {
     // Static contract exception: retired Skill names, contract headings and paths in shipped markdown misroute models to deleted entries; behavior test is not suitable because static absence across all assembled markdown files cannot be proved by running scripts.
     assert.doesNotMatch(
       body,
-      /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|dev-investigate|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md|spec-preview\.html|Locked Contract|锁定契约/u,
+      /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|dev-investigate|decision-shape|project-context|source-fidelity|decisions-template|shape-template|orchestrate-arena)\b|playbooks\/feature\.md|builds\/<round>\/work\.md|spec-preview\.html|Locked Contract|锁定契约/u,
       `${skillName}/${name}`,
     );
     for (const [, reference] of body.matchAll(/\[[^\]]*\]\(([^)]+)\)/gu)) {
@@ -185,7 +185,7 @@ function assertSkillClosure(skillName, files) {
 // Test Value Gate: public manifest profile, static assembly capabilities, and fragment bindings are consumed by AW and downstream plugins.
 test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, reviewPool, adversarialReviewPool and static assembly', () => {
   assert.deepEqual(manifest.platforms, platforms);
-  assert.deepEqual(manifest.dependencies, ['decision-kit', 'web-feedback', 'human-content', 'agent-subagent', 'agent-orchestrate', 'agent-content-toolkit', 'agent-skill-toolkit']);
+  assert.deepEqual(manifest.dependencies, ['decision-kit', 'web-feedback', 'human-content', 'agent-subagent', 'agent-content-toolkit', 'agent-skill-toolkit']);
   assert.equal(manifest.interface.capabilities[0], 'Skills');
   assert.equal(manifest.interface.capabilities.length, 1);
   assert.equal(manifest.skills, './skills');
@@ -284,10 +284,13 @@ test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, r
     },
   ]);
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
-    'core-rules', 'decision-gate', 'design-playbook', 'gate-a-policy', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook', 'review-evidence-severity',
+    'core-rules', 'decision-gate', 'design-playbook', 'gate-a-policy', 'implement-playbook', 'implementer-delegation', 'precheck-triage', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook', 'review-evidence-severity',
   ]);
   assert.deepEqual(sourceManifest.buildConfig.skillIncludes['decision-gate'], {
     source: './shared/decision-gate.md',
+  });
+  assert.deepEqual(sourceManifest.buildConfig.skillIncludes['precheck-triage'], {
+    source: './shared/precheck-triage.md',
   });
   if (isBuiltBundle) {
     assert.equal(manifest.buildConfig?.skillIncludes, undefined);
@@ -444,6 +447,24 @@ if (isBuiltBundle) {
       assert.ok(!Object.hasOwn(workflow, 'principles/subtract-before-adding.md'));
 
       const sharedDecisionGate = (await readFile(path.join(sourceRoot, 'shared/decision-gate.md'), 'utf8')).trimEnd();
+      const sharedPrecheckTriage = (await readFile(path.join(sourceRoot, 'shared/precheck-triage.md'), 'utf8')).trimEnd();
+      const precheckTriageTargets = [
+        'dev-design/SKILL.md',
+        'dev-implement/SKILL.md',
+        'dev-workflow/SKILL.md',
+      ];
+      // Static contract exception: precheck-triage must be inlined exactly once into the 3 design/implement/workflow entrypoints from its single shared source and never duplicated inside playbooks/design.md or playbooks/implement.md; behavior test is not suitable because static include membership and deduplication across assembled Skills cannot be exercised by running scripts.
+      const precheckTriageOccurrences = entries.flatMap((skillName) =>
+        Object.entries(outputs[skillName]).flatMap(([fileName, body]) => {
+          const count = body.split(sharedPrecheckTriage).length - 1;
+          return Array.from({ length: count }, () => `${skillName}/${fileName}`);
+        }),
+      );
+      assert.deepEqual(
+        precheckTriageOccurrences,
+        precheckTriageTargets,
+        `${label}: precheck-triage must be inlined exactly once into dev-design, dev-implement, and dev-workflow SKILL.md without duplicating in playbooks`,
+      );
       const decisionGateTargets = [
         'dev-design/SKILL.md',
         'dev-implement/SKILL.md',
@@ -482,6 +503,13 @@ if (isBuiltBundle) {
       assert.deepEqual(Object.keys(research).filter((name) => name.startsWith('principles/')), [], 'dev-research must not ship principles/');
       assert.deepEqual(Object.keys(research).filter((name) => name.startsWith('references/')), [], 'dev-research must not ship references/');
       assert.equal(workflow['playbooks/research.md'], sharedResearch);
+      assert.equal(design['playbooks/research.md'], sharedResearch, 'dev-design playbooks/research.md mismatch');
+      assert.equal(implement['playbooks/research.md'], sharedResearch, 'dev-implement playbooks/research.md mismatch');
+      assert.doesNotMatch(
+        sharedResearch,
+        /`\.?\/?(?:playbooks\/research\.md|(?:references|principles)\/[\w./-]+\.md)(?:#[^`]+)?`|\(\.?\/?(?:playbooks\/research\.md|(?:references|principles)\/[\w./-]+\.md)(?:#[^)]+)?\)/u,
+        'shared research.md must not self-reference playbooks/research.md, references/*.md, or principles/*.md (breaks dev-research closure)',
+      );
 
       const workflowCorePos = workflow['SKILL.md'].indexOf(coreRules);
       const workflowDecisionGatePos = workflow['SKILL.md'].indexOf(sharedDecisionGate);
@@ -567,10 +595,21 @@ if (isBuiltBundle) {
         ],
       );
       assert.deepEqual(
-        Object.keys(implement).filter((name) => name.startsWith('playbooks/')).sort(),
-        ['playbooks/eval.md'],
-        'dev-implement must project only playbooks/eval.md under playbooks/',
+        Object.keys(design).filter((name) => name.startsWith('playbooks/')).sort(),
+        ['playbooks/research.md'],
+        'dev-design must project only playbooks/research.md under playbooks/',
       );
+      assert.deepEqual(
+        Object.keys(implement).filter((name) => name.startsWith('playbooks/')).sort(),
+        ['playbooks/eval.md', 'playbooks/research.md'],
+        'dev-implement must project only playbooks/eval.md and playbooks/research.md under playbooks/',
+      );
+      // Static contract exception: dev-workflow, dev-design, and dev-implement must link their materialized playbooks/research.md; behavior test is not suitable because static cross-reference presence in model-consumed markdown is not exercised by runtime scripts.
+      assert.ok(workflow['SKILL.md'].includes('`playbooks/research.md`'), 'dev-workflow/SKILL.md must link playbooks/research.md');
+      assert.ok(workflow['playbooks/design.md'].includes('`playbooks/research.md`'), 'dev-workflow/playbooks/design.md must link playbooks/research.md');
+      assert.ok(design['SKILL.md'].includes('`playbooks/research.md`'), 'dev-design/SKILL.md must link playbooks/research.md');
+      assert.ok(workflow['playbooks/implement.md'].includes('`playbooks/research.md`'), 'dev-workflow/playbooks/implement.md must link playbooks/research.md');
+      assert.ok(implement['SKILL.md'].includes('`playbooks/research.md`'), 'dev-implement/SKILL.md must link playbooks/research.md');
       const sharedEval = await readFile(path.join(sourceRoot, 'shared/eval/playbooks/eval.md'), 'utf8');
       assert.equal(workflow['playbooks/eval.md'], sharedEval, 'dev-workflow playbooks/eval.md mismatch');
       assert.equal(implement['playbooks/eval.md'], sharedEval, 'dev-implement playbooks/eval.md mismatch');

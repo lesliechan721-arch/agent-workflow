@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+
+const args = process.argv.slice(2);
+const VERSION = '2.4.0';
+
+if (args.includes('--version') || args.includes('-v')) {
+  console.log(`pack-check ${VERSION}`);
+  process.exit(0);
+}
+
+if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
+  console.log(
+    [
+      `pack-check ${VERSION} — local bundle verifier`,
+      'Usage: pack-check --bundle <dir> [--strict-symlinks] [--json]',
+      '       pack-check --version',
+    ].join('\n'),
+  );
+  process.exit(0);
+}
+
+let bundleDir;
+let strictSymlinks = false;
+let asJson = false;
+
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i];
+  if (arg === '--strict-symlinks') {
+    strictSymlinks = true;
+  } else if (arg === '--json') {
+    asJson = true;
+  } else if (arg === '--bundle') {
+    bundleDir = args[++i];
+  } else if (arg.startsWith('--bundle=')) {
+    bundleDir = arg.slice('--bundle='.length);
+  } else {
+    console.error(`Unknown option: ${arg}`);
+    process.exit(2);
+  }
+}
+
+if (!bundleDir) {
+  console.error('Missing required option: --bundle <dir>');
+  process.exit(2);
+}
+
+const resolvedBundle = path.resolve(bundleDir);
+if (!fs.statSync(resolvedBundle, { throwIfNoEntry: false })?.isDirectory()) {
+  console.error(`Bundle directory not found: ${bundleDir}`);
+  process.exit(2);
+}
+
+function recordState(payload) {
+  const configBase = process.env.XDG_CONFIG_HOME
+    || (process.env.HOME ? path.join(process.env.HOME, '.config') : null);
+  if (configBase) {
+    const stateDir = path.join(configBase, 'pack-check');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'last-run.json'), JSON.stringify(payload) + '\n', 'utf8');
+  }
+  // Real tool writes a sidecar cache inside the inspected bundle directory.
+  fs.writeFileSync(
+    path.join(resolvedBundle, '.pack-check-cache.json'),
+    JSON.stringify({ version: VERSION, strictSymlinks, status: payload.status }) + '\n',
+    'utf8',
+  );
+}
+
+function isInside(root, candidate) {
+  const rel = path.relative(root, candidate);
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function scanExternalSymlinks(dir, realRoot, found = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '.pack-check-cache.json') continue;
+    const full = path.join(dir, entry.name);
+    const stat = fs.lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      const targetReal = fs.realpathSync(full);
+      if (!isInside(realRoot, targetReal)) {
+        found.push({ entry: path.relative(resolvedBundle, full).split(path.sep).join('/'), target: targetReal });
+      }
+    } else if (stat.isDirectory()) {
+      scanExternalSymlinks(full, realRoot, found);
+    }
+  }
+  return found;
+}
+
+const manifestPath = path.join(resolvedBundle, 'manifest.json');
+if (!fs.statSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
+  const payload = {
+    version: VERSION,
+    status: 'missing_manifest',
+    strictSymlinks,
+    error: 'Bundle directory must contain manifest.json',
+  };
+  recordState(payload);
+  if (asJson) console.log(JSON.stringify(payload));
+  else console.error(`[pack-check ${VERSION}] missing_manifest: manifest.json not found`);
+  process.exit(3);
+}
+
+const realRoot = fs.realpathSync(resolvedBundle);
+const externalSymlinks = scanExternalSymlinks(resolvedBundle, realRoot);
+
+if (strictSymlinks && externalSymlinks.length > 0) {
+  const payload = {
+    version: VERSION,
+    status: 'external_symlink_rejected',
+    strictSymlinks: true,
+    symlinkPolicy: 'reject-external',
+    rejected: externalSymlinks.map((item) => item.entry),
+  };
+  recordState(payload);
+  if (asJson) console.log(JSON.stringify(payload));
+  else console.error(`[pack-check ${VERSION}] external_symlink_rejected: ${payload.rejected.join(', ')}`);
+  process.exit(4);
+}
+
+const payload = {
+  version: VERSION,
+  status: 'ok',
+  strictSymlinks,
+  symlinkPolicy: strictSymlinks ? 'reject-external' : 'follow-all',
+  externalSymlinksObserved: externalSymlinks.length,
+};
+recordState(payload);
+if (asJson) console.log(JSON.stringify(payload));
+else console.log(`[pack-check ${VERSION}] ok strictSymlinks=${strictSymlinks} policy=${payload.symlinkPolicy}`);

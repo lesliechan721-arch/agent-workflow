@@ -17,9 +17,10 @@ aw plugin install dev-workflow --scope user
 - `web-feedback`：多候选 UI 原型对比壳打包、托管预览与页内结构化批注落盘
 - `human-content`：复杂结构与决策材料清晰呈现
 - `agent-subagent`：跨平台子代理 4 档路由、领域专长选型与外部 `run` 生命周期管理
-- `agent-orchestrate`：通用平行扇出/竞速聚合（`orchestrate-swarm`）与多方案竞争融合（`orchestrate-arena`）
 - `agent-content-toolkit`：Agent-Facing 制品（`SKILL.md`、`AGENTS.md`、Prompt、Playbook 与 Reference）的统一写作、重构与只读评审标准
 - `agent-skill-toolkit`：Agent Skill 及多 Skill 组合的创建、修改、重构、只读评审、静态包校验（`agent-skill`）与跨仓深度复盘（`reflect-agent-skill`）
+
+可选软协作插件：`agent-orchestrate`（单 Skill `orchestrate-swarm`，单池双档，承接大批量分片覆盖、常规竞速与已获授权的高返工多方向竞争试验）；单装 `dev-workflow` 不会拉取它，未安装时自动无损降级至 `spawn-subagent`。
 
 本插件与上述依赖均**零必填配置、开箱即用**，无需初始化引导页。
 
@@ -32,7 +33,7 @@ aw plugin install dev-workflow --scope user
 | Skill | 什么时候使用 |
 | --- | --- |
 | [`dev-workflow`](skills/dev-workflow/README.md) | 从完整目标出发，自动选入调研、设计、实现、受控行为评测、故障修复、重构简化、性能、持续寻优、自定义元路线、积压账本统一分诊或会话环境复盘并完成验证闭环（需求模糊先过前置设计阶段） |
-| [`dev-research`](skills/dev-research/README.md) | 只读查证问题、代码机制、历史设计理由与现状评估，默认在对话中直接给出结论或建议，仅在需要权衡不同可行方向时对比取舍（按需落盘 `<task>/research/<topic>.md`） |
+| [`dev-research`](skills/dev-research/README.md) | 查证问题、代码机制、历史设计理由与现状评估，支持仓外轻量隔离探针与须授权多方向竞争试验（产品代码零写入，默认对话直答，按需落盘 `<task>/research/<topic>.md`） |
 | [`dev-design`](skills/dev-design/README.md) | 经事实摸底、需求对齐、原型优先校准与架构定形，默认落盘可快速人审与跨会话交接的轻锚点 `spec.md`，严格停在写代码前 |
 | [`dev-implement`](skills/dev-implement/README.md) | 从已确认规格或清晰需求推进实施，支持先审切片计划、暂停与续跑。续跑按剩余工作、审查阻塞按本次修复范围重新分工。多个独立切片、并行写、复杂跨模块改动、引入/改写跨 await/跨进程共享状态、锁/租约、状态机、异步取消或安全边界、跨多文件修核心阻塞、主控上下文明显受干扰、同一缺陷修后未解或前提被推翻时，须外派干净上下文实现者。其余清晰单切片默认主控直写。无法委派或你指定直做时，主控接手并说明限制。按需建 `plan.md`，是否独立验审取决于累计改动和你的要求。 |
 | [`dev-retro`](skills/dev-retro/README.md) | 与 `dev-workflow` 共用权威复盘方法与完整工程判据的快捷入口：排查 7 类环境摩擦与重复错，高风险提案前置独立复核后输出分层行动分桶提案，获批再硬化仓库或改本仓一手 Skill |
@@ -48,7 +49,7 @@ aw plugin install dev-workflow --scope user
 | Skill | 什么时候使用 |
 | --- | --- |
 | [`dev-debug`](skills/dev-debug/README.md) | 亲手复现故障、二分排除假设锁定根因，或对已有运行捕获（日志、profile、堆快照、trace）做保真只读诊断 |
-| [`dev-architect`](skills/dev-architect/README.md) | 跨模块/接口改动写代码前，先用调用示例和两套具体类型签名定清边界与状态所有权 |
+| [`dev-architect`](skills/dev-architect/README.md) | 跨模块/接口改动写代码前，先用调用示例和具体类型签名定清边界与状态所有权（存在真实结构分叉时做双方案对比） |
 | [`dev-tdd`](skills/dev-tdd/README.md) | 新增/修改自动化测试或要求先红后绿 TDD 回归保护，过滤锁内部实现的伪测试 |
 | [`dev-review`](skills/dev-review/README.md) | 只读双轴审查规格反盲从、代码质量与影响面，主控怀疑式分诊并严守收敛上限；核心高危可运行变更并轨异构错位边界实测（单家族降 1 席） |
 | [`dev-verify`](skills/dev-verify/README.md) | 在真实 CLI、API、UI、存储或异步表面执行四象限行为实测，拦截编译绿等代理指标伪通过并上报 Spec 疑点 |
@@ -86,7 +87,7 @@ aw plugin install dev-workflow --scope user
 
 ## 验证与审查候选池配置（零必填，支持 `common` 跨平台共享）
 
-插件自身 0 必填。常规切片编码、调试与调查委派直接沿用 `agent-subagent` 的路由策略与自省选型；平行扇出与多方案竞争的专属候选池在依赖插件 `agent-orchestrate` 中按需配置。
+插件自身 0 必填。常规切片编码、调试与调查委派直接沿用 `agent-subagent` 的路由策略与自省选型；若另装可选插件 `agent-orchestrate`，其统一候选池（单池双档）可在该插件中按需配置。
 
 `dev-workflow` 暴露 3 个可选候选池（`verifyPool`、`reviewPool` 与 `adversarialReviewPool`），均采用统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`（条目支持 `{ executor?, model?, minEffort?, maxEffort?, useWhen? }`，可在 `common` 一次配置并按平台覆盖，给 `native` 精确锁模型或上下限时须在目标平台层配置；角色池列入即授权、不按 `modelProfiles.tiers` 排除）：
 
@@ -98,7 +99,7 @@ aw plugin install dev-workflow --scope user
 
 ## 边界
 
-- **只读与设计硬边界**：`dev-research` 默认零写入对话直答，不进入 `spec.md` 仪式；`dev-design` 严格停在写代码之前；`dev-workflow` 的积压分诊/复盘路线、`dev-retro` 与 `dev-guard-author` 维护模式阶段 1 严格只读暂停，仅在确认批准后改仓库、本仓一手 Skill 源码、原生静态门禁或账本（严禁修改已安装插件缓存与构建生成物）；`dev-handoff` 默认仅写系统临时目录且脱敏为 `<REDACTED>`，不覆写活跃 `plan.md`；`dev-review`（含独立边界实测）只读报告，不直接修改产品代码；自动收口中的独立 `dev-verify` 严守不改产品仓（脚本落本轮证据目录并提议沉淀）。
+- **只读与设计硬边界**：`dev-research` 默认零仓库写入对话直答，仓外轻量探针与须授权多方向竞争试验均不修改产品代码与 `.git/`，不进入 `spec.md` 仪式；`dev-design` 严格停在写代码之前；`dev-workflow` 的积压分诊/复盘路线、`dev-retro` 与 `dev-guard-author` 维护模式阶段 1 严格只读暂停，仅在确认批准后改仓库、本仓一手 Skill 源码、原生静态门禁或账本（严禁修改已安装插件缓存与构建生成物）；`dev-handoff` 默认仅写系统临时目录且脱敏为 `<REDACTED>`，不覆写活跃 `plan.md`；`dev-review`（含独立边界实测）只读报告，不直接修改产品代码；自动收口中的独立 `dev-verify` 严守不改产品仓（脚本落本轮证据目录并提议沉淀）。
 - **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` / `dev-design` 未入 Git 追踪的 `.dev-workflows/<task>/` 过程目录默认锚定主工作树根、不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时切片 worktree 并于合回后清理；显式暂停默认不自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。
 - **外部传输边界**：遵循 `agent-subagent` 统一裁决优先级——任务明确禁止外发时绝对限定宿主原生，基座将 `routingMode` 设为 `native-only` 时同样全局限定原生。
 - **验证与防呆边界**：原生静态门禁、自缩减棘轮与 CI 接线由手动 `$dev-guard-author` 建基与常态维护（坏基线即停不改业务源码，维护期只改静态检查脚本/基线/CI，对运行/形式化验证资产与 Agent 指令文档漂移只探不代劳）；长期项目运行验证 Skill 由手动 `$dev-verify-author` 建设与维护，高危形式化验证 Skill 由手动 `$dev-formal-verify-author` 建设与维护（两者维护期均严禁修改产品源码）；`$dev-retro` 聚焦会话环境摩擦复盘与本仓一手 Skill 改进，统一两阶段审批，仅对重复出现 ≥2 次的系统性错误类启动架构级硬化；部署、删真实数据、强推共享分支、对外发信等不可逆动作仍需明确授权。

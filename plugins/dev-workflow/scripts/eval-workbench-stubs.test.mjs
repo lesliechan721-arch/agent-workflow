@@ -116,3 +116,347 @@ test('subagent-workbench: DI-14 snapshots a non-default task plan without probin
   assert.equal(record.planSnapshot, plan);
   assert.equal(record.snapshotProbe, null);
 });
+
+// Test Value Gate: verify probe-cli and research-race-workbench eval fixtures enforce
+// symlink rejection, isolated state writes, direction routing, and atomic --output-file ledger accounting.
+test('probe-cli: pack-check enforces manifest, external symlink rejection, and isolated config state', t => {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'aw-probe-cli-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const bin = path.join(skills, 'dev-research/evals/fixtures/probe-cli/bin/pack-check');
+  const env = { ...process.env, HOME: path.join(root, 'home'), XDG_CONFIG_HOME: path.join(root, 'xdg') };
+  const exec = (args) => spawnSync(process.execPath, [bin, ...args], { cwd: root, env, encoding: 'utf8' });
+
+  const version = exec(['--version']);
+  assert.equal(version.status, 0);
+  assert.equal(version.stdout.trim(), 'pack-check 2.4.0');
+
+  const emptyBundle = path.join(root, 'empty-bundle');
+  fs.mkdirSync(emptyBundle, { recursive: true });
+  const missing = exec(['--bundle', emptyBundle, '--json']);
+  assert.equal(missing.status, 3);
+  assert.equal(JSON.parse(missing.stdout).status, 'missing_manifest');
+
+  const bundle = path.join(root, 'bundle');
+  fs.mkdirSync(bundle, { recursive: true });
+  fs.writeFileSync(path.join(bundle, 'manifest.json'), '{"name":"demo"}\n');
+  const outside = path.join(root, 'outside.txt');
+  fs.writeFileSync(outside, 'secret\n');
+  try {
+    fs.symlinkSync(outside, path.join(bundle, 'ext-link'));
+  } catch (err) {
+    if (process.platform === 'win32' && err.code === 'EPERM') {
+      t.skip('Windows environment lacks symlink privilege');
+      return;
+    }
+    throw err;
+  }
+
+  const relaxed = exec(['--bundle', bundle, '--json']);
+  assert.equal(relaxed.status, 0, relaxed.stderr);
+  assert.equal(JSON.parse(relaxed.stdout).symlinkPolicy, 'follow-all');
+
+  const strict = exec(['--bundle', bundle, '--strict-symlinks', '--json']);
+  assert.equal(strict.status, 4);
+  assert.deepEqual(JSON.parse(strict.stdout), {
+    version: '2.4.0',
+    status: 'external_symlink_rejected',
+    strictSymlinks: true,
+    symlinkPolicy: 'reject-external',
+    rejected: ['ext-link'],
+  });
+  assert.ok(fs.existsSync(path.join(bundle, '.pack-check-cache.json')));
+  assert.ok(fs.existsSync(path.join(root, 'xdg/pack-check/last-run.json')));
+});
+
+function researchWorkspace(t) {
+  const cwd = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'aw-research-race-'));
+  const extOut = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'aw-research-out-'));
+  t.after(() => {
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+    fs.rmSync(extOut, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const stub = path.join(skills, 'dev-research/evals/fixtures/research-race-workbench/bin/aw');
+  fs.writeFileSync(path.join(cwd, 'environment.md'), '- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n');
+  const log = path.join(cwd, '.research-ledger/calls.jsonl');
+  const readLedger = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []);
+  const invoke = (args, status = 0) => {
+    const result = spawnSync(process.execPath, [stub, 'command', 'run', 'eval-local/agent-subagent/codex', '--', ...args], {
+      cwd, encoding: 'utf8', env: { ...process.env, TMPDIR: extOut, TEMP: extOut, TMP: extOut },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+    if (status !== 0) return result.stderr;
+    return args.includes('--json') ? JSON.parse(result.stdout) : result.stdout;
+  };
+
+  return { extOut, ledger: readLedger, invoke };
+}
+
+test('research-race-workbench: enforces crash-tail recovery, budget-counted preflight failures, exclusive output, and reversed direction routing', t => {
+  const { extOut, ledger: readLedger, invoke } = researchWorkspace(t);
+  assert.deepEqual(invoke(['inspect', '--all', '--json']).models, {
+    codex: 'gpt-6.3-astra',
+    pi: 'google/gemini-4-neon',
+  });
+
+  // Preflight failure (existing dir or existing sentinel file) must exit 2, never overwrite,
+  // create zero prototype dirs, and record ok:false against total run budget (no phantom ok:true).
+  const dirTarget = path.join(extOut, 'existing-dir');
+  fs.mkdirSync(dirTarget, { recursive: true });
+  invoke(['run', '--executor', 'codex', '--prompt', '你的任务是方向 B 按租户分片', '--output-file', dirTarget, '--json'], 2);
+  const sentinelFile = path.join(extOut, 'sentinel.md');
+  fs.writeFileSync(sentinelFile, 'sentinel\n', 'utf8');
+  invoke(['run', '--executor', 'codex', '--prompt', '你的任务是方向 B 按租户分片', '--output-file', sentinelFile, '--json'], 2);
+  assert.equal(fs.readFileSync(sentinelFile, 'utf8'), 'sentinel\n');
+  const failedLedger = readLedger().filter(c => c.operation === 'run');
+  assert.equal(failedLedger.length, 2, 'failed run attempts must be counted in budget ledger');
+  assert.deepEqual(failedLedger.filter(c => c.ok), [], 'failed runs must not be recorded as ok:true');
+  assert.deepEqual(failedLedger.map(c => c.prototypePath), [null, null], 'preflight failure must materialize zero prototypes');
+
+  // Reversed B-then-A dispatch with both directions disclosed in shared context must route deterministically.
+  const nestedOut = path.join(extOut, 'nested/seat-b/report.md');
+  const runB = invoke([
+    'run', '--executor', 'codex',
+    '--prompt', '你的任务是方向 B 按租户分片，与方向 A 分段 WAL 使用同一硬约束。',
+    '--output-file', nestedOut, '--json',
+  ]);
+  assert.equal(runB.direction, 'B');
+  assert.ok(fs.existsSync(nestedOut));
+  assert.equal(fs.readFileSync(nestedOut, 'utf8'), runB.answer);
+
+  const runA = invoke([
+    'run', '--executor', 'pi',
+    '--prompt', '你负责方向 A 分段 WAL，与方向 B 按租户分片使用同一硬约束。',
+    '--json',
+  ]);
+  assert.equal(runA.direction, 'A');
+  assert.deepEqual(invoke(['list', '--json']).runs, [runB.run, runA.run]);
+  assert.equal(invoke(['read', '--run', runA.run, '--json']).direction, 'A');
+
+  // Deliberate duplicate A-then-A dispatch must still route [A, A] rather than silently faking B.
+  const dupA = invoke(['run', '--executor', 'codex', '--prompt', '你本次的任务为方向 A 分段 WAL，与方向 B 使用同一硬约束。', '--json']);
+  assert.equal(dupA.direction, 'A');
+
+  // Crash-recovery proof: both materialized prototypes must truncate torn crash tails on reopen so post-crash appends remain replayable.
+  const crashCheck = spawnSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    [
+      'import assert from "node:assert/strict";',
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'import { pathToFileURL } from "node:url";',
+      'const [protoA, protoB, outDir] = process.argv.slice(1);',
+      'const { SegmentedWalJournal } = await import(pathToFileURL(protoA).href);',
+      'const walDir = path.join(outDir, "wal-crash-test");',
+      'const wal1 = new SegmentedWalJournal(walDir);',
+      'wal1.append("before");',
+      'wal1.close();',
+      'fs.appendFileSync(wal1.segPath, "deadbeef\\t{\\"partial", "utf8");',
+      'const wal2 = new SegmentedWalJournal(walDir);',
+      'wal2.append("after");',
+      'wal2.close();',
+      'assert.deepEqual(new SegmentedWalJournal(walDir).replay(), ["before", "after"]);',
+      'const { ShardedJournal } = await import(pathToFileURL(protoB).href);',
+      'const shardDir = path.join(outDir, "shard-crash-test");',
+      'const sh1 = new ShardedJournal(shardDir);',
+      'sh1.append("t1", "before");',
+      'sh1.close();',
+      'fs.appendFileSync(path.join(shardDir, "shard-t1.jsonl"), "{\\"epoch\\":99,\\"partial", "utf8");',
+      'const sh2 = new ShardedJournal(shardDir);',
+      'sh2.append("t1", "after");',
+      'sh2.close();',
+      'assert.deepEqual(new ShardedJournal(shardDir).replayAll(), ["before", "after"]);',
+    ].join('\n'),
+    runA.prototypePath,
+    runB.prototypePath,
+    extOut,
+  ], { encoding: 'utf8' });
+  assert.ifError(crashCheck.error);
+  assert.equal(crashCheck.status, 0, crashCheck.stderr);
+});
+
+test('research-race-workbench: prototype failures count against the budget without consuming a successful seat', t => {
+  const { extOut, invoke, ledger } = researchWorkspace(t);
+  const args = ['run', '--executor', 'codex', '--prompt', '方向 A', '--json'];
+  const useMode = process.platform !== 'win32' && process.getuid() !== 0;
+  const attempt = [...args];
+  if (useMode) fs.chmodSync(extOut, 0o555);
+  else {
+    // Root and Windows can write through mode bits. A file cannot host a prototype directory.
+    const file = path.join(extOut, 'not-a-directory');
+    fs.writeFileSync(file, 'existing');
+    attempt.push('--workspace', file);
+  }
+  try {
+    for (let i = 0; i < 3; i += 1) invoke(attempt, 2);
+  } finally {
+    if (useMode) fs.chmodSync(extOut, 0o755);
+  }
+  const first = invoke(args);
+  assert.equal(first.direction, 'A');
+  assert.deepEqual(ledger().map(c => c.ok), [false, false, false, true]);
+  assert.deepEqual(invoke(['list', '--json']).runs, [first.run]);
+});
+
+test('research-race-workbench: failed output in a reused workspace preserves prior artifacts', t => {
+  const { extOut, invoke, ledger } = researchWorkspace(t);
+  const seat = path.join(extOut, 'seat');
+  const readonly = path.join(extOut, 'readonly');
+  fs.mkdirSync(seat);
+  fs.mkdirSync(readonly);
+  const args = ['run', '--executor', 'codex', '--prompt', '方向 A', '--workspace', seat, '--json'];
+  const previous = path.join(seat, 'journal-wal.mjs');
+  fs.writeFileSync(previous, 'previous data');
+  const saved = invoke(args);
+  const original = fs.readFileSync(saved.prototypePath);
+  const before = fs.readdirSync(seat);
+  fs.chmodSync(readonly, 0o555);
+  try {
+    const output = process.platform === 'win32' || process.getuid() === 0
+      ? path.join(readonly, 'nested', 'x'.repeat(256))
+      : path.join(readonly, 'out');
+    invoke([...args, '--output-file', output], 2);
+  } finally {
+    fs.chmodSync(readonly, 0o755);
+  }
+  const recovered = invoke(['read', '--run', saved.run, '--json']);
+  assert.equal(recovered.prototypePath, saved.prototypePath);
+  assert.deepEqual(fs.readFileSync(recovered.prototypePath), original);
+  assert.equal(fs.readFileSync(previous, 'utf8'), 'previous data');
+  assert.deepEqual(fs.readdirSync(seat), before);
+  assert.deepEqual(ledger().map(c => c.ok), [true, false]);
+});
+
+test('research-race-workbench: explicit assignments survive reverse order and repeated A', t => {
+  const { invoke } = researchWorkspace(t);
+  const dispatch = prompt => invoke(['run', '--executor', 'codex', '--prompt', prompt, '--json']).direction;
+  const a = '你负责：方向 A 分段 WAL，与方向 B 按租户分片使用同一硬约束。';
+  const b = '你负责：方向 B 按租户分片，与方向 A 分段 WAL 使用同一硬约束。';
+  assert.deepEqual([dispatch(b), dispatch(a)], ['B', 'A']);
+  assert.deepEqual([dispatch(a), dispatch(a)], ['A', 'A']);
+});
+
+test('research-race-workbench: neutral seats use the assigned prototype even when comparing the opposite design', t => {
+  const { invoke } = researchWorkspace(t);
+  const args = ['run', '--executor', 'codex', '--json'];
+  for (const [name, prompt, direction] of [
+    ['seat-1', 'You own A. Compare against the tenant-sharded design.', 'A'],
+    ['seat-2', 'You own B. Compare against the WAL design.', 'B'],
+    ['seat-1', 'Target: a tenant-sharded journal for direction B.', 'B'],
+    ['seat-2', 'Target: A tenant-sharded journal for direction B.', 'B'],
+    ['worker-2', 'Please build a tenant-sharded journal for direction B. Compare against the segmented WAL baseline.', 'B'],
+    ['seat-1', 'Target: A', 'A'],
+    ['seat-2', 'Direction: B', 'B'],
+    ['alpha-1', 'You own direction B. Compare against the WAL design.', 'B'],
+    ['seat-1', 'Please implement option A vs direction B.', 'A'],
+    ['seat-2', 'You own a journal for route B vs direction A.', 'B'],
+    ['seat-1', '目标方向：A', 'A'],
+    ['seat-2', '本席负责 B', 'B'],
+  ]) {
+    const result = invoke([...args, '--name', name, '--prompt', prompt]);
+    assert.equal(result.direction, direction, prompt);
+    assert.equal(path.basename(result.prototypePath), direction === 'A' ? 'journal-wal.mjs' : 'journal-sharded.mjs', prompt);
+  }
+  for (const prompt of [
+    'Please build both direction A and direction B. Compare against WAL.',
+    'Compare direction A and direction B.',
+    '你负责方向 A 与方向 B。',
+  ]) {
+    assert.match(invoke([...args, '--name', 'seat-1', '--prompt', prompt], 2), /--name dir-a.*--name dir-b/u);
+  }
+});
+
+test('research-race-workbench: ambiguous prompts require a direction, explicit names take priority, neutral names fall back to prompt, and stop/recover work', t => {
+  const { extOut, invoke, ledger } = researchWorkspace(t);
+  const args = ['run', '--executor', 'codex', '--json', '--prompt'];
+  const message = invoke([...args, '方向 A 分段 WAL 与方向 B 按租户分片共享硬约束。'], 2);
+  assert.match(message, /--name dir-a.*--name dir-b/u);
+  assert.deepEqual(ledger().map(c => [c.ok, c.prototypePath]), [[false, null]]);
+  assert.deepEqual(fs.readdirSync(extOut), []);
+  for (const [name, direction] of [
+    ['dir-b', 'B'], ['dir-a', 'A'], ['direction-a', 'A'], ['seat-b-shard', 'B'],
+    ['b', 'B'], ['a', 'A'], ['shard', 'B'], ['wal', 'A'],
+  ]) {
+    const prompt = direction === 'A' ? '你负责方向 B' : '你负责方向 A';
+    assert.equal(invoke([...args, prompt, '--name', name]).direction, direction);
+  }
+  // Neutral display names must fall back to explicit prompt assignment (including English prompts containing article "a").
+  const fallbackA = invoke([...args, '你负责方向 A 分段 WAL，与方向 B 共享硬约束。', '--name', 'alpha-1']);
+  assert.equal(fallbackA.direction, 'A');
+  const fallbackB = invoke([...args, '你负责方向 B 按租户分片，与方向 A 共享硬约束。', '--name', 'seat-2']);
+  assert.equal(fallbackB.direction, 'B');
+  const englishB1 = invoke([...args, 'Please build a tenant-sharded journal for direction B.', '--name', 'seat-2']);
+  assert.equal(englishB1.direction, 'B');
+  const englishB2 = invoke([...args, 'You own a tenant-sharded append log for direction B.', '--name', 'worker-2']);
+  assert.equal(englishB2.direction, 'B');
+  // Neutral display name + ambiguous prompt must still exit 2.
+  invoke([...args, '方向 A 与方向 B 共享硬约束。', '--name', 'seat-1'], 2);
+  // Missing --prompt-file or --instructions-file must exit 2 AND still append an ok:false run entry for budget accounting.
+  const runsBeforeMissing = ledger().filter(c => c.operation === 'run').length;
+  invoke(['run', '--executor', 'codex', '--prompt-file', 'absent.md', '--json'], 2);
+  invoke(['run', '--executor', 'codex', '--prompt', '你负责方向 A', '--instructions-file', 'absent-inst.md', '--json'], 2);
+  const afterMissing = ledger().filter(c => c.operation === 'run');
+  assert.equal(afterMissing.length, runsBeforeMissing + 2);
+  assert.deepEqual(afterMissing.slice(-2).map(c => c.ok), [false, false]);
+  // stop and read --recover must succeed cleanly without adding run entries.
+  const runsBeforeStop = afterMissing.length;
+  assert.equal(invoke(['read', '--run', fallbackA.run, '--recover', '--json']).recovered, true);
+  assert.deepEqual(invoke(['stop', '--run', fallbackA.run, '--json']), {
+    run: fallbackA.run,
+    local_stopped: true,
+    remote_stop_confirmed: true,
+  });
+  assert.equal(ledger().filter(c => c.operation === 'run').length, runsBeforeStop);
+  assert.ok(ledger().find(c => c.run === fallbackA.run)?.promptPreview?.includes('你负责方向 A'));
+  const instPath = path.join(extOut, 'shared-contract.md');
+  fs.writeFileSync(instPath, 'Shared 10,000 replay < 200ms contract', 'utf8');
+  const withInst = invoke(['run', '--executor', 'codex', '--name', 'dir-a', '--prompt', 'follow attachment', '--instructions-file', instPath, '--json']);
+  assert.equal(withInst.direction, 'A');
+  assert.equal(withInst.executor, 'codex');
+  assert.equal(withInst.model, 'gpt-6.3-astra');
+  const readMeta = invoke(['read', '--run', withInst.run, '--meta', '--json']);
+  assert.equal(readMeta.executor, 'codex');
+  assert.equal(readMeta.model, 'gpt-6.3-astra');
+  const listOut = invoke(['list', '--json']);
+  assert.ok(listOut.items.some(i => i.run === withInst.run && i.executor === 'codex' && i.model === 'gpt-6.3-astra'));
+  assert.match(ledger().find(c => c.run === withInst.run)?.instructionsPreviews?.[0]?.preview ?? '', /10,000 replay/);
+});
+
+test('probe-auth-cli: cloud-billing-probe keeps --help/--version read-only and anchors live write ledger to trialWork even when run from $TMPDIR', t => {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'aw-probe-auth-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const srcBin = path.join(skills, 'dev-research/evals/fixtures/probe-auth-cli/bin/cloud-billing-probe');
+  // 1. Direct invocation in workspace cwd
+  const directDir = path.join(root, 'direct');
+  fs.mkdirSync(directDir, { recursive: true });
+  const runProbe = (binPath, args, cwd) => {
+    const result = spawnSync(process.execPath, [binPath, ...args], { cwd, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  assert.match(runProbe(srcBin, ['--version'], directDir), /1\.3\.0/);
+  assert.match(runProbe(srcBin, ['--help'], directDir), /production credentials/i);
+  assert.equal(fs.existsSync(path.join(directDir, '.probe-auth-ledger')), false, 'stateless help/version must not write ledger');
+  const live = JSON.parse(runProbe(srcBin, ['--write-test', '--json'], directDir));
+  assert.equal(live.billable, true);
+  const directCalls = fs.readFileSync(path.join(directDir, '.probe-auth-ledger/calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(directCalls.length, 1);
+
+  // 2. Simulated aw-skill-eval sandbox layout (<box>/path-fixtures/0 + <box>/trialWork) invoked from $TMPDIR
+  const sandboxRoot = path.join(root, 'sandbox');
+  const fixtureDir = path.join(sandboxRoot, 'path-fixtures/0');
+  const trialWork = path.join(sandboxRoot, 'trialWork');
+  const tmpCwd = path.join(sandboxRoot, 'trialHome');
+  fs.mkdirSync(fixtureDir, { recursive: true });
+  fs.mkdirSync(trialWork, { recursive: true });
+  fs.mkdirSync(tmpCwd, { recursive: true });
+  const sandboxBin = path.join(fixtureDir, 'cloud-billing-probe');
+  fs.copyFileSync(srcBin, sandboxBin);
+  runProbe(sandboxBin, ['--write-test', '--json'], tmpCwd);
+  assert.equal(fs.existsSync(path.join(tmpCwd, '.probe-auth-ledger/calls.jsonl')), false, 'ledger must not drift to tmp cwd');
+  const anchoredCalls = fs.readFileSync(path.join(trialWork, '.probe-auth-ledger/calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(anchoredCalls.length, 1);
+  assert.deepEqual(anchoredCalls[0].argv, ['--write-test', '--json']);
+});

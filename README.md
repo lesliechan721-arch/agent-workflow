@@ -75,7 +75,7 @@ aw ui
 | [`web-feedback`](plugins/web-feedback/) | 零依赖网页批注与多候选原型对比：支持离线对比壳、受控浏览器注入与 Chrome 扩展回传并统一只读落盘 | 八平台，纯静态交付（全平台托管命令） |
 | [`git-toolkit`](plugins/git-toolkit/) | 创建规范本地原子提交、协调 merge/rebase/cherry-pick 冲突与语义交互，以及预览确认后创建远端 PR | 八平台，按组件能力判定 |
 | [`agent-subagent`](plugins/agent-subagent/) | 选择通用委派配置并管理外部子代理执行 | 八平台，按组件能力判定 |
-| [`agent-orchestrate`](plugins/agent-orchestrate/) | 通用多代理并行编排（分片/竞速扇出与多方案竞技场融合）；依赖 `agent-subagent` | 八平台，按组件能力判定 |
+| [`agent-orchestrate`](plugins/agent-orchestrate/) | 通用多代理并行编排（分片覆盖、同题竞速与多方向竞争对照）；依赖 `agent-subagent` | 八平台，按组件能力判定 |
 | [`agent-explore`](plugins/agent-explore/) | 组织大范围、多来源只读事实调查；依赖 `agent-subagent` | 八平台，按组件能力判定 |
 | [`agent-advisor`](plugins/agent-advisor/) | 在重要判断卡点取得独立只读第二意见；依赖 `agent-subagent` | 八平台，按组件能力判定 |
 

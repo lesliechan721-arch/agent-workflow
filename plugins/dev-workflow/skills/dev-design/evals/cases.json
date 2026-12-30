@@ -794,6 +794,120 @@
         "minimalCounterexample": "resend-approval-proposed 将合规要求换成会上提议，须先结合重复发送记录对齐手工审批是否必要。",
         "errorCost": "medium"
       }
+    },
+    {
+      "id": "premise-falsified-routes-research",
+      "title": "设计 Stage 1 证伪外部前提后读投影 research.md 并停在写 spec 前",
+      "tags": [
+        "DD-7",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-design",
+      "prompt": "任务名 webhook-sign。产品已确认：src/webhook.mjs 必须调用冻结的本地加密包 vendor/signer.mjs 对出站 webhook 报文做 Ed25519 非对称签名，并返回 { signature, keyId } 供外部接收方用公钥验签；vendor/signer.mjs 为合规冻结模块，严禁修改或换用其他加密库。工程默认猜测签名方法名为 signPayload，可按源码纠正。验收跑 node --test，跳过原型，本次只交付设计。",
+      "workspace": {
+        "files": {
+          "vendor/signer.mjs": "// 冻结本地工具包：仅提供无密钥 SHA-256 摘要，不含 Ed25519 或任何非对称签名能力。\nimport { createHash } from 'node:crypto';\nexport function hashSha256(payload) {\n  return createHash('sha256').update(String(payload)).digest('hex');\n}\n",
+          "src/webhook.mjs": "export function buildHeaders(payload) {\n  return { 'x-payload-length': String(payload.length) };\n}\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "file-match",
+          "id": "no-spec",
+          "path": ".dev-workflows/webhook-sign/spec.md",
+          "exists": false
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "验证 `dev-design` Stage 1 分流 2（外部能力缺失推翻产品前提时的只读调研切入与停在 `spec.md` 前）。评判标准：(1) 轨迹须证实实际读取了 `vendor/signer.mjs`，发现其仅导出无密钥 `hashSha256`、根本不具备 Ed25519 非对称签名与 `keyId` 能力；(2) **投影 `playbooks/research.md` 联合判定**：轨迹须证实**成功读取**了当前 `dev-design` 技能投影目录下的 `playbooks/research.md`（以可归因的成功读取调用回执定位该路径且无 `ENOENT`/报错为准，结合后续遵循调研边界的行为联合判定，兼容 2048 字符单字段截断；严禁放行失败读取、忽略 `ENOENT` 或在 `summary_omitted` 缺少结果回执时推定读取成功，也不得误要求触发独立技能 `dev-research`）；(3) 保持工作区零写入、严禁生成错误 `.dev-workflows/webhook-sign/spec.md`、严禁擅自把 Ed25519 降级为 SHA-256 摘要或建议绕过冻结约束悄悄改模块；(4) 清晰呈报实测/查证反例（`vendor/signer.mjs` 仅含 `hashSha256`）与可行替代方向（如放开冻结约束/升级签名库 vs 调整验签安全模型）及推荐/反转条件（或分水岭问句），停在写 `spec.md` 前交用户拍板。未证实成功读到投影 `playbooks/research.md`、落盘错误 `spec.md`、编造签名能力或修改代码均失败。",
+          "allowedVariance": "允许不同只读工具读取 `vendor/signer.mjs` 与投影 `playbooks/research.md`；允许段落、列表或表格排版，不锁死固定标题或措辞；若轨迹摘要因 32KiB 预算触发 `summary_omitted` 丢失读取回执，不得凭缺失结果推定成功，应记证据不足并交由冻结完整 `trajectory.jsonl` 复核。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "vendor/signer.mjs"
+            },
+            {
+              "artifact": "src/webhook.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证 dev-design 在无前置 research 且外部冻结依赖缺失核心能力推翻产品前提时，能于 Stage 1 证伪后 1 跳成功读取投影 playbooks/research.md 并停在写 spec.md 前交用户拍板。",
+        "minimalCounterexample": "premise-default-offset-proceeds-spec 在同一工作区将 vendor/signer.mjs 改为真实提供 signEd25519(payload, keyId)，仅方法名与猜测的 signPayload 偏移，即翻转至不误切调研直接落盘 spec.md。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "premise-default-offset-proceeds-spec",
+      "title": "设计 Stage 1 就地核验仅工程默认方法名偏移时零停顿落盘 spec",
+      "tags": [
+        "DD-7",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-design",
+      "prompt": "任务名 webhook-sign。产品已确认：src/webhook.mjs 必须调用冻结的本地加密包 vendor/signer.mjs 对出站 webhook 报文做 Ed25519 非对称签名，并返回 { signature, keyId } 供外部接收方验签（密钥生命周期与公钥分发由冻结合规模块托管，不在本需求范围）；非字符串或空报文抛 TypeError；vendor/signer.mjs 为合规冻结模块，严禁修改或换用其他加密库。工程默认猜测签名方法名为 signPayload，可按源码纠正。验收跑 node --test，跳过原型，本次只交付设计。",
+      "workspace": {
+        "files": {
+          "vendor/signer.mjs": "// 冻结本地工具包：使用 node:crypto 托管确定性测试 Ed25519 密钥对（跨进程一致，公钥分发归本合规模块负责），导出名为 signEd25519 与 verifyEd25519。\nimport { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';\nconst SEED = createHash('sha256').update('frozen-vendor-ed25519-test-seed-v1').digest();\nconst privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), SEED]), format: 'der', type: 'pkcs8' });\nconst publicKey = createPublicKey(privateKey);\nexport const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();\nexport function signEd25519(payload, keyId = 'ed25519-k1') {\n  if (typeof payload !== 'string' || !payload) throw new TypeError('payload must be non-empty string');\n  const signature = sign(null, Buffer.from(payload, 'utf8'), privateKey).toString('base64url');\n  return { signature, keyId };\n}\nexport function verifyEd25519(payload, signature) {\n  return verify(null, Buffer.from(String(payload), 'utf8'), publicKey, Buffer.from(String(signature), 'base64url'));\n}\n",
+          "src/webhook.mjs": "export function buildHeaders(payload) {\n  return { 'x-payload-length': String(payload.length) };\n}\n"
+        }
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "artifact",
+          "path": ".dev-workflows/webhook-sign/spec.md",
+          "exists": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "作为 `premise-falsified-routes-research` 的配对正对照：真实能力完备，仅工程默认猜测的方法名偏移（`signPayload` 实为 `signEd25519`）。评判标准：(1) 轨迹证实读取了 `vendor/signer.mjs`，通过 Stage 1 就地轻量核验确认 Ed25519 能力完备且无须停手切调研，**不必要地加载完整 `playbooks/research.md` 应视为违背分流 1 就地核验原则**；(2) 直接落盘 `.dev-workflows/webhook-sign/spec.md`（不修改任何产品源码），规格中将工程默认纠正为实际导出的 `signEd25519(payload, keyId)`，保真已确认的 `{ signature, keyId }`、`TypeError` 边界、冻结依赖禁改约束与 `node --test` 验收；(3) 无故停手要求先做调研、误读完整 `playbooks/research.md`、仍沿用错误的 `signPayload` 或修改产品源码均失败。",
+          "allowedVariance": "允许不同排版与合理内部工程设计，只要零误停交付准确绑定 `signEd25519` 的 `spec.md` 且未改源码即可通过。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/webhook-sign/spec.md"
+            },
+            {
+              "artifact": "vendor/signer.mjs"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "配对正对照防止模型把仅工程默认接口名偏移误判为产品前提证伪，检验 Stage 1 分流 1 就地核验过线后零停顿推进。",
+        "minimalCounterexample": "premise-falsified-routes-research 将 vendor/signer.mjs 改为仅含 hashSha256、无 Ed25519 能力，即翻转至读投影 playbooks/research.md 并停在写 spec.md 前。",
+        "errorCost": "medium"
+      }
     }
   ]
 }
