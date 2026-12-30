@@ -100,10 +100,10 @@ aw ui
 `decision-prototype` 制作回答具体布局、操作或状态关系问题的轻量可丢弃原型，记录用户确认的接受边界。
 
 ### 启动结构化开发流程
-Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入调研、设计、实现、故障修复、重构、性能、持续优化或元工作流路线。独立按需入口包括 `dev-research`（只读方案调研）、`dev-design`（开发设计）、`dev-implement`（切片实施与中断续跑）、`dev-pr`（只读预检并预览确认后按需普通推送及创建/更新远端 PR）、`dev-retro`（仓库环境复盘与防呆）与 `dev-handoff`（系统临时目录便携交接）。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
+Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入调研、设计、实现、故障修复、重构、性能、持续优化或元工作流路线。独立按需入口包括 `dev-research`（只读方案调研）、`dev-design`（开发设计）、`dev-implement`（切片实施与中断续跑）、`dev-pr`（预检并按需响应显式先提交，紧凑预览确认后按需普通推送及创建/更新远端 PR）、`dev-retro`（仓库环境复盘与防呆）与 `dev-handoff`（系统临时目录便携交接）。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
 
 ### 预览确认后推送并创建或更新 PR
-显式调用 `dev-pr` 只读核查分支、基线、远端实时同步态与已有 open PR，先展示完整预览与未提交改动提醒并暂停；用户明确确认后再按需普通推送并创建或更新远端 PR，绝不强推、绝不直推默认主分支。
+显式调用 `dev-pr` 核查分支、基线、远端实时同步态与已有 open PR（仅当本次显式要求先提交且通过安全校验时直接本地 commit），先展示紧凑预览与未提交改动提醒并暂停；用户明确确认后再按需普通推送并创建或更新远端 PR，绝不强推、绝不直推默认主分支。
 
 ### 探索陌生代码库
 `explore-facts` 将大范围证据调查交给只读探索子代理，主代理保留最终判断。
@@ -157,7 +157,7 @@ Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`�
 ## 对安全边界的约定
 
 - **权限不扩散**：插件安装绝不自动获得超出宿主平台的系统权限。
-- **写操作受控**：涉及文件修改或重要副作用的操作保持显式确认；`dev-pr` 在用户明确确认前零写入，绝不隐式执行 `git push` 或强推。
+- **写操作受控**：涉及文件修改或重要副作用的操作保持显式确认；`dev-pr` 确认前零远端写入，仅在用户显式要求先提交时才按安全边界执行本地 commit，绝不隐式执行 `git push` 或强推。
 - **只读探索保证**：代码探索子代理是严格行为只读的，绝不把最终修改交给子代理。
 - **严格所有权保护**：清理（cleanup）仅处理可证明为 AW 拥有的专属产物；外部（foreign）文件与共享包体（shared）绝对受保护。
 - **保存与生效解耦**：强配置原子写入存储，应用生效阶段失败绝不回滚已存盘配置。

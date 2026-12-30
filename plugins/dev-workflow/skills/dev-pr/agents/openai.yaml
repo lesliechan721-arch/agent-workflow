@@ -1,6 +1,6 @@
 interface:
   display_name: "dev-pr"
-  short_description: "核查分支与远端态并预览确认后按需推送及创建或更新 PR。"
-  default_prompt: "$dev-pr 核查当前分支与远端状态并展示 PR 预览，待我确认后再按需推送并创建或更新远端 PR。"
+  short_description: "核查分支与远端态并紧凑预览确认后按需推送及创建或更新 PR。"
+  default_prompt: "$dev-pr 核查当前分支与远端状态并展示紧凑 PR 预览，待我确认后再按需推送并创建或更新远端 PR。"
 policy:
   allow_implicit_invocation: false

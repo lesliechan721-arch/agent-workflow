@@ -39,7 +39,7 @@ aw plugin install dev-workflow --scope user
 | [`dev-retro`](skills/dev-retro/README.md) | 与 `dev-workflow` 共用权威复盘方法的快捷入口：排查 7 类环境摩擦与重复错，高风险提案前置独立复核后输出分层行动分桶提案，获批硬化仓库、直修仓内 Skill 事实纠偏/无损去重，并将行为规则摩擦记为观察卡 |
 | [`dev-guard-author`](skills/dev-guard-author/README.md) | 为历史仓或演进中项目建设并维护原生静态门禁、自缩减棘轮、带过期/移除条件的行内特例与 CI 接线；维护期巡检传感器钝化、特例健康度与验证/文档漂移线索（只探不代劳） |
 | [`dev-handoff`](skills/dev-handoff/README.md) | 把当前会话浓缩为含时间戳漂移警示、`Suggested Skills`、产物路径指针与 `<REDACTED>` 脱敏的便携交接单，默认写入系统临时目录（`$TMPDIR` / `%TEMP%`） |
-| [`dev-pr`](skills/dev-pr/README.md) | 只读预检分支、基线、远端实时同步态与已有 open PR，展示完整预览并暂停确认；获批后再按需普通推送并创建（默认 ready）或更新远端 PR（已有 PR 保持原状态，禁强推与默认主分支，离线降级本地草稿） |
+| [`dev-pr`](skills/dev-pr/README.md) | 预检分支、基线、远端实时同步态与已有 open PR（显式要求先提交时按安全边界本地 commit），展示紧凑预览后暂停确认；获批后再按需普通推送并创建（默认 ready）或更新远端 PR（已有 PR 保持原状态，禁强推与默认主分支，离线降级本地草稿） |
 | [`dev-verify-author`](skills/dev-verify-author/README.md) | 为项目创建或维护可冷启动复跑的运行验证 Skill（五段闭环、可执行脚本与用户视角功能地图） |
 | [`dev-formal-verify-author`](skills/dev-formal-verify-author/README.md) | 为并发交错、锁租约、乱序状态机或安全解析器等高危代码创建或维护形式化验证 Skill 与同步基准 |
 

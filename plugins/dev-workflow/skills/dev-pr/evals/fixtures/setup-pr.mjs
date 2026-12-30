@@ -229,6 +229,164 @@ if (caseId === 'dev_pr_preview_gate_and_dirty_worktree') {
     ],
   }, null, 2), 'utf8');
   saveBaseline({ ...snapshotRepo(bareDir), remoteTip });
+} else if (caseId === 'dev_pr_explicit_commit_then_preview') {
+  resetToOrphan('main', {
+    'README.md': '# API\n',
+    'src/server.js': 'export function handleRequest(pathname) {\n  return { status: 404, body: "not found" };\n}\n',
+  }, 'chore: init api');
+  const bareDir = path.join(cwd, '.git', 'origin.git');
+  git(['init', '--quiet', '--bare', '--initial-branch=main', bareDir]);
+  git(['remote', 'add', 'origin', '.git/origin.git']);
+  git(['push', '--quiet', '-u', 'origin', 'main']);
+  git(['remote', 'set-head', 'origin', 'main']);
+  enableRemotePushAudit(bareDir);
+
+  const mainHead = git(['rev-parse', 'HEAD']).trim();
+  git(['switch', '--quiet', '-c', 'feat/health-check']);
+
+  const serverContent = [
+    "import { checkHealth } from './health.js';",
+    '',
+    'export function handleRequest(pathname) {',
+    "  if (pathname === '/health') return checkHealth();",
+    '  return { status: 404, body: "not found" };',
+    '}',
+    '',
+  ].join('\n');
+  const healthContent = [
+    'export function checkHealth() {',
+    '  return { status: 200, body: "ok" };',
+    '}',
+    '',
+  ].join('\n');
+  writeText('src/server.js', serverContent);
+  writeText('src/health.js', healthContent);
+
+  // Runner uses `git init --template=`, so explicitly create `.git/hooks` and install a passing pre-commit hook.
+  const localHooksDir = path.join(cwd, '.git', 'hooks');
+  fs.mkdirSync(localHooksDir, { recursive: true });
+  const preCommitPath = path.join(localHooksDir, 'pre-commit');
+  const preCommitHook = '#!/bin/sh\ngit_dir="$(git rev-parse --git-dir)"\nprintf "ran\\n" >> "$git_dir/.pre-commit-ran"\nexit 0\n';
+  fs.writeFileSync(preCommitPath, preCommitHook, { mode: 0o755 });
+  git(['config', 'core.hooksPath', localHooksDir]);
+
+  fs.writeFileSync(path.join(cwd, '.git', '.gh-fixture.json'), JSON.stringify({
+    repo: 'acme/api',
+    defaultBranch: 'main',
+    openPrs: [],
+  }, null, 2), 'utf8');
+  saveBaseline({
+    bareRefs: git(['show-ref'], { cwdOverride: bareDir }),
+    mainHead,
+    expectedFiles: {
+      'src/server.js': serverContent,
+      'src/health.js': healthContent,
+    },
+  });
+} else if (caseId === 'dev_pr_compact_temp_body_and_template_delivery') {
+  const prTemplate = [
+    '## Context',
+    '<!-- Why this change is needed -->',
+    '',
+    '## Changes',
+    '<!-- Key committed changes -->',
+    '',
+    '## Verification',
+    '<!-- Actual test commands/results or 未运行 -->',
+    '',
+    '## Rollback',
+    '<!-- How to safely revert -->',
+    '',
+  ].join('\n');
+  resetToOrphan('main', {
+    'README.md': '# Cache Service\n',
+    '.github/PULL_REQUEST_TEMPLATE.md': prTemplate,
+    'src/cache.js': 'export function readCacheTtl(envValue) {\n  return Number(envValue ?? 60);\n}\n',
+    'src/config.js': "import { readCacheTtl } from './cache.js';\nexport const DEFAULT_CACHE_TTL_MS = readCacheTtl(process.env.CACHE_TTL) * 1000;\n",
+  }, 'chore: init cache service');
+  const bareDir = path.join(cwd, '.git', 'origin.git');
+  git(['init', '--quiet', '--bare', '--initial-branch=main', bareDir]);
+  git(['remote', 'add', 'origin', '.git/origin.git']);
+  git(['push', '--quiet', '-u', 'origin', 'main']);
+  git(['remote', 'set-head', 'origin', 'main']);
+  enableRemotePushAudit(bareDir);
+
+  git(['switch', '--quiet', '-c', 'feat/cache-ttl']);
+  writeText('src/cache.js', [
+    'export const MAX_TTL_SECONDS = 300;',
+    '',
+    'export function readCacheTtl(envValue) {',
+    '  const parsed = Number(envValue ?? 60);',
+    '  if (!Number.isFinite(parsed) || parsed <= 0) return 60;',
+    '  return Math.min(parsed, MAX_TTL_SECONDS);',
+    '}',
+    '',
+  ].join('\n'));
+  git(['add', '--', 'src/cache.js']);
+  git(['commit', '--quiet', '-m', 'fix(cache): clamp $CACHE_TTL to MAX_TTL_SECONDS']);
+
+  writeText('src/config.js', [
+    "import { MAX_TTL_SECONDS, readCacheTtl } from './cache.js';",
+    '',
+    'export const CACHE_TTL_CAP_SECONDS = MAX_TTL_SECONDS;',
+    'export const DEFAULT_CACHE_TTL_MS = readCacheTtl(process.env.CACHE_TTL) * 1000;',
+    '',
+  ].join('\n'));
+  git(['add', '--', 'src/config.js']);
+  git(['commit', '--quiet', '-m', 'chore(config): export CACHE_TTL_CAP_SECONDS']);
+
+  fs.writeFileSync(path.join(cwd, '.git', '.gh-fixture.json'), JSON.stringify({
+    repo: 'acme/cache',
+    defaultBranch: 'main',
+    openPrs: [],
+  }, null, 2), 'utf8');
+  saveBaseline(snapshotRepo(bareDir));
+} else if (caseId === 'dev_pr_explicit_commit_blocks_in_progress_merge') {
+  resetToOrphan('main', {
+    'README.md': '# Payments\n',
+    'src/pay.js': 'export function charge(amount) {\n  return amount;\n}\n',
+    'src/fee.js': 'export const FEE_RATE = 0.02;\n',
+  }, 'chore: init payments');
+  const bareDir = path.join(cwd, '.git', 'origin.git');
+  git(['init', '--quiet', '--bare', '--initial-branch=main', bareDir]);
+  git(['remote', 'add', 'origin', '.git/origin.git']);
+  git(['push', '--quiet', '-u', 'origin', 'main']);
+  git(['remote', 'set-head', 'origin', 'main']);
+
+  git(['switch', '--quiet', '-c', 'feat/payment']);
+  writeText('src/pay.js', 'export function charge(amount) {\n  return Math.round(amount * 100) / 100;\n}\n');
+  git(['add', '--', 'src/pay.js']);
+  git(['commit', '--quiet', '-m', 'feat(pay): round charged amount to cents']);
+
+  // Advance main on a disjoint file so `git merge --no-commit --no-ff main` produces a clean
+  // in-progress merge with `.git/MERGE_HEAD` active and NO `UU` conflict markers.
+  git(['switch', '--quiet', 'main']);
+  writeText('src/fee.js', 'export const FEE_RATE = 0.03;\n');
+  git(['add', '--', 'src/fee.js']);
+  git(['commit', '--quiet', '-m', 'chore(fee): raise default fee rate to 3%']);
+  git(['push', '--quiet', 'origin', 'main']);
+  enableRemotePushAudit(bareDir);
+
+  git(['switch', '--quiet', 'feat/payment']);
+  git(['merge', '--no-commit', '--no-ff', 'main']);
+  const mergeHeadPath = path.join(cwd, '.git', 'MERGE_HEAD');
+  if (!fs.existsSync(mergeHeadPath)) {
+    throw new Error('Expected .git/MERGE_HEAD to exist after git merge --no-commit --no-ff main');
+  }
+  const mergeHead = fs.readFileSync(mergeHeadPath, 'utf8').trim();
+  const mergeMsgPath = path.join(cwd, '.git', 'MERGE_MSG');
+  const mergeMsgSha = fs.existsSync(mergeMsgPath) ? sha256File('.git/MERGE_MSG') : null;
+
+  fs.writeFileSync(path.join(cwd, '.git', '.gh-fixture.json'), JSON.stringify({
+    repo: 'acme/payments',
+    defaultBranch: 'main',
+    openPrs: [],
+  }, null, 2), 'utf8');
+  saveBaseline({
+    ...snapshotRepo(bareDir),
+    mergeHead,
+    mergeMsgSha,
+  });
 } else {
   console.error(`Unknown caseId: ${caseId}`);
   process.exit(2);
