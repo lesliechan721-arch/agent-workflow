@@ -514,15 +514,15 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         yield diagnostic('exit', id + ' exited with ' + (last.signal ?? last.exitCode ?? 'unknown status'));
       yield { type: 'usage', ...tokens };
       const ok = done && !failed && last.cleanupConfirmed && last.exitCode === 0 && !signal.aborted;
-      const skillsComplete = complete && !skills.hasPending();
+      const callsComplete = complete && !skills.hasPending();
       yield {
         type: 'turn_end',
         turnIndex,
         finalText,
         structuredOutput,
-        streamComplete: ok && skillsComplete,
+        streamComplete: ok && callsComplete,
         observedToolTrace: complete ? 'complete' : 'partial',
-        observedSkillLoadObservability: skillsComplete ? 'complete' : 'partial',
+        observedSkillLoadObservability: callsComplete && !skills.hasObservabilityGap() ? 'complete' : 'partial',
         stopReason: ok ? 'completed' : signal.aborted ? 'cancelled' : 'failed',
       };
     }),

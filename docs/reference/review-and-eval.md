@@ -540,7 +540,10 @@ aw dev eval report <cmp-dir> [--no-reveal | --breakdown <dims>...] [--json]
      - 活命令与冻结重放使用同一判定规则。`pass` 省略 `diagnostic`。`fail` 时引擎仅在该字段列出不符的预期与实际退出码、缺失的 `stdoutContains` 零基索引（最多列前 16 个，更多时附总数），两项可并列。
      - 命令执行出错时，`error` 的 `diagnostic` 只标明固定类别。`commandFailed` 区分超时、取消、输出超限、信号终止（附有效信号名）、启动失败、无退出码和其他执行失败。`processCleanupUnconfirmed` 表示清理未确认，即使是可选活命令也会将整个 Trial 标为 `error`。
      - 引擎不持久化或回显检查命令的 `stdout`、`stderr`，诊断不含目标子串或原始异常。发送给评判器的 `mechanical-results` 剔除所有 `command` 的 `diagnostic`。
-   - `trigger-loaded`（单 `skill` + `expectedLoaded`，或 `expectedLoadedSkills` 精确集合；复合 shell 命令尾部非零退出时，仅当存在多段命令、读段处于无前置 `&&`/`||` 门控与无前置 `exit`/`return`/`exec` 的顺序位置、且输出可归因于沙箱磁盘真实 `SKILL.md` 正文且无缺文件/权限错时保留 `skill_load`，单段失败与门控/早退分支一律丢弃）；
+   - `trigger-loaded`（单 `skill` + `expectedLoaded`，或 `expectedLoadedSkills` 精确集合）。
+     - 引擎按 Bash/Zsh 语义处理默认 POSIX shell 工具。仅在启用花括号展开时，静态展开读命令文件参数中未引用、未转义的逗号列表，如 `cat .agents/skills/{a,b}/SKILL.md`。最多嵌套 16 层，每个参数最多 64 个结果，每次调用最多 256 个结果、262144 个字符。超限时整体放弃该参数。展开路径计入 `fileReads`。即使命令成功，也须用试前 `SKILL.md` 快照核验输出正文，能独立归因才记 `skill_load`。
+     - 展开不增加命令段数。单段命令失败时丢弃加载事件。复合 shell 命令尾部非零退出时，仅保留无前置 `&&`/`||` 门控与无前置 `exit`/`return`/`exec` 的顺序读段中，正文能归因且无缺文件或权限错的加载事件。
+     - 涉及 `SKILL.md` 的参数无法可靠解析、超限、展开后正文归属不明或单段展开读取失败时，仅将 `observedSkillLoadObservability` 降为 `partial`，不影响 `streamComplete` 和 `tool-trace`。普通文件通配不触发该降级。
    - `tool-trace`（`mustCall`、`forbidCall`、`maxCalls`）。
 
    Pi 从用户 `message_end` 的原生展开块核验去掉 frontmatter 的正文，Codex 从隔离会话 rollout 的独立用户消息核验完整正文。路径须位于工作区，内容须匹配试前物化的 `SKILL.md`。核验通过才记 `skill_load(source: "native-event")`，仅在输入中点名或粘贴标签不能证明加载。Codex 内置工具和协作调用纳入轨迹，看图路径与结果以同轮 rollout 补全，缺少结果时不推定成功。
