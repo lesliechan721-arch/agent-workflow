@@ -223,13 +223,15 @@ export interface ObservationState {
   rootDiscoveryPending: boolean;
   unmarkedRootCandidate?: ProcessIdentity;
   initialWindowsLookupSucceeded: boolean;
-  descendants: Map<number, ProcessIdentity>;
+  // Historical marker evidence belongs to one lifetime, never to a PID alone.
+  descendants: Map<number, ProcessIdentity & { markerConfirmed?: true }>;
   failure?: Error;
   diagnostics: ProcessTreeDiagnostic[];
   failureListeners: Set<(error: Error) => void>;
   initialLookup: Promise<void>;
   sampler?: PosixProcessSampler;
   excludedInitialMarkerQuery?: Promise<void>;
+  initialProcfsMarkerDelivery?: Promise<void>;
   initialFreshMarkerRead?: Promise<void>;
   preFreshIdentityQuery?: Promise<void>;
   deferredSamplerDelivery?: Promise<void>;
@@ -498,6 +500,7 @@ export function refreshObservedProcesses(
       state.descendants.set(processId, {
         pid: processId,
         startTime: entry.startTime,
+        markerConfirmed: true,
         ...(entry.creationTime !== undefined ? { creationTime: entry.creationTime } : {}),
       });
     }

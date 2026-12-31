@@ -9,6 +9,7 @@ import {
   MARKER_SCAN_MIN_SHARED_BUDGET_MS,
   POSIX_PROCESS_TREE_COMMAND_TIMEOUT_MS,
   PROCESS_TREE_MAX_BUFFER_BYTES,
+  PROCESS_TREE_SETTLE_MS,
   cleanupUnconfirmed,
   commandFailure,
   defaultExecFile,
@@ -307,10 +308,29 @@ export function queryLinuxMarkers(
   const deadline = performance.now() + timeoutMs;
   return measureProcessQuery(markers.size ? 'marker' : 'identity', timeoutMs, complete => {
     const read = () => readLinuxMarkerScan(name, markers, controller.signal, PROCESS_TREE_MAX_BUFFER_BYTES, undefined, selectedPids);
-    const scan = requireProcessVisibility
-      ? assertLinuxProcfsProcessVisibility(controller.signal).then(read)
-      : read();
-    void scan
+    const scan = () => read().catch(async (error: unknown) => {
+      // A full scan can cross the reaping of an unrelated task. A scoped
+      // confirmation is already the last read for those specific identities.
+      if (selectedPids !== undefined || controller.signal.aborted ||
+        !(error && typeof error === 'object' && 'code' in error && error.code === 'PROCFS_INVALID_IDENTITY') ||
+        performance.now() + PROCESS_TREE_SETTLE_MS >= deadline) throw error;
+      await new Promise<void>(resolve => {
+        const finish = () => {
+          clearTimeout(timer);
+          controller.signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, PROCESS_TREE_SETTLE_MS);
+        timer.unref();
+        controller.signal.addEventListener('abort', finish, { once: true });
+      });
+      if (controller.signal.aborted || performance.now() >= deadline) throw error;
+      return read();
+    });
+    const pending = requireProcessVisibility
+      ? assertLinuxProcfsProcessVisibility(controller.signal).then(scan)
+      : scan();
+    void pending
       .then(output => complete(performance.now() < deadline ? { output }
         : { output: null, failure: commandFailure('deadline-exceeded') }),
       error => {

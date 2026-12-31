@@ -140,13 +140,39 @@ export function groupLeaderWasReused(state: ObservationState, table: ReadonlyMap
     (state.rootPgidMode === 'owned' && leader !== undefined && leader.startTime !== state.root?.startTime);
 }
 
-export function retainProcfsRootReuse(state: ObservationState, table: ReadonlyMap<number, ProcessEntry>): void {
+function retainProcfsRootReuse(state: ObservationState, table: ReadonlyMap<number, ProcessEntry>): void {
   const leader = table.get(state.pid);
   if (state.dependencies.linuxProcessInspection === 'procfs' && state.root && leader
     && BigInt(leader.startTime) > BigInt(state.root.startTime)) {
     // Even after the replacement leader exits, its group can still have members.
     state.rootPgidMode = 'reused';
   }
+}
+
+// Reuse revokes group signal authority, not the original group's contract.
+// An unconfirmed procfs root still expects its initial group for known
+// descendants without granting group signal authority.
+function expectedProcessGroup(state: ObservationState): number | undefined {
+  return state.rootPgidMode === 'missing' ||
+    (state.rootPgidMode === undefined && state.dependencies.linuxProcessInspection === 'procfs')
+    ? state.pid : state.rootPgid;
+}
+
+export function inspectPosixIdentities(
+  state: ObservationState,
+  table: ReadonlyMap<number, ProcessEntry>,
+): GroupDepartureSample | undefined {
+  retainProcfsRootReuse(state, table);
+  refreshDescendants(state.root, state.descendants, table);
+  const expectedPgid = expectedProcessGroup(state);
+  if (!state.dependencies.enforceCooperativeProcessGroup || expectedPgid === undefined) return;
+  const pids = identityGroupDepartures(state, table, expectedPgid);
+  if (pids.length === 0) return;
+  const proven = state.platform === 'linux' && !usesLinuxProcfs(state)
+    ? pids.filter(pid => !isLinuxPsDeadTaskPlaceholder(table.get(pid)))
+    : pids;
+  if (proven.length > 0) latchIdentityGroupDeparture(state, table, proven);
+  else if (!state.failure) return { table, expectedPgid, pids };
 }
 
 export function isRelevantPosixProcess(
@@ -172,6 +198,7 @@ export async function acceptPosixSnapshot(
   const darwin = state.platform === 'darwin';
   const snapshotDeadline = posixSnapshotDeadline(snapshot, state.platform, deadline);
   const markerConfirmationDeadline = confirmationDeadline(snapshotDeadline, posixCommandTimeout(state.platform));
+  const strictProcfs = state.dependencies.linuxProcessInspection === 'procfs';
   const linuxPsGroupObservation = state.platform === 'linux' && stage === 'observation'
     && !usesLinuxProcfs(state) && state.dependencies.enforceCooperativeProcessGroup === true;
   const groupDepartures: GroupDepartureSample[] = [];
@@ -212,18 +239,15 @@ export async function acceptPosixSnapshot(
   if (darwin && state.marker !== undefined && Date.now() >= snapshotDeadline) {
     return failMarkerLookup(commandFailure('deadline-exceeded'));
   }
-  if (state.dependencies.enforceCooperativeProcessGroup === true) {
-    const expectedPgid = state.rootPgidMode === 'owned' ? state.rootPgid
-      : state.rootPgidMode === 'missing' ? state.pid : undefined;
+  if (!strictProcfs && state.dependencies.enforceCooperativeProcessGroup === true) {
+    const expectedPgid = expectedProcessGroup(state);
     const changed = expectedPgid === undefined ? [] : retainGroupCandidates(snapshot.table,
       identityGroupDepartures(state, snapshot.table, expectedPgid).filter(pid =>
         linuxPsGroupObservation || !snapshot.table.get(pid)?.state?.startsWith('Z')), expectedPgid);
     if (changed.length > 0) {
       // A later confirmation may see a return or exit. Keep the departure
       // already established for a known identity before changing any row.
-      latchObservationFailure(state,
-        cleanupUnconfirmed('custom process contract violation: a marked process left its initial process group.'),
-        posixIdentityDiagnostic(state, snapshot.table, 'marked-process-group-changed', changed));
+      latchIdentityGroupDeparture(state, snapshot.table, changed);
     }
   }
   const needsConfirmation = (pid: number): boolean => {
@@ -233,12 +257,64 @@ export async function acceptPosixSnapshot(
     return entry !== undefined && !entry.state?.startsWith('Z')
       && (isRelevantPosixProcess(state, pid, entry, snapshot.table) || snapshot.confirmedUnmarkedPids.has(pid));
   };
-  const strictProcfs = state.dependencies.linuxProcessInspection === 'procfs';
   const failLeasedNegative = (negative: number[], evidence: PosixProcessSnapshot): void => {
     const known = negative.some(pid =>
       pid === state.pid || state.descendants.get(pid)?.startTime === evidence.table.get(pid)?.startTime);
     fail(cleanupUnconfirmed('custom process contract violation: a live provider process lost its process marker.'),
       known ? 'known-process-marker-missing' : 'initial-group-marker-missing', negative, evidence);
+  };
+  const inspectProcessGroup = (
+    evidence: PosixProcessSnapshot,
+    table: ReadonlyMap<number, ProcessEntry>,
+    markers: ReadonlySet<number>,
+  ): void => {
+    const rootEntry = table.get(state.pid);
+    const providerMarkerPids = [...markers].filter(pid => pid !== state.lease?.sentinel.pid && table.has(pid));
+    let rootGroupUnconfirmed = false;
+    if (state.rootPgidMode === undefined) {
+      if (state.root?.pid === state.pid && rootEntry?.startTime === state.root.startTime &&
+        rootEntry.pgid !== undefined && markers.has(state.pid)) {
+        if (rootEntry.pgid === state.pid) {
+          state.rootPgid = rootEntry.pgid;
+          state.rootPgidMode = 'owned';
+        } else if (linuxPsGroupObservation && isLinuxPsDeadTaskPlaceholder(rootEntry)) {
+          // A first sample can catch the root being reaped. Check the expected
+          // group below, but establish no group ownership from this row.
+          rootGroupUnconfirmed = true;
+        } else {
+          state.rootPgidMode = 'shared';
+          if (state.dependencies.enforceCooperativeProcessGroup === true) {
+            fail(cleanupUnconfirmed('custom process contract violation: the provider root left its initial process group.'),
+              'root-process-group-changed', [state.pid], evidence);
+          }
+        }
+      } else if (evidence.sampledPids === undefined && rootEntry === undefined && (
+        providerMarkerPids.some(pid => table.get(pid)?.pgid !== undefined) ||
+        [...table].some(([pid, entry]) => pid !== state.lease?.sentinel.pid &&
+          entry.pgid === state.pid && !entry.state?.startsWith('Z'))
+      )) {
+        state.rootPgid = state.pid;
+        state.rootPgidMode = 'missing';
+      } else if (strictProcfs) {
+        // Check marked children even when exec obscures the root marker,
+        // without granting group signal authority from a partial scan.
+        rootGroupUnconfirmed = true;
+      }
+    }
+    if (state.dependencies.enforceCooperativeProcessGroup !== true) return;
+    const expectedPgid = rootGroupUnconfirmed ? state.pid : expectedProcessGroup(state);
+    if (expectedPgid === undefined) return;
+    const departures = new Set(strictProcfs ? identityGroupDepartures(state, table, expectedPgid) : []);
+    for (const pid of providerMarkerPids) {
+      const entry = table.get(pid);
+      if (entry?.pgid !== undefined && entry.pgid !== expectedPgid) departures.add(pid);
+    }
+    const changed = retainGroupCandidates(table, [...departures].filter(pid =>
+      !strictProcfs || !table.get(pid)?.state?.startsWith('Z')), expectedPgid);
+    if (changed.length > 0) {
+      fail(cleanupUnconfirmed('custom process contract violation: a marked process left its initial process group.'),
+        'marked-process-group-changed', changed, evidence);
+    }
   };
   const inspectLeasedProcfsTable = (): boolean => {
     const invalid = validateLeaseSnapshot(snapshot, state.lease!, stage);
@@ -254,12 +330,14 @@ export async function acceptPosixSnapshot(
       : snapshot.table;
     refreshObservedProcesses(state, table, snapshot.markerPids);
     refreshDescendants(state.root, state.descendants, table);
+    // Latch departures on each trusted table before a recheck replaces it.
+    inspectProcessGroup(snapshot, table, snapshot.markerPids);
     const negative = [...snapshot.table.keys()].filter(pid =>
       needsConfirmation(pid) && !snapshot.markerPids.has(pid)
       && !snapshot.unreadableMarkerPids.has(pid));
     if (negative.length) failLeasedNegative(negative, snapshot);
     if (requireDescendantsExitedBeforeCompletion) {
-      latchLiveDescendantCompletionFailure(state, snapshot, true);
+      latchLiveDescendantCompletionFailure(state, snapshot);
     }
     return true;
   };
@@ -391,8 +469,9 @@ export async function acceptPosixSnapshot(
         const trustedTable = queryCompletedAt < markerConfirmationDeadline && anchorConfirmed
           ? identityTable : undefined;
         if (trustedTable) {
-          retainProcfsRootReuse(state, trustedTable);
-          retainGroupDepartures(trustedTable, undefined, identity);
+          if (strictProcfs && state.dependencies.enforceCooperativeProcessGroup) inspectPosixIdentities(state, trustedTable);
+          else if (strictProcfs) retainProcfsRootReuse(state, trustedTable);
+          else retainGroupDepartures(trustedTable, undefined, identity);
         }
         const stillPresent: number[] = [];
         for (const pid of candidates) {
@@ -450,6 +529,7 @@ export async function acceptPosixSnapshot(
           // Keep newly proven identities relevant if they later detach or
           // lose the marker. Cleanup still needs its own complete marker table.
           refreshObservedProcesses(state, evidence.table, recoveredMarkerPids);
+          inspectProcessGroup(evidence, evidence.table, recoveredMarkerPids);
           if (negative.length > 0) failLeasedNegative(negative, evidence);
         }
       }
@@ -480,10 +560,8 @@ export async function acceptPosixSnapshot(
       }
       // The detached root can exit before its first marker delivery. Its PID
       // still identifies the initial group of a surviving confirmed candidate.
-      const expectedPgid = state.rootPgidMode === 'owned' ? state.rootPgid
-        : state.rootPgidMode === 'missing' || !snapshot.table.has(state.pid)
-          || snapshot.table.get(state.pid)?.pgid === state.pid
-          ? state.pid : undefined;
+      const expectedPgid = expectedProcessGroup(state) ??
+        (!snapshot.table.has(state.pid) || snapshot.table.get(state.pid)?.pgid === state.pid ? state.pid : undefined);
       const changed = expectedPgid === undefined ? [] : suspects.filter((pid) => {
         if (pid === state.lease?.sentinel.pid) return false;
         const before = snapshot.table.get(pid);
@@ -506,7 +584,8 @@ export async function acceptPosixSnapshot(
       'process-marker-unreadable', stillUnreadable,
     );
   }
-  if (state.lease && !strictProcfs) {
+  if (strictProcfs) return true;
+  if (state.lease) {
     const leaseFailure = validateLeaseSnapshot(snapshot, state.lease, stage);
     if (leaseFailure) {
       fail(leaseFailure, 'inspection-lease-invalid');
@@ -532,7 +611,7 @@ export async function acceptPosixSnapshot(
   }
   if (
     state.marker !== undefined &&
-    enforceProcessMarker && !strictProcfs &&
+    enforceProcessMarker &&
     rootEntry !== undefined &&
     !rootEntry.state?.startsWith('Z') &&
     confirmedUnmarkedRoot
@@ -545,69 +624,9 @@ export async function acceptPosixSnapshot(
       [state.pid],
     );
   }
-  if (!strictProcfs) refreshObservedProcesses(state, snapshot.table, snapshot.markerPids);
+  refreshObservedProcesses(state, snapshot.table, snapshot.markerPids);
   if (state.marker !== undefined) {
-    const providerMarkerPids = [...snapshot.markerPids].filter(
-      (pid) => pid !== state.lease?.sentinel.pid,
-    );
-    let rootGroupUnconfirmed = false;
-    if (state.rootPgidMode === undefined) {
-      if (
-        state.root?.pid === state.pid &&
-        rootEntry?.startTime === state.root.startTime &&
-        rootEntry.pgid !== undefined &&
-        snapshot.markerPids.has(state.pid)
-      ) {
-        if (rootEntry.pgid === state.pid) {
-          state.rootPgid = rootEntry.pgid;
-          state.rootPgidMode = 'owned';
-        } else if (linuxPsGroupObservation && isLinuxPsDeadTaskPlaceholder(rootEntry)) {
-          // A first sample can catch the root being reaped. Check the expected
-          // group below, but establish no group ownership from this row.
-          rootGroupUnconfirmed = true;
-        } else {
-          state.rootPgidMode = 'shared';
-          if (state.dependencies.enforceCooperativeProcessGroup === true) {
-            fail(
-              cleanupUnconfirmed(
-                'custom process contract violation: the provider root left its initial process group.',
-              ),
-              'root-process-group-changed',
-              [state.pid],
-            );
-          }
-        }
-      } else if (
-        rootEntry === undefined &&
-        (
-          providerMarkerPids.some((pid) => snapshot.table.get(pid)?.pgid !== undefined) ||
-          [...snapshot.table].some(([pid, entry]) =>
-            pid !== state.lease?.sentinel.pid &&
-            entry.pgid === state.pid &&
-            !entry.state?.startsWith('Z')
-          )
-        )
-      ) {
-        state.rootPgid = state.pid;
-        state.rootPgidMode = 'missing';
-      }
-    }
-    const expectedPgid = state.rootPgidMode === 'owned'
-      ? state.rootPgid
-      : state.rootPgidMode === 'missing' || rootGroupUnconfirmed
-        ? state.pid
-        : undefined;
-    if (state.dependencies.enforceCooperativeProcessGroup === true && expectedPgid !== undefined) {
-      const changed = retainGroupCandidates(snapshot.table, providerMarkerPids.filter(pid => {
-        const entry = snapshot.table.get(pid);
-        return entry?.pgid !== undefined && entry.pgid !== expectedPgid;
-      }), expectedPgid);
-      if (changed.length > 0) {
-        fail(cleanupUnconfirmed('custom process contract violation: a marked process left its initial process group.'),
-          'marked-process-group-changed', changed);
-      }
-    }
-    if (strictProcfs) return true;
+    inspectProcessGroup(snapshot, snapshot.table, snapshot.markerPids);
     const liveKnownIdentities = [state.root, ...state.descendants.values()].filter(
       (identity): identity is ProcessIdentity =>
         identityMatches(identity, snapshot.table) &&
@@ -687,7 +706,7 @@ export async function acceptPosixSnapshot(
 }
 
 
-export function identityGroupDepartures(
+function identityGroupDepartures(
   state: ObservationState,
   table: ReadonlyMap<number, ProcessEntry>,
   expectedPgid: number,
@@ -706,7 +725,7 @@ export function identityGroupDepartures(
   return [...changed];
 }
 
-export function latchIdentityGroupDeparture(
+function latchIdentityGroupDeparture(
   state: ObservationState,
   table: ReadonlyMap<number, ProcessEntry>,
   pids: number[],
@@ -720,7 +739,7 @@ export function latchIdentityGroupDeparture(
 
 // procps can sample a task during reaping after the kernel has discarded
 // its group identity. UINT32_MAX is not evidence of a real process group.
-export function isLinuxPsDeadTaskPlaceholder(entry: ProcessEntry | undefined): boolean {
+function isLinuxPsDeadTaskPlaceholder(entry: ProcessEntry | undefined): boolean {
   return entry?.state === 'X' && entry.ppid === 0 && entry.pgid === LINUX_PS_INVALID_PGID;
 }
 
@@ -817,12 +836,14 @@ export function successfulPosixSnapshot(
 export function latchLiveDescendantCompletionFailure(
   state: ObservationState,
   snapshot: PosixProcessSnapshot,
-  requireCurrentMarker = false,
 ): void {
   const liveDescendantPids = [...state.descendants.values()].filter((identity) =>
     identity.pid !== state.pid &&
     identity.pid !== state.lease?.sentinel.pid &&
-    (!requireCurrentMarker || (snapshot.markerPids.has(identity.pid) && !snapshot.replacementPids?.has(identity.pid))) &&
+    // Completion can use a prior positive marker for this lifetime. Signals
+    // still require a positive marker in the current cleanup snapshot.
+    (state.dependencies.linuxProcessInspection !== 'procfs' ||
+      (identity.markerConfirmed && !snapshot.replacementPids?.has(identity.pid))) &&
     posixIdentityMatches(identity, snapshot) &&
     !snapshot.table.get(identity.pid)?.state?.startsWith('Z')
   ).map((identity) => identity.pid);
