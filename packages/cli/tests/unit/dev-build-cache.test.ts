@@ -36,6 +36,8 @@ async function createRepo(): Promise<string> {
     'packages/plugin-core/tsconfig.json': '{}\n',
     'packages/plugin-core/tsconfig.dev.json': '{}\n',
     'packages/plugin-core/src/index.ts': 'export const coreValue = 1\n',
+    'packages/plugin-core/src/plugin-category.ts': 'export const category = "workflow"\n',
+    'packages/plugin-core/src/strict-semver.ts': 'export const semver = "1.0.0"\n',
     'packages/plugin-core/schemas/plugin-manifest-v3.json': '{}\n',
     'packages/plugin-core/scripts/generate-manifest-types.mjs': 'export {}\n',
     'packages/plugin-core/scripts/generate-schema-validators.mjs': 'export {}\n',
@@ -241,19 +243,29 @@ describe('development build cache', () => {
     ]);
   });
 
-  it('rechecks web-ui when only the shared CLI contract changes', async () => {
+  it.each([
+    ['packages/cli/src/ui/ui-contract.ts', 'export type Locale = "en" | "zh-CN"\n'],
+    ['packages/plugin-core/src/plugin-category.ts', 'export const category = "agents"\n'],
+    ['packages/plugin-core/src/strict-semver.ts', 'export const semver = "2.0.0"\n'],
+  ] as const)('rechecks web-ui when shared leaf source %s changes and reuses warm cache after', async (sharedFile, nextContent) => {
     const repoRoot = await createRepo();
     const builds: string[] = [];
     const builders = createBuilders(repoRoot, builds, new Map());
     await buildDevWithCache(repoRoot, { builders });
     builds.length = 0;
 
-    await fs.writeFile(
-      path.join(repoRoot, 'packages', 'cli', 'src', 'ui', 'ui-contract.ts'),
-      'export type Locale = "en" | "zh-CN"\n',
-    );
-    await buildDevWithCache(repoRoot, { builders });
+    await fs.writeFile(path.join(repoRoot, ...sharedFile.split('/')), nextContent);
+    const rebuilt = await buildDevWithCache(repoRoot, { builders });
+    expect(rebuilt.targets.find((target) => target.target === 'web-ui')).toMatchObject({
+      reused: false,
+      cleaned: false,
+    });
     expect(builds).toContain('web-ui:incremental');
+
+    builds.length = 0;
+    const warm = await buildDevWithCache(repoRoot, { builders });
+    expect(warm.targets.every((target) => target.reused)).toBe(true);
+    expect(builds).toEqual([]);
   });
 
   it('rebuilds only web-ui when web-ui inputs change and restores cli dist/web after a clean cli-typescript rebuild', async () => {
