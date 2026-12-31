@@ -1,4 +1,5 @@
 import { clampQuickChoicesPos, getOptionCandidateIds } from '../core/choices.mjs';
+import { attachDrag } from '../core/drag.mjs';
 import { formatCandidateDisplay, formatCandidateShort } from '../core/utils.mjs';
 import { h, svgIcon } from '../styles/overlay.css.mjs';
 
@@ -16,7 +17,10 @@ function titleOf(step) {
 
 export function applyQuickChoicesPos(cardEl, pos) {
   if (!cardEl || !pos) return;
-  const rect = cardEl.getBoundingClientRect();
+  positionQuickChoices(cardEl, pos, cardEl.getBoundingClientRect());
+}
+
+function positionQuickChoices(cardEl, pos, rect) {
   const clamped = clampQuickChoicesPos(pos, rect, { width: window.innerWidth, height: window.innerHeight });
   cardEl.classList.add('is-dragged');
   cardEl.style.left = `${clamped.left}px`;
@@ -24,107 +28,10 @@ export function applyQuickChoicesPos(cardEl, pos) {
   cardEl.style.right = 'auto';
   cardEl.style.bottom = 'auto';
   cardEl.style.transform = 'none';
+  return clamped;
 }
 
 const lastTapByState = new WeakMap();
-
-function attachQuickChoicesDrag({ handle, cardEl, dragShieldEl, state, getActiveCleanup, setActiveCleanup, onResetPos }) {
-  handle.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    if (e.target && typeof e.target.closest === 'function' && e.target.closest('button')) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const prevCleanup = getActiveCleanup?.();
-    if (prevCleanup) prevCleanup();
-
-    const rect = cardEl.getBoundingClientRect();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const origLeft = rect.left;
-    const origTop = rect.top;
-    const pointerId = e.pointerId;
-    let moved = false;
-    let cleaned = false;
-
-    if (dragShieldEl) dragShieldEl.hidden = false;
-    try {
-      if (typeof handle.setPointerCapture === 'function' && Number.isFinite(pointerId)) {
-        handle.setPointerCapture(pointerId);
-      }
-    } catch {
-      // Fallback to dragShieldEl + window capture listeners when pointer capture is unavailable
-    }
-
-    const onMove = (ev) => {
-      if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 4) return;
-      moved = true;
-      lastTapByState.delete(state);
-      const next = clampQuickChoicesPos(
-        { left: origLeft + dx, top: origTop + dy },
-        rect,
-        { width: window.innerWidth, height: window.innerHeight },
-      );
-      state.quickChoicesPos = next;
-      cardEl.classList.add('is-dragged');
-      cardEl.style.left = `${next.left}px`;
-      cardEl.style.top = `${next.top}px`;
-      cardEl.style.right = 'auto';
-      cardEl.style.bottom = 'auto';
-      cardEl.style.transform = 'none';
-    };
-
-    const finish = (ev) => {
-      if (ev && ev.type !== 'blur' && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
-        return;
-      }
-      const isTapUp = Boolean(ev && ev.type === 'pointerup' && !moved);
-      cleanup();
-      if (!isTapUp) {
-        lastTapByState.delete(state);
-        return;
-      }
-      const now = Date.now();
-      const prev = lastTapByState.get(state);
-      if (prev && now - prev.time <= 450 && Math.hypot(startX - prev.x, startY - prev.y) <= 8) {
-        lastTapByState.delete(state);
-        if (state.quickChoicesPos && onResetPos) onResetPos();
-      } else {
-        lastTapByState.set(state, { time: now, x: startX, y: startY });
-      }
-    };
-
-    const cleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
-      if (dragShieldEl) dragShieldEl.hidden = true;
-      window.removeEventListener('pointermove', onMove, true);
-      window.removeEventListener('pointerup', finish, true);
-      window.removeEventListener('pointercancel', finish, true);
-      window.removeEventListener('blur', finish);
-      try {
-        if (typeof handle.releasePointerCapture === 'function' && Number.isFinite(pointerId)) {
-          if (typeof handle.hasPointerCapture !== 'function' || handle.hasPointerCapture(pointerId)) {
-            handle.releasePointerCapture(pointerId);
-          }
-        }
-      } catch {
-        // Ignore if capture was already released or handle was detached
-      }
-      if (getActiveCleanup?.() === cleanup) {
-        setActiveCleanup?.(null);
-      }
-    };
-
-    setActiveCleanup?.(cleanup);
-    window.addEventListener('pointermove', onMove, true);
-    window.addEventListener('pointerup', finish, true);
-    window.addEventListener('pointercancel', finish, true);
-    window.addEventListener('blur', finish);
-  });
-}
 
 export function renderQuickChoices({
   choicesRoot, dragShieldEl, state, steps, thin,
@@ -254,14 +161,28 @@ export function renderQuickChoices({
     }
   }
 
-  attachQuickChoicesDrag({
-    handle: dragHandle,
-    cardEl: card,
-    dragShieldEl,
-    state,
-    getActiveCleanup,
-    setActiveCleanup,
-    onResetPos,
+  attachDrag({
+    handle: dragHandle, element: card, dragShieldEl, getActiveCleanup, setActiveCleanup,
+    ignoreSelector: 'button',
+    thresholdPx: 4,
+    onMove(pos, rect) {
+      lastTapByState.delete(state);
+      state.quickChoicesPos = positionQuickChoices(card, pos, rect);
+    },
+    onEnd({ isTap, startX, startY }) {
+      if (!isTap) {
+        lastTapByState.delete(state);
+        return;
+      }
+      const now = Date.now();
+      const prev = lastTapByState.get(state);
+      if (prev && now - prev.time <= 450 && Math.hypot(startX - prev.x, startY - prev.y) <= 8) {
+        lastTapByState.delete(state);
+        if (state.quickChoicesPos && onResetPos) onResetPos();
+      } else {
+        lastTapByState.set(state, { time: now, x: startX, y: startY });
+      }
+    },
   });
 
   // Replacing buttons must not drop keyboard focus or reset a long question on each toggle.

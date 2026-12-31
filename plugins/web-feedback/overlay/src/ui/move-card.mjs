@@ -1,4 +1,5 @@
 import { isImeEvent } from '../core/dom.mjs';
+import { applyCardPos, attachCardDrag } from '../core/drag.mjs';
 import { buildMoveTarget, MOVE_RELATION_LABELS } from '../core/move-intent.mjs';
 import { describeTargetShort } from '../core/snapshot.mjs';
 import { h, svgIcon } from '../styles/overlay.css.mjs';
@@ -107,13 +108,6 @@ export function createMoveCardController(ctx) {
     }
   }
 
-  function cleanupDrag() {
-    if (activeDragCleanup) {
-      activeDragCleanup();
-      activeDragCleanup = null;
-    }
-  }
-
   function getCard() {
     return card;
   }
@@ -143,7 +137,7 @@ export function createMoveCardController(ctx) {
   function open(opts) {
     if (onOpen) onOpen();
     cancelPendingFocus();
-    cleanupDrag();
+    activeDragCleanup?.();
     inlineError = null;
     const isArea = opts.destSnapshot && opts.destSnapshot.kind === 'area';
     const initialRelation = isArea
@@ -189,7 +183,7 @@ export function createMoveCardController(ctx) {
 
   function close() {
     cancelPendingFocus();
-    cleanupDrag();
+    activeDragCleanup?.();
     if (!card) return;
     card = null;
     inlineError = null;
@@ -232,7 +226,7 @@ export function createMoveCardController(ctx) {
       attachments: validAtts,
     };
     cancelPendingFocus();
-    cleanupDrag();
+    activeDragCleanup?.();
     card = null;
     inlineError = null;
     root.textContent = '';
@@ -242,79 +236,8 @@ export function createMoveCardController(ctx) {
     onSave(payload);
   }
 
-  function attachHeaderDrag(headEl, popEl) {
-    headEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      if (e.target && typeof e.target.closest === 'function' && e.target.closest('button')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      cleanupDrag();
-
-      const rect = popEl.getBoundingClientRect();
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origLeft = rect.left;
-      const origTop = rect.top;
-      const pointerId = e.pointerId;
-      let cleaned = false;
-
-      if (dragShieldEl) dragShieldEl.hidden = false;
-      try {
-        if (typeof headEl.setPointerCapture === 'function' && Number.isFinite(pointerId)) {
-          headEl.setPointerCapture(pointerId);
-        }
-      } catch {
-        // Ignore
-      }
-
-      const onMove = (ev) => {
-        if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
-        const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-        const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-        const left = clamp(origLeft + (ev.clientX - startX), 8, maxLeft);
-        const top = clamp(origTop + (ev.clientY - startY), 8, maxTop);
-        if (card) card.pos = { left: Math.round(left), top: Math.round(top) };
-        popEl.style.left = `${Math.round(left)}px`;
-        popEl.style.top = `${Math.round(top)}px`;
-      };
-
-      const onEnd = (ev) => {
-        if (ev && ev.type !== 'blur' && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
-          return;
-        }
-        cleanup();
-      };
-
-      const cleanup = () => {
-        if (cleaned) return;
-        cleaned = true;
-        if (dragShieldEl) dragShieldEl.hidden = true;
-        window.removeEventListener('pointermove', onMove, true);
-        window.removeEventListener('pointerup', onEnd, true);
-        window.removeEventListener('pointercancel', onEnd, true);
-        window.removeEventListener('blur', onEnd);
-        try {
-          if (typeof headEl.releasePointerCapture === 'function' && Number.isFinite(pointerId)) {
-            if (typeof headEl.hasPointerCapture !== 'function' || headEl.hasPointerCapture(pointerId)) {
-              headEl.releasePointerCapture(pointerId);
-            }
-          }
-        } catch {
-          // Ignore
-        }
-        if (activeDragCleanup === cleanup) activeDragCleanup = null;
-      };
-
-      activeDragCleanup = cleanup;
-      window.addEventListener('pointermove', onMove, true);
-      window.addEventListener('pointerup', onEnd, true);
-      window.addEventListener('pointercancel', onEnd, true);
-      window.addEventListener('blur', onEnd);
-    });
-  }
-
   function render() {
-    cleanupDrag();
+    activeDragCleanup?.();
     root.textContent = '';
     if (!card) return;
 
@@ -442,15 +365,16 @@ export function createMoveCardController(ctx) {
       ]),
     ]);
 
-    attachHeaderDrag(headEl, pop);
+    attachCardDrag({
+      handle: headEl, element: pop, dragShieldEl, getCard,
+      getActiveCleanup: () => activeDragCleanup,
+      setActiveCleanup: (fn) => { activeDragCleanup = fn; },
+    });
     root.appendChild(pop);
 
     const rect = pop.getBoundingClientRect();
     if (card.pos) {
-      const left = clamp(card.pos.left, 8, Math.max(8, window.innerWidth - rect.width - 8));
-      const top = clamp(card.pos.top, 8, Math.max(8, window.innerHeight - rect.height - 8));
-      pop.style.left = `${Math.round(left)}px`;
-      pop.style.top = `${Math.round(top)}px`;
+      applyCardPos(pop, card.pos, rect);
     } else {
       const dstRect = snapshotToRect(card.destSnapshot, card.destEl);
       const srcRect = snapshotToRect(card.sourceSnapshot, card.sourceEl);

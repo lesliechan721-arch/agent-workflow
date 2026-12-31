@@ -1,76 +1,21 @@
 import { isImeEvent } from '../core/dom.mjs';
+import { attachDrag, clampDragPos } from '../core/drag.mjs';
 import { formatCandidateDisplay, formatCandidateShort } from '../core/utils.mjs';
 import { h, svgIcon } from '../styles/overlay.css.mjs';
 
 export function attachDockDrag({ handle, dockEl, dragShieldEl, state, getActiveCleanup, setActiveCleanup }) {
-  handle.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const prevCleanup = getActiveCleanup();
-    if (prevCleanup) prevCleanup();
-
-    const rect = dockEl.getBoundingClientRect();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const origLeft = rect.left;
-    const origTop = rect.top;
-    const pointerId = e.pointerId;
-    let moved = false;
-    let cleaned = false;
-
-    dragShieldEl.hidden = false;
-    try {
-      if (typeof handle.setPointerCapture === 'function' && Number.isFinite(pointerId)) {
-        handle.setPointerCapture(pointerId);
-      }
-    } catch {
-      // Fallback to dragShieldEl + window listeners when pointer capture is unavailable
-    }
-
-    const onMove = (ev) => {
-      if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 4) return;
-      moved = true;
-      const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-      const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-      const left = Math.min(maxLeft, Math.max(8, origLeft + dx));
-      const top = Math.min(maxTop, Math.max(8, origTop + dy));
+  attachDrag({
+    handle, element: dockEl, dragShieldEl, getActiveCleanup, setActiveCleanup,
+    thresholdPx: 4,
+    onMove(pos, rect) {
+      const { left, top } = clampDragPos(pos, rect);
       state.dockPos = { left, top };
       dockEl.classList.add('is-dragged');
       dockEl.style.transform = 'none';
       dockEl.style.left = `${Math.round(left)}px`;
       dockEl.style.top = `${Math.round(top)}px`;
       dockEl.style.bottom = 'auto';
-    };
-    const cleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
-      dragShieldEl.hidden = true;
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-      window.removeEventListener('blur', cleanup);
-      try {
-        if (typeof handle.releasePointerCapture === 'function' && Number.isFinite(pointerId)) {
-          if (typeof handle.hasPointerCapture !== 'function' || handle.hasPointerCapture(pointerId)) {
-            handle.releasePointerCapture(pointerId);
-          }
-        }
-      } catch {
-        // Ignore if capture was already released or handle was detached
-      }
-      if (getActiveCleanup() === cleanup) {
-        setActiveCleanup(null);
-      }
-    };
-    setActiveCleanup(cleanup);
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', cleanup);
-    window.addEventListener('pointercancel', cleanup);
-    window.addEventListener('blur', cleanup);
+    },
   });
 }
 

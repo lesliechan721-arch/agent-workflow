@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 /**
  * Manual real headless Chromium end-to-end smoke verification for plugins/web-feedback.
- * Requires `agent-browser` installed locally. Not included in `plugin.json` scripts.tests.node.
+ * Requires agent-browser for the original scenarios and local Chrome/Chromium for cdp-inputs.
+ * Run with --list for groups. Not included in plugin.json scripts.tests.node.
  *
  * Includes native top-layer, candidate focus and download isolation checks.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -100,6 +102,46 @@ export function findLeakedSessions(sessions, activeSessions) {
   return sessions.filter((name) => activeSessions.has(name));
 }
 
+export function parseViewportArgs(args) {
+  if (args[0] !== 'set' || args[1] !== 'viewport') return null;
+  const width = Number(args[2]);
+  const height = Number(args[3]);
+  return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? { width, height } : null;
+}
+
+export async function waitForViewport(evaluate, width, height, { timeoutMs = 5000, pollMs = 25 } = {}) {
+  const size = '({ width: window.innerWidth, height: window.innerHeight })';
+  const matches = (actual) => actual.width === width && actual.height === height;
+  const deadline = performance.now() + timeoutMs;
+  let actual;
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); });
+  try {
+    do {
+      const sample = await Promise.race([evaluate(size), timeout]);
+      if (!sample) break;
+      actual = sample;
+      if (matches(actual)) {
+        // Resize handlers can still be queued when the dimensions first match.
+        const settled = await Promise.race([
+          evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(${size}))))`),
+          timeout,
+        ]);
+        if (!settled) break;
+        if (matches(settled)) return;
+        actual = settled;
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      await delay(Math.min(pollMs, remaining));
+    } while (performance.now() < deadline);
+  } finally {
+    clearTimeout(timer);
+  }
+  const measured = actual ? `${actual.width}x${actual.height}` : 'unavailable';
+  throw new Error(`Viewport timed out after ${timeoutMs}ms: expected ${width}x${height} and two frames, actual ${measured}`);
+}
+
 async function ab(session, args, { stdin, timeout = 30_000 } = {}) {
   const launch = args.includes('open') ? ['--download-path', process.env.AGENT_BROWSER_DOWNLOAD_PATH] : [];
   const fullArgs = ['--session', session, ...launch, ...args];
@@ -109,6 +151,8 @@ async function ab(session, args, { stdin, timeout = 30_000 } = {}) {
     throw new Error(`agent-browser [${fullArgs.join(' ')}] failed (exit ${res.code}):\nSTDOUT: ${res.stdout}\nSTDERR: ${res.stderr}`);
   }
   if (args[0] === 'close') closedSessions.add(session);
+  const viewport = parseViewportArgs(args);
+  if (viewport) await waitForViewport((js) => abEval(session, js), viewport.width, viewport.height);
   return res.stdout;
 }
 
@@ -1585,120 +1629,269 @@ async function readDownload(dir) {
   assert.fail('10 MiB export did not finish in the isolated download directory');
 }
 
-async function main() {
-  closedSessions.clear();
-  const existingExports = new Set(await systemExports());
-  const runId = randomUUID().slice(0, 8);
-  const workDir = await mkdtemp(join(await realpath(tmpdir()), `wf-browser-smoke-${runId}-`));
-  const downloads = join(workDir, 'downloads');
-  const sessions = [];
-  const receivers = [];
-  const servers = [];
+async function findChrome() {
+  const windowsRoots = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA];
+  const names = ['google-chrome', 'chromium', 'chromium-browser'];
+  if (process.platform === 'win32') names.push('chrome.exe', 'chromium.exe');
+  const paths = [
+    process.env.WEB_FEEDBACK_CHROME_PATH, process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+    '/snap/bin/chromium',
+    ...windowsRoots.filter(Boolean).flatMap((root) => [
+      join(root, 'Google/Chrome/Application/chrome.exe'), join(root, 'Chromium/Application/chrome.exe'),
+    ]),
+    ...(process.env.PATH ?? '').split(delimiter).filter(Boolean).flatMap((dir) => names.map((name) => join(dir, name))),
+  ];
+  for (const path of paths.filter(Boolean)) {
+    try {
+      await access(path, constants.X_OK);
+      if ((await stat(path)).isFile()) return resolve(path);
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES'].includes(error.code)) throw error;
+    }
+  }
+  throw new Error('Chrome/Chromium not found. Set WEB_FEEDBACK_CHROME_PATH or CHROME_PATH to its executable.');
+}
 
-  const newSession = (label) => {
-    const name = `wf-smoke-${runId}-${label}`;
-    sessions.push(name);
-    return name;
-  };
-
-  try {
-    await mkdir(downloads);
-    process.env.AGENT_BROWSER_DOWNLOAD_PATH = downloads;
-    await checkQuickChoices(newSession('quick'), workDir);
-    await checkStandaloneAnchors(newSession('anchor-single'), workDir);
-    await checkChoiceNavigation(newSession('anchors'), workDir);
-    await checkTopLayer(newSession('layer'), workDir, false);
-    await checkTopLayer(newSession('layer-compare'), workDir, true);
-
-    // Setup local HTTP fixture servers (primary origin + cross-origin iframe)
-    const crossOriginServer = await listenServer((req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
-        html,body{margin:0;height:100%;background:#eef2ff;display:flex;align-items:center;justify-content:center;font-family:sans-serif}
-        button{padding:12px 20px;font-size:14px}
-      </style></head><body>
-        <button id="xframe-btn" onclick="window.parent.postMessage({type:'xframe-clicked'}, '*')">跨源按钮</button>
-      </body></html>`);
+async function chromePageSocket(chrome, profile, url) {
+  const deadline = Date.now() + 15_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    if (chrome.exitCode !== null || chrome.signalCode) {
+      throw new Error(`Chrome exited before opening the fixture (${chrome.signalCode ?? chrome.exitCode})`);
+    }
+    const portFile = await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return '';
     });
-    servers.push(crossOriginServer);
-
-    const primaryServer = await listenServer((req, res) => {
-      const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
-      if (pathname === '/strict-csp') {
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Content-Security-Policy': "default-src 'none'; script-src 'none'; style-src 'none'; connect-src 'none'; require-trusted-types-for 'script'",
+    const port = Number(portFile.split('\n')[0]);
+    if (Number.isInteger(port) && port > 0) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+          signal: AbortSignal.timeout(Math.max(100, Math.min(3000, deadline - Date.now()))),
         });
-        res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Strict CSP + Trusted Types</title></head>
-          <body><main><h1>严格安全策略页面</h1><p id="strict-text">零内联脚本、零外部连接、强制 Trusted Types。</p><button id="strict-btn">操作按钮</button></main></body></html>`);
-        return;
+        if (response.ok) {
+          const targets = await response.json();
+          const page = Array.isArray(targets) && targets.find((target) => target.type === 'page' && target.url === url);
+          if (page?.webSocketDebuggerUrl) return new WebSocket(page.webSocketDebuggerUrl);
+        }
+      } catch (error) {
+        lastError = error;
       }
-      if (pathname === '/dirty-form') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>脏表单页</title></head>
-          <body style="font-family:sans-serif;padding:24px">
-            <h1>脏表单单标签免刷新注入</h1>
-            <form>
-              <input id="dirty-name" type="text" placeholder="姓名">
-              <textarea id="dirty-note" placeholder="草稿"></textarea>
-            </form>
-          </body></html>`);
-        return;
-      }
-      if (pathname === '/plain-subframe') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>普通子帧</title></head><body><p>Plain iframe content</p></body></html>');
-        return;
-      }
-      // Default: interactive page covering element pick, cross-origin iframe, password, prose, SPA pushState, refresh
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>交互联调页</title>
-        <style>
-          body{margin:0;padding:24px;font-family:system-ui,sans-serif;max-width:960px}
-          .card{border:1px solid #d4d4d8;border-radius:10px;padding:16px;margin:12px 0}
-          #xorigin-frame,#sameorigin-frame{width:320px;height:90px;border:2px solid #6366f1;display:block}
-          #biz-btn{padding:10px 18px;font-size:14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
-        </style>
-        <script>
-          window.__bizClicks = 0;
-          window.__bizPointerEvents = [];
-          window.__iframeClicks = 0;
-          window.addEventListener('message', (e) => {
-            if (e.data && e.data.type === 'xframe-clicked') window.__iframeClicks += 1;
-          });
-        </script>
-      </head><body>
-        <main>
-          <section class="card" id="order-section" data-source-ref="app/orders.tsx:10">
-            <h2>采购审批</h2>
-            <button id="biz-btn" data-source-ref="app/orders.tsx:42" onclick="window.__bizClicks += 1">
-              <svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 7h10"/></svg>
-              <span id="btn-inner">提交订单</span>
-            </button>
-            <p id="prose-p" data-source-ref="doc/copy.md:10">这是用于划词批注测试的一段完整正文内容，包含前后文信息。</p>
-            <input id="host-input" type="text" placeholder="搜索订单" aria-label="搜索订单">
-            <input id="pwd-input" type="password" value="super-secret-pwd" aria-label="登录密码">
-          </section>
-          <section class="card">
-            <h2>跨源内嵌框</h2>
-            <iframe id="xorigin-frame" src="${crossOriginServer.origin}/frame"></iframe>
-            <iframe id="sameorigin-frame" src="/plain-subframe"></iframe>
-          </section>
-        </main>
-        <script>
-          const bizBtn = document.getElementById('biz-btn');
-          for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
-            bizBtn.addEventListener(evType, () => window.__bizPointerEvents.push(evType));
-          }
-        </script>
-      </body></html>`);
-    });
-    servers.push(primaryServer);
+    }
+    await delay(50);
+  }
+  throw new Error(`Timed out waiting for Chrome to open ${url}${lastError ? ` (last error: ${lastError.message})` : ''}`);
+}
 
+// Only one CDP command is in flight. Ignore unsolicited events and bound every response.
+function cdpClient(socket) {
+  let id = 0;
+  return async (method, params = {}) => {
+    const requestId = ++id;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      return await new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error(`CDP timeout: ${method}`)));
+        socket.addEventListener('close', () => reject(new Error(`Chrome disconnected: ${method}`)), { signal });
+        socket.addEventListener('message', ({ data }) => {
+          const reply = JSON.parse(data);
+          if (reply.id !== requestId) return;
+          if (reply.error) reject(new Error(`${method}: ${reply.error.message}`));
+          else resolve(reply.result);
+        }, { signal });
+        socket.send(JSON.stringify({ id: requestId, method, params }));
+      });
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+  };
+}
+
+async function checkCdpInputs(workDir) {
+  const input = join(workDir, 'inputs.html');
+  const choices = join(workDir, 'inputs.json');
+  const output = join(workDir, 'inputs-packed.html');
+  await writeFile(input, `<!doctype html><meta charset="utf-8"><body style="height:300vh">
+    <div id="menu" popover="auto">menu</div>
+    <dialog id="text" closedby="any">example</dialog>
+    <dialog id="button" closedby="any"><button>example</button></dialog>
+    <dialog id="modal"><button>example</button></dialog>
+    <script>
+      window.eventsSeen = { nativeDoubles: 0, pointerCancels: 0, cancels: 0, layerUp: 0, layerDbl: 0, buttonUp: 0, buttonDbl: 0 };
+      window.addEventListener('dblclick', e => { if (e.isTrusted) eventsSeen.nativeDoubles++; }, true);
+      window.addEventListener('pointercancel', () => eventsSeen.pointerCancels++, true);
+      for (const layer of document.querySelectorAll('dialog, [popover]')) {
+        layer.addEventListener('cancel', () => eventsSeen.cancels++);
+        layer.addEventListener('pointerup', () => eventsSeen.layerUp++);
+        layer.addEventListener('dblclick', () => eventsSeen.layerDbl++);
+        layer.querySelector('button')?.addEventListener('pointerup', () => eventsSeen.buttonUp++);
+        layer.querySelector('button')?.addEventListener('dblclick', () => eventsSeen.buttonDbl++);
+      }
+    </script>`);
+  await writeFile(choices, JSON.stringify([{
+    id: 'layout', label: '布局', options: [{ id: 'rows', label: '行' }, { id: 'cols', label: '列' }],
+  }]));
+  const pack = await runCliJson(['pack', '--input', input, '--choices', choices, '--out', output]);
+  assert.equal(pack.code, 0, pack.stdout);
+  const profile = join(workDir, 'chrome-profile');
+  const url = pathToFileURL(output).href;
+  const chrome = spawn(await findChrome(), [
+    '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1440,900', url,
+  ], { stdio: 'ignore' });
+  const closed = new Promise((resolve) => chrome.once('close', resolve));
+  let socket;
+  try {
+    await once(chrome, 'spawn');
+    socket = await chromePageSocket(chrome, profile, url);
+    await once(socket, 'open', { signal: AbortSignal.timeout(5000) });
+    const send = cdpClient(socket);
+    await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: join(workDir, 'downloads') });
+    await exerciseNativeInputs(send);
+  } finally {
+    try {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 0, method: 'Browser.close' }));
+      socket?.close();
+    } catch {
+      // Even a broken CDP connection must not skip process termination.
+    }
+    // Chrome may still be writing its profile after the WebSocket disconnects.
+    const terminate = setTimeout(() => chrome.kill(), 3000);
+    const kill = setTimeout(() => chrome.kill('SIGKILL'), 6000);
+    await closed;
+    clearTimeout(terminate);
+    clearTimeout(kill);
+    await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+async function exerciseNativeInputs(send) {
+  async function page(body) {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', {
+      expression: `(async () => {
+        const tick = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const $ = selector => document.getElementById('wf-overlay-host').shadowRoot.querySelector(selector);
+        ${body}
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  }
+
+  await page(`
+    while (!window.__wf || !$('[data-wf-choices-toggle]')) await tick();
+    $('[data-wf-choices-toggle]').click();
+    await tick();
+  `);
+  const open = (id) => page(`
+    window.layer = document.getElementById('${id}');
+    if (layer.popover) layer.showPopover();
+    else layer.showModal();
+    await tick();
+  `);
+  const close = () => page('if (layer.popover) layer.hidePopover(); else layer.close(); await tick();');
+  const center = (handle) => page(`
+    const r = $('[data-wf-quick-${handle}]').getBoundingClientRect();
+    if (!r.width || !r.height) throw Error('No hit area for ${handle}');
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  `);
+  async function snapshot(label) {
+    const { open, events: { nativeDoubles, ...events }, ...card } = await page(`
+      await tick();
+      const r = $('[data-wf-quick-choices]').getBoundingClientRect();
+      return {
+        open: layer.popover ? layer.matches(':popover-open') : layer.open && layer.matches(':modal'),
+        events: eventsSeen, pos: __wf.getState().quickChoicesPos, left: r.left, top: r.top,
+      };
+    `);
+    assert.equal(open, true, `${label}: prototype layer closed`);
+    assert.deepEqual(events, {
+      pointerCancels: 0, cancels: 0, layerUp: 0, layerDbl: 0, buttonUp: 0, buttonDbl: 0,
+    }, label);
+    return { ...card, nativeDoubles };
+  }
+  function assertMoved(before, after, dx, dy, label) {
+    assert.ok(after.pos, `${label}: missing drag position`);
+    assert.deepEqual([Math.round(after.left - before.left), Math.round(after.top - before.top)], [dx, dy], label);
+  }
+
+  const mouse = (type, point, clickCount = 1) => send('Input.dispatchMouseEvent', {
+    type, ...point, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount,
+  });
+  for (const id of ['menu', 'text', 'button']) {
+    await open(id);
+    const before = await snapshot(id);
+    const start = await center('grip');
+    const end = { x: start.x + 112, y: start.y - 140 };
+    await mouse('mousePressed', start);
+    await mouse('mouseMoved', end, 0);
+    await mouse('mouseReleased', end);
+    assertMoved(before, await snapshot(id), 112, -140, id);
+
+    const doubleClickGrip = async () => {
+      const grip = await center('grip');
+      for (const count of [1, 2]) {
+        await mouse('mousePressed', grip, count);
+        await mouse('mouseReleased', grip, count);
+      }
+      return snapshot(id);
+    };
+    await delay(550);
+    const reset = await doubleClickGrip();
+    assert.equal(reset.pos, null, `${id}: native double-click failed to reset the grip`);
+    // The reset can replace the grip on pointerup, before Chrome emits dblclick.
+    // Repeat on the stationary grip to exercise trusted dblclick isolation too.
+    await delay(550);
+    const stationary = await doubleClickGrip();
+    assert.equal(stationary.nativeDoubles, reset.nativeDoubles + 1, `${id}: no trusted dblclick`);
+    assert.equal(stationary.pos, null);
+    await close();
+    logStep(`CDP mouse #${id}`, 'drag + double-click reset, trusted dblclick isolated, layer open, 0 cancels or leaked events');
+  }
+
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  const touch = (type, ...touchPoints) => send('Input.dispatchTouchEvent', { type, touchPoints });
+  for (const id of ['modal', 'button']) {
+    await open(id);
+    for (const handle of ['grip', 'spacer']) {
+      const label = `CDP touch #${id} ${handle}`;
+      const before = await snapshot(label);
+      const start = await center(handle);
+      // Return along the same path with the spacer so neither drag hits a viewport clamp.
+      const direction = handle === 'grip' ? 1 : -1;
+      await touch('touchStart', start);
+      for (let step = 1; step <= 7; step++) {
+        await touch('touchMove', { x: start.x + direction * step * 16, y: start.y - direction * step * 20 });
+      }
+      await touch('touchEnd');
+      assertMoved(before, await snapshot(label), direction * 112, direction * -140, label);
+      logStep(label, '7 moves, full displacement, dialog open, 0 cancels');
+    }
+    await close();
+  }
+}
+
+// Keep interleaved checks in their original order. Scenarios 1, 3, 4 and 6B
+// share live CSP/compare pages and must always be selected together.
+const smokeSteps = [
+  ['quick-choices', ({ sessionFor, workDir }) => checkQuickChoices(sessionFor('quick'), workDir)],
+  ['standalone-anchors', ({ sessionFor, workDir }) => checkStandaloneAnchors(sessionFor('anchor-single'), workDir)],
+  ['choice-navigation', ({ sessionFor, workDir }) => checkChoiceNavigation(sessionFor('anchors'), workDir)],
+  ['top-layer-single', ({ sessionFor, workDir }) => checkTopLayer(sessionFor('layer'), workDir, false)],
+  ['top-layer-compare', ({ sessionFor, workDir }) => checkTopLayer(sessionFor('layer-compare'), workDir, true)],
+  ['csp-compare', async ({ sessionFor, getPrimaryServer }) => {
+    const primaryServer = await getPrimaryServer();
     // -------------------------------------------------------------------------
     // Scenario 1: Strict CSP + Trusted Types (0 console/page errors, single-page hides compare UI)
     // -------------------------------------------------------------------------
-    const sCsp = newSession('csp');
+    const sCsp = sessionFor('csp');
     await ab(sCsp, ['--init-script', OVERLAY_PATH, 'open', `${primaryServer.origin}/strict-csp`]);
     await ab(sCsp, ['set', 'viewport', '1440', '900']);
     const cspCheck = await abEval(sCsp, `(() => {
@@ -1731,14 +1924,16 @@ async function main() {
     assert.equal(cspCheck.hasApprovalWord, false, 'copy must never use approval wording');
     assert.equal(cspCheck.adoptedCount, 1, 'adoptedStyleSheets should load under strict CSP');
     logStep('Scenario 1: Strict CSP + Trusted Types', '0 page/console errors, adoptedStyleSheets=1, single-page hides compare UI');
-
+  }],
+  ['interactive', async ({ sessionFor, workDir, getPrimaryServer }) => {
+    const primaryServer = await getPrimaryServer();
     // -------------------------------------------------------------------------
     // Scenario 2: Element pick mask interception (business button + cross-origin iframe),
     //   parent promotion & ↑ 选父级, Enter newline / Ctrl+Enter save / IME & host-input guard,
     //   pins hover/edit, quick list, URL redaction, password privacy,
     //   and `eval "window.__wf.exportRaw()"` piped to `ingest --stdin --json` (zero base64)
     // -------------------------------------------------------------------------
-    const sInter = newSession('interactive');
+    const sInter = sessionFor('interactive');
     await ab(sInter, ['--init-script', OVERLAY_PATH, 'open', `${primaryServer.origin}/orders`]);
     await ab(sInter, ['set', 'viewport', '1440', '900']);
 
@@ -2089,7 +2284,9 @@ async function main() {
     assert.equal((await abErrors(sInter)).length, 0, 'interactive scenario had page errors');
     assert.equal((await abConsoleErrors(sInter)).length, 0, 'interactive scenario had console errors');
     logStep('Scenario 2: Interactive mask, shortcuts/IME, pins, privacy, exportRaw->ingest & reload', '5 annotations + 1 PNG persisted with zero base64');
-
+  }],
+  ['csp-compare', async ({ sessionFor, workDir, receivers }) => {
+    const sCsp = sessionFor('csp');
     // -------------------------------------------------------------------------
     // Scenario 3: file:// compare.html (1440x900) full-viewport, independent srcdoc A<->B
     //   state preservation, ←/→ editable+IME guard, and real OPTIONS CORS+PNA direct receiver submit
@@ -2135,7 +2332,7 @@ async function main() {
     const rxSessionFile = JSON.parse(await readFile(join(receiverOut, 'session.json'), 'utf8'));
     receivers.push({ outDir: receiverOut, pid: rxSessionFile.pid });
 
-    const sCompare = newSession('compare');
+    const sCompare = sessionFor('compare');
     await ab(sCompare, ['open', pathToFileURL(compareFile).href]);
     await ab(sCompare, ['set', 'viewport', '1440', '900']);
     await delay(300);
@@ -2436,11 +2633,14 @@ async function main() {
     assert.ok(narrowSingle.scrollW <= narrowSingle.innerW, `single-page overflow: ${JSON.stringify(narrowSingle)}`);
     assert.ok(narrowSingle.dockLeft >= 0 && narrowSingle.dockRight <= narrowSingle.innerW, `single dock overflow: ${JSON.stringify(narrowSingle)}`);
     logStep('Scenario 4: 390x844 narrow viewport', '0 horizontal overflow on both compare.html and single-page');
-
+  }],
+  ['dirty-form', async ({ sessionFor, getPrimaryServer }) => {
+    const primaryServer = await getPrimaryServer();
+    const overlaySource = await readFile(OVERLAY_PATH, 'utf8');
     // -------------------------------------------------------------------------
     // Scenario 5: Dirty-form page eval --stdin no-reload injection + idempotent repeat injection
     // -------------------------------------------------------------------------
-    const sDirty = newSession('dirty');
+    const sDirty = sessionFor('dirty');
     await ab(sDirty, ['open', `${primaryServer.origin}/dirty-form`]);
     await ab(sDirty, ['set', 'viewport', '1280', '800']);
     await abEval(sDirty, `(() => {
@@ -2450,7 +2650,6 @@ async function main() {
       return true;
     })()`);
 
-    const overlaySource = await readFile(OVERLAY_PATH, 'utf8');
     // First single-tab injection via eval --stdin
     await ab(sDirty, ['eval', '--stdin'], { stdin: overlaySource });
     const afterFirst = await abEval(sDirty, `(() => ({
@@ -2479,13 +2678,16 @@ async function main() {
     assert.equal((await abErrors(sDirty)).length, 0);
     assert.equal((await abConsoleErrors(sDirty)).length, 0);
     logStep('Scenario 5: Dirty-form eval --stdin & idempotent repeat injection', 'form values & nonce preserved, hostCount=1, dockCount=1');
-
+  }],
+  ['early-init', async ({ sessionFor, workDir, getPrimaryServer }) => {
+    const primaryServer = await getPrimaryServer();
+    const overlaySource = await readFile(OVERLAY_PATH, 'utf8');
     // -------------------------------------------------------------------------
     // Scenario 6A: Pre-DOMContentLoaded double --init-script mount guard
     // -------------------------------------------------------------------------
     const doubleInitFile = join(workDir, 'double-init.js');
     await writeFile(doubleInitFile, `window.__docElAtInit = Boolean(document.documentElement);\n${overlaySource}\n;\n${overlaySource}\n`);
-    const sEarly = newSession('early-double');
+    const sEarly = sessionFor('early-double');
     await ab(sEarly, ['--init-script', doubleInitFile, 'open', `${primaryServer.origin}/dirty-form`]);
     const earlyCheck = await abEval(sEarly, `({
       docElAtInit: window.__docElAtInit,
@@ -2496,12 +2698,16 @@ async function main() {
     assert.equal(earlyCheck.hostCount, 1, 'pre-DOMContentLoaded repeat injection must mount exactly 1 host');
     assert.equal(earlyCheck.dockCount, 1, 'pre-DOMContentLoaded repeat injection must mount exactly 1 dock');
     logStep('Scenario 6A: Pre-DOMContentLoaded double --init-script guard', 'docElAtInit=false, hostCount=1, dockCount=1');
-
+  }],
+  ['csp-compare', async ({ sessionFor, workDir, downloads, getPrimaryServer }) => {
+    const primaryServer = await getPrimaryServer();
+    const overlaySource = await readFile(OVERLAY_PATH, 'utf8');
+    const sCsp = sessionFor('csp');
     // -------------------------------------------------------------------------
     // Scenario 6B: Exact 10 MiB (10,485,760 B) accepted vs 10,485,761 B rejected,
     //   plus strict img-src 'none' thumbnail fallback badge (zero broken <img>)
     // -------------------------------------------------------------------------
-    const sImgEdge = newSession('img-edge');
+    const sImgEdge = sessionFor('img-edge');
     await ab(sImgEdge, ['open', `${primaryServer.origin}/dirty-form`]);
     await ab(sImgEdge, ['eval', '--stdin'], { stdin: overlaySource });
     const exact10Check = await abEval(sImgEdge, `(async () => {
@@ -2593,11 +2799,14 @@ async function main() {
     assert.match(cspThumb.fallbackText, /\d+\s*B/);
     assert.equal(cspThumb.keptB64, true, 'original image dataBase64 must stay intact for submission');
     logStep('Scenario 6B: Exact 10 MiB boundary + img-src none thumbnail badge', '10485760 B passed ingest, 10485761 B rejected, CSP badge preserved image');
-
+  }],
+  ['rounds', async ({ sessionFor, workDir, getPrimaryServer }) => {
+    const primaryServer = await getPrimaryServer();
+    const overlaySource = await readFile(OVERLAY_PATH, 'utf8');
     // -------------------------------------------------------------------------
     // Scenario 6C: Multi-round idempotencyKey reuse (unchanged) & rotation (clear/edit)
     // -------------------------------------------------------------------------
-    const sRounds = newSession('rounds');
+    const sRounds = sessionFor('rounds');
     await ab(sRounds, ['open', `${primaryServer.origin}/dirty-form`]);
     await ab(sRounds, ['eval', '--stdin'], { stdin: overlaySource });
     const round1Info = await abEval(sRounds, `(() => {
@@ -2662,7 +2871,8 @@ async function main() {
     assert.equal(r2Ing.code, 0, r2Ing.stdout + r2Ing.stderr);
     assert.equal(r2Ing.receipt.batchId, 'batch-002');
     logStep('Scenario 6C: Multi-round idempotencyKey reuse & rotation', 'unchanged dedup + post-edit/clearAll rotation -> batch-002');
-
+  }],
+  ['slow-submit', async ({ sessionFor, workDir, servers }) => {
     // -------------------------------------------------------------------------
     // Scenario 6D: Slow in-flight submit protects edits (disables controls + frozen snapshot diff)
     // -------------------------------------------------------------------------
@@ -2703,7 +2913,7 @@ async function main() {
     const slowPacked = join(workDir, 'slow-packed.html');
     await writeFile(slowIn, '<!doctype html><html><body><h1>Slow Receiver Test</h1></body></html>');
     await runCliJson(['pack', '--input', slowIn, '--out', slowPacked, '--title', '慢回执保护']);
-    const sSlow = newSession('slow-submit');
+    const sSlow = sessionFor('slow-submit');
     await ab(sSlow, ['open', pathToFileURL(slowPacked).href]);
     const slowRes = await abEval(sSlow, `(async () => {
       const root = document.getElementById('wf-overlay-host').shadowRoot;
@@ -2767,7 +2977,9 @@ async function main() {
     assert.equal(slowRes.remainingSummaryNote, '在途新增总备注', 'in-flight summaryNote edit must survive res.ok');
     assert.notEqual(slowRes.keyAfter, slowRes.keyBefore, 'idempotencyKey must rotate after submit');
     logStep('Scenario 6D: Slow in-flight submit edit protection', 'controls disabled during flight, submitted #1 cleared, in-flight #2 & summaryNote preserved');
-
+  }],
+  ['dom-edges', async ({ sessionFor, servers }) => {
+    const overlaySource = await readFile(OVERLAY_PATH, 'utf8');
     // -------------------------------------------------------------------------
     // Scenario 6E: Duplicate word Range context + contenteditable privacy block
     //   + ordinary <div> closed Shadow DOM -> region-fallback (both early & post injection)
@@ -2793,7 +3005,7 @@ async function main() {
     });
     servers.push(domEdgeServer);
 
-    const sDomEarly = newSession('dom-early');
+    const sDomEarly = sessionFor('dom-early');
     await ab(sDomEarly, ['--init-script', OVERLAY_PATH, 'open', `${domEdgeServer.origin}/`]);
     const domEdgeRes = await abEval(sDomEarly, `(() => {
       const root = document.getElementById('wf-overlay-host').shadowRoot;
@@ -2868,7 +3080,7 @@ async function main() {
     assert.equal(normalTarget.precision, 'element');
 
     // Also verify post-injection (eval --stdin) heuristic catches pre-existing closed Shadow <div>
-    const sDomPost = newSession('dom-post');
+    const sDomPost = sessionFor('dom-post');
     await ab(sDomPost, ['open', `${domEdgeServer.origin}/`]);
     await ab(sDomPost, ['eval', '--stdin'], { stdin: overlaySource });
     await abEval(sDomPost, `(() => { document.getElementById('wf-overlay-host').shadowRoot.querySelector('[data-wf-tool="element"]').click(); return true; })()`);
@@ -2885,7 +3097,8 @@ async function main() {
     })()`);
     assert.equal(closedPostTarget.precision, 'region-fallback');
     logStep('Scenario 6E: Range dup-word, contenteditable block & closed Shadow div', '2nd occurrence Range OK, contenteditable blocked, closed div -> region-fallback (early & post)');
-
+  }],
+  ['compare-isolation', async ({ sessionFor, workDir, servers }) => {
     // -------------------------------------------------------------------------
     // Scenario 6F: compare.html anti-spoofing, pin re-anchor, locate-only,
     //   about:srcdoc hash routing & cross-compare-page sessionStorage isolation
@@ -2930,7 +3143,7 @@ async function main() {
     });
     servers.push(cmpSecSrv);
 
-    const sCmpSec = newSession('cmp-sec');
+    const sCmpSec = sessionFor('cmp-sec');
     await ab(sCmpSec, ['open', `${cmpSecSrv.origin}/ab`]);
     await delay(250);
     const cmpSecRes = await abEval(sCmpSec, `(async () => {
@@ -3014,7 +3227,10 @@ async function main() {
     const cdIngest = await runCliJson(['ingest', '--out', join(workDir, 'fb-cd'), '--stdin'], JSON.stringify(cdRaw));
     assert.equal(cdIngest.code, 0);
     logStep('Scenario 6F: compare.html anti-spoof, linkage & sessionStorage isolation', 'bootstrap scrubbed, cross-cand blocked, pin re-anchored, locate-only, /ab->/cd isolated');
-
+  }],
+  ['offline-fallback', async ({ sessionFor, workDir, getPrimaryServer }) => {
+    const primaryServer = await getPrimaryServer();
+    const overlaySource = await readFile(OVERLAY_PATH, 'utf8');
     // -------------------------------------------------------------------------
     // Scenario 6G: Offline Markdown escaping + no-adoptedStyleSheets fallback & drag transform
     // -------------------------------------------------------------------------
@@ -3022,7 +3238,7 @@ async function main() {
     const mdOutFile = join(workDir, 'md-out.html');
     await writeFile(mdIn, '<!doctype html><html><body><p id="p">Text</p></body></html>');
     await runCliJson(['pack', '--input', mdIn, '--out', mdOutFile, '--title', 'Title\n## Injected <img src=x> **bold**']);
-    const sMd = newSession('md-escape');
+    const sMd = sessionFor('md-escape');
     await ab(sMd, ['open', pathToFileURL(mdOutFile).href]);
     const mdPreview = await abEval(sMd, `(() => {
       const root = document.getElementById('wf-overlay-host').shadowRoot;
@@ -3044,7 +3260,7 @@ async function main() {
 
     // The background message boundary mirrors extension/background.js. A late health
     // result may not re-enable submission after the newer submit was rejected.
-    const extension = newSession('extension-health');
+    const extension = sessionFor('extension-health');
     await ab(extension, ['open', `${primaryServer.origin}/dirty-form`]);
     await abEval(extension, `(() => {
       window.__WF_BOOTSTRAP__ = { mode: 'standalone', source: 'chrome-extension' };
@@ -3084,7 +3300,7 @@ async function main() {
     await ab(extension, ['close']);
     logStep('Extension health', 'connected export collapsed, unauthorized submit preserved draft and invalidated pending health');
 
-    const sFallback = newSession('fallback-css');
+    const sFallback = sessionFor('fallback-css');
     await ab(sFallback, ['open', `${primaryServer.origin}/dirty-form`]);
     await abEval(sFallback, `(() => {
       Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', { configurable: true, value() { throw new Error('unsupported'); } });
@@ -3092,7 +3308,7 @@ async function main() {
     })()`);
     await ab(sFallback, ['eval', '--stdin'], { stdin: overlaySource });
     await checkLegacyStage(sFallback);
-    const noPopover = newSession('no-popover');
+    const noPopover = sessionFor('no-popover');
     await ab(noPopover, ['open', `${primaryServer.origin}/dirty-form`]);
     await abEval(noPopover, 'delete HTMLElement.prototype.showPopover');
     await ab(noPopover, ['eval', '--stdin'], { stdin: overlaySource });
@@ -3157,7 +3373,8 @@ async function main() {
     assert.ok(fbNarrow.ctaLeft >= 0 && fbNarrow.ctaRight <= fbNarrow.innerW && fbNarrow.ctaWidth > 0, `fallback 390x844 CTA out of viewport: ${JSON.stringify(fbNarrow)}`);
     assert.equal(fbNarrow.modalOpen, true, 'fallback 390x844 CTA click must open summary modal');
     logStep('Scenario 6G: Offline Markdown escaping + no-adoptedStyleSheets fallback', 'Markdown escaped, fallback dock drag dx=100 transform=none, listW>=300, 390x844 CTA in [0,390]');
-
+  }],
+  ['submit-guards', async ({ sessionFor, workDir, servers }) => {
     // -------------------------------------------------------------------------
     // Scenario 6H: In-flight pin edit re-enqueues as new note (never silently lost)
     //   + HTTP 409 sessionConflict never rotates idempotencyKey (only idempotencyConflict does)
@@ -3209,7 +3426,7 @@ async function main() {
     const guardPacked = join(workDir, 'guard-packed.html');
     await writeFile(guardIn, '<!doctype html><html><body style="padding:40px"><button id="pin-target" style="padding:12px 20px">编号钉目标按钮</button></body></html>');
     await runCliJson(['pack', '--input', guardIn, '--out', guardPacked, '--title', 'R2单点守卫']);
-    const sGuard = newSession('r2-guards');
+    const sGuard = sessionFor('r2-guards');
     await ab(sGuard, ['open', pathToFileURL(guardPacked).href]);
     await ab(sGuard, ['set', 'viewport', '1280', '800']);
 
@@ -3303,7 +3520,8 @@ async function main() {
     })()`);
     assert.notEqual(keyAfterIdemp, keyBefore409.k0, 'HTTP 409 idempotencyConflict MUST rotate idempotencyKey');
     logStep('Scenario 6H: In-flight pin edit re-enqueue + 409 sessionConflict key stability', 'pin edit preserved with fresh id, sessionConflict kept key, idempotencyConflict rotated key');
-
+  }],
+  ['serve', async ({ sessionFor, workDir, receivers }) => {
     // -------------------------------------------------------------------------
     // Scenario 7: --serve auto-pair + unified 方案 A/B labels + decluttered modal
     //   + concurrent receiver wait wakeup + launchToken-free pagePath + r2 live refresh
@@ -3327,7 +3545,7 @@ async function main() {
     const rxServeSession = JSON.parse(await readFile(join(s7FeedbackOut, 'session.json'), 'utf8'));
     receivers.push({ outDir: s7FeedbackOut, pid: rxServeSession.pid });
 
-    const sServe = newSession('serve-autopair');
+    const sServe = sessionFor('serve-autopair');
     await ab(sServe, ['open', rxServe.receipt.previewUrl]);
     await ab(sServe, ['set', 'viewport', '1440', '900']);
     await delay(250);
@@ -3504,14 +3722,15 @@ async function main() {
       '--candidate', `E:方案5=${s7A}`,
       '--out', s7Five,
     ]);
-    const sFive = newSession('five-cand');
+    const sFive = sessionFor('five-cand');
     await ab(sFive, ['open', pathToFileURL(s7Five).href]);
     await ab(sFive, ['set', 'viewport', '1440', '900']);
     await delay(200);
     const fiveLabels = await abEval(sFive, `Array.from(document.getElementById('wf-overlay-host').shadowRoot.querySelectorAll('.wf-cand-btn')).map((b) => b.innerText.trim())`);
     assert.deepEqual(fiveLabels, ['方案 A', '方案 B', '方案 C', '方案 D', '方案 E']);
     logStep('Scenario 7: --serve auto-pair + 方案 A/B UI + receiver wait + r2 revision isolation', 'auto-paired without pairCode, 方案 A/B visible on desktop+390px+5-cand, receiver wait cursor woke on batch-001/002, disk md unified, r1 draft isolated from r2');
-
+  }],
+  ['navigation', async ({ sessionFor, workDir, receivers }) => {
     // -------------------------------------------------------------------------
     // Scenario 8 (Wave 2): In-page anchor nav-guard, tab arrow isolation,
     //   cross-candidate unsaved draft preservation + dirty guard,
@@ -3602,7 +3821,7 @@ async function main() {
     const rxS8Session = JSON.parse(await readFile(join(s8Out, 'session.json'), 'utf8'));
     receivers.push({ outDir: s8Out, pid: rxS8Session.pid });
 
-    const sWave2 = newSession('wave2-ux');
+    const sWave2 = sessionFor('wave2-ux');
     await ab(sWave2, ['open', rxS8.receipt.previewUrl]);
     await ab(sWave2, ['set', 'viewport', '1440', '900']);
     await delay(250);
@@ -3897,7 +4116,8 @@ async function main() {
     assert.equal((await abErrors(sWave2)).length, 0, 'Wave 2 scenario had page errors');
     assert.equal((await abConsoleErrors(sWave2)).length, 0, 'Wave 2 scenario had console errors');
     logStep('Scenario 8: Wave 2 nav-guard, tab arrow isolation, popup Alt+X/Alt+Click/dock pick, composer drag & draft guard', 'all checks green with 0 blurs/reloads/errors');
-
+  }],
+  ['choices', async ({ sessionFor, workDir, receivers }) => {
     // -------------------------------------------------------------------------
     // Scenario 9 (Wave 3): pack --choices (compare + standalone), dual-column desktop modal,
     //   whenCandidate hide/exclude/restore, 查看方案 jump, <=860px single-column collapse, schemaVersion 2 submit
@@ -3955,7 +4175,7 @@ async function main() {
     const rxS9Session = JSON.parse(await readFile(join(s9Out, 'session.json'), 'utf8'));
     receivers.push({ outDir: s9Out, pid: rxS9Session.pid });
 
-    const sWave3 = newSession('wave3-choices');
+    const sWave3 = sessionFor('wave3-choices');
     await ab(sWave3, ['open', rxS9.receipt.previewUrl]);
     await ab(sWave3, ['set', 'viewport', '1440', '900']);
     await delay(250);
@@ -4090,7 +4310,7 @@ async function main() {
       { id: 'theme', label: '主题风格', options: [{ id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }] },
     ]));
     assert.equal((await runCliJson(['pack', '--input', s9A, '--choices', s9SingleChoices, '--out', s9SingleHtml])).code, 0);
-    const sWave3Single = newSession('wave3-single');
+    const sWave3Single = sessionFor('wave3-single');
     await ab(sWave3Single, ['open', pathToFileURL(s9SingleHtml).href]);
     await ab(sWave3Single, ['set', 'viewport', '1280', '800']);
     const singleChoicesRes = await abEval(sWave3Single, `(() => {
@@ -4108,7 +4328,8 @@ async function main() {
     assert.equal((await abErrors(sWave3)).length, 0);
     assert.equal((await abConsoleErrors(sWave3)).length, 0);
     logStep('Scenario 9: Wave 3 --choices, dual-column summary, whenCandidate hide/restore & schemaVersion 2', 'desktop 2-col + 768px 1-col + standalone + compare v2 persisted');
-
+  }],
+  ['style-move', async ({ sessionFor, workDir, receivers, servers }) => {
     // -------------------------------------------------------------------------
     // Scenario 10: Wave 4 style/text tweaks (strict CSP + open Shadow DOM + single Text node safe restore
     //   + hidden rescue placeholder + unified compareOriginal + draft replay pagePath guard)
@@ -4165,7 +4386,7 @@ async function main() {
     });
     servers.push(s10StrictSrv);
 
-    const sWave4A = newSession('wave4-style-csp');
+    const sWave4A = sessionFor('wave4-style-csp');
     await ab(sWave4A, ['--init-script', OVERLAY_PATH, 'open', `${s10StrictSrv.origin}/orders`]);
     await ab(sWave4A, ['set', 'viewport', '1280', '860']);
     await delay(150);
@@ -4678,7 +4899,7 @@ async function main() {
     const rxS10Sess = JSON.parse(await readFile(join(s10FeedbackOut, 'session.json'), 'utf8'));
     receivers.push({ outDir: s10FeedbackOut, pid: rxS10Sess.pid });
 
-    const sWave4B = newSession('wave4-move');
+    const sWave4B = sessionFor('wave4-move');
     await ab(sWave4B, ['open', rxS10.receipt.previewUrl]);
     await ab(sWave4B, ['set', 'viewport', '1440', '900']);
     await delay(250);
@@ -4960,6 +5181,163 @@ async function main() {
     assert.equal((await abConsoleErrors(sWave4B)).length, 0);
 
     logStep('Scenario 10: Wave 4 style/text tweaks (strict CSP + open Shadow + safe text + hidden rescue + compareOriginal + replay guard) & zero-DOM move intent', 'all checks green with 0 DOM mutations and 0 errors');
+  }],
+  ['cdp-inputs', ({ workDir }) => checkCdpInputs(workDir)],
+];
+
+export const SMOKE_GROUPS = Object.freeze([...new Set(smokeSteps.map(([name]) => name))]);
+
+export function parseSmokeCliArgs(argv) {
+  const selected = new Set();
+  let mode = 'run';
+  function invalid(message) {
+    throw Object.assign(new Error(message), { exitCode: 2 });
+  }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--list' || arg === '--help') {
+      mode = arg.slice(2);
+      continue;
+    }
+    if (arg !== '--only' && !arg.startsWith('--only=')) invalid(`Unknown argument: ${arg}`);
+    const csv = arg === '--only' ? argv[++i] : arg.slice('--only='.length);
+    if (!csv || csv.startsWith('--')) invalid('--only requires a comma-separated list of groups');
+    for (const group of csv.split(',')) {
+      if (!SMOKE_GROUPS.includes(group)) invalid(`Invalid smoke group: ${JSON.stringify(group)}`);
+      selected.add(group);
+    }
+  }
+  const groups = SMOKE_GROUPS.filter((group) => mode !== 'run' || !selected.size || selected.has(group));
+  return { mode, groups };
+}
+
+async function main() {
+  const { mode, groups } = parseSmokeCliArgs(process.argv.slice(2));
+  if (mode !== 'run') {
+    if (mode === 'help') {
+      console.log('Usage: node browser-smoke.mjs [--list | --help | --only <group[,group...]> ...]');
+      console.log('Defaults to all groups. Repeat --only or --only=<csv> to select groups in suite order.');
+      console.log('cdp-inputs needs local Chrome/Chromium (WEB_FEEDBACK_CHROME_PATH or CHROME_PATH). Other groups need agent-browser.');
+    }
+    console.log(SMOKE_GROUPS.join('\n'));
+    return;
+  }
+  closedSessions.clear();
+  const existingExports = new Set(await systemExports());
+  const runId = randomUUID().slice(0, 8);
+  const workDir = await mkdtemp(join(await realpath(tmpdir()), `wf-browser-smoke-${runId}-`));
+  const downloads = join(workDir, 'downloads');
+  const sessions = [];
+  const receivers = [];
+  const servers = [];
+
+  const sessionFor = (label) => {
+    const name = `wf-smoke-${runId}-${label}`;
+    if (!sessions.includes(name)) sessions.push(name);
+    return name;
+  };
+
+  let primaryServer;
+  async function getPrimaryServer() {
+    if (primaryServer) return primaryServer;
+    const crossOriginServer = groups.includes('interactive') ? await listenServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+        html,body{margin:0;height:100%;background:#eef2ff;display:flex;align-items:center;justify-content:center;font-family:sans-serif}
+        button{padding:12px 20px;font-size:14px}
+      </style></head><body>
+        <button id="xframe-btn" onclick="window.parent.postMessage({type:'xframe-clicked'}, '*')">跨源按钮</button>
+      </body></html>`);
+    }) : null;
+    if (crossOriginServer) servers.push(crossOriginServer);
+
+    primaryServer = await listenServer((req, res) => {
+      const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+      if (pathname === '/strict-csp') {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'none'; script-src 'none'; style-src 'none'; connect-src 'none'; require-trusted-types-for 'script'",
+        });
+        res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Strict CSP + Trusted Types</title></head>
+          <body><main><h1>严格安全策略页面</h1><p id="strict-text">零内联脚本、零外部连接、强制 Trusted Types。</p><button id="strict-btn">操作按钮</button></main></body></html>`);
+        return;
+      }
+      if (pathname === '/dirty-form') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>脏表单页</title></head>
+          <body style="font-family:sans-serif;padding:24px">
+            <h1>脏表单单标签免刷新注入</h1>
+            <form>
+              <input id="dirty-name" type="text" placeholder="姓名">
+              <textarea id="dirty-note" placeholder="草稿"></textarea>
+            </form>
+          </body></html>`);
+        return;
+      }
+      if (pathname === '/plain-subframe') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>普通子帧</title></head><body><p>Plain iframe content</p></body></html>');
+        return;
+      }
+      if (!crossOriginServer) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      // Default: interactive page covering element pick, cross-origin iframe, password, prose, SPA pushState, refresh
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>交互联调页</title>
+        <style>
+          body{margin:0;padding:24px;font-family:system-ui,sans-serif;max-width:960px}
+          .card{border:1px solid #d4d4d8;border-radius:10px;padding:16px;margin:12px 0}
+          #xorigin-frame,#sameorigin-frame{width:320px;height:90px;border:2px solid #6366f1;display:block}
+          #biz-btn{padding:10px 18px;font-size:14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+        </style>
+        <script>
+          window.__bizClicks = 0;
+          window.__bizPointerEvents = [];
+          window.__iframeClicks = 0;
+          window.addEventListener('message', (e) => {
+            if (e.data && e.data.type === 'xframe-clicked') window.__iframeClicks += 1;
+          });
+        </script>
+      </head><body>
+        <main>
+          <section class="card" id="order-section" data-source-ref="app/orders.tsx:10">
+            <h2>采购审批</h2>
+            <button id="biz-btn" data-source-ref="app/orders.tsx:42" onclick="window.__bizClicks += 1">
+              <svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 7h10"/></svg>
+              <span id="btn-inner">提交订单</span>
+            </button>
+            <p id="prose-p" data-source-ref="doc/copy.md:10">这是用于划词批注测试的一段完整正文内容，包含前后文信息。</p>
+            <input id="host-input" type="text" placeholder="搜索订单" aria-label="搜索订单">
+            <input id="pwd-input" type="password" value="super-secret-pwd" aria-label="登录密码">
+          </section>
+          <section class="card">
+            <h2>跨源内嵌框</h2>
+            <iframe id="xorigin-frame" src="${crossOriginServer.origin}/frame"></iframe>
+            <iframe id="sameorigin-frame" src="/plain-subframe"></iframe>
+          </section>
+        </main>
+        <script>
+          const bizBtn = document.getElementById('biz-btn');
+          for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+            bizBtn.addEventListener(evType, () => window.__bizPointerEvents.push(evType));
+          }
+        </script>
+      </body></html>`);
+    });
+    servers.push(primaryServer);
+    return primaryServer;
+  }
+
+  try {
+    await mkdir(downloads);
+    process.env.AGENT_BROWSER_DOWNLOAD_PATH = downloads;
+    const context = { sessionFor, workDir, downloads, receivers, servers, getPrimaryServer };
+    for (const [group, run] of smokeSteps) {
+      if (groups.includes(group)) await run(context);
+    }
   } finally {
     const receiverErrors = [];
     // Keep cleaning the browser sandbox even if a receiver fails to stop.
@@ -4978,8 +5356,8 @@ async function main() {
     // A second close on an already stopped session can launch another daemon.
     // Match exact session names and skip sessions already closed explicitly,
     // while keeping every name for the final leak assertion.
-    const running = await runProcess('agent-browser', ['session', 'list', '--json']);
-    const activeSessions = running.code === 0 ? parseActiveSessions(running.stdout) : null;
+    const running = sessions.length ? await runProcess('agent-browser', ['session', 'list', '--json']) : null;
+    const activeSessions = running?.code === 0 ? parseActiveSessions(running.stdout) : null;
     for (const s of selectSessionsToClose(sessions, closedSessions, activeSessions)) {
       try {
         await runProcess('agent-browser', ['--session', s, 'close'], { timeout: 10_000 });
@@ -5005,7 +5383,7 @@ async function main() {
   // Final leak check: wait briefly for async daemon socket teardown, then verify zero lingering sessions
   let leaked = [];
   const leakDeadline = Date.now() + 3000;
-  while (Date.now() < leakDeadline) {
+  while (sessions.length && Date.now() < leakDeadline) {
     const sessionList = await runProcess('agent-browser', ['session', 'list', '--json']);
     assert.equal(sessionList.code, 0, sessionList.stderr);
     leaked = findLeakedSessions(sessions, parseActiveSessions(sessionList.stdout));
@@ -5023,6 +5401,12 @@ function isMain(url) {
 
 if (isMain(import.meta.url)) {
   main().catch((error) => {
+    if (error.exitCode === 2) {
+      console.error(error.message);
+      console.error('Valid groups:', SMOKE_GROUPS.join(', '));
+      process.exitCode = 2;
+      return;
+    }
     console.error('\nBROWSER SMOKE FAILED:\n', error);
     process.exitCode = 1;
   });
