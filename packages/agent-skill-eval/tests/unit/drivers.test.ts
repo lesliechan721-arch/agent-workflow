@@ -2661,3 +2661,122 @@ it('scrubs a read-only Git index with intent-to-add without changing it during s
     await box.dispose();
   }
 });
+
+it('disables Git auto-maintenance and background detaching in sandbox, initGit and live check environments', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  const readTrace = async (file: string) => {
+    const raw = await fs.readFile(file, 'utf8');
+    const events = raw.split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events.some((event) => event.event === 'cmd_name' && event.name === 'commit')).toBe(true);
+    return events;
+  };
+  const autoMaintenanceChildren = (events: Record<string, unknown>[]) =>
+    events.filter(
+      (event): event is Record<string, unknown> & { argv: unknown[] } =>
+        event.event === 'child_start' &&
+        Array.isArray(event.argv) &&
+        (event.argv[1] === 'maintenance' || event.argv[1] === 'gc'),
+    );
+  const hasAutoMaintenanceChild = (events: Record<string, unknown>[]) => autoMaintenanceChildren(events).length > 0;
+  const hasMaintenanceDetach = (events: Record<string, unknown>[]) =>
+    events.some(
+      (event) => event.event === 'region_enter' && event.category === 'maintenance' && event.label === 'detach',
+    );
+  const stripGitConfigEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    const cleaned: NodeJS.ProcessEnv = { ...env };
+    for (const key of Object.keys(cleaned)) {
+      if (/^GIT_CONFIG_(?:COUNT|PARAMETERS|(?:KEY|VALUE)_\d+)$/iu.test(key)) delete cleaned[key];
+    }
+    return cleaned;
+  };
+  try {
+    // Control proof: bare Git commit triggers auto-maintenance (and detaches on POSIX Git >= 2.47 that passes --detach).
+    const controlDir = path.join(box.root, 'control');
+    await fs.mkdir(controlDir);
+    const bareEnv: NodeJS.ProcessEnv = {
+      ...stripGitConfigEnv(box.env),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    };
+    const controlTrace = path.join(box.root, 'trace-control.jsonl');
+    execFileSync('git', ['init', '--template=', '--initial-branch=main'], { cwd: controlDir, env: bareEnv });
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'control'],
+      { cwd: controlDir, env: { ...bareEnv, GIT_TRACE2_EVENT: controlTrace } },
+    );
+    const controlEvents = await readTrace(controlTrace);
+    const controlMaintenance = autoMaintenanceChildren(controlEvents);
+    expect(controlMaintenance.length).toBeGreaterThan(0);
+    if (process.platform !== 'win32' && controlMaintenance.some((event) => event.argv.includes('--detach'))) {
+      expect(hasMaintenanceDetach(controlEvents)).toBe(true);
+    }
+
+    // 1. initGit writes local maintenance/gc safeguards so commits stay single-process even with GIT_CONFIG_* stripped.
+    await initGit(box, { commits: [{ message: 'init', files: { a: '1\n' } }] }, 10_000);
+    for (const [key, expected] of [
+      ['gc.auto', '0'],
+      ['gc.autoDetach', 'false'],
+      ['maintenance.auto', 'false'],
+      ['maintenance.autoDetach', 'false'],
+    ] as const) {
+      expect(fixtureGit(box, ['config', '--local', '--get', key], bareEnv).trim(), key).toBe(expected);
+    }
+    const strippedTrace = path.join(box.root, 'trace-stripped.jsonl');
+    fixtureGit(box, ['commit', '--allow-empty', '-m', 'stripped'], { ...bareEnv, GIT_TRACE2_EVENT: strippedTrace });
+    const strippedEvents = await readTrace(strippedTrace);
+    expect(hasAutoMaintenanceChild(strippedEvents)).toBe(false);
+    expect(hasMaintenanceDetach(strippedEvents)).toBe(false);
+
+    // 2. Poison .git/config to re-enable auto-maintenance and detaching; sandbox isolatedEnv must still override it.
+    for (const [key, value] of [
+      ['gc.auto', '1'],
+      ['gc.autoDetach', 'true'],
+      ['maintenance.auto', 'true'],
+      ['maintenance.autoDetach', 'true'],
+    ] as const) {
+      fixtureGit(box, ['config', '--local', key, value], bareEnv);
+    }
+    const sandboxTrace = path.join(box.root, 'trace-sandbox.jsonl');
+    fixtureGit(box, ['commit', '--allow-empty', '-m', 'sandbox'], { ...box.env, GIT_TRACE2_EVENT: sandboxTrace });
+    const sandboxEvents = await readTrace(sandboxTrace);
+    expect(hasAutoMaintenanceChild(sandboxEvents)).toBe(false);
+    expect(hasMaintenanceDetach(sandboxEvents)).toBe(false);
+
+    const sandboxMaintTrace = path.join(box.root, 'trace-sandbox-maint.jsonl');
+    fixtureGit(box, ['-c', 'maintenance.auto=true', 'commit', '--allow-empty', '-m', 'sandbox-forced-auto'], {
+      ...box.env,
+      GIT_TRACE2_EVENT: sandboxMaintTrace,
+    });
+    const sandboxMaintEvents = await readTrace(sandboxMaintTrace);
+    expect(hasAutoMaintenanceChild(sandboxMaintEvents)).toBe(true);
+    expect(hasMaintenanceDetach(sandboxMaintEvents)).toBe(false);
+
+    // 3. gitCheckEnvironment strips incoming GIT_CONFIG_* and must re-inject maintenance/gc overrides for live checks.
+    const liveEnv = await gitCheckEnvironment(box, box.env);
+    for (const [key, expected] of [
+      ['gc.auto', '0'],
+      ['gc.autoDetach', 'false'],
+      ['maintenance.auto', 'false'],
+      ['maintenance.autoDetach', 'false'],
+    ] as const) {
+      expect(fixtureGit(box, ['config', '--get', key], liveEnv).trim(), `live ${key}`).toBe(expected);
+    }
+    const liveTrace = path.join(box.root, 'trace-live.jsonl');
+    fixtureGit(box, ['commit', '--allow-empty', '-m', 'live'], { ...liveEnv, GIT_TRACE2_EVENT: liveTrace });
+    const liveEvents = await readTrace(liveTrace);
+    expect(hasAutoMaintenanceChild(liveEvents)).toBe(false);
+    expect(hasMaintenanceDetach(liveEvents)).toBe(false);
+
+    const liveMaintTrace = path.join(box.root, 'trace-live-maint.jsonl');
+    fixtureGit(box, ['-c', 'maintenance.auto=true', 'commit', '--allow-empty', '-m', 'live-forced-auto'], {
+      ...liveEnv,
+      GIT_TRACE2_EVENT: liveMaintTrace,
+    });
+    const liveMaintEvents = await readTrace(liveMaintTrace);
+    expect(hasAutoMaintenanceChild(liveMaintEvents)).toBe(true);
+    expect(hasMaintenanceDetach(liveMaintEvents)).toBe(false);
+  } finally {
+    await box.dispose();
+  }
+});

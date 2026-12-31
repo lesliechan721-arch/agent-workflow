@@ -4,6 +4,18 @@ import fs from 'node:fs/promises';
 import { createOrdinaryTempDir, effectiveEnvKeys, ensure, isPathInside, noLinks } from '../common.js';
 import { redactCredentials, sensitiveField, sensitiveFlag } from '../secrets.js';
 
+export const GIT_NO_AUTO_MAINTENANCE_CONFIG: ReadonlyArray<readonly [string, string]> = [
+  ['gc.auto', '0'],
+  ['gc.autoDetach', 'false'],
+  ['maintenance.auto', 'false'],
+  ['maintenance.autoDetach', 'false'],
+];
+
+const ISOLATED_GIT_CONFIG: ReadonlyArray<readonly [string, string]> = [
+  ['credential.helper', ''],
+  ...GIT_NO_AUTO_MAINTENANCE_CONFIG,
+];
+
 export function isolatedEnv(
   host: NodeJS.ProcessEnv,
   home: string,
@@ -20,6 +32,13 @@ export function isolatedEnv(
       const value = host[key];
       if (value !== undefined) env[name] = value;
     }
+  }
+  const gitConfigEnv: Record<string, string> = {
+    GIT_CONFIG_COUNT: String(ISOLATED_GIT_CONFIG.length),
+  };
+  for (const [index, [key, value]] of ISOLATED_GIT_CONFIG.entries()) {
+    gitConfigEnv[`GIT_CONFIG_KEY_${index}`] = key;
+    gitConfigEnv[`GIT_CONFIG_VALUE_${index}`] = value;
   }
   return Object.assign(env, {
     HOME: home,
@@ -43,9 +62,7 @@ export function isolatedEnv(
     GIT_TERMINAL_PROMPT: '0',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: 'credential.helper',
-    GIT_CONFIG_VALUE_0: '',
+    ...gitConfigEnv,
   });
 }
 

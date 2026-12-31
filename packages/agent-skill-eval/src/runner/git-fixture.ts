@@ -6,7 +6,7 @@ import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import { ensure, EvalError, relative, safePath, sha, walk } from '../common.js';
 import { execute } from '../drivers/process.js';
 import type { GitPreservedPathState, GitStateSnapshot, WorkspaceGitSpec, EvalCaseV1 } from '../types.js';
-import { isolatedEnv, type Sandbox } from './environment.js';
+import { GIT_NO_AUTO_MAINTENANCE_CONFIG, isolatedEnv, type Sandbox } from './environment.js';
 import { prepareSetupCommand, type files } from './files.js';
 
 export function needsWorkspaceForChecks(checks: EvalCaseV1['checks']): boolean {
@@ -53,6 +53,7 @@ function repository(box: Sandbox, signal?: AbortSignal, extraOptions: readonly s
     '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false',
     '-c', 'core.longpaths=true', '-c', 'core.fsmonitor=false', '-c', 'core.attributesFile=/dev/null',
     '-c', 'core.excludesFile=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=',
+    ...GIT_NO_AUTO_MAINTENANCE_CONFIG.flatMap(([key, value]) => ['-c', `${key}=${value}`]),
     ...extraOptions,
   ];
   return async (
@@ -124,6 +125,7 @@ async function collectGitConfigNeutralizers(
   overrides.set('core.excludesFile', '/dev/null');
   overrides.set('core.pager', 'cat');
   overrides.set('diff.external', '');
+  for (const [key, value] of GIT_NO_AUTO_MAINTENANCE_CONFIG) overrides.set(key, value);
   const neutralizers = [...overrides].flatMap(([key, value]) => ['-c', `${key}=${value}`]);
   return { overrides, indexPath, git: repository(box, signal, neutralizers) };
 }
@@ -235,7 +237,8 @@ export async function initGit(
     await git(['init', '--template=', '--initial-branch=' + (spec.defaultBranch ?? 'main')]);
     await fs.appendFile(path.join(dir, 'config'),
       '[user]\n\tname = Repo Maintainer\n\temail = maintainer@example.com\n' +
-      '[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n\tlongpaths = true\n\tfsmonitor = false\n');
+      '[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n\tlongpaths = true\n\tfsmonitor = false\n' +
+      '[gc]\n\tauto = 0\n\tautoDetach = false\n[maintenance]\n\tauto = false\n\tautoDetach = false\n');
     await fs.mkdir(path.join(dir, 'info'), { recursive: true });
     await fs.writeFile(path.join(dir, 'info/exclude'), projectedDirs.map(name => '/' + name + '/\n').join(''));
     // Only frozen case files are present here. Include even files ignored by the case's .gitignore.
