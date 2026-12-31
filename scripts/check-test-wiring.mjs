@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { parse as parseYaml } from 'yaml';
+import { parseStrictGithubYaml } from './lib/github-workflow-yaml.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const TEST_FILE_RE = /\.test\.(?:mjs|cjs|js|ts)$/u;
@@ -362,7 +362,7 @@ function readJsonIfExists(filePath) {
 function readCiWorkflow(rootDir) {
   const ciPath = path.join(rootDir, '.github', 'workflows', 'ci.yml');
   if (!statSync(ciPath, { throwIfNoEntry: false })?.isFile()) return null;
-  return parseYaml(readFileSync(ciPath, 'utf8'));
+  return parseStrictGithubYaml(readFileSync(ciPath, 'utf8'), { file: '.github/workflows/ci.yml' }).value;
 }
 
 function expandActiveMatrixCombinations(matrix) {
@@ -847,7 +847,7 @@ function readLocalCompositeAction(rootDir, uses) {
   for (const name of ['action.yml', 'action.yaml']) {
     const filePath = path.join(baseDir, name);
     if (!statSync(filePath, { throwIfNoEntry: false })?.isFile()) continue;
-    const parsed = parseYaml(readFileSync(filePath, 'utf8'));
+    const parsed = parseStrictGithubYaml(readFileSync(filePath, 'utf8'), { file: `${rel}/${name}` }).value;
     if (parsed && typeof parsed === 'object' && parsed.runs?.using === 'composite' && Array.isArray(parsed.runs.steps)) {
       return parsed;
     }
