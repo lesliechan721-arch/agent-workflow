@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ts = createRequire(path.join(DEFAULT_ROOT, 'packages/cli/package.json'))('typescript');
-const SCAN_ROOTS = ['packages', 'scripts', 'plugins'];
+const SCAN_ROOTS = ['packages', 'scripts', 'plugins', 'native-tools', '.agents/skills'];
 const IGNORED_DIRS = new Set(['node_modules', 'dist', 'plugins-dist', '.git', 'coverage', '.release']);
 const CODE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs']);
 const SELF_FILES = new Set(['scripts/check-secret-literals.mjs']);
@@ -112,8 +112,17 @@ function inspectFile(file, source, today) {
   visit(tree);
 }
 
+function isRealDirectoryPath(root, relPosixDir) {
+  let current = root;
+  for (const segment of relPosixDir.split('/')) {
+    current = path.join(current, segment);
+    if (!lstatSync(current, { throwIfNoEntry: false })?.isDirectory()) return false;
+  }
+  return true;
+}
+
 function* codeFiles(root, directory) {
-  const entries = readdirSync(path.join(root, directory), { withFileTypes: true });
+  const entries = readdirSync(path.join(root, ...directory.split('/')), { withFileTypes: true });
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     const file = directory + '/' + entry.name;
@@ -143,9 +152,9 @@ function main() {
   }
   let count = 0;
   for (const directory of SCAN_ROOTS) {
-    if (!lstatSync(path.join(root, directory), { throwIfNoEntry: false })?.isDirectory()) continue;
+    if (!isRealDirectoryPath(root, directory)) continue;
     for (const file of codeFiles(root, directory)) {
-      inspectFile(file, readFileSync(path.join(root, file), 'utf8'), today);
+      inspectFile(file, readFileSync(path.join(root, ...file.split('/')), 'utf8'), today);
       count++;
     }
   }

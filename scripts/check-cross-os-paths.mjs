@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ts = createRequire(path.join(DEFAULT_ROOT, 'packages/cli/package.json'))('typescript');
-const SCAN_ROOTS = ['packages', 'scripts', 'plugins'];
+const SCAN_ROOTS = ['packages', 'scripts', 'plugins', 'native-tools', '.agents/skills'];
 const IGNORED_DIRS = new Set(['node_modules', 'dist', 'plugins-dist', '.git', 'coverage', '.release']);
 const CODE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs']);
 const SELF_FILES = new Set([
@@ -16,7 +16,11 @@ const SELF_FILES = new Set([
 
 // Self-shrinking ratchet for pre-existing out-of-scope legacy violations.
 // New violations fail immediately; fixed legacy files also fail until removed here.
-export const LEGACY_BASELINE = Object.freeze({});
+export const LEGACY_BASELINE = Object.freeze({
+  // Frozen pre-existing violation in repo verify asset (maintained via dev-verify-author):
+  // verify-aw.mjs:292 passes 'NUL' to GIT_CONFIG_SYSTEM on win32 instead of '/dev/null'.
+  '.agents/skills/verify-agent-workflows/scripts/verify-aw.mjs::git-os-devnull': 1,
+});
 
 const USAGE = 'Usage: node scripts/check-cross-os-paths.mjs [--root DIR] [--no-baseline] [--today YYYY-MM-DD] [--help]';
 const WAIVER_GUIDE = [
@@ -31,6 +35,16 @@ const WINDOWS_NULL_RE = /^(?:[\\/]{2}\.[\\/])?nul$/iu;
 const SYMLINK_CALL_RE = /\bsymlink(?:Sync)?\s*\(/u;
 const RAW_DOTDOT_PATH_EXPR_RE = /(?:\[[^\]]*['"]\.\.['"][^\]]*\]\.join\(|`[^`]*\$\{[^}]+\}[^`]*(?:[\\/]|\$\{path\.sep\})\.\.(?:[\\/]|\$\{path\.sep\}|`)[^`]*`|\+\s*['"](?:[\\/]|\\\\)\.\.(?:[\\/]|\\\\|['"]))/u;
 const PLATFORM_GUARD_RE = /\bprocess\.platform\b|\bisWindows\b/u;
+
+function isRealDirectoryPath(rootDir, relPosixDir) {
+  let current = rootDir;
+  for (const segment of relPosixDir.split('/')) {
+    current = path.join(current, segment);
+    const stats = lstatSync(current, { throwIfNoEntry: false });
+    if (!stats?.isDirectory()) return false;
+  }
+  return true;
+}
 
 function walkCodeFiles(rootDir, currentDir, results) {
   let entries;
@@ -206,8 +220,8 @@ function scanSource(source, fileRelative) {
     if (kind !== ts.SyntaxKind.SingleLineCommentTrivia && kind !== ts.SyntaxKind.MultiLineCommentTrivia) continue;
     const comment = scanner.getTokenText();
     if (kind === ts.SyntaxKind.SingleLineCommentTrivia) {
-      const waiver = /^\/\/\s*cross-os-path-ok:(.*)$/u.exec(comment);
-      if (waiver) waivers.set(tree.getLineAndCharacterOfPosition(start).line, waiver[1].trim());
+      const waiver = /^\/\/\s*cross-os-path-ok(?=$|[\s:])(.*)$/u.exec(comment);
+      if (waiver) waivers.set(tree.getLineAndCharacterOfPosition(start).line, waiver[1]);
     }
     output += source.slice(cursor, start) + comment.replace(/[^\r\n\u2028\u2029]/gu, ' ');
     cursor = scanner.getTextPos();
@@ -228,7 +242,11 @@ function isTestOrFixturePath(fileRelative) {
     || /(?:\.test|_test|\.spec)\.[^/]+$/u.test(fileRelative);
 }
 
-function waiverError(text, fileRelative, today) {
+function waiverError(rawSuffix, fileRelative, today) {
+  if (!rawSuffix.startsWith(':')) {
+    return { rule: 'invalid-waiver', message: 'A waiver must start with "// cross-os-path-ok:" and include a reason and a parenthesized until or remove-when condition.' };
+  }
+  const text = rawSuffix.slice(1).trim();
   const match = /^(.+?)\s+\((until|remove-when):\s*(.*)\)$/u.exec(text);
   if (!match) {
     return { rule: 'invalid-waiver', message: 'A waiver needs a reason and a parenthesized until or remove-when condition.' };
@@ -425,7 +443,7 @@ function inspectFile(fileRelative, source, today) {
   return findings.map(hit => ({ ...hit, message: `${hit.message}\n${WAIVER_GUIDE}` }));
 }
 
-export function checkCrossOsPaths({ root = DEFAULT_ROOT, baseline = LEGACY_BASELINE, today } = {}) {
+export function checkCrossOsPaths({ root = DEFAULT_ROOT, baseline, today } = {}) {
   const todayUtc = today === undefined
     ? process.env.AW_GUARD_TODAY ?? new Date().toISOString().slice(0, 10)
     : today;
@@ -440,9 +458,13 @@ export function checkCrossOsPaths({ root = DEFAULT_ROOT, baseline = LEGACY_BASEL
   if (!statSync(resolvedRoot, { throwIfNoEntry: false })?.isDirectory()) {
     throw new RangeError(`Invalid --root "${resolvedRoot}". Expected an existing directory.`);
   }
+  const resolvedBaseline = baseline === undefined
+    ? (resolvedRoot === path.resolve(DEFAULT_ROOT) ? LEGACY_BASELINE : null)
+    : baseline;
   const files = [];
   for (const sub of SCAN_ROOTS) {
-    walkCodeFiles(resolvedRoot, path.join(resolvedRoot, sub), files);
+    if (!isRealDirectoryPath(resolvedRoot, sub)) continue;
+    walkCodeFiles(resolvedRoot, path.join(resolvedRoot, ...sub.split('/')), files);
   }
   const allFindings = [];
   for (const file of files) {
@@ -450,7 +472,7 @@ export function checkCrossOsPaths({ root = DEFAULT_ROOT, baseline = LEGACY_BASEL
     allFindings.push(...inspectFile(file.relative, source, todayUtc));
   }
 
-  if (!baseline) {
+  if (!resolvedBaseline) {
     return { filesChecked: files.length, violations: allFindings, staleBaseline: [] };
   }
 
@@ -460,14 +482,14 @@ export function checkCrossOsPaths({ root = DEFAULT_ROOT, baseline = LEGACY_BASEL
     const key = `${finding.file}::${finding.rule}`;
     const seen = (counts.get(key) ?? 0) + 1;
     counts.set(key, seen);
-    const allowed = baseline[key] ?? 0;
+    const allowed = resolvedBaseline[key] ?? 0;
     if (seen > allowed) {
       violations.push(finding);
     }
   }
 
   const staleBaseline = [];
-  for (const [key, allowed] of Object.entries(baseline)) {
+  for (const [key, allowed] of Object.entries(resolvedBaseline)) {
     const actual = counts.get(key) ?? 0;
     if (actual < allowed) {
       staleBaseline.push({
