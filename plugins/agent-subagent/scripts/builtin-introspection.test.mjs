@@ -542,6 +542,99 @@ for (const timeout of [false, true]) {
   });
 }
 
+function deniedGroupProbe({ platform = 'darwin', code = 'EPERM', check = process.kill, ...options } = {}) {
+  // Keep the real leader alive until the direct SIGKILL fallback. Only the
+  // group signal is denied, so a real existence check needs the leader reaped.
+  const args = ['-e', "console.log('ready'); setTimeout(() => {}, 3000);"];
+  return runProbeProcess({ command: process.execPath, args }, {
+    containment: {}, platform, ...options,
+    killProcess(pid, signal) {
+      if (signal === 0) return check(pid, signal);
+      throw Object.assign(new Error(code), { code });
+    },
+  });
+}
+
+// Test Value Gate: a transient Darwin denial must not mask the byte-limit diagnostic.
+test('Darwin probe preserves overflow once the denied group disappears', { skip: process.platform === 'win32' }, async () => {
+  await assert.rejects(deniedGroupProbe({ maxOutputBytes: 1 }), { code: 'introspectionOutputTooLarge' });
+});
+
+// Test Value Gate: early success requires both stopping the leader and confirming group removal.
+test('Darwin probe keeps the first reply after denied group cleanup', { skip: process.platform === 'win32' }, async () => {
+  const { result, signal } = await deniedGroupProbe({ onLine: (line) => line });
+  assert.equal(result, 'ready');
+  assert.equal(signal, 'SIGKILL');
+});
+
+// Test Value Gate: a zombie descendant can outlast the leader until the pipes close.
+test('Darwin probe accepts group removal confirmed at close', { skip: process.platform === 'win32' }, async () => {
+  let denied = true;
+  const { result } = await deniedGroupProbe({
+    onLine: (line) => line,
+    check(pid, signal) {
+      if (!denied) return process.kill(pid, signal);
+      denied = false;
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    },
+  });
+  assert.equal(result, 'ready');
+});
+
+// Test Value Gate: a normal exit that first sees Darwin EPERM at exit must
+// resolve only when close confirms the group is gone, and fail closed otherwise.
+test('Darwin probe confirms normal-exit denied group cleanup at close', { skip: process.platform === 'win32' }, async () => {
+  const args = ['-e', "console.log('done');"];
+  const runNormalExit = (check) => runProbeProcess({ command: process.execPath, args }, {
+    containment: {}, platform: 'darwin',
+    killProcess(pid, signal) {
+      if (signal === 0) return check(pid, signal);
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    },
+  });
+  const ok = await runNormalExit(process.kill);
+  assert.equal(ok.stdout.trim(), 'done');
+  await assert.rejects(
+    runNormalExit(() => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); }),
+    { code: 'introspectionContainmentFailed' },
+  );
+});
+
+for (const [reason, options] of [
+  ['persistent Darwin EPERM', { check() { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); } }],
+  ['persistent Darwin EPERM after a valid reply', {
+    onLine: (line) => line,
+    check() { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+  }],
+  ['a group still present on Darwin', { check: () => true }],
+  ['Linux EPERM', { platform: 'linux' }],
+  ['Darwin EINVAL', { code: 'EINVAL' }],
+]) {
+  // Test Value Gate: neither unresolved cleanup nor unrelated signal errors may pass as successful containment.
+  test(`probe group cleanup fails closed for ${reason}`, { skip: process.platform === 'win32' }, async () => {
+    const mode = options.onLine ? {} : { maxOutputBytes: 1 };
+    await assert.rejects(deniedGroupProbe({ ...mode, ...options }), { code: 'introspectionContainmentFailed' });
+  });
+}
+
+// Test Value Gate: a real Darwin group leader can exit while its last line is
+// being processed. Reaping it must not turn a valid reply into a cleanup error.
+test('Darwin probe preserves a reply when the leader exits during onLine', {
+  skip: process.platform !== 'darwin',
+}, async () => {
+  const args = ['-e', `process.stdin.once('data', () => process.exit(0)); console.log('ready');`];
+  const { result } = await runProbeProcess({ command: process.execPath, args }, {
+    containment: {},
+    onLine(line, send) {
+      send('finish');
+      // Give the child time to exit without letting libuv reap it yet.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      return line;
+    },
+  });
+  assert.equal(result, 'ready');
+});
+
 const inspectNative = (platform, state, config = {}) => introspectNativeExecutor(nativeExecutor(platform, config), {
   platform, workspace: state.root, env: state.env, timeoutMs: 5000,
 });
