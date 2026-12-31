@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.190",
+  "catalogVersion": "0.1.0-beta.191",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "c641fb09390a98d6f92647eb5492f9828dca8372"
+    "sourceHead": "7dc23d766836fa957169cf44179a89c278c472ea"
   },
   "entries": [
     {
@@ -517,7 +517,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.33",
+      "version": "0.1.0-beta.34",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -537,9 +537,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:ad948d64c685707e0a0ad06310b9d3314edecfbd75abd745eba1f6efeb77bb2c",
-      "manifestDigest": "sha256:11d02f8bcca235c33e17068996d7c0e30412cf17f1d84916ef103b528d5f4c4a",
-      "contentDigest": "sha256:1f6bc95b37217cc3b73c4eac07f5d5abdf8c5ce75b3776798b5c30273cc87c6b"
+      "artifactDigest": "sha256:2202c39d77e079e296beefdb0cc2bfdf4da76900e3105408072118080368f9d6",
+      "manifestDigest": "sha256:bbb4e718871d5d5bdef1367cfc66a4e09eba4e0c965db627ffc4f228d110e7fc",
+      "contentDigest": "sha256:671f239e0f3ea5f964da3ba78b049932fa548798695b4b02b6a10f22e275a5b0"
     },
     {
       "name": "browser-use",

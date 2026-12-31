@@ -42,10 +42,10 @@
 
 - **分母与故障分层**：先区分失败、未评分（`observabilityGap` / `truncatedByStopPolicy` / `missingFrozenTrial` / `caseExecutionModified`）与出错（被测超时、`processCleanupUnconfirmed`、`judgeMissing`，及 `judge*` / `simulator*` 的 `*TimedOut`、`*SafetyInsufficient`、`*InvalidStructuredOutput`、`*Failed`）。出错与未评分仍在 ITT 分母中。对照完成率和有效通过率查观测、环境与配置证据，不能仅凭 ITT 下降就归咎于 Skill。
 - **模拟用户**：对含 `simulated-user` 的多轮 Trial，核对 `trial-meta.json` 的 `userSimulator` / `usage.userSimulator` 与 `trajectory.jsonl` 的 `simulatorReason` / `user_simulator_stop` / `max-turns`，将模拟用户出错、越界或过早停止与被测 Skill 退化分开归因。
-- **评判失败脱敏诊断**：`judgeFailed` 与驱动故障在 `grade.json`、终端输出与 `report --json` 中均附带先全量脱敏后截断的根因详情（含 `openSession()` 阶段失败与驱动错误；原始 stderr 超 16 KiB 时舍弃原文仅输安全摘要）。排查评判出错先看脱敏诊断，定位认证过期、模型不可用或 RPC 错误，再决定是否换用安全评判器做离线重评。
+- **评判失败脱敏诊断**。遇 `judgeFailed`，先查 `grade.json`、终端或 `report --json` 的脱敏诊断，定位认证过期、模型不可用或 RPC 错误，再决定是否换用安全评判器离线重评。
 - **评判器身份与诚实模型回传**：核对 `grade.json` 与 `summary.json` 顶层的 `judgeOverride` / `resolvedJudges` 以及每条未短路 `judge-rubric` 的 `resolvedJudge`，结合 `trial-meta.json` 的 `observedModel` 与 `requestedEffort` 排查跨重评改判或模型差异。协议未显式回传实测模型 ID 时 `observedModel` 诚实记 `null`；旧版冻结 `grade.json` 缺失字段视作历史未采集。
 - **宿主机隔离干扰**：检查 `trial-meta.json` 的 `isolation` 与 `diagnostics`；处于 `host-shared`（含隐式或显式 `acp/custom`）时核查轨迹是否误读本机残留用户 Skill，将宿主干扰与 Skill 自身缺陷分开。
-- **机械短路与重评改判**：区分必选机械检查失败触发短路省评（`skipped-short-circuit`）与评判模型打分未过；跨版本重评（如 `v1 → v2` 或 2×2 敏感性复核）发生改判时，直接结合 `flips` 核对是判据收紧暴露真实缺陷、更换评判器差异还是新判据过拟合；若评判项标记 `unrestricted: true`，注明非受限评判风险。
+- **机械短路与重评改判**。核对 `trials[].checks` 状态与可用的 `diagnostic`（旧存档可缺省）。活命令原始判定见 `trialPath/live-checks.json`，失败或出错只附安全摘要，不含命令输出。区分必选机械失败触发的 `skipped-short-circuit` 与评判未过。结合 `flips` 排查判据收紧、评判器变化和过拟合，标明 `unrestricted: true` 的非受限评判风险。
 - **基线公平与小样本**：确认对比变体共享一致的领域资料、模型与判据（单 Skill 消融核查 `ablatedSkills` 已清除）；小样本（如 `1/3`、`pass@k` 为 `null`）只报计数与不确定性，不为单个极端合成例给生产 Skill 叠补丁；若某用例通过但耗时/Token 明显离群，查轨迹定位多余循环。
 
 ### 冒烟或批次熔断后的最小再验证
