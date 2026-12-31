@@ -1,15 +1,24 @@
 import { once } from 'node:events';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { EvalError, json } from '../../src/common.js';
+import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
+import { cliFailure, EvalError, json } from '../../src/common.js';
+import { environmentRedactor } from '../../src/runner/environment.js';
+import * as files from '../../src/runner/files.js';
+import * as gitFixture from '../../src/runner/git-fixture.js';
+import * as trial from '../../src/runner/trial.js';
 import { assertAnonymous } from '../../src/compare/index.js';
 import { admitClaude } from '../../src/drivers/claude.js';
 import * as drivers from '../../src/drivers/index.js';
 import * as transport from '../../src/drivers/process.js';
+import * as judges from '../../src/grader/judge.js';
 import { structuredSession } from '../../src/grader/structured-session.js';
+import { judgeJobs } from '../../src/grader/workers.js';
+import * as usage from '../../src/metrics/usage-cache.js';
 import {
-  compareRuns, readEvalStatus, runPlan, type Comparison, type EvalDriver, type EvalSession,
+  compareRuns, readEvalStatus, regrade, runPlan, type Comparison, type EvalDriver, type EvalSession,
   type EvalStatus, type TrialMeta, type TurnEnd,
 } from '../../src/index.js';
 import { comparePairErrorCode, errorCategory } from '../../src/runner/progress.js';
@@ -34,6 +43,46 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it.each([undefined, 'SIGINT', 'SIGTERM'])('prioritizes cleanup in CLI errors with signal %s', reason => {
+  const secret = 'cleanup-sentinel-123';
+  vi.stubEnv('EVAL_TEST_TOKEN', secret);
+  const signal = reason ? AbortSignal.abort(reason) : new AbortController().signal;
+  for (const error of [
+    new ProviderProcessCleanupError('cleanup ' + secret, undefined),
+    new EvalError('processCleanupUnconfirmed', 'cleanup ' + secret),
+  ]) {
+    expect(cliFailure(error, signal, environmentRedactor())).toEqual({
+      code: 'processCleanupUnconfirmed', exitCode: 1, message: 'cleanup [REDACTED]',
+    });
+  }
+});
+
+it.each([['SIGINT', 130], ['SIGTERM', 143]] as const)('preserves CLI cancellation on %s', (reason, exitCode) => {
+  for (const error of [undefined, new Error('processCleanupUnconfirmed')]) {
+    expect(cliFailure(error, AbortSignal.abort(reason), environmentRedactor())).toMatchObject({
+      code: 'interrupted', exitCode,
+    });
+  }
+});
+
+it.each([
+  [Object.assign(new TypeError('unknown'), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' }), 'invalidArguments', 2],
+  [new SyntaxError('bad JSON'), 'evaluationFailed', 2],
+  [new TypeError('wrong type'), 'evaluationFailed', 2],
+  [new EvalError('resumeConfigMismatch', 'changed', 2), 'resumeConfigMismatch', 2],
+  [new EvalError('invalidConfig', 'invalid', 3), 'invalidConfig', 3],
+] as const)('preserves CLI classification for %s', (error, code, exitCode) => {
+  expect(cliFailure(error, new AbortController().signal, environmentRedactor())).toMatchObject({ code, exitCode });
+});
+
+it('does not classify a CLI error by its message or name', () => {
+  const error = new Error('processCleanupUnconfirmed');
+  error.name = 'ProviderProcessCleanupError';
+  expect(cliFailure(error, new AbortController().signal, environmentRedactor())).toMatchObject({
+    code: 'evaluationFailed', exitCode: 1,
+  });
+});
+
 function provider(openSession: EvalDriver['openSession']) {
   const get = drivers.getDriver;
   vi.spyOn(drivers, 'getDriver').mockImplementation(id => ({ ...get(id), openSession }));
@@ -54,6 +103,19 @@ function session(sendTurn: EvalSession['sendTurn'], cleanupConfirmed = true): Ev
 async function waitForAbort(signal: AbortSignal) {
   if (!signal.aborted) await once(signal, 'abort');
 }
+
+it.each(['outer', 'peer'])('drains judge jobs and preserves cleanup failure after %s cancellation', async cause => {
+  const outer = new AbortController();
+  const cleanup = new ProviderProcessCleanupError('cleanup', undefined);
+  await expect(judgeJobs([0, 1], 2, outer.signal, async (job, signal) => {
+    if (job === 0) {
+      await waitForAbort(signal);
+      throw cleanup;
+    }
+    if (cause === 'outer') outer.abort('SIGINT');
+    else throw new Error('peer failed');
+  })).rejects.toBe(cleanup);
+});
 
 function judge(timeoutMs: number, signal?: AbortSignal) {
   return structuredSession({
@@ -200,7 +262,7 @@ it('rejects a late result after a cross-realm timeout without repeating its diag
   expect(result.diagnostic?.match(/500ms/g)).toHaveLength(1);
 });
 
-async function runFixture(simulated: boolean) {
+async function runFixture(simulated: boolean, signal?: AbortSignal, concurrency = 1) {
   const interaction = simulated
     ? { mode: 'simulated-user', persona: 'owner', goal: 'choose', stopCondition: 'done', maxTurns: 2 }
     : undefined;
@@ -208,15 +270,262 @@ async function runFixture(simulated: boolean) {
     id: 'one', prompt: 'start', interaction, checks: [{ id: 'scope', kind: 'file-diff-scope', unchanged: true }],
   }] });
   await write(root, 'plan.json', {
-    ...plan, timeoutMs: 500, trials: simulated ? 1 : 2,
+    ...plan, timeoutMs: 500, trials: simulated ? 1 : 2, concurrency,
     targets: [{ id: 't', materializationPlatform: 'generic', agent: { driver: 'codex', model: 'subject' } }],
     variants: (simulated ? ['a'] : ['a', 'b']).map(id => ({ id, subject: { kind: 'none' } })),
     userSimulator: simulated ? agent : undefined,
   });
   const run = path.join(root, 'run');
-  const { trials } = await runPlan(path.join(root, 'plan.json'), run, { noPricingFetch: true });
+  const { trials } = await runPlan(path.join(root, 'plan.json'), run, { noPricingFetch: true, signal });
   return { run, trials };
 }
+
+async function expectCleanupAbort(dir: string, pending: Promise<unknown>) {
+  await expect.soft(pending).rejects.toMatchObject({ code: 'processCleanupUnconfirmed', exit: 1 });
+  const journal = await fs.readFile(path.join(dir, 'progress.jsonl'), 'utf8');
+  expect(JSON.parse(journal.trim().split('\n').at(-1)!)).toMatchObject({
+    status: 'aborted', code: 'processCleanupUnconfirmed',
+  });
+}
+
+// Remove the real fixture first so a simulated filesystem error cannot leak a sandbox.
+function failRemovalOnce(prefix: 'aw-trial-' | '.retry-', onRemove?: () => void) {
+  const remove = fs.rm;
+  const busy = Object.assign(new Error('busy directory'), { code: 'EBUSY' });
+  const failed = vi.fn(() => { onRemove?.(); throw busy; });
+  vi.spyOn(fs, 'rm').mockImplementation(async (dir, options) => {
+    await remove(dir, options);
+    if (!failed.mock.calls.length && typeof dir === 'string' && path.basename(dir).startsWith(prefix)) failed();
+  });
+  return { failed, busy };
+}
+
+it('keeps SIGINT distinct from historical trial cleanup during independent regrade', async () => {
+  let first = true;
+  provider(async () => {
+    const current = session(async function* () { yield end; }, !first);
+    first = false;
+    return current;
+  });
+  const { run, trials } = await runFixture(false);
+  expect(trials[0].code).toBe('processCleanupUnconfirmed');
+  const outer = new AbortController();
+  vi.spyOn(files, 'restore').mockImplementationOnce(async () => {
+    outer.abort('SIGINT');
+    throw outer.signal.reason;
+  });
+  const pending = regrade(run, { gradeId: 'again', concurrency: 1, signal: outer.signal });
+  await expect.soft(pending.catch(error => cliFailure(error, outer.signal, environmentRedactor())))
+    .resolves.toMatchObject({ code: 'interrupted', exitCode: 130 });
+  const journal = await fs.readFile(path.join(run, 'grades/again/progress.jsonl'), 'utf8');
+  expect(JSON.parse(journal.trim().split('\n').at(-1)!)).toMatchObject({ status: 'aborted', code: 'interrupted' });
+});
+
+it('remembers restore cleanup across a short-circuited judge and later SIGINT', async () => {
+  provider(async () => session(async function* () { yield end; }));
+  const { run } = await runFixture(false);
+  const outer = new AbortController();
+  vi.spyOn(files, 'restore')
+    .mockRejectedValueOnce(new ProviderProcessCleanupError('cleanup', undefined))
+    .mockImplementationOnce(async () => {
+      outer.abort('SIGINT');
+      throw outer.signal.reason;
+    });
+  await write(root, 'review.json', { ...suiteDoc, cases: [{
+    id: 'one', prompt: 'start', checks: [
+      { id: 'missing', kind: 'tool-trace', mustCall: ['read_file'] },
+      { id: 'review', kind: 'judge-rubric', criterion: 'ok', evidence: ['final-output'] },
+    ],
+  }] });
+  const dir = path.join(run, 'grades/again');
+  await expectCleanupAbort(dir, regrade(run, {
+    suite: [path.join(root, 'review.json')], gradeId: 'again', judge: agent, concurrency: 1, signal: outer.signal,
+  }));
+  expect(await json(path.join(dir, '.items/0.json'))).toMatchObject({
+    checks: [{ status: 'fail' }, { status: 'skipped-short-circuit' }],
+  });
+});
+
+it.each([false, true])('publishes retry cleanup despite SIGINT and busy replacement=%s', async busy => {
+  await write(root, 'cases.json', { ...suiteDoc, cases: [{
+    id: 'one', prompt: 'start', workspace: { git: { commits: [{ message: 'init' }] } },
+    checks: [{ id: 'scope', kind: 'file-diff-scope', unchanged: true }],
+  }] });
+  await write(root, 'plan.json', { ...plan, variants: [{ id: 'a', subject: { kind: 'none' } }] });
+  const file = path.join(root, 'plan.json');
+  const run = path.join(root, 'run');
+  const outer = new AbortController();
+  vi.spyOn(gitFixture, 'initGit')
+    .mockRejectedValueOnce(new EvalError('gitFixtureInitFailed'))
+    .mockImplementationOnce(async () => {
+      outer.abort('SIGINT');
+      throw new ProviderProcessCleanupError('cleanup', undefined);
+    });
+  const { trials } = await runPlan(file, run, { noPricingFetch: true });
+  expect(trials[0].code).toBe('gitFixtureInitFailed');
+  const removal = busy && failRemovalOnce('.retry-');
+  await expectCleanupAbort(run, runPlan(file, run, {
+    resume: run, retryErrors: true, noPricingFetch: true, signal: outer.signal,
+  }));
+  expect(await json(path.join(run, trials[0].trialPath!, 'trial-meta.json'))).toMatchObject({
+    status: 'error', cleanupConfirmed: false, isolation: 'host-shared',
+    diagnostics: ['processCleanupUnconfirmed', 'interrupted', 'host-shared: host state can affect this result'],
+  });
+  if (removal) expect(removal.failed).toHaveBeenCalledOnce();
+});
+
+for (const phase of ['workspace', 'replay', 'judge'] as const) {
+  it.each(['normal', 'cleanup', 'SIGINT'])('preserves ' + phase + ' result on busy sandbox with %s', async mode => {
+    provider(async () => session(async function* () { yield end; }));
+    const { run } = await runFixture(false);
+    const outer = new AbortController();
+    const check = {
+      workspace: { id: 'file', kind: 'file-match', path: 'missing', exists: false },
+      replay: { id: 'cmd', kind: 'command', command: [process.execPath, '-e', 'process.exit(0)'], runOnFrozenSnapshot: true },
+      judge: { id: 'review', kind: 'judge-rubric', criterion: 'ok', evidence: ['final-output'] },
+    }[phase];
+    await write(root, 'review.json', { ...suiteDoc, cases: [{ id: 'one', prompt: 'start', checks: [check] }] });
+    if (phase === 'judge') {
+      vi.spyOn(judges, 'judge').mockResolvedValueOnce(mode === 'normal' ? { status: 'pass' } : {
+        status: 'error', code: 'processCleanupUnconfirmed', diagnostic: 'cleanup', usage: {},
+      });
+    } else if (mode !== 'normal') {
+      const cleanup = new ProviderProcessCleanupError('cleanup', undefined);
+      if (phase === 'workspace') vi.spyOn(files, 'restore').mockRejectedValueOnce(cleanup);
+      else vi.spyOn(transport, 'execute').mockRejectedValueOnce(cleanup);
+    }
+    const { failed, busy } = failRemovalOnce('aw-trial-', () => {
+      if (mode === 'SIGINT') outer.abort('SIGINT');
+    });
+    const pending = regrade(run, {
+      suite: [path.join(root, 'review.json')], gradeId: 'again', judge: agent, concurrency: 1, signal: outer.signal,
+    });
+    if (mode === 'SIGINT') await expectCleanupAbort(path.join(run, 'grades/again'), pending);
+    else if (mode === 'normal' && phase !== 'replay') await expect(pending).rejects.toBe(busy);
+    else expect((await pending).trials[0].checks).toMatchObject([{
+      status: 'error', code: mode === 'normal' ? 'mechanicalCheckFailed' : 'processCleanupUnconfirmed',
+    }]);
+    expect(failed).toHaveBeenCalledOnce();
+  });
+}
+
+for (const phase of ['trial', 'compare'] as const) {
+  it.each(['normal', 'cleanup', 'SIGINT', 'throw'])('preserves ' + phase + ' close result on busy sandbox with %s', async mode => {
+    const outer = new AbortController();
+    const cleanup = new ProviderProcessCleanupError('cleanup', undefined);
+    provider(async () => {
+      const current = session(async function* () {
+        yield { ...end, structuredOutput: { winner: 'tie', rationale: 'equal', keyDifferences: [] } };
+      }, mode === 'normal');
+      if (mode === 'throw') current.close = async () => { throw cleanup; };
+      return current;
+    });
+    const { failed, busy } = failRemovalOnce('aw-trial-', () => {
+      if (mode === 'SIGINT') outer.abort('SIGINT');
+    });
+    const pending = phase === 'trial' ? runFixture(false, outer.signal) : structuredSession({
+      schema: 'compare', agent, root, timeoutMs: 5000, signal: outer.signal, requiredSafety: 'enforced', prompt: () => 'compare',
+    });
+    if (mode === 'normal') await expect(pending).rejects.toBe(busy);
+    else if (mode === 'throw') await expect(pending).rejects.toBe(cleanup);
+    else if (phase === 'compare') await expect(pending).resolves.toMatchObject({ status: 'error', code: 'processCleanupUnconfirmed' });
+    else if (mode === 'SIGINT') await expectCleanupAbort(path.join(root, 'run'), pending);
+    else await expect(pending).resolves.toMatchObject({
+      trials: Array.from({ length: 4 }, () => ({ code: 'processCleanupUnconfirmed', meta: { cleanupConfirmed: false } })),
+    });
+    expect(failed).toHaveBeenCalledOnce();
+  });
+}
+
+it.each([true, false])('preserves unconfirmed trial cleanup with SIGINT=%s', async cancel => {
+  const outer = new AbortController();
+  provider(async () => session(async function* () {
+    if (cancel) outer.abort('SIGINT');
+    yield end;
+  }, false));
+  const pending = runFixture(false, outer.signal);
+  if (cancel) return expectCleanupAbort(path.join(root, 'run'), pending);
+  const { trials } = await pending;
+  expect(trials).toHaveLength(4);
+  for (const trial of trials) expect(trial).toMatchObject({
+    status: 'error', code: 'processCleanupUnconfirmed', meta: { cleanupConfirmed: false },
+  });
+});
+
+it('prefers cleanup over an earlier rejected trial worker', async () => {
+  const cleanup = new ProviderProcessCleanupError('cleanup', undefined);
+  vi.spyOn(trial, 'runTrial').mockRejectedValueOnce(new Error('ordinary')).mockRejectedValueOnce(cleanup);
+  await expect(runFixture(false, undefined, 2)).rejects.toBe(cleanup);
+});
+
+it.each(['first', 'next', 'none'])('preserves regrade cleanup when cancelled at %s check', async cancelAt => {
+  const outer = new AbortController();
+  let order = 0;
+  provider(async ({ model }) => {
+    if (model === 'subject') return session(async function* () { yield end; });
+    const turn = ++order;
+    return session(async function* () {
+      if (cancelAt === ['first', 'next'][turn - 1]) outer.abort('SIGINT');
+      yield { ...end, structuredOutput: { verdict: 'pass', score: 5, evidence: 'ok' } };
+    }, turn !== 1);
+  });
+  const { run } = await runFixture(false);
+  const suite = path.join(root, 'review.json');
+  await write(root, 'review.json', { ...suiteDoc, cases: [{
+    id: 'one', prompt: 'start',
+    checks: ['review', 'verify'].map(id => ({ id, kind: 'judge-rubric', criterion: 'ok', evidence: ['final-output'] })),
+  }] });
+  const pending = regrade(run, { suite: [suite], gradeId: 'again', judge: agent, signal: outer.signal });
+  if (cancelAt !== 'none') return expectCleanupAbort(path.join(run, 'grades/again'), pending);
+  const { trials } = await pending;
+  expect(trials).toHaveLength(4);
+  expect(trials[0].checks[0]).toMatchObject({ status: 'error', code: 'processCleanupUnconfirmed' });
+  expect(trials[1].status).toBe('passed');
+});
+
+it.each(['AB', 'BA', 'next', 'none'])('preserves comparison cleanup when cancelled at %s', async cancelAt => {
+  const outer = new AbortController();
+  let order = 0;
+  provider(async ({ model }) => {
+    if (model === 'subject') return session(async function* () { yield end; });
+    const turn = ++order;
+    const failed = turn === (cancelAt === 'BA' ? 2 : 1);
+    return session(async function* () {
+      if (cancelAt === ['AB', 'BA', 'next'][turn - 1]) outer.abort('SIGTERM');
+      yield { ...end, structuredOutput: { winner: 'tie', rationale: 'equal', keyDifferences: [] } };
+    }, !failed);
+  });
+  const { run } = await runFixture(false);
+  const pending = compareRuns(run, { judge: agent, concurrency: 1, signal: outer.signal });
+  if (cancelAt !== 'none') return expectCleanupAbort(path.join(run, 'comparisons/c1'), pending);
+  const { summary, comparison } = await pending;
+  expect(summary).toMatchObject({ totalPairs: 2, errorPairs: 1, validPairs: 1 });
+  expect(comparison.pairs[0].diagnostics).toEqual(['AB: processCleanupUnconfirmed']);
+});
+
+it.each([true, false])('preserves thrown comparison cleanup with cancellation=%s', async cancel => {
+  const outer = new AbortController();
+  const cleanup = new ProviderProcessCleanupError('private-cleanup', undefined);
+  provider(async ({ model }) => {
+    const current = session(async function* () { yield end; });
+    if (model !== 'subject') current.close = async () => {
+      if (cancel) outer.abort('SIGINT');
+      throw cleanup;
+    };
+    return current;
+  });
+  const { run } = await runFixture(false);
+  const flush = vi.fn(async () => { throw new Error('cache unavailable'); });
+  if (cancel) vi.spyOn(usage, 'usageBatch').mockReturnValue({ record: undefined, flush });
+  const pending = compareRuns(run, { judge: agent, concurrency: 1, signal: outer.signal });
+  if (cancel) {
+    await expect(pending).rejects.toBe(cleanup);
+    expect(flush).toHaveBeenCalledOnce();
+    return;
+  }
+  const { comparison } = await pending;
+  expect(comparison.pairs[0].diagnostics).toEqual(['AB: processCleanupUnconfirmed', 'BA: processCleanupUnconfirmed']);
+});
 
 it('attributes the shared trial deadline to the simulator waiting after turn one', async () => {
   let trialSignal: AbortSignal | undefined;

@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { type ConfigEdit, editUserConfig, loadUserConfig, resolveConfigPath, resolveJudgeSpecOrPreset } from './config/index.js';
 import { collectSuiteWarnings, loadSuites } from './suite/index.js';
 import { parseAgent, parseTier, resolveAcpPreset } from './validate.js';
-import { argumentPath, ensure, envValue, EvalError, isPathInside, sanitizePathError } from './common.js';
+import { argumentPath, cliFailure, ensure, envValue, EvalError, isPathInside, sanitizePathError } from './common.js';
 import type { EvalAgentRef } from './types.js';
 import { builtinDrivers, getDriver } from './drivers/index.js';
 import { compareRuns } from './compare/index.js';
@@ -119,11 +119,6 @@ async function checkOutput(input: string, configPaths: ReadonlySet<string>) {
   return true;
 }
 
-function interruptedError(signal: AbortSignal): EvalError {
-  const code = signal.reason === 'SIGINT' ? 130 : 143;
-  return new EvalError('interrupted', `Interrupted by ${String(signal.reason ?? 'signal')}.`, code);
-}
-
 async function readVersionPayload(asJson: boolean) {
   const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
   return asJson
@@ -132,7 +127,7 @@ async function readVersionPayload(asJson: boolean) {
 }
 
 async function readDraft(baseDir: string | undefined, signal: AbortSignal) {
-  if (signal.aborted) throw interruptedError(signal);
+  signal.throwIfAborted();
   const chunks: Buffer[] = [];
   let size = 0;
   await new Promise<void>((resolve, reject) => {
@@ -145,7 +140,7 @@ async function readDraft(baseDir: string | undefined, signal: AbortSignal) {
     const onAbort = () => {
       cleanup();
       process.stdin.pause();
-      reject(interruptedError(signal));
+      reject(signal.reason);
     };
     const onData = (chunk: Buffer | string) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -536,7 +531,7 @@ const redact = environmentRedactor();
 let outputDir: string | undefined;
 try {
   const result = await main(dir => { outputDir = dir; });
-  if (controller.signal.aborted) throw interruptedError(controller.signal);
+  controller.signal.throwIfAborted();
   const output = typeof result === 'string' ? redact(result) : scrub(result, redact);
   console.log(
     typeof output === 'string'
@@ -544,27 +539,10 @@ try {
       : JSON.stringify(output, null, process.argv.includes('--json') ? 0 : 2),
   );
 } catch (error) {
-  const parseArgError =
-    error instanceof TypeError &&
-    typeof (error as NodeJS.ErrnoException).code === 'string' &&
-    (error as NodeJS.ErrnoException).code!.startsWith('ERR_PARSE_ARGS_');
-  const e =
-    error instanceof EvalError
-      ? error
-      : parseArgError
-        ? new EvalError('invalidArguments', error.message, 2)
-        : new EvalError(
-            'evaluationFailed',
-            String(error),
-            error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
-          );
-  const exitCode = controller.signal.aborted
-    ? (controller.signal.reason === 'SIGINT' ? 130 : 143)
-    : e.exit;
-  process.exitCode = exitCode;
-  console.log(JSON.stringify({ code: e.code, exitCode, message: redact(e.message), outputDir: outputDir && redact(outputDir) }));
+  const failure = cliFailure(error, controller.signal, redact);
+  process.exitCode = failure.exitCode;
+  console.log(JSON.stringify({ ...failure, outputDir: outputDir && redact(outputDir) }));
 } finally {
-  if (controller.signal.aborted) process.exitCode = controller.signal.reason === 'SIGINT' ? 130 : 143;
   process.off('SIGINT', cancel);
   process.off('SIGTERM', cancel);
 }

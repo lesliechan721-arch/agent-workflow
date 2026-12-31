@@ -73,6 +73,8 @@
   }
   var CONTROLS = [".wf-contrast-bar button", ".wf-dock button", ".wf-quick-choices button", ".wf-mode-banner button", ".wf-rescue-btn", ".wf-pin"];
   var CONTROL_SELECTOR = CONTROLS.join(",");
+  var INERT_DRAG_HANDLES = ["[data-wf-quick-drag]"];
+  var INERT_SURFACES = [".wf-quick-choices"];
   var CLIPS_OVERFLOW = /^(auto|scroll|hidden|clip)$/;
   function containsPoint(el, { clientX: x, clientY: y }, stage) {
     const r = el.getBoundingClientRect();
@@ -88,13 +90,16 @@
     }
     return true;
   }
-  function inertControlAt(stage, event) {
-    for (const selector of CONTROLS) {
+  function inertMatchAt(stage, selectors, event) {
+    for (const selector of selectors) {
       for (const el of stage.querySelectorAll(selector)) {
         if (containsPoint(el, event, stage)) return el;
       }
     }
     return null;
+  }
+  function inertControlAt(stage, event) {
+    return inertMatchAt(stage, CONTROLS, event);
   }
   function stop(event) {
     event.preventDefault();
@@ -104,15 +109,48 @@
     const options = { capture: true, signal };
     let gesture = null;
     let suppressClick = null;
-    const release = () => {
-      if (!gesture) return;
+    let suppressDblclick = false;
+    let suppressDblclickTimer = 0;
+    let cancelGuard = null;
+    const clearCancelGuard = () => {
+      if (!cancelGuard) return;
+      clearTimeout(cancelGuard.timer);
+      cancelGuard.target.removeEventListener("cancel", guardCancel, true);
+      cancelGuard = null;
+    };
+    const armCancelGuard = (target) => {
+      clearCancelGuard();
+      if (!(target instanceof HTMLDialogElement)) return;
+      target.addEventListener("cancel", guardCancel, true);
+      cancelGuard = { target, timer: 0 };
+    };
+    const deferClearCancelGuard = () => {
+      if (!cancelGuard) return;
+      const active = cancelGuard;
+      clearTimeout(active.timer);
+      active.timer = setTimeout(() => {
+        if (cancelGuard === active) clearCancelGuard();
+      }, 0);
+    };
+    const clearSuppressions = () => {
+      suppressClick = null;
+      suppressDblclick = false;
+      clearTimeout(suppressDblclickTimer);
+      suppressDblclickTimer = 0;
+    };
+    const release = ({ deferCancel = false } = {}) => {
+      if (!gesture) {
+        if (!deferCancel) clearCancelGuard();
+        return;
+      }
       const { target, pointerId } = gesture;
-      target?.removeEventListener("cancel", guardCancel, true);
       gesture = null;
+      if (deferCancel) deferClearCancelGuard();
+      else clearCancelGuard();
       if (target?.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
     };
     window.addEventListener("pointerdown", (event) => {
-      suppressClick = null;
+      clearSuppressions();
       if (event.button !== 0 || !event.isPrimary || layer.getMode() !== "popover") return;
       const popup = dismissTarget();
       const inert = layer.isCaptureInert();
@@ -122,35 +160,77 @@
       const hit = !inert && path.includes(stage) ? path[0] : null;
       const panel = hit?.closest(".wf-card, .wf-modal-backdrop");
       const control = inert ? inertControlAt(stage, event) : hit?.closest(panel ? "button, input, label" : CONTROL_SELECTOR);
+      const inertDrag = inert && !control ? inertMatchAt(stage, INERT_DRAG_HANDLES, event) : null;
+      const inertCard = inert && !control && !inertDrag ? inertMatchAt(stage, INERT_SURFACES, event) : null;
       const mask = stage.querySelector(".wf-capture-mask:not([hidden])");
-      if (!panel && !control && !(mask && (inert || path.includes(mask)))) return;
+      if (!panel && !control && !inertDrag && !inertCard && !(mask && (inert || path.includes(mask)))) return;
       release();
-      const kind = panel ? "panel" : control ? "control" : "pick";
-      gesture = { pointerId: event.pointerId, target, kind, control: hit === panel ? panel : control };
-      if (target instanceof HTMLDialogElement) target.addEventListener("cancel", guardCancel, true);
+      const handle = panel && !control && hit.closest(".wf-comp-head, [data-wf-quick-drag]");
+      const kind = panel ? "panel" : control ? "control" : inertDrag || inertCard ? "inert-panel" : "pick";
+      gesture = {
+        pointerId: event.pointerId,
+        target,
+        kind,
+        control: hit === panel ? panel : control,
+        inertDrag: Boolean(inertDrag),
+        stopPanelUp: Boolean(panel?.matches(".wf-quick-choices") || handle)
+      };
+      armCancelGuard(target);
       const capture = () => {
         try {
           target?.setPointerCapture(event.pointerId);
         } catch {
         }
       };
-      const handle = panel && hit.closest(".wf-comp-head");
+      if (inertDrag) {
+        inertDrag.dispatchEvent(new PointerEvent("pointerdown", {
+          bubbles: false,
+          cancelable: true,
+          button: event.button,
+          pointerId: event.pointerId,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          isPrimary: event.isPrimary
+        }));
+      }
       if (handle) handle.addEventListener("pointerdown", capture, { once: true });
       else capture();
-      if (kind === "control") stop(event);
+      if (kind === "control" || kind === "inert-panel") stop(event);
     }, options);
+    window.addEventListener("touchstart", (event) => {
+      if (layer.getMode() !== "popover" || !layer.isCaptureInert() || event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      const pt = { clientX: touch.clientX, clientY: touch.clientY };
+      if (inertControlAt(stage, pt)) return;
+      if (inertMatchAt(stage, INERT_DRAG_HANDLES, pt)) event.preventDefault();
+    }, { capture: true, passive: false, signal });
+    window.addEventListener("touchmove", (event) => {
+      if (gesture?.inertDrag) event.preventDefault();
+    }, { capture: true, passive: false, signal });
     function guardCancel(event) {
       if (event.isTrusted) stop(event);
     }
     window.addEventListener("pointerup", (event) => {
       if (gesture?.pointerId !== event.pointerId) return;
-      const { control, kind } = gesture;
+      const { control, kind, stopPanelUp } = gesture;
       suppressClick = event.pointerId;
-      release();
+      if (kind !== "pick") {
+        suppressDblclick = true;
+        clearTimeout(suppressDblclickTimer);
+        suppressDblclickTimer = setTimeout(() => {
+          suppressDblclick = false;
+          suppressClick = null;
+          suppressDblclickTimer = 0;
+        }, 0);
+      }
+      release({ deferCancel: true });
       if (control) {
         if (kind === "panel") event.stopPropagation();
         else stop(event);
         if (control.isConnected && containsPoint(control, event, stage)) control.click();
+      } else if (kind === "inert-panel" || stopPanelUp) {
+        event.preventDefault();
+        event.stopPropagation();
       }
     }, options);
     window.addEventListener("click", (event) => {
@@ -159,9 +239,26 @@
         stop(event);
       }
     }, options);
-    window.addEventListener("pointercancel", release, options);
-    window.addEventListener("blur", release, { signal });
-    signal.addEventListener("abort", release);
+    window.addEventListener("dblclick", (event) => {
+      if (suppressDblclick && event.isTrusted) {
+        suppressDblclick = false;
+        clearTimeout(suppressDblclickTimer);
+        suppressDblclickTimer = 0;
+        stop(event);
+      }
+    }, options);
+    window.addEventListener("pointercancel", (event) => {
+      if (gesture?.pointerId !== event.pointerId) return;
+      release({ deferCancel: true });
+    }, options);
+    window.addEventListener("blur", () => {
+      clearSuppressions();
+      release();
+    }, { signal });
+    signal.addEventListener("abort", () => {
+      clearSuppressions();
+      release();
+    });
     return (event) => gesture?.pointerId === event.pointerId && gesture.kind === "pick" || event.type === "pointerup" && suppressClick === event.pointerId;
   }
   function snapshotFocus(stage) {
@@ -324,6 +421,8 @@
     "wf-quick-choices": {
       position: "fixed",
       bottom: "74px",
+      left: "50%",
+      transform: "translateX(-50%)",
       zIndex: "2147483644",
       width: "552px",
       maxWidth: "calc(100vw - 24px)",
@@ -337,13 +436,23 @@
       overflowWrap: "anywhere",
       overscrollBehavior: "contain"
     },
-    "wf-qc-left": { left: "12px" },
-    "wf-qc-center": { left: "50%", transform: "translateX(-50%)" },
-    "wf-qc-right": { right: "12px" },
     "wf-qc-open": { background: "#2563eb", color: "#fff" },
     "wf-qc-symbol": { display: "inline-flex" },
     "wf-qc-row": { display: "flex", gap: "4px", alignItems: "center", flexWrap: "wrap", flexShrink: "0" },
-    "wf-qc-head": { padding: "6px 10px", borderBottom: "1px solid #e4e4e7", fontSize: "12px", flexWrap: "nowrap" },
+    "wf-qc-head": { padding: "6px 10px", borderBottom: "1px solid #e4e4e7", fontSize: "12px", flexWrap: "nowrap", touchAction: "pan-x" },
+    "wf-qc-grip": {
+      width: "22px",
+      height: "26px",
+      borderRadius: "6px",
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      color: "#a1a1aa",
+      cursor: "grab",
+      flexShrink: "0",
+      touchAction: "none",
+      userSelect: "none"
+    },
     "wf-qc-button": {
       display: "inline-flex",
       alignItems: "center",
@@ -361,11 +470,12 @@
       maxWidth: "100%",
       overflowWrap: "anywhere"
     },
-    "wf-qc-tabs": { display: "flex", gap: "2px", minWidth: "0", flex: "1", overflowX: "auto", scrollbarWidth: "thin" },
+    "wf-qc-tabs": { display: "flex", gap: "2px", minWidth: "0", flex: "0 1 auto", overflowX: "auto", scrollbarWidth: "thin", touchAction: "pan-x" },
+    "wf-qc-spacer": { flex: "1 0 0px", minWidth: "0", alignSelf: "stretch", touchAction: "none" },
     "wf-qc-tab": { flexShrink: "0", maxWidth: "120px", whiteSpace: "nowrap" },
     "wf-qc-truncate": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
     "wf-qc-dot": { width: "7px", height: "7px", border: "1px solid #71717a", borderRadius: "50%", flexShrink: "0" },
-    "wf-qc-position": { display: "flex", marginLeft: "auto", flexShrink: "0" },
+    "wf-qc-collapse": { marginLeft: "auto" },
     "wf-qc-icon": { padding: "4px", width: "26px", flexShrink: "0" },
     "wf-qc-body": { padding: "8px 14px", overflowY: "auto", minHeight: "48px" },
     "wf-qc-title": { marginBottom: "4px", gap: "8px" },
@@ -1395,9 +1505,6 @@
     undo: ["M9 14L4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
     eye: ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"],
     arrowRight: ["M5 12h14", "M13 6l6 6-6 6"],
-    "align-left": ["M2 4h20v16H2zM5 10h4v7H5z"],
-    "align-center": ["M2 4h20v16H2zM10 10h4v7h-4z"],
-    "align-right": ["M2 4h20v16H2zM15 10h4v7h-4z"],
     chevronLeft: ["M15 5l-7 7 7 7"],
     chevronDown: ["M5 9l7 7 7-7"],
     chevron: ["M9 18l6-6-6-6"]
@@ -1781,6 +1888,11 @@
   }
 
   ${quickCss}
+  .wf-quick-choices.is-dragged { transform: none; }
+  .wf-qc-head.is-draggable, .wf-qc-thin.is-draggable { cursor: grab; user-select: none; }
+  .wf-qc-head.is-draggable:active, .wf-qc-thin.is-draggable:active, .wf-qc-grip:active { cursor: grabbing; }
+  .wf-qc-thin.is-draggable { touch-action: none; }
+  .wf-qc-grip:hover { background: #f4f4f5; color: #52525b; }
   .wf-dock .wf-qc-open { background: #2563eb; color: white; }
   .wf-dock .wf-seg { min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
   .wf-seg .wf-cand-btn { flex-shrink: 0; }
@@ -3437,19 +3549,81 @@
     scrollTails.get(doc)?.remove();
     scrollTails.delete(doc);
   }
-  function scrollToAnchor(doc, win, element, avoidBottomPx) {
+  function computeAnchorAvoidance(cardRect, viewportHeight, margin = 12) {
+    if (!cardRect || !Number.isFinite(viewportHeight) || viewportHeight <= 0) {
+      return { avoidTopPx: 0, avoidBottomPx: 0 };
+    }
+    const spaceAbove = Math.max(0, cardRect.top - margin);
+    const spaceBelow = Math.max(0, viewportHeight - cardRect.bottom - margin);
+    if (spaceBelow > spaceAbove) {
+      return { avoidTopPx: Math.max(0, Math.ceil(cardRect.bottom + margin)), avoidBottomPx: 0 };
+    }
+    return { avoidTopPx: 0, avoidBottomPx: Math.max(0, Math.ceil(viewportHeight - cardRect.top + margin)) };
+  }
+  function findPinnedPosition(element, root, win) {
+    for (let node = element; node && node !== root && node.nodeType === 1; node = node.parentElement) {
+      const pos = win.getComputedStyle?.(node)?.position;
+      if (pos === "fixed" || pos === "sticky") return { kind: pos, node };
+    }
+    return null;
+  }
+  function viewportRectOf(rect, top = rect.top) {
+    const left = Number.isFinite(rect.left) ? rect.left : 0;
+    return {
+      left,
+      top,
+      right: left + rect.width,
+      bottom: top + rect.height,
+      width: rect.width,
+      height: rect.height
+    };
+  }
+  function scrollToAnchor(doc, win, element, { avoidTopPx = 0, avoidBottomPx = 0 } = {}) {
     const options = { behavior: "smooth", block: "center", inline: "nearest" };
-    if (!Number.isFinite(avoidBottomPx) || avoidBottomPx <= 0) return element.scrollIntoView(options);
+    const topAvoid = Number.isFinite(avoidTopPx) && avoidTopPx > 0 ? avoidTopPx : 0;
+    const bottomAvoid = Number.isFinite(avoidBottomPx) && avoidBottomPx > 0 ? avoidBottomPx : 0;
+    if (bottomAvoid <= 0) releaseAnchorSpace(doc);
+    if (topAvoid <= 0 && bottomAvoid <= 0) {
+      element.scrollIntoView(options);
+      return null;
+    }
     const root = doc.scrollingElement;
+    const rect = element.getBoundingClientRect();
+    const pinned = findPinnedPosition(element, root, win);
+    const inViewport = rect.top >= 0 && rect.top + rect.height <= win.innerHeight;
+    const fixed = pinned?.kind === "fixed" ? pinned.node : null;
+    if (fixed === element) return viewportRectOf(rect);
     for (let parent = element.parentElement; parent && parent !== root; parent = parent.parentElement) {
       if (parent.scrollHeight > parent.clientHeight && /^(auto|scroll|overlay)$/.test(win.getComputedStyle(parent).overflowY)) {
-        return element.scrollIntoView({ ...options, block: "start" });
+        const parentRect = parent.getBoundingClientRect?.();
+        if (pinned && inViewport && parentRect && rect.top >= parentRect.top && rect.top + rect.height <= parentRect.bottom) {
+          if (parent === fixed) break;
+          continue;
+        }
+        const alignEnd = topAvoid > 0 && bottomAvoid <= 0;
+        element.scrollIntoView({ ...options, block: alignEnd ? "end" : "start" });
+        if (!parentRect) return null;
+        const maxParentScroll = Math.max(0, parent.scrollHeight - parent.clientHeight);
+        const curParentScroll = Number.isFinite(parent.scrollTop) ? parent.scrollTop : 0;
+        const elTopInParent = curParentScroll + (rect.top - parentRect.top);
+        const desiredParentScroll = alignEnd ? Math.max(0, Math.min(maxParentScroll, elTopInParent + rect.height - parent.clientHeight)) : Math.max(0, Math.min(maxParentScroll, elTopInParent));
+        let finalTop2 = rect.top - (desiredParentScroll - curParentScroll);
+        if (pinned?.kind === "sticky" && !inViewport && root) {
+          const pageTop = win.scrollY + finalTop2;
+          const desired = alignEnd ? pageTop + rect.height - win.innerHeight : pageTop;
+          finalTop2 = pageTop - Math.max(0, Math.min(root.scrollHeight - win.innerHeight, desired));
+        }
+        return viewportRectOf(rect, finalTop2);
       }
+      if (parent === fixed) break;
     }
-    const rect = element.getBoundingClientRect();
-    const available = Math.max(1, win.innerHeight - avoidBottomPx);
-    const top = Math.max(0, win.scrollY + rect.top - Math.max(0, (available - rect.height) / 2));
-    if (root && top + win.innerHeight > root.scrollHeight) {
+    if (fixed || pinned && inViewport) return viewportRectOf(rect);
+    const safeTop = topAvoid;
+    const safeBottom = Math.max(safeTop + 1, win.innerHeight - bottomAvoid);
+    const available = Math.max(1, safeBottom - safeTop);
+    const desiredViewportTop = safeTop + Math.max(0, (available - rect.height) / 2);
+    const top = Math.max(0, win.scrollY + rect.top - desiredViewportTop);
+    if (bottomAvoid > 0 && root && top + win.innerHeight > root.scrollHeight) {
       const tail = scrollTails.get(doc) ?? doc.createElement("div");
       tail.setAttribute("aria-hidden", "true");
       Object.assign(tail.style, {
@@ -3465,10 +3639,26 @@
       scrollTails.set(doc, tail);
     }
     win.scrollTo({ top, behavior: options.behavior });
+    const effectiveScrollHeight = bottomAvoid > 0 && root ? Math.max(root.scrollHeight, Math.ceil(top + win.innerHeight)) : root ? root.scrollHeight : top + win.innerHeight;
+    const maxScrollY = Math.max(0, effectiveScrollHeight - win.innerHeight);
+    const finalScrollY = Math.max(0, Math.min(maxScrollY, top));
+    let finalTop = win.scrollY + rect.top - finalScrollY;
+    if (pinned?.kind === "sticky") {
+      const style = win.getComputedStyle?.(pinned.node);
+      const stickyTop = style ? Number.parseFloat(style.top) : NaN;
+      const stickyBottom = style ? Number.parseFloat(style.bottom) : NaN;
+      const nodeRect = pinned.node === element ? rect : pinned.node.getBoundingClientRect?.();
+      const relOffsetTop = nodeRect ? rect.top - nodeRect.top : 0;
+      if (Number.isFinite(stickyTop)) finalTop = Math.max(stickyTop + relOffsetTop, finalTop);
+      if (Number.isFinite(stickyBottom) && nodeRect) {
+        finalTop = Math.min(win.innerHeight - stickyBottom - nodeRect.height + relOffsetTop, finalTop);
+      }
+    }
+    return viewportRectOf(rect, finalTop);
   }
-  async function locateAnchorInDocument(doc, win, overlayHost, anchor, isStale = () => false, { avoidBottomPx = 0 } = {}) {
+  async function locateAnchorInDocument(doc, win, overlayHost, anchor, isStale = () => false, { avoidTopPx = 0, avoidBottomPx = 0 } = {}) {
     const target = normalizeAnchor(anchor);
-    if (!target || isStale()) return { anchor, hashChanged: false, found: false, visible: false, element: null };
+    if (!target || isStale()) return { anchor, hashChanged: false, found: false, visible: false, element: null, targetRect: null };
     let result = findAnchor(doc, win, overlayHost, target);
     let hashChanged = false;
     if (!result.visible && target.anchor.startsWith("#") && !isStale()) {
@@ -3481,8 +3671,8 @@
       } catch {
       }
     }
-    if (!isStale() && result.element) scrollToAnchor(doc, win, result.element, avoidBottomPx);
-    return { ...result, anchor: target.anchor, hashChanged };
+    const targetRect = !isStale() && result.element ? scrollToAnchor(doc, win, result.element, { avoidTopPx, avoidBottomPx }) : null;
+    return { ...result, anchor: target.anchor, hashChanged, targetRect };
   }
   function createAnchorHighlighter(stage, capture) {
     let stop2;
@@ -5947,14 +6137,20 @@
           popEl.style.left = `${Math.round(left)}px`;
           popEl.style.top = `${Math.round(top)}px`;
         };
+        const onEnd = (ev) => {
+          if (ev && ev.type !== "blur" && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
+            return;
+          }
+          cleanup();
+        };
         const cleanup = () => {
           if (cleaned) return;
           cleaned = true;
           if (dragShieldEl) dragShieldEl.hidden = true;
-          window.removeEventListener("pointermove", onMove);
-          window.removeEventListener("pointerup", cleanup);
-          window.removeEventListener("pointercancel", cleanup);
-          window.removeEventListener("blur", cleanup);
+          window.removeEventListener("pointermove", onMove, true);
+          window.removeEventListener("pointerup", onEnd, true);
+          window.removeEventListener("pointercancel", onEnd, true);
+          window.removeEventListener("blur", onEnd);
           try {
             if (typeof headEl.releasePointerCapture === "function" && Number.isFinite(pointerId)) {
               if (typeof headEl.hasPointerCapture !== "function" || headEl.hasPointerCapture(pointerId)) {
@@ -5966,10 +6162,10 @@
           if (activeDragCleanup === cleanup) activeDragCleanup = null;
         };
         activeDragCleanup = cleanup;
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", cleanup);
-        window.addEventListener("pointercancel", cleanup);
-        window.addEventListener("blur", cleanup);
+        window.addEventListener("pointermove", onMove, true);
+        window.addEventListener("pointerup", onEnd, true);
+        window.addEventListener("pointercancel", onEnd, true);
+        window.addEventListener("blur", onEnd);
       });
     }
     function render() {
@@ -6434,14 +6630,20 @@
           popEl.style.left = `${Math.round(left)}px`;
           popEl.style.top = `${Math.round(top)}px`;
         };
+        const onEnd = (ev) => {
+          if (ev && ev.type !== "blur" && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
+            return;
+          }
+          cleanup();
+        };
         const cleanup = () => {
           if (cleaned) return;
           cleaned = true;
           if (dragShieldEl) dragShieldEl.hidden = true;
-          window.removeEventListener("pointermove", onMove);
-          window.removeEventListener("pointerup", cleanup);
-          window.removeEventListener("pointercancel", cleanup);
-          window.removeEventListener("blur", cleanup);
+          window.removeEventListener("pointermove", onMove, true);
+          window.removeEventListener("pointerup", onEnd, true);
+          window.removeEventListener("pointercancel", onEnd, true);
+          window.removeEventListener("blur", onEnd);
           try {
             if (typeof headEl.releasePointerCapture === "function" && Number.isFinite(pointerId)) {
               if (typeof headEl.hasPointerCapture !== "function" || headEl.hasPointerCapture(pointerId)) {
@@ -6453,10 +6655,10 @@
           if (activeDragCleanup === cleanup) activeDragCleanup = null;
         };
         activeDragCleanup = cleanup;
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", cleanup);
-        window.addEventListener("pointercancel", cleanup);
-        window.addEventListener("blur", cleanup);
+        window.addEventListener("pointermove", onMove, true);
+        window.addEventListener("pointerup", onEnd, true);
+        window.addEventListener("pointercancel", onEnd, true);
+        window.addEventListener("blur", onEnd);
       });
     }
     function render() {
@@ -7964,10 +8166,13 @@
         if (typeof requestId !== "string" || typeof anchor !== "string" || !Number.isFinite(deadline)) return;
         anchorRequestId = requestId;
         const isStale = () => anchorRequestId !== requestId || Date.now() >= deadline || !isFrameActuallyVisible();
-        locateAnchorInDocument(document, window, host, anchor, isStale, { avoidBottomPx: msg.avoidBottomPx }).then(({ found, visible, element }) => {
+        locateAnchorInDocument(document, window, host, anchor, isStale, {
+          avoidTopPx: msg.avoidTopPx,
+          avoidBottomPx: msg.avoidBottomPx
+        }).then(({ found, visible, element, targetRect }) => {
           if (isStale()) return;
           highlightAnchor(element);
-          postToHost("wf:locate-anchor-result", { requestId, anchor, found, visible });
+          postToHost("wf:locate-anchor-result", { requestId, anchor, found, visible, targetRect });
         });
       } else if (msg.type === "wf:set-tool") {
         cancelAnchor();
@@ -8333,6 +8538,50 @@
     moveCardOpen
   }) {
     return visible && hasQuickChoices && quickChoicesOpen && !listOpen && !summaryOpen && !dirtyGuardOpen && tool === "browse" && !composerOpen && !moveCardOpen;
+  }
+  function clampQuickChoicesPos(pos, rect, viewport, margin = 8) {
+    const maxLeft = Math.max(margin, viewport.width - rect.width - margin);
+    const maxTop = Math.max(margin, viewport.height - rect.height - margin);
+    return {
+      left: Math.round(Math.max(margin, Math.min(maxLeft, pos.left))),
+      top: Math.round(Math.max(margin, Math.min(maxTop, pos.top)))
+    };
+  }
+  function rectsOverlap(a, b, pad = 4) {
+    return a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad;
+  }
+  function computeQuickChoicesAvoidancePos(cardRect, targetRect, viewport, { margin = 8, gap = 12, dockInset = 74 } = {}) {
+    if (!cardRect || !targetRect || !viewport) return null;
+    if (!rectsOverlap(cardRect, targetRect, 4)) return null;
+    const w = cardRect.width;
+    const h2 = cardRect.height;
+    const maxLeft = Math.max(margin, viewport.width - w - margin);
+    const maxTop = Math.max(margin, viewport.height - h2 - margin);
+    const bottomRestingTop = Math.max(margin, Math.min(maxTop, viewport.height - h2 - dockInset));
+    const candidates = [
+      { left: cardRect.left, top: Math.max(targetRect.bottom + gap, bottomRestingTop) },
+      { left: cardRect.left, top: targetRect.bottom + gap },
+      { left: cardRect.left, top: targetRect.top - h2 - gap },
+      { left: targetRect.right + gap, top: cardRect.top },
+      { left: targetRect.left - w - gap, top: cardRect.top },
+      { left: margin, top: bottomRestingTop },
+      { left: maxLeft, top: bottomRestingTop },
+      { left: margin, top: margin },
+      { left: maxLeft, top: margin }
+    ];
+    const overlapArea = (pos) => {
+      const ox = Math.max(0, Math.min(pos.left + w, targetRect.right + gap) - Math.max(pos.left, targetRect.left - gap));
+      const oy = Math.max(0, Math.min(pos.top + h2, targetRect.bottom + gap) - Math.max(pos.top, targetRect.top - gap));
+      return ox * oy;
+    };
+    let best = null;
+    for (const raw of candidates) {
+      const pos = clampQuickChoicesPos(raw, { width: w, height: h2 }, viewport, margin);
+      const score = overlapArea(pos);
+      if (score === 0) return pos;
+      if (!best || score < best.score) best = { pos, score };
+    }
+    return best ? best.pos : null;
   }
 
   // src/core/draft-store.mjs
@@ -8889,12 +9138,116 @@
   function titleOf(step) {
     return step.kind === "preference" ? step.title : step.dim.label;
   }
+  function applyQuickChoicesPos(cardEl, pos) {
+    if (!cardEl || !pos) return;
+    const rect = cardEl.getBoundingClientRect();
+    const clamped = clampQuickChoicesPos(pos, rect, { width: window.innerWidth, height: window.innerHeight });
+    cardEl.classList.add("is-dragged");
+    cardEl.style.left = `${clamped.left}px`;
+    cardEl.style.top = `${clamped.top}px`;
+    cardEl.style.right = "auto";
+    cardEl.style.bottom = "auto";
+    cardEl.style.transform = "none";
+  }
+  var lastTapByState = /* @__PURE__ */ new WeakMap();
+  function attachQuickChoicesDrag({ handle, cardEl, dragShieldEl, state, getActiveCleanup, setActiveCleanup, onResetPos }) {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const prevCleanup = getActiveCleanup?.();
+      if (prevCleanup) prevCleanup();
+      const rect = cardEl.getBoundingClientRect();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origLeft = rect.left;
+      const origTop = rect.top;
+      const pointerId = e.pointerId;
+      let moved = false;
+      let cleaned = false;
+      if (dragShieldEl) dragShieldEl.hidden = false;
+      try {
+        if (typeof handle.setPointerCapture === "function" && Number.isFinite(pointerId)) {
+          handle.setPointerCapture(pointerId);
+        }
+      } catch {
+      }
+      const onMove = (ev) => {
+        if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!moved && Math.hypot(dx, dy) < 4) return;
+        moved = true;
+        lastTapByState.delete(state);
+        const next = clampQuickChoicesPos(
+          { left: origLeft + dx, top: origTop + dy },
+          rect,
+          { width: window.innerWidth, height: window.innerHeight }
+        );
+        state.quickChoicesPos = next;
+        cardEl.classList.add("is-dragged");
+        cardEl.style.left = `${next.left}px`;
+        cardEl.style.top = `${next.top}px`;
+        cardEl.style.right = "auto";
+        cardEl.style.bottom = "auto";
+        cardEl.style.transform = "none";
+      };
+      const finish = (ev) => {
+        if (ev && ev.type !== "blur" && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
+          return;
+        }
+        const isTapUp = Boolean(ev && ev.type === "pointerup" && !moved);
+        cleanup();
+        if (!isTapUp) {
+          lastTapByState.delete(state);
+          return;
+        }
+        const now = Date.now();
+        const prev = lastTapByState.get(state);
+        if (prev && now - prev.time <= 450 && Math.hypot(startX - prev.x, startY - prev.y) <= 8) {
+          lastTapByState.delete(state);
+          if (state.quickChoicesPos && onResetPos) onResetPos();
+        } else {
+          lastTapByState.set(state, { time: now, x: startX, y: startY });
+        }
+      };
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (dragShieldEl) dragShieldEl.hidden = true;
+        window.removeEventListener("pointermove", onMove, true);
+        window.removeEventListener("pointerup", finish, true);
+        window.removeEventListener("pointercancel", finish, true);
+        window.removeEventListener("blur", finish);
+        try {
+          if (typeof handle.releasePointerCapture === "function" && Number.isFinite(pointerId)) {
+            if (typeof handle.hasPointerCapture !== "function" || handle.hasPointerCapture(pointerId)) {
+              handle.releasePointerCapture(pointerId);
+            }
+          }
+        } catch {
+        }
+        if (getActiveCleanup?.() === cleanup) {
+          setActiveCleanup?.(null);
+        }
+      };
+      setActiveCleanup?.(cleanup);
+      window.addEventListener("pointermove", onMove, true);
+      window.addEventListener("pointerup", finish, true);
+      window.addEventListener("pointercancel", finish, true);
+      window.addEventListener("blur", finish);
+    });
+  }
   function renderQuickChoices({
     choicesRoot,
+    dragShieldEl,
     state,
     steps,
     thin,
-    onAlign,
+    getActiveCleanup,
+    setActiveCleanup,
+    onResetPos,
     onCollapse,
     onOverview,
     onStep,
@@ -8902,10 +9255,12 @@
     onToggleChoice,
     onView
   }) {
+    const prevCleanup = getActiveCleanup?.();
+    if (prevCleanup) prevCleanup();
     const index = steps.findIndex((item) => item.key === state.quickChoicesStepKey);
     const step = steps[index];
     const pref = step.kind === "preference";
-    const { candidates, submitting, quickChoicesAlign: align, quickChoicesOverview: overview } = state;
+    const { candidates, submitting, quickChoicesOverview: overview } = state;
     const draft = pref ? { status: state.prefStatus, optionIds: state.prefCandidateIds } : state.choiceDraftsByDim[step.dim.id];
     const toggle = pref ? onTogglePreference : (kind, id) => onToggleChoice(step.dim.id, kind, id);
     const multi = (pref ? state.selectionMode : step.dim.mode) === "multi";
@@ -8931,45 +9286,74 @@
       label,
       { pressed: draft?.status === kind, disabled: submitting }
     ));
-    const position = h(
-      "div",
-      { className: "wf-qc-position", role: "group", "aria-label": "\u6D6E\u5361\u505C\u9760\u4F4D\u7F6E" },
-      [["left", "\u5DE6\u4E0B"], ["center", "\u5C45\u4E2D"], ["right", "\u53F3\u4E0B"]].map(([side, name]) => button(
-        "wf-qc-icon",
-        { wfQuickAlign: side },
-        () => onAlign(side),
-        svgIcon("align-" + side, 15),
-        { title: "\u505C\u9760" + name, pressed: align === side }
-      ))
+    const grip = h("span", {
+      className: "wf-qc-grip",
+      dataset: { wfQuickGrip: "1" },
+      title: "\u62D6\u52A8\u79FB\u4F4D\uFF08\u53CC\u51FB\u590D\u4F4D\uFF09",
+      "aria-hidden": "true"
+    }, svgIcon("grip", 13));
+    const collapse = button(
+      "wf-qc-icon" + (thin ? " wf-qc-collapse" : ""),
+      { wfQuickCollapse: "1" },
+      onCollapse,
+      svgIcon("chevronDown", 16),
+      { title: "\u6536\u8D77\u9009\u62E9" }
     );
-    const collapse = button("wf-qc-icon", { wfQuickCollapse: "1" }, onCollapse, svgIcon("chevronDown", 16), { title: "\u6536\u8D77\u9009\u62E9" });
+    const resetOnDblclick = (e) => {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) return;
+      lastTapByState.delete(state);
+      if (state.quickChoicesPos && onResetPos) onResetPos();
+    };
     const card = h("section", {
-      className: "wf-card wf-quick-choices wf-qc-" + align + (thin ? " is-thin" : ""),
+      className: "wf-card wf-quick-choices" + (state.quickChoicesPos ? " is-dragged" : "") + (thin ? " is-thin" : ""),
       dataset: { wfQuickChoices: "1" },
       "aria-label": "\u5FEB\u6377\u9009\u62E9",
-      onPointerdown: (e) => e.stopPropagation(),
+      onPointerdown: (e) => {
+        if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) {
+          lastTapByState.delete(state);
+        }
+        e.stopPropagation();
+      },
       onMousedown: (e) => e.stopPropagation(),
       onClick: (e) => e.stopPropagation()
     });
+    let dragHandle;
     if (thin) {
-      card.append(h("div", { className: "wf-qc-row wf-qc-thin" }, [
-        h("strong", null, "\u5019\u9009\u504F\u597D"),
+      dragHandle = h("div", {
+        className: "wf-qc-row wf-qc-thin is-draggable",
+        dataset: { wfQuickDrag: "1" },
+        onDblclick: resetOnDblclick
+      }, [
+        grip,
+        h("strong", { title: "\u62D6\u52A8\u79FB\u4F4D\uFF08\u53CC\u51FB\u590D\u4F4D\uFF09" }, "\u5019\u9009\u504F\u597D"),
         ...options.map(choice),
         ...neutral,
-        position,
         collapse
-      ]));
+      ]);
+      card.append(dragHandle);
     } else {
       const tabs = h("div", { className: "wf-qc-tabs" }, steps.map((item) => button("wf-qc-tab", { wfQuickStep: item.key }, () => onStep(item.key), [
         item.answered ? svgIcon("check", 14) : h("span", { className: "wf-qc-dot" }),
         h("span", { className: "wf-qc-truncate" }, item.shortLabel ?? item.index + " " + titleOf(item))
       ], { title: titleOf(item) + (item.answered ? " \xB7 \u5DF2\u9009" : " \xB7 \u672A\u9009"), pressed: item === step && !overview })));
-      card.append(h("div", { className: "wf-qc-row wf-qc-head" }, [
+      const spacer = h("span", {
+        className: "wf-qc-spacer",
+        dataset: { wfQuickSpacer: "1" },
+        title: "\u62D6\u52A8\u79FB\u4F4D\uFF08\u53CC\u51FB\u590D\u4F4D\uFF09",
+        "aria-hidden": "true"
+      });
+      dragHandle = h("div", {
+        className: "wf-qc-row wf-qc-head is-draggable",
+        dataset: { wfQuickDrag: "1" },
+        onDblclick: resetOnDblclick
+      }, [
+        grip,
         tabs,
+        spacer,
         button("", { wfQuickOverview: "1" }, onOverview, [svgIcon("list", 14), overview ? "\u8FD4\u56DE\u9010\u9898" : "\u5168\u90E8\u7EF4\u5EA6"]),
-        position,
         collapse
-      ]));
+      ]);
+      card.append(dragHandle);
       if (overview) {
         card.append(h("div", { className: "wf-qc-body" }, steps.map((item) => button("wf-qc-line", { wfQuickJump: item.key }, () => onStep(item.key), [
           h("strong", null, titleOf(item)),
@@ -9017,11 +9401,21 @@
         );
       }
     }
+    attachQuickChoicesDrag({
+      handle: dragHandle,
+      cardEl: card,
+      dragShieldEl,
+      state,
+      getActiveCleanup,
+      setActiveCleanup,
+      onResetPos
+    });
     const focused = choicesRoot.getRootNode().activeElement;
     const hadFocus = choicesRoot.contains(focused);
     const scrollTop = choicesRoot.querySelector(".wf-qc-body")?.scrollTop;
     const sameStep = choicesRoot.querySelector('[data-wf-quick-step][aria-pressed="true"]')?.dataset.wfQuickStep === step.key;
     choicesRoot.replaceChildren(card);
+    if (state.quickChoicesPos) applyQuickChoicesPos(card, state.quickChoicesPos);
     if (sameStep && scrollTop && !overview) card.querySelector(".wf-qc-body").scrollTop = scrollTop;
     const active = card.querySelector('[data-wf-quick-step][aria-pressed="true"]');
     active?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -9922,8 +10316,8 @@
       visible: true,
       tool: "browse",
       listOpen: false,
-      quickChoicesOpen: hasQuickChoices && window.innerWidth > 860,
-      quickChoicesAlign: "center",
+      quickChoicesOpen: false,
+      quickChoicesPos: null,
       quickChoicesStepKey: null,
       quickChoicesOverview: false,
       framesWithEditor: /* @__PURE__ */ new Set(),
@@ -9981,6 +10375,7 @@
     const dirtyGuardRoot = h("div");
     const toastEl = h("div", { className: "wf-toast", hidden: true, role: "status", "aria-live": "polite" });
     let activeDockDragCleanup = null;
+    let activeQuickChoicesDragCleanup = null;
     let toastTimer = 0;
     function clearToast() {
       clearTimeout(toastTimer);
@@ -10898,12 +11293,26 @@
       }
       const short = formatCandidateShort(targetId, candidates);
       const requestId = generateUuid();
-      const finish = (visible) => {
+      const finish = (visible, rawTargetRect = null) => {
         if (pendingAnchor?.requestId !== requestId) return;
         clearTimeout(pendingAnchor.timer);
         pendingAnchor = null;
         if (state.summaryOpen || targetId !== state.activeCandidateId || !state.visible) return;
         if (visible) {
+          const openCard = choicesRoot.firstElementChild;
+          const targetRect = rawTargetRect && typeof rawTargetRect === "object" && ["left", "top", "right", "bottom", "width", "height"].every((k) => Number.isFinite(rawTargetRect[k])) ? rawTargetRect : null;
+          if (openCard && targetRect) {
+            const nextPos = computeQuickChoicesAvoidancePos(
+              openCard.getBoundingClientRect(),
+              targetRect,
+              { width: window.innerWidth, height: window.innerHeight },
+              { dockInset: window.innerWidth <= 640 ? 60 : 74 }
+            );
+            if (nextPos) {
+              state.quickChoicesPos = nextPos;
+              applyQuickChoicesPos(openCard, nextPos);
+            }
+          }
           const prefix = isMulti ? `${switched ? "\u5DF2\u5207\u6362\u81F3" : "\u5DF2\u5728"} ${short} \xB7 ` : "";
           showToast(`${prefix}\u5DF2\u5B9A\u4F4D\u5230 ${anchor}`);
         } else {
@@ -10912,18 +11321,21 @@
         }
       };
       const card = choicesRoot.firstElementChild;
-      const avoidBottomPx = card ? window.innerHeight - card.getBoundingClientRect().top + 12 : 0;
+      const { avoidTopPx, avoidBottomPx } = computeAnchorAvoidance(
+        card ? card.getBoundingClientRect() : null,
+        window.innerHeight
+      );
       const timeout = 2e3;
       const deadline = Date.now() + timeout;
       pendingAnchor = { requestId, targetId, anchor, finish, timer: setTimeout(() => finish(false), timeout) };
       if (isMulti) {
-        postToFrame(targetId, "wf:locate-anchor", { requestId, anchor, deadline, avoidBottomPx });
+        postToFrame(targetId, "wf:locate-anchor", { requestId, anchor, deadline, avoidTopPx, avoidBottomPx });
       } else {
         const isStale = () => pendingAnchor?.requestId !== requestId || Date.now() >= deadline;
-        locateAnchorInDocument(document, window, host, anchor, isStale, { avoidBottomPx }).then(({ visible, element }) => {
+        locateAnchorInDocument(document, window, host, anchor, isStale, { avoidTopPx, avoidBottomPx }).then(({ visible, element, targetRect }) => {
           if (isStale()) return;
           highlightAnchor(element);
-          finish(visible);
+          finish(visible, targetRect);
         });
       }
     }
@@ -11284,11 +11696,16 @@
       if (expanded) {
         renderQuickChoices({
           choicesRoot,
+          dragShieldEl,
           state,
           steps,
           thin: !choices,
-          onAlign: (side) => {
-            state.quickChoicesAlign = side;
+          getActiveCleanup: () => activeQuickChoicesDragCleanup,
+          setActiveCleanup: (fn) => {
+            activeQuickChoicesDragCleanup = fn;
+          },
+          onResetPos: () => {
+            state.quickChoicesPos = null;
             renderDockView();
           },
           onCollapse: toggleQuickChoices,
@@ -11306,6 +11723,7 @@
           onView: (id, anchor) => viewCandidateFromChoice(id, anchor, { closeSummary: false })
         });
       } else if (choicesRoot.firstElementChild) {
+        if (activeQuickChoicesDragCleanup) activeQuickChoicesDragCleanup();
         choicesRoot.replaceChildren();
         releaseAnchorSpace(document);
         if (isCompareHost) postToAllFrames("wf:release-anchor-space");
@@ -11481,7 +11899,7 @@
         if (!senderCandId) return;
         if (msg.type === "wf:locate-anchor-result") {
           if (pendingAnchor && msg.requestId === pendingAnchor.requestId && msg.anchor === pendingAnchor.anchor && senderCandId === pendingAnchor.targetId && msg.candidateId === senderCandId) {
-            pendingAnchor.finish(msg.visible === true);
+            pendingAnchor.finish(msg.visible === true, msg.targetRect);
           }
         } else if (msg.type === "wf:frame-ready") {
           state.dirtyFrames.delete(senderCandId);
@@ -11722,6 +12140,7 @@
       hide() {
         cancelAnchor();
         if (activeDockDragCleanup) activeDockDragCleanup();
+        if (activeQuickChoicesDragCleanup) activeQuickChoicesDragCleanup();
         clearToast();
         state.visible = false;
         state.tool = "browse";
@@ -11825,7 +12244,7 @@
           hasDirtyDraft: hasAnyDirtyDraft(),
           listOpen: state.listOpen,
           quickChoicesOpen: state.quickChoicesOpen,
-          quickChoicesAlign: state.quickChoicesAlign,
+          quickChoicesPos: state.quickChoicesPos ? { ...state.quickChoicesPos } : null,
           quickChoicesStepKey: state.quickChoicesStepKey,
           quickChoicesOverview: state.quickChoicesOverview,
           composerOpen: Boolean(composerCtrl.getComposer()),
@@ -11852,6 +12271,9 @@
     window.__wfBooting = false;
     let lastFallbackNarrow = !getUseConstructableStyles() && window.innerWidth <= 640;
     window.addEventListener("resize", () => {
+      if (state.quickChoicesPos && choicesRoot.firstElementChild) {
+        applyQuickChoicesPos(choicesRoot.firstElementChild, state.quickChoicesPos);
+      }
       if (getUseConstructableStyles()) return;
       const narrow = window.innerWidth <= 640;
       if (narrow !== lastFallbackNarrow) {

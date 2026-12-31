@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { normalizeBatch, renderMarkdown, validateStyleValue as serverValidateStyleValue } from '../commands/lib/schema.mjs';
-import { locateAnchorInDocument, normalizeAnchor, releaseAnchorSpace } from '../overlay/src/core/anchor.mjs';
+import { computeAnchorAvoidance, locateAnchorInDocument, normalizeAnchor, releaseAnchorSpace } from '../overlay/src/core/anchor.mjs';
 import {
   buildChoiceAnswersPayload,
   choicesSignature,
+  clampQuickChoicesPos,
+  computeQuickChoicesAvoidancePos,
   countAnsweredVisibleDimensions,
   isDimensionVisible,
   normalizeClientChoices,
@@ -959,6 +961,36 @@ test('quick choices yield to tools, editors, guard and other surfaces without lo
   }
 });
 
+test('clampQuickChoicesPos keeps freely dragged coordinates inside viewport bounds across drag and resize', () => {
+  assert.deepEqual(
+    clampQuickChoicesPos({ left: 120.4, top: 88.6 }, { width: 552, height: 220 }, { width: 1440, height: 900 }),
+    { left: 120, top: 89 },
+  );
+  assert.deepEqual(
+    clampQuickChoicesPos({ left: -50, top: -20 }, { width: 552, height: 220 }, { width: 1440, height: 900 }),
+    { left: 8, top: 8 },
+  );
+  assert.deepEqual(
+    clampQuickChoicesPos({ left: 1200, top: 850 }, { width: 552, height: 220 }, { width: 1440, height: 900 }),
+    { left: 880, top: 672 },
+  );
+  // Resize smaller than card size still anchors safely at the top-left margin instead of negative coordinates.
+  assert.deepEqual(
+    clampQuickChoicesPos({ left: 880, top: 672 }, { width: 552, height: 220 }, { width: 390, height: 200 }),
+    { left: 8, top: 8 },
+  );
+
+  // Top-dragged card overlapping a top-of-page target (scrollY=0) moves cleanly below the target; non-overlapping cards stay put.
+  const topCard = { left: 318, top: 8, right: 870, bottom: 194, width: 552, height: 186 };
+  const topTarget = { left: 480, top: 36, right: 720, bottom: 84, width: 240, height: 48 };
+  const moved = computeQuickChoicesAvoidancePos(topCard, topTarget, { width: 1200, height: 800 });
+  assert.deepEqual(moved, { left: 318, top: 540 });
+  assert.equal(
+    computeQuickChoicesAvoidancePos(topCard, { left: 40, top: 36, right: 240, bottom: 84, width: 200, height: 48 }, { width: 1200, height: 800 }),
+    null,
+  );
+});
+
 test('anchors use native centering without a card and center above a visible card', async () => {
   let scroll;
   const el = {
@@ -981,6 +1013,36 @@ test('anchors use native centering without a card and center above a visible car
   assert.equal(scroll.block, 'start');
 });
 
+for (const { name, fixed, parentTop, targetTop, expectedTop } of [
+  { name: 'deep child in a fixed sidebar', fixed: true, parentTop: 100, targetTop: 830, expectedTop: 100 },
+  { name: 'sticky title in an offscreen scroller', fixed: false, parentTop: 1348, targetTop: 1348, expectedTop: 0 },
+]) {
+  test(`anchor avoidance scrolls a ${name} and reports its destination in the viewport`, async () => {
+    const parent = {
+      nodeType: 1, scrollHeight: 1200, clientHeight: 200, scrollTop: 0,
+      getBoundingClientRect: () => ({ top: parentTop, bottom: parentTop + 200 }),
+    };
+    let scroll;
+    const element = {
+      nodeType: 1, parentElement: parent,
+      getBoundingClientRect: () => ({ left: 100, top: targetTop, width: 240, height: 48 }),
+      scrollIntoView: (opts) => { scroll = opts; },
+    };
+    const doc = { querySelectorAll: () => [], getElementById: () => element, scrollingElement: { scrollHeight: 3000 } };
+    const win = {
+      innerHeight: 860, scrollY: 0,
+      getComputedStyle: (node) => node === parent
+        ? { position: fixed ? 'fixed' : 'static', overflowY: 'auto' }
+        : { visibility: 'visible', position: fixed ? 'static' : 'sticky', top: '0px' },
+    };
+    const { targetRect } = await locateAnchorInDocument(doc, win, null, 'target', undefined, { avoidBottomPx: 300 });
+    assert.equal(scroll?.block, 'start');
+    assert.deepEqual(targetRect, {
+      left: 100, top: expectedTop, right: 340, bottom: expectedTop + 48, width: 240, height: 48,
+    });
+  });
+}
+
 test('releasing extra scroll space removes the bottom anchor tail and permits a fresh lookup', async () => {
   const children = new Set();
   const doc = {
@@ -1000,3 +1062,61 @@ test('releasing extra scroll space removes the bottom anchor tail and permits a 
     assert.equal(children.size, 0);
   }
 });
+
+test('anchor avoidance adapts to freely dragged cards above or below and releases stale bottom scroll tails', async () => {
+  assert.deepEqual(computeAnchorAvoidance(null, 900), { avoidTopPx: 0, avoidBottomPx: 0 });
+  assert.deepEqual(computeAnchorAvoidance({ top: 600, bottom: 826 }, 900), { avoidTopPx: 0, avoidBottomPx: 312 });
+  assert.deepEqual(computeAnchorAvoidance({ top: 16, bottom: 242 }, 900), { avoidTopPx: 254, avoidBottomPx: 0 });
+
+  let scroll;
+  const children = new Set();
+  const el = {
+    getBoundingClientRect: () => ({ width: 100, height: 80, top: 1000 }),
+    scrollIntoView: (opts) => { scroll = opts; },
+  };
+  const doc = {
+    querySelectorAll: () => [],
+    getElementById: () => el,
+    scrollingElement: { scrollHeight: 1100 },
+    documentElement: { appendChild: (node) => children.add(node) },
+    createElement: () => ({
+      style: {}, setAttribute() {}, get isConnected() { return children.has(this); }, remove() { children.delete(this); },
+    }),
+  };
+  const win = {
+    innerHeight: 800, scrollY: 0, getComputedStyle: () => ({ visibility: 'visible' }),
+    scrollTo: (opts) => { scroll = opts; },
+  };
+  // Bottom card creates tail when target sits near page bottom
+  await locateAnchorInDocument(doc, win, null, 'target', undefined, { avoidBottomPx: 300 });
+  assert.equal(children.size, 1);
+  // Dragging card to top switches to avoidTopPx: centers in [268, 800] -> targetViewportTop = 494 -> scrollY = 506, and removes stale bottom tail
+  const topRes = await locateAnchorInDocument(doc, win, null, 'target', undefined, { avoidTopPx: 268, avoidBottomPx: 0 });
+  assert.equal(scroll.top, 506);
+  assert.equal(scroll.behavior, 'smooth');
+  assert.equal(children.size, 0);
+  assert.deepEqual(topRes.targetRect, { left: 0, top: 700, right: 100, bottom: 780, width: 100, height: 80 });
+  // Nested scroll container aligns toward end when avoiding a top-docked card
+  el.parentElement = { scrollHeight: 900, clientHeight: 200 };
+  win.getComputedStyle = () => ({ visibility: 'visible', overflowY: 'auto' });
+  await locateAnchorInDocument(doc, win, null, 'target', undefined, { avoidTopPx: 268, avoidBottomPx: 0 });
+  assert.equal(scroll.block, 'end');
+});
+
+for (const position of ['sticky', 'fixed']) {
+  test(`a visible ${position} header keeps its viewport rect on a scrolled page`, async () => {
+    const nav = {
+      nodeType: 1,
+      getBoundingClientRect: () => ({ left: 400, top: 0, width: 400, height: 52 }),
+      scrollIntoView: () => assert.fail('visible header must not scroll'),
+    };
+    const doc = { querySelectorAll: () => [], getElementById: () => nav, scrollingElement: { scrollHeight: 2000 } };
+    const win = {
+      innerHeight: 800, scrollY: 1200,
+      getComputedStyle: () => ({ visibility: 'visible', position, top: '0px' }),
+      scrollTo: () => assert.fail('page must not scroll'),
+    };
+    const { targetRect } = await locateAnchorInDocument(doc, win, null, 'nav', undefined, { avoidTopPx: 270 });
+    assert.deepEqual(targetRect, { left: 400, top: 0, right: 800, bottom: 52, width: 400, height: 52 });
+  });
+}

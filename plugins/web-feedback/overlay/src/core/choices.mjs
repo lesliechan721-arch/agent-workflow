@@ -242,3 +242,55 @@ export function shouldRenderQuickChoicesSurface({
   return visible && hasQuickChoices && quickChoicesOpen && !listOpen && !summaryOpen
     && !dirtyGuardOpen && tool === 'browse' && !composerOpen && !moveCardOpen;
 }
+
+export function clampQuickChoicesPos(pos, rect, viewport, margin = 8) {
+  const maxLeft = Math.max(margin, viewport.width - rect.width - margin);
+  const maxTop = Math.max(margin, viewport.height - rect.height - margin);
+  return {
+    left: Math.round(Math.max(margin, Math.min(maxLeft, pos.left))),
+    top: Math.round(Math.max(margin, Math.min(maxTop, pos.top))),
+  };
+}
+
+function rectsOverlap(a, b, pad = 4) {
+  return (
+    a.left < b.right + pad
+    && a.right > b.left - pad
+    && a.top < b.bottom + pad
+    && a.bottom > b.top - pad
+  );
+}
+
+export function computeQuickChoicesAvoidancePos(cardRect, targetRect, viewport, { margin = 8, gap = 12, dockInset = 74 } = {}) {
+  if (!cardRect || !targetRect || !viewport) return null;
+  if (!rectsOverlap(cardRect, targetRect, 4)) return null;
+  const w = cardRect.width;
+  const h = cardRect.height;
+  const maxLeft = Math.max(margin, viewport.width - w - margin);
+  const maxTop = Math.max(margin, viewport.height - h - margin);
+  const bottomRestingTop = Math.max(margin, Math.min(maxTop, viewport.height - h - dockInset));
+  const candidates = [
+    { left: cardRect.left, top: Math.max(targetRect.bottom + gap, bottomRestingTop) },
+    { left: cardRect.left, top: targetRect.bottom + gap },
+    { left: cardRect.left, top: targetRect.top - h - gap },
+    { left: targetRect.right + gap, top: cardRect.top },
+    { left: targetRect.left - w - gap, top: cardRect.top },
+    { left: margin, top: bottomRestingTop },
+    { left: maxLeft, top: bottomRestingTop },
+    { left: margin, top: margin },
+    { left: maxLeft, top: margin },
+  ];
+  const overlapArea = (pos) => {
+    const ox = Math.max(0, Math.min(pos.left + w, targetRect.right + gap) - Math.max(pos.left, targetRect.left - gap));
+    const oy = Math.max(0, Math.min(pos.top + h, targetRect.bottom + gap) - Math.max(pos.top, targetRect.top - gap));
+    return ox * oy;
+  };
+  let best = null;
+  for (const raw of candidates) {
+    const pos = clampQuickChoicesPos(raw, { width: w, height: h }, viewport, margin);
+    const score = overlapArea(pos);
+    if (score === 0) return pos;
+    if (!best || score < best.score) best = { pos, score };
+  }
+  return best ? best.pos : null;
+}

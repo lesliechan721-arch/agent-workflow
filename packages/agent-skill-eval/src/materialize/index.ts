@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
-import { copyTree, ensure, EvalError, relative, safePath, save, segment } from '../common.js';
+import { copyTree, ensure, EvalError, relative, safePath, save, segment, withCleanup } from '../common.js';
 import { bool, list, one, shape, string } from '../validate.js';
 import { execute } from '../drivers/process.js';
 import { sandbox } from '../runner/environment.js';
@@ -94,7 +94,7 @@ export function parseMaterialization(
 
 async function invokeAw(spec: Plugins, platform: Platform, out: string, runDir: string, signal?: AbortSignal) {
   const temp = await sandbox(runDir);
-  try {
+  return withCleanup(temp.dispose, async () => {
     // Temporary plugin package roots must never join the caller's pnpm workspace.
     await fs.writeFile(
       path.join(temp.home, 'pnpm-workspace.yaml'),
@@ -150,9 +150,7 @@ async function invokeAw(spec: Plugins, platform: Platform, out: string, runDir: 
         ? { executableAwHomeTemplate: { ...data.executableAwHomeTemplate, awHomeTemplateDir: 'aw-home' } }
         : {}),
     };
-  } finally {
-    await temp.dispose();
-  }
+  });
 }
 
 async function readCodexRules(root: string) {

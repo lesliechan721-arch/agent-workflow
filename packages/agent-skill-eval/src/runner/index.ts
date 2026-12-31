@@ -7,7 +7,10 @@ import { usageBatch } from '../metrics/usage-cache.js';
 import { needsPricingFetch, syncPricingCache } from '../pricing/index.js';
 import { errorCategory, optionalJson, trackProgress } from './progress.js';
 import { matching, verifySnapshot } from './resume.js';
-import { argumentPath, createOrdinaryTempDir, ensure, EvalError, isPathInside, publish, safePath, save, segment, walk } from '../common.js';
+import {
+  argumentPath, createOrdinaryTempDir, ensure, EvalError, isPathInside, processCleanupError, publish,
+  safePath, save, segment, walk, withCleanup,
+} from '../common.js';
 import { getDriver, driverVersion, judgeCapabilities } from '../drivers/index.js';
 import { sessionEndpoint } from '../drivers/auth.js';
 import { alignRegrade, judgeBindings, readRegradeTrial, sameExecution, regrade, assertIndependentJudges, type Grade, type GradeOptions } from '../grader/index.js';
@@ -222,14 +225,16 @@ export async function prepareTrials(file: string, root: string, work: Prepared, 
     await save(path.join(stage, 'trials.json'), refs);
     if (cached) await markCache(stage, 'run');
   }
-  if (options.resume) {
-    const temp = await createOrdinaryTempDir(await fs.realpath(os.tmpdir()), 'eval-resume-');
-    try {
-      await stageTrials(temp);
-    } finally {
-      await fs.rm(temp, { recursive: true, force: true });
-    }
-  } else await publish(root, stageTrials, options.signal);
+  try {
+    if (options.resume) {
+      const temp = await createOrdinaryTempDir(await fs.realpath(os.tmpdir()), 'eval-resume-');
+      await withCleanup(() => fs.rm(temp, { recursive: true, force: true }), () => stageTrials(temp));
+    } else await publish(root, stageTrials, options.signal);
+  } catch (error) {
+    const cleanup = processCleanupError(error);
+    if (cleanup) throw new EvalError('processCleanupUnconfirmed', environmentRedactor()(cleanup.message));
+    throw error;
+  }
   return { jobs, checks };
 }
 
@@ -324,7 +329,7 @@ export async function runPlan(file: string, out?: string, options: RunOptions = 
   const { jobs } = resumed ?? await prepareTrials(file, root, work, options, !!defaultOutputRoot);
   if (defaultOutputRoot) options.onOutputDir?.(root);
   const { pending, gradeOptions } = await remainingTrials(root, work, options, jobs, false);
-  return trackProgress(root, 'run', options.signal, async progress => {
+  return trackProgress(root, 'run', options.signal, async (progress, noteCleanupFailure) => {
     const versions = new Map<string, string | null>();
     for (const target of targets) {
       if (pending.some(({ job }) => cells.some(cell => cell.id === job.cellId && cell.target === target.id)))
@@ -353,15 +358,21 @@ export async function runPlan(file: string, out?: string, options: RunOptions = 
         const meta = await runTrial(root, c, job, target, info.isolation.level, versions.get(target.id)!,
           plan.userSimulator, options.signal, info.effectiveEndpoint.channel, retry, samples.record);
         const code = meta.status === 'error' ? errorCategory(meta.diagnostics) : undefined;
+        if (meta.status === 'error' && (!meta.cleanupConfirmed || code === 'processCleanupUnconfirmed'))
+          noteCleanupFailure();
         consecutive = !code ? 0 : lastCode === code ? consecutive + 1 : 1;
         lastCode = code;
         if (limit && consecutive >= limit) stopDispatching = true;
         await progress.append({ phase: 'trial', key: job.trialPath, status: meta.status, code, durationMs: meta.timing.durationMs });
       }
     }
-    const results = await Promise.allSettled(Array.from({ length: Math.min(plan.concurrency!, pending.length) }, worker));
-    await samples.flush();
-    for (const r of results) if (r.status === 'rejected') throw r.reason;
+    await withCleanup(samples.flush, async () => {
+      const results = await Promise.allSettled(Array.from({ length: Math.min(plan.concurrency!, pending.length) }, worker));
+      const failures = results.filter(r => r.status === 'rejected');
+      const cleanup = failures.find(r => processCleanupError(r.reason));
+      if (cleanup) throw cleanup.reason;
+      if (failures.length) throw failures[0].reason;
+    });
     options.signal?.throwIfAborted();
     if (stopDispatching) throw new EvalError('failFastTriggered',
       'Repeated trial errors. Check the provider, then use --resume with --retry-errors.', 1);

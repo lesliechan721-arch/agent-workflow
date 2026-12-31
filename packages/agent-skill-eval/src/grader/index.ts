@@ -1,7 +1,9 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
-import { argumentPath, digest, ensure, EvalError, json, publish, publishPrivateJson, safePath, save, segment } from '../common.js';
+import {
+  argumentPath, digest, ensure, EvalError, json, publish, publishPrivateJson, safePath, save, segment, withCleanup,
+} from '../common.js';
 import { selectedCases, type Plan, type PlanOptions } from '../plan/index.js';
 import type { ConfigOptions } from '../config/index.js';
 import { loadPricingCache, resolvePricingCachePath } from '../pricing/index.js';
@@ -175,11 +177,15 @@ async function gradeTrial(
   ref: TrialRef,
   { trial, meta }: FrozenTrial,
   plan: Plan,
-  opts: GradeOptions & { record?: UsageRecorder },
+  opts: GradeOptions & { record?: UsageRecorder; noteCleanupFailure: () => void },
   redact: (text: string) => string,
 ): Promise<GradedTrial> {
   const { caseKey, cellId, attempt, trialPath } = ref;
   const checks: CheckResult[] = [];
+  function addCheck(check: CheckResult) {
+    if (check.code === 'processCleanupUnconfirmed') opts.noteCleanupFailure();
+    checks.push(check);
+  }
   const base = { caseKey, cellId, attempt, trialPath, meta, checks, gradingDigest: c.gradingDigest };
   if (meta.status !== 'completed')
     return { ...base, status: 'error', code: meta.diagnostics[0] ?? 'executionFailed' };
@@ -192,14 +198,18 @@ async function gradeTrial(
     .filter(Boolean)
     .map((line) => JSON.parse(line));
   const box = await sandbox(root);
+  let workspaceError: Outcome | undefined;
   function fixtureFailure(error: unknown): Outcome | undefined {
+    // A short-circuited judge may never consume this workspace error.
+    const cleanup = error instanceof ProviderProcessCleanupError;
+    if (cleanup) opts.noteCleanupFailure();
     if (opts.signal?.aborted) throw error;
-    if (error instanceof ProviderProcessCleanupError)
+    if (cleanup)
       return { status: 'error', code: 'processCleanupUnconfirmed', diagnostic: redact(error.message) };
     if (error instanceof EvalError && error.code === 'gitFixtureInitFailed')
       return { status: 'error', code: error.code, diagnostic: redact(error.message) };
   }
-  try {
+  return withCleanup(box.dispose, async () => {
     const gitState = c.checks.some(x => x.kind === 'git-state')
       ? await json(await safePath(trial, 'git-state.json')).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
@@ -208,7 +218,6 @@ async function gradeTrial(
       : undefined;
     // Pure Git and diff checks can be regraded without a Git executable or replaying any commits.
     const needsWorkspace = !c.workspace?.git || needsWorkspaceForChecks(c.checks);
-    let workspaceError: Outcome | undefined;
     let changes: Change[] | undefined;
     if (needsWorkspace) {
       try {
@@ -228,16 +237,14 @@ async function gradeTrial(
         else if (x.kind === 'command') {
           if (x.runOnFrozenSnapshot) {
             const replay = await sandbox(root);
-            try {
+            result = await withCleanup(replay.dispose, async () => {
               await restore(root, trial, replay, c, ref.subject, opts.signal);
-              result = await commandCheck(
+              return commandCheck(
                 x,
                 { cwd: replay.cwd, env: replay.env, signal: opts.signal },
                 c.timeoutMs,
               );
-            } finally {
-              await replay.dispose();
-            }
+            }, outcome => outcome.code === 'processCleanupUnconfirmed');
           } else {
             result = live.find((item) => item.id === x.id && item.checkDigest === digest(x)) ?? {
               status: 'unscored',
@@ -251,7 +258,7 @@ async function gradeTrial(
       } catch (error) {
         result = fixtureFailure(error) ?? { status: 'error', code: 'mechanicalCheckFailed' };
       }
-      checks.push(checkResult(x, result));
+      addCheck(checkResult(x, result));
     }
     const skip =
       c.gradingPolicy?.shortCircuitOnRequiredMechanicalFailure !== false &&
@@ -260,7 +267,7 @@ async function gradeTrial(
       if (x.kind === 'judge-rubric') {
         opts.signal?.throwIfAborted();
         if (skip) {
-          checks.push(checkResult(x, { status: 'skipped-short-circuit' }));
+          addCheck(checkResult(x, { status: 'skipped-short-circuit' }));
           continue;
         }
         const { agent } = selectJudge(x, plan, opts.judge, cell.target);
@@ -274,12 +281,11 @@ async function gradeTrial(
           signal: opts.signal, record: opts.record,
           allow: opts.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge,
         });
-        checks.push({ ...checkResult(x, outcome), ...(agent && { resolvedJudge: judgeIdentity(agent, redact) }) });
+        addCheck({ ...checkResult(x, outcome), ...(agent && { resolvedJudge: judgeIdentity(agent, redact) }) });
       }
     return { ...base, status: trialStatus(checks) };
-  } finally {
-    await box.dispose();
-  }
+  }, row => workspaceError?.code === 'processCleanupUnconfirmed' ||
+    row.checks.some(check => check.code === 'processCleanupUnconfirmed'));
 }
 
 export async function alignRegrade(runDir: string, opts: GradeOptions) {
@@ -415,15 +421,15 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
     }
   }, opts.signal);
   const items = await safePath(dir, '.items');
-  const grade = await trackProgress(dir, 'regrade', opts.signal, async progress => {
+  const grade = await trackProgress(dir, 'regrade', opts.signal, async (progress, noteCleanupFailure) => {
     const samples = usageBatch(opts);
-    await judgeJobs(pending, concurrency, opts.signal, async ({ index, frozen }, signal) => {
+    await withCleanup(samples.flush, () => judgeJobs(pending, concurrency, opts.signal, async ({ index, frozen }, signal) => {
       const start = Date.now();
       const { c, ref } = jobs[index];
       if (frozen && ref) rows[index] = await gradeTrial(
-        root, opts.suite ? dir : root, c, ref, frozen, plan, { ...opts, signal, record: samples.record }, redact);
-      signal.throwIfAborted();
+        root, opts.suite ? dir : root, c, ref, frozen, plan, { ...opts, signal, record: samples.record, noteCleanupFailure }, redact);
       const row = rows[index];
+      signal.throwIfAborted();
       await publishPrivateJson(await safePath(items, index + '.json'), row);
       const code = row.code ?? row.checks.find(x => x.status === 'error')?.code;
       await progress.append({
@@ -431,7 +437,7 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
         ...(row.status === 'error' ? { status: 'error', code: errorCategory([code ?? 'gradeFailed']) } :
           { status: row.status === 'unscored' ? 'skipped' : 'completed', outcome: row.status, code }),
       });
-    }).finally(samples.flush);
+    }));
     const judges = new Map<string, ResolvedJudge>();
     const firstJudge = new Map<JudgeRubricCheck, string>();
     let differ = false;
