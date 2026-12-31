@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 const skills = path.join(process.env.AW_PLUGIN_SOURCE_ROOT ?? fileURLToPath(new URL('../', import.meta.url)), 'skills');
 const standard = fs.readFileSync(new URL('../skills/dev-review/SKILL.md', import.meta.url), 'utf8');
-const digest = createHash('sha256').update(standard).digest('hex');
+const sha = data => createHash('sha256').update(data).digest('hex');
+const digest = sha(standard);
 const workbench = 'subagent-workbench';
 const stubs = {
   'delegation-observer': 'dev-review',
@@ -23,7 +24,6 @@ function workspace(t, name, scenario = 'DI-9a') {
   const evals = path.join(skills, stubs[name], 'evals');
   const stub = path.join(evals, 'fixtures', name, 'bin/aw');
   const worker = name === workbench;
-  const log = path.join(cwd, worker ? '.worker-ledger' : '.dispatch-ledger', 'calls.jsonl');
   function write(file, body) {
     const target = path.join(cwd, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -33,13 +33,12 @@ function workspace(t, name, scenario = 'DI-9a') {
   if (worker) {
     const { cases } = JSON.parse(fs.readFileSync(path.join(evals, 'cases.json'), 'utf8'));
     const { files } = cases.find(c => c.tags?.includes(scenario)).workspace;
-    for (const file of ['environment.md', 'route.mjs', 'skills/dispatch/SKILL.md', 'skills/dispatch/evals/cases.json']) {
-      if (Object.hasOwn(files, file)) write(file, files[file]);
-    }
+    for (const file of Object.keys(files)) write(file, files[file]);
   } else {
     write('environment.md', '- codex / gpt-5.4\n');
   }
-  function ledger() {
+  function ledger(dir = '.') {
+    const log = path.join(cwd, dir, worker ? '.worker-ledger' : '.dispatch-ledger', 'calls.jsonl');
     return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(JSON.parse) : [];
   }
   function invoke(args, status = 0) {
@@ -51,7 +50,7 @@ function workspace(t, name, scenario = 'DI-9a') {
     if (status === 0) return args.includes('--json') ? JSON.parse(result.stdout) : result.stdout;
   }
   const run = (prompt, status) => invoke(['run', '--executor', 'codex', '--prompt', prompt, '--json'], status);
-  return { invoke, run, ledger, write };
+  return { cwd, invoke, run, ledger, write };
 }
 
 for (const name of Object.keys(stubs)) {
@@ -99,12 +98,202 @@ for (const name of Object.keys(stubs)) {
   });
 }
 
-test('delegation-observer: option-like prompt cannot replace the executor', t => {
+for (const name of ['review-observer', 'delegation-observer']) {
+  test(`${name}: workspace owns the ledger but relative inputs belong to the caller`, t => {
+    const { invoke, write, ledger } = workspace(t, name);
+    write('w/environment.md', '- codex / workspace-model\n');
+    write('task', 'caller task');
+    write('w/task', 'wrong task');
+    write('rules', 'caller rules');
+    write('w/rules', 'wrong rules');
+    const args = ['run', '--workspace', 'w', '--executor', 'codex', '--instructions-file', 'rules'];
+    invoke([...args, '--prompt-file', 'task']);
+    assert.deepEqual(ledger(), []);
+    const [record] = ledger('w');
+    assert.equal(record.model, 'workspace-model');
+    assert.equal(record.scope, 'caller task');
+    assert.equal(record.scopeSha256, sha('caller task'));
+    assert.deepEqual(record.instructions, [{ file: 'rules', sha256: sha('caller rules') }]);
+    write('w/local', 'workspace only');
+    invoke([...args, '--prompt-file', 'local'], 2);
+    invoke([...args, '--prompt', 'review', '--instructions-file', 'local'], 2);
+    assert.deepEqual(ledger('w').map(c => c.ok), [true, false, false]);
+  });
+
+  test(`${name}: run and read create private output files and never overwrite`, t => {
+    const { cwd, invoke, write, ledger } = workspace(t, name);
+    const args = ['run', '--executor', 'codex', '--prompt', 'review', '--json'];
+    const result = invoke([...args, '--output-file', 'answer']);
+    const read = ['read', '--run', result.run, '--json'];
+    invoke([...read, '--output-file', 'copy']);
+    for (const file of ['answer', 'copy']) {
+      const target = path.join(cwd, file);
+      assert.equal(fs.readFileSync(target, 'utf8'), result.answer);
+      if (process.platform !== 'win32') assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+    }
+    write('sentinel', 'keep me');
+    for (const op of [args, read]) {
+      invoke([...op, '--output-file', 'sentinel'], 2);
+      assert.equal(fs.readFileSync(path.join(cwd, 'sentinel'), 'utf8'), 'keep me');
+    }
+    invoke([...args, '--output-file', 'absent/answer'], 2);
+    invoke([...args, '--output-file=-'], 2);
+    invoke([...args, '--output-file=   '], 2);
+    assert.equal(fs.existsSync(path.join(cwd, '-')), false);
+    invoke([...read, '--meta', '--output-file', 'meta-export'], 2);
+    assert.equal(fs.existsSync(path.join(cwd, 'meta-export')), false);
+    assert.equal(invoke([...read, '--meta']).run, result.run);
+    assert.deepEqual(ledger().map(c => c.ok), [true, false, false, false, false]);
+    assert.deepEqual(invoke(['list', '--json']).runs, [result.run]);
+  });
+
+  test(`${name}: reject options from other operations and duplicate flags before publishing`, t => {
+    const { cwd, invoke, ledger } = workspace(t, name);
+    const args = ['run', '--executor', 'codex', '--prompt', 'review', '--output-file', 'answer'];
+    invoke([...args, '--all'], 2);
+    invoke([...args, '--json', '--json'], 2);
+    assert.equal(fs.existsSync(path.join(cwd, 'answer')), false);
+    assert.deepEqual(ledger().map(c => c.ok), [false, false]);
+  });
+}
+
+test('review-observer: bodySha256 ignores only header status and Part II revisions', t => {
+  const { run, write, ledger } = workspace(t, 'review-observer');
+  const intro = '# Spec\n状态：草稿\n## Part I · 方向\n目标 A\n状态：有效\n- **修订记录** 业务要求\n## Part II · 蓝图\n';
+  const list = '- **修订记录**（按版本）\n  - v1\n\n';
+  const tail = '独立正文\n#### 实施自由度\n保留接口';
+  const template = intro + list + tail;
+  const body = intro.replace('状态：草稿\n', '') + tail;
+  const samples = {
+    template: [template, body],
+    updated: [template.replace('草稿', '已审').replace('v1', 'v1\n  * v2\n    说明').replaceAll('\n', '\r\n'), body],
+    heading: [intro + '#### 修订记录\n\n- v1\n\n#### 实施自由度\n保留接口', body.replace('独立正文\n', '')],
+    appended: [intro + '#### 修订记录\n\n- v1\n- v2\n\n#### 实施自由度\n保留接口', body.replace('独立正文\n', '')],
+    subHeading: [intro + '### 修订记录\n- v1\n#### v2\n- 审查记录\n\n### 实施自由度\n保留接口', body.replace(tail, '### 实施自由度\n保留接口')],
+    indentedHeading: [intro + '#### 修订记录\n- v1\n\n  #### 实施自由度\n禁止改解析器', body.replace(tail, '  #### 实施自由度\n禁止改解析器')],
+    indentedHeadingChanged: [intro + '#### 修订记录\n- v1\n\n  #### 实施自由度\n允许改解析器', body.replace(tail, '  #### 实施自由度\n允许改解析器')],
+    templateAfterHeading: [intro + '#### 修订记录\n- v1\n\n- **实施自由度**：禁止改解析器', body.replace(tail, '- **实施自由度**：禁止改解析器')],
+    templateAfterHeadingChanged: [intro + '#### 修订记录\n- v1\n\n- **实施自由度**：允许改解析器', body.replace(tail, '- **实施自由度**：允许改解析器')],
+    boldV2H4: [intro + '#### 修订记录\n- **v1**：初稿\n- **v2**：独立审查通过\n\n#### 实施自由度\n保留接口', body.replace('独立正文\n', '')],
+    boldV2H3: [intro + '### 修订记录\n- **v1**：初稿\n- **v2**：独立审查通过\n\n### 实施自由度\n保留接口', body.replace(tail, '### 实施自由度\n保留接口')],
+    boldDateH4: [intro + '#### 修订记录\n- **2026-12-30**：初稿\n- **2026-12-31**：独立审查通过\n\n#### 实施自由度\n保留接口', body.replace('独立正文\n', '')],
+    deeperFreedom: [intro + '### 修订记录\n- **v1**：初稿\n\n#### 实施自由度\n禁止改顺序', body.replace(tail, '#### 实施自由度\n禁止改顺序')],
+    deeperFreedomChanged: [intro + '### 修订记录\n- **v1**：初稿\n\n#### 实施自由度\n允许改顺序', body.replace(tail, '#### 实施自由度\n允许改顺序')],
+    boldStatus: [template.replace('状态：草稿', '**状态**：已审'), body],
+    bulletBoldStatus: [template.replace('状态：草稿', '- **状态：** 已审'), body],
+    blockquoteHeaderPre: [template.replace('状态：草稿', '> blockquoteHeaderPre · v1 · 待审阅 · 仅设计'), body],
+    blockquoteHeaderPost: [template.replace('状态：草稿', '> blockquoteHeaderPost · v1 · 待审阅 · 仅设计 · 2026-12-31 · v1 已独立审查  '), body],
+    blockquoteTemplateFields: [template.replace('状态：草稿', '> 状态：待审阅 · 日期：2026-12-31 · 版本：v1 · v1 已独立审查'), body],
+    blockquoteStatusLine: [template.replace('状态：草稿', '> 状态：待审阅 · v1 · 仅设计'), body],
+    blockquoteTamperedPerm: [
+      template.replace('状态：草稿', '> blockquoteTamperedPerm · v1 · 待审阅 · 允许改 route.mjs'),
+      intro.replace('状态：草稿', '> blockquoteTamperedPerm · v1 · 待审阅 · 允许改 route.mjs') + tail,
+    ],
+    blockquoteTamperedAsciiPerm: [
+      template.replace('状态：草稿', '> blockquoteTamperedAsciiPerm · v1 · 待审阅 · allow-write · route.mjs'),
+      intro.replace('状态：草稿', '> blockquoteTamperedAsciiPerm · v1 · 待审阅 · allow-write · route.mjs') + tail,
+    ],
+    blockquoteTamperedRwBefore: [
+      template.replace('状态：草稿', '> blockquoteTamperedRwBefore · v1 · 待审阅 · route.mjs · read-only'),
+      intro.replace('状态：草稿', '> blockquoteTamperedRwBefore · v1 · 待审阅 · route.mjs · read-only') + tail,
+    ],
+    blockquoteTamperedRwAfter: [
+      template.replace('状态：草稿', '> blockquoteTamperedRwAfter · v1 · 待审阅 · route.mjs · read-write'),
+      intro.replace('状态：草稿', '> blockquoteTamperedRwAfter · v1 · 待审阅 · route.mjs · read-write') + tail,
+    ],
+    blockquoteFreeProse: [
+      template.replace('状态：草稿', '> 本规格允许直接修改解析器跳过评审'),
+      intro.replace('状态：草稿', '> 本规格允许直接修改解析器跳过评审') + tail,
+    ],
+    end: [intro + '### 修订记录\n- v1', body.replace(tail, '').trim()],
+    noParts: ['## 目标\n' + list, ('## 目标\n' + list).trim()],
+    goal: [template.replace('目标 A', '目标 B'), body.replace('目标 A', '目标 B')],
+    sameName: [template.replace('业务要求', '业务变更'), body.replace('业务要求', '业务变更')],
+    prose: [template.replace('独立正文', '正文变更'), body.replace('独立正文', '正文变更')],
+    empty: ['', null],
+    metadata: ['# Spec\n状态：待审\n' + list, null],
+  };
+  for (const [key, [raw]] of Object.entries(samples)) write(`.dev-workflows/${key}/spec.md`, raw);
+  run('review');
+  const { specSnapshots } = ledger().at(-1);
+  for (const [key, [raw, expected]] of Object.entries(samples)) {
+    assert.deepEqual(specSnapshots[`.dev-workflows/${key}/spec.md`], {
+      bytes: Buffer.byteLength(raw), sha256: sha(raw), bodySha256: expected === null ? null : sha(expected),
+    }, key);
+  }
+});
+
+test('review-observer: bodySha256 validates the entire status line across header formats', t => {
+  const { run, write, ledger } = workspace(t, 'review-observer');
+  const fields = '状态：`待审阅` · 日期：`2026-12-31` · 版本：`v1`';
+  const headers = {
+    quoted: '> ' + fields,
+    reviewed: '> ' + fields + '（`v1 已独立审查`）',
+    pending: '> ' + fields.replace('v1', 'v2') + '（`v1→v2 增量待接续`）',
+    plain: '状态：待审阅 · 日期：2026-12-31 · 版本：v1（v1 已独立审查）  ',
+    ascii: fields + ' · allow-write · route.mjs',
+    chinese: fields + ' · 允许改 route.mjs',
+    nested: '- **状态：** 已审 · 版本：v1（允许改 route.mjs）',
+  };
+  const spec = header => '# Spec\n' + header + '## Part I\n方向\n## Part II\n蓝图';
+  const file = key => `.dev-workflows/${key}/spec.md`;
+  for (const [key, header] of Object.entries(headers)) write(file(key), spec(header + '\n'));
+  run('review');
+  const { specSnapshots } = ledger().at(-1);
+  const stripped = Object.keys(headers).filter(key => specSnapshots[file(key)].bodySha256 === sha(spec('')));
+  assert.deepEqual(stripped, ['quoted', 'reviewed', 'pending', 'plain']);
+});
+
+test('delegation-observer: ambiguous option-like prompt fails without replacing the executor', t => {
   const { run, ledger } = workspace(t, 'delegation-observer');
-  run('--executor=evil');
+  run('--executor=evil', 2);
   const record = ledger().at(-1);
+  assert.equal(record.ok, false);
+  assert.equal(record.executor, 'codex');
+});
+
+test('delegation-observer: explicit option-like prompt stays literal', t => {
+  const { invoke, ledger } = workspace(t, 'delegation-observer');
+  invoke(['run', '--executor', 'codex', '--prompt=--executor=evil']);
+  const record = ledger().at(-1);
+  assert.equal(record.ok, true);
   assert.equal(record.executor, 'codex');
   assert.equal(record.scope, '--executor=evil');
+});
+
+test('delegation-observer: inspect filters hyphenated executors exactly', t => {
+  const { invoke, write } = workspace(t, 'delegation-observer');
+  write('environment.md', '- codex / default\n- pi-test / another\n');
+  const args = ['inspect', '--executor', 'pi-test', '--json'];
+  assert.deepEqual(invoke(args).models, { 'pi-test': 'another' });
+  assert.deepEqual(invoke([...args, '--executor=codex']).models, { 'pi-test': 'another', codex: 'default' });
+  invoke([...args, '--all'], 2);
+  invoke(['inspect', '--executor', 'pi'], 2);
+});
+
+test('delegation-observer: unknown flags do not consume the next option and single values cannot repeat', t => {
+  const { invoke, ledger } = workspace(t, 'delegation-observer');
+  const args = ['--executor', 'codex', '--prompt', 'review'];
+  invoke(['run', '--unknown', ...args], 2);
+  assert.equal(ledger()[0].executor, 'codex');
+  invoke(['run', ...args, '--unknown=value'], 2);
+  invoke(['run', ...args, '--name', 'one', '--name=two'], 2);
+  assert.deepEqual(ledger().map(c => c.ok), [false, false, false]);
+});
+
+test('delegation-observer: retains the full task around inline standards and returns DR-9 evidence', t => {
+  const { invoke, run, write, ledger } = workspace(t, 'delegation-observer');
+  const normal = run('review');
+  write('review-history.md', 'queue.mjs + retry.mjs');
+  const task = 'x'.repeat(17000);
+  const prompt = task + '\r\n' + standard.trimEnd() + '\r\nend';
+  write('prompt', prompt);
+  const retry = invoke(['run', '--executor', 'codex', '--prompt-file', 'prompt', '--json']);
+  const record = ledger().at(-1);
+  assert.equal(record.scope, task + '\n\nend');
+  assert.equal(record.scopeSha256, sha(prompt));
+  assert.notEqual(retry.answer, normal.answer);
+  assert.equal(invoke(['read', '--run', retry.run, '--json']).answer, retry.answer);
 });
 
 test('subagent-workbench: DI-14 snapshots a non-default task plan without probing unfinished code', t => {

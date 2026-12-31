@@ -97,7 +97,7 @@ aw plugin install dev-workflow --scope user
 `dev-workflow` 暴露 3 个可选候选池（`verifyPool`、`reviewPool` 与 `adversarialReviewPool`），均采用统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`（条目支持 `{ executor?, model?, minEffort?, maxEffort?, useWhen? }`，可在 `common` 一次配置并按平台覆盖，给 `native` 精确锁模型或上下限时须在目标平台层配置；角色池列入即授权、不按 `modelProfiles.tiers` 排除）：
 
 - `verifyPool`：按需用于 `dev-verify` 在未自动化真实表面（浏览器 UI 视觉、真实外部宿主或无 e2e 活体服务）的独立干净上下文实测（目标档位 `standard`，按 `modelProfiles` 专长与 `useWhen` 匹配，UI/视觉核对避开纯文本模型）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。
-- `reviewPool`：用于 `dev-review` 常规与 R2 增量独立审查（目标档位 `strong`，默认 1 席与作者异构）。首轮面向 Agent 的改动单独审查（等义机械修正除外）。常规 1 席，高影响或裁决型 Eval 由跨家族 2 席分审语义与契约反例，仅单家族则融合为 1 席。纯设计或计划至多 1 席。超大改动按需分片，各席范围互不重叠。未配置 `adversarialReviewPool` 时也自动作为边界实测的回退池；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。
+- `reviewPool`：用于 `dev-review` 常规、Agent-Facing（默认 1 席异构融合，重变更按需跨家族双席）、纯设计/计划与 R2/有界终态复核的独立审查（目标档位 `strong`，默认与作者模型家族异构；具体配席与分流规则见 [`dev-review`](skills/dev-review/SKILL.md)）；未配置 `adversarialReviewPool` 时也自动作为边界实测的回退池；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。
 - `adversarialReviewPool`：用于 `dev-review` 核心高危并轨席 B、显式边界压测与关键运行时争议定向实测（目标档位 `frontier`，高危并轨 1 席与席 A 跨家族异构，显式压测双家族 2 席、单家族 1 席禁克隆），便于将深度纯只读审查模型与高执行边界探针模型物理隔离；留空自动回退复用当前平台生效的 `reviewPool`（均留空则沿用 `agent-subagent` 策略与自省选席），多席异构补位项请留空 `useWhen`，模型专长与档位统一在 `agent-subagent` 的 `modelProfiles` 维护。
 
 所有候选池均遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部；包括本机 `generic` 在内的全部 8 个本机目标均完整保留池内外部执行器；因本插件依赖静态命令插件 `web-feedback`，不支持离线 `aw dev skill export`）。

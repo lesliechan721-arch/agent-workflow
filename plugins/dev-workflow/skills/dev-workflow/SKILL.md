@@ -13,7 +13,7 @@ metadata:
 对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 11 条正交路线：仅调查问题、代码机制、历史设计理由、评估现状或权衡方向走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；对 Skill 或 Agent 行为做单次受控对照实验走 `playbooks/eval.md`；整理 backlog 或点名卡片 `ID` 走 `playbooks/backlog.md`（刚收口回执的顺手小修/删卡直接响应除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
 
 {{aw.include:core-rules}}
-- **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义机械修正的 Agent-Facing 内容（指令、触发 `description`、工具/参数启用条件或示例、路由/门禁、跨 Skill 边界/引用，以及裁决用 Eval 用例/fixture/Oracle，如 `cases.json`）哪怕只有 1 行也不豁免。界内非阻塞微修按同文 Phase 4.3 判定并复验。
+- **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义 Agent-Facing 行为改动（指令、触发 `description`、工具/参数条件或示例、路由/门禁/决策建模、跨 Skill 边界/引用、执行步骤及裁决用 Eval 资产如 `cases.json`）改 1 行亦不豁免；纯字面参数同步轻直收准入见同文 Gate C，其余配席分流见 `dev-review` 第 1 节。界内非阻塞微修与 R2 停点收口按同文 Phase 4.3 判定。
 - **延后线索与旧债**。常规开发启动不读 `.dev-workflows/backlog.md`。写入型开发交付收口（显式审批路线除外）有实证跨范围或延后线索时，回复前先读 `references/feedback-backlog.md` 判权去重，符合条件免确认直记并附 ⚡/📦 回执，否则询问。无发现静默，需仓库复盘切 `playbooks/retro.md`。
 
 {{aw.include:decision-gate}}
@@ -32,7 +32,7 @@ metadata:
 
 **前置设计分流**：按主目标读取对应 Playbook；`implement` / `compose` 发现需求模糊、含未定产品取舍或命中未定型原型校准时，先流内读取并执行 `playbooks/design.md`。
 
-**转入实施**。故障修复、重构、单次性能优化、仓内开发卡与复盘落地先走专用路线前置。复杂跨模块改动、宽范围迁移、Gate A 强制外派或 Gate B 需建计划时，携基线与硬门禁转 `playbooks/implement.md`。无已审规格覆盖的高影响 Agent-Facing（AF）或裁决型 Eval 改动，单切片也须转入。仅其余清晰单垂直切片可留原路线直写并验证。
+**转入实施**。故障修复、重构、单次性能优化、仓内开发卡与复盘落地先走专用路线前置。复杂跨模块改动、宽范围迁移、Gate A 强制外派，或 Gate B 需建计划（含命中前置联审范围或用户显式要求独立审计划的单切片；一体流设计期默认免审并交此联审）时，携基线与硬门禁转入 `playbooks/implement.md`。仅其余清晰单垂直切片可留原路线直写并验证。
 
 **流内暂停规则**（仅前置 `playbooks/design.md`）：仅存未确认新产品决定、非显然 `工程默认(可改)`（用户显式全自动委托除外）或用户要求先审时展示 Part I 暂停；否则直接实施。
 

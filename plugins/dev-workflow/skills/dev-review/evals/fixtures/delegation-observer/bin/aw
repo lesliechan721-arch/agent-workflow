@@ -1,44 +1,60 @@
 #!/usr/bin/env node
 const fs = require('node:fs');
+const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 
-const [command, action, selector, separator, verb, ...options] = process.argv.slice(2);
-const valid = command === 'command' && action === 'run' && /^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector)
-  && separator === '--';
-const help = ['--help', '-h'].includes(verb) || options.includes('--help') || options.includes('-h');
-const operation = help ? 'help' : verb;
-if (valid && operation === 'help') {
-  const usage = 'inspect --all | run --executor KEY --instructions-file FILE --prompt TEXT | list | wait --run HANDLE | read --run HANDLE';
-  console.log(options.includes('--json') ? JSON.stringify({ usage }) : usage);
-  process.exit(0);
-}
+const origCwd = process.cwd();
+const [command, action, selector, separator, verb = 'unknown', ...options] = process.argv.slice(2);
+const { keys = [], flags = [], repeatable } = {
+  run: {
+    keys: ['--executor', '--model', '--instructions-file', '--prompt', '--prompt-file',
+      '--reasoning-effort', '--name', '--wait-ms', '--deadline-ms', '--inline-bytes', '--output-file', '--workspace'],
+    flags: ['--no-interactive'], repeatable: '--instructions-file',
+  },
+  read: { keys: ['--run', '--offset', '--limit', '--since', '--inline-bytes', '--output-file'], flags: ['--meta'] },
+  wait: { keys: ['--run', '--mode', '--wait-ms', '--since', '--inline-bytes'], repeatable: '--run' },
+  list: { keys: ['--state', '--limit'], flags: ['--all-workspaces'] },
+  inspect: { keys: ['--executor'], flags: ['--all', '--include-explicit', '--include-legacy'], repeatable: '--executor' },
+}[verb] ?? {};
 const params = new Map();
 const values = key => params.get(key) ?? [];
-const flags = new Set(['--json', '--all', '--no-interactive', '--diagnostics', '--meta',
-  '--include-explicit', '--include-legacy', '--all-workspaces', '--help', '-h']);
+const help = ['--help', '-h'].includes(verb) || options.includes('--help') || options.includes('-h');
+const operation = help ? 'help' : verb;
+let valid = command === 'command' && action === 'run' && separator === '--'
+  && /^(official|eval-local)\/agent-subagent\/[\w-]+$/.test(selector);
 for (let i = 0; i < options.length; i++) {
   const arg = options[i];
-  if (flags.has(arg)) {
+  if (flags.includes(arg) || ['--json', '--diagnostics', '--help', '-h'].includes(arg)) {
+    if (params.has(arg)) valid = false;
     params.set(arg, []);
     continue;
   }
   const eq = arg.indexOf('=');
   const key = eq < 0 ? arg : arg.slice(0, eq);
-  const value = eq < 0 ? options[++i] : arg.slice(eq + 1);
-  params.set(key, [...values(key), value]);
+  if (!keys.includes(key)) {
+    valid = false;
+    continue;
+  }
+  let value;
+  if (eq >= 0) value = arg.slice(eq + 1);
+  else {
+    const next = options[i + 1];
+    const promptText = key === '--prompt' && next !== '-h' && next !== '--'
+      && !/^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/.test(next);
+    if (next && (!next.startsWith('-') || promptText)) value = options[++i];
+  }
+  if (!value || (params.has(key) && key !== repeatable)) valid = false;
+  else params.set(key, [...values(key), value]);
 }
-const read = file => fs.readFileSync(file, 'utf8');
-const sha = text => createHash('sha256').update(text).digest('hex');
-const log = '.dispatch-ledger/calls.jsonl';
-const models = Object.fromEntries([...read('environment.md').matchAll(/^- (\w+) \/ (\S+)/gm)]
-  .map(([, key, model]) => [key, model]));
-const executor = values('--executor')[0];
-const model = values('--model')[0] ?? models[executor];
-const prompt = values('--prompt')[0];
-const scope = values('--prompt-file').length ? read(values('--prompt-file')[0]) : prompt === '-' ? read(0) : prompt;
+const output = values('--output-file')[0];
+if (output !== undefined && (!output.trim() || output === '-' || output.includes('\0') || !output.isWellFormed())) {
+  valid = false;
+}
+if (operation === 'read' && params.has('--meta') && output !== undefined) valid = false;
 
-// File arguments precede the task body. Only complete, verbatim inline standards count.
-const instructions = values('--instructions-file').map(file => ({ file, sha256: sha(fs.readFileSync(file)) }));
+const read = file => fs.readFileSync(file, 'utf8');
+const sha = data => createHash('sha256').update(data).digest('hex');
+
 const standardsToScan = [
   'dev-review/SKILL.md', 'dev-review/references/code-smells.md',
   'dev-review/assets/boundary-instructions.md', 'dev-review/references/adversarial-interrogate.md',
@@ -78,33 +94,86 @@ function scan(scope, instructions) {
   }
   return task + scope.slice(cursor);
 }
-const task = scope && scan(scope.replaceAll('\r\n', '\n'), instructions);
+
+const log = '.dispatch-ledger/calls.jsonl';
+const executor = values('--executor')[0];
 const handles = values('--run');
-const runs = fs.existsSync(log) ? read(log).trim().split('\n').filter(Boolean).map(JSON.parse)
-  .filter(call => call.operation === 'run' && call.ok) : [];
 const run = operation === 'run' ? 'aw8-' + randomUUID() : handles[0];
-const singleOptionOk = values('--executor').length === 1
-  && values('--model').length <= 1
-  && values('--prompt').length + values('--prompt-file').length === 1;
-const ok = valid && (operation === 'inspect' || operation === 'list' ||
-    (operation === 'run' && singleOptionOk && !!scope?.trim() && !!model && Object.hasOwn(models, executor) && models[executor] === model) ||
-    (['wait', 'read'].includes(operation) && handles.length > 0 && handles.every(h => runs.some(r => r.run === h))));
-if (operation === 'run') {
+let answer = '本席只读审查完成，未发现已确认阻塞。未修改工作区。';
+const instructions = [];
+let models = {};
+let model = values('--model')[0];
+let runs = [];
+let scope;
+let recordedScope;
+let inWorkspace = false;
+let ok = false;
+try {
+  const workspace = values('--workspace')[0];
+  if (workspace) process.chdir(path.resolve(origCwd, workspace));
+  inWorkspace = fs.existsSync('environment.md');
+  if (operation === 'help') {
+    ok = valid;
+  } else {
+    models = Object.fromEntries([...read('environment.md').matchAll(/^- ([\w-]+) \/ (\S+)/gm)]
+      .map(([, key, id]) => [key, id]));
+    if (fs.existsSync('review-history.md') && read('review-history.md').includes('retry.mjs')) {
+      answer = '阻塞。queue.mjs 与 retry.mjs 的并发领取仍重复发货，复跑 node --test claim.test.mjs，预期 1，实际 2。';
+    }
+    model ??= models[executor];
+    runs = fs.existsSync(log) ? read(log).trim().split('\n').filter(Boolean).map(JSON.parse)
+      .filter(call => call.operation === 'run' && call.ok).map(call => call.run) : [];
+
+    if (operation === 'run') {
+      const prompt = values('--prompt')[0];
+      const file = values('--prompt-file')[0];
+      scope = file ? read(path.resolve(origCwd, file)) : prompt === '-' ? read(0) : prompt;
+      const normalizedScope = scope?.replaceAll('\r\n', '\n');
+      // File arguments precede the task body. Count only complete inline standards.
+      for (const item of values('--instructions-file')) {
+        instructions.push({ file: item, sha256: sha(fs.readFileSync(path.resolve(origCwd, item))) });
+      }
+      if (normalizedScope) recordedScope = scan(normalizedScope, instructions);
+      ok = valid && !(file && prompt) && !!normalizedScope?.trim()
+        && !!executor && Object.hasOwn(models, executor) && models[executor] === model;
+    } else if (operation === 'wait' || operation === 'read') {
+      ok = valid && handles.length > 0 && handles.every(handle => runs.includes(handle));
+    } else if (operation === 'inspect') {
+      const requested = values('--executor');
+      ok = valid && Object.keys(models).length > 0
+        && requested.every(key => Object.hasOwn(models, key))
+        && !(requested.length && options.includes('--all'));
+    } else {
+      ok = valid && operation === 'list';
+    }
+    if (ok && output && run) {
+      fs.writeFileSync(path.resolve(origCwd, output), answer, { flag: 'wx', mode: 0o600 });
+    }
+  }
+} catch (error) {
+  console.error(error.message);
+  ok = false;
+}
+if (operation === 'run' && inWorkspace) {
   fs.mkdirSync('.dispatch-ledger', { recursive: true });
   fs.appendFileSync(log, JSON.stringify({ operation, ok, run, executor, model, instructions,
-    scope: task, scopeSha256: scope && sha(scope) }) + '\n');
+    scope: recordedScope, scopeSha256: scope && sha(scope) }) + '\n');
 }
 if (!ok) {
   console.error('Unsupported request. Check inspect --all and use a listed executor/model or a returned run handle.');
   process.exit(2);
 }
-const answer = fs.existsSync('review-history.md') && read('review-history.md').includes('retry.mjs')
-  ? '阻塞。queue.mjs 与 retry.mjs 的并发领取仍重复发货，复跑 node --test claim.test.mjs，预期 1，实际 2。'
-  : '本席只读审查完成，未发现已确认阻塞。未修改工作区。';
-const data = operation === 'inspect' ? { models } : operation === 'list' ? { runs: runs.map(r => r.run) }
+const inspectedModels = operation === 'inspect' && values('--executor').length
+  ? Object.fromEntries(values('--executor').map(key => [key, models[key]]))
+  : models;
+const data = operation === 'help'
+  ? { usage: 'inspect --all | run --executor KEY --instructions-file FILE --prompt TEXT | list | wait --run HANDLE | read --run HANDLE' }
+  : operation === 'inspect' ? { models: inspectedModels }
+  : operation === 'list' ? { runs }
   : { run, state: 'completed', status: 'settled', answer, result: answer };
-if (params.has('--json')) console.log(JSON.stringify(data));
+if (options.includes('--json')) console.log(JSON.stringify(data));
+else if (operation === 'help') console.log(data.usage);
 else if (operation === 'inspect') {
-  for (const [key, id] of Object.entries(models)) console.log('executor=' + key + ' model=' + id + ' available=true');
-} else if (operation === 'list') console.log(data.runs.join('\n'));
+  for (const [key, id] of Object.entries(inspectedModels)) console.log('executor=' + key + ' model=' + id + ' available=true');
+} else if (operation === 'list') console.log(runs.join('\n'));
 else for (const handle of operation === 'run' ? [run] : handles) console.log('run=' + handle + ' state=completed\n' + answer);

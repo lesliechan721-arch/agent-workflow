@@ -4,7 +4,7 @@
 
 - **Paused At**: `<YYYY-MM-DD HH:MM>`
 - **Trigger**: `<用户显式暂停 | 预算上限 | 不可逆动作待授权 | 产品前提待裁决 | 中断交接>`
-- **Stage / Budget**: `<awaiting_approval | executing | verifying | delivered>`（前置计划审分诊前填 `-`）· `<原预算上限与已用量（含前置计划审次数，换会话不重置）>`。下表按 `plan.md` 的 `Active Executions` 摘录在途句柄。
+- **Stage / Budget**: `<awaiting_approval | executing | verifying | delivered>`（前置联审分诊前填 `-`）· `<原预算上限与已用量（含前置联审、Phase 4 审查及获批有界终态复核次数；换会话不重置，禁借新建 runs/r<N+1> 复活预算）>`。下表按 `plan.md` 的 `Active Executions` 摘录在途句柄。
 - **Authoritative Pointers**: 任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`）下的 `runs/<round>/plan.md` · `spec.md` 或独立规格（如有） · `prototypes/<topic>/verdict.md`（如有） · 活跃 `tasks/<NN>`（如有）
 
 ## Stop Point & Delta
@@ -21,7 +21,7 @@
 
 | Task | Run Handle / Worker | Expected Report | Last Known State |
 | --- | --- | --- | --- |
-| `<NN 或 pre-plan 或 None>` | `<句柄或无>` | `task-<NN>-report.md` 或前置计划审回执 | `<running / completed-unmerged / unknown>` |
+| `<NN 或 pre-plan 或 None>` | `<句柄或无>` | `task-<NN>-report.md` 或前置联审回执 | `<running / completed-unmerged / unknown>` |
 
 ## First Action on Resume
 
