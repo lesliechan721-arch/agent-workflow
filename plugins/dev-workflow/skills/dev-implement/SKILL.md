@@ -15,7 +15,7 @@ metadata:
 - **前置设计分流**：仅限局部单点产品决策缺口用 `decision-grill` 收敛（未证技术前提或大方向未定走下文 Phase 1 两类前置分流）；广泛需求模糊或需未定型 UI/复杂状态原型校准时（含调研定方向后仍存在此类缺口），停在写代码前说明缺口并建议显式启动 `dev-design`（或直接补清边界）再继续。
 
 {{aw.include:core-rules}}
-- **收口**。按下文 Gate C 以累计改动判定独立验审。非等义机械修正的 Agent-Facing 内容哪怕只有 1 行也不豁免。
+- **收口**。按下文 Gate C 与 Phase 4.3 判定独立验审与停点收口；非等义 Agent-Facing 行为改动改 1 行亦不豁免。
 - **延后线索与旧债**。常规启动不读 `.dev-workflows/backlog.md`：
   - **点名卡片 `ID` 或复盘**：开工前先读 `references/feedback-backlog.md` 定位重核；点名删卡按协议直办。未携获批方案/交接或规格的高风险 `retro` 卡或仓库复盘提示切 `dev-retro`，行为型 `skill` 卡提示切 `reflect-agent-skill`（或 `dev-workflow` 整理 backlog），专用手动入口卡提示切对应手动入口，均停在写代码前。
   - **交付收口记账**：有实证跨范围或延后线索时，回复前先读该协议判权去重，符合条件免确认直记并附 ⚡/📦 回执，否则询问；无发现静默。

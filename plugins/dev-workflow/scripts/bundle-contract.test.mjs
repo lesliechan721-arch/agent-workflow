@@ -372,6 +372,11 @@ function assertMetadata(skillName, files, isGeneric) {
   }
 }
 
+function assertNoHardcodedModel(file, body) {
+  // Static contract exception: hardcoded model names steer portable instructions and setup guides toward unavailable candidates; behavior test is not suitable because models consume this Markdown directly and explicit user pools may legitimately render the same names.
+  assert.doesNotMatch(body, /\b(?:carbon|astra|neon|opus)\b/iu, file + ' contains a hardcoded model');
+}
+
 function assertSkillClosure(skillName, files) {
   assert.ok(Object.hasOwn(files, 'README.md'), skillName);
   const expectedLicenses = skillLicenses[skillName];
@@ -384,6 +389,7 @@ function assertSkillClosure(skillName, files) {
   assert.ok(!Object.keys(files).some((file) => /^(?:evals|reports)\//u.test(file)), `${skillName} leaked author-only files`);
   for (const [name, body] of Object.entries(files)) {
     if (!name.endsWith('.md')) continue;
+    assertNoHardcodedModel(`${skillName}/${name}`, body);
     const bytes = Buffer.byteLength(body);
     assert.ok(bytes <= 40_000, `${skillName}/${name} is ${bytes} UTF-8 bytes (limit 40000)`);
     if (!name.includes('/')) assert.ok(['SKILL.md', 'README.md'].includes(name), `${skillName}/${name}`);
@@ -654,6 +660,9 @@ if (isBuiltBundle) {
       TOP_LEVEL_DOC_FILES.map(async (relPath) => [relPath, await readFile(path.join(root, relPath), 'utf8')]),
     ),
   );
+  test('top-level docs exclude hardcoded model names', () => {
+    for (const [file, body] of Object.entries(topLevelDocs)) assertNoHardcodedModel(file, body);
+  });
   for (const [label, skillsRoot, isGeneric] of [
     ['canonical', path.join(root, 'skills'), false],
     ['generic', path.join(root, 'generic/skills'), true],
