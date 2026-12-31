@@ -675,10 +675,18 @@ it('omits failed trials from regrade judge and command budgets', async () => {
   expect(preview.blockingReasons).not.toContain('missingJudgeForRubric');
 });
 
-it('grades Git changes from frozen evidence, including index-only changes, and never assumes missing paths unchanged', async () => {
+it.each([
+  ['status', []],
+  ['commit', ['head', 'index']],
+  ['restore', ['wip', 'diff']],
+  ['reset', ['index']],
+  ['chmod', ['index']],
+  ['branch', ['branch']],
+  ['worktree', ['count']],
+] as const)('grades Git %s changes from frozen evidence, including index-only changes and missing-path checks', async (id, failedIds) => {
   const cwd = await fixture();
   const root = path.join(cwd, 'run');
-  const cases = ['status', 'commit', 'restore', 'reset', 'chmod', 'branch', 'worktree'].map((id) => ({
+  const testCase = {
     id, prompt: id,
     workspace: { git: {
       commits: [{ message: 'init', files: { 'dirty file': 'original', staged: 'original' } }],
@@ -693,32 +701,38 @@ it('grades Git changes from frozen evidence, including index-only changes, and n
       { id: 'dirty', kind: 'git-state', clean: false },
       { id: 'diff', kind: 'file-diff-scope', unchanged: true },
     ],
-  }));
-  const grade = await localRun(cwd, cases, {}, 'git');
+  };
+  const grade = await localRun(cwd, [testCase], {}, 'git');
   const verify = (rows: typeof grade.trials) => {
-    expect(rows.map(t => t.meta?.status)).toEqual(cases.map(() => 'completed'));
+    expect(rows.map(t => t.meta?.status)).toEqual(['completed']);
     expect(rows.map(t => t.checks.filter(c => c.status !== 'pass').map(c => [c.id, c.status]))).toEqual(
-      [[], ['head', 'index'], ['wip', 'diff'], ['index'], ['index'], ['branch'], ['count']]
-        .map(ids => ids.map(id => [id, 'fail'])));
+      [failedIds.map(checkId => [checkId, 'fail'])]);
   };
   verify(grade.trials);
-  const file = path.join(root, grade.trials[4].trialPath!, 'git-state.json');
-  const state = JSON.parse(await fs.readFile(file, 'utf8'));
-  expect(state.before.preserved).toMatchObject({
-    'dirty file': { exists: true, porcelainCode: ' M', worktreeSha: expect.any(String), indexSha: expect.any(String) },
-    absent: { exists: false, worktreeSha: null, indexSha: null, indexMode: null, porcelainCode: null },
-    staged: { indexMode: '100644', porcelainCode: 'M ' },
-  });
-  expect(state.after.preserved.staged).toEqual({ ...state.before.preserved.staged, indexMode: '100755' });
+  const file = path.join(root, grade.trials[0].trialPath!, 'git-state.json');
+  if (id === 'chmod') {
+    const state = JSON.parse(await fs.readFile(file, 'utf8'));
+    expect(state.before.preserved).toMatchObject({
+      'dirty file': { exists: true, porcelainCode: ' M', worktreeSha: expect.any(String), indexSha: expect.any(String) },
+      absent: { exists: false, worktreeSha: null, indexSha: null, indexMode: null, porcelainCode: null },
+      staged: { indexMode: '100644', porcelainCode: 'M ' },
+    });
+    expect(state.after.preserved.staged).toEqual({ ...state.before.preserved.staged, indexMode: '100755' });
+  }
   const trace = await fs.readFile(path.join(cwd, 'trace'), 'utf8');
   verify((await regrade(root, { gradeId: 'same' })).trials);
-  await fs.rm(file, { force: true });
-  cases[0].checks.push({ id: 'new', kind: 'git-state', preservePaths: ['unknown'] });
-  await write(cwd, 'updated.json', { ...suiteDoc, cases });
-  const updated = await regrade(root, { suite: [path.join(cwd, 'updated.json')], gradeId: 'missing' });
-  for (const i of [0, 4]) {
-    expect(updated.trials[i].status).toBe('unscored');
-    expect(updated.trials[i].checks.find(c => c.kind === 'git-state' && c.status !== 'pass'))
+  if (id === 'chmod' || id === 'status') {
+    const suiteOverride = id === 'status'
+      ? (() => {
+          testCase.checks.push({ id: 'new', kind: 'git-state', preservePaths: ['unknown'] });
+          return path.join(cwd, 'updated.json');
+        })()
+      : undefined;
+    if (suiteOverride) await write(cwd, 'updated.json', { ...suiteDoc, cases: [testCase] });
+    else await fs.rm(file, { force: true });
+    const updated = await regrade(root, { ...(suiteOverride && { suite: [suiteOverride] }), gradeId: 'missing' });
+    expect(updated.trials[0].status).toBe('unscored');
+    expect(updated.trials[0].checks.find(c => c.kind === 'git-state' && c.status !== 'pass'))
       .toMatchObject({ status: 'unscored', code: 'missingGitStateEvidence' });
   }
   expect(await fs.readFile(path.join(cwd, 'trace'), 'utf8')).toBe(trace);

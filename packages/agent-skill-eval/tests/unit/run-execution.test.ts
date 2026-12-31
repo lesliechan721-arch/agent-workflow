@@ -570,38 +570,31 @@ it.each(['init', 'snapshot', 'status'] as const)('keeps Git %s failures separate
   }
 });
 
-it('prepares gitCheckEnvironment only for completed trials with live command checks', async () => {
+it.each([
+  ['no-live', 'passed', 0],
+  ['errored', 'error', 0],
+  ['with-live', 'passed', 1],
+] as const)('prepares gitCheckEnvironment only for completed trials with live command checks (%s)', async (scenario, expectedStatus, expectedCalls) => {
   const git = { commits: [{ message: 'init', files: { 'a.txt': 'ok\n' } }] };
   const spy = vi.spyOn(gitFixture, 'gitCheckEnvironment');
   try {
-    const noLive = await localRun(await fixture(), [{
-      id: 'no-live', prompt: 'go', workspace: { git },
-      checks: [
-        { id: 'clean', kind: 'git-state', clean: true },
-        { id: 'frozen', kind: 'command', command: ['git', 'rev-parse', '--is-inside-work-tree'], runOnFrozenSnapshot: true, stdoutContains: ['true'] },
-      ],
-    }]);
-    expect(noLive.trials[0].status).toBe('passed');
-    expect(spy).toHaveBeenCalledTimes(0);
-
-    const errored = await localRun(await fixture(), [{
-      id: 'errored', prompt: 'go', workspace: { git },
-      checks: [{ id: 'live', kind: 'command', command: ['git', 'config', '--get', 'core.ignoreStat'], stdoutContains: ['false'] }],
-    }], {
-      targets: [{
-        id: 'toy', materializationPlatform: 'generic',
-        agent: { driver: 'acp', acpPreset: 'custom', acpCommand: [process.execPath, '-e', 'process.exit(1)'] },
-      }],
-    });
-    expect(errored.trials[0].status).toBe('error');
-    expect(spy).toHaveBeenCalledTimes(0);
-
-    const withLive = await localRun(await fixture(), [{
-      id: 'with-live', prompt: 'go', workspace: { git },
-      checks: [{ id: 'live', kind: 'command', command: ['git', 'config', '--get', 'core.ignoreStat'], stdoutContains: ['false'] }],
-    }]);
-    expect(withLive.trials[0].status).toBe('passed');
-    expect(spy).toHaveBeenCalledTimes(1);
+    const checks = scenario === 'no-live'
+      ? [
+          { id: 'clean', kind: 'git-state', clean: true },
+          { id: 'frozen', kind: 'command', command: ['git', 'rev-parse', '--is-inside-work-tree'], runOnFrozenSnapshot: true, stdoutContains: ['true'] },
+        ]
+      : [{ id: 'live', kind: 'command', command: ['git', 'config', '--get', 'core.ignoreStat'], stdoutContains: ['false'] }];
+    const overrides = scenario === 'errored'
+      ? {
+          targets: [{
+            id: 'toy', materializationPlatform: 'generic',
+            agent: { driver: 'acp', acpPreset: 'custom', acpCommand: [process.execPath, '-e', 'process.exit(1)'] },
+          }],
+        }
+      : {};
+    const result = await localRun(await fixture(), [{ id: scenario, prompt: 'go', workspace: { git }, checks }], overrides);
+    expect(result.trials[0].status).toBe(expectedStatus);
+    expect(spy).toHaveBeenCalledTimes(expectedCalls);
   } finally {
     spy.mockRestore();
   }
