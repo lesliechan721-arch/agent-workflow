@@ -513,6 +513,74 @@ it('fails closed for both cleanup requests when a shared scan is denied', async 
   }
 });
 
+function linuxStat(pid: number, start: number, end: number, state = 'S'): string {
+  const fields = Array<string>(50).fill('0');
+  fields[0] = state; fields[1] = '1'; fields[2] = String(pid);
+  fields[17] = '2';
+  fields[19] = String(pid + 100); fields[47] = String(start); fields[48] = String(end);
+  return `${pid} (odd ) name\n) ${fields.join(' ')}\n`;
+}
+
+it.skipIf(process.platform !== 'linux')('agrees on procfs evidence and failures across sync and async reads', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'aw-marker-io-'));
+  const marker = 'fixture';
+  const entry = 'AW_MARKER=fixture\0';
+  const split = 'PADDING=' + 'x'.repeat(16_370) + '\0' + entry;
+  const scan = (mode: 'sync' | 'async', max = 65_536, signal = AbortSignal.timeout(2_000)) =>
+    linux.readLinuxMarkerScan('AW_MARKER', new Set([marker]), signal, max, root, undefined, mode);
+  const row = async (offset: number, value: string, start = 100, size = value.length, state = 'S') => {
+    const pid = process.pid + offset;
+    const dir = join(root, String(pid));
+    await mkdir(dir);
+    await writeFile(join(dir, 'stat'), linuxStat(pid, start, start + size, state));
+    await writeFile(join(dir, 'environ'), value);
+    return pid;
+  };
+  try {
+    const marked = await row(0, split);
+    const partial = await row(1, entry, 100, entry.length + 1);
+    const redacted = await row(2, '', 0);
+    const zeroStart = await row(3, entry, 0);
+    await row(4, 'X=' + entry);
+    await row(5, '');
+    const malformed = await row(6, entry.slice(0, -1));
+    const sleeping = await row(7, entry, 100, entry.length, 'D');
+    const result = await scan('sync');
+    expect(result).toEqual(await scan('async'));
+    expect(result.markerPidsByValue.get(marker)).toEqual(new Set([marked, sleeping]));
+    expect(result.unreadablePids).toEqual(new Set([partial, redacted, zeroStart, malformed]));
+    for (const mode of ['sync', 'async'] as const) {
+      await expect(scan(mode, 16_384)).rejects.toMatchObject({ code: 'PROCFS_BYTE_LIMIT' });
+      await expect(scan(mode, 1, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+    }
+    await writeFile(join(root, String(marked), 'stat'), 'incomplete');
+    for (const mode of ['sync', 'async'] as const) {
+      await expect(scan(mode)).rejects.toMatchObject({ code: 'PROCFS_INVALID_IDENTITY' });
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it.skipIf(process.platform !== 'linux')('reads the real procfs observer without yielding for a scoped scan', async () => {
+  const scan = (mode: 'auto' | 'sync' | 'async') => linux.readLinuxMarkerScan('AW_MARKER', new Set(['fixture']),
+    AbortSignal.timeout(2_000), 16 * 1024 * 1024, '/proc', new Set([process.pid]), mode);
+  let yielded = false;
+  const turn = setImmediate(() => { yielded = true; });
+  try {
+    const automatic = await scan('auto');
+    const sync = await scan('sync');
+    expect(yielded).toBe(false);
+    expect(sync).toEqual(automatic);
+    const asynchronous = await scan('async');
+    // The main thread can sleep while the worker reads stat.
+    expect(asynchronous.table.get(process.pid)?.state).toMatch(/^[RS]$/u);
+    expect(asynchronous.table.get(process.pid)).toEqual({
+      ...sync.table.get(process.pid), state: asynchronous.table.get(process.pid)?.state,
+    });
+    expect(asynchronous.markerPidsByValue).toEqual(sync.markerPidsByValue);
+    expect(asynchronous.unreadablePids).toEqual(sync.unreadablePids);
+  } finally { clearImmediate(turn); }
+});
+
 // Linux procfs distinguishes real startup environment entries from argv and
 // incomplete reads. A changed image must never inherit the old marker evidence.
 it.skipIf(process.platform !== 'linux')('binds exact Linux marker evidence to the process and environment extent', async () => {
@@ -522,16 +590,9 @@ it.skipIf(process.platform !== 'linux')('binds exact Linux marker evidence to th
   const entry = Buffer.from(`${name}=${marker}\0`);
   const [partial, redacted, changed, wrong, empty, reparented, malformed] =
     [1, 2, 3, 4, 5, 6, 7].map(offset => process.pid + offset);
-  const stat = (pid: number, start: number, end: number): string => {
-    const fields = Array<string>(50).fill('0');
-    fields[0] = 'S'; fields[1] = '1'; fields[2] = String(pid);
-    fields[17] = '2';
-    fields[19] = String(pid + 100); fields[47] = String(start); fields[48] = String(end);
-    return `${pid} (odd ) name\n) ${fields.join(' ')}\n`;
-  };
   async function row(pid: number, start: number, end: number, bytes?: Buffer) {
     await mkdir(join(root, String(pid)));
-    await writeFile(join(root, String(pid), 'stat'), stat(pid, start, end));
+    await writeFile(join(root, String(pid), 'stat'), linuxStat(pid, start, end));
     if (bytes !== undefined) await writeFile(join(root, String(pid), 'environ'), bytes);
   }
   try {
@@ -550,7 +611,7 @@ it.skipIf(process.platform !== 'linux')('binds exact Linux marker evidence to th
     // Opening the writer pairs with the reader after its first stat.
     const writer = await open(fifo, 'w');
     try {
-      await writeFile(join(root, String(changed), 'stat'), stat(changed, 300, 300 + entry.length));
+      await writeFile(join(root, String(changed), 'stat'), linuxStat(changed, 300, 300 + entry.length));
       await writer.writeFile(entry);
     } finally { await writer.close(); }
     const scan = await pending;
@@ -687,6 +748,165 @@ it.skipIf(process.platform !== 'linux')('survives cancellation while opening a L
       await assert.rejects(readLinuxMarkerScan('AW_MARKER', new Set(['fixture']),
         controller.signal, 1_024, 'proc'), { name: 'AbortError' });
       assert.equal(environment?.fd, -1);
+  `);
+});
+
+it.skipIf(process.platform !== 'linux')('retains a sleeping procfs identity that exits before its async read', async () => {
+  await runIsolatedLinuxMarkerScan(`
+    const self = 'proc/' + process.pid;
+    await fs.mkdir(self, { recursive: true });
+    await fs.writeFile(self + '/stat', await fs.readFile('/proc/self/stat'));
+    await fs.writeFile(self + '/environ', await fs.readFile('/proc/self/environ'));
+    const row = 'proc/900100';
+    await fs.mkdir(row, { recursive: true });
+    await fs.writeFile(row + '/stat', ${JSON.stringify(linuxStat(900_100, 100, 103, 'D'))});
+    const open = fs.open;
+    fs.open = async (path, ...args) => {
+      if (path === row) throw Object.assign(new Error('reaped'), { code: 'ENOENT' });
+      return open(path, ...args);
+    };
+    syncBuiltinESMExports();
+    const result = await readLinuxMarkerScan('AW_MARKER', new Set(['fixture']),
+      AbortSignal.timeout(1_000), 16_384, 'proc', undefined, 'sync');
+    assert.equal(result.table.get(900100)?.state, 'D');
+    assert.equal(result.unreadablePids.has(900100), true);
+  `);
+});
+
+it.skipIf(process.platform !== 'linux')('rejects a reused sleeping procfs PID and skips async reads for zero-extent D-state tasks', async () => {
+  await runIsolatedLinuxMarkerScan(`
+    const self = 'proc/' + process.pid;
+    await fs.mkdir(self, { recursive: true });
+    await fs.writeFile(self + '/stat', await fs.readFile('/proc/self/stat'));
+    await fs.writeFile(self + '/environ', await fs.readFile('/proc/self/environ'));
+    const kernelD = 'proc/900101';
+    await fs.mkdir(kernelD, { recursive: true });
+    await fs.writeFile(kernelD + '/stat', ${JSON.stringify(linuxStat(900_101, 0, 0, 'D'))});
+    await fs.writeFile(kernelD + '/environ', '');
+    const open = fs.open;
+    let kernelOpened = false;
+    fs.open = async (path, ...args) => {
+      if (path === kernelD) kernelOpened = true;
+      return open(path, ...args);
+    };
+    syncBuiltinESMExports();
+    const skipped = await readLinuxMarkerScan('AW_MARKER', new Set(['fixture']),
+      AbortSignal.timeout(1_000), 16_384, 'proc', undefined, 'sync');
+    assert.equal(kernelOpened, false);
+    assert.equal(skipped.table.get(900101)?.state, 'D');
+    assert.equal(skipped.unreadablePids.has(900101), true);
+
+    const reused = 'proc/900102';
+    await fs.mkdir(reused, { recursive: true });
+    await fs.writeFile(reused + '/stat', ${JSON.stringify(linuxStat(900_102, 100, 103, 'D'))});
+    await fs.writeFile(reused + '/environ', 'A=1\\0');
+    const replacement = ${JSON.stringify(linuxStat(900_102, 100, 103, 'S').replace(String(900_102 + 100), String(900_102 + 200)))};
+    fs.open = async (path, ...args) => {
+      if (path === reused) await fs.writeFile(reused + '/stat', replacement);
+      return open(path, ...args);
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(readLinuxMarkerScan('AW_MARKER', new Set(['fixture']),
+      AbortSignal.timeout(1_000), 16_384, 'proc', undefined, 'sync'), { code: 'PROCFS_IDENTITY_CHANGED' });
+  `);
+});
+
+it.skipIf(process.platform !== 'linux')('yields between 64-PID sync batches and honours mid-scan cancellation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'aw-marker-batch-'));
+  try {
+    for (let i = 0; i < 70; i++) {
+      const pid = process.pid + i;
+      const dir = join(root, String(pid));
+      await mkdir(dir);
+      await writeFile(join(dir, 'stat'), linuxStat(pid, 100, 100));
+      await writeFile(join(dir, 'environ'), '');
+    }
+    let yielded = false;
+    const probe = setImmediate(() => { yielded = true; });
+    try {
+      const completed = await linux.readLinuxMarkerScan('AW_MARKER', new Set(['fixture']),
+        AbortSignal.timeout(2_000), 16_384, root, undefined, 'sync');
+      expect(yielded).toBe(true);
+      expect(completed.table.size).toBe(70);
+    } finally { clearImmediate(probe); }
+
+    const controller = new AbortController();
+    setImmediate(() => controller.abort());
+    await expect(linux.readLinuxMarkerScan('AW_MARKER', new Set(['fixture']),
+      controller.signal, 16_384, root, undefined, 'sync')).rejects.toMatchObject({ name: 'AbortError' });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it.skipIf(process.platform !== 'linux')('keeps denied procfs environments unreadable without repeating stat', async () => {
+  await runIsolatedLinuxMarkerScan(`
+    const { default: sync } = await import('node:fs');
+    const openSync = sync.openSync;
+    const open = fs.open;
+    const readFile = fs.readFile;
+    let stats = 0;
+    fs.readFile = (path, ...args) => {
+      if (path.endsWith('/stat')) stats++;
+      return readFile(path, ...args);
+    };
+    for (const code of ['EACCES', 'EPERM']) {
+      sync.openSync = (path, ...args) => {
+        if (path.endsWith('/stat')) stats++;
+        if (path.endsWith('/environ')) throw Object.assign(new Error('denied'), { code });
+        return openSync(path, ...args);
+      };
+      fs.open = async (path, ...args) => {
+        if (path.endsWith('/environ')) throw Object.assign(new Error('denied'), { code });
+        return open(path, ...args);
+      };
+      syncBuiltinESMExports();
+      for (const mode of ['sync', 'async']) {
+        stats = 0;
+        const result = await readLinuxMarkerScan('AW_MARKER', new Set(['fixture']),
+          AbortSignal.timeout(1_000), 16_384, '/proc', new Set([process.pid]), mode);
+        assert.equal(result.table.get(process.pid).ppid, process.ppid);
+        assert.deepEqual(result.unreadablePids, new Set([process.pid]));
+        assert.equal(result.markerPidsByValue.size, 0);
+        assert.equal(stats, 1, code);
+      }
+    }
+  `);
+});
+
+it.skipIf(process.platform !== 'linux')('closes a blocked procfs environment read on cancellation without a second stat', async () => {
+  await runIsolatedLinuxMarkerScan(`
+    const { execFileSync } = await import('node:child_process');
+    const row = 'proc/' + process.pid;
+    await fs.mkdir(row, { recursive: true });
+    await fs.writeFile(row + '/stat', await fs.readFile('/proc/self/stat'));
+    execFileSync('mkfifo', [row + '/environ']);
+    const controller = new AbortController();
+    const open = fs.open;
+    const readFile = fs.readFile;
+    let environment;
+    let stats = 0;
+    fs.readFile = (path, ...args) => {
+      if (path.endsWith('/stat')) stats++;
+      return readFile(path, ...args);
+    };
+    fs.open = async (path, ...args) => {
+      const file = await open(path, ...args);
+      if (path.endsWith('/environ')) {
+        environment = file;
+        setImmediate(() => controller.abort());
+      }
+      return file;
+    };
+    syncBuiltinESMExports();
+    const rejected = assert.rejects(readLinuxMarkerScan('AW_MARKER', new Set(['fixture']),
+      controller.signal, 16_384, 'proc'), { name: 'AbortError' });
+    const aborted = new Promise(resolve => controller.signal.addEventListener('abort', resolve, { once: true }));
+    const writer = await open(row + '/environ', 'w');
+    await aborted;
+    // FileHandle.close waits for the pending kernel read to finish.
+    await writer.close();
+    await rejected;
+    assert.equal(environment?.fd, -1);
+    assert.equal(stats, 1);
   `);
 });
 
@@ -986,6 +1206,145 @@ async function leasedLinuxFixture(knownChild = false, initialObservation?: ReadL
 }
 
 const cooperative = { enforceCooperativeProcessGroup: true };
+
+it.skipIf(process.platform !== 'linux')('limits procfs preflight to the observer and sentinel and requires process visibility', async () => {
+  const read = vi.spyOn(linux, 'readLinuxMarkerScan');
+  const visibility = vi.spyOn(linux, 'assertLinuxProcfsProcessVisibility');
+  const dependencies = { linuxProcessInspection: 'procfs', ...cooperative } as const;
+  const stop = vi.fn(async () => {});
+  try {
+    const lease = await acquireProcessTreeInspectionLease(dependencies);
+    try {
+      expect(read.mock.calls.map(call => call[5])).toEqual([new Set([process.pid, lease.sentinel.pid])]);
+      expect(visibility).toHaveBeenCalledOnce();
+    } finally { await lease.release(); }
+    visibility.mockRejectedValue(Object.assign(new Error('hidden'), { code: 'EACCES' }));
+    await expect(acquireProcessTreeInspectionLease({
+      ...dependencies, createSentinel: async () => ({ pid: process.pid + 1, stop }),
+    })).rejects.toMatchObject({
+      processTreePreflightFailure: { attempts: 2, reason: 'callback-error', code: 'EACCES' },
+    });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledOnce();
+  } finally { read.mockRestore(); visibility.mockRestore(); }
+});
+
+function concurrentProcfs() {
+  const sentinels = new Map<string, number>();
+  const rows = new Map<number, { marker: string; pgid: number }>();
+  const kill = vi.fn();
+  const visibility = vi.spyOn(linux, 'assertLinuxProcfsProcessVisibility').mockResolvedValue();
+  const scan = (markers: ReadonlySet<string>, pids?: ReadonlySet<number>): linux.LinuxMarkerScan => {
+    const result: linux.LinuxMarkerScan = { table: new Map(), markerPidsByValue: new Map(), unreadablePids: new Set() };
+    const add = (pid: number, pgid: number, marker?: string) => {
+      if (pids && !pids.has(pid)) return;
+      result.table.set(pid, { ppid: 1, pgid, startTime: String(pid), state: 'S' });
+      if (marker && markers.has(marker)) {
+        const matches = result.markerPidsByValue.get(marker) ?? new Set<number>();
+        matches.add(pid);
+        result.markerPidsByValue.set(marker, matches);
+      }
+    };
+    add(process.pid, process.pid);
+    for (const [marker, pid] of sentinels) add(pid, pid, marker);
+    for (const [pid, row] of rows) add(pid, row.pgid, row.marker);
+    return result;
+  };
+  const read = vi.spyOn(linux, 'readLinuxMarkerScan').mockImplementation(async (_, markers, _signal, _max, _proc, pids) =>
+    scan(markers, pids));
+  const observers: ReturnType<typeof observeProcessTree>[] = [];
+  const acquire = async (pid: number, markerEnvironmentVariable = 'AW_LEASE_FIXTURE') => {
+    const dependencies: ProcessTreeDependencies = {
+      ...cooperative, linuxProcessInspection: 'procfs', markerEnvironmentVariable, kill,
+      createSentinel: async (_, marker) => {
+        sentinels.set(marker, pid + 2);
+        return { pid: pid + 2, stop: async () => { sentinels.delete(marker); } };
+      },
+    };
+    const lease = await acquireProcessTreeInspectionLease(dependencies);
+    return { ...lease, observe() {
+      const observation = observeProcessTree(pid, lease.marker, dependencies, lease);
+      observers.push(observation);
+      return { observation, terminate: () => terminateProcessTree(pid, () => {}, dependencies, {
+        observation, requireConfirmedCleanup: true,
+      }) };
+    } };
+  };
+  return { acquire, rows, sentinels, scan, read, kill, close() {
+    for (const observer of observers) observer.dispose();
+    read.mockRestore();
+    visibility.mockRestore();
+  } };
+}
+
+it.skipIf(process.platform !== 'linux')('shares periodic procfs scans without applying an older scan to a late marker', async () => {
+  vi.useFakeTimers();
+  const f = concurrentProcfs();
+  try {
+    // Both leases exist before the scan, but only A is subscribed at launch.
+    const a = await f.acquire(900_100);
+    const b = await f.acquire(900_200);
+    f.rows.set(900_100, { marker: a.marker, pgid: 900_100 });
+    f.rows.set(900_200, { marker: b.marker, pgid: 900_200 });
+    f.rows.set(900_201, { marker: b.marker, pgid: 900_200 });
+    const old = Promise.withResolvers<void>();
+    f.read.mockClear().mockImplementation(async (_, markers) => {
+      const result = f.scan(markers);
+      if (markers.has(a.marker)) await old.promise;
+      return result;
+    });
+    const first = a.observe();
+    const second = b.observe();
+    await vi.advanceTimersByTimeAsync(0);
+    const markerScans = () => f.read.mock.calls.map(call => call[1]).filter(markers => markers.size);
+    expect(markerScans()).toEqual([new Set([a.marker]), new Set([b.marker])]);
+    old.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.observation.diagnostics).toEqual([]);
+    expect(second.observation.diagnostics).toEqual([]);
+    // Only B's first marker table identifies this reparented child.
+    f.rows.set(900_201, { marker: b.marker, pgid: 900_201 });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(second.observation.diagnostics[0]).toMatchObject({
+      stage: 'identity-observation', reason: 'marked-process-group-changed', affectedPids: [900_201],
+    });
+    expect(first.observation.diagnostics).toEqual([]);
+    f.sentinels.delete(a.marker);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(first.observation.diagnostics[0]?.reason).toBe('inspection-lease-invalid');
+    expect(markerScans().slice(2)).toEqual([new Set([a.marker, b.marker])]);
+    await a.release();
+    await b.release();
+  } finally { f.close(); vi.useRealTimers(); }
+});
+
+it.skipIf(process.platform !== 'linux')('batches procfs termination only by environment variable and before launch', async () => {
+  vi.useFakeTimers();
+  const f = concurrentProcfs();
+  try {
+    const leases = await Promise.all([f.acquire(900_100), f.acquire(900_200), f.acquire(900_300, 'AW_OTHER'), f.acquire(900_400)]);
+    const [a, b, c, d] = leases.map(lease => lease.observe());
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = Promise.withResolvers<void>();
+    f.read.mockClear().mockImplementation(async (_, markers) => {
+      await pending.promise;
+      return f.scan(markers);
+    });
+    const cleanups = [a.terminate(), b.terminate(), c.terminate()];
+    await vi.advanceTimersByTimeAsync(0);
+    cleanups.push(d.terminate());
+    await vi.advanceTimersByTimeAsync(0);
+    pending.resolve();
+    await Promise.all(cleanups);
+    expect(f.kill).not.toHaveBeenCalled();
+    expect(f.read.mock.calls.map(([name, markers]) => [name, markers])).toEqual([
+      ['AW_LEASE_FIXTURE', new Set([leases[0].marker, leases[1].marker])],
+      ['AW_OTHER', new Set([leases[2].marker])],
+      ['AW_LEASE_FIXTURE', new Set([leases[3].marker])],
+    ]);
+    await Promise.all(leases.map(lease => lease.release()));
+  } finally { f.close(); vi.useRealTimers(); }
+});
 
 it.skipIf(process.platform !== 'linux').each(['identity', 'marker'] as const)(
   'retains the initial procfs identity departure when %s returns first', async first => {
@@ -1427,6 +1786,23 @@ it.skipIf(process.platform !== 'linux').each([true, false])('checks completion b
       await expect(f.terminate(true)).resolves.toBeUndefined();
       expect(f.observation.diagnostics).toEqual([]);
     }
+    expect(f.kill).not.toHaveBeenCalled();
+  } finally { await f.close(); vi.useRealTimers(); }
+});
+
+it.skipIf(process.platform !== 'linux')('skips procfs signal revalidation when an overlapping observation leaves no targets', async () => {
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<LeasedRow[]>();
+  const f = await leasedLinuxFixture(false, query => query === 'marker' ? pending.promise : [], cooperative);
+  try {
+    const boundary = vi.fn(() => []);
+    f.sample(boundary);
+    const cleanup = f.terminate(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(boundary).toHaveBeenCalledOnce();
+    pending.resolve([[f.root, '10', f.root, true]]);
+    await expect(cleanup).resolves.toBeUndefined();
+    expect(boundary).toHaveBeenCalledOnce();
     expect(f.kill).not.toHaveBeenCalled();
   } finally { await f.close(); vi.useRealTimers(); }
 });

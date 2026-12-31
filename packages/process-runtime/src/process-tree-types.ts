@@ -245,7 +245,7 @@ export interface SamplerDeliveries {
 }
 
 export interface PosixProcessSampler {
-  readonly linuxMarker?: { name: string; value: string };
+  readonly linuxMarkerEnvironmentVariable?: string;
   readonly platform: NodeJS.Platform;
   readonly execFile: NonNullable<ProcessTreeDependencies['execFile']>;
   readonly states: Set<ObservationState>;
@@ -261,6 +261,7 @@ export interface PosixProcessSampler {
   markerQuery?: ProcessQueryDiagnostic;
   markerCompletedAt: number;
   markerInFlight?: Promise<void>;
+  markerInFlightMarkers?: ReadonlySet<string>;
   markerDeliveries?: Promise<SamplerDeliveries>;
   markerDelivering?: boolean;
   identityTimer?: NodeJS.Timeout;

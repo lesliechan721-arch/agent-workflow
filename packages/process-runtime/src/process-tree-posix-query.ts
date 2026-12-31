@@ -364,15 +364,16 @@ interface PendingMarkerScan {
 // All members of a batch use the same execution backend, inherited process
 // view and byte limit. Only requests waiting to launch are kept.
 const pendingMarkerScans = new WeakMap<object, PendingMarkerScan[]>();
+const pendingLinuxMarkerScans = new Map<string, PendingMarkerScan[]>();
 
-export function readObservationMarkerOutput(state: ObservationState, timeoutMs: number, initial = false): ProcessCommandPromise<MarkerOutput> {
+export function readObservationMarkerOutput(state: ObservationState, timeoutMs: number): ProcessCommandPromise<MarkerOutput> {
   const execFileImpl = state.dependencies.execFile ?? defaultExecFile;
   const linux = usesLinuxProcfs(state);
-  const backend = linux ? queryLinuxMarkers : execFileImpl;
+  const name = state.markerEnvironmentVariable;
   const launch = (budget: number, markers: Set<string>) => linux
-    ? queryLinuxMarkers(budget, markers, state.markerEnvironmentVariable)
+    ? queryLinuxMarkers(budget, markers, name)
     : readPosixMarkerOutput(execFileImpl, budget);
-  if ((!state.coalescePosixMarkerScans && !(linux && initial)) || timeoutMs < MARKER_SCAN_MIN_SHARED_BUDGET_MS) {
+  if ((!state.coalescePosixMarkerScans && !linux) || timeoutMs < MARKER_SCAN_MIN_SHARED_BUDGET_MS) {
     return launch(timeoutMs, new Set([state.marker!]));
   }
   const requestedAt = Date.now();
@@ -409,15 +410,17 @@ export function readObservationMarkerOutput(state: ObservationState, timeoutMs: 
         });
       },
     };
-    const waiting = pendingMarkerScans.get(backend);
+    const waiting = linux ? pendingLinuxMarkerScans.get(name) : pendingMarkerScans.get(execFileImpl);
     if (waiting) {
       waiting.push(request);
       return;
     }
     const batch = [request];
-    pendingMarkerScans.set(backend, batch);
+    if (linux) pendingLinuxMarkerScans.set(name, batch);
+    else pendingMarkerScans.set(execFileImpl, batch);
     const launchBatch = () => {
-      pendingMarkerScans.delete(backend);
+      if (linux) pendingLinuxMarkerScans.delete(name);
+      else pendingMarkerScans.delete(execFileImpl);
       const now = performance.now();
       const live = batch.filter((member) => member.expiresAt > now);
       if (live.length === 0) return;

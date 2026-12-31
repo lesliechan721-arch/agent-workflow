@@ -57,6 +57,7 @@ import {
 
 export const observationStates = new WeakMap<ProcessTreeObservation, ObservationState>();
 export const posixSamplers = new Map<NodeJS.Platform, WeakMap<object, PosixProcessSampler>>();
+const linuxProcfsSamplers = new Map<string, PosixProcessSampler>();
 export const linuxInspectionLeases = new WeakMap<ProcessTreeInspectionLease, string>();
 export const preLeaseMarkerQueries = new WeakMap<ProcessTreeInspectionLease, Promise<void>>();
 
@@ -132,7 +133,7 @@ export async function acquireProcessTreeInspectionLease(
     let snapshot: PosixProcessSnapshot | null;
     if (procfs) {
       const preflight = await runLinuxProcfsPreflight(
-        queryLinuxMarkers,
+        (timeoutMs, markers, name) => queryLinuxMarkers(timeoutMs, markers, name, true, new Set([process.pid, sentinel.pid])),
         posixCommandTimeout(platform),
         marker,
         markerEnvironmentVariable,
@@ -180,12 +181,10 @@ export async function acquireProcessTreeInspectionLease(
       },
     };
     if (procfs) linuxInspectionLeases.set(lease, markerEnvironmentVariable);
-    else {
-      // A shared ps scan already launched before preflight succeeded may
-      // predate this sentinel. It is not observation evidence for this lease.
-      const pending = posixSamplers.get(platform)?.get(dependencies.posixSamplerExecFile ?? dependencies.execFile ?? defaultExecFile)?.markerInFlight;
-      if (pending) preLeaseMarkerQueries.set(lease, pending);
-    }
+    // A query launched before preflight succeeded may predate this sentinel.
+    const sampler = procfs ? linuxProcfsSamplers.get(markerEnvironmentVariable)
+      : posixSamplers.get(platform)?.get(dependencies.posixSamplerExecFile ?? dependencies.execFile ?? defaultExecFile);
+    if (sampler?.markerInFlight) preLeaseMarkerQueries.set(lease, sampler.markerInFlight);
     return lease;
   } catch (error) {
     await sentinel.stop();
@@ -195,26 +194,25 @@ export async function acquireProcessTreeInspectionLease(
 
 
 export function getPosixProcessSampler(state: ObservationState): PosixProcessSampler {
-  const { platform } = state;
+  const { platform, markerEnvironmentVariable } = state;
   const execFileImpl = state.dependencies.posixSamplerExecFile ?? state.dependencies.execFile ?? defaultExecFile;
   const procfs = state.dependencies.linuxProcessInspection === 'procfs';
-  const key = procfs ? state.lease! : execFileImpl;
-  let samplers = posixSamplers.get(platform);
-  if (!samplers) {
-    samplers = new WeakMap();
-    posixSamplers.set(platform, samplers);
-  }
-  const existing = samplers.get(key);
+  const existing = procfs ? linuxProcfsSamplers.get(markerEnvironmentVariable) : posixSamplers.get(platform)?.get(execFileImpl);
   if (existing) return existing;
   const sampler: PosixProcessSampler = {
     platform,
     execFile: execFileImpl,
-    ...(procfs ? { linuxMarker: { name: state.markerEnvironmentVariable, value: state.marker! } } : {}),
+    ...(procfs ? { linuxMarkerEnvironmentVariable: markerEnvironmentVariable } : {}),
     states: new Set(),
     identityCompletedAt: Number.NEGATIVE_INFINITY,
     markerCompletedAt: Number.NEGATIVE_INFINITY,
   };
-  samplers.set(key, sampler);
+  if (procfs) linuxProcfsSamplers.set(markerEnvironmentVariable, sampler);
+  else {
+    const samplers = posixSamplers.get(platform) ?? new WeakMap<object, PosixProcessSampler>();
+    samplers.set(execFileImpl, sampler);
+    posixSamplers.set(platform, samplers);
+  }
   return sampler;
 }
 
@@ -325,7 +323,10 @@ export function deliverSamplerIdentity(
       const { confirmed, completedAt, result, metadata } = await (confirmation ??= confirm());
       settleLinuxPsGroupDeparture(state, sample, confirmed, deadline, metadata, undefined, result, completedAt);
     };
-    const previous = identityInFlight === state.preFreshIdentityQuery || (identityFailure && state.initialProcfsMarkerDelivery)
+    // A failed query has no identities to attribute and must surface even
+    // while this subscriber is still waiting for its first marker table.
+    const previous = identityInFlight === state.preFreshIdentityQuery ||
+      (identityFailure && sampler.linuxMarkerEnvironmentVariable !== undefined)
       ? undefined : state.deferredSamplerDelivery ?? state.initialFreshMarkerRead ?? state.initialProcfsMarkerDelivery;
     const delivery = previous ? deferSamplerDelivery(state, previous, apply) : apply();
     deliveries.set(state, delivery);
@@ -334,13 +335,16 @@ export function deliverSamplerIdentity(
   return { byState: deliveries, shared };
 }
 
-export function deliverSamplerMarkers(sampler: PosixProcessSampler, stage: string): SamplerDeliveries {
+export function deliverSamplerMarkers(
+  sampler: PosixProcessSampler, stage: string, queriedMarkers?: ReadonlySet<string>,
+): SamplerDeliveries {
   const { markerInFlight, markerFailure, markerQuery } = sampler;
   const deliveries = new Map<ObservationState, Promise<void>>();
   const shared: Promise<void>[] = [];
   for (const state of sampler.states) {
     if (state.disposed || state.marker === undefined || state.finalSamplerQueries?.has(markerInFlight) === false ||
       (state.excludedInitialMarkerQuery !== undefined && state.excludedInitialMarkerQuery === markerInFlight)) continue;
+    if (sampler.linuxMarkerEnvironmentVariable !== undefined && !queriedMarkers?.has(state.marker)) continue;
     const snapshot = snapshotFromSampler(state, sampler);
     const apply = async () => {
       if (markerFailure) {
@@ -385,7 +389,8 @@ export function scanSamplerIdentity(
     return Promise.resolve();
   }
   const timeoutMs = posixCommandTimeout(sampler.platform);
-  const query: ProcessCommandPromise<MarkerOutput> = sampler.linuxMarker ? queryLinuxMarkers(timeoutMs, new Set())
+  const query: ProcessCommandPromise<MarkerOutput> = sampler.linuxMarkerEnvironmentVariable !== undefined
+    ? queryLinuxMarkers(timeoutMs, new Set())
     : readPosixIdentityTable(sampler.execFile, timeoutMs);
   sampler.identityDeliveries = query
     .then((result) => {
@@ -413,8 +418,18 @@ export function runMarkerScan(
   sampler: PosixProcessSampler,
 ): Promise<void> {
   const timeoutMs = posixCommandTimeout(sampler.platform);
-  const query: ProcessCommandPromise<MarkerOutput> = sampler.linuxMarker
-    ? queryLinuxMarkers(timeoutMs, new Set([sampler.linuxMarker.value]), sampler.linuxMarker.name)
+  const name = sampler.linuxMarkerEnvironmentVariable;
+  let markers: Set<string> | undefined;
+  if (name !== undefined) {
+    markers = new Set();
+    for (const state of sampler.states) {
+      if (!state.disposed && !state.finalSamplerQueries && state.marker) markers.add(state.marker);
+    }
+    if (!markers.size) return Promise.resolve();
+    sampler.markerInFlightMarkers = markers;
+  }
+  const query: ProcessCommandPromise<MarkerOutput> = markers
+    ? queryLinuxMarkers(timeoutMs, markers, name)
     : readPosixMarkerOutput(sampler.execFile, timeoutMs);
   sampler.markerDeliveries = query
     .then((result) => {
@@ -423,12 +438,13 @@ export function runMarkerScan(
       sampler.markerQuery = result.query;
       sampler.markerScan = result.output === null ? undefined : parsePosixMarkerScan(result.output);
       sampler.markerDelivering = true;
-      return deliverSamplerMarkers(sampler, 'observation');
+      return deliverSamplerMarkers(sampler, 'observation', markers);
     });
   sampler.markerInFlight = sampler.markerDeliveries
     .then(async deliveries => { await Promise.all(deliveries.shared); })
     .finally(() => {
       sampler.markerInFlight = undefined;
+      sampler.markerInFlightMarkers = undefined;
       sampler.markerDeliveries = undefined;
       sampler.markerDelivering = undefined;
       schedulePosixMarkerSampler(sampler);
@@ -497,6 +513,10 @@ export function stopObservingPosixState(state: ObservationState): void {
   if (!sampler) return;
   state.sampler = undefined;
   sampler.states.delete(state);
+  const name = sampler.linuxMarkerEnvironmentVariable;
+  if (name !== undefined && !sampler.states.size && linuxProcfsSamplers.get(name) === sampler) {
+    linuxProcfsSamplers.delete(name);
+  }
   schedulePosixSampler(sampler);
 }
 
@@ -504,7 +524,7 @@ export function stopObservingPosixState(state: ObservationState): void {
 export function observeInitialPosixMarkers(state: ObservationState, requireLookup: boolean): Promise<void> {
   const requestedAt = Date.now();
   const timeoutMs = posixCommandTimeout(state.platform);
-  return readObservationMarkerOutput(state, timeoutMs, true).then(async (result) => {
+  return readObservationMarkerOutput(state, timeoutMs).then(async (result) => {
     if (state.disposed) return;
     const metadata = {
       snapshotStartedAt: requestedAt,
@@ -587,9 +607,9 @@ export function createProcessTreeObservation(
   const beforeLease = lease && preLeaseMarkerQueries.get(lease);
   const markerGeneration = sampler.markerInFlight;
   if (periodic && marker !== undefined && markerGeneration &&
-    (markerGeneration === beforeLease || sampler.markerDelivering)) {
-    // An already delivered generation has fixed its recipients. A late
-    // subscriber needs its own first marker result, just like a new lease.
+    (markerGeneration === beforeLease || sampler.markerDelivering ||
+      (sampler.linuxMarkerEnvironmentVariable !== undefined && !sampler.markerInFlightMarkers?.has(marker)))) {
+    // A pending procfs query only looked for markers subscribed at launch.
     state.excludedInitialMarkerQuery = markerGeneration;
   }
   const lateIdentity = periodic && sampler.identityInFlight !== undefined && sampler.identityDelivering === true;
@@ -598,7 +618,7 @@ export function createProcessTreeObservation(
     sampler.states.add(state);
   }
   const identityQuery = marker === undefined || periodic ? scanSamplerIdentity(sampler, true) : undefined;
-  const waitForGroup = sampler.linuxMarker && dependencies.enforceCooperativeProcessGroup;
+  const waitForGroup = sampler.linuxMarkerEnvironmentVariable !== undefined && dependencies.enforceCooperativeProcessGroup;
   if (state.excludedInitialMarkerQuery) {
     if (!waitForGroup) state.preFreshIdentityQuery = sampler.identityInFlight;
     state.initialFreshMarkerRead = observeInitialPosixMarkers(state, true).finally(() => {
