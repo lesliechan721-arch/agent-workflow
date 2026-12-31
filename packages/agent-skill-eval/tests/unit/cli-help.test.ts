@@ -75,6 +75,21 @@ describe('CLI single-source per-command --help and strict option validation', ()
     expect(runText).toContain('run --help --json');
   });
 
+  it('advertises repeatable exact case keys on regrade without compare-only filters', () => {
+    const help = runHelp('regrade', '--help', '--json');
+    expect(help.exit).toBe(0);
+    const { options, usage, examples } = JSON.parse(help.stdout);
+    expect(options).toContainEqual(expect.objectContaining({
+      flag: '--case', arg: '<caseKey>', repeatable: true, description: expect.stringContaining('suiteId::caseId'),
+    }));
+    expect(usage.join(' ')).toContain('--case');
+    expect(examples.join(' ')).toMatch(/--case \S+::\S+/);
+    for (const flag of ['--tag', '--split']) {
+      expect(options).not.toContainEqual(expect.objectContaining({ flag }));
+      expect(runHelp('regrade', 'run', flag, 'bad', '--help').exit).toBe(2);
+    }
+  });
+
   it('returns scoped per-command help (not the global list) for every command and group', () => {
     const compare = runHelp('compare', '--help', '--json');
     expect(compare.exit, compare.stderr).toBe(0);

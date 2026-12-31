@@ -103,7 +103,9 @@ export async function preview(
   suites: EvalSuiteV1[],
   work: Work[],
   targets: Report['targets'],
-  options: GradeOptions & { noPricingFetch?: boolean; configLoaded?: Report['configLoaded'] },
+  options: GradeOptions & Pick<Report, 'regradeJobCount' | 'regradeScope'> & {
+    noPricingFetch?: boolean; configLoaded?: Report['configLoaded'];
+  },
   alignment: EvalWarning[],
   directory?: string,
   userSimulator?: Report['userSimulator'],
@@ -329,7 +331,8 @@ export async function preview(
   ].some((list) => list.length > 0);
   const maxEngineInvocations = maxSubjectTurns + maxCompactionCalls + maxJudgeCalls + maxUserSimulatorCalls;
   const hasMultiTurn = maxSubjectTurns > subjectTrials;
-  if (!cellIds.size && !options.resume) reasons.add('emptyMatrix');
+  // Pending cells exclude saved, failed and unscored trials, all of which still belong to the grade.
+  if (run ? !cellIds.size && !options.resume : options.regradeJobCount === 0) reasons.add('emptyMatrix');
   const autoAuthorizeLimit = run ? 10 : 20;
   if ((run ? maxEngineInvocations : maxJudgeCalls) > autoAuthorizeLimit)
     reasons.add('invocationLimitExceeded');
@@ -356,7 +359,7 @@ export async function preview(
       ? directory
         ? { outputDir: directory }
         : {}
-      : { runDir: directory, completedFrozenTrials }),
+      : { runDir: directory, completedFrozenTrials, regradeJobCount: options.regradeJobCount, regradeScope: options.regradeScope }),
     variants: (cellIds.size ? activeVariants : plan.variants).map(({ id, label }) => ({ id, label })),
     suites: suites.flatMap(({ suite: { id, title, targetSkill, targetTier }, cases }, i) =>
       cases.some((c) => selected.has(id + '::' + c.id))
@@ -446,7 +449,7 @@ export async function dryRunPlan(
 }
 
 export async function dryRunRegrade(root: string, options: GradeOptions & { configLoaded?: Report['configLoaded'] } = {}): Promise<Report> {
-  const { plan, suites, modified, aligned, saved } = await alignRegrade(root, options);
+  const { plan, suites, modified, aligned, saved, jobs, scope } = await alignRegrade(root, options);
   const warnings: EvalWarning[] = [];
   const work: Work[] = [];
   for (const { c, applicable, refs, missing } of aligned) {
@@ -486,7 +489,9 @@ export async function dryRunRegrade(root: string, options: GradeOptions & { conf
     }
     work.push({ c, cells: applicable, pendingByCell });
   }
-  return preview('regrade', plan, suites, work, [], await offlinePreviewOptions(options), warnings, path.resolve(root));
+  return preview('regrade', plan, suites, work, [], {
+    ...await offlinePreviewOptions(options), regradeJobCount: jobs.length, regradeScope: scope,
+  }, warnings, path.resolve(root));
 }
 
 export type ComparePreview = Report & Pick<AnonymousComparisonSummary,

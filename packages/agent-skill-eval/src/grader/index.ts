@@ -9,7 +9,7 @@ import type { ConfigOptions } from '../config/index.js';
 import { loadPricingCache, resolvePricingCachePath } from '../pricing/index.js';
 import { authIsolation } from '../drivers/auth.js';
 import { integer, resolveAcpPreset } from '../validate.js';
-import type { EvalAgentRef, EvalJudgeIdentity, EvalJudgingOptions, EvalWarning, JudgeRubricCheck } from '../types.js';
+import type { EvalAgentRef, EvalJudgeIdentity, EvalJudgingOptions, EvalWarning, JudgeRubricCheck, RegradeScope } from '../types.js';
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import type { TrialRef } from '../runner/trial.js';
 import { freezeExpected, restore, type Change } from '../runner/files.js';
@@ -33,6 +33,7 @@ import { normalizeLegacyUsage, summarize, summarizeCells, type Summary } from '.
 
 export interface GradeOptions extends EvalJudgingOptions, Pick<PlanOptions, 'userConfig'>, Pick<ConfigOptions, 'config' | 'noConfig'> {
   suite?: string[];
+  caseKeys?: readonly string[];
   gradeId?: string;
 }
 interface ResolvedJudge {
@@ -41,6 +42,7 @@ interface ResolvedJudge {
 }
 
 export interface Grade {
+  scope?: RegradeScope;
   warnings?: EvalWarning[];
   judgeOverride?: EvalJudgeIdentity;
   resolvedJudges: readonly ResolvedJudge[];
@@ -288,6 +290,18 @@ async function gradeTrial(
     row.checks.some(check => check.code === 'processCleanupUnconfirmed'));
 }
 
+function regradeCases(baseCases: ResolvedCase[], keys?: readonly string[]): ResolvedCase[] {
+  if (keys === undefined) return baseCases;
+  const available = new Set(baseCases.map(c => c.caseKey));
+  const requested = new Set(keys);
+  const invalid = [...requested].filter(key => !/^[^:]+::[^:]+$/u.test(key) || !available.has(key));
+  if (!requested.size || invalid.length)
+    throw new EvalError('invalidArguments',
+      'Use full suiteId::caseId keys matching the frozen plan filter. Invalid or unmatched --case keys: ' +
+      JSON.stringify(invalid), 2);
+  return baseCases.filter(c => requested.has(c.caseKey));
+}
+
 export async function alignRegrade(runDir: string, opts: GradeOptions) {
   const root = await argumentPath(runDir, 'run directory', 'directory');
   const gradeId = segment(opts.resume ?? opts.gradeId ?? 'grade-' + Date.now());
@@ -301,7 +315,8 @@ export async function alignRegrade(runDir: string, opts: GradeOptions) {
   }
   const suites = opts.suite ? await loadSuites(opts.suite, plan.timeoutMs) : original;
   const old = new Map(selectedCases(original, plan.filter).map((c) => [c.caseKey, c] as const));
-  const cases = selectedCases(suites, plan.filter);
+  const baseCases = selectedCases(suites, plan.filter);
+  const cases = regradeCases(baseCases, opts.caseKeys);
   const modified = new Set(
     cases
       .filter((c) => old.has(c.caseKey) && old.get(c.caseKey)!.caseExecutionDigest !== c.caseExecutionDigest)
@@ -323,7 +338,20 @@ export async function alignRegrade(runDir: string, opts: GradeOptions) {
       : refs.map(ref => ({ c, cellId: ref.cellId, ref })));
   const dir = await safePath(root, 'grades/' + gradeId);
   const saved = new Map<TrialRef | number, GradedTrial>();
-  const result = { root, gradeId, dir, plan, suites, cases, modified, aligned, jobs, saved };
+  let scope: RegradeScope | undefined;
+  if (opts.caseKeys !== undefined || opts.suite) {
+    // A selected case may have no applicable trial. Count coverage separately from selection and additions.
+    const totalRunCaseCount = new Set(index.map(ref => ref.caseKey)).size;
+    const coveredRunCaseCount = aligned.filter(row => row.refs.length).length;
+    const addedCaseCount = aligned.filter(row => row.missing && row.applicable.length).length;
+    const subset = coveredRunCaseCount < totalRunCaseCount;
+    if (opts.caseKeys !== undefined || subset || addedCaseCount) scope = {
+      kind: addedCaseCount ? 'updated' : subset ? 'subset' : 'full',
+      selectedCaseKeys: cases.map(c => c.caseKey), selectedCaseCount: cases.length,
+      coveredRunCaseCount, totalRunCaseCount, addedCaseCount,
+    };
+  }
+  const result = { root, gradeId, dir, plan, suites, cases, modified, aligned, jobs, saved, scope };
   if (opts.resume) {
     await verifySnapshot(dir, 'grade.snapshot.json', await gradeSnapshot(result, opts));
     const previous = await optionalJson<Grade>(dir, 'grade.json');
@@ -369,6 +397,7 @@ async function gradeSnapshot(work: Awaited<ReturnType<typeof alignRegrade>>, opt
   return {
     total: jobs.length, gradeId: work.gradeId, plan: digest(plan),
     suite: digest(work.suites), override: !!opts.suite,
+    ...(opts.caseKeys !== undefined && { caseKeys: cases.map(c => c.caseKey) }),
     trials: digest(jobs.map(job => [job.c.caseKey, job.cellId, job.ref ?? null])),
     judges: await judgeBindings(cases, plan, opts.judge, active),
     allowPartial: !!opts.allowPartial, strictIsolation: !!opts.strictIsolation,
@@ -384,6 +413,7 @@ export function sameExecution(previous: TrialMeta | undefined, current: TrialMet
 export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<Grade> {
   const work = await alignRegrade(runDir, opts);
   const { root, gradeId, dir, plan, suites, cases, modified, jobs } = work;
+  if (!jobs.length) throw new EvalError('emptyMatrix', 'No trials match the regrade selection.', 2);
   const concurrency = opts.concurrency ?? plan.concurrency ?? 1;
   integer()(concurrency);
   if (modified.size && !opts.allowPartial)
@@ -455,6 +485,7 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
       judges.set(JSON.stringify(resolved), resolved);
     }
     const grading = {
+      ...(work.scope && { scope: work.scope }),
       ...(differ && { warnings: [differentJudgesWarning] }),
       ...(opts.judge ? { judgeOverride: judgeIdentity(opts.judge, redact) } : {}),
       resolvedJudges: [...judges.values()],

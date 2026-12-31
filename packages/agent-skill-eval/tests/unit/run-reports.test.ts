@@ -1,10 +1,56 @@
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
-import { runPlan, regrade, loadGrade, terminalTable } from '../../src/index.js';
+import { runPlan, regrade, dryRunRegrade, loadGrade, terminalTable } from '../../src/index.js';
 import { gradeFlips } from '../../src/report/index.js';
 import * as runtime from '@lesliechan721/aw-process-runtime';
-import { temp, plan, fake, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
+import { bin, temp, plan, fake, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
+
+it('discloses a suite-only regrade subset in previews, persisted grades and terminal comparisons', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const one = { id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] };
+  await localRun(cwd, [one, { ...one, id: 'two' }]);
+  await write(cwd, 'updated.json', { ...suiteDoc, cases: [one] });
+  const suite = [path.join(cwd, 'updated.json')];
+  const scope = { kind: 'subset', selectedCaseKeys: ['demo::one'], selectedCaseCount: 1, totalRunCaseCount: 2 };
+  expect(await dryRunRegrade(root, { suite })).toMatchObject({ regradeScope: scope, humanSummary: expect.stringContaining('1/2 题') });
+  for (const args of [['regrade', 'run', '--suite', 'updated.json', '--grade-id', 'part'], ['report', 'run', '--grade', 'part']]) {
+    const text = spawnSync(process.execPath, [bin, ...args, '--compare-grade', 'v1'], { cwd, encoding: 'utf8' });
+    expect(text.status, text.stdout).toBe(0);
+    expect(text.stdout).toMatch(/仅覆盖 1\/2 题.*全量 ITT/);
+    expect(text.stdout).toMatch(/试验范围不一致.*共有 1.*仅基线 1.*仅当前 0.*通过率/);
+  }
+  expect(await loadGrade(root, 'part')).toMatchObject({ scope });
+  await write(cwd, 'updated.json', { ...suiteDoc, cases: [one, { ...one, id: 'two', applicableVariants: ['elsewhere'] }] });
+  const narrowed = await regrade(root, { suite, gradeId: 'narrowed' });
+  expect(narrowed.scope).toMatchObject({ kind: 'subset', coveredRunCaseCount: 1, totalRunCaseCount: 2 });
+  expect(terminalTable(narrowed)).toMatch(/仅覆盖 1\/2 题/);
+});
+
+it('reconciles equal-sized grades by trial identity, including added cases without attempts', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const one = { id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] };
+  await localRun(cwd, [one, { ...one, id: 'two' }]);
+  await write(cwd, 'updated.json', { ...suiteDoc, cases: [one, { ...one, id: 'new' }] });
+  const current = await regrade(root, { suite: [path.join(cwd, 'updated.json')], gradeId: 'changed' });
+  expect(current.scope).toMatchObject({ kind: 'updated', coveredRunCaseCount: 1, totalRunCaseCount: 2, addedCaseCount: 1 });
+  expect(current.trials[1]).toMatchObject({ attempt: null, status: 'unscored' });
+  const report = (base: string) => invoke(cwd, 'report', 'run', '--grade', 'changed', '--compare-grade', base).data;
+  expect(report('v1')).toMatchObject({
+    comparisonScope: { sharedTrials: 1, onlyInBaseTrials: 1, onlyInCurrentTrials: 1, scopeMismatch: true },
+    warnings: expect.arrayContaining([expect.objectContaining({ code: 'gradeScopeMismatch', severity: 'warn' })]),
+    flips: [], summary: { plannedCount: 2, ittPassRate: 0.5, validPassRate: 1 },
+    compareGrade: { summary: { plannedCount: 2, ittPassRate: 1 } },
+  });
+  const same = report('changed');
+  expect(same).toMatchObject({
+    comparisonScope: { sharedTrials: 2, onlyInBaseTrials: 0, onlyInCurrentTrials: 0, scopeMismatch: false }, flips: [],
+  });
+  expect(same.warnings ?? []).not.toContainEqual(expect.objectContaining({ code: 'gradeScopeMismatch' }));
+});
 
 it('loads grades-only archives and backfills old grades only from usable snapshots', async () => {
   const root = await temp();

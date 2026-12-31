@@ -520,6 +520,22 @@ export interface EvalUserConfigV1 {
     >
   >;
 }
+export interface RegradeScope {
+  readonly kind: 'subset' | 'full' | 'updated';
+  readonly selectedCaseKeys: readonly string[];
+  readonly selectedCaseCount: number;
+  readonly coveredRunCaseCount: number;
+  readonly addedCaseCount: number;
+  readonly totalRunCaseCount: number;
+}
+
+export interface GradeComparisonScope {
+  readonly sharedTrials: number;
+  readonly onlyInBaseTrials: number;
+  readonly onlyInCurrentTrials: number;
+  readonly scopeMismatch: boolean;
+}
+
 export interface GradeComparisonFlip {
   readonly caseKey: string;
   readonly caseTitle?: string;
@@ -562,6 +578,7 @@ export interface EvalWarning {
     | 'hostIsolationConflict'
     | 'invalidArguments'
     | 'compareUnmatchedCases'
+    | 'gradeScopeMismatch'
     | 'compareSimulatorMismatch'
     | 'compareTrajectoryLeakRisk'
     | 'emptyMatrix'
@@ -609,6 +626,8 @@ export interface EvalDryRunReportV1 {
   readonly defaultOutputRoot?: string;
   readonly autoAuthorizeLimit: number;
   readonly completedFrozenTrials?: number;
+  readonly regradeScope?: RegradeScope;
+  readonly regradeJobCount?: number;
   readonly runDir?: string;
   readonly targetResolutionSource?: TargetResolutionSource;
   readonly resolvedTargetTier?: EvalTier;

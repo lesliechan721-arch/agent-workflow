@@ -127,7 +127,7 @@ async function inspectSimulator(
   return { configOrigin, agent, judgeSafety, isolation: level, blocked };
 }
 
-export type RunOptions = Omit<GradeOptions, 'suite' | 'concurrency'> & PlanOptions & { noPricingFetch?: boolean; pricingSource?: string; onOutputDir?: (dir: string) => void };
+export type RunOptions = Omit<GradeOptions, 'suite' | 'concurrency' | 'caseKeys'> & PlanOptions & { noPricingFetch?: boolean; pricingSource?: string; onOutputDir?: (dir: string) => void };
 
 export async function prepareRun(file: PlanInput, options: RunOptions) {
   const { plan, suites, cases, warnings, targetOrigins, targetJudgeOrigins, defaultJudgeOrigin, simulatorOrigin } = await preparePlan(file, {
@@ -257,7 +257,7 @@ export async function remainingTrials(
   const { plan, cases } = work;
   const gradeId = options.gradeId ?? 'v1';
   const gradeOptions: GradeOptions = {
-    ...options, judge: plan.grader?.judgeOverride, gradeId,
+    ...options, caseKeys: undefined, judge: plan.grader?.judgeOverride, gradeId,
     resume: options.resume && await optionalJson(root, 'grades/' + gradeId + '/grade.snapshot.json') ? gradeId : undefined,
   };
   const grade = gradeOptions.resume ? await alignRegrade(root, gradeOptions) : undefined;

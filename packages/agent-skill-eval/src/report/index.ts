@@ -8,7 +8,7 @@ import { optionalJson } from '../runner/progress.js';
 import type { ResolvedSuite } from '../suite/index.js';
 import { assertAnonymous, type Comparison, type RevealMap } from '../compare/index.js';
 import type {
-  GradeComparisonFlip, AnonymousComparisonPair, AnonymousComparisonSummary, BlindComparisonReport, ComparisonItem,
+  GradeComparisonFlip, GradeComparisonScope, EvalWarning, AnonymousComparisonPair, AnonymousComparisonSummary, BlindComparisonReport, ComparisonItem,
   CompareBreakdownDimension, CompareBreakdownRow, RevealedSide,
 } from '../types.js';
 import { bool, content, integer, isRecord, list, nonNegativeNumber, one, shape, string, unique } from '../validate.js';
@@ -45,8 +45,22 @@ function ownLabel(labels: Grade['cellLabels'], id: string): string | undefined {
 }
 
 export function gradeFlips(base: Grade, current: Grade): GradeComparisonFlip[] {
+  return compareGrades(base, current).flips;
+}
+
+export function compareGrades(base: Grade, current: Grade): Grade & {
+  compareGrade: Grade; flips: GradeComparisonFlip[]; comparisonScope: GradeComparisonScope;
+} {
   const key = ({ caseKey, cellId, attempt }: Grade['trials'][number]) => JSON.stringify([caseKey, cellId, attempt]);
   const before = new Map(base.trials.map(row => [key(row), row]));
+  const after = new Set(current.trials.map(key));
+  let sharedTrials = 0;
+  for (const id of after) if (before.has(id)) sharedTrials++;
+  const onlyInBaseTrials = before.size - sharedTrials;
+  const onlyInCurrentTrials = after.size - sharedTrials;
+  const comparisonScope: GradeComparisonScope = {
+    sharedTrials, onlyInBaseTrials, onlyInCurrentTrials, scopeMismatch: !!(onlyInBaseTrials || onlyInCurrentTrials),
+  };
   const titles = caseTitles(base, current);
   const flips: GradeComparisonFlip[] = [];
   for (const row of current.trials) {
@@ -67,7 +81,15 @@ export function gradeFlips(base: Grade, current: Grade): GradeComparisonFlip[] {
       ...(cellLabel && { cellLabel }), ...(caseTitle && { caseTitle }),
     });
   }
-  return flips;
+  const warning: EvalWarning = {
+    code: 'gradeScopeMismatch', scope: 'compare', severity: 'warn',
+    message: `两版试验范围不一致，共有 ${sharedTrials} 条，仅基线 ${onlyInBaseTrials} 条，仅当前 ${onlyInCurrentTrials} 条。` +
+      '请勿直接比较两版总体通过率来判断升降。',
+  };
+  return {
+    ...current, compareGrade: base, flips, comparisonScope,
+    ...(comparisonScope.scopeMismatch && { warnings: [...(current.warnings ?? []), warning] }),
+  };
 }
 
 type RevealableReport = Omit<BlindComparisonReport, 'blindOnly'> & { blindOnly: false };
@@ -317,6 +339,13 @@ export function terminalTable(grade: Grade): string {
       'pass@' + grade.summary.k, 'pass^' + grade.summary.k, '有效题', '短路', '未评分', '错误', '中位耗时', '隔离',
       ...(costs ? ['现金(USD)', '等价估算(USD)'] : [])].join('\t'),
   ];
+  if (grade.scope) {
+    const { kind, coveredRunCaseCount, totalRunCaseCount, addedCaseCount } = grade.scope;
+    const coverage = coveredRunCaseCount + '/' + totalRunCaseCount + ' 题';
+    const added = addedCaseCount ? '，另含 ' + addedCaseCount + ' 道新增题' : '';
+    lines.unshift(terminalField(kind === 'full' ? '定向重评覆盖 ' + coverage :
+      '本评分仅覆盖 ' + coverage + added + '，不可视作整次运行的全量 ITT。'));
+  }
   const pct = (value: number | null) => (value == null ? '—' : (100 * value).toFixed(1) + '%');
   const rate = (value: number | null, count: number, total: number) =>
     total == null ? '—' : pct(value) + ' (' + count + '/' + total + ')';

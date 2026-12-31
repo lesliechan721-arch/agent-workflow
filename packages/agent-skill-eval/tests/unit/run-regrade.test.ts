@@ -1,13 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { expect, it, vi } from 'vitest';
+import { expect, expectTypeOf, it, vi } from 'vitest';
 import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import * as processes from '../../src/drivers/process.js';
 import * as judges from '../../src/grader/judge.js';
 import { environmentRedactor } from '../../src/runner/environment.js';
-import { runPlan, regrade, dryRunPlan, dryRunRegrade, loadGrade, terminalTable, type GradedTrial } from '../../src/index.js';
-import { temp, bin, plan, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
+import { runPlan, regrade, dryRunPlan, dryRunRegrade, loadGrade, terminalTable, type GradedTrial, type RunOptions } from '../../src/index.js';
+import { temp, aw, bin, plan, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
 const preparedFile = { id: 'file', kind: 'file-exact', path: 'prepared', expectedContent: 'ready' };
 const frozenCommand = { id: 'frozen', kind: 'command', command: ['git', 'branch', '--show-current'],
@@ -444,6 +444,146 @@ it('short circuits required failures, freezes early stop and never starts the ju
     expect(result.data.trials[0].checks.at(-1)).not.toHaveProperty('resolvedJudge');
   }
   await expect(fs.access(path.join(cwd, 'judge'))).rejects.toThrow();
+});
+
+const cleanCase = { id: 'one', prompt: 'go', checks: [{ id: 'ok', kind: 'file-diff-scope', unchanged: true }] };
+
+it('selects exact regrade keys across suites in suite order and never restricts the initial grade', async () => {
+  expectTypeOf<RunOptions>().not.toHaveProperty('caseKeys');
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  await write(cwd, 'other.json', { ...suiteDoc, suite: { id: 'other' }, cases: [cleanCase] });
+  await write(cwd, 'external/s.json', { ...suiteDoc, cases: [cleanCase, { ...cleanCase, id: 'two' }] });
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'local'), trials: 1, suite: ['external/s.json', 'other.json'],
+    variants: [{ id: 'plain', subject: { kind: 'none' } }],
+  });
+  const options = { noPricingFetch: true, caseKeys: ['demo::one'] };
+  const first = await runPlan(path.join(cwd, 'plan.json'), root, options);
+  expect(first.trials).toHaveLength(3);
+  const args = ['regrade', 'run', '--case', 'other::one, demo::two', '--case', 'demo::two'];
+  const preview = spawnSync(process.execPath, [aw, 'dev', 'eval', ...args, '--dry-run', '--json'], { cwd, encoding: 'utf8' });
+  expect(preview.status, preview.stdout + preview.stderr).toBe(0);
+  expect(JSON.parse(preview.stdout)).toMatchObject({ selectedCaseCount: 2, completedFrozenTrials: 2 });
+  const result = invoke(cwd, ...args);
+  expect(result.exit, result.output).toBe(0);
+  expect(result.data.trials).toMatchObject([{ caseKey: 'demo::two' }, { caseKey: 'other::one' }]);
+});
+
+it('rejects the entire regrade selection for any invalid, unknown or excluded key', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  await localRun(cwd, [{ ...cleanCase, tags: ['keep'] }, { ...cleanCase, id: 'skip' }], { filter: { tags: ['keep'] } });
+  for (const key of ['', '   ', 'one', 'demo::', '::one', 'demo::one::extra', 'demo::typo', 'demo::skip']) {
+    const caseKeys = ['demo::one', key];
+    for (const run of [regrade, dryRunRegrade])
+      await expect(run(root, { caseKeys })).rejects.toMatchObject({
+        code: 'invalidArguments', exit: 2, message: expect.stringContaining('suiteId::caseId'),
+      });
+  }
+  await expect(regrade(root, { caseKeys: [] })).rejects.toMatchObject({ code: 'invalidArguments', exit: 2 });
+  for (const args of [[''], ['demo::one,,demo::one'], ['demo::one', '--case', 'demo::typo', '--dry-run']]) {
+    const result = invoke(cwd, 'regrade', 'run', '--case', ...args);
+    expect(result).toMatchObject({ exit: 2, data: { code: 'invalidArguments', message: expect.stringContaining('suiteId::caseId') } });
+    if (args.includes('--dry-run')) expect(result.data.message).toContain('demo::typo');
+  }
+  expect(await fs.readdir(path.join(root, 'grades'))).toEqual(['v1']);
+});
+
+it('limits execution drift and partial grades to selected regrade cases', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const other = { ...cleanCase, id: 'two' };
+  await localRun(cwd, [cleanCase, other]);
+  await write(cwd, 'updated.json', { ...suiteDoc, cases: [cleanCase, { ...other, prompt: 'edited' }] });
+  const suite = [path.join(cwd, 'updated.json')];
+  const selected = { suite, caseKeys: ['demo::one'] };
+  const preview = await dryRunRegrade(root, selected);
+  expect(preview.blockingReasons).toEqual([]);
+  expect(preview.estimatedCalls.maxJudgeCalls).toBe(0);
+  expect((await regrade(root, selected)).trials).toMatchObject([{ caseKey: 'demo::one', status: 'passed' }]);
+  const changed = { suite, caseKeys: ['demo::two'] };
+  expect((await dryRunRegrade(root, changed)).blockingReasons).toContain('caseExecutionModified');
+  await expect(regrade(root, changed)).rejects.toMatchObject({ code: 'caseExecutionModified' });
+  const partial = { ...changed, allowPartial: true };
+  expect((await dryRunRegrade(root, partial)).blockingReasons).toEqual(['allowPartial']);
+  expect((await regrade(root, partial)).trials).toMatchObject([{ status: 'unscored', code: 'caseExecutionModified' }]);
+});
+
+it('blocks an empty regrade matrix even when the key exists in the updated suite', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  await localRun(cwd, [cleanCase]);
+  await write(cwd, 'updated.json', { ...suiteDoc, cases: [{ ...cleanCase, applicableVariants: ['elsewhere'] }] });
+  const options = { suite: [path.join(cwd, 'updated.json')], caseKeys: ['demo::one'] };
+  expect(await dryRunRegrade(root, options)).toMatchObject({
+    regradeJobCount: 0, blockingReasons: expect.arrayContaining(['emptyMatrix']), canAutoAuthorizeForExplicitUserRequest: false,
+  });
+  await expect(regrade(root, options)).rejects.toMatchObject({ code: 'emptyMatrix', exit: 2 });
+  expect(await fs.readdir(path.join(root, 'grades'))).toEqual(['v1']);
+});
+
+it('budgets only targeted regrade calls and keeps a six-trial grade distinct from its 26-trial baseline', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const cases = Array.from({ length: 13 }, (_, index) => ({
+    id: 'q' + index, prompt: 'go', checks: [{
+      id: 'score', kind: 'judge-rubric', criterion: 'quality', evidence: ['final-output'],
+      scale: 'score-5', passThreshold: index < 3 ? 1 : 4,
+    }],
+  }));
+  const grader = { ...fixturePlan(cwd).grader, allowUnrestrictedJudge: true };
+  const base = await localRun(cwd, cases, { trials: 2, grader });
+  expect(base.summary).toMatchObject({ plannedCount: 26, passed: 6, failed: 20 });
+  const calls = async () => (await fs.readFile(path.join(cwd, 'judge'), 'utf8'))
+    .trim().split('\n').filter(line => JSON.parse(line).method === 'session/prompt').length;
+  expect(await calls()).toBe(26);
+  const full = await dryRunRegrade(root);
+  expect(full.estimatedCalls.maxJudgeCalls).toBe(26);
+  expect(full.blockingReasons).toContain('invocationLimitExceeded');
+  const ten = cases.slice(0, 10).map(c => 'demo::' + c.id);
+  const limit = await dryRunRegrade(root, { caseKeys: ten });
+  expect(limit.estimatedCalls.maxJudgeCalls).toBe(20);
+  expect(limit.blockingReasons).not.toContain('invocationLimitExceeded');
+  const over = await dryRunRegrade(root, { caseKeys: [...ten, 'demo::q10'] });
+  expect(over.blockingReasons).toContain('invocationLimitExceeded');
+  const caseKeys = ['demo::q0', 'demo::q1', 'demo::q2'];
+  const scope = { kind: 'subset', selectedCaseKeys: caseKeys, selectedCaseCount: 3, totalRunCaseCount: 13 };
+  const preview = await dryRunRegrade(root, { caseKeys });
+  expect(preview).toMatchObject({
+    regradeScope: scope, selectedCaseCount: 3, completedFrozenTrials: 6, regradeJobCount: 6,
+    estimatedCalls: { maxJudgeCalls: 6, maxEngineInvocations: 6, subjectTrials: 0 },
+  });
+  expect(preview.blockingReasons).not.toContain('invocationLimitExceeded');
+  expect(preview.humanSummary).toMatch(/定向重评 3\/13 题.*复用 6 条.*不重跑/);
+  const current = invoke(cwd, 'regrade', 'run', '--case', caseKeys.join(','), '--grade-id', 'part', '--compare-grade', 'v1');
+  expect(current.exit, current.output).toBe(0);
+  expect(await calls()).toBe(32);
+  expect(current.data).toMatchObject({
+    scope, summary: { plannedCount: 6, ittPassRate: 1, validPassRate: 1, passAtK: 1, unscoredCount: 0 },
+    compareGrade: { summary: { plannedCount: 26, ittPassRate: 6 / 26, validPassRate: 6 / 26, passAtK: 3 / 13 } },
+    flips: [], comparisonScope: { sharedTrials: 6, onlyInBaseTrials: 20, onlyInCurrentTrials: 0, scopeMismatch: true },
+    warnings: expect.arrayContaining([expect.objectContaining({ code: 'gradeScopeMismatch' })]),
+  });
+  expect(current.data.compareGrade.trials).toHaveLength(26);
+  expect(current.data.trials).toHaveLength(6);
+  expect(await loadGrade(root, 'part')).toMatchObject({ scope });
+  expect(JSON.parse(await fs.readFile(path.join(root, 'grades/part/summary.json'), 'utf8'))).toMatchObject({ scope });
+  const resume = { resume: 'part', caseKeys };
+  const done = await dryRunRegrade(root, resume);
+  expect(done.regradeJobCount).toBe(6);
+  expect(done.estimatedCalls.maxJudgeCalls).toBe(0);
+  expect(done.blockingReasons).not.toContain('emptyMatrix');
+  expect((await regrade(root, resume)).trials).toHaveLength(6);
+  expect(await calls()).toBe(32);
+  const double = { ...cases[0], checks: [...cases[0].checks, { ...cases[0].checks[0], id: 'second' }] };
+  await write(cwd, 'updated.json', { ...suiteDoc, cases: [double, cases[1]] });
+  const two = { suite: [path.join(cwd, 'updated.json')], caseKeys: ['demo::q0'] };
+  expect(await dryRunRegrade(root, two)).toMatchObject({
+    completedFrozenTrials: 2, regradeJobCount: 2, estimatedCalls: { maxJudgeCalls: 4 },
+  });
+  expect((await regrade(root, two)).trials).toHaveLength(2);
+  expect(await calls()).toBe(36);
 });
 
 it('applies the original plan filter to both sides of a suite update', async () => {

@@ -47,7 +47,7 @@ export const CLI_OPTIONS = {
   concurrency: { type: 'string', arg: '<n>', description: 'Positive integer worker concurrency for grading or blind comparison' },
   'compare-id': { type: 'string', arg: '<id>', description: 'Comparison ID for single-run compare (default: c1)' },
   cells: { type: 'string', arg: '<cellA,cellB>', description: 'Two comma-separated cell IDs for single-run compare' },
-  case: { type: 'string', multiple: true, arg: '<caseKey>', description: 'Filter compare pairs by suiteId::caseId (also accepts comma-separated values)' },
+  case: { type: 'string', multiple: true, arg: '<caseKey>', description: 'Filter regrade trials or compare pairs by suiteId::caseId (also accepts comma-separated values)' },
   tag: { type: 'string', multiple: true, arg: '<tag>', description: 'Filter compare pairs by case tag (also accepts comma-separated values)' },
   split: { type: 'string', multiple: true, arg: '<split>', description: 'Filter compare pairs by split (also accepts comma-separated values)' },
   'cell-a': { type: 'string', arg: '<id>', description: 'Cell ID from <run-dir-a> for cross-run compare' },
@@ -419,7 +419,7 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = Object.freeze({
   regrade: {
     id: 'regrade',
     summary: 'Re-score frozen trials in <run-dir> without re-running subject models.',
-    usage: ['regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--compare-grade <base-id>] [--judge <spec-or-preset>] [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--config FILE | --no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--dry-run] [--json]'],
+    usage: ['regrade <run-dir> [--suite <updated.json>...] [--case <caseKey>...] [--grade-id <id>] [--compare-grade <base-id>] [--judge <spec-or-preset>] [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--config FILE | --no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--dry-run] [--json]'],
     acceptsPositionals: true,
     options: [
       'resume',
@@ -427,6 +427,7 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = Object.freeze({
       'concurrency',
       'strict-isolation',
       { name: 'suite', repeatable: true },
+      { name: 'case', repeatable: true },
       'grade-id',
       'judge',
       'config',
@@ -438,10 +439,12 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = Object.freeze({
       'json',
     ],
     notes: [
-      'Outputs a new grade under <run-dir>/grades/<gradeId>/; pass --compare-grade <base-id> to get trial-level flips[].',
+      'Outputs a new grade under <run-dir>/grades/<gradeId>/. Use --compare-grade for trial-level flips[] and comparisonScope.',
+      'Every --case key must match after the frozen plan filter. Repeat the same selection on --resume. Subset metrics cover selected trials only.',
       'Never reads host defaultJudge implicitly; uses --judge > check.judge > frozen targets[].judge > frozen grader.defaultJudge.',
     ],
     examples: [
+      'regrade /path/to/run-dir --case demo::one --case demo::two --dry-run --json',
       'regrade /path/to/run-dir --judge codex:gpt-6.3-astra@high --compare-grade v1 --dry-run --json',
       'regrade /path/to/run-dir --suite updated-suite.json --grade-id v2 --compare-grade v1 --dry-run --json',
     ],

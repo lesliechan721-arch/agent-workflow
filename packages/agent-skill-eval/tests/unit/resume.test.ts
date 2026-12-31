@@ -269,6 +269,34 @@ it('binds the configured judge route in run and grade snapshots without publishi
   }
 });
 
+it('binds explicit regrade selections even when the selected jobs equal the full historical grade', async () => {
+  const { root, file } = await setup(['go', 'go', 'go']);
+  await engine.runPlan(file, root, { noConfig: true });
+  const snapshot = async (id: string) =>
+    JSON.parse(await fs.readFile(path.join(root, 'grades', id, 'grade.snapshot.json'), 'utf8'));
+  expect(await snapshot('v1')).not.toHaveProperty('caseKeys');
+  const all = ['demo::c0', 'demo::c1', 'demo::c2'];
+  const subset = all.slice(0, 2);
+  const mismatch = { code: 'resumeConfigMismatch', exit: 2 };
+  await engine.regrade(root, { resume: 'v1' });
+  for (const run of [engine.dryRunRegrade, engine.regrade]) {
+    await expect(run(root, { resume: 'v1', caseKeys: all })).rejects.toMatchObject(mismatch);
+  }
+  await engine.regrade(root, { gradeId: 'full', caseKeys: all });
+  await expect(engine.regrade(root, { resume: 'full' })).rejects.toMatchObject(mismatch);
+  await engine.regrade(root, { gradeId: 'part', caseKeys: [all[1], all[0], all[1]] });
+  expect((await snapshot('part')).caseKeys).toEqual(subset);
+  for (const caseKeys of [undefined, all, [all[0]]]) {
+    for (const run of [engine.dryRunRegrade, engine.regrade])
+      await expect(run(root, { resume: 'part', caseKeys })).rejects.toMatchObject(mismatch);
+  }
+  const resume = { resume: 'part', caseKeys: subset };
+  expect(await engine.dryRunRegrade(root, resume)).toMatchObject({
+    completedFrozenTrials: 0, estimatedCalls: { maxJudgeCalls: 0 }, blockingReasons: [],
+  });
+  expect((await engine.regrade(root, resume)).trials).toHaveLength(2);
+});
+
 it('resumes grades without rewriting completed checks and rejects changed judge settings', async () => {
   const { cwd, root, file } = await setup(['go', 'go']);
   await engine.runPlan(file, root, { noConfig: true });

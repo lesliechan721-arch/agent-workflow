@@ -20,7 +20,7 @@ import { canonicalizeExistingAncestor, cleanEvalRuns } from './runner/cache-path
 import { runPlan } from './runner/index.js';
 import { environmentRedactor, scrub } from './runner/environment.js';
 import { regrade, type Grade } from './grader/index.js';
-import { buildBreakdownReport, parseBreakdownDims, buildComparisonReport, gradeFlips, loadGrade, readRunComparison, runComparisonDirectory, terminalTable } from './report/index.js';
+import { buildBreakdownReport, parseBreakdownDims, buildComparisonReport, compareGrades, loadGrade, readRunComparison, runComparisonDirectory, terminalTable } from './report/index.js';
 import {
   formatHelpText,
   helpPointer,
@@ -416,8 +416,8 @@ async function main(onOutputDir: (dir: string) => void) {
     (v.config !== undefined || (v.judge !== undefined && !v.judge.includes(':')))
     ? await loadUserConfig(configOptions) : undefined;
   const offlineLoaded = offlineConfig && { source: offlineConfig.source, exists: offlineConfig.exists };
+  const values = (args: string[]) => args.flatMap(arg => arg.split(',').map(item => item.trim()));
   if (cmd === 'compare') {
-    const values = (args: string[]) => args.flatMap(arg => arg.split(',').map(item => item.trim()));
     const options = {
       ...configOptions,
       filter: {
@@ -507,6 +507,7 @@ async function main(onOutputDir: (dir: string) => void) {
       const judge = v.judge === undefined ? undefined : resolveJudgeSpecOrPreset(v.judge, offlineConfig?.config);
       const gradeOptions = {
         ...opts, ...configOptions, concurrency, judge, suite: v.suite?.concat(args), allowPartial: v['allow-partial'],
+        caseKeys: v.case && values(v.case),
         userConfig: v.config ? offlineConfig?.config : undefined,
       };
       if (v['dry-run']) {
@@ -516,13 +517,13 @@ async function main(onOutputDir: (dir: string) => void) {
       grade = await regrade(root, gradeOptions);
     } else grade = v.grade === undefined ? await defaultGrade(root) : await loadGrade(root, v.grade);
   } else throw new EvalError('invalidArguments', 'Use --help to list commands.', 2);
-  const comparison = compareGrade ? { compareGrade, flips: gradeFlips(compareGrade, grade) } : {};
+  const report = compareGrade ? compareGrades(compareGrade, grade) : grade;
   if (v.compare !== undefined) {
     const { comparisons } = await readRunComparison(sub, v.compare, false);
-    if (v.json) return { ...grade, ...comparison, comparisons };
+    if (v.json) return { ...report, comparisons };
   }
-  if (v.json) return { ...grade, ...comparison };
-  return (compareGrade ? [grade, compareGrade] : [grade]).flatMap(item => [
+  if (v.json) return report;
+  return (compareGrade ? [report, compareGrade] : [report]).flatMap(item => [
     ...(compareGrade ? [item.gradeId] : []), terminalTable(item), ...(item.warnings ?? []).map(w => w.message),
     ...(grade.outputDir ? [grade.outputDir] : []),
   ]).join('\n');

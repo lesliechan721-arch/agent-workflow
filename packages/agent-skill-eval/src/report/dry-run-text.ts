@@ -191,10 +191,15 @@ export function dryRunText(report: Preview): string {
   const judges = compact(report.judges.flatMap(j => j.agent ? [model(j.agent, j.effectiveEndpoint)] : []));
   const targets = compact(report.targets.map(t => model(t.agent, t.effectiveEndpoint)));
   const compare = report.mode === 'compare';
+  const selection = report.regradeScope;
+  const regrade = selection
+    ? '离线定向重评 ' + selection.coveredRunCaseCount + '/' + selection.totalRunCaseCount + ' 题' +
+      (selection.addedCaseCount ? '，另含 ' + selection.addedCaseCount + ' 道新增题' : '')
+    : '离线重评';
   const scope = run ? '运行评测 ' + report.selectedCaseCount + ' 题，' + report.applicableCellCount +
       ' 个适用组合，共 ' + subjectTrials + ' 次试验'
     : compare ? '离线双盲对比 ' + report.selectedCaseCount + ' 题，待评 ' + maxJudgeCalls / 2 + ' 对，不重跑被测模型'
-    : '离线重评，复用 ' + report.completedFrozenTrials + ' 条已完成结果，不重跑被测模型';
+    : regrade + '，复用 ' + report.completedFrozenTrials + ' 条已完成结果，不重跑被测模型';
   const calls = (run ? '被测最多 ' + report.estimatedCalls.maxSubjectTurns + ' 轮，模拟用户最多 ' +
     (report.estimatedCalls.maxUserSimulatorCalls ?? 0) + ' 次，' : '') +
     (report.estimatedCalls.maxCompactionCalls ? '显式压缩最多 ' + report.estimatedCalls.maxCompactionCalls + ' 次，' : '') +
