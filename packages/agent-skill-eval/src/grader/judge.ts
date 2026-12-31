@@ -25,7 +25,11 @@ async function evidence(check: JudgeRubricCheck, ctx: JudgeContext) {
   const count = check.evidence.filter(item => item === 'trajectory-summary').length;
   const summary = count ? summarizeTrajectory(ctx.events, { maxEscapedBytes: Math.floor(32768 / count) }) : undefined;
   for (const item of check.evidence) {
-    if (item === 'mechanical-results') items.push(ctx.checks.filter((c) => c.kind !== 'judge-rubric'));
+    if (item === 'mechanical-results') items.push(ctx.checks.filter(c => c.kind !== 'judge-rubric').map(c => {
+      if (c.kind !== 'command') return c;
+      const { diagnostic: _diagnostic, ...result } = c;
+      return result;
+    }));
     else if (item === 'trajectory-summary') items.push(summary);
     else if (typeof item === 'object')
       items.push({

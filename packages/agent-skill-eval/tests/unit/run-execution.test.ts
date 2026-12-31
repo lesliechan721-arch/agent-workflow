@@ -8,7 +8,7 @@ import { files, prepareSetupCommand } from '../../src/runner/files.js';
 import { sandbox } from '../../src/runner/environment.js';
 import * as gitFixture from '../../src/runner/git-fixture.js';
 const { gitSnapshot, initGit } = gitFixture;
-import { gitStateCheck } from '../../src/grader/mechanical.js';
+import { commandCheck, gitStateCheck } from '../../src/grader/mechanical.js';
 import { regrade } from '../../src/index.js';
 import { temp, bin, aw, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
@@ -305,6 +305,18 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 );
+
+it('distinguishes an expired live trial deadline from external command cancellation', async () => {
+  const cwd = await temp();
+  const check = { id: 'live', kind: 'command' as const, command: [process.execPath, '-v'] };
+  const run = (signal: AbortSignal) => commandCheck(check, { cwd, env: {}, signal }, 30000);
+  const deadline = AbortSignal.timeout(1);
+  await vi.waitFor(() => expect(deadline.aborted).toBe(true));
+  expect(await run(deadline)).toEqual({ status: 'error', code: 'commandFailed', diagnostic: 'command timed out' });
+  expect(await run(AbortSignal.abort(new Error('private reason')))).toEqual({
+    status: 'error', code: 'commandFailed', diagnostic: 'command aborted',
+  });
+});
 
 it('pins AW_BIN in a static skill trial after case fixtures and before host PATH', async () => {
   const cwd = await fixture();

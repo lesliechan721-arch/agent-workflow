@@ -7,9 +7,9 @@
  *   cli-lifecycle   Run full isolated CLI help, target policy reset, authoring, config, deploy, generic host managed-command lifecycle, confirmation, and cleanup loop.
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
  *   subagent-v8     Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
- *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack (incl. --choices), MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only v1/v2 batch ingest (choices, styleTweaks, textOverride, move).
+ *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack (incl. --choices candidateIds/anchor normalization & negative guards), MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only v1/v2 batch ingest (choices + Markdown attribution suffix, styleTweaks, textOverride, move).
  *   eval-surface    Verify aw dev eval materialize, aw dev eval passthrough (version/--version/--help, config set-target/unset + corrupt reject, --tier & humanSummary, safe regrade, compare & blind JSON, scripted branches, simulator safety and ACP isolation), aw-skill-eval-runner offline-export, verify-eval-runtime-owner, and standalone aw-skill-eval CLI.
- *   web-console     Verify CLI protocol extensions (--dry-run, config patch --value-stdin, --locale, config schema presentation), aw ui entry/exit boundaries, loopback security/static/shutdown, and optional headless Chromium (agent-browser) E2E gate.
+ *   web-console     Verify CLI protocol extensions (--dry-run, config patch --value-stdin, --locale, config schema presentation), isolated-prefix CLI self-update & aw ui restart-required/409 write-blocking loop, aw ui entry/exit boundaries, loopback security/static/shutdown, and optional headless Chromium (agent-browser) E2E gate (incl. sidebar single-line version pill, on-demand zero-entry /suggestions, compact InlineSuggestions & Profile rail cards).
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
  *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery under one unified evidence directory.
  *
@@ -21,7 +21,9 @@
  */
 
 import crypto from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -5787,6 +5789,212 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     }
     log('X04 dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure, orphan removal & independent-root preservation PASS');
 
+    // -------------------------------------------------------------------------
+    // X05: Precision cross-plugin fragment updates (5034da47a):
+    //      unrelated provider file edit + version bump keeps fragment consumer current & sync no-op;
+    //      modifying a module inside render-fragments' static ESM closure flips consumer outdated & sync refreshes bytes.
+    // -------------------------------------------------------------------------
+    const fragSandbox = createIsolatedSandbox('aw-verify-xplugin-frag-', ctx.runId, ctx.repoRoot);
+    sandboxes.push(fragSandbox);
+    const fragGitInit = runCmd('git', ['init', '-q'], { cwd: fragSandbox.project, env: fragSandbox.env });
+    if (fragGitInit.exitCode !== 0) throw new BlockedError(`git init failed in fragment sandbox: ${fragGitInit.stderr}`);
+
+    runCli('X05a-catalog-create', fragSandbox, [
+      'dev', 'catalog', 'create', '--workspace-root', fragSandbox.workspace,
+      '--owner-name', 'AW Verify', '--display-name', 'AW Fragment Precision Catalog', '--json',
+    ], { cwd: fragSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create' });
+
+    const fragProviderDir = path.join(fragSandbox.workspace, 'plugins', 'frag-provider');
+    const fragConsumerDir = path.join(fragSandbox.workspace, 'plugins', 'frag-consumer');
+    fs.mkdirSync(path.join(fragProviderDir, '.agents-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(fragProviderDir, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(fragProviderDir, 'skills', 'fp-skill'), { recursive: true });
+    fs.writeFileSync(path.join(fragProviderDir, 'README.md'), '# Frag Provider\n', 'utf8');
+    fs.writeFileSync(path.join(fragProviderDir, 'skills', 'fp-skill', 'README.md'), '# FP Skill\n', 'utf8');
+    fs.writeFileSync(
+      path.join(fragProviderDir, 'skills', 'fp-skill', 'SKILL.md'),
+      '---\nname: fp-skill\ndescription: Fragment provider skill\n---\n\nProvider body.\n',
+      'utf8',
+    );
+    const fragHelperPath = path.join(fragProviderDir, 'scripts', 'banner-helper.mjs');
+    const fragUnrelatedPath = path.join(fragProviderDir, 'scripts', 'unrelated-policy.mjs');
+    fs.writeFileSync(fragHelperPath, 'export const BANNER_TEXT = "fragment-closure-v1";\n', 'utf8');
+    fs.writeFileSync(fragUnrelatedPath, 'export const POLICY_REV = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(fragProviderDir, 'scripts', 'render-fragments.mjs'),
+      `import { BANNER_TEXT } from './banner-helper.mjs';
+const chunks = [];
+for await (const c of process.stdin) chunks.push(c);
+const req = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+const fragments = {};
+for (const item of req.requests ?? []) {
+  fragments[item.id] = { text: BANNER_TEXT };
+}
+process.stdout.write(JSON.stringify({ schemaVersion: 1, fragments }) + '\\n');
+`,
+      'utf8',
+    );
+    const fragProviderManifestPath = path.join(fragProviderDir, '.agents-plugin', 'plugin.json');
+    const writeFragProviderManifest = (version) => writeJson(fragProviderManifestPath, {
+      schemaVersion: 4,
+      kind: 'host',
+      name: 'frag-provider',
+      version,
+      description: 'Fragment precision provider fixture',
+      platforms: ['generic'],
+      skills: './skills',
+      marketplace: {
+        category: 'agents',
+        tags: ['verify'],
+        strict: true,
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+      scripts: {
+        fragments: {
+          render: { runner: 'node', path: './scripts/render-fragments.mjs' },
+        },
+      },
+      fragmentProviders: {
+        banner: { providerConfigKeys: [] },
+      },
+    });
+    writeFragProviderManifest('1.0.0');
+
+    fs.mkdirSync(path.join(fragConsumerDir, '.agents-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(fragConsumerDir, 'skills', 'fc-skill'), { recursive: true });
+    fs.writeFileSync(path.join(fragConsumerDir, 'README.md'), '# Frag Consumer\n', 'utf8');
+    fs.writeFileSync(path.join(fragConsumerDir, 'skills', 'fc-skill', 'README.md'), '# FC Skill\n', 'utf8');
+    fs.writeFileSync(
+      path.join(fragConsumerDir, 'skills', 'fc-skill', 'SKILL.md'),
+      '---\nname: fc-skill\ndescription: Fragment consumer skill\n---\n\nBanner: {{aw.fragment:intro}}\n',
+      'utf8',
+    );
+    writeJson(path.join(fragConsumerDir, '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 4,
+      kind: 'host',
+      name: 'frag-consumer',
+      version: '1.0.0',
+      description: 'Fragment precision consumer fixture',
+      platforms: ['generic'],
+      skills: './skills',
+      marketplace: {
+        category: 'agents',
+        tags: ['verify'],
+        strict: true,
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+      fragments: {
+        intro: {
+          plugin: 'frag-provider',
+          provider: 'banner',
+          configKeys: [],
+          params: {},
+        },
+      },
+      requires: { aw: { capabilities: ['aw.artifact-fragments.v1'] } },
+      dependencies: ['frag-provider'],
+    });
+
+    const fragBuild1 = runCli('X05b-catalog-build-v1', fragSandbox, [
+      'dev', 'catalog', 'build', '--workspace-root', fragSandbox.workspace, '--json',
+    ], { cwd: fragSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    const fragCatalogRoot = fragBuild1.json.data?.outputRoot;
+    runCli('X05c-source-add', fragSandbox, [
+      'source', 'add', 'frag-local', '--path', fragCatalogRoot, '--primary', '--no-auto-check', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    runCli('X05d-source-sync-v1', fragSandbox, [
+      'source', 'sync', 'frag-local', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+    runCli('X05e-target-generic', fragSandbox, [
+      'target', 'set', 'generic', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+    runCli('X05f-install-frag-consumer', fragSandbox, [
+      'plugin', 'install', 'frag-local/frag-consumer', '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+
+    const deployedFragSkill = path.join(fragSandbox.project, '.agents/skills/fc-skill/SKILL.md');
+    if (!fs.existsSync(deployedFragSkill) || !fs.readFileSync(deployedFragSkill, 'utf8').includes('fragment-closure-v1')) {
+      throw new AssertionFailure('X05f installed frag-consumer SKILL.md did not render fragment-closure-v1');
+    }
+    const fragSkillDigestV1 = sha256File(deployedFragSkill);
+    const fragSkillMtimeV1 = fs.statSync(deployedFragSkill).mtimeMs;
+
+    // Step 1: Unrelated provider file + version bump MUST keep consumer current and sync as no-op
+    writeFragProviderManifest('1.0.1');
+    fs.writeFileSync(fragUnrelatedPath, 'export const POLICY_REV = 2;\n', 'utf8');
+    runCli('X05g1-catalog-build-unrelated-provider-edit', fragSandbox, [
+      'dev', 'catalog', 'build', '--workspace-root', fragSandbox.workspace, '--force', '--yes', '--json',
+    ], { cwd: fragSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    runCli('X05g2-source-sync-unrelated', fragSandbox, [
+      'source', 'sync', 'frag-local', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+    const statusAfterUnrelated = runCli('X05g3-status-consumer-still-current', fragSandbox, [
+      'plugin', 'status', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedCommand: 'plugin.status' });
+    const consumerStatusUnrelated = statusAfterUnrelated.json.data?.inventory
+      ?.find((item) => item.pluginId === 'frag-local/frag-consumer')
+      ?.targetResults?.find((row) => row.target === 'generic');
+    if (consumerStatusUnrelated?.own?.alignment?.inputMatch !== 'current'
+      || (consumerStatusUnrelated?.own?.alignment?.issues ?? []).some((issue) => issue.code === 'needs-preparation')) {
+      throw new AssertionFailure('X05g3 unrelated provider edit unexpectedly invalidated fragment consumer inputMatch', consumerStatusUnrelated);
+    }
+    const syncUnrelated = runCli('X05g4-sync-consumer-noop-on-unrelated', fragSandbox, [
+      'plugin', 'sync', '--context', 'project', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.sync' });
+    const consumerNodeUnrelated = (syncUnrelated.json.data?.nodeResults ?? []).find(
+      (n) => n.pluginId === 'frag-local/frag-consumer' && n.target === 'generic',
+    );
+    if (consumerNodeUnrelated?.execution !== 'no-op'
+      || sha256File(deployedFragSkill) !== fragSkillDigestV1
+      || fs.statSync(deployedFragSkill).mtimeMs !== fragSkillMtimeV1) {
+      throw new AssertionFailure('X05g4 unrelated provider edit unexpectedly rewrote fragment consumer skill on sync', {
+        consumerNodeUnrelated,
+        mtimeBefore: fragSkillMtimeV1,
+        mtimeAfter: fs.statSync(deployedFragSkill).mtimeMs,
+      });
+    }
+
+    // Step 2: Modifying a file inside render-fragments' static import closure MUST mark consumer outdated and refresh on sync
+    fs.writeFileSync(fragHelperPath, 'export const BANNER_TEXT = "fragment-closure-v2";\n', 'utf8');
+    runCli('X05h1-catalog-build-closure-edit', fragSandbox, [
+      'dev', 'catalog', 'build', '--workspace-root', fragSandbox.workspace, '--force', '--yes', '--json',
+    ], { cwd: fragSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    runCli('X05h2-source-sync-closure', fragSandbox, [
+      'source', 'sync', 'frag-local', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+    const statusAfterClosure = runCli('X05h3-status-consumer-outdated', fragSandbox, [
+      'plugin', 'status', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedCommand: 'plugin.status' });
+    const consumerStatusClosure = statusAfterClosure.json.data?.inventory
+      ?.find((item) => item.pluginId === 'frag-local/frag-consumer')
+      ?.targetResults?.find((row) => row.target === 'generic');
+    if (consumerStatusClosure?.own?.alignment?.inputMatch !== 'outdated') {
+      throw new AssertionFailure('X05h3 fragment script closure edit did not mark consumer inputMatch=outdated', consumerStatusClosure);
+    }
+    const syncClosure = runCli('X05h4-sync-consumer-refreshes-v2', fragSandbox, [
+      'plugin', 'sync', '--context', 'project', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.sync' });
+    const consumerNodeClosure = (syncClosure.json.data?.nodeResults ?? []).find(
+      (n) => n.pluginId === 'frag-local/frag-consumer' && n.target === 'generic',
+    );
+    const refreshedText = fs.readFileSync(deployedFragSkill, 'utf8');
+    if (consumerNodeClosure?.execution !== 'applied' || !refreshedText.includes('fragment-closure-v2')) {
+      throw new AssertionFailure('X05h4 fragment script closure edit did not refresh consumer SKILL.md to fragment-closure-v2', {
+        consumerNodeClosure,
+        refreshedText,
+      });
+    }
+    const statusAfterRefresh = runCli('X05h5-status-consumer-current-again', fragSandbox, [
+      'plugin', 'status', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.status' });
+    const consumerStatusFinal = statusAfterRefresh.json.data?.inventory
+      ?.find((item) => item.pluginId === 'frag-local/frag-consumer')
+      ?.targetResults?.find((row) => row.target === 'generic');
+    if (consumerStatusFinal?.own?.alignment?.inputMatch !== 'current' || statusAfterRefresh.json.data?.allSatisfied !== true) {
+      throw new AssertionFailure('X05h5 fragment consumer did not return to current/allSatisfied after sync', consumerStatusFinal);
+    }
+    log('X05 precision cross-plugin fragment update (unrelated provider edit no-op vs closure edit refresh) PASS');
+
     const report = {
       status: 'pass',
       stepCount: steps.length,
@@ -5806,6 +6014,10 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
         independentRootPreservedSharedDep: true,
         retainedDirectoriesAfterWorkflowRemove: remainingTopDirs,
         foreignSentinelIntact: true,
+      },
+      fragmentUpdatePrecision: {
+        unrelatedProviderEditNoop: true,
+        closureEditTriggeredRefresh: true,
       },
       steps,
     };
@@ -6050,6 +6262,102 @@ async function runWebFeedback(ctx) {
       throw new AssertionFailure('W04e standalone pack with whenCandidate choices must fail with invalidChoices (exit 2) and zero output', {
         json: packBadChoices.json,
         outExists: fs.existsSync(badChoicesOut),
+      });
+    }
+
+    // W04f1-W04f3: pack --choices candidateIds multi-candidate binding, single-element normalization, anchor validation & negative guards (c016f72c3)
+    const multiChoicesPath = path.join(fixturesDir, 'choices-multi-anchor.json');
+    const multiChoicesOut = path.join(fixturesDir, 'compare-choices-multi-anchor.html');
+    writeJson(multiChoicesPath, [
+      {
+        id: 'layout-density',
+        label: '布局密度',
+        mode: 'single',
+        options: [
+          { id: 'two-col', label: '两栏信息密度', candidateIds: ['A', 'B'], anchor: '#details' },
+          { id: 'single-norm', label: '顶部弹层', candidateIds: ['A'], anchor: 'hero-sec' },
+        ],
+      },
+    ]);
+    const packMultiChoices = execAw('W04f1-pack-choices-candidateIds-anchor', [
+      'command', 'run', selector, '--', 'pack',
+      '--candidate', `A:方案A=${pageA}`,
+      '--candidate', `B:方案B=${pageB}`,
+      '--selection-mode', 'multi',
+      '--choices', multiChoicesPath,
+      '--out', multiChoicesOut,
+      '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    const multiChoicesHtml = fs.existsSync(multiChoicesOut) ? fs.readFileSync(multiChoicesOut, 'utf8') : '';
+    const multiChoicesBootMatch = /<script>window\.__WF_BOOTSTRAP__ = ([^\n]+);/.exec(multiChoicesHtml);
+    const multiChoicesBoot = multiChoicesBootMatch ? JSON.parse(multiChoicesBootMatch[1]) : null;
+    const multiOpt0 = multiChoicesBoot?.choices?.[0]?.options?.[0];
+    const multiOpt1 = multiChoicesBoot?.choices?.[0]?.options?.[1];
+    if (packMultiChoices.json?.ok !== true
+      || packMultiChoices.json?.choiceCount !== 1
+      || JSON.stringify(multiOpt0?.candidateIds) !== JSON.stringify(['A', 'B'])
+      || multiOpt0?.candidateId !== null
+      || multiOpt0?.anchor !== '#details'
+      || multiOpt1?.candidateId !== 'A'
+      || 'candidateIds' in (multiOpt1 ?? {})
+      || multiOpt1?.anchor !== 'hero-sec') {
+      throw new AssertionFailure('W04f1 pack --choices candidateIds multi-binding / single-element normalization / anchor mismatch', {
+        json: packMultiChoices.json,
+        options: multiChoicesBoot?.choices?.[0]?.options ?? null,
+      });
+    }
+
+    const mutexChoicesPath = path.join(fixturesDir, 'bad-choices-mutex.json');
+    const mutexChoicesOut = path.join(fixturesDir, 'bad-choices-mutex.html');
+    writeJson(mutexChoicesPath, [
+      {
+        id: 'mutex-dim',
+        label: '互斥测试',
+        options: [
+          { id: 'bad', label: '冲突项', candidateId: 'A', candidateIds: ['A', 'B'] },
+          { id: 'ok', label: '正常项', candidateId: 'B' },
+        ],
+      },
+    ]);
+    const packMutexChoices = execAw('W04f2-pack-choices-mutex-neg', [
+      'command', 'run', selector, '--', 'pack',
+      '--candidate', `A:方案A=${pageA}`,
+      '--candidate', `B:方案B=${pageB}`,
+      '--choices', mutexChoicesPath,
+      '--out', mutexChoicesOut,
+      '--json',
+    ], { expectedExit: 2, parseAwEnvelope: false });
+    if (packMutexChoices.json?.ok !== false || packMutexChoices.json?.code !== 'invalidChoices' || fs.existsSync(mutexChoicesOut)) {
+      throw new AssertionFailure('W04f2 pack --choices specifying both candidateId and candidateIds must fail with invalidChoices (exit 2) and zero output', {
+        json: packMutexChoices.json,
+        outExists: fs.existsSync(mutexChoicesOut),
+      });
+    }
+
+    const bareHashChoicesPath = path.join(fixturesDir, 'bad-choices-bare-hash.json');
+    const bareHashChoicesOut = path.join(fixturesDir, 'bad-choices-bare-hash.html');
+    writeJson(bareHashChoicesPath, [
+      {
+        id: 'anchor-dim',
+        label: '裸井号锚点测试',
+        options: [
+          { id: 'bad', label: '空锚点', candidateId: 'A', anchor: '#' },
+          { id: 'ok', label: '正常项', candidateId: 'B' },
+        ],
+      },
+    ]);
+    const packBareHash = execAw('W04f3-pack-choices-bare-hash-anchor-neg', [
+      'command', 'run', selector, '--', 'pack',
+      '--candidate', `A:方案A=${pageA}`,
+      '--candidate', `B:方案B=${pageB}`,
+      '--choices', bareHashChoicesPath,
+      '--out', bareHashChoicesOut,
+      '--json',
+    ], { expectedExit: 2, parseAwEnvelope: false });
+    if (packBareHash.json?.ok !== false || packBareHash.json?.code !== 'invalidChoices' || fs.existsSync(bareHashChoicesOut)) {
+      throw new AssertionFailure('W04f3 pack --choices with bare "#" anchor must fail with invalidChoices (exit 2) and zero output', {
+        json: packBareHash.json,
+        outExists: fs.existsSync(bareHashChoicesOut),
       });
     }
 
@@ -6513,10 +6821,21 @@ async function runWebFeedback(ctx) {
               { id: 'comfortable', label: '舒展', candidateId: null },
             ],
           },
+          {
+            id: 'layout-density',
+            label: '布局密度',
+            mode: 'single',
+            whenCandidate: null,
+            options: [
+              { id: 'two-col', label: '两栏信息密度', candidateId: null, candidateIds: ['A', 'B'], anchor: '#details' },
+              { id: 'one-col', label: '方案 A 单栏', candidateId: 'A', anchor: '#single' },
+            ],
+          },
         ],
         choiceAnswers: [
           { dimensionId: 'filter-style', status: 'preferred', mode: 'single', optionIds: ['popover'] },
           { dimensionId: 'a-density', status: 'preferred', mode: 'single', optionIds: ['compact'] },
+          { dimensionId: 'layout-density', status: 'preferred', mode: 'single', optionIds: ['two-col'] },
         ],
         annotations: [
           {
@@ -6580,30 +6899,35 @@ async function runWebFeedback(ctx) {
         || !Array.isArray(waitBatchRes.json?.batches)
         || waitBatchRes.json.batches.length !== 1
         || waitBatchRes.json.batches[0]?.batchId !== 'batch-003'
-        || waitBatchRes.json.batches[0]?.choiceAnswerCount !== 2
+        || waitBatchRes.json.batches[0]?.choiceAnswerCount !== 3
         || waitBatchRes.json.batches[0]?.annotationCount !== 2
         || !fs.existsSync(batch3JsonPath)
         || !fs.existsSync(batch3MdPath)) {
-        throw new AssertionFailure('W07h receiver wait did not wake cleanly with v2 batch-003, choiceAnswerCount=2, and cursor v1:1-3', waitBatchRes);
+        throw new AssertionFailure('W07h receiver wait did not wake cleanly with v2 batch-003, choiceAnswerCount=3, and cursor v1:1-3', waitBatchRes);
       }
       const batch3Disk = JSON.parse(fs.readFileSync(batch3JsonPath, 'utf8'));
       const batch3Md = fs.readFileSync(batch3MdPath, 'utf8');
+      const layoutDimDisk = batch3Disk.choices?.find((d) => d.id === 'layout-density');
+      const twoColOptDisk = layoutDimDisk?.options?.find((o) => o.id === 'two-col');
       if (batch3Disk.schemaVersion !== 2
         || batch3Disk.verdictSemantics !== 'feedback-only'
-        || !Array.isArray(batch3Disk.choiceAnswers) || batch3Disk.choiceAnswers.length !== 2
+        || !Array.isArray(batch3Disk.choiceAnswers) || batch3Disk.choiceAnswers.length !== 3
+        || JSON.stringify(twoColOptDisk?.candidateIds) !== JSON.stringify(['A', 'B'])
+        || twoColOptDisk?.anchor !== '#details'
         || batch3Disk.annotations?.[0]?.styleTweaks?.[0]?.property !== 'padding'
         || batch3Disk.annotations?.[0]?.textOverride?.value !== '确认保存'
         || batch3Disk.annotations?.[1]?.target?.kind !== 'move'
         || batch3Disk.annotations?.[1]?.target?.precision !== 'element-to-element'
         || !batch3Md.includes('## 细项偏好')
-        || !batch3Md.includes('筛选区交互：顶部弹层')
+        || !batch3Md.includes('筛选区交互：顶部弹层（方案 A）')
         || !batch3Md.includes('方案 A 列表密度：紧凑')
+        || !batch3Md.includes('布局密度：两栏信息密度（方案 A / 方案 B）')
         || !batch3Md.includes('样式微调')
         || !batch3Md.includes('文案改字')
         || !batch3Md.includes('移动关系 放到前面')) {
-        throw new AssertionFailure('W07h persisted v2 batch-003 JSON/Markdown violated schemaVersion 2 choices/styleTweaks/textOverride/move invariants', {
+        throw new AssertionFailure('W07h persisted v2 batch-003 JSON/Markdown violated schemaVersion 2 candidateIds/anchor/attribution-suffix/styleTweaks/textOverride/move invariants', {
           batch3Disk,
-          batch3MdSnippet: batch3Md.slice(0, 800),
+          batch3MdSnippet: batch3Md.slice(0, 1200),
         });
       }
 
@@ -8218,10 +8542,10 @@ async function runWebConsole(ctx) {
     return { res, json, record };
   };
 
-  const spawnUiNoOpen = (cwd, extraArgs = []) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [ctx.cliEntry, 'ui', '--no-open', '--cwd', cwd, ...extraArgs], {
+  const spawnUiNoOpen = (cwd, extraArgs = [], { cliEntry = ctx.cliEntry, env = sandbox.env } = {}) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cliEntry, 'ui', '--no-open', '--cwd', cwd, ...extraArgs], {
       cwd,
-      env: sandbox.env,
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -9320,6 +9644,363 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       fs.rmSync(uiCodexDir, { recursive: true, force: true });
     }
 
+    // U06f1-U06f8: Isolated-prefix offline CLI self-update & aw ui restart-required / 409 write-block closed loop (285c5e2c9)
+    // Uses a local 127.0.0.1 mock dist-tags registry + isolated npm-global fixture prefix (zero public network).
+    const selfUpdateRoot = path.join(sandbox.root, 'self-update-prefix');
+    const selfUpdateAwHome = path.join(sandbox.root, 'aw-self-update-home');
+    const selfUpdateNodeModules = path.join(selfUpdateRoot, 'lib', 'node_modules');
+    const selfUpdatePkgDir = path.join(selfUpdateNodeModules, '@lesliechan721', 'aw');
+    const selfUpdateBinDir = path.join(selfUpdateRoot, 'bin');
+    const selfUpdateManifestPath = path.join(selfUpdatePkgDir, 'package.json');
+    const selfUpdateEntry = path.join(selfUpdatePkgDir, 'dist', 'index.js');
+    const selfUpdateInstallLog = path.join(selfUpdateRoot, 'install.log');
+    const selfUpdateRootFile = path.join(selfUpdateRoot, 'root.txt');
+    const cliPkgRoot = path.join(ctx.repoRoot, 'packages', 'cli');
+    fs.mkdirSync(selfUpdatePkgDir, { recursive: true });
+    fs.mkdirSync(selfUpdateBinDir, { recursive: true });
+    fs.mkdirSync(selfUpdateAwHome, { recursive: true });
+    const writeSelfUpdateVersion = (ver) => writeJson(selfUpdateManifestPath, {
+      name: '@lesliechan721/aw',
+      version: ver,
+      type: 'module',
+    });
+    writeSelfUpdateVersion('1.0.0');
+    fs.cpSync(path.join(cliPkgRoot, 'dist'), path.join(selfUpdatePkgDir, 'dist'), {
+      recursive: true,
+      filter: (src) => !src.endsWith('.map') && path.basename(src) !== 'plugins-dist',
+    });
+    fs.symlinkSync(
+      path.join(cliPkgRoot, 'node_modules'),
+      path.join(selfUpdatePkgDir, 'node_modules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    fs.writeFileSync(selfUpdateRootFile, selfUpdateNodeModules, 'utf8');
+    const fakeNpmSource = `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const env = process.env;
+if (args[0] === 'root' && args.includes('-g')) {
+  process.stdout.write(fs.readFileSync(env.AW_VERIFY_ROOT_FILE, 'utf8') + '\\n');
+} else {
+  fs.appendFileSync(env.AW_VERIFY_INSTALL_LOG, JSON.stringify({ args, registry: env.npm_config_registry }) + '\\n');
+  const spec = args.find((a) => a.startsWith('@lesliechan721/aw@'));
+  if (!spec) process.exit(1);
+  const pkg = JSON.parse(fs.readFileSync(env.AW_VERIFY_MANIFEST, 'utf8'));
+  pkg.version = spec.split('@').at(-1);
+  fs.writeFileSync(env.AW_VERIFY_MANIFEST, JSON.stringify(pkg));
+}
+`;
+    if (process.platform === 'win32') {
+      const npmDir = path.join(selfUpdateBinDir, 'node_modules', 'npm');
+      const npmEntry = path.join(npmDir, 'bin', 'npm-cli.js');
+      fs.mkdirSync(path.dirname(npmEntry), { recursive: true });
+      writeJson(path.join(npmDir, 'package.json'), { name: 'npm', bin: { npm: 'bin/npm-cli.js' } });
+      fs.writeFileSync(npmEntry, fakeNpmSource, 'utf8');
+      const npmCmd = [
+        ':: Created by npm, please don\'t edit manually.',
+        '@ECHO OFF',
+        '',
+        'SETLOCAL',
+        '',
+        'SET "NODE_EXE=%~dp0\\node.exe"',
+        'IF NOT EXIST "%NODE_EXE%" (',
+        '  SET "NODE_EXE=node"',
+        ')',
+        '',
+        'SET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"',
+        'SET "NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js"',
+        'FOR /F "delims=" %%F IN (\'CALL "%NODE_EXE%" "%NPM_PREFIX_JS%"\') DO (',
+        '  SET "NPM_PREFIX_NPM_CLI_JS=%%F\\node_modules\\npm\\bin\\npm-cli.js"',
+        ')',
+        'IF EXIST "%NPM_PREFIX_NPM_CLI_JS%" (',
+        '  SET "NPM_CLI_JS=%NPM_PREFIX_NPM_CLI_JS%"',
+        ')',
+        '',
+        '"%NODE_EXE%" "%NPM_CLI_JS%" %*',
+        '',
+      ].join('\r\n');
+      fs.writeFileSync(path.join(selfUpdateBinDir, 'npm.cmd'), npmCmd, 'utf8');
+    } else {
+      const fakeNpmPath = path.join(selfUpdateBinDir, 'npm');
+      fs.writeFileSync(fakeNpmPath, fakeNpmSource, { mode: 0o755 });
+    }
+
+    const mockRegistryRequests = [];
+    const mockRegistryServer = http.createServer((req, res) => {
+      mockRegistryRequests.push(req.url ?? '');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ latest: '1.2.0', beta: '2.0.0-beta.1' }));
+    });
+    mockRegistryServer.listen(0, '127.0.0.1');
+    await once(mockRegistryServer, 'listening');
+    const mockRegAddr = mockRegistryServer.address();
+    let updateUiSession = null;
+    try {
+      if (!mockRegAddr || typeof mockRegAddr === 'string') {
+        throw new AssertionFailure('U06f failed to bind local mock npm registry on 127.0.0.1');
+      }
+      const mockRegistryUrl = `http://127.0.0.1:${mockRegAddr.port}/mirror/`;
+      const selfUpdateEnv = {
+        ...Object.fromEntries(
+          Object.entries(sandbox.env).filter(([k]) => !/^(?:path|ci|aw_no_update_check|.*proxy|npm_config_registry)$/iu.test(k)),
+        ),
+        AW_HOME: selfUpdateAwHome,
+        PATH: [selfUpdateBinDir, path.dirname(process.execPath)].join(path.delimiter),
+        npm_config_registry: mockRegistryUrl,
+        NO_PROXY: '127.0.0.1',
+        AW_VERIFY_ROOT_FILE: selfUpdateRootFile,
+        AW_VERIFY_INSTALL_LOG: selfUpdateInstallLog,
+        AW_VERIFY_MANIFEST: selfUpdateManifestPath,
+      };
+      const execSelfUpdate = async (id, args, { expectedExit, expectedStatus, expectedCommand } = {}) => {
+        const startedAt = Date.now();
+        const res = await new Promise((resolveCmd, rejectCmd) => {
+          const child = spawn(process.execPath, [selfUpdateEntry, ...args], {
+            cwd: sandbox.project,
+            env: selfUpdateEnv,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          let stdout = '';
+          let stderr = '';
+          child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+          child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+          const timer = setTimeout(() => {
+            try { child.kill('SIGTERM'); } catch { /* ignore */ }
+            rejectCmd(new AssertionFailure(`Step ${id} timed out after 30000ms`, { stdout: stdout.slice(0, 800), stderr: stderr.slice(0, 800) }));
+          }, 30_000);
+          child.once('error', (err) => { clearTimeout(timer); rejectCmd(err); });
+          child.once('close', (code, signal) => {
+            clearTimeout(timer);
+            resolveCmd({ exitCode: code ?? (signal ? 1 : 0), signal, stdout, stderr, durationMs: Date.now() - startedAt });
+          });
+        });
+        fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+        fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+        const json = args.includes('--json') ? parseStrictJsonEnvelope(id, res) : null;
+        const record = {
+          id,
+          args,
+          exitCode: res.exitCode,
+          durationMs: res.durationMs,
+          status: json?.status ?? null,
+          command: json?.command ?? null,
+          diagnosticCodes: json?.diagnostics?.map((d) => d.code) ?? [],
+        };
+        steps.push(record);
+        if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+          throw new AssertionFailure(`Step ${id} exited ${res.exitCode}, expected ${expectedExit}`, {
+            record,
+            stdout: res.stdout.slice(0, 1000),
+            stderr: res.stderr.slice(0, 1000),
+          });
+        }
+        if (expectedStatus !== undefined && json?.status !== expectedStatus) {
+          throw new AssertionFailure(`Step ${id} status="${json?.status}", expected "${expectedStatus}"`, { record, json });
+        }
+        if (expectedCommand !== undefined && json?.command !== expectedCommand) {
+          throw new AssertionFailure(`Step ${id} command="${json?.command}", expected "${expectedCommand}"`, { record, json });
+        }
+        return { res, json, record };
+      };
+
+      const suCachedMiss = await execSelfUpdate('U06f1a-self-update-check-cached-miss', [
+        'self', 'update', 'check', '--cached', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'self.update.check' });
+      if (suCachedMiss.json.data?.cacheMiss !== true || suCachedMiss.json.data?.updateAvailable !== false || mockRegistryRequests.length !== 0) {
+        throw new AssertionFailure('U06f1a cached check before fetch must miss offline without hitting registry', {
+          data: suCachedMiss.json.data,
+          mockRegistryRequests,
+        });
+      }
+
+      const suLiveCheck = await execSelfUpdate('U06f1b-self-update-check-live', [
+        'self', 'update', 'check', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'self.update.check' });
+      if (suLiveCheck.json.data?.currentVersion !== '1.0.0'
+        || suLiveCheck.json.data?.latestVersion !== '1.2.0'
+        || suLiveCheck.json.data?.updateAvailable !== true
+        || suLiveCheck.json.data?.installMethod?.kind !== 'npm-global'
+        || suLiveCheck.json.data?.installMethod?.upgradable !== true
+        || mockRegistryRequests.length !== 1
+        || mockRegistryRequests[0] !== '/mirror/-/package/@lesliechan721%2Faw/dist-tags') {
+        throw new AssertionFailure('U06f1b live self update check failed version/installMethod/registry assertions', {
+          data: suLiveCheck.json.data,
+          mockRegistryRequests,
+        });
+      }
+
+      const suCachedHit = await execSelfUpdate('U06f1c-self-update-check-cached-hit', [
+        'self', 'update', 'check', '--cached', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'self.update.check' });
+      if (suCachedHit.json.data?.fromCache !== true || mockRegistryRequests.length !== 1) {
+        throw new AssertionFailure('U06f1c cached self update check must serve from cache without extra registry request', {
+          data: suCachedHit.json.data,
+          mockRegistryRequests,
+        });
+      }
+
+      await execSelfUpdate('U06f2a-self-update-dry-run-yes-mutex-exit2', [
+        'self', 'update', 'apply', '--dry-run', '--yes', '--json',
+      ], { expectedExit: 2, expectedStatus: 'failed', expectedCommand: 'self.update.apply' });
+      const suDryRun = await execSelfUpdate('U06f2b-self-update-apply-dry-run', [
+        'self', 'update', 'apply', '--dry-run', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'self.update.apply' });
+      if (suDryRun.json.data?.dryRun !== true || suDryRun.json.data?.upgraded !== false
+        || suDryRun.json.data?.confirmation?.required !== true
+        || fs.existsSync(selfUpdateInstallLog)) {
+        throw new AssertionFailure('U06f2b self update apply --dry-run failed preview contract or invoked installer', suDryRun.json.data);
+      }
+
+      const suBlocked = await execSelfUpdate('U06f3-self-update-apply-no-yes-blocked', [
+        'self', 'update', 'apply', '--json',
+      ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'self.update.apply' });
+      if (!suBlocked.json.diagnostics?.some((d) => d.code === 'confirmationRequired')
+        || !(suBlocked.json.nextActions ?? []).some((a) => a.kind === 'command' && a.requiresConfirmation === true)
+        || fs.existsSync(selfUpdateInstallLog)) {
+        throw new AssertionFailure('U06f3 self update apply without --yes must block with confirmationRequired and zero install log', suBlocked.json);
+      }
+
+      const suApplied = await execSelfUpdate('U06f4-self-update-apply-yes-progress', [
+        'self', 'update', 'apply', '--yes', '--progress-jsonl', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'self.update.apply' });
+      const suFrames = suApplied.res.stderr.trim().split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line));
+      const suStages = [...new Set(suFrames.map((f) => f.stage))];
+      const suInstallEntries = fs.existsSync(selfUpdateInstallLog)
+        ? fs.readFileSync(selfUpdateInstallLog, 'utf8').trim().split(/\r?\n/u).filter(Boolean).map((l) => JSON.parse(l))
+        : [];
+      const suDiskPkgAfter = JSON.parse(fs.readFileSync(selfUpdateManifestPath, 'utf8'));
+      if (suApplied.json.data?.previousVersion !== '1.0.0'
+        || suApplied.json.data?.targetVersion !== '1.2.0'
+        || suApplied.json.data?.installedVersion !== '1.2.0'
+        || suApplied.json.data?.upgraded !== true
+        || suApplied.json.data?.restartRequired !== true
+        || JSON.stringify(suStages) !== JSON.stringify(['preflight', 'install', 'verify'])
+        || !suFrames.every((f) => f.protocol === 'aw.progress.v1' && f.operationKind === 'cli-update' && f.operationId === suApplied.json.data?.operationId)
+        || suInstallEntries.length !== 1
+        || !suInstallEntries[0]?.args?.includes('@lesliechan721/aw@1.2.0')
+        || suInstallEntries[0]?.registry !== mockRegistryUrl
+        || suDiskPkgAfter.version !== '1.2.0') {
+        throw new AssertionFailure('U06f4 isolated-prefix self update apply failed progress/install-log/version assertions', {
+          data: suApplied.json.data,
+          suStages,
+          suInstallEntries,
+          suDiskPkgAfter,
+        });
+      }
+
+      // Reset prefix to 1.0.0 and verify real aw ui /api/cli-update -> /api/cli-update/execute (NDJSON) -> restart-required & 409 cliRestartRequired write blocking
+      writeSelfUpdateVersion('1.0.0');
+      fs.rmSync(selfUpdateInstallLog, { force: true });
+      fs.rmSync(path.join(selfUpdateAwHome, 'cli-update-cache.json'), { force: true });
+      updateUiSession = await spawnUiNoOpen(sandbox.project, [], { cliEntry: selfUpdateEntry, env: selfUpdateEnv });
+      const suToken = updateUiSession.url.hash.slice('#token='.length);
+      const suAuthHeaders = { Authorization: `Bearer ${suToken}`, Origin: updateUiSession.url.origin };
+
+      const uiCliCheckRes = await fetch(updateUiSession.url.origin + '/api/cli-update', { headers: suAuthHeaders });
+      const uiCliCheckJson = await uiCliCheckRes.json();
+      if (uiCliCheckRes.status !== 200
+        || uiCliCheckJson?.exitCode !== 0
+        || uiCliCheckJson?.result?.data?.currentVersion !== '1.0.0'
+        || uiCliCheckJson?.result?.data?.latestVersion !== '1.2.0'
+        || uiCliCheckJson?.result?.data?.runningServerVersion !== '1.0.0'
+        || uiCliCheckJson?.result?.data?.restartRequired !== false
+        || uiCliCheckJson?.result?.data?.upgradeState?.kind !== 'none') {
+        throw new AssertionFailure('U06f5 GET /api/cli-update failed initial check contract', {
+          status: uiCliCheckRes.status,
+          uiCliCheckJson,
+        });
+      }
+      steps.push({ id: 'U06f5-api-cli-update-check', status: 'pass' });
+
+      const uiCliExecRes = await fetch(updateUiSession.url.origin + '/api/cli-update/execute', {
+        method: 'POST',
+        headers: {
+          ...suAuthHeaders,
+          Accept: 'application/x-ndjson',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ channel: 'auto', trigger: 'manual' }),
+      });
+      const uiCliExecRaw = await uiCliExecRes.text();
+      const uiCliEvents = uiCliExecRaw.trim().split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line));
+      const uiCliFinal = uiCliEvents.find((ev) => ev.event === 'result')?.receipt;
+      if (uiCliExecRes.status !== 200
+        || !uiCliEvents.some((ev) => ev.event === 'progress' && ev.operationKind === 'cli-update')
+        || uiCliFinal?.exitCode !== 0
+        || uiCliFinal?.result?.data?.upgraded !== true
+        || uiCliFinal?.result?.data?.installedVersion !== '1.2.0'
+        || uiCliFinal?.result?.data?.restartRequired !== true
+        || JSON.parse(fs.readFileSync(selfUpdateManifestPath, 'utf8')).version !== '1.2.0') {
+        throw new AssertionFailure('U06f6 POST /api/cli-update/execute NDJSON stream failed upgrade assertions', {
+          status: uiCliExecRes.status,
+          uiCliEvents,
+        });
+      }
+      steps.push({ id: 'U06f6-api-cli-update-execute-ndjson', status: 'pass' });
+
+      const reqCountBeforePostCheck = mockRegistryRequests.length;
+      const postBootRes = await fetch(updateUiSession.url.origin + '/api/bootstrap', { headers: suAuthHeaders });
+      const postBootJson = await postBootRes.json();
+      const postCheckRes = await fetch(updateUiSession.url.origin + '/api/cli-update', { headers: suAuthHeaders });
+      const postCheckJson = await postCheckRes.json();
+      const blockedProxyWriteRes = await fetch(updateUiSession.url.origin + '/api/proxy', {
+        method: 'PUT',
+        headers: { ...suAuthHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'inherit' }),
+      });
+      const blockedProxyWriteJson = await blockedProxyWriteRes.json();
+      const blockedSecondExecRes = await fetch(updateUiSession.url.origin + '/api/cli-update/execute', {
+        method: 'POST',
+        headers: { ...suAuthHeaders, Accept: 'application/x-ndjson', 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const blockedSecondExecJson = await blockedSecondExecRes.json();
+      if (postBootRes.status !== 200
+        || postBootJson?.cli?.upgradeState?.kind !== 'restart-required'
+        || postBootJson?.cli?.upgradeState?.installedVersion !== '1.2.0'
+        || postCheckRes.status !== 200
+        || postCheckJson?.result?.data?.restartRequired !== true
+        || postCheckJson?.result?.data?.upgradeState?.kind !== 'restart-required'
+        || mockRegistryRequests.length !== reqCountBeforePostCheck
+        || blockedProxyWriteRes.status !== 409
+        || blockedProxyWriteJson?.code !== 'cliRestartRequired'
+        || blockedSecondExecRes.status !== 409
+        || blockedSecondExecJson?.code !== 'cliRestartRequired') {
+        throw new AssertionFailure('U06f7 post-upgrade restart-required state or 409 cliRestartRequired write-blocking failed', {
+          postBootJson: postBootJson?.cli,
+          postCheckJson: postCheckJson?.result?.data,
+          blockedProxyWriteStatus: blockedProxyWriteRes.status,
+          blockedProxyWriteJson,
+          blockedSecondExecStatus: blockedSecondExecRes.status,
+          blockedSecondExecJson,
+        });
+      }
+      steps.push({ id: 'U06f7-api-cli-update-restart-required-409-guard', status: 'pass' });
+
+      const suShutRes = await fetch(updateUiSession.url.origin + '/api/session/shutdown', {
+        method: 'POST',
+        headers: suAuthHeaders,
+      });
+      const suShutJson = await suShutRes.json();
+      const suClosed = await updateUiSession.closed;
+      if (suShutRes.status !== 200 || suShutJson?.accepted !== true || suClosed.code !== 0) {
+        throw new AssertionFailure('U06f8 upgraded aw ui session shutdown failed', {
+          status: suShutRes.status,
+          suShutJson,
+          suClosed,
+        });
+      }
+      updateUiSession = null;
+      steps.push({ id: 'U06f8-api-cli-update-session-shutdown', status: 'pass', exitCode: suClosed.code });
+    } finally {
+      if (updateUiSession) {
+        try { updateUiSession.child.kill('SIGTERM'); } catch { /* ignore */ }
+        await updateUiSession.closed.catch(() => {});
+      }
+      mockRegistryServer.close();
+      mockRegistryServer.closeAllConnections?.();
+    }
+
     // Optional Part B: Real headless Chromium E2E via agent-browser (matching web-feedback precedent)
     if (ctx.opts.browser) {
       const abProbe = runCmd('agent-browser', ['--version'], { cwd: sandbox.project, env: process.env, timeoutMs: 10_000 });
@@ -9415,13 +10096,49 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
               }
             }
           }
+          const versionBtn = document.querySelector('aside button[aria-haspopup="dialog"]');
+          let versionPill = null;
+          if (!versionBtn) {
+            issues.push('sidebar version button (aside button[aria-haspopup="dialog"]) missing');
+          } else {
+            const btnStyle = getComputedStyle(versionBtn);
+            const span = versionBtn.querySelector('span');
+            const spanStyle = span ? getComputedStyle(span) : null;
+            const rect = versionBtn.getBoundingClientRect();
+            const strongCount = versionBtn.querySelectorAll('strong').length;
+            versionPill = {
+              text: (span?.textContent || '').trim(),
+              title: versionBtn.getAttribute('title') || '',
+              ariaLabel: versionBtn.getAttribute('aria-label') || '',
+              flexWrap: btnStyle.flexWrap,
+              spanWhiteSpace: spanStyle?.whiteSpace ?? null,
+              strongCount,
+              btnScrollWidth: versionBtn.scrollWidth,
+              btnClientWidth: versionBtn.clientWidth,
+              spanScrollWidth: span?.scrollWidth ?? 0,
+              spanClientWidth: span?.clientWidth ?? 0,
+              height: rect.height,
+            };
+            if (!/^v\d+\.\d+\.\d+/u.test(versionPill.text) || !versionPill.title || !versionPill.ariaLabel) {
+              issues.push(`sidebar version pill missing version/title/aria-label: ${JSON.stringify(versionPill)}`);
+            }
+            if (strongCount !== 0) {
+              issues.push(`sidebar version pill must not contain <strong> (found ${strongCount})`);
+            }
+            if (btnStyle.flexWrap !== 'nowrap' || spanStyle?.whiteSpace !== 'nowrap') {
+              issues.push(`sidebar version pill wrapping style drift: flexWrap=${btnStyle.flexWrap}, whiteSpace=${spanStyle?.whiteSpace}`);
+            }
+            if (versionBtn.scrollWidth > versionBtn.clientWidth + 1 || (span && span.scrollWidth > span.clientWidth + 1) || rect.height > 44) {
+              issues.push(`sidebar version pill overflowed or wrapped: ${JSON.stringify(versionPill)}`);
+            }
+          }
           return {
             lang: document.documentElement.lang,
             viewport: `${innerWidth}x${innerHeight}`,
             overflowX: document.documentElement.scrollWidth > innerWidth,
             cardCount: cards.length,
             cjkCardCount: cards.filter((text) => /[\u4e00-\u9fff]/.test(text)).length,
-            cards, commandActions, commandWarning, truncated, issues,
+            cards, commandActions, commandWarning, truncated, versionPill, issues,
           };
         }
         const checks = [];
@@ -9536,6 +10253,62 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           throw new AssertionFailure('U07e2 ConfigJsonEditor failed overflow/content/zero-native-select check', jsonEditorCheck);
         }
         await clickButton(['表单', 'Form'], { rootSelector: 'main' });
+
+        // U07e2b: On-demand ConfigSuggestions (5034da47a) + compact InlineSuggestions dropdown (285c5e2c9)
+        // Enter consumer-probe ConfigWorkspace and confirm ZERO /suggestions requests before opening dropdown, then lazy-load on open!
+        await clickButton(['插件', 'Plugins'], { rootSelector: 'nav, aside' });
+        await waitFn(`Array.from(document.querySelectorAll('main article')).some((a) => /路由消费方|Route Consumer/u.test(a.innerText || ''))`);
+        await evalJson(`(() => { performance.clearResourceTimings(); return JSON.stringify({ cleared: true }); })()`);
+        await clickButton(['路由消费方', 'Route Consumer'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('main [role="tablist"]')) && /路由消费方|Route Consumer/u.test(document.querySelector('main h1')?.textContent || '')`);
+        await clickButton(['配置', 'Configure'], { rootSelector: 'main [role="tablist"]' });
+        await waitFn(`Boolean(document.querySelector('main input[aria-label="推荐标签"], main input[aria-label="Suggested Tag"]')) && Boolean(document.querySelector('main [role="combobox"][aria-label^="推荐标签"], main [role="combobox"][aria-label^="Suggested Tag"]'))`);
+        await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        const lazySuggestPreCheck = await evalJson(`(() => {
+          const suggestReqs = performance.getEntriesByType('resource')
+            .map((e) => e.name)
+            .filter((name) => /\\/api\\/plugins\\/[^/]+\\/[^/]+\\/config\\/suggestions(?:[/?]|$)/.test(name));
+          const combo = document.querySelector('main [role="combobox"][aria-label^="推荐标签"], main [role="combobox"][aria-label^="Suggested Tag"]');
+          const recommendBox = combo?.parentElement?.parentElement;
+          const refreshBtn = recommendBox?.querySelector('button[aria-label="刷新推荐"], button[aria-label="Refresh suggestions"]');
+          return JSON.stringify({
+            suggestReqCount: suggestReqs.length,
+            suggestReqs,
+            hasCombo: Boolean(combo),
+            hasRefreshBtn: Boolean(refreshBtn),
+            openOptionCount: document.querySelectorAll('[role="option"]').length,
+            openDialogCount: document.querySelectorAll('dialog[open]').length,
+            nativeSelectCount: document.querySelectorAll('select').length,
+          });
+        })()`);
+        if (lazySuggestPreCheck.suggestReqCount !== 0
+          || !lazySuggestPreCheck.hasCombo
+          || !lazySuggestPreCheck.hasRefreshBtn
+          || lazySuggestPreCheck.openOptionCount !== 0
+          || lazySuggestPreCheck.openDialogCount !== 0
+          || lazySuggestPreCheck.nativeSelectCount !== 0) {
+          throw new AssertionFailure('U07e2b ConfigWorkspace must issue 0 /suggestions requests on entry and render compact InlineSuggestions combobox + refresh button', lazySuggestPreCheck);
+        }
+        await evalJson(`(() => {
+          const combo = document.querySelector('main [role="combobox"][aria-label^="推荐标签"], main [role="combobox"][aria-label^="Suggested Tag"]');
+          combo?.click();
+          return JSON.stringify({ clicked: Boolean(combo) });
+        })()`);
+        await waitFn(`Array.from(document.querySelectorAll('[role="option"]')).some((o) => (o.textContent || '').includes('Tag for thorough'))`);
+        const lazySuggestPostCheck = await evalJson(`(() => {
+          const suggestReqs = performance.getEntriesByType('resource')
+            .map((e) => e.name)
+            .filter((name) => /\\/api\\/plugins\\/[^/]+\\/[^/]+\\/config\\/suggestions(?:[/?]|$)/.test(name));
+          const optionTexts = Array.from(document.querySelectorAll('[role="option"]')).map((o) => (o.textContent || '').trim());
+          return JSON.stringify({ suggestReqCount: suggestReqs.length, optionTexts });
+        })()`);
+        if (lazySuggestPostCheck.suggestReqCount < 1
+          || !lazySuggestPostCheck.optionTexts.some((t) => t.includes('Tag for thorough'))) {
+          throw new AssertionFailure('U07e2b opening InlineSuggestions combobox did not trigger on-demand /suggestions fetch', lazySuggestPostCheck);
+        }
+        steps.push({ id: 'U07e2b-ondemand-suggestions-and-compact-dropdown', status: 'pass' });
+
         await clickButton(['Agent', 'Agents'], { rootSelector: 'nav, aside' });
         await waitFn(`Boolean(document.querySelector('section[aria-label="全局网络代理"], section[aria-label="Global network proxy"]'))`);
         for (const [w, h] of [[1440, 900], [960, 760]]) {
@@ -9621,6 +10394,65 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
           throw new AssertionFailure('U07f3 could not open offline editor for Alt Mode', openAltEditor);
         }
         await waitFn(`Boolean(document.querySelector('main aside')) && /离线编辑模式|Offline editor/u.test(document.querySelector('main')?.innerText || '')`);
+
+        // U07f3-rail: Verify ProfileEditorRail strong-hierarchy plugin cards (285c5e2c9):
+        // >= 3 <section> plugin cards, fold buttons with aria-expanded, active layer aria-current="true", numeric counts, and fold/unfold toggle.
+        const railCardsCheck = await evalJson(`(() => {
+          const rail = document.querySelector('main aside[aria-label]');
+          if (!rail) return JSON.stringify({ found: false });
+          const sections = Array.from(rail.querySelectorAll('section'));
+          const cards = sections.map((sec) => {
+            const foldBtn = sec.querySelector('button[aria-expanded]');
+            const layerBtns = Array.from(sec.querySelectorAll('button[aria-label*=" · "]')).filter((b) => !(b.getAttribute('aria-label') || '').includes(':'));
+            const activeBtn = layerBtns.find((b) => b.getAttribute('aria-current') === 'true');
+            return {
+              plugin: foldBtn?.getAttribute('aria-label') || null,
+              expanded: foldBtn?.getAttribute('aria-expanded') || null,
+              layerCount: layerBtns.length,
+              hasActive: Boolean(activeBtn),
+              hasNumericCount: layerBtns.every((b) => /\\d+/.test((b.innerText || '').trim())),
+            };
+          });
+          return JSON.stringify({ found: true, cardCount: cards.length, cards });
+        })()`);
+        if (!railCardsCheck.found
+          || railCardsCheck.cardCount < 3
+          || !railCardsCheck.cards.every((c) => c.plugin && c.expanded === 'true' && c.layerCount >= 1 && c.hasNumericCount)
+          || railCardsCheck.cards.filter((c) => c.hasActive).length !== 1) {
+          throw new AssertionFailure('U07f3 ProfileEditorRail strong-hierarchy plugin card contract failed', railCardsCheck);
+        }
+        // Fold and unfold the Command Probe card and confirm its layer rows disappear & reappear
+        const foldToggleRes = await evalJson(`(() => {
+          const foldBtn = Array.from(document.querySelectorAll('main aside section button[aria-expanded]'))
+            .find((b) => /命令探针|Command Probe/u.test(b.getAttribute('aria-label') || ''));
+          if (!foldBtn) return JSON.stringify({ found: false });
+          foldBtn.click();
+          return JSON.stringify({ found: true, label: foldBtn.getAttribute('aria-label') });
+        })()`);
+        if (!foldToggleRes.found) {
+          throw new AssertionFailure('U07f3 Command Probe card fold button not found in ProfileEditorRail', foldToggleRes);
+        }
+        await waitFn(`(() => {
+          const btn = Array.from(document.querySelectorAll('main aside section button[aria-expanded]'))
+            .find((b) => /命令探针|Command Probe/u.test(b.getAttribute('aria-label') || ''));
+          const sec = btn?.closest('section');
+          return btn?.getAttribute('aria-expanded') === 'false'
+            && sec?.querySelectorAll('button[aria-label*=" · "]').length === 0;
+        })()`);
+        await evalJson(`(() => {
+          const btn = Array.from(document.querySelectorAll('main aside section button[aria-expanded]'))
+            .find((b) => /命令探针|Command Probe/u.test(b.getAttribute('aria-label') || ''));
+          btn?.click();
+          return JSON.stringify({ clicked: Boolean(btn) });
+        })()`);
+        await waitFn(`(() => {
+          const btn = Array.from(document.querySelectorAll('main aside section button[aria-expanded]'))
+            .find((b) => /命令探针|Command Probe/u.test(b.getAttribute('aria-label') || ''));
+          const sec = btn?.closest('section');
+          return btn?.getAttribute('aria-expanded') === 'true'
+            && (sec?.querySelectorAll('button[aria-label*=" · "]').length ?? 0) >= 1;
+        })()`);
+        steps.push({ id: 'U07f3-profile-rail-hierarchy-cards', status: 'pass', cardCount: railCardsCheck.cardCount });
 
         // Check offline editor zero horizontal overflow on both 1440x900 and 960x760
         for (const [w, h] of [[1440, 900], [960, 760]]) {

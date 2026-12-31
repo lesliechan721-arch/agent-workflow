@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter, on } from 'node:events';
+import { constants } from 'node:os';
 import type { Readable } from 'node:stream';
 import {
   createWindowsJobInvocation,
@@ -8,6 +9,7 @@ import {
   prepareWindowsJobHelper,
   runProviderProcess,
   terminateProcessTree,
+  type ProcessResult,
   type ProcessTreeObservation,
 } from '@lesliechan721/aw-process-runtime';
 import { redactor } from '../runner/environment.js';
@@ -29,6 +31,35 @@ export interface ExecuteOptions {
   allowDetachedChildren?: boolean;
 }
 
+// Keep the driver's error messages separate from the closed set of publishable diagnostics.
+class CommandFailure extends EvalError {
+  constructor(message: string, readonly diagnostic: string) {
+    super('commandFailed', message);
+  }
+}
+
+export function commandFailureDiagnostic(error: unknown): string {
+  return error instanceof CommandFailure ? error.diagnostic : 'command execution failed';
+}
+
+function assertCompleted({ terminationReason, exitCode, signal }: ProcessResult, cancellation?: AbortSignal): void {
+  switch (terminationReason) {
+    case 'timeout': throw new CommandFailure('timeout', 'command timed out');
+    case 'abort':
+      // A live check shares the trial deadline, which can expire before the command's own timer.
+      throw new CommandFailure('abort', cancellation?.reason instanceof DOMException && cancellation.reason.name === 'TimeoutError'
+        ? 'command timed out' : 'command aborted');
+    case 'max-buffer': throw new CommandFailure('max-buffer', 'command output exceeded max buffer');
+    case null: throw new CommandFailure('Failed to start command', 'command failed to start');
+    case 'complete':
+      if (exitCode !== null) return;
+      if (signal && Object.hasOwn(constants.signals, signal))
+        throw new CommandFailure('signal:' + signal, 'command terminated by signal ' + signal);
+      throw new CommandFailure('exited without exit code', 'command exited without exit code');
+    default: throw new EvalError('commandFailed');
+  }
+}
+
 export async function execute(
   command: readonly string[],
   ctx: Context,
@@ -45,9 +76,7 @@ export async function execute(
       {},
       { containment: 'verified-observed', processTree: { windowsJobHelperPath } },
     );
-    if (result.exitCode === null || result.terminationReason !== 'complete') {
-      throw new EvalError('commandFailed', result.terminationReason ?? 'Failed to start command');
-    }
+    assertCompleted(result, ctx.signal);
     return result;
   }
 
@@ -81,9 +110,7 @@ export async function execute(
       },
       { containment: 'observed', processTree },
     );
-    if (result.exitCode === null || result.terminationReason !== 'complete') {
-      throw new EvalError('commandFailed', result.terminationReason ?? 'Failed to start command');
-    }
+    assertCompleted(result, ctx.signal);
     return {
       ...result,
       stdout: scrub(result.stdout),

@@ -119,6 +119,90 @@ const diagnostics = {
     'Project trust required',
     'Pi has not trusted this project yet. Sync to review and confirm trust, or run /trust in Pi.',
   ),
+  invocationPolicyNotApplied: copy(
+    '部分命令权限未自动生效',
+    '部分所请求的命令权限动作未能自动应用，已跳过对应规则；如有其他状态提示请一并核对。',
+    'Command permissions not applied automatically',
+    'Some requested command permission actions could not be applied automatically and were skipped. Check any accompanying status details if present.',
+  ),
+  skillInvocationPolicyNotGuaranteed: copy(
+    '部分技能调用控制不受支持',
+    '此 Agent 不支持该技能声明的部分调用或可见性控制；技能本身已交付，无需修复。',
+    'Some skill invocation controls unavailable',
+    'This Agent does not support some invocation or visibility controls declared by the skill. The skill itself is delivered; no repair is needed.',
+  ),
+  hostPermissionAdditionalImpact: copy(
+    '命令权限匹配范围提醒',
+    '已配置的命令权限规则可能同时匹配相近命令，请按需在 Agent 设置中核对。',
+    'Command permission matching note',
+    'A configured command permission rule may also match related commands. Review the Agent settings if needed.',
+  ),
+  piAgentConsumerUnavailable: copy(
+    'Pi 角色执行扩展状态提示',
+    'Pi 角色文件已安装，但当前未能确认可用的角色执行扩展；请检查 Pi 扩展及插件包访问设置后重载。',
+    'Pi role extension status notice',
+    'Pi role files are installed, but no active role extension could be confirmed. Check Pi extension and package access settings, then reload Pi.',
+  ),
+  opencodeNativeObservationRequired: copy(
+    'OpenCode 加载状态未单独探测',
+    '本地文件交付已核对；如需检查 OpenCode 进程内的加载结果，可在终端使用 --observe-native。',
+    'OpenCode runtime load not probed',
+    'Local file delivery is verified. Use --observe-native in the CLI if you want to probe live loading inside OpenCode.',
+  ),
+  configInventoryUnavailable: copy(
+    '未能读取残留配置清单',
+    '部分本机插件配置文件夹未能核对，请检查读取权限后刷新。',
+    'Could not check retained settings',
+    'Some local plugin settings folders could not be read. Check read permissions and refresh.',
+  ),
+  permissionOwnershipDegraded: copy(
+    '无法核验命令权限归属',
+    '未能确认 Agent 命令权限规则的归属或路径，已保留现有规则；请检查 Agent 设置后重新同步。',
+    'Could not verify command permission ownership',
+    'Could not confirm the ownership or path of Agent command permission rules; existing rules were kept. Check the Agent settings and sync again.',
+  ),
+  permissionConfigurationConflict: copy(
+    '命令权限配置发生冲突',
+    'Agent 权限文件无法安全更新或在检查后已变化，请核对文件后重试。',
+    'Command permission settings conflict',
+    'The Agent permission file could not be updated safely or changed after review. Check the file and retry.',
+  ),
+  permissionOwnershipWriteFailed: copy(
+    '命令权限归属记录未保存',
+    'Agent 权限文件已更新，但归属记录保存失败；请检查文件权限后重新同步。',
+    'Could not save permission ownership record',
+    'The Agent permission file changed, but its ownership record could not be saved. Check file permissions and sync again.',
+  ),
+  deploymentOwnershipConflict: copy(
+    '安装位置存在归属冲突',
+    '该 Agent 的安装位置已有非 AW 管理的插件或登记，请先在对应 Agent 中核对并处理后再同步。',
+    'Ownership conflict at installation location',
+    'This Agent already has a plugin or registration at the same location not managed by AW. Review and resolve it in the Agent before syncing.',
+  ),
+  supplementOwnershipConflict: copy(
+    '补充文件存在归属冲突',
+    '目标文件缺少匹配的 AW 归属标记，未自动覆盖；请先备份并核对后再同步。',
+    'Ownership conflict in supplement file',
+    'The target file lacks a matching AW ownership marker and was not overwritten. Back it up and review before syncing.',
+  ),
+  grokProjectAuthorizationDenied: copy(
+    'Grok 已拒绝授权当前项目',
+    '请在 Grok 中核对并允许当前项目的授权后再同步。',
+    'Grok denied project authorization',
+    'Review and allow this project in Grok before syncing again.',
+  ),
+  nativeActivationBlocked: copy(
+    'Agent 阻止了插件启用',
+    '该 Agent 阻止了当前插件的启用，请在对应 Agent 中核对策略后再同步。',
+    'Agent blocked plugin activation',
+    'This Agent blocked activation for this plugin. Check the Agent policy before syncing again.',
+  ),
+  deliveryStateUnconfirmed: copy(
+    '未能完整核对交付状态',
+    '未能确认部分已安装组件、激活状态或依赖片段；请检查 Agent 状态后刷新或重新同步。',
+    'Could not fully verify delivery state',
+    'Some installed components, activation records, or dependency fragments could not be verified. Check the Agent state, then refresh or sync again.',
+  ),
   configApplyVersionMismatch: copy('版本不匹配', '请先升级插件，再重试生效。', 'Version mismatch', 'Upgrade the plugin and retry applying settings.'),
   configApplyBlocked: copy('配置暂时无法生效', '请检查插件安装状态后重试。', 'Cannot apply settings', 'Check plugin installation status and try again.'),
   confirmationRequired: copy('需要确认变更', '请重新检查并核对影响。', 'Confirmation required', 'Check again and review the changes.'),
@@ -160,6 +244,123 @@ export function humanizeEffect(effect: ConfirmationEffect, locale: UiLocale, nam
   return { ...text, context };
 }
 
+const invocationPolicyReasons: Record<string, Record<UiLocale, string>> = {
+  'delivery-unavailable': {
+    'zh-CN': '此 Agent 暂不支持自动应用部分或全部所请求的命令权限动作，对应动作已跳过；命令可按该 Agent 现有审批机制确认，无需修复插件安装。',
+    en: 'This Agent does not support applying some or all requested command permission actions automatically, so those actions were skipped. Commands can follow this Agent’s existing approval flow; no plugin repair is needed.',
+  },
+  'command-route-unreachable': {
+    'zh-CN': '未找到对应的共享命令入口，相关命令权限动作已跳过；请核对共享命令包安装与路由状态。',
+    en: 'No matching shared command route was available, so the related command permission actions were skipped. Check the shared command package installation and routes.',
+  },
+  'grok-project-trust-required': {
+    'zh-CN': '当前 Grok 项目尚未获得可核验授权，相关命令权限已跳过；请在 Grok 中核对项目授权后再同步。',
+    en: 'This Grok project does not have verified trust yet, so these command permissions were skipped. Review project trust in Grok, then sync again.',
+  },
+  'grok-wrapper-target-not-covered': {
+    'zh-CN': 'Grok 保留外层命令的自动放行规则。通过附加参数指定的内部命令由 Grok 单独审核。',
+    en: 'Grok keeps the allow rule for the outer command. It reviews any inner command specified by additional arguments separately.',
+  },
+  'permission-rule-conflict': {
+    'zh-CN': '已有命令权限规则与本次请求重叠，部分规则未能完整生效；请核对 Agent 现有权限设置。',
+    en: 'Existing command permission rules overlap with this request, so some rules were not fully applied. Review the Agent’s existing permission settings.',
+  },
+  'antigravity-strict-mode': {
+    'zh-CN': 'Antigravity CLI 当前处于严格审批模式，已跳过自动放行规则；命令将按 Agent 审批确认。',
+    en: 'Antigravity CLI is in strict review mode, so automatic allow rules were skipped. Commands will prompt according to Agent review.',
+  },
+  'antigravity-cli-global-only': {
+    'zh-CN': 'Antigravity 仅支持在 CLI 全局设置中写入命令权限，当前位置已跳过，无需修复插件安装。',
+    en: 'Antigravity only writes command permissions in CLI global settings, so this location was skipped; no plugin repair is needed.',
+  },
+  'permission-config-path-unconfirmed': {
+    'zh-CN': '未能确认 OpenCode 权限配置路径，请设置绝对路径的 OPENCODE_CONFIG_DIR 后重新同步。',
+    en: 'Could not confirm the OpenCode permission settings path. Set an absolute OPENCODE_CONFIG_DIR, then sync again.',
+  },
+  'antigravity-config-path-unconfirmed': {
+    'zh-CN': '未能确认 Antigravity CLI 全局设置位置，相关命令权限已跳过。',
+    en: 'Could not identify the Antigravity CLI global settings location, so these command permissions were skipped.',
+  },
+};
+
+const piConsumerReasons: Record<string, ReturnType<typeof copy>> = {
+  piAgentConsumerMissing: copy(
+    'Pi 缺少角色执行扩展',
+    'Pi 角色文件已安装，但未检测到可用的角色扩展（如 pi-subagents）。如需在 Pi 中调用角色，请在 Pi 中启用兼容扩展后重载。',
+    'Pi role extension not detected',
+    'Pi role files are installed, but no compatible role extension (such as pi-subagents) was detected. Enable a compatible extension in Pi and reload to run roles.',
+  ),
+  piAgentConsumerDisabled: copy(
+    'Pi 角色执行扩展已停用',
+    'Pi 角色文件已安装，但检测到的角色扩展处于停用状态；请启用兼容扩展后重载 Pi。',
+    'Pi role extension disabled',
+    'Pi role files are installed, but the detected role extension is disabled. Enable a compatible extension and reload Pi.',
+  ),
+  piAgentPackageAccessDenied: copy(
+    'Pi 扩展禁止访问此插件包',
+    'Pi 角色文件已安装，但角色扩展未获准访问此插件包；请在 Pi 扩展设置中核对包访问权限后重载。',
+    'Pi extension denied package access',
+    'Pi role files are installed, but the role extension is blocked from accessing this package. Review package access in Pi extension settings and reload Pi.',
+  ),
+  piAgentPackageSourceUnsupported: copy(
+    'Pi 扩展版本不支持此插件包来源',
+    'Pi 角色文件已安装，但当前 pi-subagents 版本无法读取此包来源；请启用兼容扩展（如 @tintinweb/pi-subagents）后重载 Pi。',
+    'Pi extension cannot read this package source',
+    'Pi role files are installed, but the detected pi-subagents version cannot read this package source. Enable a compatible extension such as @tintinweb/pi-subagents and reload Pi.',
+  ),
+  piProjectTrustRequired: copy(
+    'Pi 角色扩展等待项目信任',
+    'Pi 角色文件已安装，但当前项目尚未在 Pi 中获得信任；请先在 Pi 中确认项目信任后重载。',
+    'Pi role extension waiting on project trust',
+    'Pi role files are installed, but Pi has not trusted this project yet. Review project trust in Pi and reload.',
+  ),
+  piConfigurationUnconfirmed: copy(
+    '未能读取 Pi 角色扩展设置',
+    'Pi 角色文件已安装，但无法读取角色扩展设置，执行可用性未确认；请检查设置后重载 Pi。',
+    'Could not read Pi role extension settings',
+    'Pi role files are installed, but Agent extension settings could not be read, so execution availability remains unknown. Check the settings and reload Pi.',
+  ),
+};
+
+const hostPermissionImpactReasons: Record<string, ReturnType<typeof copy>> = {
+  'opencode-manual-restriction-preserved': copy(
+    '保留已有 OpenCode 手工限制',
+    'OpenCode 中已有的手工限制在匹配命令时仍优先生效。',
+    'Existing OpenCode restrictions preserved',
+    'Existing manual OpenCode restrictions still take precedence when they match a command.',
+  ),
+  'opencode-additional-rules-unverified': copy(
+    '部分 OpenCode 附加规则未核实',
+    '未能读取部分附加的 OpenCode 权限规则，这些规则仍可能影响命令审批。',
+    'Some additional OpenCode rules unverified',
+    'Some additional OpenCode permission rules could not be read. They may affect command approval.',
+  ),
+  'antigravity-rule-precedence': copy(
+    '更严格的 Antigravity 规则优先',
+    'Antigravity 中已有的更严格规则在匹配命令时仍优先生效。',
+    'Stricter Antigravity rule takes precedence',
+    'The existing stricter Antigravity rule still takes precedence for commands it matches.',
+  ),
+  'antigravity-user-rule-precedence': copy(
+    '用户设置的 Antigravity 规则优先',
+    '用户设置的 Antigravity 规则在匹配命令时仍优先生效。',
+    'Your Antigravity rule takes precedence',
+    'Your Antigravity rule still takes precedence for commands it matches.',
+  ),
+  'grok-additional-rules-unverified': copy(
+    '未能读取附加 Grok 权限设置',
+    '无法读取附加的 Grok 配置文件，其中已有规则仍可能影响命令审批；请检查文件后刷新。',
+    'Could not read additional Grok settings',
+    'An additional Grok configuration file could not be read, and its rules may still affect command approval. Check the file and refresh.',
+  ),
+  'grok-manual-restriction-preserved': copy(
+    '保留已有 Grok 权限限制',
+    '已保留该授权位置中原有的手工权限限制，实际审批可能仍受其约束。',
+    'Existing Grok restrictions preserved',
+    'Existing manual permission restrictions in this location were kept and may still apply during approval.',
+  ),
+};
+
 export function humanizeDiagnostic({ code, detail }: Pick<Diagnostic, 'code' | 'detail'>, locale: UiLocale) {
   const aliases: Record<string, keyof typeof diagnostics> = {
     dependencyInstallFailed: 'dependencyApplyFailed', userProviderNotSatisfied: 'dependencyApplyFailed',
@@ -171,19 +372,31 @@ export function humanizeDiagnostic({ code, detail }: Pick<Diagnostic, 'code' | '
     statusUnavailable: 'pluginIntentStateInvalid', localTargetsRequired: 'targetsNotConfigured',
     noTargetsEnabled: 'targetsNotConfigured', stale: 'confirmationRequired', invalidArguments: 'invalidRequest',
     configApplyRequiresExistingOutput: 'configApplyBlocked', targetUnavailable: 'targetFailed',
+    componentOutputUnconfirmed: 'deliveryStateUnconfirmed', dynamicExpectationUnconfirmed: 'deliveryStateUnconfirmed',
+    platformExpectationUnconfirmed: 'deliveryStateUnconfirmed', nativePackageContentUnconfirmed: 'deliveryStateUnconfirmed',
+    nativeRegistrationUnconfirmed: 'deliveryStateUnconfirmed', nativeActivationUnconfirmed: 'deliveryStateUnconfirmed',
+    codexProjectActivationUnconfirmed: 'deliveryStateUnconfirmed', platformPreparationPartial: 'deliveryStateUnconfirmed',
+    fragmentProviderUnavailable: 'deliveryStateUnconfirmed',
   };
-  const text = lookup(diagnostics, aliases[code] ?? code, locale);
-  if (!detail) return text;
+  const baseText = lookup(diagnostics, aliases[code] ?? code, locale);
+  if (!detail) return baseText;
   const m = getMessages(locale);
   const { path, line, column, reasonCode } = detail;
+  const overrideText = reasonCode && code === 'piAgentConsumerUnavailable' && Object.hasOwn(piConsumerReasons, reasonCode)
+    ? piConsumerReasons[reasonCode][locale]
+    : reasonCode && code === 'hostPermissionAdditionalImpact' && Object.hasOwn(hostPermissionImpactReasons, reasonCode)
+      ? hostPermissionImpactReasons[reasonCode][locale] : undefined;
+  const text = overrideText ?? baseText;
   const reason = code !== 'hostConfigInvalid' ? undefined : new Map([
     ['hostConfigSyntaxInvalid', m.syntaxInvalid], ['hostConfigDuplicateKey', m.duplicateKey],
     ['hostConfigSchemaInvalid', m.schemaInvalid], ['hostConfigEncodingInvalid', m.encodingInvalid],
   ]).get(reasonCode);
+  const policyReason = code === 'invocationPolicyNotApplied' && reasonCode && Object.hasOwn(invocationPolicyReasons, reasonCode)
+    ? invocationPolicyReasons[reasonCode][locale] : undefined;
   const location = line && Number.isSafeInteger(line) && line > 0
     ? m.errorLine.replace('{line}', String(line)) + (column && Number.isSafeInteger(column) && column > 0
       ? m.errorColumn.replace('{column}', String(column)) : '') : undefined;
-  return { title: text.title, description: [path, location, reason, text.description].filter(Boolean).join(' · ') };
+  return { title: text.title, description: [path, location, reason, policyReason ?? text.description].filter(Boolean).join(' · ') };
 }
 
 export function isAdditionalRisk(effect: ConfirmationEffect, disclosed: readonly string[] = []): boolean {

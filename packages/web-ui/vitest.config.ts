@@ -7,6 +7,7 @@ export default defineConfig({
   plugins: [react()],
   test: {
     ...vitestWorkerOptions(),
+    testTimeout: process.platform === 'win32' ? 30_000 : 15_000,
     environment: 'jsdom',
     setupFiles: ['./tests/setup.ts'],
     include: ['tests/**/*.test.{ts,tsx}'],

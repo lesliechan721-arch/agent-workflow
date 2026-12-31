@@ -11,7 +11,7 @@ export async function runUi(
   const { io } = context;
   const port = Number(options.port ?? 0);
   if (options.port !== undefined && (!/^\d+$/u.test(options.port) || port < 1024 || port > 65535)) {
-    io.stderr('aw ui: --port must be an integer between 1024 and 65535.\n');
+    io.stderr('aw ui: --port must be an integer between 1024 and 65535 (omit --port for a random free port).\n');
     return 2;
   }
   const cwd = await directory(options.cwd ?? context.cwd, context.cwd).catch(() => null);

@@ -5,12 +5,14 @@ import { CopyButton, TechnicalDetails } from '../../components/TechnicalDetails.
 import { humanizeDiagnostic } from '../../i18n/humanizeEffects.js';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.js';
 import type { ActiveWorkContextRef, Diagnostic, HostConfigRevealFolderRequest, UiLocale } from '../../types.js';
-import { hostConfigFile, hostConfigFiles, hostConfigLocation } from '../../utils/hostConfig.js';
+import { hostConfigFiles, hostConfigLocation } from '../../utils/hostConfig.js';
 import type { PluginSummaryView } from '../../utils/pluginStatus.js';
 import { HostConfigRecoveryCard } from './HostConfigRecoveryCard.js';
 import type { ResolveIssue } from './OperationFeedback.js';
 import type { PendingOperationSpec } from './OperationProgressModal.js';
-import { uniqueDiagnostics, type OperationAttentionViewModel, type RootCauseBlocker } from './operationAttentionModel.js';
+import {
+  selectGridAttentionDiagnostics, type OperationAttentionViewModel, type RootCauseBlocker,
+} from './operationAttentionModel.js';
 import styles from './OperationDisclosure.module.css';
 
 export function DisclosureSection({ title, count, children, expanded, onExpandedChange, defaultExpanded = false, warning }: {
@@ -158,7 +160,7 @@ export function GridAttentionBar({
 }) {
   const m = getMessages(locale);
   const files = hostConfigFiles(statusDiagnostics, summaries.flatMap(s => s.targetResults));
-  const diagnostics = uniqueDiagnostics(statusDiagnostics.filter(d => !hostConfigFile(d)));
+  const diagnostics = selectGridAttentionDiagnostics(statusDiagnostics, summaries, statusUnreadable);
   const notice = loadError ? loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed
     : statusUnreadable ? m.noticeStatusUnknown : undefined;
   const count = files.length + Number(Boolean(notice || diagnostics.length || onEnableAgents));

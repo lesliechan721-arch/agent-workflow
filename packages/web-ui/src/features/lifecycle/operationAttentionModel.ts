@@ -4,6 +4,7 @@ import type {
   ConfirmationEffect, Diagnostic, LifecycleNodeResult, LifecycleRequest, NextAction, RootTargetStatus, UiLocale,
 } from '../../types.js';
 import { hostConfigFile, hostConfigFiles, type HostConfigFile } from '../../utils/hostConfig.js';
+import type { PluginSummaryView } from '../../utils/pluginStatus.js';
 import type { Receipt } from './lifecyclePlan.js';
 
 type AffectedTarget = Pick<RootTargetStatus, 'pluginId' | 'target'> & Pick<LifecycleNodeResult, 'scope'>;
@@ -68,6 +69,36 @@ export function groupOperationNodes({ rootResults, nodeResults }: Receipt['resul
   return groups;
 }
 
+const NON_BLOCKING_STATUS_ADVISORY_CODES = new Set([
+  'invocationPolicyNotApplied',
+  'skillInvocationPolicyNotGuaranteed',
+  'hostPermissionAdditionalImpact',
+  'piAgentConsumerUnavailable',
+  'opencodeNativeObservationRequired',
+  'nativeObservationSideEffects',
+]);
+
+const CARD_SURFACED_REPAIR_WARNING_CODES = new Set([
+  'platformContentDrift',
+  'platformPackageMissing',
+  'nativePackageMissing',
+  'componentOutputMissing',
+  'nativeRegistrationMissing',
+  'nativeActivationDisabled',
+  'permissionOutputMissing',
+  'projectSkillDuplicatePending',
+  'antigravityProjectPackageMigrationPending',
+  'previousDeploymentRetained',
+]);
+
+function isUpdateDriftWarning(d: Diagnostic): boolean {
+  return d.code === 'platformInputDrift'
+    || d.code === 'permissionInputDrift'
+    || (d.code === 'platformContentDrift'
+      && d.subject?.field === 'permissions'
+      && d.detail?.reasonCode === 'permissionInputDrift');
+}
+
 export function uniqueDiagnostics(items: readonly Diagnostic[]): Diagnostic[] {
   const unique = new Map<string, Diagnostic>();
   for (const item of items) {
@@ -76,6 +107,36 @@ export function uniqueDiagnostics(items: readonly Diagnostic[]): Diagnostic[] {
     if (!unique.has(key)) unique.set(key, item);
   }
   return [...unique.values()];
+}
+
+export function selectGridAttentionDiagnostics(
+  statusDiagnostics: readonly Diagnostic[],
+  summaries: readonly Pick<PluginSummaryView, 'item' | 'visualState'>[],
+  statusUnreadable = false,
+): Diagnostic[] {
+  const attentionPluginIds = statusUnreadable
+    ? null
+    : new Set(summaries.filter(s => s.visualState === 'attention').map(s => s.item.pluginId));
+  const surfacedPluginIds = statusUnreadable
+    ? null
+    : new Set(summaries.filter(s => s.visualState === 'attention' || s.visualState === 'update-available')
+      .map(s => s.item.pluginId));
+  return uniqueDiagnostics(statusDiagnostics.filter(d => {
+    if (hostConfigFile(d)) return false;
+    if (d.severity === 'error') return true;
+    if (d.severity === 'info') return false;
+    if (NON_BLOCKING_STATUS_ADVISORY_CODES.has(d.code) || isUpdateDriftWarning(d)) return false;
+    const pluginId = d.subject?.pluginId;
+    if (surfacedPluginIds && pluginId && d.code === 'nativePackageContentDrift'
+      && surfacedPluginIds.has(pluginId)) {
+      return false;
+    }
+    if (attentionPluginIds && pluginId && CARD_SURFACED_REPAIR_WARNING_CODES.has(d.code)
+      && attentionPluginIds.has(pluginId)) {
+      return false;
+    }
+    return true;
+  }));
 }
 
 function matchesIssue({ code, subject }: Diagnostic, issue: TargetIssue) {

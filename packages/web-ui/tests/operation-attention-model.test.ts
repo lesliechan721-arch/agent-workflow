@@ -334,3 +334,116 @@ it('combines file and status problems into one collapsed bar, then routes recove
   fireEvent.click(screen.getByRole('button', { name: '刷新' }));
   expect(onRefreshStatus).toHaveBeenCalledOnce();
 });
+
+it('ignores non-blocking advisories, update drift and card-surfaced repair warnings in GridAttentionBar while keeping real errors and degraded reads', () => {
+  const props = { locale: 'zh-CN' as const, summaries: [], activeContext: 'user' as const,
+    apiClient: createApiClient({ getToken: () => null }), onRefreshStatus: vi.fn(), onOperation: vi.fn() };
+  const piPermissionNotices: Diagnostic[] = [
+    {
+      code: 'invocationPolicyNotApplied', severity: 'warning',
+      message: 'Skipped invocation policy actions (allow) for permissions.subagent-read.',
+      subject: { pluginId: 'official/agent-subagent', target: 'pi', scope: 'user', field: 'permissions.subagent-read' },
+      detail: { reasonCode: 'delivery-unavailable', skippedPermissionActions: ['allow'] },
+    },
+    {
+      code: 'invocationPolicyNotApplied', severity: 'warning',
+      message: 'Skipped invocation policy actions (allow) for permissions.subagent-control.',
+      subject: { pluginId: 'official/agent-subagent', target: 'pi', scope: 'user', field: 'permissions.subagent-control' },
+      detail: { reasonCode: 'delivery-unavailable', skippedPermissionActions: ['allow'] },
+    },
+    {
+      code: 'invocationPolicyNotApplied', severity: 'warning',
+      message: 'Skipped invocation policy actions (allow) for permissions.web-feedback-read.',
+      subject: { pluginId: 'official/web-feedback', target: 'pi', scope: 'user', field: 'permissions.web-feedback-read' },
+      detail: { reasonCode: 'delivery-unavailable', skippedPermissionActions: ['allow'] },
+    },
+  ];
+  const nonGridWarnings: Diagnostic[] = [
+    ...piPermissionNotices,
+    { code: 'skillInvocationPolicyNotGuaranteed', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'pi', scope: 'user', field: 'skill.demo' } },
+    { code: 'hostPermissionAdditionalImpact', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'opencode', scope: 'user' } },
+    { code: 'piAgentConsumerUnavailable', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'pi', scope: 'user' } },
+    { code: 'opencodeNativeObservationRequired', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'opencode', scope: 'user' } },
+    { code: 'nativeObservationSideEffects', severity: 'warning', message: '', subject: { target: 'opencode', scope: 'user' } },
+    { code: 'permissionRelatedProjectUpdated', severity: 'info', message: '', subject: { pluginId: consumer, target: 'opencode', scope: 'project' } },
+    { code: 'platformInputDrift', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'codex', scope: 'user' } },
+    {
+      code: 'platformContentDrift', severity: 'warning',
+      message: 'The recorded host permission declarations differ from this plugin. Sync to apply them.',
+      subject: { pluginId: consumer, target: 'opencode', scope: 'user', field: 'permissions' },
+      detail: { reasonCode: 'permissionInputDrift', path: '/demo/opencode.json' },
+    },
+  ];
+
+  const view = render(createElement(GridAttentionBar, { ...props, statusDiagnostics: nonGridWarnings }));
+  expect(screen.queryByRole('button')).toBeNull();
+
+  // Real CLI permissionInputDrift shape on an update-available card must not trigger GridAttentionBar,
+  // while ordinary platformContentDrift without an attention card still remains visible.
+  const updateData = status(true);
+  const updateSummaries = buildPluginSummaries([items[0]], {
+    ...updateData,
+    inventory: [inventory(consumer, 'update-available')],
+  }, 'user');
+  const permissionInputDriftDiag: Diagnostic = {
+    code: 'platformContentDrift', severity: 'warning',
+    message: 'The recorded host permission declarations differ from this plugin. Sync to apply them.',
+    subject: { pluginId: consumer, target: 'opencode', scope: 'user', field: 'permissions' },
+    detail: { reasonCode: 'permissionInputDrift', path: '/demo/opencode.json' },
+  };
+  view.rerender(createElement(GridAttentionBar, { ...props, summaries: updateSummaries, statusDiagnostics: [permissionInputDriftDiag] }));
+  expect(screen.queryByRole('button')).toBeNull();
+
+  const plainContentDrift: Diagnostic = {
+    code: 'platformContentDrift', severity: 'warning', message: '',
+    subject: { pluginId: consumer, target: 'codex', scope: 'user' },
+  };
+  view.rerender(createElement(GridAttentionBar, { ...props, summaries: updateSummaries, statusDiagnostics: [plainContentDrift] }));
+  expect(screen.getByRole('button', { name: /待处理异常.*1/ })).toBeTruthy();
+
+  // nativePackageContentDrift can indicate either outdated or corrupted native copy:
+  // only suppress when a matching card surfaces update-available or attention (and status is readable).
+  const nativeCopyDrift: Diagnostic = {
+    code: 'nativePackageContentDrift', severity: 'warning', message: '',
+    subject: { pluginId: consumer, target: 'antigravity', scope: 'user' },
+  };
+  view.rerender(createElement(GridAttentionBar, { ...props, summaries: updateSummaries, statusDiagnostics: [nativeCopyDrift] }));
+  expect(screen.queryByRole('button')).toBeNull();
+  view.rerender(createElement(GridAttentionBar, { ...props, summaries: [], statusDiagnostics: [nativeCopyDrift] }));
+  expect(screen.getByRole('button', { name: /待处理异常.*1/ })).toBeTruthy();
+
+  // Mixed with a real damaged host config file: count only reflects the file, not skipped permission advisories.
+  view.rerender(createElement(GridAttentionBar, { ...props, statusDiagnostics: [invalid, ...piPermissionNotices] }));
+  const fileBar = screen.getByRole('button', { name: /待处理异常.*1/ });
+  fireEvent.click(fileBar);
+  expect(screen.queryByRole('button', { name: /附带诊断/ })).toBeNull();
+  expect(screen.getByRole('button', { name: /恢复配置/ })).toBeTruthy();
+
+  // Per-plugin repairable warnings already surfaced on an attention plugin card do not trigger a duplicate grid bar.
+  const damagedData: PluginStatusData = {
+    requirements: { state: 'valid', declarations: [{ scope: 'user', state: 'valid', roots: [consumer] }] },
+    inventory: [{ pluginId: consumer, sourceId: 'team', sourceState: 'ready', blockerCodes: [], targetResults: [{
+      pluginId: consumer, target: 'codex', requirementScope: 'user', summary: 'damaged', blockerCodes: [],
+    }] }],
+  };
+  const damagedSummaries = buildPluginSummaries([items[0]], damagedData, 'user');
+  const repairableWarning: Diagnostic = { code: 'platformPackageMissing', severity: 'warning', message: '',
+    subject: { pluginId: consumer, target: 'codex', scope: 'user' } };
+  view.rerender(createElement(GridAttentionBar, { ...props, summaries: damagedSummaries, statusDiagnostics: [repairableWarning] }));
+  expect(screen.queryByRole('button')).toBeNull();
+
+  // Fail-safe: when no attention card represents the plugin, the warning remains visible.
+  view.rerender(createElement(GridAttentionBar, { ...props, summaries: [], statusDiagnostics: [repairableWarning] }));
+  expect(screen.getByRole('button', { name: /待处理异常.*1/ })).toBeTruthy();
+
+  // Degraded read / unconfirmed warnings and all errors must still surface in GridAttentionBar.
+  for (const realIssue of [
+    { code: 'configInventoryUnavailable', severity: 'warning', message: '' },
+    { code: 'permissionOwnershipDegraded', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'opencode', scope: 'user' } },
+    { code: 'piProjectTrustRequired', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'pi', scope: 'project' } },
+    { code: 'invocationPolicyNotApplied', severity: 'error', message: '', subject: { pluginId: consumer, target: 'pi', scope: 'user' } },
+  ] satisfies Diagnostic[]) {
+    view.rerender(createElement(GridAttentionBar, { ...props, statusDiagnostics: [realIssue] }));
+    expect(screen.getByRole('button', { name: /待处理异常.*1/ }), realIssue.code).toBeTruthy();
+  }
+});

@@ -6,7 +6,7 @@ import type { GitEvidence } from '../runner/git-fixture.js';
 import { bool, dict, integer, list, shape, string } from '../validate.js';
 import type { DeterministicCheck, EvalCaseV1, GitStateCheck, GitStateSnapshot } from '../types.js';
 import type { Change } from '../runner/files.js';
-import { execute } from '../drivers/process.js';
+import { commandFailureDiagnostic, execute } from '../drivers/process.js';
 import type { CheckResult, Event, Observation, Outcome } from './results.js';
 
 export const checkResult = (c: EvalCaseV1['checks'][number], outcome: Outcome): CheckResult => ({
@@ -106,18 +106,20 @@ export async function commandCheck(
 ): Promise<Outcome> {
   try {
     const result = await execute(check.command, context, timeoutMs);
-    return verdict(
-      result.exitCode === (check.expectedExitCode ?? 0) &&
-        (check.stdoutContains ?? []).every((value) => result.stdout.includes(value)),
-    );
+    const expected = check.expectedExitCode ?? 0;
+    const problems: string[] = [];
+    if (result.exitCode !== expected) problems.push(`expected exitCode ${expected}, got ${result.exitCode}`);
+    const missing = (check.stdoutContains ?? []).flatMap((value, i) => result.stdout.includes(value) ? [] : [i]);
+    if (missing.length === 1) problems.push(`missing stdoutContains[${missing[0]}]`);
+    else if (missing.length > 1) {
+      const indices = missing.slice(0, 16).join(', ');
+      problems.push('missing stdoutContains indices: ' + indices + (missing.length > 16 ? `… (${missing.length} total)` : ''));
+    }
+    return problems.length ? { status: 'fail', diagnostic: problems.join('; ') } : { status: 'pass' };
   } catch (error) {
-    return {
-      status: 'error',
-      code:
-        error instanceof Error && error.name === 'ProviderProcessCleanupError'
-          ? 'processCleanupUnconfirmed'
-          : 'commandFailed',
-    };
+    if (error instanceof Error && error.name === 'ProviderProcessCleanupError')
+      return { status: 'error', code: 'processCleanupUnconfirmed', diagnostic: 'process cleanup unconfirmed' };
+    return { status: 'error', code: 'commandFailed', diagnostic: commandFailureDiagnostic(error) };
   }
 }
 

@@ -277,6 +277,32 @@ it('persists metrics, offline prices and paired cases in both grade projections'
     .toMatchObject({ estimatedCostUsd: null, pricingChannel: 'unpriced', pricingFetchedAt: null });
 });
 
+it('reuses legacy live command failures without adding diagnostics or changing frozen grades', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const grade = await localRun(cwd, [{
+    id: 'one', prompt: 'go', checks: [{ id: 'legacy', kind: 'command', command: [process.execPath, '-e', 'process.exitCode=1'] }],
+  }]);
+  const trial = grade.trials[0];
+  expect(trial.status).toBe('failed');
+  delete trial.checks[0].diagnostic;
+  const live = path.join(trial.trialPath!, 'live-checks.json');
+  const saved = 'grades/v1/grade.json';
+  await fs.chmod(path.join(root, live), 0o600);
+  await write(root, live, trial.checks);
+  await write(root, saved, grade);
+  const old = await loadGrade(root, 'v1');
+  expect(terminalTable(old)).not.toContain('legacy');
+  const again = await regrade(root, { gradeId: 'again' });
+  expect(again.trials).toStrictEqual(old.trials);
+  const report = invoke(cwd, 'report', 'run', '--grade', 'again', '--compare-grade', 'v1');
+  expect(report.exit, report.output).toBe(0);
+  expect(report.data.flips).toEqual([]);
+  expect(report.data.trials).toEqual(old.trials);
+  expect(await fs.readFile(path.join(root, live), 'utf8')).toBe(JSON.stringify(trial.checks));
+  expect(await fs.readFile(path.join(root, saved), 'utf8')).toBe(JSON.stringify(grade));
+});
+
 it('matches changed suites by case key and never invents an attempt for new variants', async () => {
   const cwd = await fixture();
   const p = fixturePlan(cwd);

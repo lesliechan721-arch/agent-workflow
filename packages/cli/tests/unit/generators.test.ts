@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   bundleLocalPlugin,
+  formatStagingInstallFailure,
   type PluginStagingRunner,
   validateStagingPackageManager,
 } from '../../src/generators/local-plugin.js';
@@ -249,6 +250,45 @@ describe('local-plugin generator', () => {
     await expect(validateStagingPackageManager(packageRoot)).resolves.toBe(
       supportedPackageManager,
     );
+  });
+
+  it('surfaces bounded pnpm stdout error details when staging install fails with empty stderr', () => {
+    const baseError = Object.assign(
+      new Error('Command failed: /usr/bin/node /opt/pnpm.cjs install --frozen-lockfile --ignore-scripts\n'),
+      {
+        stdout: [
+          'Lockfile is up to date, resolution step is skipped',
+          'Progress: resolved 1, reused 0, downloaded 0, added 0',
+          'Packages: +2',
+          '++',
+          '\u001b[31m\u2009ERR_PNPM_NO_OFFLINE_TARBALL\u2009\u001b[39m A package is missing from the store.',
+        ].join('\n'),
+        stderr: '   \n',
+      },
+    );
+    const formatted = formatStagingInstallFailure(baseError);
+    expect(formatted).toBeInstanceOf(Error);
+    expect((formatted as Error).cause).toBe(baseError);
+    expect((formatted as Error).message).toContain(
+      'ERR_PNPM_NO_OFFLINE_TARBALL A package is missing from the store.',
+    );
+    expect((formatted as Error).message).not.toContain('Progress: resolved');
+    expect((formatted as Error).message).not.toContain('\u001b[');
+
+    const withStderr = Object.assign(
+      new Error('Command failed: node pnpm.cjs install\nreal stderr'),
+      { stdout: 'ERR_PNPM_IGNORED', stderr: 'real stderr' },
+    );
+    expect(formatStagingInstallFailure(withStderr)).toBe(withStderr);
+
+    const longStdout = Object.assign(
+      new Error('Command failed: node pnpm.cjs install\n'),
+      { stdout: Buffer.from(`Progress: resolved 1\n${'x'.repeat(500)}\n`), stderr: '' },
+    );
+    const bounded = formatStagingInstallFailure(longStdout) as Error;
+    const detail = bounded.message.split('\n').slice(1).join('\n');
+    expect(detail.length).toBeLessThanOrEqual(400);
+    expect(detail.endsWith('...')).toBe(true);
   });
 
   it('bundles static inputs for every target and preserves Native declarations for prepare', async () => {

@@ -1,12 +1,26 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 
 const OVERLAY_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_OUT = path.resolve(OVERLAY_ROOT, '..', 'commands', 'assets', 'overlay.js');
 
+async function loadEsbuild() {
+  try {
+    return await import('esbuild');
+  } catch (error) {
+    if (error?.code === 'ERR_MODULE_NOT_FOUND') {
+      throw new Error(
+        'Missing build dependency "esbuild" in plugins/web-feedback/overlay. Run `pnpm plugins:install -- --offline` from the repo root (or `pnpm --dir plugins/web-feedback/overlay install --ignore-workspace --frozen-lockfile --offline`) first.',
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
 export async function bundleOverlay({ overlayRoot = OVERLAY_ROOT } = {}) {
+  const { build } = await loadEsbuild();
   const result = await build({
     absWorkingDir: overlayRoot,
     entryPoints: ['src/index.mjs'],
