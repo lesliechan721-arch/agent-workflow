@@ -44,6 +44,7 @@ it('marks only forwarded Eval children in both group help formats', async () => 
   expect(data.commands.filter((child: { passthroughExitCode?: boolean }) => child.passthroughExitCode === true)
     .map((child: { name: string }) => child.name).sort()).toEqual([...evalLeaves].sort());
   expect(data.commands).toContainEqual(expect.objectContaining({ command: 'dev.eval.materialize' }));
+  expect(data.commands).toContainEqual(expect.objectContaining({ command: 'dev.eval.reconcile', passthroughExitCode: true }));
   expect(text.match(/\[passthrough\]/gu)).toHaveLength(evalLeaves.length);
   expect(text).not.toMatch(/materialize.*\[passthrough\]/u);
 });

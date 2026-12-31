@@ -372,7 +372,7 @@ function forwardProbe(args: string[], probe: string) {
   })
 }
 
-it.each(['cases', 'config', 'drivers', 'doctor', 'run', 'runs', 'regrade', 'compare', 'status', 'pricing', 'report', 'version', '--version'])(
+it.each(['cases', 'config', 'drivers', 'doctor', 'run', 'runs', 'regrade', 'reconcile', 'compare', 'status', 'pricing', 'report', 'version', '--version'])(
   'forwards Eval %s argv and streams verbatim with the physical AW entry', (command) => {
     const args = [command, '--help', '--version', '--json', '--', 'a b', '', '$(echo ignored)']
     const result = forwardProbe(args, `
@@ -396,7 +396,8 @@ it.skipIf(process.platform === 'win32')('forwards Eval interruption and re-raise
 })
 
 it('forwards Eval help and argument errors with the standalone wire format', () => {
-  for (const args of [['cases', 'validate', '--help', '--json'], ['run', '--unknown', '--json'], ['--version', '--json']]) {
+  for (const args of [['cases', 'validate', '--help', '--json'], ['reconcile', '--help', '--json'],
+    ['reconcile', '--unknown', '--json'], ['run', '--unknown', '--json'], ['--version', '--json']]) {
     const direct = spawnSync(process.execPath, [evalEntry, ...args], { encoding: 'utf8', timeout: 8000 })
     const forwarded = spawnSync(process.execPath, [awEntry, 'dev', 'eval', ...args], { encoding: 'utf8', timeout: 8000 })
     expect(direct.status).toBe(args.includes('--unknown') ? 2 : 0)
@@ -444,7 +445,7 @@ it.each(['--json --version', '-V --json', '--json -V'])('returns Eval metadata f
   expect(result.status, result.stderr).toBe(0)
   expect(JSON.parse(result.stdout)).toMatchObject({
     name: '@lesliechan721/agent-skill-eval',
-    capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
+    capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8'],
   })
 })
 

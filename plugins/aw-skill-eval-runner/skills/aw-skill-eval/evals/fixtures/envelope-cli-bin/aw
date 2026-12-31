@@ -11,7 +11,7 @@ if (rawArgs[0] !== 'dev' || rawArgs[1] !== 'eval') {
 
 const args = rawArgs.slice(2);
 const passthroughCommands = new Set([
-  'cases', 'config', 'drivers', 'doctor', 'run', 'runs', 'regrade', 'compare', 'status', 'pricing', 'report', 'version',
+  'cases', 'config', 'drivers', 'doctor', 'run', 'runs', 'regrade', 'reconcile', 'compare', 'status', 'pricing', 'report', 'version',
 ]);
 
 if ((args.includes('--help') || args.includes('-h')) && !passthroughCommands.has(args[0])) {
@@ -42,6 +42,7 @@ if ((args.includes('--help') || args.includes('-h')) && !passthroughCommands.has
         { command: 'dev.eval.run', name: 'run', description: 'Preview or run an evaluation plan', passthroughExitCode: true },
         { command: 'dev.eval.runs', name: 'runs', description: 'Clean expired evaluation runs from the cache', passthroughExitCode: true },
         { command: 'dev.eval.regrade', name: 'regrade', description: 'Score frozen results again', passthroughExitCode: true },
+        { command: 'dev.eval.reconcile', name: 'reconcile', description: 'Check frozen runs against the current evaluation plan', passthroughExitCode: true },
         { command: 'dev.eval.compare', name: 'compare', description: 'Compare frozen evaluation runs blindly', passthroughExitCode: true },
         { command: 'dev.eval.status', name: 'status', description: 'Show progress for a run, regrade or comparison', passthroughExitCode: true },
         { command: 'dev.eval.pricing', name: 'pricing', description: 'Inspect or refresh cached model prices', passthroughExitCode: true },

@@ -9,7 +9,7 @@ import { needsPricingFetch } from '../pricing/index.js';
 import type { ConfigRoleOrigin, EffectiveEndpointSummary, EvalAgentRef, JudgeRubricCheck } from '../types.js';
 import { comparisonJobs, prepareCompare, type CompareOptions } from '../compare/index.js';
 import { judgeCapabilities } from '../drivers/index.js';
-import { credentialRisk, judgeAdmission } from '../grader/judge.js';
+import { credentialRisk, previewJudgeAdmission } from '../grader/structured-session.js';
 import {
   alignRegrade,
   differentJudgesWarning,
@@ -20,6 +20,7 @@ import {
   sharedJudge,
   strictJudging,
   type GradeOptions,
+  type JudgePermission,
 } from '../grader/index.js';
 import type { Plan, PlanInput } from '../plan/index.js';
 import { collectSuiteWarnings, isCompact, type ResolvedCase } from '../suite/index.js';
@@ -67,22 +68,26 @@ function warnOverlap(pairs: JudgePair[], warnings: EvalWarning[]) {
 
 type JudgeOrigins = Pick<Awaited<ReturnType<typeof prepareRun>>, 'defaultJudgeOrigin' | 'targetJudgeOrigins'>;
 
-function rubricAssignments(
+async function rubricAssignments(
   check: JudgeRubricCheck, plan: Plan, cells: Plan['cells'], override: EvalAgentRef | undefined,
-  origins: Partial<JudgeOrigins> | undefined,
+  origins: Partial<JudgeOrigins> | undefined, allows: JudgePermission, caseKey: string, options: GradeOptions,
 ) {
-  const assignments = [...new Set(cells.map(cell => cell.target))].map(id => {
+  const assignments = await Promise.all([...new Set(cells.map(cell => cell.target))].map(async id => {
     const selected = selectJudge(check, plan, override, id);
     const { source } = selected;
     const configOrigin: ConfigRoleOrigin = source === 'cli' ? 'cli-override'
       : source === 'check' ? 'suite-check' : !origins ? 'frozen-snapshot'
       : source === 'target' ? origins.targetJudgeOrigins?.get(id) ?? 'inline-plan'
       : origins.defaultJudgeOrigin ?? 'inline-plan';
-    return { id, target: plan.targets.find(t => t.id === id)!.agent, selected, configOrigin };
-  });
+    const allow = allows(caseKey, check.id, id);
+    const shared = selected.agent ? await sharedJudge(selected.agent) : false;
+    const strict = shared && strictJudging(plan, cells.filter(cell => cell.target === id), options);
+    return { id, target: plan.targets.find(t => t.id === id)!.agent, selected, configOrigin, allow, shared, strict };
+  }));
   // Missing assignments need their own blocking row, but are not a second judge.
   const identities = new Set(assignments.map(({ selected }) => selected.agent && digest(selected.agent)));
-  const split = identities.size > 1;
+  const split = identities.size > 1 || assignments.some(a =>
+    a.allow !== assignments[0].allow || a.strict !== assignments[0].strict);
   identities.delete(undefined);
   return { assignments, split, differ: identities.size > 1 };
 }
@@ -104,22 +109,22 @@ export async function preview(
   work: Work[],
   targets: Report['targets'],
   options: GradeOptions & Pick<Report, 'regradeJobCount' | 'regradeScope'> & {
-    noPricingFetch?: boolean; configLoaded?: Report['configLoaded'];
+    noPricingFetch?: boolean; configLoaded?: Report['configLoaded']; allows?: JudgePermission;
   },
   alignment: EvalWarning[],
   directory?: string,
   userSimulator?: Report['userSimulator'],
   origins?: JudgeOrigins,
-  capabilityChecks?: Report['capabilityChecks'],
+  injections?: Awaited<ReturnType<typeof checkInjections>>,
 ): Promise<Report> {
   const run = mode === 'run';
-  const allow = options.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge ?? false;
+  const allow = options.allowUnrestrictedJudge ?? (run && plan.grader?.allowUnrestrictedJudge === true);
+  const allows = options.allows ?? (() => allow);
   const override = run ? plan.grader?.judgeOverride : options.judge;
   const judges: (Report['judges'][number] & { calls: number })[] = [];
   const localGitFixtures: string[] = [];
   const targetExtraArgs: NonNullable<Report['sideEffects']['targetExtraArgs']>[number][] = [];
   const configLoaded = configStatus(options);
-  const ablated = new Set<string>();
   const explicitSkills = [];
   const setupCommands: Report['sideEffects']['setupCommands'][number][] = [];
   const pathPrepend: Report['sideEffects']['pathPrepend'][number][] = [];
@@ -185,12 +190,18 @@ export async function preview(
     for (const cell of cells) cellIds.add(cell.id);
     const replay = c.checks.some((x) => x.kind === 'command' && x.runOnFrozenSnapshot);
     if (run) {
-      for (const { variant } of cells) {
+      const ablated = new Set<string>();
+      for (const { id, variant } of cells) {
         const { subject } = plan.variants.find(v => v.id === variant)!;
+        const available = injections?.skillsByCell.get(id);
         if (c.checks.some(x => x.kind === 'trigger-loaded' && x.required !== false && x.expectedLoaded !== false &&
-          (x.expectedLoadedSkills ?? (x.skill ? [x.skill] : [])).some(skill => excludesSkill(subject, skill))))
-          ablated.add(variant);
+          (x.expectedLoadedSkills ?? (x.skill ? [x.skill] : [])).some(skill =>
+            excludesSkill(subject, skill) || available?.has(skill) === false))) ablated.add(variant);
       }
+      for (const ref of ablated) warnings.push({
+        code: 'ablatedRequiredTriggerPositive', scope: 'plan', ref, caseKey, severity: 'warn',
+        message: 'A required trigger check expects a skill excluded from this variant. Check the intended baseline.',
+      });
       if (c.explicitSkill) explicitSkills.push({ caseKey, skill: c.explicitSkill });
       if (c.workspace?.git) localGitFixtures.push(caseKey);
       subjectTrials += count;
@@ -234,12 +245,14 @@ export async function preview(
         c.checks.some((check) => check.kind !== 'judge-rubric' && check.required !== false);
       const ref = caseKey + '/' + x.id;
       const requiresReadonlyAgent = x.mode === 'readonly-agent';
-      const { assignments, split, differ } = rubricAssignments(x, plan, cells, override, run ? origins ?? {} : undefined);
+      const { assignments, split, differ } = await rubricAssignments(
+        x, plan, cells, override, run ? origins ?? {} : undefined, allows, caseKey, options);
       if (differ && !warnings.some(w => w.code === differentJudgesWarning.code)) warnings.push(differentJudgesWarning);
       for (const { target, selected } of assignments) pairs.push({ target, judge: selected.agent });
       // Preserve inline authorization checks even when a preset resolves to the same agent.
       const common = assignments.find(a => a.configOrigin === 'inline-plan') ?? assignments[0];
-      for (const { id, selected: { agent, source }, configOrigin } of split ? assignments : [common]) {
+      for (const assignment of split ? assignments : [common]) {
+        const { id, selected: { agent, source }, configOrigin, allow, shared, strict } = assignment;
         const assigned = split ? cells.filter(cell => cell.target === id) : cells;
         const entry = { ref, configOrigin, requiresReadonlyAgent, ...(split && { targetId: id }) };
         if (!agent) {
@@ -261,15 +274,6 @@ export async function preview(
           continue;
         }
         const caps = judgeCapabilities(agent.driver);
-        const admission = judgeAdmission(
-          caps.judgeSafety,
-          caps.readonlyFsEnforced,
-          requiresReadonlyAgent,
-          allow,
-        );
-        const unsafe = admission.blocked || !!agent.extraArgs?.length;
-        const shared = await sharedJudge(agent);
-        const strict = shared && strictJudging(plan, assigned, options);
         if (shared) {
           warnings.push({
             scope: 'judge',
@@ -280,13 +284,13 @@ export async function preview(
           });
           reasons.add('hostSharedIsolation');
         }
-        const blocked = unsafe || strict;
-        const credentialExposureRisk = admission.unrestricted && !blocked;
+        const { unsafe, readonlyBlocked, info } = previewJudgeAdmission(caps, agent, requiresReadonlyAgent, strict, allow);
+        if (allow) reasons.add('allowUnrestrictedJudge');
         const calls = assigned.reduce((sum, cell) => sum + grading(cell.id), 0);
-        judges.push({ ...entry, source, agent, ...caps, blocked, credentialExposureRisk, calls });
+        judges.push({ ...entry, source, agent, ...caps, ...info, calls });
         if (agent.acpCommand)
           acpCommands.push({ role: 'judge', ref, command: [...agent.acpCommand, ...(agent.extraArgs ?? [])] });
-        if (admission.readonlyBlocked)
+        if (readonlyBlocked)
           warnings.push({
             scope: 'judge',
             ref,
@@ -295,7 +299,7 @@ export async function preview(
             message: 'Readonly agents require enforced filesystem protection.',
           });
         if (unsafe) reasons.add('judgeSafetyInsufficient');
-        if (credentialExposureRisk)
+        if (info.credentialExposureRisk)
           warnings.push({
             scope: 'judge',
             ref,
@@ -306,8 +310,6 @@ export async function preview(
       }
     }
   }
-  for (const ref of ablated) warnings.push({ code: 'ablatedRequiredTriggerPositive', scope: 'plan', ref, severity: 'warn',
-    message: 'A required trigger check expects a skill excluded from this variant. Check the intended baseline.' });
   warnOverlap(pairs, warnings);
   if (!configLoaded.exists && [...targets, ...judges, userSimulator].some(row =>
     row?.agent && (row.configOrigin === 'inline-plan' || row.configOrigin === 'suite-check'))) {
@@ -315,6 +317,7 @@ export async function preview(
       message: 'No user config loaded. Confirm inline model choices and budget before execution.' });
     reasons.add('unconfiguredRoleSelection');
   }
+  if (warnings.some(w => w.code === 'targetJudgeOverridesCleared')) reasons.add('targetJudgeOverridesCleared');
   if (warnings.some(w => w.code === 'instructionsUnsupported')) reasons.add('instructionsUnsupported');
   const activeVariants = plan.variants.filter((v) =>
     plan.cells.some((cell) => cellIds.has(cell.id) && cell.variant === v.id),
@@ -352,7 +355,7 @@ export async function preview(
   const resolvedSuites = (options.suite ?? plan.suite).map((s) => path.resolve(s));
   const report: Omit<Report, 'humanSummary'> = {
     schemaVersion: 'aw.eval-dry-run.v1',
-    configLoaded, capabilityChecks,
+    configLoaded, capabilityChecks: injections?.checks,
     mode,
     autoAuthorizeLimit,
     ...(run
@@ -425,14 +428,14 @@ export async function dryRunPlan(
   const { destination, defaultOutputRoot, warning } = await runLocation(plan, options.outputDir, options);
   if (warning) warnings.push(warning);
   let remaining: Awaited<ReturnType<typeof remainingTrials>> | undefined;
-  let checks: Report['capabilityChecks'];
+  let injections: Awaited<ReturnType<typeof checkInjections>>;
   if (options.resume) {
     ensure(typeof file === 'string', 'stdin resume');
     const root = destination!;
     const staged = await prepareTrials(file, root, prepared, options);
     remaining = await remainingTrials(root, prepared, options, staged.jobs, true);
-    checks = staged.checks;
-  } else checks = await checkInjections(prepared);
+    injections = staged;
+  } else injections = await checkInjections(prepared);
   const work = cases.map((c) => {
     const matched = cells.filter(
       (cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant),
@@ -444,12 +447,12 @@ export async function dryRunPlan(
     return { c, cells: matched, pendingByCell, ungradedByCell: remaining?.ungraded.get(c) };
   });
   const publicTargets = targets.map(({ endpointDigest, ...target }) => target);
-  const report = await preview('run', plan, suites, work, publicTargets, options, warnings, destination, userSimulator, prepared, checks);
+  const report = await preview('run', plan, suites, work, publicTargets, options, warnings, destination, userSimulator, prepared, injections);
   return defaultOutputRoot ? { ...report, defaultOutputRoot: environmentRedactor()(defaultOutputRoot) } : report;
 }
 
 export async function dryRunRegrade(root: string, options: GradeOptions & { configLoaded?: Report['configLoaded'] } = {}): Promise<Report> {
-  const { plan, suites, modified, aligned, saved, jobs, scope } = await alignRegrade(root, options);
+  const { plan, suites, modified, aligned, saved, jobs, scope, allows } = await alignRegrade(root, options);
   const warnings: EvalWarning[] = [];
   const work: Work[] = [];
   for (const { c, applicable, refs, missing } of aligned) {
@@ -490,7 +493,7 @@ export async function dryRunRegrade(root: string, options: GradeOptions & { conf
     work.push({ c, cells: applicable, pendingByCell });
   }
   return preview('regrade', plan, suites, work, [], {
-    ...await offlinePreviewOptions(options), regradeJobCount: jobs.length, regradeScope: scope,
+    ...await offlinePreviewOptions(options), allows, regradeJobCount: jobs.length, regradeScope: scope,
   }, warnings, path.resolve(root));
 }
 

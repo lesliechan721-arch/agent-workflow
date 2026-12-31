@@ -49,6 +49,7 @@ describe('AW capability contracts', () => {
     expect(new Set(registry).size).toBe(registry.length)
     expect(registry).toContain('aw.review-preparation.v2')
     expect(registry).toContain('aw.review-inspection.v3')
+    expect(registry).toContain('aw.skill-eval.v11')
     expect(registry).toContain('aw.plugin-recovery.v3')
     expect(registry).not.toContain('aw.plugin-recovery.v2')
     expect(registry).not.toContain('aw.project-recovery.v1')
@@ -334,6 +335,7 @@ describe('AW capability contracts', () => {
     ['eval doctor', 'aw.skill-eval.v5'],
     ['eval run', 'aw.skill-eval.v5'],
     ['eval regrade', 'aw.skill-eval.v5'],
+    ['eval reconcile --plan plan.json --run ./frozen', 'aw.skill-eval.v11'],
     ['eval compare', 'aw.skill-eval.v6'],
     ['eval status ./run', 'aw.skill-eval.v7'],
     ['eval pricing show', 'aw.skill-eval.v7'],

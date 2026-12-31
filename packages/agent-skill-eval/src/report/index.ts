@@ -2,9 +2,11 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { argumentPath, ensure, EvalError, json, safePath, sanitizePathError, segment } from '../common.js';
-import { nonEmptyName, resolveCellLabels, type Grade } from '../grader/index.js';
+import { gradeMetrics, gradingCases, nonEmptyName, resolveCellLabels, type Grade } from '../grader/index.js';
+import type { CaseMetadata, Summary } from '../metrics/index.js';
 import type { Plan } from '../plan/index.js';
 import { optionalJson } from '../runner/progress.js';
+import type { TrialRef } from '../runner/trial.js';
 import type { ResolvedSuite } from '../suite/index.js';
 import { assertAnonymous, type Comparison, type RevealMap } from '../compare/index.js';
 import type {
@@ -13,6 +15,37 @@ import type {
 } from '../types.js';
 import { bool, content, integer, isRecord, list, nonNegativeNumber, one, shape, string, unique } from '../validate.js';
 
+async function gradingSuites(root: string, dir: string, id: string): Promise<ResolvedSuite[]> {
+  const suites = await optionalJson<ResolvedSuite[]>(dir, 'suites.snapshot.json');
+  if (suites !== undefined) return suites;
+  const snapshot = await optionalJson<{ override: boolean }>(dir, 'grade.snapshot.json');
+  // A missing override snapshot cannot be replaced by the run's suite.
+  const original = snapshot ? snapshot.override === false :
+    (await optionalJson<{ gradeId: string }>(root, 'run.fingerprint.json'))?.gradeId === id;
+  if (!original) return [];
+  return await optionalJson<ResolvedSuite[]>(root, 'suites.snapshot.json') ?? [];
+}
+
+function missingMetrics(summary: Summary) {
+  return summary.medianToolCalls === undefined || summary.medianDurationDeltaPct === undefined ||
+    summary.medianToolCallsDeltaPct === undefined || !Array.isArray(summary.cases) || summary.cases.some(row =>
+      row.discrimination === undefined || row.targetSkillLoadRate === undefined || row.unloadedPassCount === undefined ||
+      row.highImpactRegression === undefined || row.persistentHighImpactFailure === undefined ||
+      row.persistsInBaseline === undefined || row.medianDurationDeltaPct === undefined ||
+      row.medianToolCalls === undefined || row.medianToolCallsDeltaPct === undefined ||
+      ((row.highImpactRegression || row.persistentHighImpactFailure) && !row.highImpactFailureKind));
+}
+
+function extendSummary(saved: Summary | undefined, computed: Summary): Summary {
+  // Keep the archived ledgers (including legacy token names), pricing and any extra fields intact.
+  if (!saved) return computed;
+  const { cases, medianDurationMs, medianDurationDeltaPct, medianToolCalls, medianToolCallsDeltaPct } = computed;
+  return {
+    ...computed, ...saved, cases, medianDurationMs, medianDurationDeltaPct, medianToolCalls, medianToolCallsDeltaPct,
+    ...(computed.mixesMultipleVariants && { mixesMultipleVariants: true }),
+  };
+}
+
 export async function loadGrade(directory: string, id: string): Promise<Grade> {
   const root = await argumentPath(directory, 'run directory', 'directory');
   const file = await safePath(root, 'grades/' + segment(id) + '/grade.json');
@@ -20,10 +53,37 @@ export async function loadGrade(directory: string, id: string): Promise<Grade> {
   ensure(grade.gradeId === id, 'grade identity');
   const labels = isRecord(stored) ? Object.entries(stored).filter(([, label]) => nonEmptyName(label)) : [];
   // Old archives may contain only grades. An unusable plan must not prevent reading them.
-  const cellLabels = labels.length ? Object.fromEntries(labels) : resolveCellLabels(
-    await optionalJson<Pick<Plan, 'cells' | 'variants' | 'targets'>>(root, 'plan.snapshot.json').catch(() => undefined),
-  );
-  return { ...grade, resolvedJudges: grade.resolvedJudges ?? [], ...(cellLabels && { cellLabels }) };
+  const plan = await optionalJson<Plan>(root, 'plan.snapshot.json').catch(() => undefined);
+  const cellLabels = labels.length ? Object.fromEntries(labels) : resolveCellLabels(plan);
+  const result = { ...grade, resolvedJudges: grade.resolvedJudges ?? [], ...(cellLabels && { cellLabels }) };
+  if (!Array.isArray(grade.cases) || !grade.trials?.length) return result;
+  const incomplete = !grade.summary || missingMetrics(grade.summary) || Object.values(grade.cells ?? {}).some(missingMetrics) ||
+    (Array.isArray(plan?.variants) && plan.variants.length >= 2 && (!grade.summary.mixesMultipleVariants ||
+      plan.variants.some(v => !v?.id || !grade.variants?.[v.id] || missingMetrics(grade.variants[v.id]))));
+  if (!incomplete && grade.cases.every(c => c.auditNotes)) return result;
+  const metadata = await gradingSuites(root, path.dirname(file), id).then(gradingCases).catch(() => new Map<string, CaseMetadata>());
+  let restored = false;
+  for (const c of grade.cases) {
+    const source = metadata.get(c.caseKey);
+    if (c.auditNotes) metadata.set(c.caseKey, { ...source, auditNotes: c.auditNotes });
+    else if (source?.auditNotes) {
+      c.auditNotes = source.auditNotes;
+      restored = true;
+    }
+  }
+  if ((!incomplete && !restored) || !grade.summary || !Array.isArray(plan?.cells) || !Array.isArray(plan.variants) ||
+      !plan.cells.every(c => c?.id && c.target && c.variant) || !plan.variants.every(v => v?.id && v.subject)) return result;
+  const refs = await optionalJson<TrialRef[]>(root, 'trials.json').catch(() => undefined);
+  const metrics = gradeMetrics(plan, metadata, Array.isArray(refs) ? refs : [], grade.trials, { frozen: grade });
+  result.summary = extendSummary(grade.summary, metrics.summary);
+  for (const [id, cell] of Object.entries(metrics.cells)) metrics.cells[id] = extendSummary(grade.cells?.[id], cell);
+  result.cells = { ...grade.cells, ...metrics.cells };
+  if (metrics.variants) {
+    for (const [id, variant] of Object.entries(metrics.variants))
+      metrics.variants[id] = extendSummary(grade.variants?.[id], variant);
+    result.variants = metrics.variants;
+  }
+  return result;
 }
 
 function caseTitles(...grades: Grade[]): Map<string, string> {
@@ -384,13 +444,39 @@ export function terminalTable(grade: Grade): string {
     for (const check of trial.checks) {
       const command = check.kind === 'command' && (check.status === 'fail' || check.status === 'error') &&
         (check.diagnostic || check.code);
-      if (!command && !(check.kind === 'judge-rubric' && check.status === 'error')) continue;
+      if (!command && !check.evidenceTruncated && !(check.kind === 'judge-rubric' && check.status === 'error')) continue;
       const fields = [cellName(trial.cellId), display(trial.caseKey, titles.get(trial.caseKey)), check.id];
       if (command) fields.push(check.status, check.required ? 'required' : 'optional');
+      if (check.evidenceTruncated) {
+        fields.push('证据已截断', 'evidenceTruncated=true', 'attempt=' + trial.attempt);
+        const stats = check.evidenceTruncation;
+        if (stats) fields.push('truncatedTurns=' + stats.truncatedTurns.join(','), 'omittedEvents=' + stats.omittedEvents);
+      }
       if (check.code) fields.push(check.code);
       if (check.diagnostic) fields.push(check.diagnostic);
       lines.push(fields.map(terminalField).join('\t'));
     }
   }
+  const changes = (value?: number | null) => value == null ? '—' : (value > 0 ? '+' : '') + value.toFixed(1) + '%';
+  const exceptions = [];
+  for (const [id, cell] of Object.entries(grade.cells)) {
+    const rows = cell.cases ?? [];
+    const regressions = rows.filter(c => c.highImpactRegression);
+    const persistent = rows.filter(c => c.persistentHighImpactFailure);
+    const observed = rows.flatMap(c => c.unloadedPassCount ?? []);
+    const unloaded = observed.reduce((sum, n) => sum + n, 0);
+    if (!grade.summary.mixesMultipleVariants && !regressions.length && !persistent.length && !unloaded) continue;
+    const failure = (c: Summary['cases'][number]) => c.caseKey + ' (' + c.highImpactFailureKind + ')';
+    exceptions.push([
+      id, regressions.map(failure).join(', ') || '—',
+      persistent.map(c => failure(c) + (c.persistsInBaseline ? ' 基线同存' : ' 基线未见')).join(', ') || '—',
+      observed.length ? String(unloaded) : '—', changes(cell.medianDurationDeltaPct),
+      String(cell.medianToolCalls ?? '—'), changes(cell.medianToolCallsDeltaPct),
+    ].map(terminalField).join('\t'));
+  }
+  if (exceptions.length) lines.push([
+    '异常汇总 Cell', 'highImpactRegression', 'persistentHighImpactFailure', 'unloadedPassCount',
+    'medianDurationDeltaPct', 'medianToolCalls', 'medianToolCallsDeltaPct',
+  ].join('\t'), ...exceptions);
   return lines.join('\n');
 }

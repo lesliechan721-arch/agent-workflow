@@ -104,7 +104,8 @@ it('separates exclusions, pending and verified injections without materializatio
     for (const [kind, applicability] of [['explicitSkill', skill], ['instructions', instructions]])
       expect.soft(report.capabilityChecks).toContainEqual(expect.objectContaining({ cellId: id + '__t', kind, applicability, supported: false }));
   }
-  expect.soft(report.warnings.filter(w => w.code === 'ablatedRequiredTriggerPositive').map(w => w.ref)).toEqual(['off', 'removed']);
+  expect.soft(report.warnings.filter(w => w.code === 'ablatedRequiredTriggerPositive').map(w => [w.ref, w.caseKey]))
+    .toEqual([['off', 'demo::one'], ['removed', 'demo::one'], ['off', 'demo::two'], ['removed', 'demo::two']]);
   expect.soft(report.warnings).toContainEqual(expect.objectContaining({ code: 'explicitSkillUnsupported', severity: 'blocking' }));
   expect.soft(report.warnings).toContainEqual(expect.objectContaining({ code: 'instructionsUnsupported', severity: 'warn' }));
   expect.soft(report.blockingReasons).toContain('instructionsUnsupported');
@@ -531,7 +532,12 @@ it('admits mixed judges per assigned target and never waives readonly enforcemen
   const input = await previewInput([rubric], targets);
   const denied = await dryRunPlan(input);
   expect(denied.blockingReasons).toContain('judgeSafetyInsufficient');
-  expect(denied.judges).toMatchObject([{ blocked: false }, { blocked: true, credentialExposureRisk: false }]);
+  expect(denied.judges).toMatchObject([{ blocked: false }, {
+    blocked: false, credentialExposureRisk: true, requiresExplicitOptIn: 'allowUnrestrictedJudge',
+  }]);
+  expect(denied.canAutoAuthorizeForExplicitUserRequest).toBe(false);
+  expect(denied.humanSummary).toContain('--allow-unrestricted-judge');
+  expect(denied.humanSummary).not.toContain('已阻断');
   const allow = { allowUnrestrictedJudge: true };
   expect((await dryRunPlan(input, allow)).judges).toMatchObject([
     { blocked: false, credentialExposureRisk: false }, { blocked: false, credentialExposureRisk: true },
@@ -752,4 +758,140 @@ it.runIf(['darwin', 'linux'].includes(process.platform))('sanitizes snapshot and
     expect.soft(result).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
     expect.soft(result.output).not.toContain('CANARY');
   }
+});
+
+it('edits whole profiles through the CLI, protects references and refuses damaged config', async () => {
+  const cwd = await temp();
+  const config = path.join(cwd, 'config.json');
+  const edit = (...args: string[]) => invoke(cwd, 'config', ...args, '--config', config);
+  await write(cwd, 'config.json', {
+    schemaVersion: 'aw.eval-config.v1', judges: { j: alpha, d: beta, s: alpha },
+    targets: { a: { materializationPlatform: 'generic', agent: alpha }, b: { materializationPlatform: 'generic', agent: beta } },
+  });
+  const set = (...args: string[]) => edit('set-profile', 'cross', ...args);
+  expect(set('--target', 'a:j', '--target', 'b', '--default-judge', 'd', '--user-simulator', 's', '--label', 'Pair').exit).toBe(0);
+  expect(edit('show').data.config.profiles.cross).toEqual({
+    targets: [{ ref: 'a', judge: 'j' }, { ref: 'b' }], defaultJudge: 'd', userSimulator: 's', label: 'Pair',
+  });
+  for (const [group, name] of [['target', 'a'], ['judge', 'j'], ['judge', 'd'], ['judge', 's']])
+    expect(edit('unset', group, name)).toMatchObject({ exit: 2, data: { code: 'invalidConfig' } });
+  for (const args of [[], ['--target', 'a:j:j'], ['--target', 'a:'], ['--target', 'missing']])
+    expect(set(...args).exit).toBe(2);
+  await write(cwd, 'cases.json', { ...suiteDoc, cases: [{ id: 'one', prompt: 'go', checks: [rubric] }] });
+  await write(cwd, 'plan.json', { ...plan, variants: [variants[0]] });
+  const run = (...args: string[]) => invoke(cwd, 'run', '--plan', 'plan.json', '--dry-run', '--config', config, ...args);
+  expect(run('--profile', 'cross')).toMatchObject({ exit: 0, data: {
+    targetResolutionSource: 'cli-profile', judges: [{ agent: alpha }, { agent: beta }],
+  } });
+  expect(run('--target', 'a:j').exit).toBe(2);
+  expect(run('--profile', 'cross', '--tier', 'fast').exit).toBe(2);
+  expect(set('--target', 'b').exit).toBe(0);
+  expect(edit('show').data.config.profiles.cross).toEqual({ targets: [{ ref: 'b' }] });
+  expect(edit('unset', 'profile', 'cross').exit).toBe(0);
+  expect(edit('unset', 'target', 'b').exit).toBe(0);
+  for (const damaged of ['{', '{"schemaVersion":"aw.eval-config.v2"}']) {
+    await fs.writeFile(config, damaged);
+    expect(set('--target', 'a')).toMatchObject({ exit: 3, data: { code: 'invalidConfig' } });
+    expect(await fs.readFile(config, 'utf8')).toBe(damaged);
+  }
+});
+
+it('requires confirmation for discarded profile or plan pairings while preserving equivalent pairs', async () => {
+  const { baseDir } = await previewInput();
+  const pair = { targets: [{ ref: 'a', judge: 'j' }] };
+  const userConfig = {
+    schemaVersion: 'aw.eval-config.v1', defaultJudge: 'j', judges: { j: beta, k: alpha },
+    targets: { a: { materializationPlatform: 'generic', agent: alpha, tiers: ['fast'] } },
+    profiles: { old: pair, same: pair, changed: { targets: [{ ref: 'a', judge: 'k' }] } },
+  } as const;
+  for (const source of [pair, { profile: 'old' }]) {
+    const draft = { schemaVersion: plan.schemaVersion, suite: plan.suite, trials: 1, variants: [variants[0]], ...source };
+    const input = { baseDir, draft };
+    for (const override of [{ profile: 'changed' }, { targetOverrides: ['a'] }, { tier: 'fast' }] as const) {
+      const report = await dryRunPlan(input, { userConfig, ...override });
+      expect(report.warnings.map(w => w.code)).toContain('targetJudgeOverridesCleared');
+      expect(report.blockingReasons).toContain('targetJudgeOverridesCleared');
+      expect(report.canAutoAuthorizeForExplicitUserRequest).toBe(false);
+    }
+    expect((await dryRunPlan(input, { userConfig, profile: 'same' })).warnings.map(w => w.code))
+      .not.toContain('targetJudgeOverridesCleared');
+  }
+});
+
+it('requires confirmation when a profile drops target aliases or strict isolation', async () => {
+  const { baseDir } = await previewInput();
+  const pair = { ref: 'a', judge: 'j' };
+  const userConfig = {
+    schemaVersion: 'aw.eval-config.v1', judges: { j: beta },
+    targets: { a: { materializationPlatform: 'generic', agent: alpha } },
+    profiles: { one: { targets: [pair] } },
+  } as const;
+  for (const targets of [
+    [{ ...pair, id: 'left', isolation: 'strict' }, { ...pair, id: 'right' }],
+    [{ ...pair, id: 'left' }],
+    [{ ...pair, isolation: 'strict' }],
+  ]) {
+    const draft = { ...plan, variants: [variants[0]], targets };
+    const report = await dryRunPlan({ baseDir, draft }, { userConfig, profile: 'one' });
+    expect.soft(report.warnings.map(w => w.code)).toContain('targetJudgeOverridesCleared');
+    expect.soft(report.blockingReasons).toContain('targetJudgeOverridesCleared');
+    expect.soft(report.canAutoAuthorizeForExplicitUserRequest).toBe(false);
+  }
+});
+
+it('limits positive trigger warnings to the actual missing skill, variant and case', async () => {
+  const { cwd, file } = await setup();
+  const cases = [
+    { id: 'needs', prompt: 'go', checks: [{ id: 'load', kind: 'trigger-loaded', expectedLoadedSkills: ['other'] }] },
+    { id: 'negative', prompt: 'go', checks: [{ ...item.checks[0], expectedLoaded: false }] },
+    { id: 'optional', prompt: 'go', checks: [{ ...item.checks[0], required: false },
+      { id: 'scope', kind: 'file-diff-scope', unchanged: true }] },
+  ];
+  await write(cwd, 'plan.json', { ...draft, variants: [variants[1], variants[4]] });
+  await write(cwd, 'cases.json', { ...suiteDoc, cases });
+  const preview = await dryRunPlan(file);
+  expect(preview.warnings.filter(w => w.code === 'ablatedRequiredTriggerPositive')).toMatchObject([
+    { ref: 'local', caseKey: 'demo::needs' },
+  ]);
+});
+
+it('never offers an advisory waiver for extra arguments, readonly checks or simulated users', async () => {
+  const input = await previewInput();
+  const advisory = { driver: 'acp', acpPreset: 'agy', model: 'demo' } as const;
+  const checks = [rubric, { ...rubric, id: 'readonly', mode: 'readonly-agent' }];
+  const interaction = { mode: 'simulated-user', persona: 'operator', goal: 'choose', stopCondition: 'done' };
+  await write(input.baseDir, 'cases.json', { ...suiteDoc, cases: [{ id: 'one', prompt: 'go', checks, interaction }] });
+  for (const agent of [alpha, advisory, { ...advisory, extraArgs: ['--verbose'] }]) {
+    const report = await dryRunPlan(input, { judgeOverride: agent, userSimulator: agent });
+    expect(report.userSimulator?.blocked).toBe(agent !== alpha);
+    expect(report.judges[1].blocked).toBe(agent !== alpha);
+    expect(report.judges[1]).not.toHaveProperty('requiresExplicitOptIn');
+    if ('extraArgs' in agent) {
+      expect(report.judges[0].blocked).toBe(true);
+      expect(report.judges[0]).not.toHaveProperty('requiresExplicitOptIn');
+    }
+  }
+});
+
+it('distinguishes strict target isolation before collapsing a shared advisory judge', async () => {
+  const input = await previewInput([rubric], [{ ...cross[0], isolation: 'strict' }, cross[1]]);
+  const report = await dryRunPlan(input, { judgeOverride: { driver: 'acp', acpCommand: [process.execPath] } });
+  expect(report.judges).toMatchObject([
+    { targetId: 'a', blocked: true, credentialExposureRisk: false },
+    { targetId: 'b', blocked: false, requiresExplicitOptIn: 'allowUnrestrictedJudge' },
+  ]);
+  expect(report.judges[0]).not.toHaveProperty('requiresExplicitOptIn');
+});
+
+it('preserves an equivalent profile pairing after default ACP preset expansion', async () => {
+  const { baseDir } = await previewInput();
+  const targets = [{ ref: 'a', judge: 'j' }];
+  const userConfig = {
+    schemaVersion: 'aw.eval-config.v1', judges: { j: beta },
+    targets: { a: { materializationPlatform: 'generic', agent: { driver: 'acp', model: 'demo' } } },
+    profiles: { same: { targets } },
+  } as const;
+  const draft = { ...plan, variants: [variants[0]], targets };
+  const preview = await dryRunPlan({ baseDir, draft }, { profile: 'same', userConfig });
+  expect(preview.warnings.map(w => w.code)).not.toContain('targetJudgeOverridesCleared');
 });

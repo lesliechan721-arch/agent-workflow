@@ -24,6 +24,7 @@ export const CLI_OPTIONS = {
   'dry-run': { type: 'boolean', description: 'Preview matrix, call budget, warnings, and side effects without executing models or deleting files' },
   config: { type: 'string', arg: '<abs-file>', description: 'User preset config file (strict absolute path, no .. segments, no symlinks)' },
   'no-config': { type: 'boolean', description: 'Ignore user config, pricing cache, and usage history cache' },
+  run: { type: 'string', multiple: true, arg: '<run-dir>', description: 'Frozen run directory to reconcile' },
   plan: { type: 'string', arg: '<file|->', description: 'Plan JSON file path, or - to read a draft plan from stdin (requires --dry-run)' },
   'plan-base-dir': { type: 'string', arg: '<dir>', description: 'Base directory for resolving relative paths in stdin --plan - drafts' },
   tier: { type: 'string', multiple: true, arg: '<tier>', choices: EVAL_TIERS, description: 'Target capability tier (single value on run; conflicts with --target)' },
@@ -34,7 +35,9 @@ export const CLI_OPTIONS = {
   out: { type: 'string', arg: '<new-dir>', description: 'Explicit new output directory (omit to use out-of-repo default cache root)' },
   root: { type: 'string', arg: '<abs-dir>', description: 'Explicit cache root directory to clean (strict absolute path)' },
   'older-than': { type: 'string', arg: '<duration>', description: 'Retention threshold such as 14d, 24h, 30m, or 0s (default: 14d)' },
-  target: { type: 'string', multiple: true, arg: '<preset>', description: 'Override targets using named presets from user config (conflicts with --tier)' },
+  profile: { type: 'string', arg: '<name>', description: 'Select a named profile from user config (conflicts with --target and --tier)' },
+  'default-judge': { type: 'string', arg: '<judgeRef>', description: 'Name of an existing judge preset for this profile' },
+  target: { type: 'string', multiple: true, arg: '<preset>', description: 'Override targets using named presets from user config (conflicts with --tier and --profile)' },
   suite: { type: 'string', multiple: true, arg: '<file>', description: 'Suite JSON file path' },
   judge: { type: 'string', arg: '<spec-or-preset>', description: 'Override judge with a named judge preset or driver[/preset]:model[@effort]' },
   'user-simulator': { type: 'string', arg: '<spec-or-preset>', description: 'Override simulated-user agent (must satisfy zero-tool or OS read-only safety)' },
@@ -83,6 +86,7 @@ export const PARSE_ARGS_OPTIONS = Object.fromEntries(
 
 export interface CommandOptionSpec {
   readonly name: OptionName;
+  readonly arg?: string;
   readonly required?: boolean;
   readonly repeatable?: boolean;
   readonly description?: string;
@@ -134,8 +138,8 @@ const PLAN_INPUT_SHAPE = {
   notes: [
     `${PLAN_SUBJECT_BRANCHES}.`,
     'targets[] supports preset refs ({ ref, judge? }) or inline objects ({ id, materializationPlatform, agent, isolation?, judge? }); use targets[].judge for per-target cross-judging; agent must be an object, not a CLI string.',
-    'Do not combine targets[] with targetTier, or cells[] with targetTier/--target/--tier.',
-    'Optional top-level keys: targetTier, cells, filter ({ caseKeys?, splits?, tags? }), metrics ({ primary?: "itt"|"valid", baselineVariant? }), concurrency, timeoutMs, failFastConsecutiveErrors, userSimulator.',
+    'Choose one of profile, targets[] or targetTier. Explicit cells[] require fixed targets[] without --profile/--target/--tier.',
+    'Optional top-level keys: profile, targetTier, cells, filter ({ caseKeys?, splits?, tags? }), metrics ({ primary?: "itt"|"valid", baselineVariant? }), concurrency, timeoutMs, failFastConsecutiveErrors, userSimulator.',
   ],
 };
 
@@ -168,12 +172,15 @@ const CONFIG_INPUT_SHAPE = {
     defaultJudge: 'judge-name',
     judges: { 'judge-name': { driver: 'codex', model: 'MODEL_ID', effort: 'high' } },
     targets: { 'target-name': { materializationPlatform: 'codex', agent: { driver: 'codex', model: 'MODEL_ID', effort: 'medium' }, tiers: ['standard'], default: true } },
+    profiles: { review: { targets: [{ ref: 'target-name', judge: 'judge-name' }] } },
     pricingOverrides: { 'MODEL_ID': { inputPerMillionUsd: 0, outputPerMillionUsd: 0 } },
   },
   platforms: [...PLATFORM_TARGETS],
   tiers: [...EVAL_TIERS],
   configuredAcpPresets: [...CONFIGURED_ACP_PRESETS],
 };
+
+const profileUsage = 'config set-profile <name> --target <targetRef[:judgeRef]>... [--default-judge <judgeRef>] [--user-simulator <judgeRef>] [--label <text>] [--config FILE] [--json]';
 
 export const COMMANDS: Readonly<Record<string, CommandSpec>> = Object.freeze({
   version: {
@@ -310,14 +317,15 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = Object.freeze({
     usage: [
       'config show [--config FILE | --no-config] [--json]',
       'config set-target <name> --platform <platform> --agent <spec> [--tier <tier>...] [--label <text>] [--default | --no-default] [--config FILE] [--json]',
+      profileUsage,
       'config set-judge <name> --agent <spec> [--label <text>] [--default] [--config FILE] [--json]',
       'config set-default-judge <name-or-spec> [--config FILE] [--json]',
-      'config unset (target <name> | judge <name> | default-judge) [--config FILE] [--json]',
+      'config unset (target <name> | judge <name> | profile <name> | default-judge) [--config FILE] [--json]',
     ],
-    subcommands: ['config show', 'config set-target', 'config set-judge', 'config set-default-judge', 'config unset'],
+    subcommands: ['config show', 'config set-target', 'config set-profile', 'config set-judge', 'config set-default-judge', 'config unset'],
     options: [],
     inputShape: CONFIG_INPUT_SHAPE,
-    notes: ['--config must be an absolute path without .. segments or symlinks. set-target/set-judge overwrite the whole entry.'],
+    notes: ['--config must be an absolute path without .. segments or symlinks. set-target/set-profile/set-judge overwrite the whole entry.'],
     examples: ['config show --json'],
   },
   'config show': {
@@ -346,6 +354,19 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = Object.freeze({
     notes: ['Overwrites the entire target entry; repeat --tier for multiple tiers. --default and --no-default conflict.'],
     examples: ['config set-target codex-std --platform codex --agent codex:gpt-6.3-astra@medium --tier standard --default --json'],
   },
+  'config set-profile': {
+    id: 'config set-profile',
+    summary: 'Create or replace a named profile with existing target and judge presets.',
+    usage: [profileUsage],
+    acceptsPositionals: true,
+    options: [
+      { name: 'target', arg: '<targetRef[:judgeRef]>', required: true, repeatable: true, description: 'Target preset with an optional paired judge preset' },
+      'default-judge',
+      { name: 'user-simulator', arg: '<judgeRef>', description: 'Existing judge preset for simulated users' },
+      'label', 'config', 'json',
+    ],
+    examples: ['config set-profile cross --target a:judge-b --target b:judge-a --json'],
+  },
   'config set-judge': {
     id: 'config set-judge',
     summary: 'Create or overwrite a named judge preset in user config.',
@@ -370,8 +391,8 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = Object.freeze({
   },
   'config unset': {
     id: 'config unset',
-    summary: 'Remove a target preset, judge preset, or defaultJudge from user config.',
-    usage: ['config unset (target <name> | judge <name> | default-judge) [--config FILE] [--json]'],
+    summary: 'Remove a profile, target preset, judge preset, or defaultJudge from user config.',
+    usage: ['config unset (target <name> | judge <name> | profile <name> | default-judge) [--config FILE] [--json]'],
     acceptsPositionals: true,
     options: ['config', 'json'],
     examples: ['config unset target codex-std --json', 'config unset default-judge --json'],
@@ -388,8 +409,9 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = Object.freeze({
       'plan',
       'plan-base-dir',
       { name: 'suite', repeatable: true },
+      'profile',
       { name: 'target', repeatable: true },
-      { name: 'tier', repeatable: false, description: 'Select targets matching one tier from user config (conflicts with --target)' },
+      { name: 'tier', repeatable: false, description: 'Select targets matching one tier from user config (conflicts with --target and --profile)' },
       'judge',
       'user-simulator',
       'config',
@@ -411,10 +433,27 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = Object.freeze({
       'Omit --out on formal run for default out-of-repo cache; --retry-errors requires --resume and --out conflicts with --resume.',
     ],
     examples: [
-      'run --plan - --plan-base-dir . --dry-run --json < plan.json',
-      'run --plan plan.json --dry-run --json',
+      'run --plan - --plan-base-dir . --profile cross --dry-run --json < plan.json',
       'run --resume /path/to/run-dir --dry-run --json',
     ],
+  },
+  reconcile: {
+    id: 'reconcile',
+    summary: 'Check coverage and freshness against a plan without running models or setup commands.',
+    usage: ['reconcile --plan <file|-> [--plan-base-dir <dir>] --run <run-dir>... [--grade <id>] [overrides...] [--json]'],
+    options: [
+      { name: 'plan', required: true, description: 'Current plan JSON file or - for stdin' },
+      'plan-base-dir',
+      { name: 'run', required: true },
+      { name: 'grade', description: 'Use only this grade ID and skip runs without it (default: merge all grades per attempt)' },
+      'suite', 'profile', 'target',
+      { name: 'tier', repeatable: false, description: 'Select one target tier (conflicts with --target and --profile)' },
+      'judge', 'user-simulator', 'config', 'no-config',
+      { name: 'strict-isolation', description: 'Require strict target isolation in the current plan' },
+      'json',
+    ],
+    notes: ['Matching attempts include failed grades. Check gradeSources for results and judge bindings.'],
+    examples: ['reconcile --plan plan.json --run batch-a --run batch-b --json'],
   },
   regrade: {
     id: 'regrade',
@@ -531,11 +570,13 @@ const OVERVIEW_ORDER = [
   'doctor',
   'config show',
   'config set-target',
+  'config set-profile',
   'config set-judge',
   'config set-default-judge',
   'config unset',
   'run',
   'regrade',
+  'reconcile',
   'compare',
   'report',
 ] as const;
@@ -663,7 +704,7 @@ function renderOptionView(entry: OptionName | CommandOptionSpec): HelpOptionView
   const override = typeof entry === 'string' ? undefined : entry;
   return {
     flag: `--${name}`,
-    ...(base.arg ? { arg: base.arg } : {}),
+    ...(base.arg ? { arg: override?.arg ?? base.arg } : {}),
     type: base.type,
     required: override?.required ?? false,
     repeatable: override?.repeatable ?? Boolean(base.multiple),
@@ -1017,12 +1058,12 @@ export function validateDocumentedCommand(template: string): void {
       }
     }
   }
-  if (spec.id === 'run') {
+  if (spec.id === 'run' || spec.id === 'reconcile') {
     if (!options.has('plan') && !options.has('resume')) {
       throw new EvalError('invalidArguments', 'run requires --plan or --resume.', 2);
     }
     const stdinPlan = options.get('plan')?.values.includes('-') ?? false;
-    if (stdinPlan && (!options.has('dry-run') || options.has('resume') || hasRequired('out'))) {
+    if (spec.id === 'run' && stdinPlan && (!options.has('dry-run') || options.has('resume') || hasRequired('out'))) {
       throw new EvalError('invalidArguments', 'run --plan - requires --dry-run without --resume or --out.', 2);
     }
     if (options.has('plan-base-dir') && !stdinPlan) {
@@ -1033,6 +1074,9 @@ export function validateDocumentedCommand(template: string): void {
     }
     if (hasRequired('resume') && hasRequired('out')) {
       throw new EvalError('invalidArguments', '--resume cannot be combined with --out.', 2);
+    }
+    if (hasRequired('profile') && (hasRequired('target') || hasRequired('tier'))) {
+      throw new EvalError('invalidArguments', '--profile cannot be combined with --target or --tier.', 2);
     }
     if (hasRequired('target') && hasRequired('tier')) {
       throw new EvalError('invalidArguments', '--target cannot be combined with --tier.', 2);
@@ -1047,14 +1091,14 @@ export function validateDocumentedCommand(template: string): void {
       throw new EvalError('invalidArguments', '--default cannot be combined with --no-default.', 2);
     }
   }
-  if ((spec.id === 'config set-judge' || spec.id === 'config set-default-judge') && argToks.length !== 1) {
+  if ((spec.id === 'config set-profile' || spec.id === 'config set-judge' || spec.id === 'config set-default-judge') && argToks.length !== 1) {
     throw new EvalError('invalidArguments', `${spec.id} requires a single positional argument.`, 2);
   }
   if (spec.id === 'config unset') {
     const validDefault = argToks.length === 1 && argToks[0].text === 'default-judge';
-    const validNamed = argToks.length === 2 && (argToks[0].text === 'target' || argToks[0].text === 'judge');
+    const validNamed = argToks.length === 2 && (argToks[0].text === 'target' || argToks[0].text === 'judge' || argToks[0].text === 'profile');
     if (!validDefault && !validNamed) {
-      throw new EvalError('invalidArguments', 'config unset requires "target <name>", "judge <name>", or "default-judge".', 2);
+      throw new EvalError('invalidArguments', 'config unset requires "target <name>", "judge <name>", "profile <name>", or "default-judge".', 2);
     }
   }
 }

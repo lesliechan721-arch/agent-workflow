@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { redactor } from '../../src/runner/environment.js';
 import { connect, execute } from '../../src/drivers/process.js';
@@ -93,9 +94,24 @@ it.skipIf(process.platform === 'win32')(
   'emits error JSON with exitCode 130 when interrupted while reading a stdin draft plan',
   async () => {
     const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'eval-stdin-cancel-')));
+    const readyFile = path.join(cwd, 'stdin-ready');
+    const readyHook = path.join(cwd, 'ready-hook.mjs');
+    // Signal deterministically once bin.js attaches SIGINT and calls process.stdin.resume() in readDraft().
+    await fs.writeFile(
+      readyHook,
+      [
+        "import fs from 'node:fs';",
+        'const resume = process.stdin.resume.bind(process.stdin);',
+        'process.stdin.resume = function (...args) {',
+        '  const result = resume(...args);',
+        `  fs.writeFileSync(${JSON.stringify(readyFile)}, 'ready');`,
+        '  return result;',
+        '};',
+      ].join('\n'),
+    );
     const runner = spawn(
       process.execPath,
-      [path.resolve('dist/bin.js'), 'run', '--plan', '-', '--dry-run', '--no-config', '--json'],
+      ['--import', pathToFileURL(readyHook).href, path.resolve('dist/bin.js'), 'run', '--plan', '-', '--dry-run', '--no-config', '--json'],
       { cwd, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     const exit = once(runner, 'close');
@@ -104,8 +120,13 @@ it.skipIf(process.platform === 'win32')(
     runner.stdout.on('data', (chunk) => { stdout += chunk; });
     runner.stderr.on('data', (chunk) => { stderr += chunk; });
     try {
-      // Wait briefly for bin.js to attach its SIGINT handler and start reading stdin.
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (runner.exitCode !== null || runner.signalCode !== null) break;
+        if (await fs.stat(readyFile).then(() => true, () => false)) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(await fs.stat(readyFile).then(() => true, () => false), stdout + stderr).toBe(true);
       runner.kill('SIGINT');
       const [code] = await exit;
       expect(code, stdout + stderr).toBe(130);
@@ -213,13 +234,16 @@ it.skipIf(process.platform === 'win32')(
   'keeps strict cooperative process-group enforcement by default and still catches leaked detached descendants when allowed',
   async () => {
     const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'eval-execute-detached-')));
+    const detachedPidFile = path.join(cwd, 'detached.pid');
     const detachedCleanChildScript = [
       "const { spawn } = require('node:child_process');",
-      "const child = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 450)'], {",
+      "const fs = require('node:fs');",
+      `const child = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 5000)'], {`,
       '  detached: true,',
       '  env: { PATH: process.env.PATH },',
       "  stdio: 'ignore',",
       '});',
+      `if (child.pid) fs.writeFileSync(${JSON.stringify(detachedPidFile)}, String(child.pid));`,
       "child.once('exit', (code) => { process.stdout.write('ok'); process.exit(code ?? 0); });",
     ].join('\n');
     const leakedPidFile = path.join(cwd, 'leaked.pid');
@@ -280,11 +304,14 @@ it.skipIf(process.platform === 'win32')(
       expect(leakedPid).toBeGreaterThan(0);
       expect(() => process.kill(leakedPid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
     } finally {
-      if (leakedPid > 0) {
-        try {
-          process.kill(leakedPid, 'SIGKILL');
-        } catch {
-          // Already terminated by process-runtime cleanup.
+      const detachedPid = Number(await fs.readFile(detachedPidFile, 'utf8').catch(() => '0'));
+      for (const pid of [detachedPid, leakedPid]) {
+        if (pid > 0) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // Already terminated by process-runtime cleanup or self-exit.
+          }
         }
       }
       await fs.rm(cwd, { recursive: true, force: true });

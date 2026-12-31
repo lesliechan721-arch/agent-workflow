@@ -589,6 +589,24 @@ it('reports scrubbed ACP failures from handshake through prompt and early exit',
   await checkFailureReports(cwd, ['RPC denied', 'provider refused', '[REDACTED]', ...methods]);
 });
 
+it('reports truncated trajectory evidence on passing checks in frozen JSON and terminal diagnostics', async () => {
+  const cwd = await fixture();
+  await localRun(cwd, [{
+    id: 'long', prompt: '文'.repeat(9000),
+    checks: [{ ...rubric, evidence: ['trajectory-summary'] }, { ...rubric, id: 'final' }],
+  }], { grader: { ...fixturePlan(cwd).grader, allowUnrestrictedJudge: true } });
+  const report = invoke(cwd, 'report', 'run');
+  expect(report.exit, report.output).toBe(0);
+  const [summary, final] = report.data.trials[0].checks;
+  expect(summary).toMatchObject({
+    status: 'pass', evidenceTruncated: true, evidenceTruncation: { truncatedTurns: [1], omittedEvents: 0 },
+  });
+  expect(final).not.toHaveProperty('evidenceTruncated');
+  const terminal = spawnSync(process.execPath, [bin, 'report', 'run'], { cwd, encoding: 'utf8' });
+  expect(terminal.status, terminal.stderr).toBe(0);
+  expect(terminal.stdout).toMatch(/demo::long.*rubric.*evidenceTruncated.*truncatedTurns=1.*omittedEvents=0/);
+});
+
 it('freezes only confirmed ACP models alongside requested model and effort', async () => {
   const cwd = await fixture();
   const modes = ['local', 'config_option', 'confirm-model', 'confirm-config_option'];
@@ -603,6 +621,7 @@ it('freezes only confirmed ACP models alongside requested model and effort', asy
   const metas = await Promise.all(grade.trials.map(async (trial) =>
     JSON.parse(await fs.readFile(path.join(cwd, 'run', trial.trialPath!, 'trial-meta.json'), 'utf8'))));
   expect(metas.map((m) => m.observedModel)).toEqual([null, null, 'reported', 'reported']);
+  expect(metas.map((m) => m.observedEffort)).toEqual([null, null, null, 'high']);
   for (const meta of metas) expect(meta).toMatchObject({ requestedModel: 'wanted', requestedEffort: 'high' });
 });
 
@@ -757,4 +776,104 @@ it('accepts --user-simulator only on run and requires confirmation below the aut
   });
   expect(invoke(cwd, 'regrade', 'out', '--user-simulator', 'pi:operator').exit).toBe(2);
   await expect(fs.stat(path.join(cwd, 'out'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('projects the paired matrix by variant and reports only expected skill loads from actual skill directories', async () => {
+  const cwd = await fixture();
+  for (const name of ['a', 'demo']) {
+    await fs.mkdir(path.join(cwd, name));
+    await fs.writeFile(path.join(cwd, name, 'SKILL.md'), name);
+  }
+  const auditNotes = { errorCost: 'high', rationale: 'load a', minimalCounterexample: 'load demo' };
+  const checks = [{ id: 'b', kind: 'trigger-loaded', skill: 'demo' }];
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc, suite: { id: 'demo', targetSkill: 'a' }, cases: [
+      { id: 'one', prompt: 'go', checks, auditNotes },
+      { id: 'two', prompt: 'go', checks: [{ id: 'a', kind: 'trigger-loaded', skill: 'a' }], auditNotes },
+    ],
+  });
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'local'), trials: 1,
+    variants: [{ id: 'only-b', subject: { kind: 'skill-dirs', dirs: ['demo'] } },
+      { id: 'both', subject: { kind: 'skill-dirs', dirs: ['a', 'demo'] } }],
+  });
+  const root = path.join(cwd, 'run');
+  const grade = await runPlan(path.join(cwd, 'plan.json'), root, { noPricingFetch: true });
+  expect.soft(grade.cases[0].auditNotes).toEqual(auditNotes);
+  expect.soft(grade.summary.mixesMultipleVariants).toBe(true);
+  expect.soft(grade.variants?.['only-b']).toMatchObject({
+    plannedCount: 2, cases: [
+      { passed: 1, targetSkillLoadRate: null, unloadedPassCount: null }, { persistentHighImpactFailure: false },
+    ],
+  });
+  expect.soft(grade.variants?.both).toMatchObject({
+    plannedCount: 2, medianToolCalls: 1, medianToolCallsDeltaPct: 0, medianDurationDeltaPct: expect.any(Number),
+    cases: [
+      { passed: 1, targetSkillLoadRate: 0, unloadedPassCount: 1, discrimination: 'ceiling_both_passed' },
+      { discrimination: 'floor_both_failed', persistentHighImpactFailure: true, persistsInBaseline: true },
+    ],
+  });
+  const text = terminalTable(grade);
+  expect.soft(text).toMatch(/Cell\t请求模型[\s\S]+only-b__toy[\s\S]+both__toy[\s\S]+异常汇总/);
+  expect.soft(text).toContain('highImpactRegression\tpersistentHighImpactFailure\tunloadedPassCount\tmedianDurationDeltaPct\tmedianToolCalls\tmedianToolCallsDeltaPct');
+  expect.soft(text).toMatch(/both__toy\t—\tdemo::two.*基线同存.*\t1\t[+-]?[\d.]+%\t1\t0.0%/);
+  expect.soft((await loadGrade(root, 'v1')).variants).toEqual(grade.variants);
+
+  // Replay a pre-extension grade with deterministic timings, including a zero tool baseline.
+  const file = 'grades/v1/grade.json';
+  const old = JSON.parse(await fs.readFile(path.join(root, file), 'utf8'));
+  delete old.variants;
+  delete old.summary.mixesMultipleVariants;
+  for (const row of old.trials) {
+    const base = row.cellId === 'only-b__toy';
+    row.meta.timing.durationMs = base ? 200 : 150;
+    row.meta.toolCallCount = base ? (row.caseKey === 'demo::one' ? 0 : 4) : 3;
+  }
+  await write(root, file, old);
+  const replay = await loadGrade(root, 'v1');
+  expect.soft(replay.summary.mixesMultipleVariants).toBe(true);
+  expect.soft(replay.variants?.both).toMatchObject({
+    medianDurationDeltaPct: -25, medianToolCalls: 3, medianToolCallsDeltaPct: 50,
+    cases: [
+      { medianDurationDeltaPct: -25, medianToolCallsDeltaPct: null, unloadedPassCount: 1 },
+      { medianToolCallsDeltaPct: -25, persistentHighImpactFailure: true },
+    ],
+  });
+});
+
+it('rebuilds old reports read-only from the exact grading suite and preserves frozen ledgers', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const one = { id: 'one', prompt: 'go', checks: [{ id: 'a', kind: 'trigger-loaded', skill: 'a' }] };
+  const low = { errorCost: 'low' };
+  const high = { errorCost: 'high', rationale: 'expected load', minimalCounterexample: 'no load' };
+  const initial = await localRun(cwd, [{ ...one, auditNotes: low }]);
+  expect(initial).not.toHaveProperty('variants');
+  await write(cwd, 'new.json', { ...suiteDoc, cases: [{ ...one, auditNotes: high }] });
+  const changed = await regrade(root, { suite: [path.join(cwd, 'new.json')], gradeId: 'changed' });
+  for (const grade of [initial, changed]) {
+    const file = 'grades/' + grade.gradeId + '/grade.json';
+    const legacyUsage = { ...grade.summary.usage, subject: { inputTokens: 12 } };
+    const old = JSON.stringify(grade, (key, value) => [
+      'auditNotes', 'highImpactRegression', 'persistentHighImpactFailure', 'persistsInBaseline', 'highImpactFailureKind',
+      'medianToolCalls', 'medianDurationDeltaPct', 'medianToolCallsDeltaPct', 'discrimination', 'targetSkillLoadRate',
+      'unloadedPassCount',
+    ].includes(key) ? undefined : key === 'estimatedCostUsd' ? 2.75 : key === 'usage' && value.subject ? legacyUsage : value);
+    await fs.writeFile(path.join(root, file), old);
+    const loaded = await loadGrade(root, grade.gradeId);
+    expect.soft(loaded.cases[0].auditNotes).toEqual(grade === initial ? low : high);
+    expect.soft(loaded.summary.cases[0]).toMatchObject({
+      estimatedCostUsd: 2.75, highImpactRegression: grade !== initial, persistentHighImpactFailure: false,
+      discrimination: 'no_baseline', medianToolCalls: 1, medianDurationDeltaPct: null, medianToolCallsDeltaPct: null,
+    });
+    expect.soft(loaded.cells.plain__toy.cases).toEqual(loaded.summary.cases);
+    expect.soft(loaded.summary.estimatedCostUsd).toBe(2.75);
+    expect.soft(loaded.summary.usage).toEqual(legacyUsage);
+    expect.soft(loaded.cells.plain__toy.usage).toEqual(legacyUsage);
+    expect.soft(loaded.summary.mixesMultipleVariants).not.toBe(true);
+    expect.soft(loaded).not.toHaveProperty('variants');
+    expect(await fs.readFile(path.join(root, file), 'utf8')).toBe(old);
+  }
+  await fs.rename(path.join(root, 'grades/changed/suites.snapshot.json'), path.join(cwd, 'moved.json'));
+  expect((await loadGrade(root, 'changed')).cases[0].auditNotes).toBeUndefined();
 });

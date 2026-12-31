@@ -789,7 +789,7 @@ describe('pack smoke', () => {
       return result;
     };
     const evalVersion = {
-      name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
+      name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8'],
     };
     const evalOptions = { cwd: tempRoot, env: externalAuthoringEnv };
     const cleanHelp = await execAw(['dev', 'eval', 'runs', 'clean', '--help', '--json'], evalOptions);
@@ -1735,7 +1735,7 @@ describe('pack smoke', () => {
     markStage('installed Eval help end');
     const evalCommands = JSON.parse(evalHelp.stdout).commands.map((c: { command: string }) => c.command);
     expect(evalCommands).toEqual(expect.arrayContaining([
-      'cases validate', 'drivers inspect', 'doctor', 'config show', 'run', 'regrade', 'report',
+      'cases validate', 'drivers inspect', 'doctor', 'config show', 'config set-profile', 'run', 'regrade', 'reconcile', 'report',
     ]));
     expect(evalCommands).not.toEqual(expect.arrayContaining(['capabilities', 'spec validate', 'audit validate', 'result validate']));
     expect(evalCommands.join('\n')).not.toMatch(/capabilities|spec validate|audit validate|result validate/u);

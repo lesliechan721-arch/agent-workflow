@@ -884,6 +884,40 @@ it('discloses advisory credential risk and never bypasses readonly enforcement',
 
 import { spawnSync } from 'node:child_process';
 
+const piDiscovery = `#!/usr/bin/env node
+const fs = require('node:fs');
+const { HOME, PI_CODING_AGENT_DIR } = process.env;
+if (process.argv[2] === '--version') { console.log('pi 1.2.3'); process.exit(); }
+if (process.argv.slice(2, 6).join(' ') !== '--mode rpc --no-session --no-extensions' ||
+    !fs.existsSync(PI_CODING_AGENT_DIR + '/auth.json')) process.exit(4);
+const models = [
+  { id: 'tiny', provider: 'local', name: 'Tiny', description: 'Fast', reasoning: true, thinkingLevelMap: { max: null } },
+  { id: 'plain', provider: 'local', reasoning: false },
+  { id: 'failed', provider: 'local', reasoning: true },
+  { id: 'off', provider: 'local', reasoning: true },
+  { id: 'bad model', provider: 'local' },
+];
+if (fs.existsSync(process.argv[1] + '.stall')) models.push({ id: 'stall', provider: 'local', reasoning: true });
+let selected;
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, type: command, provider, modelId } = JSON.parse(line);
+  fs.appendFileSync(process.argv[1] + '.log', JSON.stringify([HOME, command, modelId]) + '\\n');
+  if (!id) process.exit(5);
+  const send = frame => console.log(JSON.stringify(frame));
+  const frame = { type: 'response', command, id, success: true };
+  send({ ...frame, id: 'stale', data: { models: [], levels: ['wrong'] } });
+  send({ ...frame, type: 'message_update' });
+  if (command === 'get_available_models') send({ ...frame, data: { models } });
+  else if (command === 'set_model') {
+    selected = models.find(m => m.provider === provider && m.id === modelId);
+    if (!selected || modelId === 'failed') send({ ...frame, success: false, error: 'unsupported' });
+    else send({ ...frame, data: selected });
+  } else if (command === 'get_available_thinking_levels') {
+    if (selected.id !== 'stall') send({ ...frame, data: { levels: selected.id === 'off' ? ['off'] : ['off', 'low', 'high'] } });
+  } else process.exit(6);
+});
+`;
+
 it.skipIf(process.platform === 'win32')(
   'discovers models with isolated auth and zero prompt frames',
   async () => {
@@ -902,7 +936,8 @@ it.skipIf(process.platform === 'win32')(
       await fs.mkdir(env.PI_CODING_AGENT_DIR!);
       await fs.writeFile(path.join(env.PI_CODING_AGENT_DIR!, 'auth.json'), '{}');
       for (const name of ['codex', 'pi', 'claude', 'agy', 'opencode', 'copilot', 'custom']) {
-        await fs.copyFile('tests/fixtures/models.mjs', path.join(box.cwd, name));
+        if (name === 'pi') await fs.writeFile(path.join(box.cwd, name), piDiscovery);
+        else await fs.copyFile('tests/fixtures/models.mjs', path.join(box.cwd, name));
         await fs.chmod(path.join(box.cwd, name), 0o755);
       }
       const inspect = (...args: string[]) => {
@@ -954,11 +989,11 @@ it.skipIf(process.platform === 'win32')(
         JSON.stringify(drivers),
       ).toEqual(['small', 'local/tiny', 'opus', 'v', 'opencode/demo-free', 'auto']);
       expect(drivers[3].models).toEqual([
-        { id: 'v', source: 'dynamic', isDefault: true, efforts: ['xhigh'], defaultEffort: 'xhigh' },
+        { id: 'v', source: 'dynamic', isDefault: true, efforts: ['xhigh'] },
         { id: 'failed', source: 'dynamic', isDefault: false },
         { id: 'unconfirmed', source: 'dynamic', isDefault: false },
-        { id: 'claude-opus-5-5', source: 'dynamic', isDefault: false, efforts: ['high'], defaultEffort: 'high' },
-        { id: 'gemini-4-carbon', source: 'dynamic', isDefault: false, efforts: ['low'], defaultEffort: 'low' },
+        { id: 'claude-opus-5-5', source: 'dynamic', isDefault: false, efforts: ['high'] },
+        { id: 'gemini-4-carbon', source: 'dynamic', isDefault: false, efforts: ['low'] },
       ]);
       expect(drivers[5].models).toHaveLength(1);
       const free = await getDriver('acp').inspect({
@@ -1100,36 +1135,85 @@ it.runIf(process.platform === 'win32')(
   },
 );
 
-it.skipIf(process.platform === 'win32')(
-  'rejects Pi prose and summaries but keeps real tabular rows',
-  async () => {
+it.skipIf(process.platform === 'win32').each(['codex', 'claude'] as const)(
+  'preserves %s effort states and bounds safe model metadata independently of secrets', async driver => {
     const box = await sandbox(path.resolve('evidence'));
     try {
-      const inspect = async (output: string) => {
-        const script = '#!/bin/sh\nif [ "$1" = "--list-models" ]; then\necho "' + output + '"\nfi\n';
-        await fs.writeFile(path.join(box.cwd, 'pi'), script, { mode: 0o755 });
-        return getDriver('pi').inspect({
-          cwd: box.cwd,
-          env: { ...box.env, PATH: box.cwd, OPENAI_API_KEY: 'test-only' },
-          models: true,
-        });
-      };
-      const empty = await inspect(
-        'provider model context max-out\nNo models available\nNo models are available',
-      );
-      expect.soft(empty).toMatchObject({ modelsSource: 'unavailable', models: [] });
-      const real = await inspect(
-        'provider model context max-out thinking images\ngoogle gemini-2.5-flash 1.0M 65.5K yes yes\nShowing 1 model',
-      );
-      expect(real.models).toEqual([{
-        id: 'google/gemini-2.5-flash', source: 'dynamic',
-        effectiveEndpoint: { provider: 'google', channel: 'unknown', baseUrlHost: null },
-      }]);
+      const secret = 'private-discovery-credential';
+      const names = { displayName: 'N'.repeat(121), description: '文'.repeat(241) };
+      const data = driver === 'codex' ? [
+        { id: 'unknown', ...names },
+        { id: 'plain', supportedReasoningEfforts: [], displayName: secret, description: 'Safe' },
+        { id: 'smart', supportedReasoningEfforts: [{ reasoningEffort: 'low' }], defaultReasoningEffort: 'low',
+          displayName: 'Smart', description: 'x'.repeat(235) + secret },
+        { id: 'unsafe', defaultReasoningEffort: secret },
+      ] : [
+        { value: 'unknown', ...names },
+        { value: 'plain', supportsEffort: false, displayName: secret, description: 'Safe' },
+        { value: 'smart', supportedEffortLevels: ['low'], displayName: 'Smart', description: 'x'.repeat(235) + secret },
+        { value: 'unsafe', supportedEffortLevels: [secret] },
+      ];
+      await fs.writeFile(path.join(box.cwd, driver), `#!/usr/bin/env node
+if (process.argv[2] === '--version') process.exit();
+const data = ${JSON.stringify(data)};
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, request_id } = JSON.parse(line);
+  if (method === 'initialized') return;
+  console.log(JSON.stringify(method ? { id, result: method === 'model/list' ? { data } : {} } :
+    { type: 'control_response', response: { request_id, subtype: 'success', response: { models: data } } }));
+});
+`, { mode: 0o755 });
+      const { models } = await getDriver(driver).inspect({
+        cwd: box.cwd, models: true, env: { ...box.env, PATH: box.cwd + path.delimiter + process.env.PATH,
+          OPENAI_API_KEY: secret, ANTHROPIC_API_KEY: secret },
+      });
+      expect(models).toStrictEqual([
+        { id: 'unknown', source: 'dynamic', displayName: 'N'.repeat(120), description: '文'.repeat(240) },
+        { id: 'plain', source: 'dynamic', efforts: [], description: 'Safe' },
+        { id: 'smart', source: 'dynamic', efforts: ['low'], displayName: 'Smart',
+          ...(driver === 'codex' && { defaultEffort: 'low' }) },
+      ]);
     } finally {
       await box.dispose();
     }
   },
 );
+
+it.skipIf(process.platform === 'win32')('correlates Pi RPC levels and preserves partial discovery on timeout', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const bin = path.join(box.cwd, 'pi');
+    await fs.mkdir(box.env.PI_CODING_AGENT_DIR!);
+    await fs.writeFile(path.join(box.env.PI_CODING_AGENT_DIR!, 'auth.json'), '{}');
+    await fs.writeFile(bin, piDiscovery, { mode: 0o755 });
+    await fs.writeFile(bin + '.stall', '');
+    const env = { ...box.env, PATH: box.cwd + path.delimiter + process.env.PATH, OPENAI_API_KEY: 'test-only' };
+    const inspect = () => getDriver('pi').inspect({ cwd: box.cwd, env, models: true, timeoutMs: 1500 });
+    const info = await inspect();
+    expect(info.modelsSource).toBe('dynamic');
+    const base = { source: 'dynamic', effectiveEndpoint: { provider: 'local', channel: 'unknown', baseUrlHost: null } };
+    expect(info.models).toStrictEqual([
+      { ...base, id: 'local/tiny', displayName: 'Tiny', description: 'Fast', efforts: ['low', 'high'] },
+      { ...base, id: 'local/plain', efforts: [] },
+      { ...base, id: 'local/failed' },
+      { ...base, id: 'local/off', efforts: [] },
+      { ...base, id: 'local/stall' },
+    ]);
+    expect(getDriverCapabilities({ driver: 'pi' }).supportsPerModelEffort).toBe(true);
+    const frames = (await fs.readFile(bin + '.log', 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(frames.at(-1)[1]).toBe('get_available_thinking_levels');
+    expect(frames.at(-2)[2]).toBe('stall');
+    await expect(fs.stat(frames[0][0])).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await fs.writeFile(bin, '#!/bin/sh\necho "$HOME" > "$0.home"\necho "$OPENAI_API_KEY" >&2\nexit 1\n');
+    const failed = await inspect();
+    expect(failed).toMatchObject({ modelsSource: 'unavailable', models: [], modelsDiagnostic: expect.any(String) });
+    expect(JSON.stringify(failed)).not.toContain('test-only');
+    await expect(fs.stat((await fs.readFile(bin + '.home', 'utf8')).trim())).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await box.dispose();
+  }
+});
 
 it('limits malformed Claude settings to the affected driver', async () => {
   const box = await sandbox(path.resolve('evidence'));
@@ -1626,6 +1710,7 @@ it.each(['switch', 'variants'])('handles ACP %s frames across model, skill and c
           { configId: 'llm', value: 'new' }, { configId: 'new-effort', value: 'high' },
         ]);
         expect(session.runtimeCapabilities.model).toBeNull();
+        expect(session.runtimeCapabilities.observedEffort).toBeNull();
         return;
       }
       for (const [cost, expected] of [

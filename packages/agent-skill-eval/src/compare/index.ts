@@ -11,9 +11,9 @@ import { allocateDefaultRunDir, canonicalizeExistingAncestor, markCache, outputL
 import { comparePairErrorCode, optionalJson, trackProgress } from '../runner/progress.js';
 import { clearCheckpoints, matching, snapshot } from '../runner/resume.js';
 import { judgeCapabilities } from '../drivers/index.js';
-import { alignRegrade, defaultJudge, judgeIdentity, readTrialMeta, sharedJudge, strictJudging } from '../grader/index.js';
+import { alignFrozenTrials, defaultJudge, judgeIdentity, readTrialMeta, sharedJudge, strictJudging } from '../grader/index.js';
 import { judgeJobs } from '../grader/workers.js';
-import { credentialRisk, judgeAdmission, structuredSession } from '../grader/structured-session.js';
+import { credentialRisk, previewJudgeAdmission, structuredSession } from '../grader/structured-session.js';
 import { usageBatch, type UsageRecorder } from '../metrics/usage-cache.js';
 import { sumUsage } from '../metrics/index.js';
 import { caseFilter, matchesCase, type Plan } from '../plan/index.js';
@@ -43,7 +43,7 @@ export interface CompareOptions extends EvalJudgingOptions {
   chooseSide?: () => 0 | 1;
 }
 
-type Run = Awaited<ReturnType<typeof alignRegrade>>;
+type Run = Awaited<ReturnType<typeof alignFrozenTrials>>;
 type Cell = Plan['cells'][number];
 type Source = Omit<RevealedSide, 'trialPath'>;
 type Candidate = { trial: string; origin: RevealedSide };
@@ -151,21 +151,20 @@ async function reviewPolicy(a: Run, b: Run, first: Cell, second: Cell, opts: Com
       throw new EvalError('judgeMissing', 'Specify --judge <spec-or-preset> or use matching frozen default judges.');
   }
   const caps = judgeCapabilities(judge.driver);
-  const admission = judgeAdmission(caps.judgeSafety, caps.readonlyFsEnforced, false, opts.allowUnrestrictedJudge);
   const shared = await sharedJudge(judge);
   const strict = shared && (strictJudging(a.plan, [first], opts) || strictJudging(b.plan, [second], opts));
-  const unsafe = admission.blocked || !!judge.extraArgs?.length;
+  const { info: admission, unsafe } = previewJudgeAdmission(caps, judge, false, strict, opts.allowUnrestrictedJudge);
   if (shared) warnings.push({
     scope: 'judge', code: 'hostSharedIsolation', severity: strict ? 'blocking' : 'warn',
     message: 'Judge authentication depends on host settings.',
   });
-  if (opts.allowUnrestrictedJudge) warnings.push({
+  if (opts.allowUnrestrictedJudge || admission.requiresExplicitOptIn) warnings.push({
     scope: 'judge', code: 'unrestrictedJudgeCredentialRisk', severity: 'warn', message: credentialRisk,
   });
   const info: EvalDryRunReportV1['judges'][number] = {
     configOrigin: opts.judge ? 'cli-override' : 'frozen-snapshot',
     source: opts.judge ? 'cli' : left.source === 'target' ? 'target' : 'plan', agent: judge, ...caps, requiresReadonlyAgent: false,
-    blocked: strict || unsafe, credentialExposureRisk: admission.unrestricted && !strict && !unsafe,
+    ...admission,
   };
   return { judge, info, strict, shared, unsafe };
 }
@@ -202,8 +201,8 @@ async function selectInputs(runDir: string, opts: CompareOptions, dry: boolean) 
   } else {
     ensure(opts.cellA === undefined && opts.cellB === undefined && opts.out === undefined, 'single-run options. Use --cells and --compare-id.');
   }
-  const a = await alignRegrade(runDir, {});
-  const b = cross ? await alignRegrade(opts.runDirB!, {}) : a;
+  const a = await alignFrozenTrials(runDir, {});
+  const b = cross ? await alignFrozenTrials(opts.runDirB!, {}) : a;
   let first: Cell, second: Cell;
   if (cross) {
     ensure(await fs.realpath(a.root) !== await fs.realpath(b.root), 'duplicate run directory. Use --cells.');

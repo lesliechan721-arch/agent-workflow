@@ -1,13 +1,13 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { ensure, EvalError } from '../common.js';
+import { clipDiagnostic, ensure, EvalError } from '../common.js';
 import type { EvalAgentRef, EvalDriverInspection, EvalDriverModelInfo } from '../types.js';
 import { isRecord as object, parseModelSpec, resolveAcpPreset, validEffort, validModel } from '../validate.js';
 import { sandbox, redactor, type Sandbox } from '../runner/environment.js';
 import { piEndpointResolver, prepareAuth } from './auth.js';
 import { initializeClaude } from './claude.js';
 import { acpSession, type AcpSelect } from './acp.js';
-import { connect, execute, type Channel } from './process.js';
+import { connect, type Channel } from './process.js';
 
 type Model = EvalDriverModelInfo;
 type Fields = Partial<Pick<EvalDriverInspection, 'credentialState'>> &
@@ -15,23 +15,37 @@ type Fields = Partial<Pick<EvalDriverInspection, 'credentialState'>> &
 type Row = Record<string, unknown>;
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? v.filter(object) : []);
 
-function effortFields(levels: unknown, defaultEffort: unknown) {
-  return {
-    ...(Array.isArray(levels) && { efforts: levels.filter(validEffort) }),
-    ...(validEffort(defaultEffort) && { defaultEffort }),
-  };
+function effortFields(levels: unknown) {
+  if (!Array.isArray(levels)) return {};
+  const efforts = levels.filter(validEffort);
+  return efforts.length || !levels.length ? { efforts } : {};
 }
 
-function model(id: unknown, isDefault?: unknown, levels?: unknown, defaultEffort?: unknown): Model[] {
+function model(id: unknown, item: Row, isDefault = item.isDefault): Model[] {
   if (typeof id !== 'string' || !parseModelSpec(id)) return [];
-  return [
-    {
-      id,
-      source: 'dynamic',
-      ...(typeof isDefault === 'boolean' ? { isDefault } : {}),
-      ...effortFields(levels, defaultEffort),
-    },
-  ];
+  const name = item.displayName ?? item.name;
+  return [{
+    id, source: 'dynamic',
+    ...(typeof isDefault === 'boolean' && { isDefault }),
+    ...(typeof name === 'string' && { displayName: name }),
+    ...(typeof item.description === 'string' && { description: item.description }),
+  }];
+}
+
+function sanitize(models: Model[], redact: (text: string) => string): Model[] {
+  function clean(value: string | undefined, limit: number) {
+    if (!value || redact(value) !== value) return;
+    const text = value.replace(/[\p{Cc}\s]+/gu, ' ').trim();
+    if (redact(text) === text) return clipDiagnostic(text, limit);
+  }
+  return models.flatMap(({ displayName, description, ...fields }) => {
+    const identifiers = [fields.id, ...(fields.efforts ?? []), fields.defaultEffort,
+      fields.effectiveEndpoint?.provider, fields.effectiveEndpoint?.baseUrlHost, fields.effectiveEndpoint?.channel];
+    if (identifiers.some(value => value && redact(value) !== value)) return [];
+    const name = clean(displayName, 120);
+    const detail = clean(description, 240);
+    return [{ ...fields, ...(name && { displayName: name }), ...(detail && { description: detail }) }];
+  });
 }
 
 function choices(list: unknown): Row[] {
@@ -44,10 +58,10 @@ async function acpModels(
   if (!object(opened)) return [];
   const selector = rows(opened.configOptions).find(o => o.category === 'model' || o.id === 'model');
   const legacy = opened.models;
-  const models = choices(selector?.options).flatMap(o => model(o.value, o.value === selector?.currentValue));
+  const models = choices(selector?.options).flatMap(o => model(o.value, o, o.value === selector?.currentValue));
   const available = models.length || !object(legacy)
     ? models
-    : rows(legacy.availableModels).flatMap(o => model(o.modelId, o.modelId === legacy.currentModelId));
+    : rows(legacy.availableModels).flatMap(o => model(o.modelId, o, o.modelId === legacy.currentModelId));
   const unique = new Map(available.map(m => [m.id, m]));
   const configId = selector?.id;
   function observe(reply: unknown, expected: unknown) {
@@ -59,7 +73,8 @@ async function acpModels(
     const thinking = options.find(o => o.category === 'thought_level' || o.id === 'thought_level');
     if (!item || !thinking) return;
     const levels = Array.isArray(thinking.options) ? choices(thinking.options).map(v => v.value) : undefined;
-    unique.set(expected, { ...item, ...effortFields(levels, thinking.currentValue) });
+    // currentValue describes this session and may be inherited across model switches.
+    unique.set(expected, { ...item, ...effortFields(levels) });
   }
   observe(opened, selector?.currentValue);
   if (typeof configId === 'string') {
@@ -105,14 +120,12 @@ async function codexModels(channel: Channel): Promise<Model[]> {
     ensure(Array.isArray(page.data), 'Codex model list');
     for (const item of rows(page.data)) {
       if (item.hidden === true) continue;
-      models.push(
-        ...model(
-          item.model ?? item.id,
-          item.isDefault,
-          rows(item.supportedReasoningEfforts).map((v) => v.reasoningEffort),
-          item.defaultReasoningEffort,
-        ),
-      );
+      const levels = item.supportedReasoningEfforts;
+      const efforts = Array.isArray(levels) ? levels.map(v => object(v) ? v.reasoningEffort : undefined) : undefined;
+      for (const info of model(item.model ?? item.id, item)) models.push({
+        ...info, ...effortFields(efforts),
+        ...(validEffort(item.defaultReasoningEffort) && { defaultEffort: item.defaultReasoningEffort }),
+      });
     }
     if (page.nextCursor == null) break;
     ensure(
@@ -127,29 +140,55 @@ async function codexModels(channel: Channel): Promise<Model[]> {
 
 async function claudeModels(channel: Channel): Promise<Model[]> {
   const info = await initializeClaude(channel);
-  return rows(info.models).flatMap((item) =>
-    item.value === 'default' ? [] : model(item.value, item.isDefault, item.supportedEffortLevels),
-  );
+  return rows(info.models).flatMap(item => {
+    if (item.value === 'default') return [];
+    const levels = item.supportsEffort === false ? [] : item.supportedEffortLevels;
+    return model(item.value, item).map(info => ({ ...info, ...effortFields(levels) }));
+  });
+}
+
+async function piModels(channel: Channel, signal: AbortSignal): Promise<Model[]> {
+  let serial = 0;
+  const request = async (type: string, params?: Row) => {
+    signal.throwIfAborted();
+    const id = String(++serial);
+    channel.write(JSON.stringify({ id, type, ...params }));
+    const frame = await reply(channel, m => m.type === 'response' && m.id === id && m.command === type);
+    return frame.success === true && object(frame.data) ? frame.data : undefined;
+  };
+  const catalog = await request('get_available_models');
+  ensure(Array.isArray(catalog?.models), 'Pi model list');
+  const models = rows(catalog.models).flatMap(item => {
+    const { provider, id } = item;
+    if (typeof provider !== 'string' || !/^[\w.-]+$/.test(provider) || /^[-.]+$/.test(provider) || !validModel(id))
+      return [];
+    return model(provider + '/' + id, item).map(info =>
+      item.reasoning === false ? { ...info, efforts: [] } : info);
+  });
+  // One mutable session, one outstanding request. Keep the catalog if the deadline cuts a switch short.
+  for (const [i, info] of models.entries()) {
+    if (signal.aborted) break;
+    if (info.efforts) continue;
+    const slash = info.id.indexOf('/');
+    const provider = info.id.slice(0, slash);
+    const modelId = info.id.slice(slash + 1);
+    try {
+      const selected = await request('set_model', { provider, modelId });
+      if (selected?.provider !== provider || selected.id !== modelId) continue;
+      const levels = (await request('get_available_thinking_levels'))?.levels;
+      if (!Array.isArray(levels) || !levels.length) continue;
+      const efforts = levels.filter(v => validEffort(v) && v !== 'off');
+      if (efforts.length || levels.every(v => v === 'off')) models[i] = { ...info, efforts };
+    } catch {
+      // A broken stream cannot confirm which model is active. Explicit RPC failures above can continue.
+      break;
+    }
+  }
+  return models;
 }
 
 async function discover(ref: EvalAgentRef, box: Sandbox, signal: AbortSignal): Promise<Model[]> {
   const ctx = { cwd: box.cwd, env: box.env, signal };
-  if (ref.driver === 'pi') {
-    const result = await execute(['pi', '--list-models'], ctx, 15000);
-    ensure(result.exitCode === 0, 'Pi model directory');
-    const lines = result.stdout.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/);
-    const header = lines.findIndex((s) => /^\s*provider\s+model\s+context\s+max-out\b/i.test(s));
-    ensure(header >= 0, 'Pi model header');
-    const width = lines[header].trim().split(/\s+/).length;
-    const size = /^(?:-|\d+(?:\.\d+)?[kmg]?)$/i;
-    return lines.slice(header + 1).flatMap((line) => {
-      const fields = line.trim().split(/\s+/);
-      if (fields.length !== width) return [];
-      const [provider, id, context, maxOut] = fields;
-      if (!/^[\w.-]+$/.test(provider) || /^[-.]+$/.test(provider) || !validModel(id)) return [];
-      return size.test(context) && size.test(maxOut) ? model(provider + '/' + id) : [];
-    });
-  }
   if (ref.driver === 'acp') {
     let models: Model[] = [];
     const session = await acpSession(
@@ -169,7 +208,10 @@ async function discover(ref: EvalAgentRef, box: Sandbox, signal: AbortSignal): P
     return models;
   }
   const command =
-    ref.driver === 'codex'
+    ref.driver === 'pi'
+      ? ['pi', '--mode', 'rpc', '--no-session', '--no-extensions', '--no-tools', '--no-mcp', '--no-context-files',
+          '--no-skills', '--no-prompt-templates', '--agent-dir', box.env.PI_CODING_AGENT_DIR!]
+      : ref.driver === 'codex'
       ? ['codex', 'app-server']
       : [
           'claude',
@@ -188,6 +230,7 @@ async function discover(ref: EvalAgentRef, box: Sandbox, signal: AbortSignal): P
     command.push('--settings', settings);
   const channel = await connect(command, ctx);
   try {
+    if (ref.driver === 'pi') return await piModels(channel, signal);
     return await (ref.driver === 'codex' ? codexModels(channel) : claudeModels(channel));
   } finally {
     ensure((await channel.close()).cleanupConfirmed, 'probe cleanup');
@@ -213,16 +256,14 @@ export async function probeModels(
   try {
     const preset = ref.driver === 'acp' ? resolveAcpPreset(ref) : undefined;
     await prepareAuth(ref, box, secrets, host, 'models');
-    const redact = redactor(secrets);
-    let models = (await discover(ref, box, signal)).filter(
-      (m) => redact(JSON.stringify(m)) === JSON.stringify(m),
-    );
-    if (signal.aborted && (outer?.aborted || ref.driver !== 'acp' || !models.length))
+    let models = await discover(ref, box, signal);
+    if (signal.aborted && (outer?.aborted || !['acp', 'pi'].includes(ref.driver) || !models.length))
       return unavailable('Model discovery timed out or was cancelled.');
     if (ref.driver === 'pi' && models.length) {
       const resolve = await piEndpointResolver(host);
       models = models.map(item => ({ ...item, effectiveEndpoint: resolve(item.id).effectiveEndpoint }));
     }
+    models = sanitize(models, redactor(secrets));
     return models.length
       ? { modelsSource: 'dynamic', models, ...(preset !== 'custom' && preset !== 'opencode' ? { credentialState: 'present' as const } : {}) }
       : unavailable('No usable models returned.');

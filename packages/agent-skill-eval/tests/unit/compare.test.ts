@@ -446,8 +446,14 @@ it('limits automatic approval to 20 calls and checks explicit risks, including h
     expect((await dryRunCompare(a, opts)).canAutoAuthorizeForExplicitUserRequest).toBe(false);
   const custom = { driver: 'acp', acpCommand: [process.execPath] } as const;
   const run = await fixture('advisory', ['x', 'y'], 1, undefined, { grader: { defaultJudge: custom, allowUnrestrictedJudge: true } });
-  expect((await dryRunCompare(run)).judges[0].blocked).toBe(true);
-  await expect(compareRuns(run)).rejects.toMatchObject({ code: 'judgeSafetyInsufficient' });
+  const preview = await dryRunCompare(run);
+  expect(preview.judges[0]).toMatchObject({
+    blocked: false, credentialExposureRisk: true, requiresExplicitOptIn: 'allowUnrestrictedJudge',
+  });
+  expect(preview.canAutoAuthorizeForExplicitUserRequest).toBe(false);
+  expect(preview.blockingReasons).toContain('judgeSafetyInsufficient');
+  expect(preview.humanSummary).toContain('--allow-unrestricted-judge');
+  await expect(compareRuns(run)).rejects.toMatchObject({ code: 'judgeSafetyInsufficient', exit: 1 });
   const allowed = await dryRunCompare(run, { allowUnrestrictedJudge: true });
   expect(allowed.judges[0].blocked).toBe(false);
   expect(allowed.warnings.map((w) => w.code)).toEqual(expect.arrayContaining(['hostSharedIsolation', 'unrestrictedJudgeCredentialRisk']));
