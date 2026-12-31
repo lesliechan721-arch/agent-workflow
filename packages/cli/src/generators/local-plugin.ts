@@ -276,6 +276,44 @@ async function resolveRuntimePnpmEntry(
   return stats?.isFile() ? entryPath : undefined;
 }
 
+const STAGING_INSTALL_ANSI_PATTERN = /\u001b\[[0-9;?]*[ -/]*[@-~]/gu;
+const STAGING_INSTALL_PROGRESS_LINE_PATTERN = /^(?:Progress:|Packages:|Lockfile is up to date\b|\++)$/u;
+const STAGING_INSTALL_ERROR_DETAIL_LIMIT = 400;
+
+function readExecOutputText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Buffer.isBuffer(value)) return value.toString('utf8');
+  return '';
+}
+
+export function formatStagingInstallFailure(error: unknown): unknown {
+  if (!(error instanceof Error)) return error;
+  const outputError = error as Error & { stdout?: unknown; stderr?: unknown };
+  if (readExecOutputText(outputError.stderr).trim().length > 0) return error;
+
+  const lines = readExecOutputText(outputError.stdout)
+    .replace(STAGING_INSTALL_ANSI_PATTERN, '')
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/[\u2000-\u200b\u00a0]/gu, ' ').replace(/\s+/gu, ' ').trim())
+    .filter(Boolean);
+  if (lines.length === 0) return error;
+
+  const pnpmErrorIndex = lines.findIndex((line) => /\bERR_PNPM_[A-Z0-9_]+\b/u.test(line));
+  const candidateLines = pnpmErrorIndex >= 0
+    ? lines.slice(pnpmErrorIndex).filter((line) => !STAGING_INSTALL_PROGRESS_LINE_PATTERN.test(line))
+    : (() => {
+        const nonProgress = lines.filter((line) => !STAGING_INSTALL_PROGRESS_LINE_PATTERN.test(line));
+        return (nonProgress.length > 0 ? nonProgress : lines).slice(-3);
+      })();
+  const joined = (candidateLines.length > 0 ? candidateLines : lines.slice(-3)).join(' | ');
+  if (!joined) return error;
+
+  const detail = joined.length > STAGING_INSTALL_ERROR_DETAIL_LIMIT
+    ? `${joined.slice(0, STAGING_INSTALL_ERROR_DETAIL_LIMIT - 3)}...`
+    : joined;
+  return new Error(`${error.message.trimEnd()}\n${detail}`, { cause: error });
+}
+
 function createDefaultStagingRunner(commandEnv: NodeJS.ProcessEnv): PluginStagingRunner {
   return {
     async installPackageRoot(packageRoot) {
@@ -293,11 +331,15 @@ function createDefaultStagingRunner(commandEnv: NodeJS.ProcessEnv): PluginStagin
         '--frozen-lockfile',
         '--ignore-scripts',
       ];
-      await execFileAsync(process.execPath, args, {
-        cwd: packageRoot,
-        env: commandEnv,
-        maxBuffer: 10 * 1024 * 1024,
-      });
+      try {
+        await execFileAsync(process.execPath, args, {
+          cwd: packageRoot,
+          env: commandEnv,
+          maxBuffer: 10 * 1024 * 1024,
+        });
+      } catch (error) {
+        throw formatStagingInstallFailure(error);
+      }
     },
     async runNodeBuild({ pluginRoot, scriptPath, args, env }) {
       await execFileAsync(process.execPath, [path.join(pluginRoot, stripDotSlash(scriptPath)), ...args], {

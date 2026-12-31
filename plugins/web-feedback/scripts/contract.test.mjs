@@ -885,11 +885,19 @@ async function waitForProcessExit(pid) {
   assert.fail(`receiver pid ${pid} did not exit cleanly`);
 }
 
-async function resolvePnpmStoreDir({ env = process.env, sourceRootDir = sourceRoot, cliEntry = null } = {}) {
+async function resolvePnpmStoreDir({
+  env = process.env,
+  pluginRootDir = pluginRoot,
+  sourceRootDir = sourceRoot,
+  cliEntry = null,
+} = {}) {
   const configured = env.npm_config_store_dir?.trim() || env.NPM_CONFIG_STORE_DIR?.trim();
   if (configured && await dirExists(configured)) return configured;
 
   const manifestCandidates = [];
+  if (pluginRootDir) {
+    manifestCandidates.push(join(pluginRootDir, 'overlay', 'node_modules', '.modules.yaml'));
+  }
   if (sourceRootDir) {
     manifestCandidates.push(
       join(sourceRootDir, 'overlay', 'node_modules', '.modules.yaml'),
@@ -933,26 +941,51 @@ test('resolvePnpmStoreDir reads .modules.yaml under isolated HOME and runAwCli p
 
   const root = await temp(t);
   const isolatedHome = join(root, 'empty-home');
+  const fakeBundleRoot = join(root, 'staged-bundle');
   const fakeRepo = join(root, 'repo');
   const fakeSourceRoot = join(fakeRepo, 'plugins', 'web-feedback');
+  const bundleOverlayStore = join(root, 'bundle-overlay-store');
   const overlayStore = join(root, 'overlay-store');
   const repoStore = join(root, 'repo-store');
   await Promise.all([
     mkdir(isolatedHome, { recursive: true }),
+    mkdir(join(fakeBundleRoot, 'overlay', 'node_modules'), { recursive: true }),
     mkdir(join(fakeSourceRoot, 'overlay', 'node_modules'), { recursive: true }),
     mkdir(join(fakeRepo, 'node_modules'), { recursive: true }),
+    mkdir(bundleOverlayStore, { recursive: true }),
     mkdir(overlayStore, { recursive: true }),
     mkdir(repoStore, { recursive: true }),
   ]);
   await writeFile(join(fakeRepo, 'node_modules', '.modules.yaml'), JSON.stringify({ storeDir: repoStore }));
   const isolatedEnv = { PATH: process.env.PATH ?? '', HOME: isolatedHome, USERPROFILE: isolatedHome };
 
-  // Without overlay/.modules.yaml, falls back to repo root .modules.yaml even under isolated HOME.
-  assert.equal(await resolvePnpmStoreDir({ env: isolatedEnv, sourceRootDir: fakeSourceRoot }), repoStore);
+  // Without any overlay/.modules.yaml, falls back to repo root .modules.yaml even under isolated HOME.
+  assert.equal(
+    await resolvePnpmStoreDir({ env: isolatedEnv, pluginRootDir: fakeBundleRoot, sourceRootDir: fakeSourceRoot }),
+    repoStore,
+  );
 
-  // When overlay/.modules.yaml exists and points to a real directory, prefers it over repo root.
+  // When source overlay/.modules.yaml exists (and staged bundle does not), prefers it over repo root.
   await writeFile(join(fakeSourceRoot, 'overlay', 'node_modules', '.modules.yaml'), `storeDir: ${JSON.stringify(overlayStore)}\n`);
-  assert.equal(await resolvePnpmStoreDir({ env: isolatedEnv, sourceRootDir: fakeSourceRoot }), overlayStore);
+  assert.equal(
+    await resolvePnpmStoreDir({ env: isolatedEnv, pluginRootDir: fakeBundleRoot, sourceRootDir: fakeSourceRoot }),
+    overlayStore,
+  );
+
+  // When staged bundle overlay/.modules.yaml exists (e.g. Windows CI where staging ran on C: while repo is on D:),
+  // prefers the staged bundle's store over both source overlay and repo root.
+  await writeFile(join(fakeBundleRoot, 'overlay', 'node_modules', '.modules.yaml'), `storeDir: ${JSON.stringify(bundleOverlayStore)}\n`);
+  assert.equal(
+    await resolvePnpmStoreDir({ env: isolatedEnv, pluginRootDir: fakeBundleRoot, sourceRootDir: fakeSourceRoot }),
+    bundleOverlayStore,
+  );
+
+  // Also covers CI layout where sourceRoot/overlay/node_modules/.modules.yaml is absent while repo root has a different store.
+  await rm(join(fakeSourceRoot, 'overlay', 'node_modules', '.modules.yaml'));
+  assert.equal(
+    await resolvePnpmStoreDir({ env: isolatedEnv, pluginRootDir: fakeBundleRoot, sourceRootDir: fakeSourceRoot }),
+    bundleOverlayStore,
+  );
 
   // Timeout termination preserves signal and timeoutMs in diagnostics instead of opaque null !== 0.
   const timedOut = await runAwCli('-e', ['setTimeout(() => {}, 10_000)'], { timeout: 100 });
@@ -996,7 +1029,7 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     await chmod(opencodeShim, 0o755);
   }
 
-  const pnpmStoreDir = await resolvePnpmStoreDir({ sourceRootDir: sourceRoot, cliEntry });
+  const pnpmStoreDir = await resolvePnpmStoreDir({ pluginRootDir: pluginRoot, sourceRootDir: sourceRoot, cliEntry });
   if (process.env.AW_PLUGIN_SOURCE_ROOT) {
     assert.ok(pnpmStoreDir, 'expected offline pnpm store under managed plugin tests');
   }
