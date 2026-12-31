@@ -39,7 +39,7 @@ metadata:
 
 ## 覆盖范围与同步基准
 
-- **Sync Commit**：`c782788bb24bae7c43ea402a1af9399999cc7007`（已同步至该已提交 `HEAD`，受覆盖的 6 个脚本文件无未提交改动，全 8 组 profile / 18 项不变量 TLC 穷举通过）。
+- **Sync Commit**：`51becccfb990063070ffddf2a492e3a329ecfc17`（已同步至该已提交 `HEAD`，受覆盖的 6 个脚本文件无未提交改动，全 8 组 profile / 18 项不变量 TLC 穷举通过）。
 - **覆盖文件与符号**：
   - `<repo>/plugins/agent-subagent/commands/scripts/worker.mjs:state`（L60-L69）、`event`（L71-L78）、`closeBridge`（L93-L97）、`maybeDrain`（L103-L111）、`settleOutbox`（L112-L127，含 `!exited` 复检）、`flushOutbox`（L128-L149，含 `!exited` 与 `atomicJson(writing)` / `bridge.acceptInput` 两步拆分）、`submitInput`（L150-L191）、`invalidateSupersededTurn`（L201-L224）、`confirmPendingTurnBoundaryDelivery`（L225-L253）、`acceptEvent`（L288-L388；`ready` L319-L331 拆为 `saveBinding`/`state`/`bridge?.activate()`；`closing`/`result` L366-L388）、`createChildBridge({ startPaused: true })` 回调绑定（L393-L424）、`processLaunchStarted` 启动前原子落盘与 `safeSpawn`（L434-L440）、`child.once('exit')` 同步关桥（L461-L464）、`child.identityReady` → `owner.json` 登记（L466-L468）、周期 `observeTree` 登记（L494-L505）、主循环及两步终态提交（L471-L602；L524-L527 `stopOwnedTree`、L589 `atomicJson(owner.json)` → L590 `atomicJson(final.json)` → L591-L600 终态快照与退出）— 对应 `SubagentComm.tla` 与 `SubagentLifecycle.tla` 中的 `WorkerMarkLaunchStarted`、`WorkerSpawnChild`、`WorkerRecordChild`、`WorkerObserveTreeRecordScope`、轮次切换、停树与两步终态提交动作。
   - `<repo>/plugins/agent-subagent/commands/scripts/runtime/adapter-channel.mjs:createChildChannel`（`updateAwaitingParent`、`schedule`、`receive`、`close`、`handleRequest`、`acceptInput`，L20-L155）与 `createChildBridge`（`startPaused`、`paused`/`active`/`closed` 三态阶段机、`channelCanSubmitInput`、`scan`/`activeScan`、`activate` 幂等激活、`close` 有界等待 `inFlightScan` 及未受理请求兜底 `closedResponse`，L158-L307）— 对应 `SubagentComm.tla` 中的桥接与接收队列动作。

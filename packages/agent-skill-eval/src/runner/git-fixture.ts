@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
-import { ensure, EvalError, relative, safePath, sha, walk } from '../common.js';
+import { ensure, EvalError, isPathInside, isStrictAbsolutePath, noLinks, relative, safePath, sha, walk } from '../common.js';
 import { execute } from '../drivers/process.js';
 import type { GitPreservedPathState, GitStateSnapshot, WorkspaceGitSpec, EvalCaseV1 } from '../types.js';
 import { GIT_NO_AUTO_MAINTENANCE_CONFIG, isolatedEnv, type Sandbox } from './environment.js';
@@ -24,6 +24,7 @@ export interface GitEvidence {
 }
 
 const projectedDirs = ['.agents', '.claude', '.codex', '.aw'];
+const longPaths = ['-c', 'core.longpaths=true'];
 
 // A negation in the project's .gitignore outranks info/exclude. Keep the stronger
 // rule inside each injected directory, after staging and before the first scan.
@@ -51,7 +52,7 @@ function repository(box: Sandbox, signal?: AbortSignal, extraOptions: readonly s
   };
   const options = [
     '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false',
-    '-c', 'core.longpaths=true', '-c', 'core.fsmonitor=false', '-c', 'core.attributesFile=/dev/null',
+    ...longPaths, '-c', 'core.fsmonitor=false', '-c', 'core.attributesFile=/dev/null',
     '-c', 'core.excludesFile=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=',
     ...GIT_NO_AUTO_MAINTENANCE_CONFIG.flatMap(([key, value]) => ['-c', `${key}=${value}`]),
     ...extraOptions,
@@ -76,31 +77,94 @@ function cleanGitConfigEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return cleaned;
 }
 
+function gitStat(file: string, label: string) {
+  return fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw new EvalError('invalidArguments', 'Cannot inspect ' + label, 2);
+  });
+}
+
+async function hasGitFile(file: string, label: string): Promise<boolean> {
+  const st = await gitStat(file, label);
+  if (!st) return false;
+  ensure(st.isFile() && !st.isSymbolicLink() && st.nlink === 1, label);
+  return true;
+}
+
+async function hasGitInclude(baseDir: string, target: string, label: string): Promise<boolean> {
+  if (process.platform === 'win32') {
+    // Win32 folds ".." before lookup. Still reject links in the original spelling.
+    await noLinks(target, label, { baseDir }).catch(() => {
+      throw new EvalError('invalidArguments', 'Invalid ' + label + ' path', 2);
+    });
+    return hasGitFile(path.resolve(baseDir, target), label);
+  }
+  // POSIX stops at the first missing component, even before "..". Inspect each
+  // raw parent before descending so neither links nor missing parents disappear.
+  const file = path.isAbsolute(target) ? target : baseDir + '/' + target;
+  for (let i = file.indexOf('/', 1); i !== -1; i = file.indexOf('/', i + 1)) {
+    const parent = await gitStat(file.slice(0, i), label);
+    if (!parent) return false;
+    ensure(parent.isDirectory(), label + ' path');
+  }
+  return hasGitFile(file, label);
+}
+
+async function preflightGitIncludes(
+  root: string, configs: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal,
+): Promise<void> {
+  // Even --no-includes can read repository config during Git startup. Disable discovery for this pass.
+  const context = { cwd: root, env: { ...env, GIT_DIR: '/dev/null' }, signal };
+  const queue = configs.map(file => ({ file, depth: 0 }));
+  const visited = new Set(configs);
+  const label = 'Git config include';
+  let remaining = 256;
+  for (const { file, depth } of queue) {
+    const result = await execute(['git', ...longPaths, 'config', '--no-includes', '--file', file, '--null', '--list'], context);
+    if (result.exitCode !== 0) throw new EvalError('gitCommandFailed', 'Git failed during config');
+    const baseDir = path.dirname(file);
+    for (const entry of result.stdout.split('\0')) {
+      const delimiter = entry.indexOf('\n');
+      const key = delimiter < 0 ? entry : entry.slice(0, delimiter);
+      if (!/^include(?:if\..*)?\.path$/isu.test(key)) continue;
+      ensure(remaining-- > 0, label + ' count');
+      const target = delimiter < 0 ? '' : entry.slice(delimiter + 1);
+      // Git expands ~ and %(prefix) independently of the including file's directory.
+      ensure(target.length > 0 && !target.startsWith('~') && !target.startsWith('%(prefix)') && !target.includes('\uFFFD') &&
+        (isStrictAbsolutePath(target) || !path.win32.parse(target).root), label + ' path');
+      const resolved = path.resolve(baseDir, target);
+      ensure(isPathInside(root, resolved, { allowEqual: false }), label + ' path');
+      if (!await hasGitInclude(baseDir, target, label) || visited.has(resolved)) continue;
+      ensure(depth < 10 && visited.size < 64, label + ' depth or file count');
+      visited.add(resolved);
+      queue.push({ file: resolved, depth: depth + 1 });
+    }
+  }
+}
+
 async function collectGitConfigNeutralizers(
   box: Sandbox, gitDir: string, signal?: AbortSignal, options: { disableHooks?: boolean } = {},
 ) {
   ensure((await fs.lstat(gitDir)).isDirectory(), 'Git directory');
+  const root = await fs.realpath(box.cwd);
   const names = await readDirectoryNames(gitDir, { osMetadata: 'include' });
+  // Only linked worktrees may redirect config via .git/worktrees/<id>/commondir.
+  ensure(!names.some(name => /^commondir$/iu.test(name)) &&
+    !await gitStat(path.join(root, '.git', 'commondir'), 'Git commondir'), 'Git commondir');
+  const configs: string[] = [];
   let indexPath: string | undefined;
   for (const name of ['config', 'config.worktree', 'index', ...names.filter(name => /^sharedindex\./iu.test(name))]) {
-    const st = await fs.lstat(path.join(gitDir, name)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return undefined;
-      throw error;
-    });
-    if (st) ensure(st.isFile() && !st.isSymbolicLink() && st.nlink === 1, `Git ${name}`);
-    if (name === 'index' && st) indexPath = path.join(gitDir, name);
+    const file = path.join(root, '.git', name);
+    if (!await hasGitFile(file, `Git ${name}`)) continue;
+    if (name === 'index') indexPath = file;
+    if (name === 'config' || name === 'config.worktree') configs.push(file);
   }
-  const env = {
-    ...cleanGitConfigEnv(gitEnvironment(box)),
-    GIT_DIR: gitDir,
-    GIT_WORK_TREE: box.cwd,
-    GIT_ATTR_NOSYSTEM: '1',
-  };
+  const env = { ...cleanGitConfigEnv(gitEnvironment(box)), GIT_ATTR_NOSYSTEM: '1' };
+  await preflightGitIncludes(root, configs, env, signal);
   // Omit `--local` so Git enumerates both `.git/config` and `.git/config.worktree` (plus their includes)
   // while `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null` exclude host configs without executing filters.
   const listed = await execute(
-    ['git', 'config', '--includes', '--null', '--name-only', '--list'],
-    { cwd: box.cwd, env, signal },
+    ['git', ...longPaths, 'config', '--includes', '--null', '--name-only', '--list'],
+    { cwd: box.cwd, env: { ...env, GIT_DIR: gitDir, GIT_WORK_TREE: box.cwd }, signal },
   );
   if (listed.exitCode !== 0) throw new EvalError('gitCommandFailed', 'Git failed during config');
   const keys = new Set(listed.stdout.split('\0').filter(Boolean));

@@ -58,7 +58,7 @@
     "eval:runtime-owner:verify": "node scripts/verify-eval-runtime-owner.mjs",
     "eval:role-boundary:verify": "node plugins/agent-subagent/skills/spawn-subagent/evals/role-boundary-public-contract.mjs --cli packages/cli/dist/index.js",
     "release:verify:delivery": "pnpm test:smoke:build",
-    "release:verify:cli:checks": "pnpm test && pnpm test:types && pnpm test:perf:gate",
+    "release:verify:cli:checks": "pnpm check:static && pnpm test && pnpm test:types && pnpm test:perf:gate",
     "test:smoke:cli:after-delivery": "pnpm eval:runtime-owner:verify && pnpm test:smoke:pack:cli && pnpm test:smoke:plugin-scripts && pnpm test:smoke:fetch",
     "release:verify:cli:after-delivery": "pnpm test:smoke:cli:after-delivery",
     "release:verify:catalog:after-delivery": "pnpm test:smoke:publish:catalog && pnpm test:smoke:bootstrap:catalog",

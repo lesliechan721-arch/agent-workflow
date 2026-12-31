@@ -53,6 +53,7 @@ export async function readImmediatePosixSnapshot(
   options: {
     pendingObservations?: readonly Promise<unknown>[];
     deadline?: number;
+    requireConfirmedCleanup?: boolean;
     requireDescendantsExitedBeforeCompletion?: boolean;
   } = {},
 ): Promise<PosixProcessSnapshot | undefined> {
@@ -112,7 +113,7 @@ export async function readImmediatePosixSnapshot(
   }
   const snapshot = successfulPosixSnapshot(state, result.output, queryMetadata);
   const previousCleanupDiagnostic = state.diagnostics[1];
-  const accepted = await acceptPosixSnapshot(state, snapshot, stage, deadline, options.requireDescendantsExitedBeforeCompletion);
+  const accepted = await acceptPosixSnapshot(state, snapshot, stage, deadline, options);
   if (!accepted && usesLinuxProcfs(state)) throw state.failure ?? cleanupUnconfirmed('Linux process inspection failed.');
   // A failed lookup invalidates this stage. A latched observation failure alone
   // still allows best-effort signals based on a fresh, successful lookup.
@@ -154,26 +155,23 @@ function safelyOwnedProcessGroup(
 ): number | undefined {
   if (
     state.marker === undefined ||
-    state.rootPgid === undefined ||
-    state.rootPgidMode === 'reused' ||
-    state.rootPgid !== state.pid
+    state.rootPgid !== state.pid ||
+    groupLeaderWasReused(state, snapshot.table)
   ) return undefined;
   const pgid = state.rootPgid;
   const members = [...snapshot.table].filter(([, entry]) =>
     entry.pgid === pgid && !entry.state?.startsWith('Z')
   );
   if (members.length === 0) return undefined;
-  if (usesLinuxProcfs(state) && members.some(([pid, entry]) => {
+  const procfs = usesLinuxProcfs(state);
+  // Once the original leader disappears, an entire replacement group can
+  // form and lose its own leader between samples. Verify each survivor.
+  if (!procfs && state.rootPgidMode === 'owned' && posixIdentityMatches(state.root, snapshot)) return pgid;
+  if (members.some(([pid, entry]) => {
     const known = pid === state.pid ? state.root : state.descendants.get(pid);
-    return snapshot.replacementPids?.has(pid) || !snapshot.markerPids.has(pid) || known?.startTime !== entry.startTime;
+    return known?.startTime !== entry.startTime ||
+      (procfs && (snapshot.replacementPids?.has(pid) || !snapshot.markerPids.has(pid)));
   })) return undefined;
-  if (state.rootPgidMode === 'owned') {
-    return groupLeaderWasReused(state, snapshot.table) ? undefined : pgid;
-  }
-  const known = [state.root, ...state.descendants.values()];
-  if (members.some(([pid, entry]) =>
-    !known.some((identity) => identity?.pid === pid && identity.startTime === entry.startTime)
-  )) return undefined;
   return pgid;
 }
 
@@ -341,7 +339,7 @@ async function terminatePosixProcessTree(
   let snapshot: PosixProcessSnapshot | undefined;
   try {
     snapshot = await readImmediatePosixSnapshot(state, 'termination-start', {
-      pendingObservations, deadline, requireDescendantsExitedBeforeCompletion,
+      pendingObservations, deadline, requireConfirmedCleanup, requireDescendantsExitedBeforeCompletion,
     });
   } finally {
     state.disposed = true;
@@ -382,7 +380,9 @@ async function terminatePosixProcessTree(
   if (needsCleanup && overlappingProcfsQuery && snapshot.markerLookupAttempts === 1) {
     // The boundary table proves completion facts. Only a signal needs fresh
     // authority after draining overlapping observations, within the same deadline.
-    snapshot = await readImmediatePosixSnapshot(state, 'termination-start', { deadline, requireDescendantsExitedBeforeCompletion });
+    snapshot = await readImmediatePosixSnapshot(state, 'termination-start', {
+      deadline, requireConfirmedCleanup, requireDescendantsExitedBeforeCompletion,
+    });
     if (!snapshot) throw state.failure ?? cleanupUnconfirmed('POSIX process identity lookup failed.');
     needsCleanup = hasTargets(snapshot);
   }
@@ -398,7 +398,7 @@ async function terminatePosixProcessTree(
   await new Promise<void>((resolve) => {
     setTimeout(resolve, PROCESS_TREE_TERMINATION_GRACE_MS);
   });
-  const killSnapshot = await readImmediatePosixSnapshot(state, 'termination-kill');
+  const killSnapshot = await readImmediatePosixSnapshot(state, 'termination-kill', { requireConfirmedCleanup });
   if (!killSnapshot) {
     throw state.failure ?? cleanupUnconfirmed('POSIX termination audit failed.');
   }
@@ -407,7 +407,7 @@ async function terminatePosixProcessTree(
   await new Promise<void>((resolve) => {
     setTimeout(resolve, PROCESS_TREE_SETTLE_MS);
   });
-  const verified = await readImmediatePosixSnapshot(state, 'termination-verification');
+  const verified = await readImmediatePosixSnapshot(state, 'termination-verification', { requireConfirmedCleanup });
   if (!verified) {
     throw state.failure ?? cleanupUnconfirmed('POSIX termination verification failed.');
   }
