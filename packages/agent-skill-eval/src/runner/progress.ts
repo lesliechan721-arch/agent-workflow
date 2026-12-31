@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { argumentPath, ensure, EvalError, json, noLinks, safePath, sanitizePathError, segment } from '../common.js';
+import { argumentPath, ensure, EvalError, json, noLinks, processCleanupError, safePath, sanitizePathError, segment } from '../common.js';
 import type { Grade } from '../grader/index.js';
 import type { Comparison } from '../compare/index.js';
 import { isRecord } from '../validate.js';
@@ -75,19 +75,27 @@ export class ProgressWriter {
 
 export async function trackProgress<T>(
   dir: string, phase: Lifecycle['phase'], signal: AbortSignal | undefined,
-  run: (writer: ProgressWriter) => Promise<T>,
+  run: (writer: ProgressWriter, noteCleanupFailure: () => void) => Promise<T>,
   pendingKeys?: string[],
 ): Promise<T> {
   const writer = new ProgressWriter(dir);
   await writer.append({ phase, status: 'started', pendingKeys });
+  // A reported item error is nonfatal unless cancellation prevents finishing the batch.
+  let cleanupUnconfirmed = false;
   try {
-    const value = await run(writer);
+    const value = await run(writer, () => { cleanupUnconfirmed = true; });
     await writer.append({ phase, status: 'settled' });
     return value;
   } catch (error) {
-    const code = signal?.aborted ? 'interrupted' : error instanceof EvalError ? error.code : 'evaluationFailed';
-    await writer.append({ phase, status: 'aborted', code });
-    throw error;
+    const cleanup = processCleanupError(error) ?? (cleanupUnconfirmed && signal?.aborted
+      ? new EvalError('processCleanupUnconfirmed', 'Check for running processes before resuming the evaluation.')
+      : undefined);
+    const code = cleanup ? 'processCleanupUnconfirmed'
+      : signal?.aborted ? 'interrupted' : error instanceof EvalError ? error.code : 'evaluationFailed';
+    await writer.append({ phase, status: 'aborted', code }).catch(writeError => {
+      if (!cleanup) throw writeError;
+    });
+    throw cleanup ?? error;
   }
 }
 

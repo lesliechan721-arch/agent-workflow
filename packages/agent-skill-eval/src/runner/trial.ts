@@ -2,7 +2,7 @@ import { resolveAcpPreset } from '../validate.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
-import { createOrdinaryTempDir, EvalError, noLinks, publish, save } from '../common.js';
+import { createOrdinaryTempDir, EvalError, noLinks, publish, save, withCleanup } from '../common.js';
 import { getDriverCapabilities } from '../drivers/capabilities.js';
 import { getDriver } from '../drivers/index.js';
 import { extractFileReads } from '../drivers/events.js';
@@ -222,7 +222,7 @@ export async function runTrial(
   }
   const simulatorAgent = c.interaction?.mode === 'simulated-user' ? userSimulator : undefined;
   let simulator: Simulator | undefined;
-  try {
+  return withCleanup(box.dispose, async () => {
     try {
       if (simulatorAgent)
         simulator = await createSimulator(simulatorAgent, box, redact, { root, signal, timeoutMs: c.timeoutMs, record });
@@ -382,9 +382,10 @@ export async function runTrial(
     else if (status === 'completed' || !cleanupConfirmed) {
       const replacement = await createOrdinaryTempDir(path.dirname(trial), '.retry-');
       const backup = trial + '.previous';
-      try {
+      const dispose = () => fs.rm(replacement, { recursive: true, force: true });
+      await withCleanup(dispose, async () => {
         const prepared = path.join(replacement, 'trial');
-        await publish(prepared, fill, outer);
+        await publish(prepared, fill, cleanupConfirmed ? outer : undefined);
         await noLinks(backup);
         await fs.rename(trial, backup);
         try {
@@ -394,12 +395,8 @@ export async function runTrial(
           throw error;
         }
         await fs.rm(backup, { recursive: true, force: true });
-      } finally {
-        await fs.rm(replacement, { recursive: true, force: true });
-      }
+      }, () => !cleanupConfirmed);
     }
     return meta;
-  } finally {
-    await box.dispose();
-  }
+  }, meta => !meta.cleanupConfirmed);
 }

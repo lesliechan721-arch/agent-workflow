@@ -3,8 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  argumentPath, checkedPath, clipDiagnostic, digest, ensure, EvalError, isPathInside, publish,
-  publishPrivateJson, safePath, sanitizePathError, save, segment, sha,
+  argumentPath, checkedPath, clipDiagnostic, digest, ensure, EvalError, isPathInside, processCleanupError, publish,
+  publishPrivateJson, safePath, sanitizePathError, save, segment, sha, withCleanup,
 } from '../common.js';
 import { sessionEndpoint } from '../drivers/auth.js';
 import { allocateDefaultRunDir, canonicalizeExistingAncestor, markCache, outputLocation, pluginRoots } from '../runner/cache-paths.js';
@@ -414,7 +414,10 @@ function adjudicate(ab?: BlindPairOrderResult, ba?: BlindPairOrderResult) {
 }
 
 type Work = Awaited<ReturnType<typeof prepareCompare>>;
-async function assess(work: Work, pair: Pair, opts: CompareOptions & { record?: UsageRecorder }, pairId: string, swap: number) {
+async function assess(
+  work: Work, pair: Pair, opts: CompareOptions & { record?: UsageRecorder; noteCleanupFailure: () => void },
+  pairId: string, swap: number,
+) {
   const { c, attempt, left, right } = pair;
   const [a, b] = swap ? [right, left] : [left, right];
   const diagnostics: string[] = [];
@@ -440,8 +443,14 @@ async function assess(work: Work, pair: Pair, opts: CompareOptions & { record?: 
           'Candidate B', '<' + tagB + '>', second.payload, '</' + tagB + '>',
         ].join('\n');
       },
-    }).catch(() => {
+    }).catch(error => {
       // Session setup or teardown can fail outside the structured result path.
+      if (processCleanupError(error)) {
+        if (opts.signal?.aborted) throw error;
+        opts.noteCleanupFailure();
+        diagnostics.push(order + ': processCleanupUnconfirmed');
+        return;
+      }
       opts.signal?.throwIfAborted();
       diagnostics.push(order + ': compareSessionFailed');
     });
@@ -449,6 +458,7 @@ async function assess(work: Work, pair: Pair, opts: CompareOptions & { record?: 
     usage.push(result.usage);
     if (result.status === 'error') {
       // Provider stderr and invalid replies may echo paths or raw request data.
+      if (result.code === 'processCleanupUnconfirmed') opts.noteCleanupFailure();
       diagnostics.push(order + ': ' + result.code);
       return;
     }
@@ -542,11 +552,12 @@ export async function compareRuns(runDir: string, options: CompareOptions = {}) 
   if (work.defaultOutputRoot) options.onOutputDir?.(outputDir);
   const redact = environmentRedactor();
   const { jobs, pending, pairs, origins, dir } = await comparisonJobs(work, options);
-  const completed = await trackProgress(outputDir, 'compare', options.signal, async progress => {
+  const completed = await trackProgress(outputDir, 'compare', options.signal, async (progress, noteCleanupFailure) => {
     const samples = usageBatch(options);
-    await judgeJobs(pending, work.concurrency, options.signal, async ({ pair, index, pairId, swap }, signal) => {
+    await withCleanup(samples.flush, () => judgeJobs(pending, work.concurrency, options.signal, async ({ pair, index, pairId, swap }, signal) => {
       const start = Date.now();
-      const result = scrub(await assess(work, pair, { ...options, signal, record: samples.record }, pairId, swap), redact);
+      const opts = { ...options, signal, record: samples.record, noteCleanupFailure };
+      const result = scrub(await assess(work, pair, opts, pairId, swap), redact);
       signal.throwIfAborted();
       assertAnonymous(result);
       // Publish the mapping first. The anonymous item is the commit point for a pair.
@@ -557,7 +568,7 @@ export async function compareRuns(runDir: string, options: CompareOptions = {}) 
         phase: 'compare', key: pairId, status: result.status, durationMs: Date.now() - start,
         ...(result.status === 'error' && { code: comparePairErrorCode(result.diagnostics) }),
       });
-    }).finally(samples.flush);
+    }));
     const reveal: RevealMap = {
       schemaVersion: 'aw.eval-compare-reveal.v1', sources: work.selected,
       pairs: Object.fromEntries(jobs.map(({ pairId, index }) => [pairId, origins[index]])),

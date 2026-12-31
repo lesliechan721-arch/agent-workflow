@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
-import { copyTree, isPathInside, ensure, EvalError, json, safePath, save, sha, walk } from '../common.js';
+import { copyTree, isPathInside, ensure, EvalError, json, safePath, save, sha, walk, withCleanup } from '../common.js';
 import { execute } from '../drivers/process.js';
 import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
 import type { Subject } from '../materialize/index.js';
@@ -114,7 +114,7 @@ export async function freezeCases(
       }
       if (selected.has(c) && workspace.setupCommands!.length) {
         const temp = await sandbox(stage);
-        try {
+        await withCleanup(temp.dispose, async () => {
           ensure(path.dirname(temp.cwd) === temp.root, 'sandbox layout');
           await copyTree(work, temp.cwd);
           await prepend(temp, stage, c);
@@ -127,9 +127,7 @@ export async function freezeCases(
           }
           await fs.rm(work, { recursive: true });
           await copyTree(temp.cwd, work, 'workspace');
-        } finally {
-          await temp.dispose();
-        }
+        });
       }
     }
 }

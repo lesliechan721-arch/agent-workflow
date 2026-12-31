@@ -67,6 +67,25 @@ it.each([preparedFile, frozenCommand])('cancels in-flight Git setup for $kind an
   await expect(fs.stat(path.join(root, 'grades/cancel/grade.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('preserves the cleanup exception when Git restore fails during regrade cancellation', async () => {
+  const { root } = await gitReplay([preparedFile]);
+  const controller = new AbortController();
+  const cleanup = new ProviderProcessCleanupError('cleanup', undefined);
+  const spy = vi.spyOn(processes, 'execute').mockImplementationOnce(async () => {
+    controller.abort('SIGTERM');
+    throw cleanup;
+  });
+  try {
+    await expect(regrade(root, { gradeId: 'cancel', signal: controller.signal })).rejects.toBe(cleanup);
+    const journal = await fs.readFile(path.join(root, 'grades/cancel/progress.jsonl'), 'utf8');
+    expect(JSON.parse(journal.trim().split('\n').at(-1)!)).toMatchObject({
+      status: 'aborted', code: 'processCleanupUnconfirmed',
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it.each(['fail', 'timeout', 'cleanup'])('publishes and resumes shared Git restore errors on %s', async failure => {
   const judge = vi.spyOn(judges, 'judge').mockResolvedValue({ status: 'pass' });
   const diff = { id: 'scope', kind: 'file-diff-scope', unchanged: true };
