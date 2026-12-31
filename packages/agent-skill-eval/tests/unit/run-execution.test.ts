@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import { buildWindowsCommandLine, ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
+import { EvalError } from '../../src/common.js';
 import * as processes from '../../src/drivers/process.js';
 import { files, prepareSetupCommand } from '../../src/runner/files.js';
 import { sandbox } from '../../src/runner/environment.js';
@@ -104,6 +105,58 @@ it('bridges eight platform profiles, offline export and verified ablation throug
   const bad = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'bad');
   expect(bad.data, bad.output).toMatchObject({ code: 'ablationVerificationFailed' });
   await expect(fs.access(path.join(cwd, 'bad'))).rejects.toThrow();
+});
+
+const setupCase = {
+  id: 'setup', prompt: 'go', workspace: { setupCommands: ['exit 17'] },
+  checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+};
+
+it.each([
+  ['setup', undefined], ['materialize', undefined],
+  ['setup', '.stage-'], ['setup', 'aw-trial-'], ['materialize', 'aw-trial-'],
+] as const)('reports unconfirmed %s cleanup before publishing a run (busy directory %s)', async (phase, busy) => {
+  const cwd = await fixture();
+  const secret = 'cleanup-sentinel-123';
+  vi.stubEnv('EVAL_TEST_TOKEN', secret);
+  const spy = vi.spyOn(processes, 'execute').mockRejectedValueOnce(
+    new ProviderProcessCleanupError('cleanup ' + secret, undefined),
+  );
+  const remove = fs.rm;
+  let retained: string | undefined;
+  const rm = vi.spyOn(fs, 'rm').mockImplementation(async (dir, options) => {
+    if (busy && typeof dir === 'string' && path.basename(dir).startsWith(busy)) {
+      retained = dir;
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    await remove(dir, options);
+  });
+  try {
+    const run = phase === 'setup'
+      ? localRun(cwd, [setupCase])
+      : localRun(cwd, suiteDoc.cases, { variants: fixturePlan(cwd).variants });
+    await expect(run).rejects.toBeInstanceOf(EvalError);
+    await expect(run).rejects.toMatchObject({
+      code: 'processCleanupUnconfirmed', exit: 1, message: 'cleanup [REDACTED]',
+    });
+    if (busy) expect(retained).toBeDefined();
+    await expect(fs.stat(path.join(cwd, 'run'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.stat(path.join(cwd, 'trace'))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    spy.mockRestore();
+    rm.mockRestore();
+    vi.unstubAllEnvs();
+    if (retained) await remove(retained, { recursive: true, force: true });
+  }
+});
+
+it('keeps ordinary nonzero static setup exits as argument errors', async () => {
+  const cwd = await fixture();
+  await expect(localRun(cwd, [setupCase])).rejects.toMatchObject({
+    code: 'invalidArguments', exit: 2, message: 'Invalid setup command (exit 17)',
+  });
+  await expect(fs.stat(path.join(cwd, 'run'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(fs.stat(path.join(cwd, 'trace'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('runs only selected setup scripts with a bare skill directory and no AW', async () => {
@@ -570,38 +623,31 @@ it.each(['init', 'snapshot', 'status'] as const)('keeps Git %s failures separate
   }
 });
 
-it('prepares gitCheckEnvironment only for completed trials with live command checks', async () => {
+it.each([
+  ['no-live', 'passed', 0],
+  ['errored', 'error', 0],
+  ['with-live', 'passed', 1],
+] as const)('prepares gitCheckEnvironment only for completed trials with live command checks (%s)', async (scenario, expectedStatus, expectedCalls) => {
   const git = { commits: [{ message: 'init', files: { 'a.txt': 'ok\n' } }] };
   const spy = vi.spyOn(gitFixture, 'gitCheckEnvironment');
   try {
-    const noLive = await localRun(await fixture(), [{
-      id: 'no-live', prompt: 'go', workspace: { git },
-      checks: [
-        { id: 'clean', kind: 'git-state', clean: true },
-        { id: 'frozen', kind: 'command', command: ['git', 'rev-parse', '--is-inside-work-tree'], runOnFrozenSnapshot: true, stdoutContains: ['true'] },
-      ],
-    }]);
-    expect(noLive.trials[0].status).toBe('passed');
-    expect(spy).toHaveBeenCalledTimes(0);
-
-    const errored = await localRun(await fixture(), [{
-      id: 'errored', prompt: 'go', workspace: { git },
-      checks: [{ id: 'live', kind: 'command', command: ['git', 'config', '--get', 'core.ignoreStat'], stdoutContains: ['false'] }],
-    }], {
-      targets: [{
-        id: 'toy', materializationPlatform: 'generic',
-        agent: { driver: 'acp', acpPreset: 'custom', acpCommand: [process.execPath, '-e', 'process.exit(1)'] },
-      }],
-    });
-    expect(errored.trials[0].status).toBe('error');
-    expect(spy).toHaveBeenCalledTimes(0);
-
-    const withLive = await localRun(await fixture(), [{
-      id: 'with-live', prompt: 'go', workspace: { git },
-      checks: [{ id: 'live', kind: 'command', command: ['git', 'config', '--get', 'core.ignoreStat'], stdoutContains: ['false'] }],
-    }]);
-    expect(withLive.trials[0].status).toBe('passed');
-    expect(spy).toHaveBeenCalledTimes(1);
+    const checks = scenario === 'no-live'
+      ? [
+          { id: 'clean', kind: 'git-state', clean: true },
+          { id: 'frozen', kind: 'command', command: ['git', 'rev-parse', '--is-inside-work-tree'], runOnFrozenSnapshot: true, stdoutContains: ['true'] },
+        ]
+      : [{ id: 'live', kind: 'command', command: ['git', 'config', '--get', 'core.ignoreStat'], stdoutContains: ['false'] }];
+    const overrides = scenario === 'errored'
+      ? {
+          targets: [{
+            id: 'toy', materializationPlatform: 'generic',
+            agent: { driver: 'acp', acpPreset: 'custom', acpCommand: [process.execPath, '-e', 'process.exit(1)'] },
+          }],
+        }
+      : {};
+    const result = await localRun(await fixture(), [{ id: scenario, prompt: 'go', workspace: { git }, checks }], overrides);
+    expect(result.trials[0].status).toBe(expectedStatus);
+    expect(spy).toHaveBeenCalledTimes(expectedCalls);
   } finally {
     spy.mockRestore();
   }

@@ -1,5 +1,5 @@
 import { isRecord } from '../validate.js';
-import { clipDiagnostic, copyTree, ensure, EvalError } from '../common.js';
+import { clipDiagnostic, copyTree, ensure, EvalError, withCleanup } from '../common.js';
 import { prepareAuth } from '../drivers/auth.js';
 import { getDriver } from '../drivers/index.js';
 import { outputSchema, type SchemaName } from '../schemas.js';
@@ -187,7 +187,7 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
       if (!diagnostics.includes(detail)) diagnostics.push(detail);
     }
   } finally {
-    try {
+    await withCleanup(box.dispose, async () => {
       if (session) {
         const closed = await session.close();
         for (const message of closed.diagnostics)
@@ -197,9 +197,7 @@ export async function structuredSession<K extends SchemaName>(req: Request<K>): 
           code = 'processCleanupUnconfirmed';
         }
       }
-    } finally {
-      await box.dispose();
-    }
+    }, () => code === 'processCleanupUnconfirmed');
   }
   const meta = {
     usage: sumUsage(tokens),

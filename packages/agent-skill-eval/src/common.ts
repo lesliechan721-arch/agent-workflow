@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { createOrdinaryTempDir, isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { canonicalJson } from '@lesliechan721/aw-plugin-core/skill-digest';
+import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 
 export { createOrdinaryTempDir, isPathInside };
 export class EvalError extends Error {
@@ -13,6 +14,52 @@ export class EvalError extends Error {
   ) {
     super(message);
   }
+}
+
+export function processCleanupError(error: unknown): Error | undefined {
+  if (error instanceof ProviderProcessCleanupError ||
+      (error instanceof EvalError && error.code === 'processCleanupUnconfirmed')) return error;
+}
+
+// A surviving process can itself prevent disposal. Keep its failure visible in that case.
+export async function withCleanup<T>(
+  dispose: () => Promise<void>,
+  run: () => Promise<T>,
+  cleanupUnconfirmed?: (result: T) => boolean,
+): Promise<T> {
+  let preserveCleanupFailure = false;
+  try {
+    const result = await run();
+    preserveCleanupFailure = cleanupUnconfirmed?.(result) ?? false;
+    return result;
+  } catch (error) {
+    preserveCleanupFailure = !!processCleanupError(error);
+    throw error;
+  } finally {
+    try {
+      await dispose();
+    } catch (error) {
+      if (!preserveCleanupFailure) throw error;
+    }
+  }
+}
+
+export function cliFailure(error: unknown, signal: AbortSignal, redact: (value: string) => string) {
+  const cleanup = processCleanupError(error);
+  if (cleanup) return { code: 'processCleanupUnconfirmed', exitCode: 1, message: redact(cleanup.message) };
+  if (signal.aborted) return {
+    code: 'interrupted', exitCode: signal.reason === 'SIGINT' ? 130 : 143,
+    message: redact(`Interrupted by ${String(signal.reason ?? 'signal')}.`),
+  };
+  if (error instanceof EvalError) return { code: error.code, exitCode: error.exit, message: redact(error.message) };
+  if (error instanceof TypeError && 'code' in error &&
+      typeof error.code === 'string' && error.code.startsWith('ERR_PARSE_ARGS_')) {
+    return { code: 'invalidArguments', exitCode: 2, message: redact(error.message) };
+  }
+  return {
+    code: 'evaluationFailed', exitCode: error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
+    message: redact(String(error)),
+  };
 }
 
 export function ensure(condition: unknown, context: string): asserts condition {
@@ -236,7 +283,7 @@ export async function publish(out: string, fill: (stage: string) => Promise<void
   const parent = path.dirname(out);
   await fs.mkdir(parent, { recursive: true });
   const stage = await createOrdinaryTempDir(parent, '.stage-');
-  try {
+  await withCleanup(() => fs.rm(stage, { recursive: true, force: true }), async () => {
     await fill(stage);
     await walk(stage, async (name, dir) => {
       const file = path.join(stage, name);
@@ -245,9 +292,7 @@ export async function publish(out: string, fill: (stage: string) => Promise<void
     ensure(!(await fs.lstat(out).catch(() => null)), 'existing output');
     signal?.throwIfAborted();
     await fs.rename(stage, out);
-  } finally {
-    await fs.rm(stage, { recursive: true, force: true });
-  }
+  });
 }
 
 // A driver and its caller must reach the same directory even if one normalizes ".." first.

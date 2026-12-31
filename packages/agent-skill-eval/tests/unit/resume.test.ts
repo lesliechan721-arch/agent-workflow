@@ -1,6 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
+import { EvalError } from '../../src/common.js';
+import * as subjects from '../../src/materialize/index.js';
 import { fake, fixture, fixturePlan, invoke, suiteDoc, write } from './run-helpers.js';
 import { trackProgress } from '../../src/runner/progress.js';
 import * as engine from '../../src/index.js';
@@ -105,6 +108,69 @@ it.each([[2, ['fail', 'go', 'fail']], [0, ['fail', 'fail', 'fail']]] as const)(
     await engine.runPlan(file, root, { noConfig: true });
     expect((await lines(root)).at(-1)).toMatchObject({ status: 'settled' });
   });
+
+it.each([false, true])('keeps the journal intact on resume cleanup failure (locked temp %s)', async locked => {
+  const { root, file } = await setup(['go']);
+  await engine.runPlan(file, root, { noConfig: true });
+  const before = await lines(root);
+  const spy = vi.spyOn(subjects, 'materialize').mockRejectedValueOnce(
+    new ProviderProcessCleanupError('cleanup failed', undefined),
+  );
+  const remove = fs.rm;
+  let retained: string | undefined;
+  const rm = vi.spyOn(fs, 'rm').mockImplementation(async (dir, options) => {
+    if (locked && typeof dir === 'string' && path.basename(dir).startsWith('eval-resume-')) {
+      retained = dir;
+      throw Object.assign(new Error('locked'), { code: 'EPERM' });
+    }
+    await remove(dir, options);
+  });
+  try {
+    const preview = engine.dryRunPlan(file, { noConfig: true, resume: root });
+    await expect(preview).rejects.toBeInstanceOf(EvalError);
+    await expect(preview).rejects.toMatchObject({ code: 'processCleanupUnconfirmed', exit: 1 });
+    if (locked) expect(retained).toBeDefined();
+    expect(await lines(root)).toEqual(before);
+  } finally {
+    spy.mockRestore();
+    rm.mockRestore();
+    if (retained) await remove(retained, { recursive: true, force: true });
+  }
+});
+
+it.each([true, false])('keeps an aborted journal write failure secondary only for cleanup=%s', async cleanup => {
+  const cwd = await fixture();
+  const error = cleanup ? new ProviderProcessCleanupError('cleanup', undefined) : new Error('ordinary');
+  const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+  const append = vi.spyOn(fs, 'appendFile');
+  try {
+    await expect(trackProgress(cwd, 'run', undefined, async () => {
+      append.mockRejectedValueOnce(denied);
+      throw error;
+    })).rejects.toBe(cleanup ? error : denied);
+    expect(append).toHaveBeenLastCalledWith(path.join(cwd, 'progress.jsonl'),
+      expect.stringContaining('"status":"aborted"'), expect.anything());
+  } finally {
+    append.mockRestore();
+  }
+});
+
+it.each([
+  [new ProviderProcessCleanupError('cleanup failed', undefined), false, 'processCleanupUnconfirmed'],
+  [new ProviderProcessCleanupError('cleanup failed', undefined), true, 'processCleanupUnconfirmed'],
+  [new EvalError('processCleanupUnconfirmed'), false, 'processCleanupUnconfirmed'],
+  [new EvalError('processCleanupUnconfirmed'), true, 'processCleanupUnconfirmed'],
+  [new Error('processCleanupUnconfirmed'), true, 'interrupted'],
+  [new Error('processCleanupUnconfirmed'), false, 'evaluationFailed'],
+] as const)('journals %s with aborted=%s as %s and rethrows the original error', async (error, aborted, code) => {
+  const cwd = await fixture();
+  const controller = new AbortController();
+  await expect(trackProgress(cwd, 'run', controller.signal, async () => {
+    if (aborted) controller.abort('SIGINT');
+    throw error;
+  })).rejects.toBe(error);
+  expect(await lines(cwd)).toMatchObject([{ status: 'started' }, { status: 'aborted', code }]);
+});
 
 it.each(['aborted', 'settled'] as const)('shows in-flight retries after %s before the first result', async status => {
   const { cwd } = await setup(['go']);
