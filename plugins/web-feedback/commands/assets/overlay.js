@@ -5189,6 +5189,98 @@
     return `${short} \xB7 ${label}`;
   }
 
+  // src/core/drag.mjs
+  function attachDrag({
+    handle,
+    element,
+    dragShieldEl,
+    getActiveCleanup,
+    setActiveCleanup,
+    ignoreSelector,
+    thresholdPx = 0,
+    onMove,
+    onEnd
+  }) {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || ignoreSelector && e.target?.closest?.(ignoreSelector)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const previous = getActiveCleanup?.();
+      if (previous) previous();
+      const rect = element.getBoundingClientRect();
+      const { clientX: startX, clientY: startY, pointerId } = e;
+      const matches = (ev) => !Number.isFinite(pointerId) || !Number.isFinite(ev.pointerId) || ev.pointerId === pointerId;
+      let moved = false;
+      let cleaned = false;
+      if (dragShieldEl) dragShieldEl.hidden = false;
+      try {
+        if (Number.isFinite(pointerId)) handle.setPointerCapture?.(pointerId);
+      } catch {
+      }
+      function move(ev) {
+        if (!matches(ev)) return;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!moved && thresholdPx > 0 && Math.hypot(dx, dy) < thresholdPx) return;
+        moved = true;
+        onMove({ left: rect.left + dx, top: rect.top + dy }, rect);
+      }
+      function finish(ev) {
+        if (ev.type !== "blur" && !matches(ev)) return;
+        cleanup();
+        onEnd?.({ isTap: ev.type === "pointerup" && !moved, startX, startY });
+      }
+      function cleanup() {
+        if (cleaned) return;
+        cleaned = true;
+        if (dragShieldEl) dragShieldEl.hidden = true;
+        window.removeEventListener("pointermove", move, true);
+        window.removeEventListener("pointerup", finish, true);
+        window.removeEventListener("pointercancel", finish, true);
+        window.removeEventListener("blur", finish);
+        try {
+          if (Number.isFinite(pointerId) && (typeof handle.hasPointerCapture !== "function" || handle.hasPointerCapture(pointerId))) {
+            handle.releasePointerCapture?.(pointerId);
+          }
+        } catch {
+        }
+        if (getActiveCleanup?.() === cleanup) setActiveCleanup?.(null);
+      }
+      setActiveCleanup?.(cleanup);
+      window.addEventListener("pointermove", move, true);
+      window.addEventListener("pointerup", finish, true);
+      window.addEventListener("pointercancel", finish, true);
+      window.addEventListener("blur", finish);
+    });
+  }
+  function clampDragPos(pos, rect) {
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    return {
+      left: Math.max(8, Math.min(maxLeft, pos.left)),
+      top: Math.max(8, Math.min(maxTop, pos.top))
+    };
+  }
+  function applyCardPos(element, pos, rect) {
+    const clamped = clampDragPos(pos, rect);
+    const left = Math.round(clamped.left);
+    const top = Math.round(clamped.top);
+    element.style.left = `${left}px`;
+    element.style.top = `${top}px`;
+    return { left, top };
+  }
+  function attachCardDrag({ getCard, ...options }) {
+    attachDrag({
+      ...options,
+      ignoreSelector: "button",
+      onMove(pos, rect) {
+        const next = applyCardPos(options.element, pos, rect);
+        const card = getCard();
+        if (card) card.pos = next;
+      }
+    });
+  }
+
   // src/ui/composer.mjs
   async function processImageFile(file) {
     if (!file) return { ok: false, error: "\u672A\u9009\u62E9\u6587\u4EF6" };
@@ -5527,16 +5619,10 @@
         onDirtyChange(false, false);
       }
     }
-    function cleanupDrag() {
-      if (activeDragCleanup) {
-        activeDragCleanup();
-        activeDragCleanup = null;
-      }
-    }
     function open(opts) {
       if (onOpen) onOpen();
       cancelPendingFocus();
-      cleanupDrag();
+      activeDragCleanup?.();
       if (stylePreviewMgr) stylePreviewMgr.clearDraftPreview();
       inlineError = null;
       const initialComment = opts.comment || "";
@@ -5584,7 +5670,7 @@
     }
     function close() {
       cancelPendingFocus();
-      cleanupDrag();
+      activeDragCleanup?.();
       if (!composer) return;
       if (stylePreviewMgr) stylePreviewMgr.clearDraftPreview();
       composer = null;
@@ -5682,7 +5768,7 @@
       const existingAttachments = composer.attachments.map((a) => ({ ...a }));
       if (stylePreviewMgr) stylePreviewMgr.clearDraftPreview();
       cancelPendingFocus();
-      cleanupDrag();
+      activeDragCleanup?.();
       composer = null;
       inlineError = null;
       composerRoot.textContent = "";
@@ -5763,7 +5849,7 @@
         ghostRect: composer.tweak ? composer.tweak.ghostRect : null
       };
       cancelPendingFocus();
-      cleanupDrag();
+      activeDragCleanup?.();
       composer = null;
       inlineError = null;
       composerRoot.textContent = "";
@@ -6106,70 +6192,8 @@
         ta.placeholder = count > 0 ? "\u5DF2\u8C03\u6574\u6837\u5F0F/\u6539\u5B57\uFF0C\u5907\u6CE8\u53EF\u9009\uFF08\u53EF\u76F4\u63A5\u4FDD\u5B58\uFF09..." : "\u5199\u4E0B\u95EE\u9898\u6216\u4FEE\u6539\u5EFA\u8BAE\uFF08\u2318/Ctrl+Enter \u4FDD\u5B58\uFF0CEnter \u6362\u884C\uFF0C\u652F\u6301 \u2318V \u7C98\u8D34\u622A\u56FE\uFF09...";
       }
     }
-    function attachHeaderDrag(headEl, popEl) {
-      headEl.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
-        if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) return;
-        e.preventDefault();
-        e.stopPropagation();
-        cleanupDrag();
-        const rect = popEl.getBoundingClientRect();
-        const startX = e.clientX;
-        const startY = e.clientY;
-        const origLeft = rect.left;
-        const origTop = rect.top;
-        const pointerId = e.pointerId;
-        let cleaned = false;
-        if (dragShieldEl) dragShieldEl.hidden = false;
-        try {
-          if (typeof headEl.setPointerCapture === "function" && Number.isFinite(pointerId)) {
-            headEl.setPointerCapture(pointerId);
-          }
-        } catch {
-        }
-        const onMove = (ev) => {
-          if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
-          const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-          const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-          const left = clamp(origLeft + (ev.clientX - startX), 8, maxLeft);
-          const top = clamp(origTop + (ev.clientY - startY), 8, maxTop);
-          if (composer) composer.pos = { left: Math.round(left), top: Math.round(top) };
-          popEl.style.left = `${Math.round(left)}px`;
-          popEl.style.top = `${Math.round(top)}px`;
-        };
-        const onEnd = (ev) => {
-          if (ev && ev.type !== "blur" && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
-            return;
-          }
-          cleanup();
-        };
-        const cleanup = () => {
-          if (cleaned) return;
-          cleaned = true;
-          if (dragShieldEl) dragShieldEl.hidden = true;
-          window.removeEventListener("pointermove", onMove, true);
-          window.removeEventListener("pointerup", onEnd, true);
-          window.removeEventListener("pointercancel", onEnd, true);
-          window.removeEventListener("blur", onEnd);
-          try {
-            if (typeof headEl.releasePointerCapture === "function" && Number.isFinite(pointerId)) {
-              if (typeof headEl.hasPointerCapture !== "function" || headEl.hasPointerCapture(pointerId)) {
-                headEl.releasePointerCapture(pointerId);
-              }
-            }
-          } catch {
-          }
-          if (activeDragCleanup === cleanup) activeDragCleanup = null;
-        };
-        activeDragCleanup = cleanup;
-        window.addEventListener("pointermove", onMove, true);
-        window.addEventListener("pointerup", onEnd, true);
-        window.addEventListener("pointercancel", onEnd, true);
-        window.addEventListener("blur", onEnd);
-      });
-    }
     function render() {
-      cleanupDrag();
+      activeDragCleanup?.();
       composerRoot.textContent = "";
       if (!composer) return;
       const { styleTweaks, textOverride } = getNetTweaks();
@@ -6350,14 +6374,20 @@
           ])
         ])
       ]);
-      attachHeaderDrag(headEl, pop);
+      attachCardDrag({
+        handle: headEl,
+        element: pop,
+        dragShieldEl,
+        getCard: getComposer,
+        getActiveCleanup: () => activeDragCleanup,
+        setActiveCleanup: (fn) => {
+          activeDragCleanup = fn;
+        }
+      });
       composerRoot.appendChild(pop);
       const rect = pop.getBoundingClientRect();
       if (composer.pos) {
-        const left = clamp(composer.pos.left, 8, Math.max(8, window.innerWidth - rect.width - 8));
-        const top = clamp(composer.pos.top, 8, Math.max(8, window.innerHeight - rect.height - 8));
-        pop.style.left = `${Math.round(left)}px`;
-        pop.style.top = `${Math.round(top)}px`;
+        applyCardPos(pop, composer.pos, rect);
       } else {
         let targetRect = null;
         if (composer.targetEl && composer.targetEl.isConnected) {
@@ -6480,12 +6510,6 @@
         focusRaf = 0;
       }
     }
-    function cleanupDrag() {
-      if (activeDragCleanup) {
-        activeDragCleanup();
-        activeDragCleanup = null;
-      }
-    }
     function getCard() {
       return card;
     }
@@ -6508,7 +6532,7 @@
     function open(opts) {
       if (onOpen) onOpen();
       cancelPendingFocus();
-      cleanupDrag();
+      activeDragCleanup?.();
       inlineError = null;
       const isArea = opts.destSnapshot && opts.destSnapshot.kind === "area";
       const initialRelation = isArea ? "to-area" : ["before", "after", "inside"].includes(opts.relation) ? opts.relation : "before";
@@ -6550,7 +6574,7 @@
     }
     function close() {
       cancelPendingFocus();
-      cleanupDrag();
+      activeDragCleanup?.();
       if (!card) return;
       card = null;
       inlineError = null;
@@ -6590,7 +6614,7 @@
         attachments: validAtts
       };
       cancelPendingFocus();
-      cleanupDrag();
+      activeDragCleanup?.();
       card = null;
       inlineError = null;
       root.textContent = "";
@@ -6599,70 +6623,8 @@
       if (onVisualChange) onVisualChange();
       onSave(payload);
     }
-    function attachHeaderDrag(headEl, popEl) {
-      headEl.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
-        if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) return;
-        e.preventDefault();
-        e.stopPropagation();
-        cleanupDrag();
-        const rect = popEl.getBoundingClientRect();
-        const startX = e.clientX;
-        const startY = e.clientY;
-        const origLeft = rect.left;
-        const origTop = rect.top;
-        const pointerId = e.pointerId;
-        let cleaned = false;
-        if (dragShieldEl) dragShieldEl.hidden = false;
-        try {
-          if (typeof headEl.setPointerCapture === "function" && Number.isFinite(pointerId)) {
-            headEl.setPointerCapture(pointerId);
-          }
-        } catch {
-        }
-        const onMove = (ev) => {
-          if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
-          const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-          const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-          const left = clamp2(origLeft + (ev.clientX - startX), 8, maxLeft);
-          const top = clamp2(origTop + (ev.clientY - startY), 8, maxTop);
-          if (card) card.pos = { left: Math.round(left), top: Math.round(top) };
-          popEl.style.left = `${Math.round(left)}px`;
-          popEl.style.top = `${Math.round(top)}px`;
-        };
-        const onEnd = (ev) => {
-          if (ev && ev.type !== "blur" && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
-            return;
-          }
-          cleanup();
-        };
-        const cleanup = () => {
-          if (cleaned) return;
-          cleaned = true;
-          if (dragShieldEl) dragShieldEl.hidden = true;
-          window.removeEventListener("pointermove", onMove, true);
-          window.removeEventListener("pointerup", onEnd, true);
-          window.removeEventListener("pointercancel", onEnd, true);
-          window.removeEventListener("blur", onEnd);
-          try {
-            if (typeof headEl.releasePointerCapture === "function" && Number.isFinite(pointerId)) {
-              if (typeof headEl.hasPointerCapture !== "function" || headEl.hasPointerCapture(pointerId)) {
-                headEl.releasePointerCapture(pointerId);
-              }
-            }
-          } catch {
-          }
-          if (activeDragCleanup === cleanup) activeDragCleanup = null;
-        };
-        activeDragCleanup = cleanup;
-        window.addEventListener("pointermove", onMove, true);
-        window.addEventListener("pointerup", onEnd, true);
-        window.addEventListener("pointercancel", onEnd, true);
-        window.addEventListener("blur", onEnd);
-      });
-    }
     function render() {
-      cleanupDrag();
+      activeDragCleanup?.();
       root.textContent = "";
       if (!card) return;
       const headEl = h("div", {
@@ -6781,14 +6743,20 @@
           ])
         ])
       ]);
-      attachHeaderDrag(headEl, pop);
+      attachCardDrag({
+        handle: headEl,
+        element: pop,
+        dragShieldEl,
+        getCard,
+        getActiveCleanup: () => activeDragCleanup,
+        setActiveCleanup: (fn) => {
+          activeDragCleanup = fn;
+        }
+      });
       root.appendChild(pop);
       const rect = pop.getBoundingClientRect();
       if (card.pos) {
-        const left = clamp2(card.pos.left, 8, Math.max(8, window.innerWidth - rect.width - 8));
-        const top = clamp2(card.pos.top, 8, Math.max(8, window.innerHeight - rect.height - 8));
-        pop.style.left = `${Math.round(left)}px`;
-        pop.style.top = `${Math.round(top)}px`;
+        applyCardPos(pop, card.pos, rect);
       } else {
         const dstRect = snapshotToRect(card.destSnapshot, card.destEl);
         const srcRect = snapshotToRect(card.sourceSnapshot, card.sourceEl);
@@ -8865,69 +8833,22 @@
 
   // src/ui/dock.mjs
   function attachDockDrag({ handle, dockEl, dragShieldEl, state, getActiveCleanup, setActiveCleanup }) {
-    handle.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const prevCleanup = getActiveCleanup();
-      if (prevCleanup) prevCleanup();
-      const rect = dockEl.getBoundingClientRect();
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origLeft = rect.left;
-      const origTop = rect.top;
-      const pointerId = e.pointerId;
-      let moved = false;
-      let cleaned = false;
-      dragShieldEl.hidden = false;
-      try {
-        if (typeof handle.setPointerCapture === "function" && Number.isFinite(pointerId)) {
-          handle.setPointerCapture(pointerId);
-        }
-      } catch {
-      }
-      const onMove = (ev) => {
-        if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (!moved && Math.hypot(dx, dy) < 4) return;
-        moved = true;
-        const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-        const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-        const left = Math.min(maxLeft, Math.max(8, origLeft + dx));
-        const top = Math.min(maxTop, Math.max(8, origTop + dy));
+    attachDrag({
+      handle,
+      element: dockEl,
+      dragShieldEl,
+      getActiveCleanup,
+      setActiveCleanup,
+      thresholdPx: 4,
+      onMove(pos, rect) {
+        const { left, top } = clampDragPos(pos, rect);
         state.dockPos = { left, top };
         dockEl.classList.add("is-dragged");
         dockEl.style.transform = "none";
         dockEl.style.left = `${Math.round(left)}px`;
         dockEl.style.top = `${Math.round(top)}px`;
         dockEl.style.bottom = "auto";
-      };
-      const cleanup = () => {
-        if (cleaned) return;
-        cleaned = true;
-        dragShieldEl.hidden = true;
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", cleanup);
-        window.removeEventListener("pointercancel", cleanup);
-        window.removeEventListener("blur", cleanup);
-        try {
-          if (typeof handle.releasePointerCapture === "function" && Number.isFinite(pointerId)) {
-            if (typeof handle.hasPointerCapture !== "function" || handle.hasPointerCapture(pointerId)) {
-              handle.releasePointerCapture(pointerId);
-            }
-          }
-        } catch {
-        }
-        if (getActiveCleanup() === cleanup) {
-          setActiveCleanup(null);
-        }
-      };
-      setActiveCleanup(cleanup);
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", cleanup);
-      window.addEventListener("pointercancel", cleanup);
-      window.addEventListener("blur", cleanup);
+      }
     });
   }
   function preventFocusSteal(e) {
@@ -9140,7 +9061,9 @@
   }
   function applyQuickChoicesPos(cardEl, pos) {
     if (!cardEl || !pos) return;
-    const rect = cardEl.getBoundingClientRect();
+    positionQuickChoices(cardEl, pos, cardEl.getBoundingClientRect());
+  }
+  function positionQuickChoices(cardEl, pos, rect) {
     const clamped = clampQuickChoicesPos(pos, rect, { width: window.innerWidth, height: window.innerHeight });
     cardEl.classList.add("is-dragged");
     cardEl.style.left = `${clamped.left}px`;
@@ -9148,97 +9071,9 @@
     cardEl.style.right = "auto";
     cardEl.style.bottom = "auto";
     cardEl.style.transform = "none";
+    return clamped;
   }
   var lastTapByState = /* @__PURE__ */ new WeakMap();
-  function attachQuickChoicesDrag({ handle, cardEl, dragShieldEl, state, getActiveCleanup, setActiveCleanup, onResetPos }) {
-    handle.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const prevCleanup = getActiveCleanup?.();
-      if (prevCleanup) prevCleanup();
-      const rect = cardEl.getBoundingClientRect();
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origLeft = rect.left;
-      const origTop = rect.top;
-      const pointerId = e.pointerId;
-      let moved = false;
-      let cleaned = false;
-      if (dragShieldEl) dragShieldEl.hidden = false;
-      try {
-        if (typeof handle.setPointerCapture === "function" && Number.isFinite(pointerId)) {
-          handle.setPointerCapture(pointerId);
-        }
-      } catch {
-      }
-      const onMove = (ev) => {
-        if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (!moved && Math.hypot(dx, dy) < 4) return;
-        moved = true;
-        lastTapByState.delete(state);
-        const next = clampQuickChoicesPos(
-          { left: origLeft + dx, top: origTop + dy },
-          rect,
-          { width: window.innerWidth, height: window.innerHeight }
-        );
-        state.quickChoicesPos = next;
-        cardEl.classList.add("is-dragged");
-        cardEl.style.left = `${next.left}px`;
-        cardEl.style.top = `${next.top}px`;
-        cardEl.style.right = "auto";
-        cardEl.style.bottom = "auto";
-        cardEl.style.transform = "none";
-      };
-      const finish = (ev) => {
-        if (ev && ev.type !== "blur" && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
-          return;
-        }
-        const isTapUp = Boolean(ev && ev.type === "pointerup" && !moved);
-        cleanup();
-        if (!isTapUp) {
-          lastTapByState.delete(state);
-          return;
-        }
-        const now = Date.now();
-        const prev = lastTapByState.get(state);
-        if (prev && now - prev.time <= 450 && Math.hypot(startX - prev.x, startY - prev.y) <= 8) {
-          lastTapByState.delete(state);
-          if (state.quickChoicesPos && onResetPos) onResetPos();
-        } else {
-          lastTapByState.set(state, { time: now, x: startX, y: startY });
-        }
-      };
-      const cleanup = () => {
-        if (cleaned) return;
-        cleaned = true;
-        if (dragShieldEl) dragShieldEl.hidden = true;
-        window.removeEventListener("pointermove", onMove, true);
-        window.removeEventListener("pointerup", finish, true);
-        window.removeEventListener("pointercancel", finish, true);
-        window.removeEventListener("blur", finish);
-        try {
-          if (typeof handle.releasePointerCapture === "function" && Number.isFinite(pointerId)) {
-            if (typeof handle.hasPointerCapture !== "function" || handle.hasPointerCapture(pointerId)) {
-              handle.releasePointerCapture(pointerId);
-            }
-          }
-        } catch {
-        }
-        if (getActiveCleanup?.() === cleanup) {
-          setActiveCleanup?.(null);
-        }
-      };
-      setActiveCleanup?.(cleanup);
-      window.addEventListener("pointermove", onMove, true);
-      window.addEventListener("pointerup", finish, true);
-      window.addEventListener("pointercancel", finish, true);
-      window.addEventListener("blur", finish);
-    });
-  }
   function renderQuickChoices({
     choicesRoot,
     dragShieldEl,
@@ -9401,14 +9236,32 @@
         );
       }
     }
-    attachQuickChoicesDrag({
+    attachDrag({
       handle: dragHandle,
-      cardEl: card,
+      element: card,
       dragShieldEl,
-      state,
       getActiveCleanup,
       setActiveCleanup,
-      onResetPos
+      ignoreSelector: "button",
+      thresholdPx: 4,
+      onMove(pos, rect) {
+        lastTapByState.delete(state);
+        state.quickChoicesPos = positionQuickChoices(card, pos, rect);
+      },
+      onEnd({ isTap, startX, startY }) {
+        if (!isTap) {
+          lastTapByState.delete(state);
+          return;
+        }
+        const now = Date.now();
+        const prev = lastTapByState.get(state);
+        if (prev && now - prev.time <= 450 && Math.hypot(startX - prev.x, startY - prev.y) <= 8) {
+          lastTapByState.delete(state);
+          if (state.quickChoicesPos && onResetPos) onResetPos();
+        } else {
+          lastTapByState.set(state, { time: now, x: startX, y: startY });
+        }
+      }
     });
     const focused = choicesRoot.getRootNode().activeElement;
     const hadFocus = choicesRoot.contains(focused);

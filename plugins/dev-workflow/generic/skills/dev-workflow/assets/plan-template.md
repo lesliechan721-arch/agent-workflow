@@ -5,8 +5,8 @@
 - **Spec / Anchor**: `<已确认规格（spec.md/设计文档/任务单）| 来源路线锚点 | 无独立规格（详见下方 Contract & Invariants）>`
 - **Required Reads**: `<开工/派发核对、上下文压缩或续跑前必读原文路径：spec.md Part I+II（§4–§6）、prototypes/<topic>/verdict.md、当前切片 tasks/<NN>、本文件 Contract & Invariants（按实际存在填入并保留本行，禁凭压缩摘要派发或施工）>`
 - **Baseline**: `<branch> @ <commit-sha>`
-- **Stage**: `<awaiting_approval | executing | verifying | delivered>`（前置计划审分诊前填 `-`）
-- **Budget**: `<总上限与已用量（含前置计划审次数，派发前入账，含续跑至多 1 次，换会话不重置）>`
+- **Stage**: `<awaiting_approval | executing | verifying | delivered>`（前置联审分诊前填 `-`）
+- **Budget**: `<总上限与已用量（含前置联审至多 1 次、Phase 4 审查 ≤2 轮及获批有界终态复核至多 1 次；派发前入账，换会话不重置，禁借新建 runs/r<N+1> 复活预算）>`
 - **Done Predicate**: `<可证伪的整体真实运行完成谓词（外部路线必含来源硬门禁）>`
 
 ## Throughput Check（仅 ≥2 切片或同波并发写保留；单切片整节删去）
@@ -26,7 +26,7 @@
 | `02` | `<并行切片 A>` | `<§4/#2 或 tasks/02；写范围；独立验收命令 [worktree · backend]>` | `01` | `blocked` | `-` |
 | `03` | `<并行切片 B>` | `<§4/#3 或 tasks/03；写范围；独立验收命令 [worktree · frontend]>` | `01` | `blocked` | `-` |
 
-## Active Executions（仅含外派切片或在途前置计划审保留；无则整节删去）
+## Active Executions（仅含外派切片或在途前置联审保留；无则整节删去）
 
 | Task | Run Handle / Worker | Worktree / Branch | Started |
 | --- | --- | --- | --- |

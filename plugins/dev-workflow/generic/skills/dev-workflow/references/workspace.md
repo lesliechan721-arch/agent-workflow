@@ -39,7 +39,7 @@
 | --- | --- | --- |
 | `<task>/spec.md` | 主协调者（产品边界变更须用户确认） | 子代理只读 |
 | `<task>/runs/<round>/plan.md`、`<task>/decisions.tsv`、`<task>/runs/<round>/handoffs/resume.md` | 主协调者独占（`plan.md` 为 `Stage`/`Budget`/`Status`/`Blocked by` 唯一真相源） | 子代理只读 |
-| `<task>/runs/<round>/tasks/<NN>-<slug>.md` | 主协调者独占写。切片未开工时可依据前置计划审或实测反证同步更新工程条款。开工后冻结合同，仅由主协调者核验后回填 `Execution Record` | 子代理只读 |
+| `<task>/runs/<round>/tasks/<NN>-<slug>.md` | 主协调者独占写。切片未开工时可依据前置联审或实测反证同步更新工程条款。开工后冻结合同，仅由主协调者核验后回填 `Execution Record` | 子代理只读 |
 | `<task>/runs/<round>/handoffs/task-<NN>-report.md` | 对应切片 `<NN>` 执行子代理写至任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`；沙箱禁跨工作树写时，在最终回复按同格式输出由主协调者代存） | 其余角色只读 |
 | `<task>/runs/<round>/evidence/` 与非轮次 `<task>/evidence/` | 主协调者及获授权的独立 `dev-verify` 子代理写至任务目录绝对路径下的独立文件名（默认 `<过程根>/.dev-workflows/<task>/`；严禁覆写他人证据；沙箱禁跨工作树写时改在系统临时目录运行脚本并在回复附脚本正文与输出由主协调者代存） | 其余角色只读 |
 | `<task>/research/<topic>.md` | 主协调者独占（核验只读探索产出后落盘） | 所有子代理只读 |
