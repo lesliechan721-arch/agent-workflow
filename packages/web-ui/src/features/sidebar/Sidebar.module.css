@@ -220,47 +220,66 @@
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
 }
-
-.version { width: 100%; min-width: 0; flex-wrap: nowrap; text-align: left; }
-
-.version > span {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-family: var(--font-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.version > i { flex: 0 0 auto; margin-left: auto; }
 
 .sideUtil {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 4px;
-  padding: 2px 2px 0;
 }
 
-.utilBtn {
+.sideUtil button {
   min-height: 32px;
-  padding: 0 8px;
+  padding: 0 4px;
   border-radius: 7px;
   font-size: var(--text-meta);
   color: var(--muted);
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
   transition: background-color 100ms ease, color 100ms ease;
 }
 
+.version {
+  flex: 1;
+  min-width: 0;
+}
+
+.version > span {
+  min-width: 0;
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sideFooter .quit {
+  width: 100%;
+  min-height: 40px;
+  gap: 8px;
+  font-size: var(--text-body);
+  background: color-mix(in srgb, var(--danger-soft) 38%, var(--canvas));
+  color: color-mix(in srgb, var(--danger) 72%, var(--muted));
+  border: 1px solid color-mix(in srgb, var(--danger) 70%, var(--canvas));
+}
+
 @media (hover: hover) and (pointer: fine) {
-  .utilBtn:hover {
+  .sideUtil button:hover {
     background: var(--surface-hover);
     color: var(--ink);
   }
+
+  .quit:hover {
+    background: var(--danger-soft);
+    border-color: var(--danger);
+    color: var(--danger-press);
+  }
+}
+
+@media (min-width: 691px) and (max-width: 900px) {
+  .sideUtil button { padding-inline: 2px; gap: 3px; }
+  .language svg { display: none; }
 }
 
 @media (max-width: 690px) {

@@ -2,11 +2,12 @@ import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
-import { request } from 'node:http';
+import { request, type IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { startUiServer } from '../../src/ui/server.js';
 import { createInterface } from 'node:readline';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
@@ -35,6 +36,24 @@ function client(url: URL) {
       if (payload !== undefined) req.setHeader('Content-Length', Buffer.byteLength(payload));
       req.end(payload);
     });
+}
+
+const eventsPath = '/api/session/events';
+
+async function openEvents(url: URL) {
+  const stream = await new Promise<IncomingMessage>((resolve, reject) => {
+    request(new URL(eventsPath, url), { headers: {
+      Authorization: 'Bearer ' + url.hash.slice(7), Accept: 'text/event-stream',
+    } }, resolve).on('error', reject).end();
+  });
+  expect(stream.statusCode).toBe(200);
+  expect(stream.headers).toMatchObject({
+    'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff', connection: 'keep-alive',
+  });
+  const [connected] = await once(stream.setEncoding('utf8'), 'data');
+  expect(connected).toMatch(/^:.*\n\n/u);
+  return stream;
 }
 
 const childDiscoveryIsolationImport = `--import=${new URL('./fixtures/ui-child-discovery-isolation.mjs', import.meta.url).href}`;
@@ -92,6 +111,100 @@ it.skipIf(process.platform === 'win32')('falls back on opener failure and authen
   } finally { await next.stop(); }
 });
 
+it('starts the grace period only after the last authenticated tab leaves and cancels it on refresh', async () => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const onIdleShutdown = vi.fn();
+  const session = await startUiServer({ env, cwd: layout.fixtureCwd, port: 0, version: '1.0.0',
+    autoExitOnDisconnect: true, disconnectGraceMs: 150, heartbeatIntervalMs: 20, onIdleShutdown });
+  const url = new URL(session.url);
+  const api = client(url);
+  try {
+    for (const headers of [{ Host: 'example.org' }, { Origin: 'null' }]) {
+      expect((await api(eventsPath, 'GET', undefined, headers)).status).toBe(403);
+    }
+    expect((await api(eventsPath, 'GET', undefined, { Authorization: 'Bearer invalid' })).status).toBe(401);
+    await wait(200);
+    const first = await openEvents(url);
+    const [heartbeat] = await once(first, 'data');
+    expect(heartbeat).toMatch(/^:.*\n\n/u);
+    const second = await openEvents(url);
+    first.destroy();
+    await wait(200);
+    expect(second.destroyed).toBe(false);
+    second.destroy();
+    await wait(30);
+    const refreshed = await openEvents(url);
+    await wait(200);
+    expect(onIdleShutdown).not.toHaveBeenCalled();
+    refreshed.destroy();
+    await wait(30);
+    expect(onIdleShutdown).not.toHaveBeenCalled();
+    expect(await session.closed).toBe(0);
+    expect(onIdleShutdown).toHaveBeenCalledTimes(1);
+  } finally {
+    session.stop();
+    await session.closed;
+  }
+});
+
+it('keeps --no-open sessions alive after disconnect and ends live streams on shutdown', async () => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const session = await startUiServer({ env, cwd: layout.fixtureCwd, port: 0, version: '1.0.0',
+    autoExitOnDisconnect: false, disconnectGraceMs: 30 });
+  const url = new URL(session.url);
+  const api = client(url);
+  try {
+    (await openEvents(url)).destroy();
+    await wait(100);
+    const tab = await openEvents(url);
+    const ended = once(tab, 'end');
+    await api('/api/session/shutdown', 'POST');
+    await ended;
+    expect(await session.closed).toBe(0);
+  } finally {
+    session.stop();
+    await session.closed;
+  }
+});
+
+it('drains an AW writer after the last tab closes and rejects new streams while stopping', async () => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const onIdleShutdown = vi.fn();
+  const preload = path.resolve('writer.mjs');
+  await fs.writeFile(preload, `
+    import fs from 'node:fs';
+    if (process.argv[2] === 'target') fs.writeFileSync('writer', String(process.pid));
+  `);
+  const session = await startUiServer({ cwd: layout.fixtureCwd,
+    env: withChildDiscoveryIsolation({ ...env, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href }),
+    port: 0, version: '1.0.0', autoExitOnDisconnect: true, disconnectGraceMs: 30, onIdleShutdown });
+  const url = new URL(session.url);
+  const api = client(url);
+  try {
+    const tab = await openEvents(url);
+    let writing!: ReturnType<typeof api>;
+    await withAwHomeMutationLock({ action: async () => {
+      writing = api('/api/targets', 'POST', { targets: ['generic'] });
+      void writing.catch(() => {});
+      await vi.waitFor(() => expect(existsSync('writer')).toBe(true), { timeout: 4000 });
+      expect(tab.destroyed).toBe(false);
+      tab.destroy();
+      await vi.waitFor(() => expect(onIdleShutdown).toHaveBeenCalledOnce());
+      expect(await api(eventsPath)).toMatchObject({ status: 503, text: '{"code":"sessionShuttingDown"}' });
+      expect(JSON.parse((await api('/api/session/shutdown', 'POST')).text)).toEqual({ accepted: true, waitingForWrite: true });
+    } });
+    expect(JSON.parse((await writing).text)).toMatchObject({ exitCode: 0, result: { status: 'success' } });
+    expect(await session.closed).toBe(0);
+    const preferences = path.join(layout.awHomeDir, 'deployment-preferences.json');
+    expect(JSON.parse(await fs.readFile(preferences, 'utf8'))).toMatchObject({ targets: ['generic'] });
+    expect(await fs.readdir(layout.localMarketplaceStagingRoot, { recursive: true }))
+      .not.toContainEqual(expect.stringContaining('aw-home-mutation.lock'));
+  } finally {
+    session.stop();
+    await session.closed;
+  }
+});
+
 it('rechecks exact roots without merging a retired nested project into its parent', async () => {
   const parent = path.resolve('repo');
   const root = path.join(parent, 'child');
@@ -143,6 +256,7 @@ it.skipIf(process.platform === 'win32')('serves static assets through a linked p
   await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({ name: '@lesliechan721/aw', version: '1.0.0' }));
   await fs.writeFile(path.join(web, 'index.html'), '<title>linked</title>');
   await fs.writeFile(path.join(web, 'assets/main.js'), 'void 0');
+  await fs.writeFile(path.join(web, 'assets/main.css'), 'body { color: green }');
   await fs.writeFile(path.join(pkg, 'outside.js'), 'outside');
   await fs.symlink(path.join(pkg, 'outside.js'), path.join(web, 'assets/outside.js'));
   await fs.symlink(pkg, link, 'dir');
@@ -153,6 +267,14 @@ it.skipIf(process.platform === 'win32')('serves static assets through a linked p
       expect(await api('/')).toMatchObject({ status: 200, text: '<title>linked</title>' });
       expect(await api('/assets/main.js')).toMatchObject({ status: 200, text: 'void 0' });
       expect(await api('/assets/outside.js')).toMatchObject({ status: 404 });
+      await fs.rename(pkg, pkg + '.retired');
+      expect(await api('/')).toMatchObject({ status: 200, text: '<title>linked</title>' });
+      expect(await api('/assets/main.css')).toMatchObject({ status: 200, text: 'body { color: green }' });
+      await fs.mkdir(path.join(web, 'assets'), { recursive: true });
+      await fs.writeFile(path.join(web, 'index.html'), '<title>replacement</title>');
+      await fs.writeFile(path.join(web, 'assets/main.js'), 'void 1');
+      expect(await api('/')).toMatchObject({ status: 200, text: '<title>linked</title>' });
+      expect(await api('/assets/main.js')).toMatchObject({ status: 200, text: 'void 0' });
     } finally { await stop(); }
   } finally { root.mockRestore(); }
 });
@@ -957,6 +1079,7 @@ it('streams host config recovery and drains the guarded project write during shu
 
 const updatePath = '/api/cli-update';
 const executeUpdate = updatePath + '/execute';
+const restartUpdate = updatePath + '/restart';
 const updatePreferences = updatePath + '/preferences';
 
 it('validates CLI update inputs and persists preferences even after an offline check and blocked upgrade', async () => {
@@ -996,7 +1119,9 @@ it('promotes an externally changed CLI version and serves restart state without 
     expect(first.status).toBe(200);
     const { currentVersion, upgradeState, restartRequired } = JSON.parse(first.text).result.data;
     expect(restartRequired).toBe(true);
-    expect(upgradeState).toEqual({ kind: 'restart-required', runningVersion: '0.0.0', installedVersion: currentVersion });
+    expect(upgradeState).toEqual({ kind: 'restart-required', runningVersion: '0.0.0', installedVersion: currentVersion,
+      restartCapability: { supported: false, reason: 'unsupportedInstall' } });
+    expect(await api(restartUpdate, 'POST')).toMatchObject({ status: 409, text: '{"code":"cliRestartUnsupported"}' });
     expect(JSON.parse((await api('/api/bootstrap')).text).cli.upgradeState).toEqual(upgradeState);
     expect(await api(updatePreferences, 'PUT', { autoUpdate: false })).toMatchObject({ status: 409, text: '{"code":"cliRestartRequired"}' });
     expect(JSON.parse((await api(updatePath)).text)).toMatchObject({ exitCode: 0, result: { status: 'success',
@@ -1082,7 +1207,7 @@ it.skipIf(process.platform === 'win32').each(['success', 'partial', 'crash', 'no
     const preload = path.resolve('upgrade.mjs');
     await fs.writeFile(preload, upgradePreload);
     const { env, layout } = getCurrentSourceTestIsolation();
-    const session = await startUiServer({ cwd: layout.fixtureCwd, port: 0, version: '1.0.0',
+    const session = await startUiServer({ cwd: layout.fixtureCwd, port: 0, version: '1.0.0', heartbeatIntervalMs: 30,
       env: { ...env, OUTCOME: outcome, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href, npm_config_registry: 'invalid' } });
     const api = client(new URL(session.url));
     const write = () => api(executeUpdate, 'POST', { channel: 'latest', trigger: 'auto' }, ndjson);
@@ -1091,6 +1216,7 @@ it.skipIf(process.platform === 'win32').each(['success', 'partial', 'crash', 'no
       if (outcome === 'success') {
         // A slow upload has entered a read route but has no child yet. It cannot hold up maintenance.
         const url = new URL(session.url);
+        const tab = await openEvents(url);
         const upload = request(new URL('/api/sources/slow/check', url), { method: 'POST', headers: {
           Authorization: 'Bearer ' + url.hash.slice(7), Expect: '100-continue', 'Content-Length': '2',
         }, signal: AbortSignal.timeout(6000) });
@@ -1106,6 +1232,7 @@ it.skipIf(process.platform === 'win32').each(['success', 'partial', 'crash', 'no
         await vi.waitFor(() => expect(existsSync('stopping-plugin') && existsSync('stopping-source')).toBe(true), { timeout: 4000 });
         expect(existsSync('writer')).toBe(false);
         expect(await api('/api/bootstrap')).toMatchObject({ status: 409, text: '{"code":"cliUpgradeInProgress"}' });
+        (await openEvents(url)).destroy();
         await fs.writeFile('release-reads', '');
         await Promise.all([plugins, source]);
         await vi.waitFor(() => expect(existsSync('writer')).toBe(true), { timeout: 4000 });
@@ -1116,15 +1243,20 @@ it.skipIf(process.platform === 'win32').each(['success', 'partial', 'crash', 'no
         expect(JSON.parse(await fs.readFile('writer', 'utf8')).args).toEqual([
           'self', 'update', 'apply', '--channel', 'latest', '--auto', '--yes', '--progress-jsonl', '--json',
         ]);
-        for (const result of [await api(updatePath), await api('/api/unknown'), await write(), await api('/api/ui-state', 'PATCH', {})]) {
+        for (const result of [await api(updatePath), await api('/api/unknown'), await write(), await api('/api/ui-state', 'PATCH', {}),
+          await api(restartUpdate, 'POST')]) {
           expect(result).toMatchObject({ status: 409, text: '{"code":"cliUpgradeInProgress"}' });
         }
         await fs.writeFile('release-write', '');
         const stream = await applying;
+        expect(tab.destroyed).toBe(false);
+        expect((await once(tab, 'data'))[0]).toMatch(/^:.*\n\n/u);
+        (await openEvents(url)).destroy();
         expect(stream.headers['content-type']).toContain('application/x-ndjson');
         expect(stream.text.trim().split('\n').map(line => JSON.parse(line))).toMatchObject([
           { event: 'progress', operationKind: 'cli-update', stage: 'install', operationId: 'upgrade' },
-          { event: 'result', receipt: { exitCode: 0, result: { data: { upgraded: true, operationId: 'upgrade' } } } },
+          { event: 'result', receipt: { exitCode: 0, result: { data: { upgraded: true, operationId: 'upgrade',
+            upgradeState: { kind: 'restart-required', restartCapability: { supported: true } } } } } },
         ]);
       } else {
         await fs.writeFile('release-write', '');
@@ -1148,9 +1280,12 @@ it.skipIf(process.platform === 'win32').each(['success', 'partial', 'crash', 'no
         expect(existsSync(path.join(layout.awHomeDir, 'ui-state.json'))).toBe(false);
       }
       const expected = outcome === 'success' || isExternal
-        ? { kind: 'restart-required', runningVersion: '1.0.0', installedVersion: '2.0.0' }
+        ? { kind: 'restart-required', runningVersion: '1.0.0', installedVersion: '2.0.0', restartCapability: { supported: true } }
         : { kind: 'uncertain', runningVersion: '1.0.0', targetVersion: outcome === 'partial' ? '2.0.0' : expect.any(String) };
       expect(await bootstrap()).toEqual(expected);
+      if (expected.kind === 'uncertain') {
+        expect(await api(restartUpdate, 'POST')).toMatchObject({ status: 409, text: '{"code":"cliRestartRequired"}' });
+      }
       expect(await bootstrap()).toEqual(expected);
       const check = JSON.parse((await api(updatePath)).text);
       expect(check).toMatchObject({ exitCode: 0, result: { data: { runningServerVersion: '1.0.0', restartRequired: true,
@@ -1167,6 +1302,262 @@ it.skipIf(process.platform === 'win32').each(['success', 'partial', 'crash', 'no
       await session.closed;
     }
   });
+
+async function restartFixture(source?: string) {
+  const preload = path.resolve('upgrade.mjs');
+  await fs.writeFile(preload, upgradePreload);
+  await fs.writeFile('release-write', '');
+  if (source) {
+    const pkg = path.resolve('@lesliechan721', 'aw');
+    await fs.mkdir(pkg, { recursive: true });
+    await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({
+      name: '@lesliechan721/aw', version: '2.0.0', bin: { aw: './entry.mjs' },
+    }));
+    await fs.writeFile(path.join(pkg, 'entry.mjs'), `
+      import fs from 'node:fs';
+      fs.writeFileSync('restarted-pid', String(process.pid));
+      ${source}
+    `);
+  }
+  const { env } = getCurrentSourceTestIsolation();
+  return { ...env, OUTCOME: 'success', NODE_OPTIONS: '--import=' + pathToFileURL(preload).href };
+}
+
+async function upgrade(api: ReturnType<typeof client>) {
+  const stream = await api(executeUpdate, 'POST', {}, ndjson);
+  const terminal = JSON.parse(stream.text.trim().split('\n').at(-1)!);
+  expect(terminal).toMatchObject({ event: 'result', receipt: { exitCode: 0, result: { data: { upgraded: true } } } });
+  return terminal.receipt.result.data.upgradeState;
+}
+
+it('rejects a restart before upgrade and for a fixed port after upgrade', async () => {
+  const env = await restartFixture();
+  const options = { env, cwd: process.cwd(), version: '1.0.0' };
+  const probe = await startUiServer({ ...options, port: 0 });
+  const port = Number(new URL(probe.url).port);
+  probe.stop();
+  await probe.closed;
+  const session = await startUiServer({ ...options, port });
+  const api = client(new URL(session.url));
+  try {
+    expect((await api(restartUpdate, 'POST', {}, { Authorization: 'Bearer invalid' })).status).toBe(401);
+    expect(await api(restartUpdate, 'POST')).toMatchObject({ status: 409, text: '{"code":"cliRestartRequired"}' });
+    expect(await upgrade(api)).toMatchObject({ kind: 'restart-required', restartCapability: { supported: false, reason: 'fixedPort' } });
+    expect(await api(restartUpdate, 'POST')).toMatchObject({ status: 409, text: '{"code":"cliRestartUnsupported"}' });
+  } finally {
+    session.stop();
+    await session.closed;
+  }
+});
+
+const stalled = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);";
+
+it.each([
+  ['entryUnavailable', undefined],
+  ['startFailed', 'process.exit(17);'],
+  ['startTimeout', stalled],
+  ['versionMismatch', `process.send({ protocol: 'aw.ui.handoff.v1', event: 'ready', port: 1234,
+    url: 'http://127.0.0.1:1234/#token=private', version: '3.0.0' }); setInterval(() => {}, 1000);`],
+])('keeps the old console online after restart failure %s and reaps the child', async (reasonCode, source) => {
+  const env = await restartFixture(source);
+  const session = await startUiServer({ cwd: process.cwd(), env, version: '1.0.0', port: 0, restartTimeoutMs: 1000 });
+  const api = client(new URL(session.url));
+  try {
+    await upgrade(api);
+    const malformed = await api(restartUpdate, 'POST', { entry: 'untrusted' });
+    const response = await api(restartUpdate, 'POST', {});
+    expect(response.status).toBe(502);
+    expect(malformed.status).toBe(400);
+    expect(JSON.parse(response.text)).toEqual({ code: 'cliRestartFailed', reasonCode });
+    if (source) {
+      const pid = Number(await fs.readFile('restarted-pid', 'utf8'));
+      expect(() => process.kill(pid, 0)).toThrow();
+    }
+    const expected = { kind: 'restart-failed', runningVersion: '1.0.0', installedVersion: '2.0.0', reasonCode };
+    expect(JSON.parse((await api('/api/bootstrap')).text).cli.upgradeState).toEqual(expected);
+    const recovery = await api(updatePath);
+    expect(recovery.text).not.toContain('#token=');
+    expect(JSON.parse(recovery.text).result.data).toMatchObject({
+      currentVersion: '2.0.0', restartRequired: true, upgradeState: expected,
+      installMethod: { displayCommand: 'npm install -g @lesliechan721/aw@2.0.0' },
+    });
+    for (const result of [await api(restartUpdate, 'POST'), await api('/api/ui-state', 'PATCH', { locale: 'en' }),
+      await api(executeUpdate, 'POST', {}, ndjson)]) {
+      expect(result).toMatchObject({ status: 409, text: '{"code":"cliRestartRequired"}' });
+    }
+  } finally {
+    session.stop();
+    await session.closed;
+  }
+});
+
+it('cancels a disconnected restart, reaps a late ready child and restores idle shutdown', async () => {
+  const env = await restartFixture();
+  const onRestartFailed = vi.fn();
+  const onIdleShutdown = vi.fn();
+  let exit!: (code: number) => void;
+  const child = {
+    url: 'http://127.0.0.1:54321/#token=abc', version: '2.0.0', activate: vi.fn(), forwardSignal: vi.fn(),
+    kill: vi.fn(() => exit(1)), exited: new Promise<number>(resolve => { exit = resolve; }),
+  };
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const spawnRestart = vi.fn(async (_options: { signal: AbortSignal }) => {
+    await gate;
+    return child;
+  });
+  const session = await startUiServer({ cwd: process.cwd(), env, version: '1.0.0', port: 0,
+    autoExitOnDisconnect: true, disconnectGraceMs: 250, onIdleShutdown, onRestartFailed, spawnRestart });
+  const url = new URL(session.url);
+  const api = client(url);
+  try {
+    await upgrade(api);
+    const tab = await openEvents(url);
+    const req = request(new URL(restartUpdate, url), { method: 'POST', headers: { Authorization: 'Bearer ' + url.hash.slice(7) } });
+    req.on('error', () => {});
+    req.end('{}');
+    await vi.waitFor(() => expect(spawnRestart).toHaveBeenCalledOnce());
+    req.destroy();
+    tab.destroy();
+    await vi.waitFor(() => expect(spawnRestart.mock.calls[0][0].signal.aborted).toBe(true));
+    release();
+    await vi.waitFor(() => expect(onRestartFailed).toHaveBeenCalledOnce());
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(child.activate).not.toHaveBeenCalled();
+    expect(JSON.parse((await api('/api/bootstrap')).text).cli.upgradeState).toMatchObject({
+      kind: 'restart-failed', reasonCode: 'startFailed',
+    });
+    expect(await session.closed).toBe(0);
+    expect(onIdleShutdown).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    exit(1);
+    session.stop();
+    await session.closed;
+  }
+});
+
+it.each(['POST', 'SIGINT', 'SIGTERM'] as const)('cancels a pending restart on %s and ignores idle shutdown', async mode => {
+  const env = await restartFixture('setInterval(() => {}, 1000);');
+  const onIdleShutdown = vi.fn();
+  const session = await startUiServer({ cwd: process.cwd(), env, version: '1.0.0', port: 0,
+    autoExitOnDisconnect: true, disconnectGraceMs: 30, onIdleShutdown });
+  const url = new URL(session.url);
+  const api = client(url);
+  try {
+    await upgrade(api);
+    const tab = await openEvents(url);
+    const pending = api(restartUpdate, 'POST');
+    void pending.catch(() => {});
+    await vi.waitFor(() => expect(existsSync('restarted-pid')).toBe(true), { timeout: 2000 });
+    const pid = Number(await fs.readFile('restarted-pid', 'utf8'));
+    tab.destroy();
+    await wait(90);
+    expect(onIdleShutdown).not.toHaveBeenCalled();
+    for (const result of [await api(restartUpdate, 'POST'), await api('/api/bootstrap'), await api('/api/ui-state', 'PATCH', {})]) {
+      expect(result).toMatchObject({ status: 409, text: '{"code":"cliRestartInProgress"}' });
+    }
+    (await openEvents(url)).destroy();
+    if (mode === 'POST') expect((await api('/api/session/shutdown', 'POST')).status).toBe(200);
+    else session.stop(mode);
+    expect(await session.closed).toBe(0);
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(await pending).toMatchObject({ status: 503, text: '{"code":"sessionShuttingDown"}' });
+  } finally {
+    session.stop();
+    await session.closed;
+  }
+});
+
+it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM'])(
+  'hands off a real CLI restart, closes the old port and exits cleanly on %s', async signal => {
+    const env = await restartFixture(`
+      import { runUi } from '${new URL('../../dist/src/commands/ui.js', import.meta.url).href}';
+      import { createCliExecutionContext } from '${new URL('../../dist/src/commands/runtime.js', import.meta.url).href}';
+      const [ui, cwdFlag, cwd, headless, ...extra] = process.argv.slice(2);
+      if (ui !== 'ui' || cwdFlag !== '--cwd' || headless !== '--no-open' || extra.length ||
+          process.env.AW_UI_HANDOFF !== '1' || Object.values(process.env).some(v => v.includes('#token='))) process.exit(21);
+      process.once('message', m => {
+        if (m.protocol === 'aw.ui.handoff.v1' && m.event === 'activate') fs.writeFileSync('activated', '');
+      });
+      process.once('disconnect', () => fs.writeFileSync('disconnected', ''));
+      process.exitCode = await runUi({ open: false, cwd }, createCliExecutionContext(), '2.0.0');
+    `);
+    const entry = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
+    const parent = spawn(process.execPath, [entry, 'ui', '--no-open'], {
+      detached: true, env, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const closed = once(parent, 'close');
+    let stdout = '';
+    let stderr = '';
+    parent.stdout.on('data', chunk => { stdout += chunk; });
+    parent.stderr.on('data', chunk => { stderr += chunk; });
+    try {
+      await vi.waitFor(() => expect(stdout.includes('#token=')).toBe(true), { timeout: 5000 });
+      const old = new URL(stdout.split('\n')[0]);
+      const api = client(old);
+      const tab = await openEvents(old);
+      const ended = once(tab, 'end');
+      void ended.catch(() => {});
+      await upgrade(api);
+      const response = await api(restartUpdate, 'POST', {});
+      expect(response.status).toBe(200);
+      expect(response.headers.connection).toBe('close');
+      const { url, version } = JSON.parse(response.text);
+      const next = new URL(url);
+      expect(next.port).not.toBe(old.port);
+      expect(next.hash === old.hash).toBe(false);
+      expect(version).toBe('2.0.0');
+      await ended;
+      await expect(api('/api/bootstrap')).rejects.toThrow();
+      await vi.waitFor(() => expect(existsSync('activated') && existsSync('disconnected')).toBe(true));
+      expect(JSON.parse((await client(next)('/api/bootstrap')).text).cli.version).toBe(version);
+      const pid = Number(await fs.readFile('restarted-pid', 'utf8'));
+      // SIGINT reaches the foreground group once. SIGTERM targets only the old parent.
+      process.kill(signal === 'SIGINT' ? -parent.pid! : parent.pid!, signal);
+      expect(await closed).toEqual([0, null]);
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect((stdout + stderr).split('#token=').length).toBe(2);
+    } finally {
+      if (parent.exitCode === null && parent.signalCode === null) process.kill(-parent.pid!, 'SIGKILL');
+      await closed;
+    }
+  });
+
+it('keeps the old parent silent after handoff and returns the activated child exit code', async () => {
+  const env = await restartFixture();
+  let exit!: (code: number) => void;
+  const child = {
+    url: 'http://127.0.0.1:54321/#token=abc', version: '2.0.0', activate: vi.fn(), kill: vi.fn(), forwardSignal: vi.fn(),
+    exited: new Promise<number>(resolve => { exit = resolve; }),
+  };
+  const onIdleShutdown = vi.fn();
+  const session = await startUiServer({ cwd: process.cwd(), env, version: '1.0.0', port: 0,
+    autoExitOnDisconnect: true, disconnectGraceMs: 30, onIdleShutdown, spawnRestart: async () => child });
+  const url = new URL(session.url);
+  const api = client(url);
+  try {
+    await upgrade(api);
+    const tab = await openEvents(url);
+    const result = await api(restartUpdate, 'POST');
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.text)).toEqual({ url: child.url, version: child.version });
+    expect(child.activate).toHaveBeenCalledTimes(1);
+    session.stop();
+    session.stop('SIGINT');
+    expect(await Promise.race([session.closed, wait(90, 'waiting')])).toBe('waiting');
+    expect(tab.complete).toBe(true);
+    expect(onIdleShutdown).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(child.forwardSignal).not.toHaveBeenCalled();
+    exit(17);
+    expect(await session.closed).toBe(17);
+  } finally {
+    exit(0);
+    session.stop();
+    await session.closed;
+  }
+});
 
 it.skipIf(process.platform === 'win32').each(['SIGINT', 'second SIGINT', 'POST'])(
   'waits for a CLI upgrade on shutdown and respects %s', async mode => {

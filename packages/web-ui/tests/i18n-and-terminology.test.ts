@@ -339,7 +339,7 @@ describe('bilingual dictionary and terminology discipline', () => {
       'portableOutputConflict', 'dependencyApplyFailed', 'dependencyInstallFailed', 'userProviderNotSatisfied',
       'targetApplyFailed', 'sourceRefreshFailed', 'commandPackageApplyFailed', 'operationIncomplete',
       'profileDefaultProtected', 'profileActiveProtected', 'profileAutoSyncSkipped', 'profileVersionUnsupported', 'profileLegacyUnsupported',
-      'cliRestartRequired', 'cliUpgradeInProgress', 'cliUpdateRegistryUnavailable', 'cliUpdateRegistryTimeout',
+      'cliRestartRequired', 'cliRestartInProgress', 'cliUpgradeInProgress', 'cliUpdateRegistryUnavailable', 'cliUpdateRegistryTimeout',
       'cliUpdateRegistryInvalid', 'cliUpdateConfigInvalid', 'devWorkspaceNotUpgradable', 'cliUpdateEphemeral',
       'cliUpdateUnknownInstaller', 'cliUpdatePackageManagerMissing', 'cliUpdateNotWritable', 'cliUpdatePrefixMismatch',
       'cliUpdateTargetChanged', 'cliUpdateInstallFailed', 'cliUpdateUnverified', 'autoUpdateDisabled']) {

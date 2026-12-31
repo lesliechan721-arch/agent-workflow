@@ -2,6 +2,7 @@ import type {
   ActiveWorkContextRef,
   BootstrapResponse,
   CliReceipt,
+  CliRestartResponse,
   CommandPackageSyncData,
   ConfigProfileApplyData,
   OperationProgressFrame,
@@ -76,7 +77,7 @@ export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
 
-  constructor(status: number, code: string) {
+  constructor(status: number, code: string, readonly reasonCode?: string) {
     super(`API error ${status}: ${code}`);
     this.name = 'ApiClientError';
     this.status = status;
@@ -114,12 +115,12 @@ export function createApiClient(options: ApiClientOptions) {
   async function send(
     path: string,
     init: { method?: string; body?: unknown; signal?: AbortSignal },
-    stream = false,
+    accept?: 'application/x-ndjson' | 'text/event-stream',
   ): Promise<Response> {
     const headers: Record<string, string> = {};
     const token = options.getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
-    if (stream) headers.Accept = 'application/x-ndjson';
+    if (accept) headers.Accept = accept;
     if (init.body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await doFetch(`/api${path}`, {
       method: init.method ?? 'GET', headers,
@@ -131,7 +132,8 @@ export function createApiClient(options: ApiClientOptions) {
     }
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
-      throw new ApiClientError(response.status, typeof payload?.code === 'string' ? payload.code : 'requestFailed');
+      throw new ApiClientError(response.status, typeof payload?.code === 'string' ? payload.code : 'requestFailed',
+        typeof payload?.reasonCode === 'string' ? payload.reasonCode : undefined);
     }
     return response;
   }
@@ -157,7 +159,7 @@ export function createApiClient(options: ApiClientOptions) {
       return receipt;
     }
     try {
-      const response = await send(path, { method, body, signal }, true);
+      const response = await send(path, { method, body, signal }, 'application/x-ndjson');
       if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
         return terminal(await response.json());
       }
@@ -432,6 +434,14 @@ export function createApiClient(options: ApiClientOptions) {
 
     executeSourceMutation(body: SourceMutationRequest, signal?: AbortSignal, onProgress?: ProgressListener) {
       return streamNdjson<SourceMutationData>('/sources/execute', body, signal, onProgress);
+    },
+
+    openSessionEvents(signal?: AbortSignal): Promise<Response> {
+      return send('/session/events', { signal }, 'text/event-stream');
+    },
+
+    restartCliSession(signal?: AbortSignal): Promise<CliRestartResponse> {
+      return request('/cli-update/restart', { method: 'POST', body: {}, signal });
     },
 
     shutdownSession(): Promise<{ accepted: boolean; waitingForWrite: boolean }> {

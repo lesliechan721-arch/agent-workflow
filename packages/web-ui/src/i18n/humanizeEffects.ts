@@ -56,6 +56,7 @@ const effects = {
 
 const cliDiagnostics = {
   cliRestartRequired: copy('需重启控制台', MESSAGES['zh-CN'].cliRestartRequired, 'Restart required', MESSAGES.en.cliRestartRequired),
+  cliRestartInProgress: copy('控制台正在重启', MESSAGES['zh-CN'].cliRestartInProgress, 'Console restarting', MESSAGES.en.cliRestartInProgress),
   cliUpgradeInProgress: copy('CLI 正在升级', MESSAGES['zh-CN'].cliUpgradeInProgress, 'CLI update in progress', MESSAGES.en.cliUpgradeInProgress),
   cliUpdateRegistryUnavailable: copy('无法连接软件包服务', MESSAGES['zh-CN'].cliCheckFailed, 'Package registry unavailable', MESSAGES.en.cliCheckFailed),
   cliUpdateRegistryTimeout: copy('检查超时', '检查 CLI 更新超时，请检查网络后重试。', 'Check timed out', 'The CLI update check timed out. Check the connection and retry.'),

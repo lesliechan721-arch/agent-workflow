@@ -1,9 +1,10 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
+import { finished } from 'node:stream/promises';
 
-import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import { commandResult } from '../output/public-result.js';
@@ -12,6 +13,7 @@ import { selectTarget } from '../utils/cli-update-registry.js';
 import { readUpdateConfig } from '../utils/cli-update-store.js';
 import { resolveCliPackageRoot } from '../utils/paths.js';
 import { resolveAbsoluteAwHome } from '../utils/state-paths.js';
+import { spawnRestartedUi, type RestartedUi } from './cli-restart.js';
 import { createAwCliRunner, type AwCliRunner, type CliInput } from './cli-runner.js';
 import { cliRoute, cliUpdateArgs, hostConfigLocation, matchRoute } from './cli-routes.js';
 import { pickDirectory, type SpawnPicker } from './os-folder-picker.js';
@@ -21,23 +23,34 @@ import { revealHostConfigFolder, type SpawnLauncher } from './reveal-folder.js';
 import { SuggestionsSessionCache } from './suggestions-cache.js';
 import { openUiState } from './ui-state-store.js';
 import type {
-  BootstrapResponse, CliInstallMethod, CliReceipt, CliUpdateApplyData, CliUpdateCheckData,
-  OperationProgressFrame, OperationStreamFrame, UiCliUpgradeState,
+  BootstrapResponse, CliInstallMethod, CliReceipt, CliRestartFailureCode, CliRestartResponse, CliUpdateApplyData, CliUpdateCheckData,
+  OperationProgressFrame, OperationStreamFrame, UiCliRestartCapability, UiCliUpgradeState,
 } from './ui-contract.js';
+
+type Installed = { runningVersion: string; installedVersion: string; installMethod: CliInstallMethod };
 
 type CliUpgradeState =
   | { phase: 'idle'; lastCheck?: Pick<CliUpdateCheckData, 'requestedChannel' | 'latestVersion' | 'installMethod'> }
   | { phase: 'running' }
-  | { phase: 'completed'; runningVersion: string; installedVersion: string; installMethod: CliInstallMethod }
+  | (Installed & { phase: 'completed'; restartCapability: UiCliRestartCapability })
+  | { phase: 'restarting' }
+  | { phase: 'handed-off'; child: RestartedUi }
+  | (Installed & { phase: 'restart-failed'; reasonCode: CliRestartFailureCode })
   | { phase: 'uncertain'; runningVersion: string; targetVersion: string; installMethod?: CliInstallMethod };
 
 function projectUiCliUpgradeState(state: CliUpgradeState): UiCliUpgradeState {
   switch (state.phase) {
     case 'idle':
     case 'running':
+    case 'restarting':
+    case 'handed-off':
       return { kind: 'none' };
     case 'completed':
-      return { kind: 'restart-required', runningVersion: state.runningVersion, installedVersion: state.installedVersion };
+      return { kind: 'restart-required', runningVersion: state.runningVersion, installedVersion: state.installedVersion,
+        restartCapability: state.restartCapability };
+    case 'restart-failed':
+      return { kind: 'restart-failed', runningVersion: state.runningVersion, installedVersion: state.installedVersion,
+        reasonCode: state.reasonCode };
     case 'uncertain':
       return { kind: 'uncertain', runningVersion: state.runningVersion, targetVersion: state.targetVersion };
   }
@@ -81,33 +94,63 @@ const mime = new Map([
   ['.ico', 'image/x-icon'], ['.woff2', 'font/woff2'],
 ]);
 
-async function serveStatic(res: ServerResponse, pathname: string, realWebRoot: string | null): Promise<void> {
+type WebAssets = Map<string, { type: string; bytes: Buffer }>;
+
+// An upgrade can remove the running package or replace it in place. Keep the
+// HTML and its entire bundle together for the lifetime of this listener.
+async function snapshotWebAssets(packageRoot: string): Promise<WebAssets> {
+  const root = path.join(await realpath(packageRoot), 'dist', 'web');
+  const assets: WebAssets = new Map();
+  const ancestors = new Set<string>();
+  async function visit(directory: string, prefix: string): Promise<void> {
+    ancestors.add(directory);
+    for (const entry of await readDirectoryEntries(directory)) {
+      if (!/^[\w.-]+$/u.test(entry.name)) continue;
+      const name = prefix + entry.name;
+      const file = await realpath(path.join(directory, entry.name)).catch(() => null);
+      if (!file || !isPathInside(root, file, { allowEqual: false }) || ancestors.has(file)) continue;
+      const stat = await lstat(file);
+      if (stat.isDirectory()) {
+        await visit(file, name + '/');
+      } else {
+        const type = mime.get(path.extname(name));
+        if (type && stat.isFile()) assets.set(name, { type, bytes: await readFile(file) });
+      }
+    }
+    ancestors.delete(directory);
+  }
+  const web = await realpath(root).catch(() => null);
+  if (web && isPathInside(root, web)) await visit(web, '');
+  if (!assets.has('index.html') && !await lstat(path.join(root, 'index.html')).catch(() => null)) {
+    assets.set('index.html', { type: mime.get('.html')!,
+      bytes: Buffer.from('<!doctype html><title>AW</title><p>The web console assets have not been built yet.</p>') });
+  }
+  return assets;
+}
+
+function serveStatic(res: ServerResponse, pathname: string, assets: WebAssets): void {
   res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   const name = pathname === '/' ? 'index.html' : pathname.slice(1);
-  const type = mime.get(path.extname(name));
-  if (type && /^[\w./-]+$/u.test(name)) {
-    const file = realWebRoot && await realpath(path.join(realWebRoot, name)).catch(() => null);
-    if (realWebRoot && file && isPathInside(realWebRoot, file)) {
-      const bytes = await readFile(file);
-      res.writeHead(200, { 'Content-Type': type });
-      res.end(bytes);
-      return;
-    }
-    if (!file && name === 'index.html') {
-      res.writeHead(200, { 'Content-Type': type });
-      res.end('<!doctype html><title>AW</title><p>The web console assets have not been built yet.</p>');
-      return;
-    }
-  }
-  json(res, 404, { code: 'notFound' });
+  const asset = assets.get(name);
+  if (!asset) return json(res, 404, { code: 'notFound' });
+  res.writeHead(200, { 'Content-Type': asset.type });
+  res.end(asset.bytes);
 }
 
 export async function startUiServer(options: {
   cwd: string; port: number; env: NodeJS.ProcessEnv; version: string; runner?: AwCliRunner; spawnPicker?: SpawnPicker;
   spawnLauncher?: SpawnLauncher;
+  autoExitOnDisconnect?: boolean;
+  disconnectGraceMs?: number;
+  heartbeatIntervalMs?: number;
+  onIdleShutdown?: () => void;
+  restartTimeoutMs?: number;
+  spawnRestart?: typeof spawnRestartedUi;
+  onBeforeRestart?: () => void;
+  onRestartFailed?: () => void;
 }) {
   const packageRoot = resolveCliPackageRoot();
-  const realWebRoot = await realpath(path.join(packageRoot, 'dist', 'web')).catch(() => null);
+  const assets = await snapshotWebAssets(packageRoot);
   const token = randomBytes(32).toString('base64url');
   const expected = Buffer.from('Bearer ' + token);
   let port: number;
@@ -139,8 +182,70 @@ export async function startUiServer(options: {
     });
   });
 
+  // Presence is independent of CLI reads, which are cancelled during upgrades.
+  const activeClients = new Set<ServerResponse>();
+  let hasEverConnected = false;
+  let idleShutdownTimer: NodeJS.Timeout | null = null;
+  let heartbeat: NodeJS.Timeout | undefined;
+
+  function canExitOnIdle(): boolean {
+    return options.autoExitOnDisconnect === true && hasEverConnected && activeClients.size === 0 && !shutdown.signal.aborted
+      && cliUpgradeState.phase !== 'restarting' && cliUpgradeState.phase !== 'handed-off';
+  }
+
+  function cancelIdleTimer(): void {
+    if (idleShutdownTimer) clearTimeout(idleShutdownTimer);
+    idleShutdownTimer = null;
+  }
+
+  function resetIdleTimer(): void {
+    idleShutdownTimer?.refresh();
+  }
+
+  function scheduleIdleShutdown(): void {
+    if (!canExitOnIdle()) return;
+    idleShutdownTimer = setTimeout(() => {
+      idleShutdownTimer = null;
+      if (!canExitOnIdle()) return;
+      options.onIdleShutdown?.();
+      stop();
+    }, options.disconnectGraceMs ?? 20_000).unref();
+  }
+
+  function openEvents(res: ServerResponse): void {
+    if (shutdown.signal.aborted || cliUpgradeState.phase === 'handed-off') throw new ApiError('sessionShuttingDown', 503);
+    if (res.destroyed) return;
+    cancelIdleTimer();
+    hasEverConnected = true;
+    activeClients.add(res);
+    function disconnect(): void {
+      if (!activeClients.delete(res) || activeClients.size) return;
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+      scheduleIdleShutdown();
+    }
+    res.once('close', disconnect);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive' });
+    res.flushHeaders();
+    res.write(': connected\n\n');
+    heartbeat ??= setInterval(() => {
+      for (const client of activeClients) {
+        if (!client.writableNeedDrain) client.write(': heartbeat\n\n');
+      }
+    }, options.heartbeatIntervalMs ?? 15_000).unref();
+  }
+
+  function closeEvents(): void {
+    cancelIdleTimer();
+    clearInterval(heartbeat);
+    heartbeat = undefined;
+    for (const client of activeClients) client.end();
+    activeClients.clear();
+  }
+
   let exitCode = 0;
   function closeHttp(): void {
+    closeEvents();
     server.close();
     // An unfinished request body cannot hold the session open after the writer exits.
     const timer = setTimeout(() => server.closeAllConnections(), 2000);
@@ -149,32 +254,99 @@ export async function startUiServer(options: {
   }
 
   function stop(signal?: 'SIGINT' | 'SIGTERM'): void {
+    if (cliUpgradeState.phase === 'handed-off') {
+      // The foreground process group delivers SIGINT directly to the new console.
+      if (signal === 'SIGTERM') cliUpgradeState.child.forwardSignal(signal);
+      return;
+    }
     if (!shutdown.signal.aborted) {
       // Flipping aborted is synchronous, before any child signal or await.
       shutdown.abort();
-      if (!writing) closeHttp();
+      if (writing || cliUpgradeState.phase === 'restarting') closeEvents();
+      else closeHttp();
     } else if (signal && !force.signal.aborted) {
       exitCode = signal === 'SIGINT' ? 130 : 143;
       force.abort();
-      if (server.listening) server.close();
+      if (server.listening && cliUpgradeState.phase !== 'restarting') server.close();
       server.closeAllConnections();
     }
   }
 
   function guard(mutating = false): void {
-    if (shutdown.signal.aborted) throw new ApiError('sessionShuttingDown', 503);
+    if (shutdown.signal.aborted || cliUpgradeState.phase === 'handed-off') throw new ApiError('sessionShuttingDown', 503);
     if (cliUpgradeState.phase === 'running') throw new ApiError('cliUpgradeInProgress', 409);
+    if (cliUpgradeState.phase === 'restarting') throw new ApiError('cliRestartInProgress', 409);
     if (mutating && cliUpgradeState.phase !== 'idle') throw new ApiError('cliRestartRequired', 409);
     if (mutating && writing) throw new ApiError('writeInProgress', 409);
+  }
+
+  function completed(installedVersion: string, installMethod: CliInstallMethod): CliUpgradeState {
+    const restartCapability: UiCliRestartCapability = options.port !== 0 ? { supported: false, reason: 'fixedPort' }
+      : installMethod?.upgradable === true ? { supported: true } : { supported: false, reason: 'unsupportedInstall' };
+    return { phase: 'completed', runningVersion: options.version, installedVersion, installMethod, restartCapability };
+  }
+
+  async function restart(res: ServerResponse): Promise<void> {
+    guard();
+    const previous = cliUpgradeState;
+    if (writing) throw new ApiError('writeInProgress', 409);
+    if (previous.phase !== 'completed') throw new ApiError('cliRestartRequired', 409);
+    if (!previous.restartCapability.supported) throw new ApiError('cliRestartUnsupported', 409);
+    cliUpgradeState = { phase: 'restarting' };
+    cancelIdleTimer();
+    const { runningVersion, installedVersion, installMethod } = previous;
+    const disconnected = new AbortController();
+    res.once('close', () => {
+      if (!res.writableFinished) disconnected.abort();
+    });
+    if (res.destroyed) disconnected.abort();
+    const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
+    let result: Awaited<ReturnType<typeof spawnRestartedUi>>;
+    try {
+      options.onBeforeRestart?.();
+      result = await (options.spawnRestart ?? spawnRestartedUi)({
+        installMethod, expectedVersion: installedVersion, cwd: options.cwd, env: options.env,
+        passNoOpen: options.autoExitOnDisconnect === false, signal, restartTimeoutMs: options.restartTimeoutMs,
+      });
+    } catch { result = { reasonCode: 'startFailed' }; }
+    if (!('reasonCode' in result)) {
+      const child = result;
+      // Only a flushed receipt commits the handoff. A close before finish
+      // leaves no browser to connect to the new console.
+      if (!signal.aborted && !res.destroyed) {
+        res.setHeader('Connection', 'close');
+        json(res, 200, { url: child.url, version: child.version } satisfies CliRestartResponse);
+        const flushed = await finished(res, { signal, cleanup: true }).then(() => true, () => false);
+        if (flushed && !signal.aborted) {
+          cliUpgradeState = { phase: 'handed-off', child };
+          readers.abort();
+          closeHttp();
+          child.activate();
+          return;
+        }
+      }
+      child.kill();
+      await child.exited;
+      result = { reasonCode: 'startFailed' };
+    }
+    if (shutdown.signal.aborted) {
+      closeHttp();
+      throw new ApiError('sessionShuttingDown', 503);
+    }
+    const reasonCode = disconnected.signal.aborted ? 'startFailed' : result.reasonCode;
+    cliUpgradeState = { phase: 'restart-failed', runningVersion, installedVersion, installMethod, reasonCode };
+    scheduleIdleShutdown();
+    options.onRestartFailed?.();
+    if (!res.destroyed && !res.headersSent) json(res, 502, { code: 'cliRestartFailed', reasonCode });
   }
 
   async function checkCliUpdate(body: Fields, signal: AbortSignal) {
     const { argv, channel } = cliUpdateArgs('check', body);
     const runningServerVersion = options.version;
     const state = cliUpgradeState;
-    if (state.phase === 'completed' || state.phase === 'uncertain') {
+    if (state.phase === 'completed' || state.phase === 'uncertain' || state.phase === 'restart-failed') {
       // The replacement CLI may be incompatible or missing. Do not invoke it to recover the session.
-      const currentVersion = state.phase === 'completed' ? state.installedVersion : state.runningVersion;
+      const currentVersion = state.phase === 'uncertain' ? state.runningVersion : state.installedVersion;
       const selection = selectTarget(currentVersion, channel, {});
       const config = await readUpdateConfig(options.env).catch(() => null);
       const target = state.phase === 'uncertain' && state.targetVersion || selection.effectiveChannel;
@@ -200,7 +372,7 @@ export async function startUiServer(options: {
       const { requestedChannel, latestVersion, installMethod } = data;
       cliUpgradeState = data.currentVersion === runningServerVersion
         ? { phase: 'idle', lastCheck: { requestedChannel, latestVersion, installMethod } }
-        : { phase: 'completed', runningVersion: runningServerVersion, installedVersion: data.currentVersion, installMethod: data.installMethod };
+        : completed(data.currentVersion, installMethod);
     }
     const upgradeState = projectUiCliUpgradeState(cliUpgradeState);
     return { ...receipt, result: { ...receipt.result, data: {
@@ -224,11 +396,11 @@ export async function startUiServer(options: {
       if (status === 'partial' || status === 'success' && data.upgraded !== false && !data.installedVersion) {
         cliUpgradeState = { phase: 'uncertain', runningVersion, targetVersion: data.targetVersion ?? '', installMethod: data.installMethod };
       } else if (data.installedVersion && (status === 'success' && data.upgraded === true || data.installedVersion !== runningVersion)) {
-        cliUpgradeState = { phase: 'completed', runningVersion, installedVersion: data.installedVersion, installMethod: data.installMethod };
+        cliUpgradeState = completed(data.installedVersion, data.installMethod);
       } else {
         cliUpgradeState = previous;
       }
-      return receipt;
+      return { ...receipt, result: { ...receipt.result, data: { ...data, upgradeState: projectUiCliUpgradeState(cliUpgradeState) } } };
     } catch (error) {
       const notStarted = error instanceof ApiError && (error.code === 'cliStartFailed' || error.code === 'sessionShuttingDown');
       const checked = lastCheck?.requestedChannel === channel ? lastCheck : undefined;
@@ -241,11 +413,13 @@ export async function startUiServer(options: {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url!, 'http://127.0.0.1');
     if (!url.pathname.startsWith('/api/')) {
-      if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(res, url.pathname, realWebRoot);
+      if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(res, url.pathname, assets);
       return json(res, 404, { code: 'notFound' });
     }
     const status = authenticate(req, port, expected);
     if (status !== 200) return json(res, status, { code: status === 401 ? 'unauthorized' : 'forbidden' });
+    if (req.method === 'GET' && url.pathname === '/api/session/events') return openEvents(res);
+    if (cliUpgradeState.phase === 'handed-off') throw new ApiError('sessionShuttingDown', 503);
     if (req.method === 'POST' && url.pathname === '/api/session/shutdown') {
       res.setHeader('Connection', 'close');
       stop();
@@ -254,6 +428,10 @@ export async function startUiServer(options: {
     }
     const method = req.method!;
     guard();
+    if (method === 'POST' && url.pathname === '/api/cli-update/restart') {
+      only(await readBody(req), []);
+      return restart(res);
+    }
     const route = matchRoute(method, url.pathname);
     const { mutating } = route;
     guard(mutating);
@@ -366,10 +544,11 @@ export async function startUiServer(options: {
   const terminate = () => stop('SIGTERM');
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
-  const closed = new Promise<number>(resolve => server.once('close', () => {
+  const closed = new Promise<void>(resolve => server.once('close', resolve)).then(() =>
+    cliUpgradeState.phase === 'handed-off' ? cliUpgradeState.child.exited : exitCode
+  ).finally(() => {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
-    resolve(exitCode);
-  }));
-  return { url: `http://127.0.0.1:${port}/#token=${token}`, closed };
+  });
+  return { url: `http://127.0.0.1:${port}/#token=${token}`, port, closed, stop, resetIdleTimer };
 }

@@ -41,39 +41,40 @@ interface Props {
   update: CliUpdate;
   version: string;
   locale: UiLocale;
-  onStop: () => void;
+  onAction: () => void;
 }
 
-export function CliUpdateModal({ update, version, locale, onStop }: Props) {
+export function CliUpdateModal({ update, version, locale, onAction }: Props) {
   const m = getMessages(locale);
-  const { check, phase, checkError, upgradeState, notice, restart, available } = update;
+  const { check, phase, checkError, upgradeState, notice, restart, restartNow, restarting, recovery, available } = update;
   const checking = phase.kind === 'checking';
   const disconnected = phase.kind === 'disconnected';
-  const busy = checking || phase.kind === 'saving' || phase.kind === 'running';
+  const busy = checking || phase.kind === 'saving' || update.running;
   const method = check.installMethod;
   const installation = !method ? m.stateUnconfirmed : method.upgradable
     ? m.cliGlobal.replace('{manager}', method.kind.split('-')[0])
     : { 'dev-workspace': m.cliDev, ephemeral: m.cliEphemeral, unsupported: m.cliUnsupported }[method.kind];
   const reason = method && !method.upgradable ? installReasons[method.reason] : undefined;
   const target = upgradeState.kind === 'uncertain' ? upgradeState.targetVersion
-    : upgradeState.kind === 'restart-required' ? upgradeState.installedVersion : check.latestVersion;
+    : upgradeState.kind === 'none' ? check.latestVersion : upgradeState.installedVersion;
   const auto = check.preferences?.autoUpdate ?? false;
-  const command = upgradeState.kind === 'uncertain' || (!restart && (reason || phase.kind === 'failed' && phase.operation === 'install'))
+  const command = recovery || (!restart && (reason || phase.kind === 'failed' && phase.operation === 'install'))
     ? method?.displayCommand : null;
   const canInstall = !restart && !disconnected && available && method?.upgradable && update.install;
 
   return <ModalDialog open title={m.cliTitle} closeLabel={m.close} onClose={update.close}
     dismissible={!update.running}
-    footer={restart ? <button type="button" className="btn btn-primary" onClick={onStop}>
-      <Icon name="quit" size="sm" />{m.cliStop}
-    </button> : phase.kind !== 'running' && <>
+    footer={!update.running && (restart ? <button type="button" className="btn btn-primary"
+      disabled={Boolean(restartNow && checking)} onClick={onAction}>
+      <Icon name={restartNow ? 'refresh' : 'quit'} size="sm" />{restartNow ? m.cliRestartNow : m.cliStop}
+    </button> : <>
       <button type="button" className="btn btn-soft" disabled={busy} onClick={() => void update.refresh()}>
         <Icon name="refresh" size="sm" />{disconnected ? m.refreshCheck : m.outcomeRePreview}
       </button>
       {canInstall && <button type="button" className="btn btn-primary" disabled={busy} onClick={canInstall}>
         <Icon name="upgrade" size="sm" />{m.cliInstall}
       </button>}
-    </>}>
+    </>)}>
     <dl className={styles.details}>
       <div><dt>{m.cliCurrent}</dt><dd><code>v{version}</code></dd></div>
       <div><dt>{restart ? m.cliTarget : m.cliLatest}</dt>
@@ -92,9 +93,10 @@ export function CliUpdateModal({ update, version, locale, onStop }: Props) {
       </button>
     </div>
     {phase.kind === 'running' && <OperationProgressView rows={phase.rows} locale={locale} />}
-    {notice ? <div role="status" className={upgradeState.kind === 'uncertain' ? styles.warning : styles.success}>
+    {notice ? <div role={recovery ? 'alert' : 'status'} className={recovery ? styles.warning : styles.success}>
       <strong>{notice}</strong>
-      <p>{upgradeState.kind === 'uncertain' ? m.cliVerifyHint : m.cliRestartHint}</p>
+      {recovery && <p>{m.cliVerifyHint}</p>}
+      {restartNow && !restarting && <p>{m.cliRestartHint}</p>}
     </div> : <>
       {!checking && checkError && <p role="alert" className="inline-error">{cliDiagnostic(checkError, locale, m.cliCheckFailed)}</p>}
       {disconnected && <p role="alert" className="inline-error">{m.streamDisconnected}</p>}

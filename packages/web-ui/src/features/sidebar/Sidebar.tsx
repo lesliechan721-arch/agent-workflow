@@ -72,7 +72,7 @@ export function Sidebar({
           <span className={styles.brandMark}>
             <Icon name="brand" size="xs" />
           </span>
-          <span>{m.appName}</span>
+          <span>AW</span>
         </div>
       </div>
 
@@ -162,33 +162,22 @@ export function Sidebar({
         </button>
       </div>
 
-      <div className={styles.sideFooter}>
-        <button type="button" className={`${styles.utilBtn} ${styles.version}`} onClick={cliUpdate.show}
-          aria-haspopup="dialog" title={versionLabel} aria-label={versionLabel}>
-          <Icon name="terminal" size="sm" />
-          <span>v{cliVersion}</span>
-          {cliUpdate.dotTone && <i className={`status-dot status-dot-${cliUpdate.dotTone}`} aria-hidden="true" />}
-        </button>
+      <footer className={styles.sideFooter}>
         <div className={styles.sideUtil}>
-          <button
-            type="button"
-            className={styles.utilBtn}
-            onClick={onToggleLocale}
-            aria-label={m.langToggleAria}
-          >
-            <Icon name="globe" size="sm" />{m.langToggleLabel}
+          <button type="button" className={styles.version} onClick={cliUpdate.show}
+            aria-haspopup="dialog" title={versionLabel} aria-label={versionLabel}>
+            <Icon name="terminal" size="sm" />
+            <span>v{cliVersion}</span>
+            {cliUpdate.dotTone && <i className={`status-dot status-dot-${cliUpdate.dotTone}`} aria-hidden="true" />}
           </button>
-          <button
-            type="button"
-            className={styles.utilBtn}
-            onClick={onRequestQuit}
-            aria-label={m.quit}
-          >
-            <Icon name="quit" size="sm" />
-            <span>{m.quit}</span>
+          <button type="button" className={styles.language} onClick={onToggleLocale} aria-label={m.langToggleAria}>
+            <Icon name="globe" size="sm" />{m.sidebarLanguage}
           </button>
         </div>
-      </div>
+        <button type="button" className={`btn ${styles.quit}`} onClick={onRequestQuit} aria-haspopup="dialog">
+          <Icon name="quit" />{m.quit}
+        </button>
+      </footer>
     </aside>
   );
 }

@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
+import { act, cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiClientError, createApiClient } from '../src/api/apiClient.ts';
 import {
+  buildRestartRedirectUrl,
   clearSessionToken,
   getSessionToken,
   initSessionTokenFromLocation,
@@ -37,6 +38,41 @@ describe('session token extraction and 401 recovery', () => {
     expect(window.location.hash).toBe('');
     expect(getSessionToken()).toBe('abc1234567890abcdef1234567890');
     expect(window.sessionStorage.getItem('aw.ui.sessionToken')).toBe('abc1234567890abcdef1234567890');
+  });
+
+  it('only redirects to a loopback console, preserving the current host and consuming the version once', () => {
+    for (const host of ['localhost', '127.0.0.1']) {
+      const url = buildRestartRedirectUrl('http://127.0.0.1:4123/#token=abc_DEF-1', host, '1.2.3+build');
+      expect(url).toBe(`http://${host}:4123/#token=abc_DEF-1&restarted=1.2.3%2Bbuild`);
+    }
+    for (const unsafe of ['bad', 'https://localhost/#token=abc', 'http://example.org/#token=abc',
+      'http://localhost.example.org/#token=abc', 'http://user@localhost/#token=abc', 'http://localhost/?token=abc',
+      'http://127.0.0.1/#token=%20', 'http://localhost/#token=a&token=b']) {
+      expect(buildRestartRedirectUrl(unsafe, 'localhost', '1')).toBeNull();
+    }
+    history.replaceState(null, '', '/?key=value#token=abc_DEF-1&restarted=1.2.3%2Bbuild');
+    expect(initSessionTokenFromLocation()).toMatchObject({ token: 'abc_DEF-1', restartedVersion: '1.2.3+build' });
+    expect(location.hash).toBe('');
+    expect(location.search).toBe('?key=value');
+    expect(initSessionTokenFromLocation().restartedVersion).toBeNull();
+  });
+
+  it('opens an authenticated event stream and preserves the restart failure reason', async () => {
+    const events = new Response(': connected\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(events)
+      .mockResolvedValueOnce(jsonResponse(502, { code: 'cliRestartFailed', reasonCode: 'startTimeout' }));
+    const api = createApiClient({ getToken: () => 'test-session', fetchImpl });
+    const { signal } = new AbortController();
+    expect(await api.openSessionEvents(signal)).toBe(events);
+    expect(fetchImpl).toHaveBeenCalledWith('/api/session/events', expect.objectContaining({
+      method: 'GET', signal, headers: { Accept: 'text/event-stream', Authorization: 'Bearer test-session' },
+    }));
+    await expect(api.restartCliSession(signal)).rejects.toMatchObject({
+      status: 502, code: 'cliRestartFailed', reasonCode: 'startTimeout',
+    });
+    expect(fetchImpl).toHaveBeenCalledWith('/api/cli-update/restart', expect.objectContaining({
+      method: 'POST', signal, headers: expect.objectContaining({ Authorization: 'Bearer test-session' }),
+    }));
   });
 
   it('parses pasted loopback URLs or raw tokens and rejects invalid strings', () => {
@@ -81,6 +117,34 @@ describe('session token extraction and 401 recovery', () => {
     await expect(client.getSources()).rejects.toMatchObject({ status: 503, code: 'sessionShuttingDown' });
     await expect(client.getBootstrap()).rejects.toBeInstanceOf(ApiClientError);
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([200, 401])('starts presence on reload without waiting for bootstrap (events %i)', async status => {
+    sessionStorage.setItem('aw.ui.sessionToken', 'reload-session');
+    const events = vi.fn(() => status === 200
+      ? new Response(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } })
+      : jsonResponse(401, { code: 'unauthorized' }));
+    const fetchMock = vi.fn<typeof fetch>(async path => {
+      if (path === '/api/session/events') return events();
+      if (status === 401) return new Promise<Response>(() => {});
+      return jsonResponse(409, { code: 'cliUpgradeInProgress' });
+    });
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await act(async () => { render(<App />); });
+      expect(fetchMock).toHaveBeenCalledWith('/api/bootstrap', expect.anything());
+      expect(fetchMock).toHaveBeenCalledWith('/api/session/events', expect.objectContaining({
+        method: 'GET', headers: { Accept: 'text/event-stream', Authorization: 'Bearer reload-session' },
+      }));
+      expect(getSessionToken()).toBe(status === 200 ? 'reload-session' : null);
+      expect(events).toHaveBeenCalledOnce();
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(events).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it('clears stale sessionStorage token on 401 and recovers when user pastes a fresh URL', async () => {
