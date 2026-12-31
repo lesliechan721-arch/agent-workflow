@@ -1,12 +1,12 @@
 .banner {
   margin-bottom: 0;
-  flex-wrap: nowrap;
   gap: 8px;
 }
 
 .view {
   display: flex;
   align-items: center;
+  flex: 1 1 260px;
   min-height: 30px;
   gap: 8px;
   min-width: 0;
@@ -45,7 +45,7 @@
 }
 
 .details dt { color: var(--muted); flex: none; }
-.details dd { margin: 0; text-align: right; }
+.details dd { min-width: 0; margin: 0; text-align: right; }
 .details code, .command code { font-family: var(--font-mono); }
 .newVersion { color: var(--accent); font-weight: 600; }
 
@@ -79,6 +79,5 @@
 .command span { width: 100%; color: var(--muted); }
 
 @media (max-width: 600px) {
-  .banner { flex-wrap: wrap; }
   .view { gap: 4px; }
 }

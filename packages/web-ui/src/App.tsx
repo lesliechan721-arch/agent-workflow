@@ -8,6 +8,7 @@ import {
 } from './api/apiClient.ts';
 import {
   clearSessionToken,
+  consumeRestartedVersion,
   initSessionTokenFromLocation,
   saveSessionToken,
 } from './api/sessionToken.ts';
@@ -34,6 +35,7 @@ import { ProfilesView } from './features/profiles/ProfilesView.tsx';
 import { AddProjectModal } from './features/projects/AddProjectModal.tsx';
 import { Sidebar, type NavSection } from './features/sidebar/Sidebar.tsx';
 import { SourcesView } from './features/sources/SourcesView.tsx';
+import { useSessionPresence } from './hooks/useSessionPresence.js';
 import { detectBrowserLocale, getMessages } from './i18n/messages.ts';
 import type {
   ActiveWorkContextRef,
@@ -68,6 +70,11 @@ function createAppControllers(canPersist: () => boolean) {
   };
 }
 
+function isSessionTransitionAbort(err: unknown): boolean {
+  return err instanceof ApiClientError
+    && (err.code === 'commandAborted' || err.code === 'cliUpgradeInProgress' || err.code === 'cliRestartInProgress');
+}
+
 function readNotice(meta: PluginStatusMeta | undefined, label: string, locale: UiLocale) {
   if (meta?.status !== 'failed' && meta?.status !== 'blocked') return null;
   const m = getMessages(locale);
@@ -80,7 +87,7 @@ function readNotice(meta: PluginStatusMeta | undefined, label: string, locale: U
 }
 
 type PendingAppNav =
-  | { kind: 'shutdown' }
+  | { kind: 'cli-restart' }
   | { kind: 'plugin'; route: PluginRoute }
   | { kind: 'nav'; nav: NavSection }
   | { kind: 'user-context' }
@@ -91,13 +98,14 @@ type PendingAppNav =
 export interface AppProps {
   apiClient?: ApiClient;
   initialToken?: string | null;
+  onNavigate?: (url: string) => void;
 }
 
 function workContext(projectRoot: string | null): ActiveWorkContextRef {
   return projectRoot === null ? 'user' : { kind: 'project', projectRoot };
 }
 
-export function App({ apiClient: injectedClient, initialToken }: AppProps = {}): ReactElement {
+export function App({ apiClient: injectedClient, initialToken, onNavigate }: AppProps = {}): ReactElement {
   const initialBootstrapToken = useMemo(() => {
     if (initialToken !== undefined) {
       return { token: initialToken, storageUnavailable: false };
@@ -171,15 +179,16 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [operationBusy, setOperationBusy] = useState(false);
   const [agentsBusy, setAgentsBusy] = useState(false);
   const [quitOpen, setQuitOpen] = useState(false);
-  const [sessionState, setSessionState] = useState<'active' | 'stopping' | 'stopped'>('active');
-  const [toast, setToast] = useState<string | null>(null);
+  const [sessionState, setSessionState] = useState<'starting' | 'active' | 'stopping' | 'stopped'>('starting');
+  const [toast, setToast] = useState<{ message: string } | null>(null);
   const [warningCode, setWarningCode] = useState<string | null>(null);
 
-  const toastTimerRef = useRef<number | null>(null);
   const bootstrapRef = useRef<BootstrapResponse | null>(bootstrap);
   bootstrapRef.current = bootstrap;
   const latestLocaleRef = useRef<UiLocale>(locale);
   latestLocaleRef.current = locale;
+  const abortedReadsRef = useRef({ targets: false, sources: false, plugins: false });
+  const wasCliUpgradeRunningRef = useRef(false);
   const controllers = useRef<ReturnType<typeof createAppControllers> | null>(null);
 
   const activeContextProjectRoot = bootstrap?.activeProjectRoot ?? null;
@@ -214,24 +223,32 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, [locale]);
 
   const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 2800);
+    setToast({ message });
   }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   useEffect(() => {
     // Each effect lifetime owns its controllers, including StrictMode replay.
     const current = createAppControllers(() => Boolean(tokenRef.current && bootstrapRef.current));
     controllers.current = current;
+    // Bootstrap and presence start together once the mount effects have settled.
+    setSessionState('active');
     return () => {
       controllers.current = null;
       for (const controller of Object.values(current)) controller.dispose();
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!bootstrap || initialToken !== undefined) return;
+    const version = consumeRestartedVersion();
+    if (version === bootstrap.cli.version) showToast(m.cliRestarted.replace('{version}', version));
+  }, [bootstrap, initialToken, m, showToast]);
 
   // Load bootstrap when token is present
   const loadBootstrap = useCallback(async (signal?: AbortSignal) => {
@@ -281,6 +298,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     }, {
       signal,
       onSuccess: (receipt) => {
+        abortedReadsRef.current.targets = false;
         setTargets(receipt.result.data.availability ?? []);
         setTargetsStatusMeta({
           status: receipt.result.status,
@@ -289,6 +307,10 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       },
       onError: (err) => {
         if (err instanceof ApiClientError && err.status === 401) return;
+        if (isSessionTransitionAbort(err)) {
+          abortedReadsRef.current.targets = true;
+          return;
+        }
         const code = err instanceof ApiClientError ? err.code : 'requestFailed';
         const msg = code === 'writeInProgress'
           ? getMessages(latestLocaleRef.current).errWriteInProgress
@@ -323,6 +345,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       signal,
       onSuccess: (res) => {
         if (!stillSelected()) return;
+        abortedReadsRef.current.plugins = false;
         result = res;
         setPluginItems(res.list.result.data.items ?? []);
         setPluginStatus(res.status.result.data);
@@ -335,6 +358,10 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       },
       onError: (err) => {
         if (!stillSelected()) return;
+        if (isSessionTransitionAbort(err)) {
+          abortedReadsRef.current.plugins = true;
+          return;
+        }
         setFailedKey(requestContextKey);
         setPluginsLoadError(err instanceof ApiClientError ? err.code : 'requestFailed');
       },
@@ -352,6 +379,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     }, {
       signal,
       onSuccess: (res) => {
+        abortedReadsRef.current.sources = false;
         setCommands(res.commands ?? []);
         fresh = res.result.data.sources ?? [];
         setSources(fresh);
@@ -363,6 +391,10 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       },
       onError: (err) => {
         if (err instanceof ApiClientError && err.status === 401) return;
+        if (isSessionTransitionAbort(err)) {
+          abortedReadsRef.current.sources = true;
+          return;
+        }
         const code = err instanceof ApiClientError ? err.code : 'requestFailed';
         const msg = code === 'writeInProgress'
           ? getMessages(latestLocaleRef.current).errWriteInProgress
@@ -434,13 +466,34 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const hasSavedTargets = targets.some((t) => t.selected);
   const showOnboarding = Boolean(bootstrap && !bootstrap.uiState.onboardingDismissed
     && targetsLoaded && !targetsHasError && !hasSavedTargets);
+  const dirty = configDirty || profilesDirty;
   const cliUpdate = useCliUpdate({
     apiClient, locale, cli: token && sessionState === 'active' ? bootstrap?.cli : undefined,
-    startupReady,
-    idle: !configDirty && !profilesDirty && !configBusy && !profilesBusy && !pendingOp && !startupModalOpen
+    startupReady, dirty, onNavigate,
+    idle: !dirty && !configBusy && !profilesBusy && !pendingOp && !startupModalOpen
       && !syncOpen && !addProjectOpen && !quitOpen && !pendingAppNav && !operationBusy && !agentsBusy
       && !checking && !showOnboarding && sessionState === 'active' && Boolean(token),
   });
+  useSessionPresence(apiClient, Boolean(token && sessionState === 'active' && !cliUpdate.navigating));
+
+  useEffect(() => {
+    const wasRunning = wasCliUpgradeRunningRef.current;
+    wasCliUpgradeRunningRef.current = cliUpdate.running;
+    if (!wasRunning || cliUpdate.running || cliUpdate.restart || sessionState !== 'active' || !bootstrap) return;
+    const pending = abortedReadsRef.current;
+    if (pending.targets) {
+      pending.targets = false;
+      void loadTargets();
+    }
+    if (pending.sources) {
+      pending.sources = false;
+      void loadSources();
+    }
+    if (pending.plugins) {
+      pending.plugins = false;
+      void loadPlugins();
+    }
+  }, [cliUpdate.running, cliUpdate.restart, sessionState, bootstrap, loadTargets, loadSources, loadPlugins]);
   useEffect(() => {
     setWizard('auto');
     setChecking(false);
@@ -570,8 +623,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }
 
   function executeAppNav(action: PendingAppNav): void {
-    if (action.kind === 'shutdown') {
-      void handleConfirmQuit();
+    if (action.kind === 'cli-restart') {
+      void cliUpdate.restartNow?.();
     } else if (action.kind === 'plugin') {
       setRoute(action.route);
       setConfigDirty(false);
@@ -647,14 +700,25 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     }
   }
 
-  function stopConsole(): void {
-    setQuitOpen(false);
+  function handleCliAction(): void {
     cliUpdate.close();
-    if (configDirty || profilesDirty) setPendingAppNav({ kind: 'shutdown' });
+    if (cliUpdate.restartNow) {
+      if (dirty) setPendingAppNav({ kind: 'cli-restart' });
+      else void cliUpdate.restartNow();
+    } else if (dirty) setQuitOpen(true);
     else void handleConfirmQuit();
   }
 
+  function discardDrafts(): void {
+    setConfigDirty(false);
+    setConfigResetKey(k => k + 1);
+    setProfilesDirty(false);
+    setProfilesResetKey(k => k + 1);
+  }
+
   async function handleConfirmQuit(): Promise<void> {
+    setQuitOpen(false);
+    if (dirty) discardDrafts();
     setSessionState('stopping');
     try {
       await apiClient.shutdownSession();
@@ -727,33 +791,43 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     );
   }
 
+  const toastRegion = toast && (
+    <div className="toast-region" aria-live="polite" aria-atomic="true">
+      <div className="toast-msg" role="status">{toast.message}</div>
+    </div>
+  );
+
   if (!bootstrap.uiState.onboardingDismissed && !targetsLoaded && !cliUpdate.restart) {
     return (
       <main className={styles.centerScreen}>
         <div className={styles.centerCard}>
           <p className={styles.centerDesc}>{m.onboardDetecting}</p>
         </div>
+        {toastRegion}
       </main>
     );
   }
 
   if (showOnboarding && !cliUpdate.restart) {
     return (
-      <OnboardingFlow
-        locale={locale}
-        targets={targets}
-        targetsLoading={targetsLoading}
-        recommendedPlugins={effectivePluginItems}
-        apiClient={apiClient}
-        onToggleLocale={() => void handleToggleLocale()}
-        onBusyChange={handleOnboardingBusy}
-        onCompleted={async () => {
-          await handleOnboardingBusy(false);
-          await loadBootstrap();
-          await loadTargets();
-          await loadPlugins();
-        }}
-      />
+      <>
+        <OnboardingFlow
+          locale={locale}
+          targets={targets}
+          targetsLoading={targetsLoading}
+          recommendedPlugins={effectivePluginItems}
+          apiClient={apiClient}
+          onToggleLocale={() => void handleToggleLocale()}
+          onBusyChange={handleOnboardingBusy}
+          onCompleted={async () => {
+            await handleOnboardingBusy(false);
+            await loadBootstrap();
+            await loadTargets();
+            await loadPlugins();
+          }}
+        />
+        {toastRegion}
+      </>
     );
   }
 
@@ -801,7 +875,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
         <main className={styles.canvas}>
           {cliUpdate.showBanner && <div className={styles.topNotice}>
-            <CliUpdateBanner update={cliUpdate} locale={locale} onStop={stopConsole} />
+            <CliUpdateBanner update={cliUpdate} locale={locale} onAction={handleCliAction} />
           </div>}
           {storageUnavailable ? (
             <div className={styles.topNotice}>
@@ -1002,7 +1076,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         }}
       />
 
-      {cliUpdate.open && <CliUpdateModal update={cliUpdate} version={bootstrap.cli.version} locale={locale} onStop={stopConsole} />}
+      {cliUpdate.open && <CliUpdateModal update={cliUpdate} version={bootstrap.cli.version} locale={locale} onAction={handleCliAction} />}
 
       {startupModalOpen && !cliUpdate.open && (
         <StartupAttentionModal pluginDisplayNames={pluginDisplayNames}
@@ -1053,10 +1127,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                 const nav = pendingAppNav;
                 setPendingAppNav(null);
                 if (!nav) return;
-                setConfigDirty(false);
-                setConfigResetKey((k) => k + 1);
-                setProfilesDirty(false);
-                setProfilesResetKey((k) => k + 1);
+                discardDrafts();
                 executeAppNav(nav);
               }}
             >
@@ -1080,20 +1151,17 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
             <button type="button" className="btn btn-quiet" onClick={() => setQuitOpen(false)}>
               {m.cancel}
             </button>
-            <button type="button" className="btn btn-danger" onClick={stopConsole}>
+            <button type="button" className="btn btn-danger" onClick={() => void handleConfirmQuit()}>
               {m.quitConfirmAction}
             </button>
           </>
         }
       >
         <p className="modal-copy">{m.quitConfirmDesc}</p>
+        {dirty && <div className="inline-warn" role="alert">{m.quitDraftWarning}</div>}
       </ModalDialog>
 
-      {toast ? (
-        <div className="toast-region" aria-live="polite" aria-atomic="true">
-          <div className="toast-msg" role="status">{toast}</div>
-        </div>
-      ) : null}
+      {toastRegion}
     </>
   );
 }

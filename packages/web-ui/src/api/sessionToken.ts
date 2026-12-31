@@ -1,10 +1,12 @@
 const STORAGE_KEY = 'aw.ui.sessionToken';
 
 let memoryToken: string | null = null;
+let pendingRestartedVersion: string | null = null;
 let storageUnavailable = false;
 
 export interface TokenBootstrapResult {
   token: string | null;
+  restartedVersion: string | null;
   storageUnavailable: boolean;
 }
 
@@ -40,6 +42,7 @@ function readStoredToken(): string | null {
 
 export function saveSessionToken(token: string): boolean {
   memoryToken = token;
+  pendingRestartedVersion = null;
   try {
     window.sessionStorage.setItem(STORAGE_KEY, token);
     storageUnavailable = false;
@@ -52,6 +55,7 @@ export function saveSessionToken(token: string): boolean {
 
 export function clearSessionToken(): void {
   memoryToken = null;
+  pendingRestartedVersion = null;
   try {
     window.sessionStorage.removeItem(STORAGE_KEY);
   } catch {
@@ -66,18 +70,46 @@ export function getSessionToken(): string | null {
   return stored;
 }
 
+// Renders can be discarded after the hash is stripped. Only a committed
+// bootstrap consumes the notification, and it never survives a page reload.
+export function consumeRestartedVersion(): string | null {
+  const version = pendingRestartedVersion;
+  pendingRestartedVersion = null;
+  return version;
+}
+
 export function initSessionTokenFromLocation(): TokenBootstrapResult {
-  const fromHash = extractTokenFromHash(window.location.hash);
+  const { hash, pathname, search } = window.location;
+  const fromHash = extractTokenFromHash(hash);
+  const restartedVersion = fromHash ? new URLSearchParams(hash.slice(1)).get('restarted') : null;
   if (fromHash) {
     saveSessionToken(fromHash);
-    const cleanUrl = `${window.location.pathname}${window.location.search}`;
+    pendingRestartedVersion = restartedVersion;
+  }
+  if (hash) {
     try {
-      window.history.replaceState(window.history.state, '', cleanUrl);
+      window.history.replaceState(window.history.state, '', pathname + search);
     } catch {
       // Ignore history errors in restricted environments.
     }
-    return { token: fromHash, storageUnavailable };
   }
-  const existing = getSessionToken();
-  return { token: existing, storageUnavailable };
+  return { token: fromHash ?? getSessionToken(), restartedVersion, storageUnavailable };
+}
+
+function isLoopback(hostname: string): boolean {
+  return hostname === '127.0.0.1' || hostname === 'localhost';
+}
+
+export function buildRestartRedirectUrl(rawUrl: string, currentHostname: string, version: string): string | null {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== 'http:' || !isLoopback(url.hostname) || !isLoopback(currentHostname)
+      || url.username || url.password || !version.trim()) return null;
+    const tokens = new URLSearchParams(url.hash.slice(1)).getAll('token');
+    if (tokens.length !== 1 || !/^[\w-]+$/u.test(tokens[0])) return null;
+    url.hostname = currentHostname;
+    return `${url.origin}/#token=${tokens[0]}&restarted=${encodeURIComponent(version)}`;
+  } catch {
+    return null;
+  }
 }

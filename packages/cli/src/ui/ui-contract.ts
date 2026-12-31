@@ -892,10 +892,22 @@ export type CliInstallMethod =
       displayCommand: string;
     };
 
+export type CliRestartFailureCode = 'entryUnavailable' | 'startFailed' | 'startTimeout' | 'versionMismatch';
+
+export type UiCliRestartCapability =
+  | { supported: true }
+  | { supported: false; reason: 'fixedPort' | 'unsupportedInstall' };
+
 export type UiCliUpgradeState =
   | { kind: 'none' }
-  | { kind: 'restart-required'; runningVersion: string; installedVersion: string }
+  | { kind: 'restart-required'; runningVersion: string; installedVersion: string; restartCapability: UiCliRestartCapability }
+  | { kind: 'restart-failed'; runningVersion: string; installedVersion: string; reasonCode: CliRestartFailureCode }
   | { kind: 'uncertain'; runningVersion: string; targetVersion: string };
+
+export interface CliRestartResponse {
+  url: string;
+  version: string;
+}
 
 export interface CliUpdatePreferencesRequest {
   autoUpdate: boolean;
@@ -939,6 +951,7 @@ export interface CliUpdateApplyData {
   dryRun: boolean;
   installMethod: CliInstallMethod;
   restartRequired: boolean;
+  upgradeState?: UiCliUpgradeState;
   confirmation: Confirmation | null;
 }
 

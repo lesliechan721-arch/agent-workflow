@@ -8,8 +8,10 @@
 
 | 模块 | 职责与所有权 |
 | --- | --- |
-| `packages/cli/src/commands/ui.ts` | 解析 `aw ui` 参数（`--port`、`--cwd`、`--no-open`）、拦截非 TTY/CI（退出码 `3`）与 `--json`（退出码 `2`），并处理浏览器打开失败降级打印 |
-| `packages/cli/src/ui/server.ts` | 基于 `node:http` 监听 `127.0.0.1`、执行 Host/Origin/Bearer 鉴权、托管 `packages/cli/dist/web/` 静态资源与严格 CSP、维护单飞写护栏与 3 步优雅停服；对下列写操作按 `Accept: application/x-ndjson` 流式转发进度帧与终态 `result`/`error` 帧（前端断连仅停止响应发送，不强杀在途写子进程并保持写锁直到子进程自然退出） |
+| `packages/cli/src/commands/ui.ts` | 解析 `aw ui` 参数（`--port`、`--cwd`、`--no-open`）、拦截非 TTY/CI（退出码 `3`）与 `--json`（退出码 `2`）、处理浏览器打开失败降级打印、按交互模式挂载终端快捷键，并在 `AW_UI_HANDOFF=1` 交接启动时经 IPC 上报 `ready` 并在收到 `activate` 后接管终端 |
+| `packages/cli/src/ui/server.ts` | 基于 `node:http` 监听 `127.0.0.1`、执行 Host/Origin/Bearer 鉴权、托管 `packages/cli/dist/web/` 静态资源与严格 CSP、维护单飞写护栏、SSE 保活流（`GET /api/session/events`）与关页宽限期自动停服、CLI 重启交接状态机（`POST /api/cli-update/restart`）与 3 步优雅停服；对下列写操作按 `Accept: application/x-ndjson` 流式转发进度帧与终态 `result`/`error` 帧（前端断连仅停止响应发送，不强杀在途写子进程并保持写锁直到子进程自然退出） |
+| `packages/cli/src/ui/cli-restart.ts` | 独占 CLI 升级后新版入口安全解析（`resolveRestartTarget`）、父子私有 IPC 握手解析（`aw.ui.handoff.v1`）、新版子进程重叠拉起与 15 秒超时/失败回收，以及父进程信号转发与退出码等待 |
+| `packages/cli/src/ui/terminal-keys.ts` | 独占交互式 TTY raw-mode 单键监听（`o`/`O` 500ms 防抖重开、`\x03` 映射 `SIGINT`）与幂等 `detach()`，保证任意时刻至多一个进程读取 `stdin` |
 | `packages/cli/src/ui/suggestions-cache.ts` | 每个 UI Server 持有一个 `SuggestionsSessionCache`，仅在内存中按规范化键合并插件与方案推荐请求。有效期 120 秒，按最近最少使用顺序保留最多 128 条。单个等待方取消只释放自身，最后一个离开、停服或 CLI 升级中止只读请求时才取消共享子进程。业务写请求结束时（含失败，不含界面偏好）递增 `writeEpoch` 并清空缓存，旧请求不能回写或供新请求复用。缓存不落盘 |
 | `packages/cli/src/ui/cli-runner.ts` | 使用 `spawn(..., { detached: true, shell: false, windowsHide: true })` 流式收集子进程输出（合计上限 32 MiB）、提供 `runJsonStream` 边读取 `stderr` 边解析带 `protocol: 'aw.progress.v1'` 的 JSONL 进度帧（忽略非协议杂音，保持 `stdout` 仅收唯一 JSON 回执）、透传 `cwd`/stdin/`AbortSignal`，并在全平台隔离终端进程组信号（Windows 结合既有 Job helper 回收进程树） |
 | `packages/cli/src/ui/cli-routes.ts` | 将精确 `(method, path)` 读写白名单映射为单次 CLI 命令，涵盖插件生命周期、配置、目标、来源、配置方案（只读 `GET /api/profiles{,/:id}`、`POST /api/profiles/:id/{validate,config-view,suggestions,prune/preview,update/preview,apply/preview}` 与写入 `POST /api/profiles`、`POST /api/profiles/:id/{copy,prune,update,apply}`、`PUT /api/profiles/:id`、`DELETE /api/profiles/:id`）、Agent 配置恢复及独立共享命令包同步（`POST /api/commands/:source/:name/sync{,/preview}`） |
@@ -27,12 +29,12 @@
 - Agent 配置恢复使用只读 `POST /api/targets/host-config/recover/preview` 与单飞写入 `POST /api/targets/host-config/recover`。后者通过 NDJSON 转发备份、同步和核验进度，单次 CLI 调用在同一写锁内完成移出与定向同步。
 - 插件配置使用 `POST /api/plugins/:source/:name/config`（支持多层 `layers`）、同路径下的 `/purge`、`/apply` 和 `/reset`。补丁和清理均可追加 `/preview`，清理会删除该插件全部本机配置及密钥。
 - 配置方案切换、清理与更新/编辑当前激活方案和独立共享命令包同步使用上表中的方案应用、清理、更新、编辑与同步路由。
-- CLI 升级使用 `POST /api/cli-update/execute`，要求 NDJSON 响应。服务端调用 `aw self update apply --yes --progress-jsonl --json`，自动升级请求带 `trigger: 'auto'`，对应 CLI 的 `--auto`。检查和偏好使用普通 JSON，分别由 `GET /api/cli-update` 和 `PUT /api/cli-update/preferences` 调用 `aw self update check` 和 `aw self update config`。
+- CLI 升级使用 `POST /api/cli-update/execute`，要求 NDJSON 响应。服务端调用 `aw self update apply --yes --progress-jsonl --json`，自动升级请求带 `trigger: 'auto'`，对应 CLI 的 `--auto`，并在结果回执中注入服务端权威 `upgradeState`（含 `restartCapability`）。检查和偏好使用普通 JSON，分别由 `GET /api/cli-update` 和 `PUT /api/cli-update/preferences` 调用 `aw self update check` 和 `aw self update config`。重叠重启交接由 `POST /api/cli-update/restart` 处理。
 
 ## 2. 安全边界、会话密钥与并发控制
 
 - **监听与会话密钥**：服务仅绑定 `127.0.0.1`。每次启动在进程内存中生成 32 字节随机 `base64url` `sessionToken`（不落盘，进程退出即失效）。仅在传入 `--no-open` 或系统浏览器自动打开失败时，终端输出含 `#token=<sessionToken>` 的临时访问地址。
-- **前端密钥隔离与过期恢复**：前端首载从 `location.hash` 提取 `#token=` 写入当前标签同源 `sessionStorage`（按 `scheme + host + port` 隔离，F5 刷新保留、关闭标签销毁），随即通过 `history.replaceState` 清除地址栏 fragment。缺少密钥或复用固定端口遇 `401` 时，自动清除陈旧 token 并提示从终端重新打开或粘贴最新地址。
+- **前端密钥隔离与过期恢复**：前端首载从 `location.hash` 同步提取 `#token=` 与可选 `#restarted=`，将密钥写入当前标签同源 `sessionStorage`（按 `scheme + host + port` 隔离，F5 刷新保留、关闭标签销毁），随即通过 `history.replaceState` 清除地址栏全部 fragment。缺少密钥或复用固定端口遇 `401` 时，自动清除陈旧 token 并提示从终端重新打开或粘贴最新地址。
 - **HTTP 请求与响应防护**：所有 `/api/*` 路由强制校验单一 `Host`（仅 `127.0.0.1:<port>` 或 `localhost:<port>`）、可选精确 `Origin`（`http://127.0.0.1:<port>` 或 `http://localhost:<port>`）及经 `crypto.timingSafeEqual` 校验的 `Authorization: Bearer <sessionToken>`，不符返回 `401` 或 `403`。全部响应附 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；静态资源附严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`），禁止外网资源与内联脚本/样式。
 - **单飞写护栏与无状态确认**：进程内只允许 1 个在途写请求，并发写请求直接返回 `409 writeInProgress`；跨进程互斥继续由 CLI 的唯一 `AW_HOME` 写锁保证。生命周期与插件源变更固定走「无状态 `--dry-run` 预检 → 确认 → 真实执行」，后端不缓存确认票据；真实执行由 CLI 在锁内按实盘证据重验，现场漂移时原样透传 `blocked`/`stale` 诊断。
 - **Agent 配置文件定位**。预览、执行与打开所在文件夹共用同一定位规则。前端只用诊断 `subject` 指定的 Agent、全局或当前项目范围，以及 `detail.path` 识别文件。服务端按 Agent 和范围推导白名单路径，前端始终传 `expectedPath` 作一致性断言，失配即拒绝。当前项目必须传 `context: 'project'` 和经验证可用的 `projectRoot`。在已选项目中处理全局文件也传这两个字段，确保 Pi 相对配置路径与诊断同根。纯全局传 `context: 'user'`，不传项目根。
@@ -42,17 +44,22 @@
 
 `server.ts` 独占进程内维护状态。偏好写入和升级执行都走单飞写护栏。升级由空闲进入 `running` 后，服务端中止并等待在途只读请求及其子进程退出，再启动升级。期间除停服外的新 API 请求返回 `409 cliUpgradeInProgress`。为允许包管理器替换 Windows Job helper，升级子进程绕过该 helper，强停时用 `taskkill.exe /PID <pid> /T /F` 回收进程树。
 
-升级回执确认已安装新版时进入 `completed`。若检查发现磁盘版本与服务端启动版本不同，也进入该状态。部分完成或升级进程启动后缺少可信结果时进入 `uncertain`。两种状态均拒绝后续业务写入（`409 cliRestartRequired`），保留只读核对和停服。`GET /api/bootstrap` 通过 `cli.upgradeState` 暴露 `restart-required` 或 `uncertain`。此时 `GET /api/cli-update` 使用进程内记录及本机信息，不依赖外部网络或新版 CLI。空闲时公开状态为 `none`。
+升级回执确认已安装新版时进入 `completed`。若检查发现磁盘版本与服务端启动版本不同，也进入该状态。部分完成或升级进程启动后缺少可信结果时进入 `uncertain`。`completed` 下依据是否随机端口与是否可升级全局安装计算 `restartCapability`（`supported: true` 或 `fixedPort` / `unsupportedInstall`）。发起 `POST /api/cli-update/restart` 时状态迁至 `restarting`（拦截其余新请求返回 `409 cliRestartInProgress`，停服或信号到达立即回收重启中的子进程），服务端经 `resolveRestartTarget` 校验全局包根、`package.json` 身份/严苛 SemVer 与 `bin.aw` 普通文件边界后，在同进程组经 Node 私有 IPC 通道（`aw.ui.handoff.v1`，不写入 argv/env/磁盘）拉起新版并等待 `ready`。校验通过并完成 `200 { url, version }` 响应刷盘后，状态不可逆迁至 `handed-off`（拒绝新请求返回 `503 sessionShuttingDown`），关闭旧 HTTP 监听与旧保活流并向子进程发送 `activate`；旧父进程释放 `stdin` raw mode 并静默等待新版退出码，同时转发 `SIGTERM`。若入口不可用、启动失败、15 秒超时或版本不符（`entryUnavailable` / `startFailed` / `startTimeout` / `versionMismatch`），服务端立即回收失控子进程、恢复父进程终端监听并将状态置为 `restart-failed`，返回 `502 { code: 'cliRestartFailed', reasonCode }` 同时保持旧 HTTP 服务在线。`completed`、`restart-failed` 与 `uncertain` 均拒绝后续业务写入（`409 cliRestartRequired`），保留只读核对和停服；`GET /api/bootstrap` 通过 `cli.upgradeState` 暴露对应状态，此时 `GET /api/cli-update` 使用进程内记录及本机信息，不依赖外部网络或新版 CLI。空闲时公开状态为 `none`。
 
-## 3. 进程组隔离与 3 步优雅停服
+## 3. 进程组隔离、会话保活与 3 步优雅停服
 
-所有由 `cli-runner.ts` 启动的 `aw` 子进程在全平台启用独立进程组隔离（`detached: true`），防止用户在终端按首次 `Ctrl-C` 时将 `SIGINT` 直接透传至在途写子进程。收到 `POST /api/session/shutdown` 或首次 `SIGINT`/`SIGTERM` 时严格按序执行：
+所有由 `cli-runner.ts` 启动的 `aw` 子进程在全平台启用独立进程组隔离（`detached: true`），防止用户在终端按首次 `Ctrl-C` 时将 `SIGINT` 直接透传至在途写子进程。
 
-1. 同步标记停服状态，立即以 `503 sessionShuttingDown` 拒绝所有新的 `/api/*` 请求（`POST /api/session/shutdown` 幂等返回当前等待状态）。
-2. 主动终止全部在途只读子进程组。
+- **SSE 会话保活与关页自动停服**：前端鉴权就绪后通过 `fetch` 建立带 `Authorization: Bearer` 请求头的 `GET /api/session/events`（`text/event-stream`）长连接（由 `server.ts` 在鉴权后、通用 `guard()` 与 `trackRead()` 之前处理，不受升级锁或 `readers.abort()` 影响；前端断线按指数退避重试，遇 `401`/`403`/`503` 或导航交接停止重连）。默认自动打开模式（非 `--no-open`）下，仅在曾有至少 1 个已鉴权页面连入且全部连接断开后启动 20 秒宽限期计时器；宽限期内新连入或终端按 `o` 均取消/重置计时器，`restarting` 与 `handed-off` 态绝不触发旧服务自动退出；宽限期满后打印 `AW web console stopped (no active browser tabs).` 并走下方 3 步优雅停服，等待在途写操作自然完成释放锁后以退出码 `0` 退出。显式 `--no-open` 与首次连入前禁用关页自动退出。
+- **终端 `o` 重开与 raw mode 单一持有者**：交互式 TTY（非 `--no-open`、非 CI）启动后挂载 `terminal-keys.ts`，按 `o`/`O`（500ms 防抖）重置宽限期并用内存地址重开浏览器（不打印 `#token=`，仅唤起失败回退打印临时地址）；按 `\x03` 触发 `SIGINT` 优雅停服（再次按强停返回 `130`）。启动新版子进程前旧进程必须先 `detach()` 恢复 raw mode 并暂停 `stdin`；重启失败时恢复挂载，交接成功后由新版收到 `activate` 后再挂载并输出重启提示。
+
+收到 `POST /api/session/shutdown`、关页宽限期到期或首次 `SIGINT`/`SIGTERM` 时严格按序执行：
+
+1. 同步标记停服状态，立即以 `503 sessionShuttingDown` 拒绝所有新的 `/api/*` 请求（`POST /api/session/shutdown` 幂等返回当前等待状态）并立即结束全部保活流与计时器。
+2. 主动终止全部在途只读子进程组（若正处于 `restarting`，同步回收重启中的新版子进程）。
 3. 等待当前唯一在途写子进程（如有）自然完成并释放 `AW_HOME` 写锁，随后关闭 HTTP 服务并以退出码 `0` 退出。
 
-等待期间若收到第二次 `SIGINT`/`SIGTERM`，立即强制终止全部在途子进程组并按信号返回 `130` 或 `143`。
+等待期间若收到第二次 `SIGINT`/`SIGTERM`，立即强制终止全部在途子进程组并按信号返回 `130` 或 `143`。交接进入 `handed-off` 后，旧父进程忽略共享进程组 `SIGINT`（由前台新版直接处理），向新版转发 `SIGTERM`，并在新版退出后返回其退出码。
 
 ## 4. 弱状态与项目历史复核
 
@@ -77,10 +84,10 @@
 
 ### CLI 版本与升级
 
-- **提醒与检查**。侧栏左下角版本按钮将终端图标与 `bootstrap.cli.version` 保持在单行，长版本号省略。右侧仅用 6px 纯色圆点指示状态，有新版或升级中为森林青，需重启或升级结果未确认为琥珀色，其余无圆点。完整版本与状态由 `title` 和 `aria-label` 提供。`useCliUpdate` 在启动信息就绪后独立检查 CLI 更新。新版本轻横幅位于主画布顶部，本次会话可关闭，侧栏入口保留。两个入口均打开独立弹窗。正式版跟随 `latest`，预发布版取 `beta` 与 `latest` 中较高者。检查失败只在弹窗展示本地化提示，可重新检查，也可修改自动升级偏好。默认关闭的偏好由 CLI 持锁写入 `$AW_HOME/cli-update-config.json`。
+- **提醒与检查**。侧栏品牌行仅保留 `AW` 标志；底栏分为紧凑两层——上行左放 CLI 版本按钮（终端图标与 `v<version>` 单行省略，右侧仅用 6px 纯色圆点指示状态：有新版或升级中为森林青，需重启、重启失败或升级结果未确认为琥珀色，完整版本与状态由 `title` 和 `aria-label` 提供）右放语言切换（`EN` / `中文`），下行独立放置全宽显性「退出控制台 / Quit console」按钮（常态浅底柔和红调细描边、图标与文字，悬停加深警示态）。`useCliUpdate` 在启动信息就绪后独立检查 CLI 更新。新版本轻横幅位于主画布顶部，本次会话可关闭，侧栏入口保留。两个入口均打开独立弹窗。正式版跟随 `latest`，预发布版取 `beta` 与 `latest` 中较高者。检查失败只在弹窗展示本地化提示，可重新检查，也可修改自动升级偏好。默认关闭的偏好由 CLI 持锁写入 `$AW_HOME/cli-update-config.json`。
 - **自动升级**。只有启动检查成功、原偏好已开启、有新目标版本、安装方式允许升级且无需重启时，才考虑自动安装。待启动读取就绪，派发前再次核对页面空闲。配置和方案均无草稿或在途操作，没有待确认操作、启动提醒、同步、添加项目、退出、离开确认、CLI 升级或其他已打开的弹窗，也没有进行中的写操作。忙时跳过，关闭弹窗、重查或切换开关均不补发。当前页面历史记录只保存横幅关闭标记和已尝试版本，刷新后同一目标仍至多自动尝试一次。写冲突或普通失败退回更新提醒。
 - **执行与恢复**。可升级的全局安装提供「立即升级」。弹窗在执行期间不可关闭，`OperationProgressView` 依次显示检查环境、安装 CLI 更新和核对结果的进度。源码工作区提示拉取重建，临时安装或无法确认安全覆盖的位置提示原因并提供可复制的 `installMethod.displayCommand`。断流时提示刷新核对，仅重查状态，不重放写入。
-- **重启与停服**。刷新页面后直接从 `bootstrap.cli.upgradeState` 恢复横幅与弹窗内容。`restart-required` 展示已安装版本并提示重启生效。`uncertain` 明示结果未确认，提示停服后核对版本或手动复装，保留可用恢复命令，空目标版本显示「未确认」。两者都保留当前页面。「停止当前控制台」遇未保存的插件配置或配置方案时先走离开确认，放弃修改后才调用 `POST /api/session/shutdown`。
+- **重启与停服**。刷新页面后直接从 `bootstrap.cli.upgradeState` 恢复横幅与弹窗内容。随机端口且可升级全局安装在本次升级完成且无未保存配置或方案草稿时，自动进入不可关闭的重启过渡态并调用 `POST /api/cli-update/restart`，校验回环地址与 token 后保留当前主机名（`127.0.0.1` 或 `localhost`）以 `window.location.replace` 原地刷新并携带 `&restarted=<version>`，落入新版且 `bootstrap.cli.version` 一致时清除 hash 并弹出一次性更新成功轻提示。存在未保存草稿或由外部升级检测进入 `restart-required` 时绝不自动跳转，提供「立即重启并刷新」（有草稿先走单层放弃草稿确认）或固定端口/不支持安装下的「停止当前控制台」。`restart-failed` 与 `uncertain` 保留当前页面在线，展示本地化失败或未确认提示、可复制的手动恢复命令与「停止当前控制台」。点击侧栏「退出控制台」打开单层退出确认弹窗，存在未保存配置或方案草稿时在同一弹窗内直接合并草稿丢失警告，确认一次即清除草稿并调用 `POST /api/session/shutdown`；从升级横幅/弹窗点击「停止当前控制台」无草稿直接停服，有草稿复用同一单层退出确认弹窗。
 
 ### 插件与 Agent 管理
 

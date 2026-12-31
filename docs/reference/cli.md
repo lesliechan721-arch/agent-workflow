@@ -6,7 +6,7 @@
 
 日常管理按对象分组：`plugin`、`config`、`source`、`target`、`proxy`、`cache`、`command`、`self` 与本地控制台入口 `ui`。作者操作统一在 `dev plugin/catalog/skill/source/review/eval` 下。裸 `aw` 无论是否处于交互终端均输出命令帮助并退出 0；`aw --json` 输出 Schema v2 JSON 帮助载荷并退出 0；`--help` 与 `--version` 优先返回明确请求的结果。
 
-`aw ui [--port <1024..65535>] [--cwd <dir>] [--no-open]` 启动仅监听 `127.0.0.1` 的本机 Web 控制台（省略 `--port` 时自动分配随机空闲端口；与 `command run` 同属非单次 `CommandResult v2` 透传/长会话入口）。在交互式 TTY 且非 CI 环境下自动通过按 OS 无 shell 启动器打开系统浏览器（打开成功时不回显临时 token，失败时自动降级打印带 `#token=` 的本机访问地址）；`--no-open` 直接打印带 `#token=` 的临时地址供无头或 SSH 场景手动打开。非 TTY 或 CI 环境下未传 `--no-open` 返回退出码 `3`；传入 `--json`、非法 `--port` 或无效 `--cwd` 返回退出码 `2`；端口被占用返回退出码 `1`。控制台安全边界、会话凭据与 3 步优雅停服见[本地 Web 控制台架构](../maintainers/architecture/web-ui.md)。
+`aw ui [--port <1024..65535>] [--cwd <dir>] [--no-open]` 启动仅监听 `127.0.0.1` 的本机 Web 控制台（省略 `--port` 时自动分配随机空闲端口；与 `command run` 同属非单次 `CommandResult v2` 透传/长会话入口）。在交互式 TTY 且非 CI 环境下自动通过按 OS 无 shell 启动器打开系统浏览器（打开成功时不回显临时 token，支持在终端按 `o`/`O` 重开浏览器与 `Ctrl-C` 优雅停服，浏览器唤起失败时自动降级打印带 `#token=` 的本机访问地址），并在最后一个已鉴权浏览器标签页断开约 20 秒后自动优雅停服（仍等待在途写子进程自然完成并释放 `AW_HOME` 写锁）。`--no-open` 直接打印带 `#token=` 的临时地址供无头或 SSH 场景手动打开，同时关闭关页自动退出与终端快捷键监听。默认随机端口的全局安装在控制台内升级 CLI 后，可经私有 IPC（`aw.ui.handoff.v1`）平滑拉起新版服务并原地刷新当前标签页，保持前台终端会话与按键接管；显式 `--port` 保持停止后手动重启提示。非 TTY 或 CI 环境下未传 `--no-open` 返回退出码 `3`；传入 `--json`、非法 `--port` 或无效 `--cwd` 返回退出码 `2`；端口被占用返回退出码 `1`。控制台安全边界、会话密钥、保活与 3 步优雅停服见[本地 Web 控制台架构](../maintainers/architecture/web-ui.md)。
 
 除 `self update apply` 可在交互终端确认升级外，普通 CLI 不弹出确认或询问密码。参数不完整时返回错误。其余 stdin 使用限于显式 `--url-stdin`、`--value-stdin`、`--profile-draft-stdin` 或子程序透传。插件敏感配置只通过 `--value-stdin` 输入（单键 `config set` 读取 UTF-8 到 EOF 不 trim；批量 `config patch` 读取 UTF-8 JSON 补丁对象）。原始配置、路径和插件内容不翻译。
 

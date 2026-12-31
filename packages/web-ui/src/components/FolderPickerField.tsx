@@ -19,6 +19,7 @@ export function folderError(code: string, locale: UiLocale): string {
   const m = getMessages(locale);
   switch (code) {
     case 'cliRestartRequired':
+    case 'cliRestartInProgress':
     case 'cliUpgradeInProgress':
       return m[code];
     case 'pickerInProgress':
