@@ -38,7 +38,7 @@ node scripts/init-skill.mjs <new-directory> --description "说明该技能处理
 | 触发边界、调用属性、description | 调用与触发（`references/skill-invocation.md`） |
 | 漏触发、误触发或触发对照实验 | 触发诊断（`references/trigger-development.md`） |
 | 多 Skill 边界、工作流交接、公开面与重构 | 组合与架构（`references/skill-composition.md`） |
-| 随包脚本设计与正文调用说明 | 脚本设计（`references/script-authoring.md`） |
+| 随包脚本、自定义 CLI 设计与正文调用说明 | 脚本设计（`references/script-authoring.md`） |
 | Eval 用例、fixture 与断言 | Eval 设计（`references/eval-design.md`） |
 | 基线 vs 候选的受控消融验收 | 消融协议（`references/ablation-protocol.md`）与 Skill 接受标准（`references/ablation-acceptance.md`） |
 
