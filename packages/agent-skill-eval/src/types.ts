@@ -31,6 +31,7 @@ export interface EvalSessionRuntimeCapabilities {
   readonly discoveredSkills?: readonly string[];
   readonly exposedTools?: readonly string[];
   readonly model: string | null;
+  readonly observedEffort?: string | null;
 }
 
 export interface EvalSessionRequest {
@@ -204,6 +205,9 @@ export type EvalMaterializeDataV1 =
 
 export interface EvalDriverModelInfo {
   readonly id: string;
+  readonly displayName?: string;
+  readonly description?: string;
+  // Missing means unknown. An empty list means effort selection is unsupported.
   readonly efforts?: readonly string[];
   readonly defaultEffort?: string;
   readonly isDefault?: boolean;
@@ -399,7 +403,7 @@ export interface EvalCaseV1 {
 
 export const EVAL_TIERS = ['fast', 'standard', 'strong', 'frontier'] as const;
 export type EvalTier = (typeof EVAL_TIERS)[number];
-export type TargetResolutionSource = 'cli-target' | 'cli-tier' | 'plan-targets' | 'plan-tier' | 'suite-tier';
+export type TargetResolutionSource = 'cli-profile' | 'cli-target' | 'cli-tier' | 'plan-profile' | 'plan-targets' | 'plan-tier' | 'suite-tier';
 
 export interface EvalSuiteV1 {
   schemaVersion: 'aw.eval-suite.v1';
@@ -453,6 +457,7 @@ export interface EvalRunPlanV1 {
   suite: string | string[];
   filter?: { caseKeys?: readonly string[]; splits?: readonly string[]; tags?: readonly string[] };
   variants: Array<{ id: string; label?: string; subject: SubjectVariantSpec }>;
+  profile?: string;
   targetTier?: EvalTier;
   targets?: Array<(
     | Omit<EvalTarget, 'judge'>
@@ -465,6 +470,15 @@ export interface EvalRunPlanV1 {
   userSimulator?: string | EvalAgentRef;
   grader?: { defaultJudge?: EvalAgentRef | string; allowUnrestrictedJudge?: boolean };
 }
+export type CaseDiscrimination =
+  | 'no_baseline'
+  | 'inconclusive_error_or_unscored'
+  | 'ceiling_both_passed'
+  | 'floor_both_failed'
+  | 'tie_partial_failure'
+  | 'net_gain'
+  | 'regression';
+
 export interface CaseSummaryMetrics {
   plannedCount: number;
   completedCount: number;
@@ -473,6 +487,16 @@ export interface CaseSummaryMetrics {
   validPassRate: number | null;
   baselineIttDelta?: number | null;
   dropGeTwoThirds?: boolean;
+  discrimination?: CaseDiscrimination;
+  targetSkillLoadRate?: number | null;
+  unloadedPassCount?: number | null;
+  highImpactRegression?: boolean;
+  persistentHighImpactFailure?: boolean;
+  persistsInBaseline?: boolean;
+  highImpactFailureKind?: 'behavioral_fail' | 'error_or_unscored' | 'mixed';
+  medianDurationDeltaPct?: number | null;
+  medianToolCalls?: number | null;
+  medianToolCallsDeltaPct?: number | null;
 }
 
 export type CompareBreakdownDimension = 'suite' | 'tag' | 'explicitSkill';
@@ -502,7 +526,20 @@ export interface EvalModelPricingRate {
   readonly outputPerMillionUsd: number;
   readonly thinkingPerMillionUsd?: number;
 }
+export interface EvalConfigProfileTargetV1 {
+  readonly ref: string;
+  readonly judge?: string;
+}
+
+export interface EvalConfigProfileV1 {
+  readonly label?: string;
+  readonly targets: readonly EvalConfigProfileTargetV1[];
+  readonly defaultJudge?: string;
+  readonly userSimulator?: string;
+}
+
 export interface EvalUserConfigV1 {
+  readonly profiles?: Readonly<Record<string, EvalConfigProfileV1>>;
   readonly pricingOverrides?: Readonly<Record<string, EvalModelPricingRate>>;
   readonly schemaVersion: 'aw.eval-config.v1';
   readonly defaultJudge?: string | EvalConfiguredAgentRef;
@@ -563,6 +600,7 @@ export interface EvalWarning {
     | 'broadCommandBanMayBlockReadOnlyShell'
     | 'effortUnset'
     | 'pricingFetchFailed'
+    | 'targetJudgeOverridesCleared'
     | 'targetTierMismatch'
     | 'stopPolicyMayCauseUnscored'
     | 'applicableVariantsEmptyMatch'
@@ -586,6 +624,7 @@ export interface EvalWarning {
   readonly severity: 'warn' | 'blocking';
   readonly scope: 'suite' | 'plan' | 'target' | 'judge' | 'userSimulator' | 'compare';
   readonly ref?: string;
+  readonly caseKey?: string;
   readonly message: string;
 }
 
@@ -691,6 +730,7 @@ export interface EvalDryRunReportV1 {
     readonly requiresReadonlyAgent: boolean;
     readonly blocked: boolean;
     readonly credentialExposureRisk: boolean;
+    readonly requiresExplicitOptIn?: 'allowUnrestrictedJudge';
   }>;
   readonly warnings: readonly EvalWarning[];
   readonly canAutoAuthorizeForExplicitUserRequest: boolean;
@@ -801,4 +841,51 @@ export interface EvalDryRunEstimate {
   readonly billedCostUsdRange: DryRunEstimateRange | null; // 现金实报与 API 等价分列
   readonly pricedInvocationRatio: number; // 0..1
   readonly unpricedModels: readonly string[];
+}
+
+export type ReconcileCellStatus =
+  | 'VERIFIED_CURRENT'
+  | 'NEEDS_REGRADE_ONLY'
+  | 'STALE_NEED_RERUN'
+  | 'UNRUN_GAP';
+
+export interface ReconcileSourceJudgeBinding {
+  readonly kind: 'bound' | 'shortCircuitedOnly' | 'unknown';
+  readonly bindingKey?: string;
+  readonly identity?: EvalJudgeIdentity;
+}
+
+export interface ReconcileResultCounts {
+  readonly passed: number;
+  readonly failed: number;
+  readonly unscoredCount: number;
+  readonly errorCount: number;
+}
+
+export interface ReconcileGradeSource {
+  readonly runDir: string;
+  readonly gradeId: string;
+  readonly scopeKind?: RegradeScope['kind'];
+  readonly attempts: number;
+  readonly judges: readonly ReconcileSourceJudgeBinding[];
+  readonly result: ReconcileResultCounts;
+}
+
+export interface ReconcileRow {
+  readonly caseKey: string;
+  readonly cellId: string;
+  readonly errorCost?: 'high' | 'medium' | 'low';
+  readonly status: ReconcileCellStatus;
+  readonly matchedAttempts: number;
+  readonly regradableAttempts: number;
+  readonly requiredTrials: number;
+  readonly drifted?: readonly ('subject' | 'caseExecution' | 'grading' | 'targetConfig' | 'liveCheck' | 'incompleteRun' | 'insufficientTrials')[];
+  readonly gradeSources?: readonly ReconcileGradeSource[];
+  readonly heterogeneousJudges?: boolean;
+  readonly latestResult?: ReconcileResultCounts;
+}
+
+export interface ReconcileReport {
+  readonly indexedAttempts: number;
+  readonly rows: readonly ReconcileRow[];
 }

@@ -47,7 +47,7 @@ it('accepts a minimal suite through the published bin and exposes the same ident
       'dryRunRegrade',
       'dryRunCompare',
       'compareRuns', 'cleanEvalRuns', 'allocateDefaultRunDir', 'resolveDefaultEvalRunsRoot',
-      'regrade',
+      'regrade', 'reconcileRuns',
       'getDriver',
       'prepareWindowsJobHelper',
       'runProviderProcess',
@@ -138,7 +138,7 @@ it('exposes the standalone CLI version and capabilities via the public bin entry
     const json = spawnSync(process.execPath, [entry, command, '--json'], { encoding: 'utf8' });
     expect(json.status, json.stdout + json.stderr).toBe(0);
     expect(json.stderr).toBe('');
-    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'] });
+    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8'] });
   }
   const helpText = spawnSync(process.execPath, ['dist/bin.js', '--help'], { encoding: 'utf8' });
   expect(helpText.status).toBe(0);
@@ -146,9 +146,18 @@ it('exposes the standalone CLI version and capabilities via the public bin entry
   const helpJson = spawnSync(process.execPath, ['dist/bin.js', '--help', '--json'], { encoding: 'utf8' });
   expect(helpJson.status).toBe(0);
   const overview = JSON.parse(helpJson.stdout);
-  expect(overview.commands).toHaveLength(17);
-  for (const id of ['version', 'status', 'runs clean', 'pricing sync', 'pricing show', 'doctor', 'run', 'regrade', 'compare', 'report'])
-    expect(overview.commands.some((entry: { command: string }) => entry.command === id)).toBe(true);
+  expect(overview.commands.map((item: { command: string }) => item.command)).toEqual([
+    'version', 'cases validate', 'drivers inspect', 'status', 'runs clean', 'pricing sync', 'pricing show', 'doctor',
+    'config show', 'config set-target', 'config set-profile', 'config set-judge', 'config set-default-judge', 'config unset',
+    'run', 'regrade', 'reconcile', 'compare', 'report',
+  ]);
+  const reconcile = spawnSync(process.execPath, [entry, 'reconcile', '--help', '--json'], { encoding: 'utf8' });
+  expect(reconcile.status).toBe(0);
+  expect(JSON.parse(reconcile.stdout).options).toEqual(expect.arrayContaining([
+    expect.objectContaining({ flag: '--run', required: true, repeatable: true }),
+    expect.objectContaining({ flag: '--plan', required: true }),
+    expect.objectContaining({ flag: '--grade', required: false }),
+  ]));
   const compare = spawnSync(process.execPath, [entry, 'compare', '--help', '--json'], { encoding: 'utf8' });
   expect(compare.status).toBe(0);
   const compareDoc = JSON.parse(compare.stdout);

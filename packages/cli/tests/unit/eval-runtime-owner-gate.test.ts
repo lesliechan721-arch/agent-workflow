@@ -71,6 +71,7 @@ const sampleExpectedStubSurface = {
     { command: 'dev.eval.status', name: 'status', passthroughExitCode: true },
     { command: 'dev.eval.pricing', name: 'pricing', passthroughExitCode: true },
     { command: 'dev.eval.runs', name: 'runs', passthroughExitCode: true },
+    { command: 'dev.eval.reconcile', name: 'reconcile', passthroughExitCode: true },
   ],
   evalHelpCommands: [
     'doctor',
@@ -79,6 +80,8 @@ const sampleExpectedStubSurface = {
     'status',
     'pricing sync',
     'pricing show',
+    'config set-profile',
+    'reconcile',
   ],
   evalCommandHelp: {
     doctor: { command: 'doctor', options: ['--agent', '--json', '--probe'] },
@@ -89,8 +92,10 @@ const sampleExpectedStubSurface = {
     pricing: { command: 'pricing', subcommands: ['pricing show', 'pricing sync'] },
     'pricing sync': { command: 'pricing sync', options: ['--json'] },
     'pricing show': { command: 'pricing show', options: ['--json'] },
+    'config set-profile': { command: 'config set-profile', options: ['--config', '--default-judge', '--json', '--label', '--target', '--user-simulator'] },
+    reconcile: { command: 'reconcile', options: ['--config', '--grade', '--json', '--judge', '--no-config', '--plan', '--plan-base-dir', '--profile', '--run', '--strict-isolation', '--suite', '--target', '--tier', '--user-simulator'] },
   },
-  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
+  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8'],
   drivers: [
     {
       driver: 'codex',
@@ -141,7 +146,8 @@ async function writeEvalStubFixture(overrides: {
   const awHelpCommands = overrides.awHelpCommands ?? sampleExpectedStubSurface.awHelpCommands.map(
     ({ command, name, passthroughExitCode }) => ({ command, name, ...(passthroughExitCode ? { passthroughExitCode: true } : {}) }),
   )
-  const awPassthrough = overrides.awPassthrough ?? ['doctor', 'compare', 'status', 'pricing', 'runs']
+  const awPassthrough = overrides.awPassthrough ?? sampleExpectedStubSurface.awHelpCommands
+    .filter(entry => entry.passthroughExitCode).map(entry => entry.name)
   const awEvalCommandHelp = overrides.awEvalCommandHelp ?? sampleExpectedStubSurface.evalCommandHelp
   const awCapabilities = overrides.awCapabilities ?? sampleExpectedStubSurface.evalCapabilities
   const awDrivers = overrides.awDrivers ?? sampleExpectedStubSurface.drivers
@@ -416,10 +422,12 @@ describe('Eval runtime owner gate', () => {
       await expect(assertRunnerSkillBundle(root)).rejects.toThrow(missing)
     }
 
-    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
-      requiredCapabilities: ['aw.skill-eval.v3', ...runnerCapabilities],
-    })
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v10')
+    for (const extra of ['aw.skill-eval.v3', 'aw.skill-eval.v11']) {
+      await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
+        requiredCapabilities: [extra, ...runnerCapabilities],
+      })
+      await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v10')
+    }
 
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
       requiredCapabilities: runnerCapabilities,
@@ -537,7 +545,7 @@ describe('Eval runtime owner gate', () => {
       expected: sampleExpectedStubSurface,
     })).resolves.toMatchObject({
       stubs: ['aw', 'aw-skill-eval'],
-      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
+      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8'],
       driverKeys: ['codex', 'pi', 'acp/copilot'],
       verified: true,
     })
@@ -610,8 +618,14 @@ describe('Eval runtime owner gate', () => {
     [
       'discover-cli-bin',
       'stale aw stub missing forwarded runs',
-      { awPassthrough: ['doctor', 'compare', 'status', 'pricing'] },
+      { awPassthrough: ['doctor', 'compare', 'status', 'pricing', 'reconcile'] },
       /discover-cli-bin\/aw .* dev eval runs --help --json drifted/u,
+    ],
+    [
+      'envelope-cli-bin',
+      'stale aw stub missing forwarded reconcile',
+      { awPassthrough: ['doctor', 'compare', 'status', 'pricing', 'runs'] },
+      /envelope-cli-bin\/aw .* dev eval reconcile --help --json drifted/u,
     ],
     [
       'envelope-cli-bin',

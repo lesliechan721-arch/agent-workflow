@@ -19,7 +19,7 @@ import {
   validateModelOptions,
 } from '../validate.js';
 import { CONFIGURED_ACP_PRESETS } from '../types.js';
-import type { EvalAgentRef, EvalConfiguredAgentRef, EvalUserConfigV1 } from '../types.js';
+import type { EvalAgentRef, EvalConfiguredAgentRef, EvalConfigProfileV1, EvalUserConfigV1 } from '../types.js';
 
 export interface ConfigOptions {
   config?: string;
@@ -115,6 +115,12 @@ function validateConfig(input: unknown): EvalUserConfigV1 {
     schemaVersion: one('aw.eval-config.v1'),
     'defaultJudge?': (v) => (typeof v === 'string' ? string(v) : configured(false)(v)),
     'judges?': dict(configured(true)),
+    'profiles?': dict(shape({
+      'label?': string,
+      targets: list(shape({ ref: string, 'judge?': string }), 1),
+      'defaultJudge?': string,
+      'userSimulator?': string,
+    })),
     'pricingOverrides?': pricingRates,
     'targets?': dict(
       shape({
@@ -138,9 +144,22 @@ function validateConfig(input: unknown): EvalUserConfigV1 {
   unique(names.map((name) => name.toLowerCase()));
   for (const key of Object.keys(config.judges ?? {}))
     ensure(key.trim() && !key.includes(':'), 'judge name');
+  for (const [name, profile] of Object.entries(config.profiles ?? {})) {
+    string(name);
+    unique(profile.targets.map(t => t.ref));
+    for (const { ref } of profile.targets)
+      ensure(Object.hasOwn(config.targets ?? {}, ref), 'profile target reference. Choose an existing target preset.');
+    for (const judge of profileJudges(profile))
+      ensure(Object.hasOwn(config.judges ?? {}, judge), 'profile judge reference. Choose an existing judge preset.');
+  }
   if (typeof config.defaultJudge === 'string')
     ensure(Object.hasOwn(config.judges ?? {}, config.defaultJudge), 'defaultJudge');
   return config;
+}
+
+function profileJudges(profile: EvalConfigProfileV1) {
+  return [profile.defaultJudge, profile.userSimulator, ...profile.targets.map(t => t.judge)]
+    .filter(name => name !== undefined);
 }
 
 export function loadUserConfig(options: ConfigOptions = {}): Promise<UserConfigResult> {
@@ -178,7 +197,7 @@ async function readConfig(options: ConfigOptions, mode: 'read' | 'edit'): Promis
   return { ...location, exists: true, config: parseUserConfig(input) };
 }
 
-function lookup<T>(map: Readonly<Record<string, T>> | undefined, name: string, kind: 'target' | 'judge'): T {
+function lookup<T>(map: Readonly<Record<string, T>> | undefined, name: string, kind: 'target' | 'judge' | 'profile'): T {
   if (!map || !Object.hasOwn(map, name)) {
     const label = /^[A-Za-z0-9._-]{1,64}$/u.test(name) && !sensitiveText.test(name) ? ` "${name}"` : '';
     const hint = map && Object.keys(map).length > 0
@@ -187,6 +206,10 @@ function lookup<T>(map: Readonly<Record<string, T>> | undefined, name: string, k
     throw new EvalError('unknownPreset', `Unknown ${kind} preset${label}. ${hint}`, 2);
   }
   return map[name];
+}
+
+export function resolveProfile(name: string, config?: EvalUserConfigV1) {
+  return lookup(config?.profiles, name, 'profile');
 }
 
 export function resolveTargetPreset(name: string, config?: EvalUserConfigV1) {
@@ -211,9 +234,10 @@ export type ConfigEdit =
       tiers?: string[];
       default?: boolean;
     }
+  | ({ kind: 'set-profile'; name: string } & EvalConfigProfileV1)
   | { kind: 'set-judge'; name: string; agent: string; label?: string; default?: boolean }
   | { kind: 'set-default-judge'; spec: string }
-  | { kind: 'unset'; group: 'target' | 'judge'; name: string }
+  | { kind: 'unset'; group: 'target' | 'judge' | 'profile'; name: string }
   | { kind: 'unset'; group: 'default-judge' };
 
 function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfigV1 {
@@ -223,6 +247,10 @@ function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfi
     if (edit.label !== undefined) ensure(edit.label.trim() && !edit.label.includes('\0'), '--label');
   }
   switch (edit.kind) {
+    case 'set-profile': {
+      const { kind, name, ...profile } = edit;
+      return validateConfig({ ...config, profiles: { ...config.profiles, [name]: profile } });
+    }
     case 'set-target': {
       const target = {
         materializationPlatform: edit.platform,
@@ -252,9 +280,14 @@ function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfi
         if (defaultJudge === undefined) throw new EvalError('unknownPreset', 'No default judge.', 2);
         return validateConfig(rest);
       }
-      const group = edit.group === 'target' ? 'targets' : 'judges';
+      const group = `${edit.group}s` as const;
       const presets: Record<string, unknown> = { ...config[group] };
       lookup(presets, edit.name, edit.group);
+      const referenced = Object.values(config.profiles ?? {}).some(profile =>
+        group === 'targets' ? profile.targets.some(t => t.ref === edit.name)
+          : group === 'judges' && profileJudges(profile).includes(edit.name));
+      if (referenced)
+        throw new EvalError('invalidConfig', 'Preset is referenced by a profile. Update or remove the profile first.', 2);
       if (group === 'judges' && config.defaultJudge === edit.name)
         throw new EvalError(
           'invalidConfig',

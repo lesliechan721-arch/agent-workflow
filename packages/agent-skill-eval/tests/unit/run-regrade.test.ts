@@ -5,6 +5,7 @@ import { expect, expectTypeOf, it, vi } from 'vitest';
 import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import * as processes from '../../src/drivers/process.js';
 import * as judges from '../../src/grader/judge.js';
+import { alignRegrade } from '../../src/grader/index.js';
 import { environmentRedactor } from '../../src/runner/environment.js';
 import { runPlan, regrade, dryRunPlan, dryRunRegrade, loadGrade, terminalTable, type GradedTrial, type RunOptions } from '../../src/index.js';
 import { temp, aw, bin, plan, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
@@ -579,10 +580,13 @@ it('budgets only targeted regrade calls and keeps a six-trial grade distinct fro
   const double = { ...cases[0], checks: [...cases[0].checks, { ...cases[0].checks[0], id: 'second' }] };
   await write(cwd, 'updated.json', { ...suiteDoc, cases: [double, cases[1]] });
   const two = { suite: [path.join(cwd, 'updated.json')], caseKeys: ['demo::q0'] };
-  expect(await dryRunRegrade(root, two)).toMatchObject({
+  const updated = await dryRunRegrade(root, two);
+  expect(updated).toMatchObject({
     completedFrozenTrials: 2, regradeJobCount: 2, estimatedCalls: { maxJudgeCalls: 4 },
+    judges: [{ ref: 'demo::q0/score' }, { ref: 'demo::q0/second', requiresExplicitOptIn: 'allowUnrestrictedJudge' }],
   });
-  expect((await regrade(root, two)).trials).toHaveLength(2);
+  expect(updated.judges[0]).not.toHaveProperty('requiresExplicitOptIn');
+  expect((await regrade(root, { ...two, allowUnrestrictedJudge: true })).trials).toHaveLength(2);
   expect(await calls()).toBe(36);
 });
 
@@ -1096,4 +1100,183 @@ it('freezes both judges, resumes the ungraded side and reports cross-judging unt
   } finally {
     spy.mockRestore();
   }
+});
+
+const permissionCheck = { id: 'score', kind: 'judge-rubric', criterion: 'quality', evidence: ['final-output'] };
+const permissionCase = { id: 'one', prompt: 'go', checks: [permissionCheck] };
+const optIn = { blocked: false, requiresExplicitOptIn: 'allowUnrestrictedJudge', credentialExposureRisk: true };
+const refused = { status: 'error', code: 'judgeSafetyInsufficient' };
+
+async function permissionRun(allowUnrestrictedJudge?: boolean, paired = false) {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const input = fixturePlan(cwd, 'local');
+  const first = { ...input.grader.defaultJudge, driver: 'acp', acpPreset: 'custom' } as const;
+  const second = { ...first, acpCommand: [...first.acpCommand.slice(0, -1), path.join(cwd, 'other')] };
+  const target = input.targets[0];
+  await write(cwd, 'external/s.json', { ...suiteDoc, cases: [permissionCase] });
+  await write(cwd, 'plan.json', {
+    ...input, trials: 1, concurrency: 1, variants: [{ id: 'plain', subject: { kind: 'none' } }],
+    grader: { ...input.grader, allowUnrestrictedJudge: true },
+    ...(paired && { targets: [{ ...target, id: 'a', judge: first }, { ...target, id: 'b', judge: second }] }),
+  });
+  const initial = await runPlan(path.join(cwd, 'plan.json'), root, { noPricingFetch: true, allowUnrestrictedJudge });
+  const prompts = async (name = 'judge') => (await fs.readFile(path.join(cwd, name), 'utf8'))
+    .split('\n').filter(line => line && JSON.parse(line).method === 'session/prompt').length;
+  return { root, cwd, first, second, prompts, initial };
+}
+
+it.each(['judge', 'suite', 'new-check', 'denied-run', 'explicit-false'])('guards frozen judge permission on %s through retry', async kind => {
+  const { root, cwd, second, prompts, initial } = await permissionRun(kind === 'denied-run' ? false : undefined);
+  const check = kind === 'new-check' ? { ...permissionCheck, id: 'new' } : { ...permissionCheck, judge: second };
+  await write(cwd, 'changed.json', { ...suiteDoc, cases: [{ ...permissionCase, checks: [check] }] });
+  const options = kind === 'judge' ? { judge: second } : kind === 'suite' || kind === 'new-check'
+    ? { suite: [path.join(cwd, 'changed.json')] } : kind === 'explicit-false' ? { allowUnrestrictedJudge: false } : {};
+  if (kind === 'denied-run') expect(initial.trials[0].checks).toMatchObject([refused]);
+  const preview = await dryRunRegrade(root, options);
+  expect.soft(preview.judges).toMatchObject([optIn]);
+  expect.soft(preview.canAutoAuthorizeForExplicitUserRequest).toBe(false);
+  expect.soft(preview.blockingReasons).toContain('judgeSafetyInsufficient');
+  const grade = await regrade(root, { ...options, gradeId: 'again' });
+  expect.soft(grade.trials[0].checks).toMatchObject([refused]);
+  const resume = { ...options, resume: 'again', retryErrors: true };
+  expect.soft((await dryRunRegrade(root, resume)).judges).toMatchObject([optIn]);
+  expect.soft((await regrade(root, resume)).trials[0].checks).toMatchObject([refused]);
+  expect.soft(await prompts()).toBe(kind === 'denied-run' ? 0 : 1);
+  if (kind === 'judge' || kind === 'suite') expect.soft(await prompts('other')).toBe(0);
+  await expect.soft(regrade(root, { ...resume, allowUnrestrictedJudge: true })).rejects.toMatchObject({ code: 'resumeConfigMismatch' });
+  expect((await regrade(root, { ...options, gradeId: 'approved', allowUnrestrictedJudge: true })).trials[0].checks[0].status).toBe('pass');
+});
+
+it('applies explicit regrade permission to added and execution-modified cases without bypassing hard blocks', async () => {
+  const { root, cwd, first } = await permissionRun();
+  const added = { ...permissionCase, id: 'added' };
+  const modified = { ...permissionCase, prompt: 'changed' };
+  const suite = [path.join(cwd, 'updated.json')];
+  for (const [c, allowPartial] of [[added, false], [modified, true]] as const) {
+    await write(cwd, 'updated.json', { ...suiteDoc, cases: [c] });
+    const options = { suite, allowPartial };
+    // The preview omits zero-call rows. Check its permission source for those jobs directly.
+    for (const allowUnrestrictedJudge of [undefined, false, true]) {
+      const { jobs, allows, plan } = await alignRegrade(root, { ...options, allowUnrestrictedJudge });
+      const [job] = jobs;
+      expect.soft(allows(job.c.caseKey, permissionCheck.id, plan.cells[0].target), c.id).toBe(allowUnrestrictedJudge === true);
+    }
+    const report = await dryRunRegrade(root, { ...options, allowUnrestrictedJudge: true });
+    expect(report.warnings.map(w => w.code)).toContain(allowPartial ? 'caseExecutionModified' : 'missingFrozenTrial');
+    expect(report.judges).toEqual([]);
+    expect(report.blockingReasons).not.toContain('judgeSafetyInsufficient');
+  }
+  for (const [check, override] of [
+    [permissionCheck, { strictIsolation: true }],
+    [permissionCheck, { judge: { ...first, extraArgs: ['--verbose'] } }],
+    [{ ...permissionCheck, mode: 'readonly-agent' }, {}],
+  ] as const) {
+    await write(cwd, 'updated.json', { ...suiteDoc, cases: [{ ...permissionCase, checks: [check] }, added] });
+    const { judges } = await dryRunRegrade(root, { suite, allowUnrestrictedJudge: true, ...override });
+    expect(judges).toMatchObject([{ blocked: true }]);
+    expect(judges[0]).not.toHaveProperty('requiresExplicitOptIn');
+  }
+});
+
+it('refuses inherited permission when the original grade denied a now-permissive fingerprint', async () => {
+  const { root, prompts, initial } = await permissionRun(false);
+  expect(initial.trials[0].checks).toMatchObject([refused]);
+  const file = path.join(root, 'run.fingerprint.json');
+  const fp = JSON.parse(await fs.readFile(file, 'utf8'));
+  const snapshot = path.join(root, 'grades', fp.gradeId, 'grade.snapshot.json');
+  expect(JSON.parse(await fs.readFile(snapshot, 'utf8')).allowUnrestrictedJudge).toBe(false);
+  await fs.chmod(file, 0o600);
+  await write(root, 'run.fingerprint.json', { ...fp, allowUnrestrictedJudge: true });
+  expect.soft((await dryRunRegrade(root)).judges).toMatchObject([optIn]);
+  expect.soft((await regrade(root, { gradeId: 'again' })).trials[0].checks).toMatchObject([refused]);
+  expect(await prompts()).toBe(0);
+});
+
+it('preserves inherited permission and resume for mixed zero-tool advisory and readonly-agent initial snapshots', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const input = fixturePlan(cwd, 'local');
+  const advisory = { ...input.grader.defaultJudge, driver: 'acp', acpPreset: 'custom' } as const;
+  const readonly = { ...permissionCheck, id: 'readonly', mode: 'readonly-agent' as const, required: false };
+  await write(cwd, 'external/s.json', { ...suiteDoc, cases: [{ ...permissionCase, checks: [permissionCheck, readonly] }] });
+  await write(cwd, 'plan.json', {
+    ...input, trials: 1, concurrency: 1, variants: [{ id: 'plain', subject: { kind: 'none' } }],
+    grader: { defaultJudge: advisory, allowUnrestrictedJudge: true },
+  });
+  const planPath = path.join(cwd, 'plan.json');
+  const initial = await runPlan(planPath, root, { noPricingFetch: true });
+  expect(initial.trials[0].checks).toMatchObject([{ id: 'score', status: 'pass' }, { id: 'readonly', ...refused }]);
+  const snapshotPath = path.join(root, 'grades/v1/grade.snapshot.json');
+  const snap = JSON.parse(await fs.readFile(snapshotPath, 'utf8'));
+  expect(snap).toMatchObject({
+    allowUnrestrictedJudge: false,
+    unrestrictedJudgeAssignments: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+  });
+
+  // Legitimate partial-authorization snapshot must allow resume and unchanged advisory inheritance.
+  expect((await dryRunRegrade(root, { resume: 'v1' })).judges).toEqual([]);
+  expect((await regrade(root, { resume: 'v1' })).trials[0].checks).toMatchObject([
+    { id: 'score', status: 'pass' },
+    { id: 'readonly', ...refused },
+  ]);
+  expect((await runPlan(planPath, undefined, { resume: root, noPricingFetch: true })).trials[0].checks).toMatchObject([
+    { id: 'score', status: 'pass' },
+    { id: 'readonly', ...refused },
+  ]);
+  const preview = await dryRunRegrade(root);
+  expect(preview.judges).toMatchObject([
+    { ref: 'demo::one/score', blocked: false },
+    { ref: 'demo::one/readonly', blocked: true },
+  ]);
+  expect(preview.judges[0]).not.toHaveProperty('requiresExplicitOptIn');
+  expect((await regrade(root, { gradeId: 'v2' })).trials[0].checks).toMatchObject([
+    { id: 'score', status: 'pass' },
+    { id: 'readonly', ...refused },
+  ]);
+
+  // Corrupt initial grade snapshot must fail closed (refuse inheritance without raw SyntaxError).
+  await fs.chmod(snapshotPath, 0o600);
+  await fs.writeFile(snapshotPath, '{corrupt');
+  const corruptPreview = await dryRunRegrade(root);
+  expect(corruptPreview.judges).toMatchObject([
+    { ref: 'demo::one/score', ...optIn },
+    { ref: 'demo::one/readonly', blocked: true },
+  ]);
+});
+
+it('keeps frozen judge permission per target under a uniform override and checks mixed snapshots', async () => {
+  const { root, first, prompts } = await permissionRun(undefined, true);
+  const options = { judge: first };
+  const preview = await dryRunRegrade(root, options);
+  expect.soft(preview.judges).toMatchObject([{ targetId: 'a', blocked: false }, { targetId: 'b', ...optIn }]);
+  expect.soft(preview.judges[0]).not.toHaveProperty('requiresExplicitOptIn');
+  expect.soft(preview.warnings.map(w => w.code)).not.toContain('judgesDifferAcrossTargets');
+  const grade = await regrade(root, { ...options, gradeId: 'mixed' });
+  expect.soft(grade.trials.map(t => t.checks[0])).toMatchObject([{ status: 'pass' }, refused]);
+  const resume = { ...options, resume: 'mixed', retryErrors: true };
+  expect.soft((await dryRunRegrade(root, resume)).judges).toMatchObject([optIn]);
+  expect.soft((await regrade(root, resume)).trials.map(t => t.checks[0])).toMatchObject([{ status: 'pass' }, refused]);
+  expect.soft(await prompts()).toBe(2);
+  await expect.soft(dryRunRegrade(root, { ...resume, allowUnrestrictedJudge: false })).rejects.toMatchObject({ code: 'resumeConfigMismatch' });
+  await expect.soft(regrade(root, { ...resume, allowUnrestrictedJudge: true })).rejects.toMatchObject({ code: 'resumeConfigMismatch' });
+});
+
+it('checks frozen judge permission against only the original endpoint, denying missing and conflicting bindings', async () => {
+  const { root, prompts } = await permissionRun();
+  const pathName = path.join(root, 'run.fingerprint.json');
+  const original = JSON.parse(await fs.readFile(pathName, 'utf8'));
+  expect(original.allowUnrestrictedJudge).toBe(true);
+  expect((await dryRunRegrade(root)).judges[0]).not.toHaveProperty('requiresExplicitOptIn');
+  expect((await regrade(root, { gradeId: 'matching' })).trials[0].checks[0].status).toBe('pass');
+  expect((await regrade(root, { resume: 'matching' })).trials[0].checks[0].status).toBe('pass');
+  const changed = { ...original.judges[0], endpointDigest: digest('previous endpoint') };
+  await fs.chmod(pathName, 0o600);
+  for (const judges of [[], [changed], [...original.judges, changed]]) {
+    await write(root, 'run.fingerprint.json', { ...original, judges });
+    expect.soft((await dryRunRegrade(root)).judges).toMatchObject([optIn]);
+    expect.soft((await regrade(root, { gradeId: 'drift-' + judges.length })).trials[0].checks).toMatchObject([refused]);
+    await expect.soft(regrade(root, { resume: 'matching' })).rejects.toMatchObject({ code: 'resumeConfigMismatch' });
+  }
+  expect(await prompts()).toBe(2);
 });

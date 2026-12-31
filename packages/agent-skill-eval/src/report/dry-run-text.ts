@@ -89,6 +89,9 @@ function impact(report: Preview): string[] {
       case 'compareTrajectoryLeakRisk':
         notes.add('轨迹摘要可能暴露候选来源');
         break;
+      case 'targetJudgeOverridesCleared':
+        notes.add('目标选择已移除或更改原有互评配对，请核对各目标的评判器');
+        break;
       case 'targetTierMismatch': {
         const tier = report.suites.find((s) => s.id === w.ref)?.targetTier;
         notes.add(w.ref + ' 推荐 ' + tier + ' 档，与当前选择不符，可切换档位或继续');
@@ -112,7 +115,9 @@ function impact(report: Preview): string[] {
         if (w.scope === 'userSimulator') notes.add('请移除模拟用户的额外参数');
         break;
       case 'unrestrictedJudgeCredentialRisk':
-        notes.add('非受限评判可能读取临时凭据，请改用受限评判器');
+        notes.add(report.judges.some(j => j.requiresExplicitOptIn)
+          ? '□ 非受限评判可能读取临时凭据，确认后请显式添加 --allow-unrestricted-judge 并重新预演'
+          : '非受限评判可能读取临时凭据，请核对授权范围');
         break;
       case 'readonlyAgentEnforcementRequired':
         notes.add('请换用强制只读文件系统的评判器');
@@ -149,7 +154,7 @@ function impact(report: Preview): string[] {
         notes.add('超过 ' + report.autoAuthorizeLimit + ' 轮免确认上限，请缩小规模或确认预算');
         break;
       case 'judgeSafetyInsufficient':
-        notes.add('评判权限不符合要求，请移除额外参数或换用受限评判器');
+        if (report.judges.some(j => j.blocked)) notes.add('评判权限不符合要求，请移除额外参数或换用受限评判器');
         break;
       case 'allowPartial':
         notes.add('允许部分结果缺失，请确认评分范围');

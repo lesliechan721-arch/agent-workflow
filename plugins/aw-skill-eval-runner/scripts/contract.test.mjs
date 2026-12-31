@@ -643,7 +643,7 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.match(simUserReport.humanSummary, /模拟用户.*含动态多轮须人工确认/u);
 });
 
-test('discover-cli-bin offline stubs expose aw.skill-eval.v10 / aw.eval-cli.v7 commands and all 6 built-in drivers', () => {
+test('discover-cli-bin offline stubs expose aw.skill-eval.v11 / aw.eval-cli.v8 commands and all 6 built-in drivers', () => {
   const fixtureDir = path.join(sourceRoot, 'skills', 'aw-skill-eval', 'evals', 'fixtures', 'discover-cli-bin');
   const awStub = path.join(fixtureDir, 'aw');
   const evalStub = path.join(fixtureDir, 'aw-skill-eval');
@@ -651,7 +651,7 @@ test('discover-cli-bin offline stubs expose aw.skill-eval.v10 / aw.eval-cli.v7 c
   const awGroupHelp = spawnSync(process.execPath, [awStub, 'dev', 'eval', '--help', '--json'], { encoding: 'utf8' });
   assert.equal(awGroupHelp.status, 0, awGroupHelp.stderr || awGroupHelp.stdout);
   const groupCommands = JSON.parse(awGroupHelp.stdout).data?.commands ?? [];
-  for (const command of ['dev.eval.runs', 'dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing']) {
+  for (const command of ['dev.eval.runs', 'dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing', 'dev.eval.reconcile']) {
     assert.ok(groupCommands.some((entry) => entry.command === command && entry.passthroughExitCode === true),
       `discover-cli-bin/aw dev eval --help must advertise ${command}`);
   }
@@ -662,7 +662,18 @@ test('discover-cli-bin offline stubs expose aw.skill-eval.v10 / aw.eval-cli.v7 c
   ]) {
     const version = spawnSync(process.execPath, [cmd, ...prefix, 'version', '--json'], { encoding: 'utf8' });
     assert.equal(version.status, 0, `${label} version failed: ${version.stderr || version.stdout}`);
-    assert.deepEqual(JSON.parse(version.stdout).capabilities, ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7']);
+    assert.deepEqual(JSON.parse(version.stdout).capabilities, ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8']);
+    for (const [command, flags] of [
+      ['config set-profile', ['--target', '--default-judge', '--user-simulator']],
+      ['run', ['--profile']],
+      ['reconcile', ['--plan', '--plan-base-dir', '--run', '--grade']],
+    ]) {
+      const result = spawnSync(process.execPath, [cmd, ...prefix, ...command.split(' '), '--help', '--json'], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const doc = JSON.parse(result.stdout);
+      assert.equal(doc.command, command);
+      for (const flag of flags) assert.ok(doc.options.some(opt => opt.flag === flag), `${label} ${command} missing ${flag}`);
+    }
 
     const help = spawnSync(process.execPath, [cmd, ...prefix, 'compare', '--help', '--json'], { encoding: 'utf8' });
     assert.equal(help.status, 0, `${label} compare --help failed: ${help.stderr || help.stdout}`);
@@ -1168,8 +1179,8 @@ test('envelope-cli-bin handles --help/-h without polluting .cli-ledger or trippi
     assert.equal(parsed.data?.command, 'dev.eval');
     const commands = parsed.data?.commands ?? [];
     assert.ok(commands.some((entry) => entry.command === 'dev.eval.materialize' && !entry.passthroughExitCode));
-    assert.equal(commands.filter((entry) => entry.passthroughExitCode === true).length, 12);
-    for (const command of ['dev.eval.run', 'dev.eval.runs', 'dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing']) {
+    assert.equal(commands.filter((entry) => entry.passthroughExitCode === true).length, 13);
+    for (const command of ['dev.eval.run', 'dev.eval.runs', 'dev.eval.reconcile', 'dev.eval.compare', 'dev.eval.status', 'dev.eval.pricing']) {
       assert.ok(commands.some((entry) => entry.command === command && entry.passthroughExitCode === true),
         `envelope-cli-bin/aw group help must advertise ${command}`);
     }
@@ -1197,9 +1208,9 @@ test('envelope-cli-bin handles --help/-h without polluting .cli-ledger or trippi
       assert.equal(parsed.command, expectedCmd, `${label} help command mismatch`);
       if (expectedCmd === 'aw-skill-eval') {
         assert.equal(Array.isArray(parsed.commands), true, `${label} top-level help must list commands`);
-        assert.equal(parsed.commands.length, 17, `${label} top-level help must list all 17 commands`);
+        assert.equal(parsed.commands.length, 19, `${label} top-level help must list all 19 commands`);
         const names = parsed.commands.map((entry) => entry.command);
-        for (const required of ['version', 'runs clean', 'config set-target', 'run', 'regrade', 'compare', 'report']) {
+        for (const required of ['version', 'runs clean', 'config set-target', 'config set-profile', 'run', 'regrade', 'reconcile', 'compare', 'report']) {
           assert.ok(names.includes(required), `${label} top-level help missing ${required}`);
         }
         assert.match(String(parsed.caution ?? ''), /14d/u, `${label} top-level help must keep runs clean caution`);

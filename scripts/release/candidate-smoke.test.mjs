@@ -154,7 +154,7 @@ test('installed entrypoints require a successful JSON version result matching th
   const writeEngine = (
     root,
     version,
-    { supportsCompare = true, supportsRunsClean = true, helpAsJson = true } = {},
+    { supportsCompare = true, supportsRunsClean = true, supportsReconcile = true, helpAsJson = true } = {},
   ) => fs.writeFile(path.join(root, 'bin.js'), [
     '#!/usr/bin/env node',
     'const argv = process.argv.slice(2);',
@@ -165,17 +165,19 @@ test('installed entrypoints require a successful JSON version result matching th
     '  }',
     '  if (argv[0] === "compare") {',
     `    console.log(JSON.stringify({ command: "compare", options: ${supportsCompare} ? [{ flag: "--cells" }] : [] }));`,
+    '  } else if (argv[0] === "reconcile") {',
+    `    console.log(JSON.stringify({ command: "reconcile", options: ${supportsReconcile} ? [{ flag: "--plan" }, { flag: "--run" }] : [] }));`,
     '  } else if (argv[0] === "runs" && argv[1] === "clean") {',
     `    console.log(JSON.stringify({ command: "runs clean", options: ${supportsRunsClean} ? [{ flag: "--older-than" }] : [] }));`,
     '  } else {',
-    '    const ids = ["cases validate", "drivers inspect", "doctor", "run", "report", "regrade"];',
+    '    const ids = ["cases validate", "drivers inspect", "doctor", "config set-profile", "run", "report", "regrade", "reconcile"];',
     `    if (${supportsRunsClean}) ids.push("runs clean");`,
     `    if (${supportsCompare}) ids.push("compare");`,
     '    console.log(JSON.stringify({ command: "aw-skill-eval", commands: ids.map((command) => ({ command })) }));',
     '  }',
     '} else {',
     `  console.log(JSON.stringify(${JSON.stringify({
-      name: names[1], version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
+      name: names[1], version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8'],
     })}));`,
     '}',
   ].join('\n'));
@@ -199,6 +201,7 @@ test('installed entrypoints require a successful JSON version result matching th
     '  assert.equal(process.argv[3], "eval");',
     '  assert.ok(',
     '    JSON.stringify(forwarded) === JSON.stringify(["compare", "--help", "--json"])',
+    '      || JSON.stringify(forwarded) === JSON.stringify(["reconcile", "--help", "--json"])',
     '      || JSON.stringify(forwarded) === JSON.stringify(["runs", "clean", "--help", "--json"])',
     '      || JSON.stringify(forwarded) === JSON.stringify(["version", "--json"]),',
     '    `unexpected forwarded args: ${JSON.stringify(forwarded)}`,',
@@ -217,6 +220,8 @@ test('installed entrypoints require a successful JSON version result matching th
     await assert.rejects(checkInstalledEntrypoints(installed, env), { code: 'ERR_ASSERTION' });
     await writeEngine(root, manifest.version, { supportsRunsClean: false });
     await assert.rejects(checkInstalledEntrypoints(installed, env), { code: 'ERR_ASSERTION' });
+    await writeEngine(root, manifest.version, { supportsReconcile: false });
+    await assert.rejects(checkInstalledEntrypoints(installed, env), /reconcile help options/u);
     await writeEngine(root, manifest.version, { helpAsJson: false });
     await assert.rejects(checkInstalledEntrypoints(installed, env), SyntaxError);
     await writeEngine(root, manifest.version);

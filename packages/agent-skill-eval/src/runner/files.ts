@@ -3,12 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
-import { copyTree, isPathInside, ensure, EvalError, json, safePath, save, sha, walk, withCleanup } from '../common.js';
+import { copyTree, isPathInside, ensure, EvalError, json, processCleanupError, safePath, save, sha, walk, withCleanup } from '../common.js';
 import { execute } from '../drivers/process.js';
 import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
 import type { Subject } from '../materialize/index.js';
 import { excludeProjections, initGit } from './git-fixture.js';
-import { sandbox, type Sandbox } from './environment.js';
+import { environmentRedactor, sandbox, type Sandbox } from './environment.js';
 
 export async function freezeExpected(root: string, source: string, c: ResolvedCase) {
   for (const [name, hash] of Object.entries(c.expectedHashes)) {
@@ -120,7 +120,11 @@ export async function freezeCases(
           await prepend(temp, stage, c);
           for (const [cmdIndex, cmd] of workspace.setupCommands!.entries()) {
             const args = await prepareSetupCommand(temp.root, cmdIndex, cmd);
-            const result = await execute(args, { cwd: temp.cwd, env: temp.env, signal }, c.timeoutMs);
+            const result = await execute(args, { cwd: temp.cwd, env: temp.env, signal }, c.timeoutMs).catch((error: unknown) => {
+              const cleanup = processCleanupError(error);
+              if (cleanup) throw new EvalError('processCleanupUnconfirmed', environmentRedactor()(cleanup.message));
+              throw error;
+            });
             if (result.exitCode !== 0) {
               throw new EvalError('invalidArguments', `Invalid setup command (exit ${result.exitCode})`, 2);
             }

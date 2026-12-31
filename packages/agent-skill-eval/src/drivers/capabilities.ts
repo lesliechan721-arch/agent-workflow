@@ -27,7 +27,7 @@ export function getDriverCapabilities(ref: Pick<EvalAgentRef, 'driver' | 'acpPre
     case 'codex':
       return { ...native, explicitSkillPrefix: '$', judgeSafety: 'os-readonly-enforced', readonlyFsEnforced: 'enforced' };
     case 'pi':
-      return { ...native, explicitSkillPrefix: '/skill:', supportsPerModelEffort: false };
+      return { ...native, explicitSkillPrefix: '/skill:' };
     case 'claude':
       return { ...native, explicitSkillPrefix: '/' };
     case 'acp':

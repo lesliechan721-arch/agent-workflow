@@ -1,4 +1,4 @@
-import { resolveAcpPreset, validModel } from '../validate.js';
+import { resolveAcpPreset, validEffort, validModel } from '../validate.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getDriverCapabilities } from './capabilities.js';
@@ -47,6 +47,12 @@ async function prepareAgyHome(request: EvalSessionRequest, files: Record<string,
 
 function isToolUpdate(type: unknown) {
   return type === 'tool_call' || type === 'tool_call_update';
+}
+
+function confirmedEffort(options: ConfigOption[] | undefined, id?: string): string | null {
+  const value = Array.isArray(options) && options.find(o =>
+    o?.category === 'thought_level' || o?.id === (id ?? 'thought_level'))?.currentValue;
+  return validEffort(value) ? value : null;
 }
 
 function confirmedModel(reply: {
@@ -176,17 +182,19 @@ Evaluate the provided input strictly according to the user prompt. Do not call a
     await onOpened?.(opened, select);
     let model = confirmedModel(opened);
     let configOptions: ConfigOption[] | undefined = opened.configOptions;
+    let observedEffort = confirmedEffort(configOptions);
     for (const [category, value] of [
       ['model', request.model],
       ['thought_level', request.effort],
     ] as const) {
-      const option = configOptions?.find((o) => o.category === category);
-      if (!value || option?.currentValue === value || (category === 'model' && model === value)) continue;
+      const option = configOptions?.find((o) => o?.category === category || o?.id === category);
+      if (!value || (category === 'model' ? model === value || option?.currentValue === value : observedEffort === value)) continue;
       if (!option && category !== 'model') throw new EvalError('unsupportedEffort');
       const reply = option
         ? await select(option.id ?? category, value)
         : await rpc('session/set_model', { sessionId, modelId: value });
       if (category === 'model' && Array.isArray(reply.configOptions)) configOptions = reply.configOptions;
+      observedEffort = confirmedEffort(reply.configOptions, category === 'thought_level' ? option?.id : undefined);
       // Acknowledging a setter is not an observation of the active model.
       const next = confirmedModel(reply, category === 'model' ? option?.id : undefined);
       if (category === 'model' || next !== null) model = next;
@@ -207,6 +215,7 @@ Evaluate the provided input strictly according to the user prompt. Do not call a
         toolTrace: 'complete',
         skillLoadObservability: 'complete',
         model,
+        observedEffort,
       },
       async *sendTurn(input, options): AsyncGenerator<EvalDriverEvent> {
         const abort = () => {

@@ -41,6 +41,7 @@ export const EVAL_FORWARD_COMMANDS = {
   run: 'Preview or run an evaluation plan',
   runs: 'Clean expired evaluation runs from the cache',
   regrade: 'Score frozen results again',
+  reconcile: 'Check frozen runs against the current evaluation plan',
   compare: 'Compare frozen evaluation runs blindly',
   status: 'Show progress for a run, regrade or comparison',
   pricing: 'Inspect or refresh cached model prices',

@@ -2,11 +2,18 @@ import type { GradedTrial, Usage } from '../grader/results.js';
 import { ensure } from '../common.js';
 import type { Plan } from '../plan/index.js';
 import { estimateUsageCost, type PricingCache, type UsageCost } from '../pricing/index.js';
-import type { CaseSummaryMetrics, EffectiveEndpointSummary, EvalUserConfigV1 } from '../types.js';
+import type { CaseDiscrimination, CaseSummaryMetrics, EffectiveEndpointSummary, EvalCaseV1, EvalUserConfigV1 } from '../types.js';
 import { normalizeLegacyUsage } from './usage.js';
 export { normalizeLegacyUsage };
 
+export type CaseMetadata = Pick<EvalCaseV1, 'auditNotes' | 'explicitSkill'> & {
+  targetSkill?: string;
+  checks?: EvalCaseV1['checks'];
+};
+
 export interface SummaryOptions {
+  caseMetadata?: ReadonlyMap<string, CaseMetadata>;
+  skillsByCell?: ReadonlyMap<string, ReadonlySet<string>>;
   plan?: Pick<Plan, 'metrics' | 'variants' | 'cells'>;
   pricing?: {
     cache?: PricingCache | null;
@@ -59,14 +66,34 @@ export function passMetrics(n: number, c: number, k: number) {
   };
 }
 
+function median(values: number[]): number | null {
+  if (!values.length) return null;
+  values.sort((a, b) => a - b);
+  return (values[Math.floor(values.length / 2)] + values[Math.floor((values.length - 1) / 2)]) / 2;
+}
+
+function medians(rows: GradedTrial[]) {
+  return {
+    medianDurationMs: median(rows.flatMap(r => r.meta ? [r.meta.timing.durationMs] : [])),
+    medianToolCalls: median(rows.flatMap(r => r.meta?.toolCallCount ?? [])),
+  };
+}
+
+function relativeMedians(current: ReturnType<typeof medians>, base?: ReturnType<typeof medians>) {
+  const change = (value: number | null, previous?: number | null) =>
+    value == null || !previous ? null : (value - previous) * 100 / previous;
+  return {
+    medianDurationDeltaPct: change(current.medianDurationMs, base?.medianDurationMs),
+    medianToolCallsDeltaPct: change(current.medianToolCalls, base?.medianToolCalls),
+  };
+}
+
 function stats(rows: GradedTrial[], costs: ReturnType<typeof sumCosts>) {
   const count = (status: GradedTrial['status']) => rows.filter((t) => t.status === status).length;
   const passed = count('passed');
   const failed = count('failed');
   const completedCount = passed + failed;
   const plannedCount = rows.length;
-  const times = rows.flatMap((r) => (r.meta ? [r.meta.timing.durationMs] : [])).sort((a, b) => a - b);
-  const mid = Math.floor(times.length / 2);
   // Keep the raw driver report on the trial, but use the same cash ledger in both summary projections.
   const subject = sumUsage(rows.map(r => r.meta?.executionUsage));
   if (costs.costUsd === null) delete subject.costUsd;
@@ -82,7 +109,7 @@ function stats(rows: GradedTrial[], costs: ReturnType<typeof sumCosts>) {
     unscoredCount: count('unscored'),
     errorCount: count('error'),
     shortCircuitedCount: rows.filter((r) => r.checks.some((c) => c.status === 'skipped-short-circuit')).length,
-    medianDurationMs: times.length ? (times[mid] + times[Math.floor((times.length - 1) / 2)]) / 2 : null,
+    ...medians(rows),
     hostShared: rows.some((r) => r.meta?.isolation === 'host-shared'),
     usage: {
       subject,
@@ -92,50 +119,132 @@ function stats(rows: GradedTrial[], costs: ReturnType<typeof sumCosts>) {
   };
 }
 
-function pairCases(cases: CaseSummary[], plan: NonNullable<SummaryOptions['plan']>) {
-  const baseline = plan.metrics?.baselineVariant ?? plan.variants[0].id;
-  const cells = new Map(plan.cells.map(cell => [cell.id, cell]));
-  const baselines = new Map<string, CaseSummaryMetrics>();
+function discriminate(row: CaseSummary, base?: CaseSummary): CaseDiscrimination {
+  if (!base) return 'no_baseline';
+  const a = base.validPassRate;
+  const b = row.validPassRate;
+  if (a === null || b === null) return 'inconclusive_error_or_unscored';
+  if (b > a) return 'net_gain';
+  if (b < a) return 'regression';
+  if (b === 1) return 'ceiling_both_passed';
+  return b === 0 ? 'floor_both_failed' : 'tie_partial_failure';
+}
+
+function failureKind(row: CaseSummary): CaseSummaryMetrics['highImpactFailureKind'] {
+  const missing = row.errorCount + row.unscoredCount > 0;
+  if (row.failed) return missing ? 'mixed' : 'behavioral_fail';
+  return missing ? 'error_or_unscored' : undefined;
+}
+
+function loadMetrics(group: GradedTrial[], metadata: CaseMetadata | undefined,
+  subject: Plan['variants'][number]['subject'] | undefined, skills?: ReadonlySet<string>) {
+  const unknown = { targetSkillLoadRate: null, unloadedPassCount: null };
+  if (!subject || subject.kind === 'none' || !metadata?.checks) return unknown;
+  const target = metadata.explicitSkill ?? metadata.targetSkill ?? subject.targetSkill;
+  if (!target || !skills?.has(target) || (subject.kind === 'aw-plugins' && subject.ablateSkills?.includes(target)))
+    return unknown;
+  if (metadata.checks.some(check => check.kind === 'trigger-loaded' && (check.expectedLoadedSkills
+    ? !check.expectedLoadedSkills.includes(target) : check.skill === target && check.expectedLoaded === false)))
+    return unknown;
+  let loaded = 0;
+  let unloadedPassCount = 0;
+  for (const { status, meta } of group) {
+    if (meta?.effectiveObservability?.skillLoadObservability !== 'complete' || !meta.streamComplete ||
+        meta.truncatedByStopPolicy || !Array.isArray(meta.loadedSkills)) return unknown;
+    if (meta.loadedSkills.includes(target)) loaded++;
+    else if (status === 'passed') unloadedPassCount++;
+  }
+  return { targetSkillLoadRate: loaded / group.length, unloadedPassCount };
+}
+
+function groupKey({ cellId, caseKey }: Pick<GradedTrial, 'cellId' | 'caseKey'>) {
+  return JSON.stringify([cellId, caseKey]);
+}
+
+function pairCases(cases: CaseSummary[], { plan, caseMetadata }: SummaryOptions) {
+  const baseline = plan?.metrics?.baselineVariant ?? plan?.variants[0]?.id;
+  const cells = new Map(plan?.cells.map(cell => [cell.id, cell]));
+  // Ambiguity belongs to the plan, even if a grade contains only one of the two baseline cells.
+  const unique = new Map<string, string | null>();
+  if (plan && plan.variants.length >= 2) for (const cell of plan.cells) {
+    if (cell.variant === baseline) unique.set(cell.target, unique.has(cell.target) ? null : cell.id);
+  }
+  const byKey = new Map(cases.map(row => [groupKey(row), row]));
+  const pairs = new Map<CaseSummary, CaseSummary>();
   for (const row of cases) {
     const cell = cells.get(row.cellId);
-    if (cell?.variant === baseline) baselines.set(JSON.stringify([cell.target, row.caseKey]), row);
-  }
-  for (const row of cases) {
-    const base = baselines.get(JSON.stringify([cells.get(row.cellId)?.target, row.caseKey]));
+    const id = cell && unique.get(cell.target);
+    const base = id ? byKey.get(JSON.stringify([id, row.caseKey])) : undefined;
+    if (base) pairs.set(row, base);
     const delta = base?.ittPassRate == null || row.ittPassRate === null ? null : row.ittPassRate - base.ittPassRate;
-    row.baselineIttDelta = delta;
-    row.dropGeTwoThirds = row.plannedCount >= 3 && (base?.plannedCount ?? 0) >= 3 &&
-      delta !== null && delta <= -(2 / 3) + 1e-12;
+    if (plan) {
+      row.baselineIttDelta = delta;
+      row.dropGeTwoThirds = row.plannedCount >= 3 && (base?.plannedCount ?? 0) >= 3 &&
+        delta !== null && delta <= -(2 / 3) + 1e-12;
+    }
+    row.discrimination = discriminate(row, base);
+    Object.assign(row, relativeMedians(row, base));
+    const high = caseMetadata?.get(row.caseKey)?.auditNotes?.errorCost === 'high';
+    const failure = failureKind(row);
+    const candidate = cell?.variant !== baseline;
+    row.highImpactRegression = high && (!base ? !!failure : candidate && delta !== null && delta < 0);
+    row.persistentHighImpactFailure = high && candidate && delta !== null && delta >= 0 && !!failure;
+    row.persistsInBaseline = !!base && !!failureKind(base);
+    if (row.highImpactRegression || row.persistentHighImpactFailure) row.highImpactFailureKind = failure;
+    else delete row.highImpactFailureKind;
   }
+  return pairs;
 }
 
 type PrimaryMetric = NonNullable<NonNullable<Plan['metrics']>['primary']>;
 type CaseSummary = CaseSummaryMetrics & ReturnType<typeof stats> & ReturnType<typeof passMetrics> &
   { caseKey: string; cellId: string; primaryMetric: PrimaryMetric };
 
-export function summarize(rows: GradedTrial[], k: number, { plan, pricing }: SummaryOptions = {}) {
+function matrix(rows: GradedTrial[], k: number, options: SummaryOptions, frozen?: Summary) {
+  const previous = new Map(frozen?.cases?.map(row => [groupKey(row), row]));
+  const { plan, pricing, caseMetadata, skillsByCell } = options;
+  const subjects = new Map(plan?.variants.map(v => [v.id, v.subject]));
+  const byCell = new Map(plan?.cells.map(c => [c.id, subjects.get(c.variant)]));
   const primaryMetric = plan?.metrics?.primary ?? 'itt';
   const groups = new Map<string, GradedTrial[]>();
   for (const r of rows) {
-    const key = JSON.stringify([r.caseKey, r.cellId]);
+    const key = groupKey(r);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(r);
   }
   const cases = [...groups.values()].map((group): CaseSummary => {
     const { caseKey, cellId } = group[0];
-    const costs = group.map(({ meta }) => estimateUsageCost(meta?.executionUsage ?? {}, {
+    // Historical pricing and cash attribution belong to the frozen grade.
+    const old = previous.get(groupKey(group[0]));
+    const costs = old ? [old] : group.map(({ meta }) => estimateUsageCost(meta?.executionUsage ?? {}, {
       model: meta?.observedModel ?? meta?.requestedModel ?? undefined,
       channel: pricing?.cellEndpoints?.[cellId]?.channel ?? meta?.endpointChannel,
       cache: pricing?.cache, overrides: pricing?.overrides,
     }));
     const numbers = stats(group, sumCosts(costs));
-    return { caseKey, cellId, primaryMetric, ...numbers, ...passMetrics(numbers.completedCount, numbers.passed, k) };
+    return {
+      ...old, caseKey, cellId, primaryMetric, ...numbers, ...passMetrics(numbers.completedCount, numbers.passed, k),
+      ...(old?.usage && { usage: old.usage }),
+      ...loadMetrics(group, caseMetadata?.get(caseKey), byCell.get(cellId), skillsByCell?.get(cellId)),
+    };
   });
-  if (plan && plan.variants.length >= 2) pairCases(cases, plan);
-  return aggregate(rows, cases, k, primaryMetric);
+  const pairs = pairCases(cases, options);
+  const summary: Summary = aggregate(rows, cases, k, primaryMetric);
+  if (plan && plan.variants.length >= 2) summary.mixesMultipleVariants = true;
+
+  // Compare the same case/target population. An unmatched group makes the pooled delta unknown.
+  function project(ids: Set<string>): Summary {
+    const selected = cases.filter(c => ids.has(c.cellId));
+    const samples = (c: CaseSummary) => groups.get(groupKey(c))!;
+    const base = selected.every(c => pairs.has(c))
+      ? medians(selected.flatMap(c => samples(pairs.get(c)!))) : undefined;
+    return aggregate(selected.flatMap(samples), selected, k, primaryMetric, base);
+  }
+  return { summary, project };
 }
 
-function aggregate(rows: GradedTrial[], cases: CaseSummary[], k: number, primaryMetric: PrimaryMetric) {
+function aggregate(rows: GradedTrial[], cases: CaseSummary[], k: number, primaryMetric: PrimaryMetric,
+  base?: ReturnType<typeof medians>) {
   const counts = stats(rows, sumCosts(cases));
   const userSimulator = rows.find((r) => r.meta?.userSimulator)?.meta?.userSimulator;
   const eligible = cases.filter((row) => row.n >= k);
@@ -144,6 +253,7 @@ function aggregate(rows: GradedTrial[], cases: CaseSummary[], k: number, primary
   const n = counts.completedCount;
   return {
     ...counts,
+    ...relativeMedians(counts, base),
     primaryMetric,
     ...(userSimulator ? { userSimulator } : {}),
     n,
@@ -157,11 +267,18 @@ function aggregate(rows: GradedTrial[], cases: CaseSummary[], k: number, primary
     cases,
   };
 }
-export type Summary = ReturnType<typeof summarize>;
+export type Summary = ReturnType<typeof aggregate> & { mixesMultipleVariants?: boolean };
 
-// Reuse comparisons computed across the full matrix, including for single-cell projections.
-export function summarizeCells(rows: GradedTrial[], summary: Summary, cells: Plan['cells']): Record<string, Summary> {
-  return Object.fromEntries(cells.map(({ id }) => [id, aggregate(
-    rows.filter(r => r.cellId === id), summary.cases.filter(c => c.cellId === id), summary.k, summary.primaryMetric,
-  )]));
+export function summarize(rows: GradedTrial[], k: number, options: SummaryOptions = {}): Summary {
+  return matrix(rows, k, options).summary;
+}
+
+export function summarizeMatrix(rows: GradedTrial[], k: number, options: SummaryOptions & { plan: Plan }, frozen?: Summary) {
+  const { plan } = options;
+  const { summary, project } = matrix(rows, k, options, frozen);
+  const cells = Object.fromEntries(plan.cells.map(({ id }) => [id, project(new Set([id]))]));
+  const variants = plan.variants.length >= 2 ? Object.fromEntries(plan.variants.map(({ id }) => [
+    id, project(new Set(plan.cells.filter(cell => cell.variant === id).map(cell => cell.id))),
+  ])) : undefined;
+  return { summary, cells, ...(variants && { variants }) };
 }

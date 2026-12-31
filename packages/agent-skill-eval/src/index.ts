@@ -3,7 +3,7 @@ export * from './types.js';
 export { parseTier, resolveAcpPreset } from './validate.js';
 export * from './suite/index.js';
 export { runProviderProcess, prepareWindowsJobHelper } from '@lesliechan721/aw-process-runtime';
-export { loadPlan, parseAgent, parsePlan, selectedCases, type Plan, type PlanOptions } from './plan/index.js';
+export { loadPlan, parseAgent, parsePlan, selectedCases, type Plan, type PlanInput, type PlanOptions } from './plan/index.js';
 export { isolatedEnv } from './runner/environment.js';
 export * from './grader/results.js';
 export { normalizeLegacyUsage, passMetrics, summarize, sumUsage, type Summary, type SummaryOptions } from './metrics/index.js';
@@ -29,3 +29,4 @@ export {
   type EvalCacheOwnerV1, type RunsCleanOptions, type RunsCleanResult,
 } from './runner/cache-paths.js';
 export { validateDocumentedCommand } from './cli-spec.js';
+export { reconcileRuns, type ReconcileOptions } from './reconcile/index.js';

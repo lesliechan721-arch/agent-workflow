@@ -423,7 +423,7 @@ it('lists allowed fields on unknown shape keys and validates union discriminator
       code: 'invalidArguments',
       exit: 2,
       message: 'Invalid field suites (allowed: schemaVersion, suite, filter, metrics, failFastConsecutiveErrors, ' +
-        'variants, targets, targetTier, cells, trials, concurrency, timeoutMs, userSimulator, grader)',
+        'variants, profile, targets, targetTier, cells, trials, concurrency, timeoutMs, userSimulator, grader)',
     }),
   );
   expect(() => parsePlan({ ...basePlan, filter: { cases: ['s::a'] } })).toThrow(

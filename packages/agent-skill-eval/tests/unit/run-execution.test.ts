@@ -5,12 +5,12 @@ import { expect, it, vi } from 'vitest';
 import { buildWindowsCommandLine, ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import { EvalError } from '../../src/common.js';
 import * as processes from '../../src/drivers/process.js';
-import { files, prepareSetupCommand } from '../../src/runner/files.js';
+import { files, freezeCases, prepareSetupCommand } from '../../src/runner/files.js';
 import { sandbox } from '../../src/runner/environment.js';
 import * as gitFixture from '../../src/runner/git-fixture.js';
 const { gitSnapshot, initGit } = gitFixture;
 import { commandCheck, gitStateCheck } from '../../src/grader/mechanical.js';
-import { regrade } from '../../src/index.js';
+import { loadSuites, regrade } from '../../src/index.js';
 import { temp, bin, aw, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
 it('bridges eight platform profiles, offline export and verified ablation through the real AW bin', async () => {
@@ -111,6 +111,28 @@ const setupCase = {
   id: 'setup', prompt: 'go', workspace: { setupCommands: ['exit 17'] },
   checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
 };
+
+it('maps cleanup failure and disposes the setup sandbox when freezeCases is called directly', async () => {
+  const cwd = await temp();
+  await write(cwd, 'suite.json', { ...suiteDoc, cases: [setupCase] });
+  const sources = [path.join(cwd, 'suite.json')];
+  const suites = await loadSuites(sources);
+  const selected = new Set(suites[0].cases);
+  const spy = vi.spyOn(processes, 'execute').mockRejectedValueOnce(
+    new ProviderProcessCleanupError('cleanup failed', undefined),
+  );
+  try {
+    const freeze = freezeCases(await temp(), sources, suites, selected);
+    await expect(freeze).rejects.toMatchObject({ code: 'processCleanupUnconfirmed', exit: 1 });
+    await expect(freeze).rejects.toBeInstanceOf(EvalError);
+    await expect(fs.stat(path.dirname(spy.mock.calls[0][1].cwd))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(freezeCases(await temp(), sources, suites, selected)).rejects.toMatchObject({
+      code: 'invalidArguments', exit: 2, message: 'Invalid setup command (exit 17)',
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
 
 it.each([
   ['setup', undefined], ['materialize', undefined],

@@ -37,6 +37,7 @@ export interface TrialMeta extends Observation {
   requestedModel: string | null;
   requestedEffort?: string | null;
   observedModel: string | null;
+  observedEffort: string | null;
   endpointChannel?: EffectiveEndpointSummary['channel'];
   isolation: IsolationLevel;
   stopPolicy: EvalCaseV1['stopPolicy'];
@@ -53,7 +54,14 @@ export interface TrialMeta extends Observation {
   cleanupConfirmed: boolean;
   diagnostics: string[];
 }
+export interface EvidenceTruncation {
+  readonly truncatedTurns: readonly number[];
+  readonly omittedEvents: number;
+}
+
 export interface Outcome {
+  evidenceTruncated?: true;
+  evidenceTruncation?: EvidenceTruncation;
   status: 'pass' | 'fail' | 'error' | 'unscored' | 'skipped-short-circuit';
   code?: string;
   diagnostic?: string;
@@ -65,6 +73,7 @@ export interface Outcome {
 }
 export interface CheckResult extends Outcome {
   resolvedJudge?: EvalJudgeIdentity;
+  resolvedJudgeBindingKey?: string;
   id: string;
   kind: EvalCaseV1['checks'][number]['kind'];
   required: boolean;

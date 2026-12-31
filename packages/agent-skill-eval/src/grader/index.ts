@@ -8,7 +8,7 @@ import { selectedCases, type Plan, type PlanOptions } from '../plan/index.js';
 import type { ConfigOptions } from '../config/index.js';
 import { loadPricingCache, resolvePricingCachePath } from '../pricing/index.js';
 import { authIsolation } from '../drivers/auth.js';
-import { integer, resolveAcpPreset } from '../validate.js';
+import { bool, integer, isRecord, one, resolveAcpPreset, string } from '../validate.js';
 import type { EvalAgentRef, EvalJudgeIdentity, EvalJudgingOptions, EvalWarning, JudgeRubricCheck, RegradeScope } from '../types.js';
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import type { TrialRef } from '../runner/trial.js';
@@ -29,7 +29,7 @@ import {
   type Outcome,
   type TrialMeta,
 } from './results.js';
-import { normalizeLegacyUsage, summarize, summarizeCells, type Summary } from '../metrics/index.js';
+import { normalizeLegacyUsage, summarizeMatrix, type CaseMetadata, type Summary, type SummaryOptions } from '../metrics/index.js';
 
 export interface GradeOptions extends EvalJudgingOptions, Pick<PlanOptions, 'userConfig'>, Pick<ConfigOptions, 'config' | 'noConfig'> {
   suite?: string[];
@@ -50,9 +50,27 @@ export interface Grade {
   createdAt: string;
   summary: Summary;
   cells: Record<string, Summary>;
+  variants?: Record<string, Summary>;
   cellLabels?: Record<string, string>;
   trials: GradedTrial[];
-  cases: { caseKey: string; title: string; prompt: string; split?: string; tags?: string[] }[];
+  cases: (Pick<ResolvedCase, 'caseKey' | 'prompt' | 'split' | 'tags' | 'auditNotes'> & { title: string })[];
+}
+
+export function gradingCases(suites: ResolvedSuite[]): Map<string, CaseMetadata> {
+  return new Map(suites.flatMap(({ suite, cases }) => cases.map(c => [c.caseKey, {
+    auditNotes: c.auditNotes, explicitSkill: c.explicitSkill, checks: c.checks, targetSkill: suite.targetSkill,
+  }] as const)));
+}
+
+export function gradeMetrics(plan: Plan, caseMetadata: Map<string, CaseMetadata>, refs: TrialRef[], rows: GradedTrial[],
+  options: { pricing?: SummaryOptions['pricing']; frozen?: Grade } = {}) {
+  const { frozen, pricing } = options;
+  const skillsByCell = new Map<string, Set<string>>();
+  for (const { cellId, subject } of refs) {
+    if (skillsByCell.has(cellId) || !Array.isArray(subject?.skills)) continue;
+    skillsByCell.set(cellId, new Set(subject.skills.map(dir => path.win32.basename(dir))));
+  }
+  return summarizeMatrix(rows, frozen?.summary.k ?? plan.trials, { plan, pricing, caseMetadata, skillsByCell }, frozen?.summary);
 }
 
 export function nonEmptyName(value: unknown): string | undefined {
@@ -172,6 +190,28 @@ export async function readRegradeTrial(root: string, c: ResolvedCase, ref: Trial
 
 type FrozenTrial = Awaited<ReturnType<typeof readTrialMeta>>;
 
+export const isDigest = (value: unknown): value is string => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
+
+function validateLiveChecks(value: unknown): asserts value is CheckResult[] {
+  ensure(Array.isArray(value), 'live-checks.json');
+  for (const entry of value) {
+    ensure(isRecord(entry) && entry.kind === 'command' && isDigest(entry.checkDigest), 'live command result');
+    string(entry.id);
+    bool(entry.required);
+    one('pass', 'fail', 'error', 'unscored')(entry.status);
+  }
+}
+
+export async function readLiveChecks(file: string): Promise<CheckResult[]> {
+  try {
+    const live = await json(file);
+    validateLiveChecks(live);
+    return live;
+  } catch {
+    throw new EvalError('invalidArguments', 'Cannot read valid live-checks.json. Restore the frozen results or rerun the trial.', 2);
+  }
+}
+
 async function gradeTrial(
   root: string,
   expected: string,
@@ -179,7 +219,7 @@ async function gradeTrial(
   ref: TrialRef,
   { trial, meta }: FrozenTrial,
   plan: Plan,
-  opts: GradeOptions & { record?: UsageRecorder; noteCleanupFailure: () => void },
+  opts: GradeOptions & { bindingKeys: ReadonlyMap<string, string>; allows: JudgePermission; record?: UsageRecorder; noteCleanupFailure: () => void },
   redact: (text: string) => string,
 ): Promise<GradedTrial> {
   const { caseKey, cellId, attempt, trialPath } = ref;
@@ -194,7 +234,7 @@ async function gradeTrial(
   const cell = plan.cells.find(cell => cell.id === cellId)!;
   if (strictJudging(plan, [cell], opts))
     await assertIndependentJudges(c, plan, opts.judge, [cell.target]);
-  const live = await json<CheckResult[]>(await safePath(trial, 'live-checks.json'));
+  const live = await readLiveChecks(await safePath(trial, 'live-checks.json'));
   const events: Event[] = (await fs.readFile(await safePath(trial, 'trajectory.jsonl'), 'utf8'))
     .split('\n')
     .filter(Boolean)
@@ -281,9 +321,15 @@ async function gradeTrial(
           events,
           timeoutMs: c.timeoutMs,
           signal: opts.signal, record: opts.record,
-          allow: opts.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge,
+          allow: opts.allows(caseKey, x.id, cell.target),
         });
-        addCheck({ ...checkResult(x, outcome), ...(agent && { resolvedJudge: judgeIdentity(agent, redact) }) });
+        addCheck({
+          ...checkResult(x, outcome),
+          ...(agent && {
+            resolvedJudge: judgeIdentity(agent, redact),
+            resolvedJudgeBindingKey: opts.bindingKeys.get(digest(agent)),
+          }),
+        });
       }
     return { ...base, status: trialStatus(checks) };
   }, row => workspaceError?.code === 'processCleanupUnconfirmed' ||
@@ -302,7 +348,7 @@ function regradeCases(baseCases: ResolvedCase[], keys?: readonly string[]): Reso
   return baseCases.filter(c => requested.has(c.caseKey));
 }
 
-export async function alignRegrade(runDir: string, opts: GradeOptions) {
+export async function alignFrozenTrials(runDir: string, opts: GradeOptions) {
   const root = await argumentPath(runDir, 'run directory', 'directory');
   const gradeId = segment(opts.resume ?? opts.gradeId ?? 'grade-' + Date.now());
   const plan = await json<Plan>(await safePath(root, 'plan.snapshot.json'));
@@ -337,7 +383,6 @@ export async function alignRegrade(runDir: string, opts: GradeOptions) {
       ? applicable.map(cell => ({ c, cellId: cell.id }))
       : refs.map(ref => ({ c, cellId: ref.cellId, ref })));
   const dir = await safePath(root, 'grades/' + gradeId);
-  const saved = new Map<TrialRef | number, GradedTrial>();
   let scope: RegradeScope | undefined;
   if (opts.caseKeys !== undefined || opts.suite) {
     // A selected case may have no applicable trial. Count coverage separately from selection and additions.
@@ -351,9 +396,20 @@ export async function alignRegrade(runDir: string, opts: GradeOptions) {
       coveredRunCaseCount, totalRunCaseCount, addedCaseCount,
     };
   }
-  const result = { root, gradeId, dir, plan, suites, cases, modified, aligned, jobs, saved, scope };
+  return { root, gradeId, dir, plan, suites, cases, modified, aligned, jobs, scope, old };
+}
+
+type Aligned = Awaited<ReturnType<typeof alignFrozenTrials>>;
+export type JudgePermission = (caseKey: string, checkId: string, targetId: string) => boolean;
+
+export async function alignRegrade(runDir: string, opts: GradeOptions) {
+  const work = await alignFrozenTrials(runDir, opts);
+  const { gradeId, dir, jobs } = work;
+  const { allows, snapshot } = await gradeSnapshot(work, opts);
+  const bindingKeys = new Map(snapshot.judges.map(j => [j.identity, judgeBindingKey(j)]));
+  const saved = new Map<TrialRef | number, GradedTrial>();
   if (opts.resume) {
-    await verifySnapshot(dir, 'grade.snapshot.json', await gradeSnapshot(result, opts));
+    await verifySnapshot(dir, 'grade.snapshot.json', snapshot);
     const previous = await optionalJson<Grade>(dir, 'grade.json');
     if (previous) matching(previous.gradeId === gradeId && previous.trials.length === jobs.length);
     for (const [index, { c, cellId, ref }] of jobs.entries()) {
@@ -367,7 +423,11 @@ export async function alignRegrade(runDir: string, opts: GradeOptions) {
       if (!opts.retryErrors || old.status !== 'error') saved.set(ref ?? index, old);
     }
   }
-  return result;
+  return { ...work, saved, allows, snapshot, bindingKeys };
+}
+
+export function judgeBindingKey({ identity, endpointDigest }: { identity: string; endpointDigest: string }) {
+  return digest({ identity, endpointDigest });
 }
 
 export async function judgeBindings(
@@ -384,7 +444,49 @@ export async function judgeBindings(
   return agentBindings([...agents]);
 }
 
-async function gradeSnapshot(work: Awaited<ReturnType<typeof alignRegrade>>, opts: GradeOptions) {
+// Only the run fingerprint can attest to the old endpoint. Never resolve it against today's host.
+async function frozenJudgeEndpoints(root: string) {
+  const fingerprint = await optionalJson<unknown>(root, 'run.fingerprint.json').catch(() => undefined);
+  const endpoints = new Map<string, string | undefined>();
+  if (isRecord(fingerprint) && fingerprint.allowUnrestrictedJudge === true && Array.isArray(fingerprint.judges)) {
+    if (typeof fingerprint.gradeId === 'string') {
+      try {
+        const initial = await optionalJson<unknown>(root, 'grades/' + segment(fingerprint.gradeId) + '/grade.snapshot.json');
+        if (isRecord(initial) && initial.allowUnrestrictedJudge === false &&
+            (typeof initial.unrestrictedJudgeAssignments !== 'string' ||
+              !/^sha256:[0-9a-f]{64}$/.test(initial.unrestrictedJudgeAssignments))) {
+          return endpoints;
+        }
+      } catch {
+        return endpoints;
+      }
+    }
+    for (const row of fingerprint.judges) {
+      if (!isRecord(row)) continue;
+      const { identity, effectiveEndpoint, endpointDigest } = row;
+      if (typeof identity !== 'string') continue;
+      // agentBindings emits one entry per identity. Duplicates cannot prove a unique binding.
+      endpoints.set(identity, !endpoints.has(identity) && isRecord(effectiveEndpoint) && typeof endpointDigest === 'string'
+        ? endpointDigest : undefined);
+    }
+  }
+  return endpoints;
+}
+
+function canInheritUnrestrictedJudge(
+  plan: Plan, original: ResolvedCase | undefined, targetId: string, check: JudgeRubricCheck,
+  current: EvalAgentRef, frozen: ReadonlyMap<string, string | undefined>, endpoints: ReadonlyMap<string, string>,
+) {
+  const previous = original?.checks.find(x => x.id === check.id);
+  if (previous?.kind !== 'judge-rubric' || previous.mode === 'readonly-agent') return false;
+  const { agent } = selectJudge(previous, plan, plan.grader?.judgeOverride, targetId);
+  if (!agent) return false;
+  const identity = digest(agent);
+  const endpoint = frozen.get(identity);
+  return !!endpoint && identity === digest(current) && endpoint === endpoints.get(identity);
+}
+
+async function gradeSnapshot(work: Aligned, opts: GradeOptions) {
   const { plan, cases, jobs } = work;
   // Bind the entire aligned set, including checkpoints that a resume will reuse.
   const active = new Map<ResolvedCase, Set<string>>();
@@ -394,16 +496,36 @@ async function gradeSnapshot(work: Awaited<ReturnType<typeof alignRegrade>>, opt
     ids.add(plan.cells.find(cell => cell.id === cellId)!.target);
     active.set(c, ids);
   }
-  return {
+  const judges = await judgeBindings(cases, plan, opts.judge, active);
+  const endpoints = new Map(judges.map(j => [j.identity, j.endpointDigest]));
+  const frozen = opts.allowUnrestrictedJudge === undefined && plan.grader?.allowUnrestrictedJudge === true
+    ? await frozenJudgeEndpoints(work.root) : undefined;
+  const grants = new Set<string>();
+  const key = (caseKey: string, checkId: string, targetId: string) => JSON.stringify([caseKey, checkId, targetId]);
+  let denied = false;
+  for (const [c, targets] of active) for (const target of targets) for (const check of c.checks) {
+    if (check.kind !== 'judge-rubric') continue;
+    const { agent } = selectJudge(check, plan, opts.judge, target);
+    if (!agent) continue;
+    const allowed = opts.allowUnrestrictedJudge ?? (frozen && canInheritUnrestrictedJudge(
+      plan, work.old.get(c.caseKey), target, check, agent, frozen, endpoints));
+    if (allowed) grants.add(key(c.caseKey, check.id, target));
+    else denied = true;
+  }
+  const allows: JudgePermission = (caseKey, checkId, target) =>
+    opts.allowUnrestrictedJudge ?? grants.has(key(caseKey, checkId, target));
+  const snapshot = {
     total: jobs.length, gradeId: work.gradeId, plan: digest(plan),
     suite: digest(work.suites), override: !!opts.suite,
     ...(opts.caseKeys !== undefined && { caseKeys: cases.map(c => c.caseKey) }),
     trials: digest(jobs.map(job => [job.c.caseKey, job.cellId, job.ref ?? null])),
-    judges: await judgeBindings(cases, plan, opts.judge, active),
+    judges,
     allowPartial: !!opts.allowPartial, strictIsolation: !!opts.strictIsolation,
-    allowUnrestrictedJudge: !!(opts.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge),
+    allowUnrestrictedJudge: opts.allowUnrestrictedJudge ?? (!denied && grants.size > 0),
+    ...(denied && grants.size > 0 && { unrestrictedJudgeAssignments: digest([...grants]) }),
     concurrency: opts.concurrency ?? plan.concurrency ?? 1,
   };
+  return { snapshot, allows };
 }
 
 export function sameExecution(previous: TrialMeta | undefined, current: TrialMeta | undefined) {
@@ -443,7 +565,7 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
   const cache = await resolvePricingCachePath(opts).then(loadPricingCache).catch(() => null);
   const redact = environmentRedactor();
   if (!opts.resume) await publish(dir, async stage => {
-    await save(path.join(stage, 'grade.snapshot.json'), await gradeSnapshot(work, opts));
+    await save(path.join(stage, 'grade.snapshot.json'), work.snapshot);
     if (opts.suite) {
       await save(path.join(stage, 'suites.snapshot.json'), suites);
       for (const [i, s] of suites.entries())
@@ -457,7 +579,7 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
       const start = Date.now();
       const { c, ref } = jobs[index];
       if (frozen && ref) rows[index] = await gradeTrial(
-        root, opts.suite ? dir : root, c, ref, frozen, plan, { ...opts, signal, record: samples.record, noteCleanupFailure }, redact);
+        root, opts.suite ? dir : root, c, ref, frozen, plan, { ...opts, allows: work.allows, bindingKeys: work.bindingKeys, signal, record: samples.record, noteCleanupFailure }, redact);
       const row = rows[index];
       signal.throwIfAborted();
       await publishPrivateJson(await safePath(items, index + '.json'), row);
@@ -490,14 +612,15 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
       ...(opts.judge ? { judgeOverride: judgeIdentity(opts.judge, redact) } : {}),
       resolvedJudges: [...judges.values()],
     };
-    const summary = summarize(rows, plan.trials, { plan, pricing: { cache, overrides: opts.userConfig?.pricingOverrides } });
+    const metrics = gradeMetrics(plan, gradingCases(suites), jobs.flatMap(job => job.ref ?? []), rows, {
+      pricing: { cache, overrides: opts.userConfig?.pricingOverrides },
+    });
     const cellLabels = resolveCellLabels(plan);
     const grade: Grade = {
       gradeId,
       ...grading,
       createdAt: new Date().toISOString(),
-      summary,
-      cells: summarizeCells(rows, summary, plan.cells),
+      ...metrics,
       ...(cellLabels && { cellLabels }),
       trials: rows,
       cases: cases
@@ -508,6 +631,7 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
           prompt: c.prompt,
           split: c.split,
           tags: c.tags,
+          ...(c.auditNotes && { auditNotes: c.auditNotes }),
         })),
     };
     opts.signal?.throwIfAborted();

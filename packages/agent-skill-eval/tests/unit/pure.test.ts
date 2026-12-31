@@ -1054,3 +1054,146 @@ it('expands per-target judges only in plan entries and discards them on target r
   expect(() => parseUserConfig({ ...raw, targets: { main: { ...target, judge: 'reviewer' } } }))
     .toThrowError(expect.objectContaining({ code: 'invalidConfig' }));
 });
+
+it('selects profile roles only from the winning source and rejects ambiguous matrices', () => {
+  const agent = { driver: 'codex', model: 'subject' };
+  const target = { materializationPlatform: 'generic', agent, tiers: ['fast'] };
+  const profile = { targets: [{ ref: 'a', judge: 'j' }], defaultJudge: 'j', userSimulator: 'sim' };
+  const config = {
+    schemaVersion: 'aw.eval-config.v1', targets: { a: target, b: target },
+    judges: { j: { ...agent, model: 'review' }, sim: { ...agent, model: 'sim' } }, defaultJudge: agent,
+    profiles: { cross: profile, plain: { targets: [{ ref: 'b' }] } },
+  };
+  const base = { schemaVersion: 'aw.eval-plan.v1', suite: 's', trials: 1, variants: [{ id: 'v', subject: { kind: 'none' } }] };
+  const raw = { ...base, profile: 'cross' };
+  const userConfig = parseUserConfig(config);
+  expect(parsePlan(raw, { userConfig })).toMatchObject({
+    targetResolutionSource: 'plan-profile', targets: [{ id: 'a', judge: config.judges.j }],
+    grader: { defaultJudge: config.judges.j }, userSimulator: config.judges.sim,
+  });
+  for (const [override, source] of [
+    [{ profile: 'plain' }, 'cli-profile'], [{ targetOverrides: ['b'] }, 'cli-target'], [{ tier: 'fast' }, 'cli-tier'],
+  ] as const) {
+    const plan = parsePlan(raw, { userConfig, ...override });
+    expect(plan).toMatchObject({ targetResolutionSource: source, grader: { defaultJudge: agent } });
+    expect(plan.userSimulator).toBeUndefined();
+    expect(plan.targets.every(t => !t.judge)).toBe(true);
+  }
+  const roles = { ...raw, userSimulator: 'j', grader: { defaultJudge: 'sim' } };
+  expect(parsePlan(roles, { userConfig })).toMatchObject({
+    grader: { defaultJudge: config.judges.sim }, userSimulator: config.judges.j,
+  });
+  expect(parsePlan(roles, { userConfig, userSimulator: 'codex:cli' }).userSimulator?.model).toBe('cli');
+  const targets = [{ ref: 'b' }];
+  const cells = [{ id: 'c', variant: 'v', target: 'b' }];
+  const invalid = expect.objectContaining({ code: 'invalidArguments', exit: 2 });
+  for (const extra of [{ targets }, { targetTier: 'fast' }, { cells }])
+    expect(() => parsePlan({ ...raw, ...extra }, { userConfig })).toThrowError(invalid);
+  for (const extra of [{ tier: 'fast' }, { targetOverrides: ['a'] }] as const)
+    expect(() => parsePlan(base, { userConfig, profile: 'plain', ...extra })).toThrowError(invalid);
+  expect(() => parsePlan({ ...base, targets, cells }, { userConfig, profile: 'cross' })).toThrowError(
+    expect.objectContaining({ code: 'invalidArguments', exit: 2, message: 'Invalid explicit cells require fixed targets' }));
+  expect(() => parsePlan(base, { userConfig, profile: 'toString' })).toThrowError(expect.objectContaining({ code: 'unknownPreset' }));
+  const bad = expect.objectContaining({ code: 'invalidConfig', exit: 3 });
+  expect(() => parseUserConfig({ ...config, targets: { a: { ...target, judge: 'j' }, b: target } })).toThrowError(bad);
+  for (const extra of [
+    { targets: [] }, { targets: [{ ref: 'missing' }] }, { targets: [{ ref: 'a', judge: 'codex:m' }] },
+    { targets: [{ ref: 'a', isolation: 'strict' }] }, { targets: [{ ref: 'a', label: 'extra' }] },
+    { defaultJudge: agent }, { userSimulator: 'toString' }, { allowPartial: true }, { allowUnrestrictedJudge: true },
+    { custom: true }, { acpCommand: ['x'] }, { extraArgs: ['x'] },
+  ]) expect(() => parseUserConfig({ ...config, profiles: { x: { ...profile, ...extra } } })).toThrowError(bad);
+  expect(() => parseUserConfig({ ...config, profiles: { x: { ...profile, label: 'password=canary' } } }))
+    .toThrowError(expect.objectContaining({ code: 'sensitiveConfigRejected', exit: 3 }));
+});
+
+const matrixPlan = parsePlan({
+  schemaVersion: 'aw.eval-plan.v1', suite: 's', trials: 3,
+  targets: [{ id: 'x', agent: parseAgent('pi:x'), materializationPlatform: 'generic' }],
+  variants: [{ id: 'base', subject: { kind: 'none' } },
+    { id: 'new', subject: { kind: 'skill-dirs', dirs: ['a'], targetSkill: 'a' } }],
+});
+const highCost = new Map([['s::one', { auditNotes: { errorCost: 'high' } }]] as const);
+function attempts(cellId: string, statuses: GradedTrial['status'][]): GradedTrial[] {
+  return statuses.map((status, i) => ({
+    caseKey: 's::one', cellId, status, attempt: i + 1, checks: [], gradingDigest: 'x',
+  }));
+}
+
+it('separates valid-sample discrimination from high-impact ITT loss and remaining failures', () => {
+  const compare = (base: GradedTrial['status'][], candidate: GradedTrial['status'][]) => {
+    const rows = [...attempts('new__x', candidate), ...attempts('base__x', base)];
+    const [current, original] = summarize(rows, 3, { plan: matrixPlan, caseMetadata: highCost }).cases;
+    if (original) expect.soft(original).toMatchObject({ highImpactRegression: false, persistentHighImpactFailure: false });
+    return current;
+  };
+  const persistent = { persistentHighImpactFailure: true, highImpactRegression: false, persistsInBaseline: true };
+  expect.soft(compare([], ['failed'])).toMatchObject({
+    discrimination: 'no_baseline', highImpactRegression: true, persistentHighImpactFailure: false,
+    highImpactFailureKind: 'behavioral_fail', baselineIttDelta: null,
+  });
+  expect.soft(compare(['passed'], ['error'])).toMatchObject({
+    discrimination: 'inconclusive_error_or_unscored', highImpactRegression: true, highImpactFailureKind: 'error_or_unscored',
+    persistsInBaseline: false, dropGeTwoThirds: false,
+  });
+  expect.soft(compare(['unscored'], ['failed'])).toMatchObject({ ...persistent, discrimination: 'inconclusive_error_or_unscored' });
+  expect.soft(compare(['passed', 'passed'], ['passed', 'unscored'])).toMatchObject({
+    discrimination: 'ceiling_both_passed', highImpactRegression: true, highImpactFailureKind: 'error_or_unscored',
+  });
+  expect.soft(compare(['failed'], ['failed'])).toMatchObject({
+    discrimination: 'floor_both_failed', ...persistent, highImpactFailureKind: 'behavioral_fail',
+  });
+  expect.soft(compare(['passed', 'passed', 'failed'], ['failed', 'passed', 'passed'])).toMatchObject({
+    discrimination: 'tie_partial_failure', ...persistent, baselineIttDelta: 0,
+  });
+  expect.soft(compare(['passed', 'failed', 'failed'], ['passed', 'passed', 'failed'])).toMatchObject({
+    discrimination: 'net_gain', ...persistent, baselineIttDelta: 1 / 3,
+  });
+  expect.soft(compare(['passed', 'failed'], ['failed', 'error'])).toMatchObject({
+    discrimination: 'regression', highImpactRegression: true, persistentHighImpactFailure: false, highImpactFailureKind: 'mixed',
+  });
+  expect.soft(compare(['failed', 'error'], ['unscored', 'error'])).toMatchObject({
+    ...persistent, highImpactFailureKind: 'error_or_unscored',
+  });
+  expect.soft(compare(['passed'], ['passed'])).not.toHaveProperty('highImpactFailureKind');
+});
+
+it('retains both repeated baseline cells without selecting a winner in either order', () => {
+  const cells = ['b1', 'b2', 'candidate'].map(id => ({ id, target: 'x', variant: id === 'candidate' ? 'new' : 'base' }));
+  const rows = [...attempts('b1', ['passed']), ...attempts('b2', ['failed']), ...attempts('candidate', ['passed'])];
+  for (const reverse of [false, true]) {
+    const plan = { ...matrixPlan, cells: reverse ? [...cells].reverse() : cells };
+    const summary = summarize(reverse ? [...rows].reverse() : rows, 1, { plan });
+    expect(summary.plannedCount).toBe(3);
+    expect(summary.cases).toHaveLength(3);
+    for (const row of summary.cases) expect(row).toMatchObject({
+      baselineIttDelta: null, discrimination: 'no_baseline', medianDurationDeltaPct: null, medianToolCallsDeltaPct: null,
+    });
+  }
+});
+
+it('counts unloaded passes only for materialized, expected targets with complete observations', () => {
+  const rows = attempts('new__x', ['passed', 'failed']);
+  for (const row of rows) row.meta = {
+    caseKey: row.caseKey, cellId: row.cellId, attempt: row.attempt!, caseExecutionDigest: 'x', subjectMaterializationDigest: 'm',
+    driverId: 'pi', driverVersion: null, requestedModel: 'model', observedModel: null, isolation: 'strict',
+    stopPolicy: undefined, stopReason: 'completed', status: 'completed', cleanupConfirmed: true, diagnostics: [],
+    timing: { startedAt: '', durationMs: 10 }, executionUsage: {}, loadedSkills: row.status === 'passed' ? ['b'] : ['a'],
+    effectiveObservability: { toolTrace: 'complete', skillLoadObservability: 'complete' },
+    streamComplete: true, truncatedByStopPolicy: false,
+  };
+  const absent = { targetSkillLoadRate: null, unloadedPassCount: null };
+  const measure = (checks: import('../../src/types.js').EvalCheckV1[], skills = ['a'], plan = matrixPlan) =>
+    summarize(rows, 2, { plan, skillsByCell: new Map([['new__x', new Set(skills)]]),
+      caseMetadata: new Map([['s::one', { checks }]]) }).cases[0];
+  const loadA = { id: 'yes', kind: 'trigger-loaded', skill: 'a', expectedLoaded: true } as const;
+  const forbidB = { id: 'no', kind: 'trigger-loaded', skill: 'b', expectedLoaded: false } as const;
+  expect(measure([loadA, forbidB])).toMatchObject({ targetSkillLoadRate: 0.5, unloadedPassCount: 1 });
+  expect(measure([{ ...loadA, expectedLoaded: false }])).toMatchObject(absent);
+  expect(measure([{ id: 'set', kind: 'trigger-loaded', expectedLoadedSkills: ['b'] }])).toMatchObject(absent);
+  expect(measure([{ ...loadA, skill: 'b' }], ['b'])).toMatchObject(absent);
+  expect(measure([], ['a'], { ...matrixPlan, variants: [matrixPlan.variants[0], {
+    id: 'new', subject: { kind: 'aw-plugins', plugins: { demo: {} }, targetSkill: 'a', ablateSkills: ['a'] },
+  }] })).toMatchObject(absent);
+  rows[1].meta!.effectiveObservability.skillLoadObservability = 'partial';
+  expect(measure([loadA])).toMatchObject(absent);
+});

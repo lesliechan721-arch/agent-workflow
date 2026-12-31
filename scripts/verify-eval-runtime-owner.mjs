@@ -24,6 +24,7 @@ const EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS = [
   'dev.eval.run',
   'dev.eval.runs',
   'dev.eval.regrade',
+  'dev.eval.reconcile',
   'dev.eval.compare',
   'dev.eval.status',
   'dev.eval.pricing',
@@ -41,11 +42,13 @@ const EXPECTED_EVAL_BIN_COMMANDS = [
   'doctor',
   'config show',
   'config set-target',
+  'config set-profile',
   'config set-judge',
   'config set-default-judge',
   'config unset',
   'run',
   'regrade',
+  'reconcile',
   'compare',
   'report',
 ]
@@ -54,7 +57,7 @@ const EXPECTED_EVAL_SCHEMAS = [
   ['compare-output', 'compare-output.schema.json'],
   ['simulated-user-output', 'simulated-user-output.schema.json'],
 ]
-const EXPECTED_AW_SKILL_EVAL_CAPABILITIES = [
+const EXPECTED_AW_SKILL_EVAL_RUNNER_CAPABILITIES = [
   'aw.skill-eval.v4',
   'aw.skill-eval.v5',
   'aw.skill-eval.v6',
@@ -62,6 +65,16 @@ const EXPECTED_AW_SKILL_EVAL_CAPABILITIES = [
   'aw.skill-eval.v8',
   'aw.skill-eval.v9',
   'aw.skill-eval.v10',
+]
+const EXPECTED_AW_SKILL_EVAL_CLI_CAPABILITIES = [
+  'aw.skill-eval.v4',
+  'aw.skill-eval.v5',
+  'aw.skill-eval.v6',
+  'aw.skill-eval.v7',
+  'aw.skill-eval.v8',
+  'aw.skill-eval.v9',
+  'aw.skill-eval.v10',
+  'aw.skill-eval.v11',
 ]
 const runnerSkillFiles = new Set([
   'README.md',
@@ -369,8 +382,8 @@ export async function assertRunnerSkillBundle(skillRoot) {
     } else if (extension === '.json') {
       const value = JSON.parse(await readFile(path.join(canonicalRoot, entry), 'utf8'))
       const capabilities = value.requiredCapabilities
-      const required = [...EXPECTED_AW_SKILL_EVAL_CAPABILITIES, 'aw.cli-output.v2']
-      const allowedEvalCapabilities = new Set(EXPECTED_AW_SKILL_EVAL_CAPABILITIES)
+      const required = [...EXPECTED_AW_SKILL_EVAL_RUNNER_CAPABILITIES, 'aw.cli-output.v2']
+      const allowedEvalCapabilities = new Set(EXPECTED_AW_SKILL_EVAL_RUNNER_CAPABILITIES)
       if (!Array.isArray(capabilities)
         || required.some((id) => !capabilities.includes(id))
         || capabilities.some((id) => id.startsWith('aw.skill-eval.') && !allowedEvalCapabilities.has(id))) {
@@ -706,14 +719,14 @@ export async function verifyEvalRuntimeOwner() {
     helpCommands.some((entry) => entry.command === command && entry.passthroughExitCode === true),
   )
   if (
-    EXPECTED_AW_SKILL_EVAL_CAPABILITIES.some((id) => !IMPLEMENTED_AW_CAPABILITIES.includes(id))
+    EXPECTED_AW_SKILL_EVAL_CLI_CAPABILITIES.some((id) => !IMPLEMENTED_AW_CAPABILITIES.includes(id))
     || help.status !== 'success'
     || helpCommands.length !== EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS.length + 1
     || !hasMaterialize
     || !hasAllForwarded
   ) {
     fail(
-      `AW must expose ${EXPECTED_AW_SKILL_EVAL_CAPABILITIES.join(', ')} through aw dev eval materialize and the ${EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS.length} forwarded Eval subcommands.`,
+      `AW must expose ${EXPECTED_AW_SKILL_EVAL_CLI_CAPABILITIES.join(', ')} through aw dev eval materialize and the ${EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS.length} forwarded Eval subcommands.`,
     )
   }
 
@@ -744,7 +757,7 @@ export async function verifyEvalRuntimeOwner() {
     const version = await runJsonProbe(evalBinPath, ['version', '--json'], 'built aw-skill-eval', probe)
     if (
       version?.name !== EVAL_PACKAGE_NAME
-      || JSON.stringify(version.capabilities) !== JSON.stringify(['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'])
+      || JSON.stringify(version.capabilities) !== JSON.stringify(['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8'])
     ) {
       fail(`Unexpected built aw-skill-eval version output: ${JSON.stringify(version)}`)
     }
@@ -765,7 +778,7 @@ export async function verifyEvalRuntimeOwner() {
     }
   })
   for (const name of [
-    'loadSuites', 'runPlan', 'regrade', 'compareRuns', 'buildComparisonReport', 'loadGrade', 'terminalTable',
+    'loadSuites', 'runPlan', 'regrade', 'reconcileRuns', 'compareRuns', 'buildComparisonReport', 'loadGrade', 'terminalTable',
     'readEvalStatus', 'probeAgent', 'loadPricingCache', 'syncPricingCache', 'buildComparisonBreakdown',
     'cleanEvalRuns', 'getDriverCapabilities',
   ]) {
@@ -838,7 +851,7 @@ export async function verifyEvalRuntimeOwner() {
     },
     cliImportBoundary,
     schemas,
-    capabilities: [...EXPECTED_AW_SKILL_EVAL_CAPABILITIES],
+    capabilities: [...EXPECTED_AW_SKILL_EVAL_CLI_CAPABILITIES],
     commands,
     discoverCliStubs: {
       ...discoverCliStubs,

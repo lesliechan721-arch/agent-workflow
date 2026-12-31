@@ -17,6 +17,7 @@ import { probeAgent } from './runner/probe.js';
 import { snapshot } from './runner/resume.js';
 import { loadPricingCache, resolvePricingCachePath, syncPricingCache } from './pricing/index.js';
 import { canonicalizeExistingAncestor, cleanEvalRuns } from './runner/cache-paths.js';
+import { reconcileRuns } from './reconcile/index.js';
 import { runPlan } from './runner/index.js';
 import { environmentRedactor, scrub } from './runner/environment.js';
 import { regrade, type Grade } from './grader/index.js';
@@ -122,7 +123,7 @@ async function checkOutput(input: string, configPaths: ReadonlySet<string>) {
 async function readVersionPayload(asJson: boolean) {
   const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
   return asJson
-    ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'] }
+    ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8'] }
     : version;
 }
 
@@ -268,8 +269,8 @@ async function main(onOutputDir: (dir: string) => void) {
   if (v.breakdown && v['no-reveal'])
     throw new EvalError('invalidArguments', '--breakdown cannot be used with --no-reveal.', 2);
   if (v.plan === '-' || v['plan-base-dir'] !== undefined)
-    ensure(cmd === 'run' && v.plan === '-' && v['dry-run'] && !v.resume,
-      'stdin plan. Use run --plan - --dry-run [--plan-base-dir DIR] without --resume.');
+    ensure(v.plan === '-' && (cmd === 'reconcile' || (cmd === 'run' && v['dry-run'] && !v.resume)),
+      'stdin plan. Use reconcile --plan - or run --plan - --dry-run [--plan-base-dir DIR] without --resume.');
   const configOptions = { config: v.config, noConfig: v['no-config'] };
   const only = (...keys: string[]) => Object.keys(v).every(key => key === 'json' || keys.includes(key));
   if (cmd === 'compare' || cmd === 'pricing' || v.probe !== undefined)
@@ -336,6 +337,20 @@ async function main(onOutputDir: (dir: string) => void) {
           label: v.label, default: v['no-default'] ? false : v.default,
         };
         break;
+      case 'set-profile':
+        ensure(v.target?.length, '--target <targetRef[:judgeRef]>');
+        edit = {
+          kind: sub, name,
+          targets: v.target.map(value => {
+            const [ref, judge, extra] = value.split(':');
+            ensure(ref && judge !== '' && extra === undefined, '--target <targetRef[:judgeRef]>');
+            return judge === undefined ? { ref } : { ref, judge };
+          }),
+          ...(v.label !== undefined && { label: v.label }),
+          ...(v['default-judge'] !== undefined && { defaultJudge: v['default-judge'] }),
+          ...(v['user-simulator'] !== undefined && { userSimulator: v['user-simulator'] }),
+        };
+        break;
       case 'set-judge':
         ensure(v.agent, '--agent');
         edit = { kind: sub, name, agent: v.agent, label: v.label, default: v.default };
@@ -346,7 +361,7 @@ async function main(onOutputDir: (dir: string) => void) {
       case 'unset':
         if (name === 'default-judge' && args.length === 1) edit = { kind: sub, group: name };
         else {
-          ensure((name === 'target' || name === 'judge') && key && args.length === 2, 'config unset');
+          ensure((name === 'target' || name === 'judge' || name === 'profile') && key && args.length === 2, 'config unset');
           edit = { kind: sub, group: name, name: key };
         }
         break;
@@ -472,7 +487,8 @@ async function main(onOutputDir: (dir: string) => void) {
   }
   let grade: Grade & { outputDir?: string };
   let compareGrade: Grade | undefined;
-  if (cmd === 'run') {
+  if (cmd === 'run' || cmd === 'reconcile') {
+    if (cmd === 'reconcile') ensure(v.plan && v.run?.length, 'reconcile requires --plan and --run');
     ensure(v.resume || v.plan, '--plan or --resume');
     const planFile = v.plan ?? (await snapshot<{ planFile: string }>(
       await argumentPath(v.resume!, '--resume', 'directory'), 'run.fingerprint.json',
@@ -485,14 +501,26 @@ async function main(onOutputDir: (dir: string) => void) {
       ...opts, ...configOptions, noPricingFetch: v['no-pricing-fetch'],
       allowPartial: v['allow-partial'],
       userConfig: config,
+      profile: v.profile,
       targetOverrides: v.target,
       tier,
       suiteOverride: v.suite,
       judgeOverride: v.judge,
       userSimulator: v['user-simulator'],
     };
+    const input = planFile === '-' ? await readDraft(v['plan-base-dir'], controller.signal) : planFile;
+    if (cmd === 'reconcile') {
+      const report = await reconcileRuns(input, v.run!, { ...runOptions, gradeId: v.grade });
+      if (v.json) return report;
+      return [
+        'Case\tCell\tStatus\tMatched/Required\tRegradable\tDrift\tJudges',
+        ...report.rows.map(row => [
+          row.caseKey, row.cellId, row.status, row.matchedAttempts + '/' + row.requiredTrials,
+          row.regradableAttempts, row.drifted?.join(',') ?? '—', row.heterogeneousJudges ? 'see gradeSources (--json)' : '—',
+        ].join('\t')),
+      ].join('\n');
+    }
     if (v['dry-run']) {
-      const input = planFile === '-' ? await readDraft(v['plan-base-dir'], controller.signal) : planFile;
       const report = await dryRunPlan(input, { ...runOptions, configLoaded: { exists, source }, outputDir: v.resume ?? v.out });
       ensure(safeOutput || report.blockingReasons.includes('unsafeOutputDirectory'), overlap);
       return v.json ? report : report.humanSummary;

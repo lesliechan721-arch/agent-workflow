@@ -3,11 +3,41 @@ import * as transport from '../../src/drivers/process.js';
 import { judge } from '../../src/grader/judge.js';
 import { temp } from './run-helpers.js';
 import type { Event } from '../../src/grader/results.js';
-import { summarizeTrajectory } from '../../src/grader/trajectory-summary.js';
+import { candidateJson, summarizeTrajectory, summarizeTrajectoryWithStats } from '../../src/grader/trajectory-summary.js';
 
 const end = (turnIndex: number, finalText: string): Event => ({
   type: 'turn_end', turnIndex, finalText, streamComplete: true, stopReason: 'completed',
   observedToolTrace: 'complete', observedSkillLoadObservability: 'complete',
+});
+
+it.each([['中', 2], ['<', 1]] as const)(
+  'preserves the first and last frozen answers under escaped %s pressure (%i summaries)', (char, count) => {
+    const events: Event[] = [1, 2, 3].flatMap(turnIndex => [
+      { type: 'user_turn', turnIndex, text: 'ok' },
+      JSON.parse(JSON.stringify({ type: 'turn_end', turnIndex, finalText: char.repeat(7000) })),
+    ]);
+    const rows = summarizeTrajectory(events, { maxEscapedBytes: 32768 / count });
+    const lengths = rows.flatMap(row => typeof row.finalText === 'string' ? [row.finalText.split('...')[0].length] : []);
+    expect(lengths).toHaveLength(3);
+    expect(lengths[1]).toBeGreaterThan(0);
+    expect(Math.min(lengths[0], lengths[2]), JSON.stringify(lengths)).toBeGreaterThanOrEqual(lengths[1]);
+    expect(Buffer.byteLength(candidateJson(Array(count).fill(rows)))).toBeLessThanOrEqual(32768);
+  },
+);
+
+it('caps all dialogue fields, distinguishes tool clipping and diagnoses omitted events', () => {
+  const text = 'x'.repeat(9000);
+  const events: Event[] = [
+    { type: 'user_turn', turnIndex: 1, text }, end(1, text), { type: 'text_delta', turnIndex: 2, text },
+  ];
+  const tool: Event = { type: 'tool_result', turnIndex: 1, callId: 'c', name: 'read', output: text };
+  const rows = summarizeTrajectory(events);
+  const clipped = 'x'.repeat(8192) + '...[truncated 808 chars]';
+  expect(rows.map(row => row.text ?? row.finalText)).toEqual([clipped, clipped, clipped]);
+  expect(summarizeTrajectoryWithStats(events).truncation).toEqual({ truncatedTurns: [1, 2], omittedEvents: 0 });
+  expect(summarizeTrajectoryWithStats([tool]).truncation).toBeUndefined();
+  const flood = summarizeTrajectoryWithStats(Array(40).fill(tool));
+  expect(flood.truncation).toEqual({ truncatedTurns: [], omittedEvents: 41 - flood.rows.length });
 });
 
 it('shares the final escaped byte budget across repeated summaries in frozen rubrics', async () => {
@@ -36,6 +66,26 @@ it('shares the final escaped byte budget across repeated summaries in frozen rub
     expect(items).toHaveLength(2);
     for (const rows of items) expect(rows).toMatchObject([{ type: 'user_turn' }, { type: 'turn_end' }]);
     expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(32768);
+    for (const [char, copies] of [['中', 2], ['<', 1]] as const) {
+      const turns = [1, 2, 3].flatMap((i): Event[] => [
+        { type: 'user_turn', turnIndex: i, text: 'ok' }, end(i, char.repeat(7000)),
+      ]);
+      const outcome = await judge({
+        id: 'j', kind: 'judge-rubric', criterion: 'ok', evidence: Array(copies).fill('trajectory-summary'),
+      }, { driver: 'codex' }, { root, trial: root, work: root, events: turns, checks: [], timeoutMs: 60000 });
+      expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(32768);
+      const summaries = JSON.parse(payload);
+      expect(summaries).toHaveLength(copies);
+      for (const summary of summaries) {
+        const lengths = summary.flatMap((row: { finalText?: string }) =>
+          row.finalText ? [row.finalText.split('...')[0].length] : []);
+        expect(lengths).toHaveLength(3);
+        expect(Math.min(lengths[0], lengths[2]), JSON.stringify(lengths)).toBeGreaterThanOrEqual(lengths[1]);
+      }
+      expect(outcome).toMatchObject({
+        status: 'pass', evidenceTruncated: true, evidenceTruncation: { truncatedTurns: [1, 2, 3], omittedEvents: 0 },
+      });
+    }
   } finally { connect.mockRestore(); vi.unstubAllEnvs(); }
 });
 it('keeps completed answers once, joins partial chunks and truncates payloads without splitting pairs', () => {

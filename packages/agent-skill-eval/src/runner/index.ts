@@ -182,7 +182,7 @@ async function fingerprint(file: string, work: Prepared, options: RunOptions) {
 export async function prepareTrials(file: string, root: string, work: Prepared, options: RunOptions, cached = false) {
   const { plan, suites, cases, cells, targets, selected } = work;
   const jobs: TrialRef[] = [];
-  let checks: EvalDryRunReportV1['capabilityChecks'];
+  let injections!: Awaited<ReturnType<typeof checkInjections>>;
   const config = await fingerprint(file, work, options);
   if (options.resume) {
     await verifySnapshot(root, 'plan.snapshot.json', plan);
@@ -191,7 +191,7 @@ export async function prepareTrials(file: string, root: string, work: Prepared, 
   }
   async function stageTrials(stage: string) {
     const subjects = await materialize(stage, root, { ...plan, cells }, options.signal);
-    checks = await checkInjections(work, { subjects, stage });
+    injections = await checkInjections(work, { subjects, stage });
     for (const cell of cells) {
       const target = plan.targets.find((t) => t.id === cell.target)!;
       if (targets.find(t => t.id === target.id)?.isolation.level !== 'host-shared') continue;
@@ -235,7 +235,7 @@ export async function prepareTrials(file: string, root: string, work: Prepared, 
     if (cleanup) throw new EvalError('processCleanupUnconfirmed', environmentRedactor()(cleanup.message));
     throw error;
   }
-  return { jobs, checks };
+  return { jobs, ...injections };
 }
 
 const trialFiles = ['live-checks.json', 'trajectory.jsonl', 'final-output.md', 'workspace-diff.json', 'workspace-diff.patch'];
@@ -395,6 +395,7 @@ export function excludesSkill(subject: SubjectVariantSpec, skill: string): boole
 
 export async function checkInjections(work: Prepared, materialized?: { subjects: Map<string, Subject>; stage: string }) {
   const checks = [...work.compactions];
+  const skillsByCell = new Map<string, Set<string>>();
   const { plan, cells, cases, warnings } = work;
   for (const cell of cells) {
     const { subject } = plan.variants.find(v => v.id === cell.variant)!;
@@ -420,6 +421,8 @@ export async function checkInjections(work: Prepared, materialized?: { subjects:
         if (actual) actual.instructions = instructions;
       }
     }
+    if (subject.kind === 'skill-dirs') skillsByCell.set(cell.id, local);
+    else if (actual) skillsByCell.set(cell.id, new Set(actual.skills.map(dir => path.basename(dir))));
     const pending = subject.kind === 'aw-plugins' && !actual;
     const applicability = instructions ? 'verified-applicable'
       : pending && subject.runtimeMode !== 'offline-export' ? 'pending-materialization' : 'excluded';
@@ -445,5 +448,5 @@ export async function checkInjections(work: Prepared, materialized?: { subjects:
       }
     }
   }
-  return checks;
+  return { checks, skillsByCell };
 }

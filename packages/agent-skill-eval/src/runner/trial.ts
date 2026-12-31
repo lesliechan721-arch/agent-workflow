@@ -341,6 +341,7 @@ export async function runTrial(
       requestedModel: agent.model ?? null,
       requestedEffort: agent.effort ?? null,
       observedModel: session?.runtimeCapabilities.model ?? null,
+      observedEffort: session?.runtimeCapabilities.observedEffort ?? null,
       endpointChannel,
       isolation: level,
       stopPolicy: c.stopPolicy,

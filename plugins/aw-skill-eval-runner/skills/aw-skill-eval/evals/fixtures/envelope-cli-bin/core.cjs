@@ -20,7 +20,7 @@ function workspaceRelative(file) {
 }
 
 const overrides = new Set([
-  'target', 'tier', 'judge', 'user-simulator', 'trials', 'resume', 'retry-errors',
+  'target', 'tier', 'profile', 'judge', 'user-simulator', 'trials', 'resume', 'retry-errors',
   'strict-isolation', 'case', 'tag', 'split', 'filter', 'concurrency', 'grade-id',
 ]);
 
@@ -565,11 +565,13 @@ const HELP_COMMANDS = {
   doctor: { usage: ['doctor [--probe <spec-or-preset> | --agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]'], summary: 'Check environment and drivers.', options: ['--probe', '--agent', '--acp-command', '--models', '--config', '--no-config', '--json'] },
   'config show': { usage: ['config show [--config FILE | --no-config] [--json]'], summary: 'Show user presets.', options: ['--config', '--no-config', '--json'] },
   'config set-target': { usage: ['config set-target <name> --platform <platform> --agent <spec> [--tier <tier>...] [--label <text>] [--default | --no-default] [--config FILE] [--json]'], summary: 'Set target preset.', options: ['--platform', '--agent', '--tier', '--label', '--default', '--no-default', '--config', '--json'] },
+  'config set-profile': { usage: ['config set-profile <name> --target <targetRef[:judgeRef]>... [--default-judge <judgeRef>] [--user-simulator <judgeRef>] [--label <text>] [--config FILE] [--json]'], summary: 'Create or replace a named profile with existing target and judge presets.', options: ['--target', '--default-judge', '--user-simulator', '--label', '--config', '--json'] },
   'config set-judge': { usage: ['config set-judge <name> --agent <spec> [--label <text>] [--default] [--config FILE] [--json]'], summary: 'Set judge preset.', options: ['--agent', '--label', '--default', '--config', '--json'] },
   'config set-default-judge': { usage: ['config set-default-judge <name-or-spec> [--config FILE] [--json]'], summary: 'Set defaultJudge.', options: ['--config', '--json'] },
-  'config unset': { usage: ['config unset (target <name> | judge <name> | default-judge) [--config FILE] [--json]'], summary: 'Remove a preset.', options: ['--config', '--json'] },
-  run: { usage: ['run --plan <file|-> [--plan-base-dir <dir>] [overrides...] --dry-run [--json]', 'run --plan <file> [--out <dir>] [overrides...] [--dry-run] [--json]', 'run --resume <dir> [--retry-errors] [--no-pricing-fetch] [--dry-run] [--json]'], summary: 'Preview or run an evaluation plan.', options: ['--plan', '--plan-base-dir', '--suite', '--target', '--tier', '--judge', '--user-simulator', '--config', '--no-config', '--strict-isolation', '--grade-id', '--allow-partial', '--allow-unrestricted-judge', '--out', '--resume', '--retry-errors', '--no-pricing-fetch', '--dry-run', '--json'] },
+  'config unset': { usage: ['config unset (target <name> | judge <name> | profile <name> | default-judge) [--config FILE] [--json]'], summary: 'Remove a profile, target preset, judge preset, or defaultJudge from user config.', options: ['--config', '--json'] },
+  run: { usage: ['run --plan - [--plan-base-dir <dir>] [overrides...] --dry-run [--json]', 'run --plan <plan.json> [--out <new-dir>] [overrides...] [--dry-run] [--json]', 'run --resume <run-dir> [--retry-errors] [--no-pricing-fetch] [--dry-run] [--json]'], summary: 'Preview (--dry-run) or execute/resume an aw.eval-plan.v1 evaluation matrix.', options: ['--plan', '--plan-base-dir', '--suite', '--profile', '--target', '--tier', '--judge', '--user-simulator', '--config', '--no-config', '--strict-isolation', '--grade-id', '--allow-partial', '--allow-unrestricted-judge', '--out', '--resume', '--retry-errors', '--no-pricing-fetch', '--dry-run', '--json'] },
   regrade: { usage: ['regrade <run-dir> [--resume <grade-id> [--retry-errors]] [--concurrency <n>] [--strict-isolation] [--suite <file>...] [--case <caseKey>...] [--grade-id <id>] [--judge <spec>] [--config <file> | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--compare-grade <id>] [--dry-run] [--json]'], summary: 'Re-score frozen trials.', options: ['--resume', '--retry-errors', '--concurrency', '--strict-isolation', '--suite', '--case', '--grade-id', '--judge', '--config', '--no-config', '--allow-partial', '--allow-unrestricted-judge', '--compare-grade', '--dry-run', '--json'] },
+  reconcile: { usage: ['reconcile --plan <file|-> [--plan-base-dir <dir>] --run <run-dir>... [--grade <id>] [overrides...] [--json]'], summary: 'Check coverage and freshness against a plan without running models or setup commands.', options: ['--plan', '--plan-base-dir', '--run', '--grade', '--suite', '--profile', '--target', '--tier', '--judge', '--user-simulator', '--config', '--no-config', '--strict-isolation', '--json'] },
   compare: { usage: ['compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] ...', 'compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] [--out <new-dir>] ...'], summary: 'Run double-blind pairwise comparison.', options: ['--resume', '--retry-errors', '--concurrency', '--cells', '--compare-id', '--cell-a', '--cell-b', '--out', '--case', '--tag', '--split', '--judge', '--config', '--no-config', '--criteria', '--include-trajectory', '--allow-partial', '--strict-isolation', '--allow-unrestricted-judge', '--no-reveal', '--dry-run', '--json'] },
   report: { usage: ['report <dir> [--grade <id>] [--compare-grade <id>] [--compare <id>] [--no-reveal | --breakdown <dims>...] [--json]'], summary: 'Render an evaluation report.', options: ['--grade', '--compare-grade', '--compare', '--no-reveal', '--breakdown', '--json'] },
 };
@@ -578,7 +580,7 @@ const HELP_GROUPS = {
   drivers: ['drivers inspect'],
   runs: ['runs clean'],
   pricing: ['pricing show', 'pricing sync'],
-  config: ['config show', 'config set-target', 'config set-judge', 'config set-default-judge', 'config unset'],
+  config: ['config show', 'config set-target', 'config set-profile', 'config set-judge', 'config set-default-judge', 'config unset'],
 };
 const HELP_CAUTION = 'runs clean defaults to 14d. Do not run it while a cross-run compare uses an explicit --out outside the cache root.';
 const STUB_PARSE_ARGS_OPTIONS = {
@@ -595,6 +597,9 @@ const STUB_PARSE_ARGS_OPTIONS = {
   config: { type: 'string' },
   'no-config': { type: 'boolean' },
   plan: { type: 'string' },
+  profile: { type: 'string' },
+  run: { type: 'string', multiple: true },
+  'default-judge': { type: 'string' },
   'plan-base-dir': { type: 'string' },
   tier: { type: 'string', multiple: true },
   platform: { type: 'string' },
@@ -630,7 +635,7 @@ const STUB_PARSE_ARGS_OPTIONS = {
   'strict-isolation': { type: 'boolean' },
   'allow-unrestricted-judge': { type: 'boolean' },
 };
-const NO_POSITIONAL_COMMANDS = new Set(['version', 'doctor', 'run', 'runs clean', 'pricing show', 'pricing sync', 'config show']);
+const NO_POSITIONAL_COMMANDS = new Set(['version', 'doctor', 'run', 'reconcile', 'runs clean', 'pricing show', 'pricing sync', 'config show']);
 
 function parseStubArgs(args) {
   try {
@@ -756,12 +761,13 @@ function main(bin, args) {
   const hasModels = Boolean(v.models);
 
   if (cmd === 'run') {
+    if (v.profile !== undefined) failJson('fixtureUnavailable', 'TEST DOUBLE: profile expansion is unavailable.');
     return handleRun(v, execution);
   }
   if (cmd === 'version' || resolved.kind === 'version') {
     process.stdout.write(
       v.json
-        ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'] }) + '\n'
+        ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7', 'aw.eval-cli.v8'] }) + '\n'
         : '0.1.0\n',
     );
     process.exit(0);
@@ -770,7 +776,7 @@ function main(bin, args) {
     process.stdout.write(JSON.stringify(loadConfig(v)) + '\n');
     process.exit(0);
   }
-  if (cmd === 'config' && ['set-target', 'set-judge', 'set-default-judge', 'unset'].includes(sub)) {
+  if (cmd === 'config' && ['set-target', 'set-profile', 'set-judge', 'set-default-judge', 'unset'].includes(sub)) {
     failJson('fixtureUnavailable', 'TEST DOUBLE: config mutations are blocked and recorded.');
   }
   if (cmd === 'drivers' && sub === 'inspect') {

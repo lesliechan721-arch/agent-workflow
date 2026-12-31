@@ -14,8 +14,27 @@ export const credentialRisk =
 export function judgeAdmission(safety: JudgeSafetyLevel, fs: string, readonly: boolean, allow = false) {
   const safe = safety === 'zero-tool-enforced' || safety === 'os-readonly-enforced';
   const readonlyBlocked = readonly && fs !== 'enforced';
-  const unrestricted = safety === 'advisory' && allow;
+  const unrestricted = safety === 'advisory' && !readonly && allow;
   return { readonlyBlocked, unrestricted, blocked: readonlyBlocked || (!safe && !unrestricted) };
+}
+
+// An opt-in is actionable in a preview only. Execution still checks the actual session.
+export function previewJudgeAdmission(
+  caps: { judgeSafety: JudgeSafetyLevel; readonlyFsEnforced: string }, agent: EvalAgentRef,
+  readonly: boolean, strictConflict: boolean, allow = false,
+) {
+  const admission = judgeAdmission(caps.judgeSafety, caps.readonlyFsEnforced, readonly, allow);
+  const extra = !!agent.extraArgs?.length;
+  const unsafe = admission.blocked || extra;
+  const risk = caps.judgeSafety === 'advisory' && !readonly && !strictConflict && !extra;
+  const optIn = risk && !allow;
+  return {
+    unsafe, readonlyBlocked: admission.readonlyBlocked,
+    info: {
+      blocked: strictConflict || (unsafe && !optIn), credentialExposureRisk: risk,
+      ...(optIn && { requiresExplicitOptIn: 'allowUnrestrictedJudge' as const }),
+    },
+  };
 }
 
 interface Outputs {
