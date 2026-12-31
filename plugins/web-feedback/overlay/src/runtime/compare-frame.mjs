@@ -383,10 +383,13 @@ export function bootCompareFrame(config) {
       if (typeof requestId !== 'string' || typeof anchor !== 'string' || !Number.isFinite(deadline)) return;
       anchorRequestId = requestId;
       const isStale = () => anchorRequestId !== requestId || Date.now() >= deadline || !isFrameActuallyVisible();
-      locateAnchorInDocument(document, window, host, anchor, isStale, { avoidBottomPx: msg.avoidBottomPx }).then(({ found, visible, element }) => {
+      locateAnchorInDocument(document, window, host, anchor, isStale, {
+        avoidTopPx: msg.avoidTopPx,
+        avoidBottomPx: msg.avoidBottomPx,
+      }).then(({ found, visible, element, targetRect }) => {
         if (isStale()) return;
         highlightAnchor(element);
-        postToHost('wf:locate-anchor-result', { requestId, anchor, found, visible });
+        postToHost('wf:locate-anchor-result', { requestId, anchor, found, visible, targetRect });
       });
     } else if (msg.type === 'wf:set-tool') {
       cancelAnchor();

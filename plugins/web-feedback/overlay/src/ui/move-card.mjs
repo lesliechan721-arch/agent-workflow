@@ -278,14 +278,21 @@ export function createMoveCardController(ctx) {
         popEl.style.top = `${Math.round(top)}px`;
       };
 
+      const onEnd = (ev) => {
+        if (ev && ev.type !== 'blur' && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
+          return;
+        }
+        cleanup();
+      };
+
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
         if (dragShieldEl) dragShieldEl.hidden = true;
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', cleanup);
-        window.removeEventListener('pointercancel', cleanup);
-        window.removeEventListener('blur', cleanup);
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onEnd, true);
+        window.removeEventListener('pointercancel', onEnd, true);
+        window.removeEventListener('blur', onEnd);
         try {
           if (typeof headEl.releasePointerCapture === 'function' && Number.isFinite(pointerId)) {
             if (typeof headEl.hasPointerCapture !== 'function' || headEl.hasPointerCapture(pointerId)) {
@@ -299,10 +306,10 @@ export function createMoveCardController(ctx) {
       };
 
       activeDragCleanup = cleanup;
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', cleanup);
-      window.addEventListener('pointercancel', cleanup);
-      window.addEventListener('blur', cleanup);
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onEnd, true);
+      window.addEventListener('pointercancel', onEnd, true);
+      window.addEventListener('blur', onEnd);
     });
   }
 

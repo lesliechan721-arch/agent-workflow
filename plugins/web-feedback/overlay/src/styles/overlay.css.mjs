@@ -12,28 +12,32 @@ export function setUseConstructableStyles(value) {
 // adopting the stylesheet. Only selectors with a single class belong here.
 const quickStyles = {
   'wf-quick-choices': {
-    position: 'fixed', bottom: '74px', zIndex: '2147483644', width: '552px',
+    position: 'fixed', bottom: '74px', left: '50%', transform: 'translateX(-50%)',
+    zIndex: '2147483644', width: '552px',
     maxWidth: 'calc(100vw - 24px)', maxHeight: 'min(50vh, calc(100vh - 100px))',
     borderRadius: '16px', display: 'flex', flexDirection: 'column', overflow: 'auto',
     fontSize: '13px', lineHeight: '1.4', overflowWrap: 'anywhere', overscrollBehavior: 'contain',
   },
-  'wf-qc-left': { left: '12px' },
-  'wf-qc-center': { left: '50%', transform: 'translateX(-50%)' },
-  'wf-qc-right': { right: '12px' },
   'wf-qc-open': { background: '#2563eb', color: '#fff' },
   'wf-qc-symbol': { display: 'inline-flex' },
   'wf-qc-row': { display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap', flexShrink: '0' },
-  'wf-qc-head': { padding: '6px 10px', borderBottom: '1px solid #e4e4e7', fontSize: '12px', flexWrap: 'nowrap' },
+  'wf-qc-head': { padding: '6px 10px', borderBottom: '1px solid #e4e4e7', fontSize: '12px', flexWrap: 'nowrap', touchAction: 'pan-x' },
+  'wf-qc-grip': {
+    width: '22px', height: '26px', borderRadius: '6px', display: 'inline-flex',
+    alignItems: 'center', justifyContent: 'center', color: '#a1a1aa',
+    cursor: 'grab', flexShrink: '0', touchAction: 'none', userSelect: 'none',
+  },
   'wf-qc-button': {
     display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px', boxSizing: 'border-box',
     font: 'inherit', color: '#3f3f46', minHeight: '28px', padding: '4px 7px', border: 'none',
     background: 'transparent', borderRadius: '6px', cursor: 'pointer', maxWidth: '100%', overflowWrap: 'anywhere',
   },
-  'wf-qc-tabs': { display: 'flex', gap: '2px', minWidth: '0', flex: '1', overflowX: 'auto', scrollbarWidth: 'thin' },
+  'wf-qc-tabs': { display: 'flex', gap: '2px', minWidth: '0', flex: '0 1 auto', overflowX: 'auto', scrollbarWidth: 'thin', touchAction: 'pan-x' },
+  'wf-qc-spacer': { flex: '1 0 0px', minWidth: '0', alignSelf: 'stretch', touchAction: 'none' },
   'wf-qc-tab': { flexShrink: '0', maxWidth: '120px', whiteSpace: 'nowrap' },
   'wf-qc-truncate': { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   'wf-qc-dot': { width: '7px', height: '7px', border: '1px solid #71717a', borderRadius: '50%', flexShrink: '0' },
-  'wf-qc-position': { display: 'flex', marginLeft: 'auto', flexShrink: '0' },
+  'wf-qc-collapse': { marginLeft: 'auto' },
   'wf-qc-icon': { padding: '4px', width: '26px', flexShrink: '0' },
   'wf-qc-body': { padding: '8px 14px', overflowY: 'auto', minHeight: '48px' },
   'wf-qc-title': { marginBottom: '4px', gap: '8px' },
@@ -521,9 +525,6 @@ export const ICON_PATHS = {
   undo: ['M9 14L4 9l5-5', 'M4 9h10.5a5.5 5.5 0 0 1 0 11H11'],
   eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'],
   arrowRight: ['M5 12h14', 'M13 6l6 6-6 6'],
-  'align-left': ['M2 4h20v16H2zM5 10h4v7H5z'],
-  'align-center': ['M2 4h20v16H2zM10 10h4v7h-4z'],
-  'align-right': ['M2 4h20v16H2zM15 10h4v7h-4z'],
   chevronLeft: ['M15 5l-7 7 7 7'],
   chevronDown: ['M5 9l7 7 7-7'],
   chevron: ['M9 18l6-6-6-6']
@@ -909,6 +910,11 @@ export const OVERLAY_CSS = `
   }
 
   ${quickCss}
+  .wf-quick-choices.is-dragged { transform: none; }
+  .wf-qc-head.is-draggable, .wf-qc-thin.is-draggable { cursor: grab; user-select: none; }
+  .wf-qc-head.is-draggable:active, .wf-qc-thin.is-draggable:active, .wf-qc-grip:active { cursor: grabbing; }
+  .wf-qc-thin.is-draggable { touch-action: none; }
+  .wf-qc-grip:hover { background: #f4f4f5; color: #52525b; }
   .wf-dock .wf-qc-open { background: #2563eb; color: white; }
   .wf-dock .wf-seg { min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
   .wf-seg .wf-cand-btn { flex-shrink: 0; }

@@ -1,7 +1,8 @@
-import { createAnchorHighlighter, locateAnchorInDocument, releaseAnchorSpace } from '../core/anchor.mjs';
+import { computeAnchorAvoidance, createAnchorHighlighter, locateAnchorInDocument, releaseAnchorSpace } from '../core/anchor.mjs';
 import {
   buildChoiceAnswersPayload,
   buildQuickChoiceSteps,
+  computeQuickChoicesAvoidancePos,
   countQuickChoiceProgress,
   countAnsweredVisibleDimensions,
   hasAnyChoiceDraft,
@@ -43,7 +44,7 @@ import { getUseConstructableStyles, h, svgIcon } from '../styles/overlay.css.mjs
 import { createComposerController } from '../ui/composer.mjs';
 import { renderDock } from '../ui/dock.mjs';
 import { createMoveCardController } from '../ui/move-card.mjs';
-import { renderQuickChoices } from '../ui/quick-choices.mjs';
+import { applyQuickChoicesPos, renderQuickChoices } from '../ui/quick-choices.mjs';
 import { renderQuickList } from '../ui/quick-list.mjs';
 import { renderModal, updateModalFooter } from '../ui/summary-modal.mjs';
 import { createCaptureEngine } from './capture.mjs';
@@ -101,8 +102,8 @@ export function bootHostOverlay(config, rawAutoPair) {
     visible: true,
     tool: 'browse',
     listOpen: false,
-    quickChoicesOpen: hasQuickChoices && window.innerWidth > 860,
-    quickChoicesAlign: 'center',
+    quickChoicesOpen: false,
+    quickChoicesPos: null,
     quickChoicesStepKey: null,
     quickChoicesOverview: false,
     framesWithEditor: new Set(),
@@ -162,6 +163,7 @@ export function bootHostOverlay(config, rawAutoPair) {
   const dirtyGuardRoot = h('div');
   const toastEl = h('div', { className: 'wf-toast', hidden: true, role: 'status', 'aria-live': 'polite' });
   let activeDockDragCleanup = null;
+  let activeQuickChoicesDragCleanup = null;
 
   let toastTimer = 0;
   function clearToast() {
@@ -1144,12 +1146,29 @@ export function bootHostOverlay(config, rawAutoPair) {
     }
     const short = formatCandidateShort(targetId, candidates);
     const requestId = generateUuid();
-    const finish = (visible) => {
+    const finish = (visible, rawTargetRect = null) => {
       if (pendingAnchor?.requestId !== requestId) return;
       clearTimeout(pendingAnchor.timer);
       pendingAnchor = null;
       if (state.summaryOpen || targetId !== state.activeCandidateId || !state.visible) return;
       if (visible) {
+        const openCard = choicesRoot.firstElementChild;
+        const targetRect = rawTargetRect && typeof rawTargetRect === 'object'
+          && ['left', 'top', 'right', 'bottom', 'width', 'height'].every((k) => Number.isFinite(rawTargetRect[k]))
+          ? rawTargetRect
+          : null;
+        if (openCard && targetRect) {
+          const nextPos = computeQuickChoicesAvoidancePos(
+            openCard.getBoundingClientRect(),
+            targetRect,
+            { width: window.innerWidth, height: window.innerHeight },
+            { dockInset: window.innerWidth <= 640 ? 60 : 74 },
+          );
+          if (nextPos) {
+            state.quickChoicesPos = nextPos;
+            applyQuickChoicesPos(openCard, nextPos);
+          }
+        }
         const prefix = isMulti ? `${switched ? '已切换至' : '已在'} ${short} · ` : '';
         showToast(`${prefix}已定位到 ${anchor}`);
       } else {
@@ -1158,18 +1177,21 @@ export function bootHostOverlay(config, rawAutoPair) {
       }
     };
     const card = choicesRoot.firstElementChild;
-    const avoidBottomPx = card ? window.innerHeight - card.getBoundingClientRect().top + 12 : 0;
+    const { avoidTopPx, avoidBottomPx } = computeAnchorAvoidance(
+      card ? card.getBoundingClientRect() : null,
+      window.innerHeight,
+    );
     const timeout = 2000;
     const deadline = Date.now() + timeout;
     pendingAnchor = { requestId, targetId, anchor, finish, timer: setTimeout(() => finish(false), timeout) };
     if (isMulti) {
-      postToFrame(targetId, 'wf:locate-anchor', { requestId, anchor, deadline, avoidBottomPx });
+      postToFrame(targetId, 'wf:locate-anchor', { requestId, anchor, deadline, avoidTopPx, avoidBottomPx });
     } else {
       const isStale = () => pendingAnchor?.requestId !== requestId || Date.now() >= deadline;
-      locateAnchorInDocument(document, window, host, anchor, isStale, { avoidBottomPx }).then(({ visible, element }) => {
+      locateAnchorInDocument(document, window, host, anchor, isStale, { avoidTopPx, avoidBottomPx }).then(({ visible, element, targetRect }) => {
         if (isStale()) return;
         highlightAnchor(element);
-        finish(visible);
+        finish(visible, targetRect);
       });
     }
   }
@@ -1558,8 +1580,10 @@ export function bootHostOverlay(config, rawAutoPair) {
     }
     if (expanded) {
       renderQuickChoices({
-        choicesRoot, state, steps, thin: !choices,
-        onAlign: (side) => { state.quickChoicesAlign = side; renderDockView(); },
+        choicesRoot, dragShieldEl, state, steps, thin: !choices,
+        getActiveCleanup: () => activeQuickChoicesDragCleanup,
+        setActiveCleanup: (fn) => { activeQuickChoicesDragCleanup = fn; },
+        onResetPos: () => { state.quickChoicesPos = null; renderDockView(); },
         onCollapse: toggleQuickChoices,
         onStep: (key) => {
           state.quickChoicesStepKey = key;
@@ -1572,6 +1596,7 @@ export function bootHostOverlay(config, rawAutoPair) {
         onView: (id, anchor) => viewCandidateFromChoice(id, anchor, { closeSummary: false }),
       });
     } else if (choicesRoot.firstElementChild) {
+      if (activeQuickChoicesDragCleanup) activeQuickChoicesDragCleanup();
       choicesRoot.replaceChildren();
       releaseAnchorSpace(document);
       if (isCompareHost) postToAllFrames('wf:release-anchor-space');
@@ -1750,7 +1775,7 @@ export function bootHostOverlay(config, rawAutoPair) {
       if (msg.type === 'wf:locate-anchor-result') {
         if (pendingAnchor && msg.requestId === pendingAnchor.requestId && msg.anchor === pendingAnchor.anchor
           && senderCandId === pendingAnchor.targetId && msg.candidateId === senderCandId) {
-          pendingAnchor.finish(msg.visible === true);
+          pendingAnchor.finish(msg.visible === true, msg.targetRect);
         }
       } else if (msg.type === 'wf:frame-ready') {
         state.dirtyFrames.delete(senderCandId);
@@ -2010,6 +2035,7 @@ export function bootHostOverlay(config, rawAutoPair) {
     hide() {
       cancelAnchor();
       if (activeDockDragCleanup) activeDockDragCleanup();
+      if (activeQuickChoicesDragCleanup) activeQuickChoicesDragCleanup();
       clearToast();
       state.visible = false;
       state.tool = 'browse';
@@ -2113,7 +2139,7 @@ export function bootHostOverlay(config, rawAutoPair) {
         hasDirtyDraft: hasAnyDirtyDraft(),
         listOpen: state.listOpen,
         quickChoicesOpen: state.quickChoicesOpen,
-        quickChoicesAlign: state.quickChoicesAlign,
+        quickChoicesPos: state.quickChoicesPos ? { ...state.quickChoicesPos } : null,
         quickChoicesStepKey: state.quickChoicesStepKey,
         quickChoicesOverview: state.quickChoicesOverview,
         composerOpen: Boolean(composerCtrl.getComposer()),
@@ -2142,6 +2168,9 @@ export function bootHostOverlay(config, rawAutoPair) {
 
   let lastFallbackNarrow = !getUseConstructableStyles() && window.innerWidth <= 640;
   window.addEventListener('resize', () => {
+    if (state.quickChoicesPos && choicesRoot.firstElementChild) {
+      applyQuickChoicesPos(choicesRoot.firstElementChild, state.quickChoicesPos);
+    }
     if (getUseConstructableStyles()) return;
     const narrow = window.innerWidth <= 640;
     if (narrow !== lastFallbackNarrow) {
