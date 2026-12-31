@@ -9,7 +9,7 @@
  *   subagent-v8     Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
  *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack (incl. --choices candidateIds/anchor normalization & negative guards), MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only v1/v2 batch ingest (choices + Markdown attribution suffix, styleTweaks, textOverride, move).
  *   eval-surface    Verify aw dev eval materialize, aw dev eval passthrough (version/--version/--help, config set-target/unset + corrupt reject, --tier & humanSummary, safe regrade, compare & blind JSON, scripted branches, simulator safety and ACP isolation), aw-skill-eval-runner offline-export, verify-eval-runtime-owner, and standalone aw-skill-eval CLI.
- *   web-console     Verify CLI protocol extensions (--dry-run, config patch --value-stdin, --locale, config schema presentation), isolated-prefix CLI self-update & aw ui restart-required/409 write-blocking loop, aw ui entry/exit boundaries, loopback security/static/shutdown, and optional headless Chromium (agent-browser) E2E gate (incl. sidebar single-line version pill, on-demand zero-entry /suggestions, compact InlineSuggestions & Profile rail cards).
+ *   web-console     Verify CLI protocol extensions (--dry-run, config patch --value-stdin, --locale, config schema presentation), stateful v2 aw config profile 10-verb lifecycle (incl. stale-tolerant apply, prune, damaged default rebuild, non-active damaged delete & residual key cleanup), isolated-prefix CLI self-update & aw ui restart-required/409 write-blocking loop, aw ui entry/exit boundaries, loopback security/static/shutdown (incl. /api/profiles/:id/prune), and optional headless Chromium (agent-browser) E2E gate (incl. sidebar single-line version pill, on-demand zero-entry /suggestions, compact InlineSuggestions, 3-tier confirmation folding, Profile rail cards, UI prune/rebuild/delete & ConfigWorkspace stale-key cleanup).
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
  *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery under one unified evidence directory.
  *
@@ -8699,7 +8699,7 @@ process.stdout.write(JSON.stringify({ schemaVersion: 2, status: 'ok', items }) +
       name: 'i18n-probe',
       version: '0.1.0',
       description: 'Original English plugin description',
-      platforms: ['generic'],
+      platforms: ['generic', 'codex'],
       skills: './skills',
       marketplace: {
         category: 'workflow',
@@ -9305,10 +9305,12 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
     const v1Summary = v1CorruptList.json.data?.profiles?.find((p) => p.id === 'old-v1');
     const brokenSummary = v1CorruptList.json.data?.profiles?.find((p) => p.id === 'broken');
     if (v1Summary?.status !== 'invalid' || v1Summary.invalidCode !== 'profileVersionUnsupported'
+      || v1Summary.safeRegularFile !== true || v1Summary.canRebuildFromCurrent !== false
       || brokenSummary?.status !== 'invalid' || brokenSummary.invalidCode !== 'profileInvalid'
+      || brokenSummary.safeRegularFile !== true || brokenSummary.canRebuildFromCurrent !== false
       || fs.readFileSync(v1ProfilePath, 'utf8') !== v1ProfileBytes
       || fs.readFileSync(brokenProfilePath, 'utf8') !== brokenProfileBytes) {
-      throw new AssertionFailure('U05i10a v1/corrupt profiles were not flagged invalid or were modified on disk', {
+      throw new AssertionFailure('U05i10a v1/corrupt profiles were not flagged invalid/non-rebuildable or were modified on disk', {
         v1Summary,
         brokenSummary,
       });
@@ -9321,6 +9323,83 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       || fs.readFileSync(v1ProfilePath, 'utf8') !== v1ProfileBytes) {
       throw new AssertionFailure('U05i10b updating v1 profile must block with profileVersionUnsupported without overwriting file', updateV1Refused.json);
     }
+
+    // U05i10b2: Non-active damaged / v1 profiles can be explicitly deleted with --yes (005075b58)
+    for (const [stepId, id, filePath] of [
+      ['U05i10b2a-delete-non-active-damaged-broken', 'broken', brokenProfilePath],
+      ['U05i10b2b-delete-non-active-v1', 'old-v1', v1ProfilePath],
+    ]) {
+      const delDamaged = execStep(stepId, [
+        'config', 'profile', 'delete', id, '--yes', '--json',
+      ], { env: corruptEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.delete' });
+      if (delDamaged.json.data?.deleted !== true || fs.existsSync(filePath)) {
+        throw new AssertionFailure(`${stepId} failed to delete non-active damaged profile ${id}`, delDamaged.json.data);
+      }
+    }
+
+    // U05i10b3-U05i10b6: Safe regular damaged `default` profile rebuild from current (confirmation gated) + unsafe non-regular refusal (005075b58)
+    const corruptDefaultPath = path.join(corruptProfilesDir, 'default.json');
+    const corruptDefaultBytes = '{corrupt-default-json\n';
+    fs.writeFileSync(corruptDefaultPath, corruptDefaultBytes, 'utf8');
+    const showCorruptDefault = execStep('U05i10b3-show-corrupt-default-rebuildable', [
+      'config', 'profile', 'show', 'default', '--json',
+    ], { env: corruptEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.show' });
+    if (showCorruptDefault.json.data?.status !== 'invalid'
+      || showCorruptDefault.json.data?.invalidCode !== 'profileInvalid'
+      || showCorruptDefault.json.data?.canEdit !== false
+      || showCorruptDefault.json.data?.safeRegularFile !== true
+      || showCorruptDefault.json.data?.canRebuildFromCurrent !== true) {
+      throw new AssertionFailure('U05i10b3 damaged regular default.json must expose safeRegularFile=true and canRebuildFromCurrent=true', showCorruptDefault.json.data);
+    }
+    const rebuildDefaultDry = execStep('U05i10b4a-rebuild-default-dry-run', [
+      'config', 'profile', 'update', 'default', '--from', 'current', '--dry-run', '--json',
+    ], { env: corruptEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.update' });
+    if (rebuildDefaultDry.json.data?.dryRun !== true
+      || rebuildDefaultDry.json.data?.confirmation?.required !== true
+      || !rebuildDefaultDry.json.data?.confirmation?.effects?.some((e) => e.code === 'replaceConfigProfile')
+      || fs.readFileSync(corruptDefaultPath, 'utf8') !== corruptDefaultBytes) {
+      throw new AssertionFailure('U05i10b4a rebuild default --dry-run failed confirmation preview or mutated disk file', rebuildDefaultDry.json.data);
+    }
+    const rebuildDefaultUnconfirmed = execStep('U05i10b4b-rebuild-default-unconfirmed-blocked', [
+      'config', 'profile', 'update', 'default', '--from', 'current', '--json',
+    ], { env: corruptEnv, expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'config.profile.update' });
+    if (!rebuildDefaultUnconfirmed.json.diagnostics?.some((d) => d.code === 'confirmationRequired')
+      || fs.readFileSync(corruptDefaultPath, 'utf8') !== corruptDefaultBytes) {
+      throw new AssertionFailure('U05i10b4b rebuild default without --yes must block without overwriting file', rebuildDefaultUnconfirmed.json);
+    }
+    const rebuildDefaultOk = execStep('U05i10b5-rebuild-default-confirmed', [
+      'config', 'profile', 'update', 'default', '--from', 'current', '--yes', '--json',
+    ], { env: corruptEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.update' });
+    const rebuiltDefaultDisk = JSON.parse(fs.readFileSync(corruptDefaultPath, 'utf8'));
+    if (rebuildDefaultOk.res.stdout.includes(secretVal)
+      || rebuiltDefaultDisk?.schemaVersion !== 2
+      || rebuiltDefaultDisk?.id !== 'default'
+      || rebuiltDefaultDisk?.plugins?.['ui-local/i18n-probe']?.common?.set?.mode !== 'thorough'
+      || Object.hasOwn(rebuiltDefaultDisk?.plugins?.['ui-local/i18n-probe']?.common?.set ?? {}, 'secretToken')) {
+      throw new AssertionFailure('U05i10b5 confirmed rebuild default did not restore clean v2 document or leaked secret', {
+        data: rebuildDefaultOk.json.data,
+        rebuiltDefaultDisk,
+      });
+    }
+    const savedRebuiltDefaultBytes = fs.readFileSync(corruptDefaultPath, 'utf8');
+    fs.rmSync(corruptDefaultPath, { force: true });
+    fs.mkdirSync(corruptDefaultPath);
+    const showUnsafeDefault = execStep('U05i10b6a-unsafe-default-dir-show', [
+      'config', 'profile', 'show', 'default', '--json',
+    ], { env: corruptEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.show' });
+    if (showUnsafeDefault.json.data?.status !== 'invalid'
+      || showUnsafeDefault.json.data?.safeRegularFile !== false
+      || showUnsafeDefault.json.data?.canRebuildFromCurrent !== false) {
+      throw new AssertionFailure('U05i10b6a non-regular directory default.json must set safeRegularFile=false and canRebuildFromCurrent=false', showUnsafeDefault.json.data);
+    }
+    execStep('U05i10b6b-unsafe-default-dir-rebuild-refused', [
+      'config', 'profile', 'update', 'default', '--from', 'current', '--yes', '--json',
+    ], { env: corruptEnv, expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'config.profile.update' });
+    if (!fs.lstatSync(corruptDefaultPath).isDirectory()) {
+      throw new AssertionFailure('U05i10b6b refused rebuild altered non-regular directory default.json');
+    }
+    fs.rmSync(corruptDefaultPath, { recursive: true, force: true });
+    fs.writeFileSync(corruptDefaultPath, savedRebuiltDefaultBytes, 'utf8');
 
     const corruptStatePath = path.join(corruptProfilesDir, '_state.json');
     const corruptStateBytes = '{corrupt-state-json\n';
@@ -9364,6 +9443,151 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
     if (resetModeField?.valueState !== 'default' || resetModeField?.effectiveValue !== 'fast'
       || resetSecretField?.effectiveValue !== null) {
       throw new AssertionFailure('U05i10f local config was not cleared after reset under corrupt _state.json', afterResetGet.json.data);
+    }
+
+    // U05i11a-U05i11g: Stale-tolerant profile `apply` (no disk rewrite), 10th verb `aw config profile prune`
+    // (--dry-run, confirmation gate, --yes redaction & disabled-layer preservation, no-op repeat), and CLI residual old-key unset + profile sync (005075b58).
+    // Executed against a fresh cloned isolated AW_HOME so sandbox.env.AW_HOME stays clean for U06/U07.
+    const stalePruneAwHome = path.join(sandbox.root, 'aw-stale-prune-profiles');
+    fs.cpSync(sandbox.env.AW_HOME, stalePruneAwHome, { recursive: true });
+    const stalePruneEnv = { ...sandbox.env, AW_HOME: stalePruneAwHome };
+    const staleCanary = 'private-stale-canary-901';
+    const storeLegacyCanary = 'private-store-legacy-772';
+    execStep('U05i11a0-save-stale-profile-base', [
+      'config', 'profile', 'save', 'stale-test', '--name', 'Stale Test', '--json',
+    ], { env: stalePruneEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.save' });
+    const staleProfilePath = path.join(stalePruneAwHome, 'config-profiles', 'stale-test.json');
+    const staleDocObj = JSON.parse(fs.readFileSync(staleProfilePath, 'utf8'));
+    staleDocObj.plugins['ui-local/i18n-probe'].common.set.mode = 'fast';
+    staleDocObj.plugins['ui-local/i18n-probe'].common.set.legacyKey = staleCanary;
+    staleDocObj.plugins['ui-local/i18n-probe'].platforms = {
+      ...(staleDocObj.plugins['ui-local/i18n-probe'].platforms ?? {}),
+      codex: { set: { mode: 'codex-kept' } },
+    };
+    const staleProfileBytes = JSON.stringify(staleDocObj, null, 2) + '\n';
+    fs.writeFileSync(staleProfilePath, staleProfileBytes, 'utf8');
+
+    const staleShow = execStep('U05i11a-stale-profile-show', [
+      'config', 'profile', 'show', 'stale-test', '--json',
+    ], { env: stalePruneEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.show' });
+    if (staleShow.res.stdout.includes(staleCanary) || staleShow.res.stderr.includes(staleCanary)
+      || staleShow.json.data?.status !== 'drifted'
+      || staleShow.json.data?.obsoleteCount !== 1
+      || staleShow.json.data?.inactiveLayerCount !== 1
+      || staleShow.json.data?.blockingIssueCount !== 0
+      || staleShow.json.data?.prunableIssueCount !== 1
+      || !staleShow.json.data?.issues?.some((i) => i.kind === 'unknownField' && i.fieldKey === 'legacyKey')
+      || !staleShow.json.data?.issues?.some((i) => i.kind === 'layerDisabled' && i.layer === 'codex')
+      || staleShow.json.data?.document?.plugins?.['ui-local/i18n-probe']?.common?.set?.legacyKey !== '[redacted]') {
+      throw new AssertionFailure('U05i11a stale profile show did not report obsolete/inactive counts or leaked stale canary', staleShow.json.data);
+    }
+
+    const staleApply = execStep('U05i11b-stale-tolerant-apply-no-rewrite', [
+      'config', 'profile', 'apply', 'stale-test', '--context', 'user', '--yes', '--json',
+    ], { env: stalePruneEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.apply' });
+    const staleLiveAfterApply = execStep('U05i11b2-config-get-after-stale-apply', [
+      'plugin', 'config', 'get', 'ui-local/i18n-probe', '--context', 'user', '--json',
+    ], { env: stalePruneEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.get' });
+    const staleAppliedMode = staleLiveAfterApply.json.data?.fields?.find?.((f) => f.key === 'mode');
+    const staleAppliedSecret = staleLiveAfterApply.json.data?.fields?.find?.((f) => f.key === 'secretToken');
+    if (staleApply.res.stdout.includes(staleCanary) || staleApply.res.stderr.includes(staleCanary)
+      || fs.readFileSync(staleProfilePath, 'utf8') !== staleProfileBytes
+      || staleAppliedMode?.effectiveValue !== 'fast'
+      || staleAppliedSecret?.valueState === 'unset') {
+      throw new AssertionFailure('U05i11b stale-tolerant apply modified saved profile file on disk, missed live mode=fast, or disturbed secretToken', {
+        apply: staleApply.json.data,
+        staleAppliedMode,
+        staleAppliedSecret,
+      });
+    }
+
+    const pruneDry = execStep('U05i11c-profile-prune-dry-run', [
+      'config', 'profile', 'prune', 'stale-test', '--dry-run', '--json',
+    ], { env: stalePruneEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.prune' });
+    if (pruneDry.res.stdout.includes(staleCanary) || pruneDry.res.stderr.includes(staleCanary)
+      || pruneDry.json.data?.dryRun !== true
+      || pruneDry.json.data?.confirmation?.required !== true
+      || !pruneDry.json.data?.confirmation?.effects?.some((e) => e.code === 'pruneConfigProfile')
+      || !pruneDry.json.data?.removedIssues?.some((i) => i.kind === 'unknownField' && i.fieldKey === 'legacyKey')
+      || !pruneDry.json.data?.preservedInactiveLayers?.some((l) => l.pluginId === 'ui-local/i18n-probe' && l.layer === 'codex')
+      || (pruneDry.json.data?.remainingBlockingIssues?.length ?? -1) !== 0
+      || fs.readFileSync(staleProfilePath, 'utf8') !== staleProfileBytes) {
+      throw new AssertionFailure('U05i11c config profile prune --dry-run failed preview/redaction/inactive-layer invariants or wrote disk', pruneDry.json.data);
+    }
+
+    const pruneUnconfirmed = execStep('U05i11d-profile-prune-unconfirmed-blocked', [
+      'config', 'profile', 'prune', 'stale-test', '--json',
+    ], { env: stalePruneEnv, expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'config.profile.prune' });
+    if (!pruneUnconfirmed.json.diagnostics?.some((d) => d.code === 'confirmationRequired')
+      || fs.readFileSync(staleProfilePath, 'utf8') !== staleProfileBytes) {
+      throw new AssertionFailure('U05i11d config profile prune without --yes must block with confirmationRequired and leave file untouched', pruneUnconfirmed.json);
+    }
+
+    const pruneConfirmed = execStep('U05i11e-profile-prune-confirmed', [
+      'config', 'profile', 'prune', 'stale-test', '--yes', '--json',
+    ], { env: stalePruneEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.prune' });
+    const prunedDiskDoc = JSON.parse(fs.readFileSync(staleProfilePath, 'utf8'));
+    const staleStorePath = path.join(stalePruneAwHome, 'plugin-config', 'ui-local', 'i18n-probe', 'config.json');
+    const staleStoreAfterPrune = JSON.parse(fs.readFileSync(staleStorePath, 'utf8'));
+    if (pruneConfirmed.res.stdout.includes(staleCanary) || pruneConfirmed.res.stderr.includes(staleCanary)
+      || pruneConfirmed.res.stdout.includes(secretVal)
+      || !pruneConfirmed.json.data?.removedIssues?.some((i) => i.kind === 'unknownField' && i.fieldKey === 'legacyKey')
+      || !pruneConfirmed.json.data?.preservedInactiveLayers?.some((l) => l.pluginId === 'ui-local/i18n-probe' && l.layer === 'codex')
+      || Object.hasOwn(prunedDiskDoc?.plugins?.['ui-local/i18n-probe']?.common?.set ?? {}, 'legacyKey')
+      || prunedDiskDoc?.plugins?.['ui-local/i18n-probe']?.common?.set?.mode !== 'fast'
+      || prunedDiskDoc?.plugins?.['ui-local/i18n-probe']?.platforms?.codex?.set?.mode !== 'codex-kept'
+      || staleStoreAfterPrune?.common?.secretToken !== secretVal) {
+      throw new AssertionFailure('U05i11e confirmed config profile prune failed disk cleanup, inactive-layer preservation, redaction, or secret retention', {
+        data: pruneConfirmed.json.data,
+        prunedDiskDoc,
+      });
+    }
+
+    const pruneNoop = execStep('U05i11f-profile-prune-noop', [
+      'config', 'profile', 'prune', 'stale-test', '--json',
+    ], { env: stalePruneEnv, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.prune' });
+    if ((pruneNoop.json.data?.removedIssues?.length ?? -1) !== 0
+      || pruneNoop.json.data?.confirmation?.required !== false) {
+      throw new AssertionFailure('U05i11f second prune on clean profile must be a zero-confirmation no-op', pruneNoop.json.data);
+    }
+
+    // U05i11g: Residual old key in live Store + active profile: reject set, succeed unset + sync active profile with zero canary leak
+    const storeBeforeUnset = JSON.parse(fs.readFileSync(staleStorePath, 'utf8'));
+    storeBeforeUnset.common.legacyStoreKey = storeLegacyCanary;
+    fs.writeFileSync(staleStorePath, JSON.stringify(storeBeforeUnset, null, 2) + '\n', 'utf8');
+    prunedDiskDoc.plugins['ui-local/i18n-probe'].common.set.legacyStoreKey = storeLegacyCanary;
+    fs.writeFileSync(staleProfilePath, JSON.stringify(prunedDiskDoc, null, 2) + '\n', 'utf8');
+    execStep('U05i11g1-residual-key-set-rejected', [
+      'plugin', 'config', 'patch', 'ui-local/i18n-probe', '--context', 'user', '--value-stdin', '--json',
+    ], {
+      env: stalePruneEnv,
+      input: JSON.stringify({ layers: { common: { set: { legacyStoreKey: 'nope' } } } }),
+      expectedExit: 2,
+      expectedStatus: 'failed',
+      expectedCommand: 'plugin.config.patch',
+    });
+    const unsetResidual = execStep('U05i11g2-residual-key-unset-and-profile-sync', [
+      'plugin', 'config', 'patch', 'ui-local/i18n-probe', '--context', 'user', '--value-stdin', '--apply', '--yes', '--json',
+    ], {
+      env: stalePruneEnv,
+      input: JSON.stringify({ layers: { common: { unset: ['legacyStoreKey'] } } }),
+      expectedExit: 0,
+      expectedStatus: 'success',
+      expectedCommand: 'plugin.config.patch',
+    });
+    const storeAfterUnset = JSON.parse(fs.readFileSync(staleStorePath, 'utf8'));
+    const profileAfterUnset = JSON.parse(fs.readFileSync(staleProfilePath, 'utf8'));
+    if (unsetResidual.res.stdout.includes(storeLegacyCanary) || unsetResidual.res.stderr.includes(storeLegacyCanary)
+      || Object.hasOwn(storeAfterUnset?.common ?? {}, 'legacyStoreKey')
+      || storeAfterUnset?.common?.mode !== 'fast'
+      || storeAfterUnset?.common?.secretToken !== secretVal
+      || Object.hasOwn(profileAfterUnset?.plugins?.['ui-local/i18n-probe']?.common?.set ?? {}, 'legacyStoreKey')
+      || profileAfterUnset?.plugins?.['ui-local/i18n-probe']?.common?.set?.mode !== 'fast') {
+      throw new AssertionFailure('U05i11g2 unsetting residual key failed to clean Store + active profile or leaked canary', {
+        data: unsetResidual.json.data,
+        storeAfterUnset,
+        profileAfterUnset,
+      });
     }
 
     // U05j: Offline CLI coverage for `aw proxy show/set/unset` (aw.network-proxy.v1, 0600 file & credential redaction)
@@ -9642,6 +9866,62 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       steps.push({ id: 'U06d8-api-host-config-recover-quarantine', status: 'pass' });
     } finally {
       fs.rmSync(uiCodexDir, { recursive: true, force: true });
+    }
+
+    // U06d9-U06d10: Loopback HTTP /api/profiles/:id/prune/preview & NDJSON /api/profiles/:id/prune (005075b58)
+    const httpPruneCanary = 'private-http-stale-619';
+    const httpPrunePath = path.join(sandbox.env.AW_HOME, 'config-profiles', 'http-prune-probe.json');
+    const defaultProfileForHttp = JSON.parse(fs.readFileSync(path.join(sandbox.env.AW_HOME, 'config-profiles', 'default.json'), 'utf8'));
+    const httpPruneDoc = structuredClone(defaultProfileForHttp);
+    httpPruneDoc.id = 'http-prune-probe';
+    httpPruneDoc.name = 'HTTP Prune Probe';
+    httpPruneDoc.plugins['ui-local/i18n-probe'].common.set.legacyHttpKey = httpPruneCanary;
+    fs.writeFileSync(httpPrunePath, JSON.stringify(httpPruneDoc, null, 2) + '\n', 'utf8');
+    try {
+      const httpPrunePreviewRes = await fetch(uiSession.url.origin + '/api/profiles/http-prune-probe/prune/preview', {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const httpPrunePreviewText = await httpPrunePreviewRes.text();
+      const httpPrunePreviewJson = JSON.parse(httpPrunePreviewText);
+      if (httpPrunePreviewRes.status !== 200
+        || httpPrunePreviewJson?.exitCode !== 0
+        || httpPrunePreviewJson?.result?.data?.dryRun !== true
+        || httpPrunePreviewJson?.result?.data?.confirmation?.required !== true
+        || !httpPrunePreviewJson?.result?.data?.removedIssues?.some((i) => i.kind === 'unknownField' && i.fieldKey === 'legacyHttpKey')
+        || httpPrunePreviewText.includes(httpPruneCanary)) {
+        throw new AssertionFailure('U06d9 POST /api/profiles/:id/prune/preview failed contract or leaked canary', {
+          status: httpPrunePreviewRes.status,
+          httpPrunePreviewJson,
+        });
+      }
+      steps.push({ id: 'U06d9-api-profile-prune-preview', status: 'pass' });
+
+      const httpPruneExecRes = await fetch(uiSession.url.origin + '/api/profiles/http-prune-probe/prune', {
+        method: 'POST',
+        headers: { ...authHeaders, Accept: 'application/x-ndjson', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ yes: true }),
+      });
+      const httpPruneExecText = await httpPruneExecRes.text();
+      const httpPruneEvents = httpPruneExecText.trim().split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line));
+      const httpPruneFinal = httpPruneEvents.find((ev) => ev.event === 'result')?.receipt;
+      const httpPrunedDisk = JSON.parse(fs.readFileSync(httpPrunePath, 'utf8'));
+      if (httpPruneExecRes.status !== 200
+        || httpPruneExecText.includes(httpPruneCanary)
+        || !httpPruneEvents.some((ev) => ev.event === 'progress')
+        || httpPruneFinal?.exitCode !== 0
+        || httpPruneFinal?.result?.command !== 'config.profile.prune'
+        || httpPruneFinal?.result?.data?.configWrite !== 'notStarted'
+        || Object.hasOwn(httpPrunedDisk?.plugins?.['ui-local/i18n-probe']?.common?.set ?? {}, 'legacyHttpKey')) {
+        throw new AssertionFailure('U06d10 POST /api/profiles/:id/prune NDJSON failed or leaked canary', {
+          status: httpPruneExecRes.status,
+          httpPruneEvents,
+        });
+      }
+      steps.push({ id: 'U06d10-api-profile-prune-ndjson', status: 'pass' });
+    } finally {
+      fs.rmSync(httpPrunePath, { force: true });
     }
 
     // U06f1-U06f8: Isolated-prefix offline CLI self-update & aw ui restart-required / 409 write-block closed loop (285c5e2c9)
@@ -10625,6 +10905,39 @@ if (args[0] === 'root' && args.includes('-g')) {
         if (!/通用技能与命令|Shared skills and commands/u.test(switchPreviewText) || !switchPreviewText.includes('ui-local/cmd-probe')) {
           throw new AssertionFailure('U07f5 switch modal preview missing previewTargets (generic) or previewCommandPackages (ui-local/cmd-probe)', { switchPreviewText });
         }
+        // U07f5a: Verify 3-tier confirmation folding — routine effects disclosure starts collapsed (`aria-expanded="false"`) and toggles cleanly (005075b58)
+        const routineToggleCheck = await evalJson(`(() => {
+          const dlg = document.querySelector('dialog[open]');
+          const btn = dlg && Array.from(dlg.querySelectorAll('button[aria-expanded]'))
+            .find((b) => /常规变更影响|Routine changes/u.test((b.innerText || b.textContent || '').trim()));
+          if (!btn) return JSON.stringify({ found: false });
+          const before = btn.getAttribute('aria-expanded');
+          btn.click();
+          return JSON.stringify({ found: true, before });
+        })()`);
+        if (!routineToggleCheck.found || routineToggleCheck.before !== 'false') {
+          throw new AssertionFailure('U07f5a switch modal must render collapsed Routine changes disclosure (aria-expanded="false")', routineToggleCheck);
+        }
+        await waitFn(`(() => {
+          const dlg = document.querySelector('dialog[open]');
+          const btn = dlg && Array.from(dlg.querySelectorAll('button[aria-expanded]'))
+            .find((b) => /常规变更影响|Routine changes/u.test((b.innerText || b.textContent || '').trim()));
+          return btn?.getAttribute('aria-expanded') === 'true';
+        })()`);
+        await evalJson(`(() => {
+          const dlg = document.querySelector('dialog[open]');
+          const btn = dlg && Array.from(dlg.querySelectorAll('button[aria-expanded]'))
+            .find((b) => /常规变更影响|Routine changes/u.test((b.innerText || b.textContent || '').trim()));
+          btn?.click();
+          return JSON.stringify({ clicked: Boolean(btn) });
+        })()`);
+        await waitFn(`(() => {
+          const dlg = document.querySelector('dialog[open]');
+          const btn = dlg && Array.from(dlg.querySelectorAll('button[aria-expanded]'))
+            .find((b) => /常规变更影响|Routine changes/u.test((b.innerText || b.textContent || '').trim()));
+          return btn?.getAttribute('aria-expanded') === 'false';
+        })()`);
+        steps.push({ id: 'U07f5a-confirmation-routine-disclosure-folding', status: 'pass' });
         await clickButton(['确认切换并生效', 'Confirm switch & apply'], { rootSelector: 'dialog[open]' });
         await waitFn(`/已切换并全部生效|Switched and applied/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);
         const switchDoneText = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
@@ -10715,6 +11028,149 @@ if (args[0] === 'root' && args.includes('-g')) {
         if (fs.existsSync(path.join(sandbox.env.AW_HOME, 'config-profiles', 'alt-mode.json'))) {
           throw new AssertionFailure('U07f7 deleted profile file alt-mode.json still exists on disk');
         }
+
+        // 8. ProfilesView UI prune + non-active damaged profile delete + damaged default rebuild (005075b58)
+        const uiDefaultPath = path.join(sandbox.env.AW_HOME, 'config-profiles', 'default.json');
+        const uiBrokenPath = path.join(sandbox.env.AW_HOME, 'config-profiles', 'broken-ui.json');
+        const uiProfileStaleCanary = 'private-profile-ui-407';
+        const uiDefaultDocBefore = JSON.parse(fs.readFileSync(uiDefaultPath, 'utf8'));
+        uiDefaultDocBefore.plugins['ui-local/i18n-probe'].common.set.legacyProfileUiKey = uiProfileStaleCanary;
+        fs.writeFileSync(uiDefaultPath, JSON.stringify(uiDefaultDocBefore, null, 2) + '\n', 'utf8');
+        fs.writeFileSync(uiBrokenPath, '{broken-ui-json\n', 'utf8');
+        const reloadProfilesView = async () => {
+          await clickButton(['Agent', 'Agents'], { rootSelector: 'nav, aside' });
+          await waitFn(`Boolean(document.querySelector('section[aria-label="全局网络代理"], section[aria-label="Global network proxy"]'))`);
+          await clickButton(['配置方案', 'Config profiles'], { rootSelector: 'nav, aside' });
+          await waitFn(`Boolean(document.querySelector('main ul'))`);
+        };
+        await reloadProfilesView();
+        await waitFn(`(() => {
+          const items = Array.from(document.querySelectorAll('main ul > li'));
+          const def = items.find((li) => /默认方案|Default profile/u.test(li.innerText || ''));
+          const brk = items.find((li) => (li.innerText || '').includes('broken-ui'));
+          return Boolean(def && /含过时配置|Obsolete settings/u.test(def.innerText || '') && /一键清理失效项|Clean up invalid settings/u.test(def.innerText || ''))
+            && Boolean(brk && /文件损坏|Damaged file/u.test(brk.innerText || ''));
+        })()`);
+        const clickPruneDefault = await evalJson(`(() => {
+          const def = Array.from(document.querySelectorAll('main ul > li')).find((li) => /默认方案|Default profile/u.test(li.innerText || ''));
+          const btn = def && Array.from(def.querySelectorAll('button')).find((b) => /^(一键清理失效项|Clean up invalid settings)$/u.test((b.innerText || '').trim()));
+          if (!btn) return JSON.stringify({ found: false });
+          btn.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!clickPruneDefault.found) throw new AssertionFailure('U07f8 prune button for default profile not found', clickPruneDefault);
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /^(确认清理|Confirm cleanup)$/u.test((b.innerText || '').trim()) && !b.disabled)`, 30_000);
+        const pruneModalText = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
+        if (!pruneModalText.includes('legacyProfileUiKey') || pruneModalText.includes(uiProfileStaleCanary)) {
+          throw new AssertionFailure('U07f8 prune modal missing legacyProfileUiKey or leaked canary value', { pruneModalText });
+        }
+        await clickButton(['确认清理', 'Confirm cleanup'], { rootSelector: 'dialog[open]' });
+        await waitFn(`/已清理失效项|Invalid settings cleared/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 30_000);
+        await clickButton(['完成', 'Done'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]')`);
+        const uiDefaultAfterPrune = JSON.parse(fs.readFileSync(uiDefaultPath, 'utf8'));
+        if (Object.hasOwn(uiDefaultAfterPrune?.plugins?.['ui-local/i18n-probe']?.common?.set ?? {}, 'legacyProfileUiKey')) {
+          throw new AssertionFailure('U07f8 UI prune did not remove legacyProfileUiKey from default.json on disk', uiDefaultAfterPrune);
+        }
+
+        // Delete non-active damaged profile broken-ui via UI
+        const clickDeleteBroken = await evalJson(`(() => {
+          const brk = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('broken-ui'));
+          const btn = brk && Array.from(brk.querySelectorAll('button')).find((b) => /^(删除|Delete)$/u.test((b.innerText || '').trim()) && !b.disabled);
+          if (!btn) return JSON.stringify({ found: false });
+          btn.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!clickDeleteBroken.found) throw new AssertionFailure('U07f8 Delete button for broken-ui not found/enabled', clickDeleteBroken);
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /^(确认删除|Delete profile)$/u.test((b.innerText || '').trim()) && !b.disabled)`);
+        await clickButton(['确认删除', 'Delete profile'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]') && !(document.querySelector('main ul')?.innerText || '').includes('broken-ui')`);
+        if (fs.existsSync(uiBrokenPath)) {
+          throw new AssertionFailure('U07f8 UI delete did not remove broken-ui.json from disk');
+        }
+
+        // Corrupt non-active default.json and rebuild it from current settings via UI
+        fs.writeFileSync(uiDefaultPath, '{corrupt-ui-default\n', 'utf8');
+        await reloadProfilesView();
+        await waitFn(`(() => {
+          const def = Array.from(document.querySelectorAll('main ul > li')).find((li) => /默认方案|Default profile/u.test(li.innerText || ''));
+          return Boolean(def && /文件损坏|Damaged file/u.test(def.innerText || '') && /用当前生效配置重建默认方案|Rebuild default profile from current settings/u.test(def.innerText || ''));
+        })()`);
+        const clickRebuildDefault = await evalJson(`(() => {
+          const def = Array.from(document.querySelectorAll('main ul > li')).find((li) => /默认方案|Default profile/u.test(li.innerText || ''));
+          const delBtn = def && Array.from(def.querySelectorAll('button')).find((b) => /^(删除|Delete)$/u.test((b.innerText || '').trim()));
+          const rebuildBtn = def && Array.from(def.querySelectorAll('button')).find((b) => /^(用当前生效配置重建默认方案|Rebuild default profile from current settings)$/u.test((b.innerText || '').trim()) && !b.disabled);
+          if (!rebuildBtn) return JSON.stringify({ found: false, deleteDisabled: Boolean(delBtn?.disabled) });
+          rebuildBtn.click();
+          return JSON.stringify({ found: true, deleteDisabled: Boolean(delBtn?.disabled) });
+        })()`);
+        if (!clickRebuildDefault.found || !clickRebuildDefault.deleteDisabled) {
+          throw new AssertionFailure('U07f8 damaged default row must protect Delete and expose enabled Rebuild button', clickRebuildDefault);
+        }
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /^(确认重建|Confirm rebuild)$/u.test((b.innerText || '').trim()) && !b.disabled)`, 30_000);
+        const rebuildModalText = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
+        if (!/请先核对备份|Check your backup first/u.test(rebuildModalText)) {
+          throw new AssertionFailure('U07f8 rebuild default modal missing backup warning', { rebuildModalText });
+        }
+        await clickButton(['确认重建', 'Confirm rebuild'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]')`, 30_000);
+        await waitFn(`(() => {
+          const def = Array.from(document.querySelectorAll('main ul > li')).find((li) => /默认方案|Default profile/u.test(li.innerText || ''));
+          return Boolean(def) && /已对齐|Matches settings/u.test(def.innerText || '');
+        })()`, 30_000);
+        const uiDefaultAfterRebuild = JSON.parse(fs.readFileSync(uiDefaultPath, 'utf8'));
+        if (uiDefaultAfterRebuild?.schemaVersion !== 2
+          || uiDefaultAfterRebuild?.id !== 'default'
+          || JSON.stringify(uiDefaultAfterRebuild).includes(secretVal)
+          || Object.hasOwn(uiDefaultAfterRebuild?.plugins?.['ui-local/i18n-probe']?.common?.set ?? {}, 'secretToken')) {
+          throw new AssertionFailure('U07f8 UI rebuild default produced invalid v2 file or leaked secret', uiDefaultAfterRebuild);
+        }
+        steps.push({ id: 'U07f8-profiles-ui-prune-damaged-delete-and-default-rebuild', status: 'pass' });
+
+        // U07e2c: ConfigWorkspace residual old-key UI cleanup + active profile sync (005075b58)
+        const uiStaleStoreCanary = 'private-ui-stale-509';
+        const uiBaselinePath = path.join(sandbox.env.AW_HOME, 'config-profiles', 'baseline.json');
+        const storeForUiStale = JSON.parse(fs.readFileSync(liveProviderStorePath, 'utf8'));
+        storeForUiStale.common.legacyUiKey = uiStaleStoreCanary;
+        fs.writeFileSync(liveProviderStorePath, JSON.stringify(storeForUiStale, null, 2) + '\n', 'utf8');
+        const baselineForUiStale = JSON.parse(fs.readFileSync(uiBaselinePath, 'utf8'));
+        baselineForUiStale.plugins['ui-local/i18n-probe'].common.set.legacyUiKey = uiStaleStoreCanary;
+        fs.writeFileSync(uiBaselinePath, JSON.stringify(baselineForUiStale, null, 2) + '\n', 'utf8');
+
+        await clickButton(['插件', 'Plugins'], { rootSelector: 'nav, aside' });
+        await waitFn(`Array.from(document.querySelectorAll('main article')).some((a) => /多语言探针|I18n Probe/u.test(a.innerText || ''))`);
+        await clickButton(['多语言探针', 'I18n Probe'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('main [role="tablist"]')) && /多语言探针|I18n Probe/u.test(document.querySelector('main h1')?.textContent || '')`);
+        await clickButton(['配置', 'Configure'], { rootSelector: 'main [role="tablist"]' });
+        await waitFn(`/插件已移除的旧配置项|Settings removed by the plugin/u.test(document.querySelector('main')?.innerText || '') && (document.querySelector('main')?.innerText || '').includes('legacyUiKey')`);
+        const staleWorkspaceText = await evalJson(`JSON.stringify(document.body.innerText || '')`);
+        if (staleWorkspaceText.includes(uiStaleStoreCanary) || !/\[已脱敏\]|\[redacted\]/u.test(staleWorkspaceText)) {
+          throw new AssertionFailure('U07e2c ConfigWorkspace stale section leaked canary or omitted redaction mask', { staleWorkspaceText: staleWorkspaceText.slice(0, 800) });
+        }
+        await clickButton(['清除此项', 'Clear this item'], { rootSelector: 'main' });
+        await waitFn(`/撤销清除|Undo clear/u.test(document.querySelector('main')?.innerText || '')`);
+        await clickButton(['保存并生效', 'Save & apply'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /^(确认保存并生效|Confirm save & apply)$/u.test((b.innerText || '').trim()) && !b.disabled)`, 30_000);
+        const staleConfirmText = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
+        if (!staleConfirmText.includes('legacyUiKey') || staleConfirmText.includes(uiStaleStoreCanary)) {
+          throw new AssertionFailure('U07e2c ConfigSaveDiffModal missing stale-key diff note or leaked canary', { staleConfirmText });
+        }
+        await clickButton(['确认保存并生效', 'Confirm save & apply'], { rootSelector: 'dialog[open]' });
+        await waitFn(`/配置已保存|Saved/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 30_000);
+        await clickButton(['关闭', 'Close'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]') && !/插件已移除的旧配置项|Settings removed by the plugin/u.test(document.querySelector('main')?.innerText || '')`, 30_000);
+        const storeAfterUiStaleClear = JSON.parse(fs.readFileSync(liveProviderStorePath, 'utf8'));
+        const baselineAfterUiStaleClear = JSON.parse(fs.readFileSync(uiBaselinePath, 'utf8'));
+        if (Object.hasOwn(storeAfterUiStaleClear?.common ?? {}, 'legacyUiKey')
+          || storeAfterUiStaleClear?.common?.secretToken !== secretVal
+          || Object.hasOwn(baselineAfterUiStaleClear?.plugins?.['ui-local/i18n-probe']?.common?.set ?? {}, 'legacyUiKey')) {
+          throw new AssertionFailure('U07e2c ConfigWorkspace stale key clear did not persist Store + active profile sync or disturbed secretToken', {
+            storeAfterUiStaleClear,
+            baselineAfterUiStaleClear,
+          });
+        }
+        steps.push({ id: 'U07e2c-config-workspace-residual-key-cleanup', status: 'pass' });
+
         steps.push({ id: 'U07f-config-profiles-chromium-e2e', status: 'pass', retainedRevisions: retainedRevisions.length });
         const errParsed = JSON.parse(await runAbAsync(abSession, ['errors', '--json']));
         const pageErrors = Array.isArray(errParsed) ? errParsed : (errParsed?.data?.errors ?? errParsed?.errors);
