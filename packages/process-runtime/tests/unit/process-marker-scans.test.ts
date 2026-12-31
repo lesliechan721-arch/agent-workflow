@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import * as linux from '../../src/linux-process-marker.js';
 import { queryLinuxMarkers } from '../../src/process-tree-posix-query.js';
@@ -33,6 +33,220 @@ function processScans() {
     terminateProcessTree(observation.pid, () => {}, dependencies, { observation, requireConfirmedCleanup: true });
   return { pending, kill, observe, terminate };
 }
+
+describe.each(['darwin', 'linux'] as const)('%s ps group ownership', platform => {
+  const root = '101 1 101 S Fri Nov 27 08:05:29 2026';
+  const replacement = '101 1 101 S Fri Nov 27 08:05:31 2026';
+  const foreign = '200 1 101 S Fri Nov 27 08:05:32 2026';
+  const marked = 'node AW_NATIVE_CLI_PROCESS_MARKER=tree';
+
+  function observeGroup({
+    enforceProcessMarker = true,
+    enforceCooperativeProcessGroup = false,
+    initialRoot = root,
+    initialRows = [[initialRoot, marked]] as [string, string][],
+  } = {}) {
+    const rows = new Map(initialRows);
+    const queuedTables: Map<string, string>[] = [];
+    const osascriptPids: number[] = [];
+    const kill = vi.fn<NonNullable<ProcessTreeDependencies['kill']>>();
+    const dependencies: ProcessTreeDependencies = {
+      platform, kill, enforceProcessMarker, enforceCooperativeProcessGroup,
+      execFile: (command, args, _options, callback) => {
+        if (command === '/usr/bin/osascript') {
+          const { pids }: { pids: number[] } = JSON.parse(args.at(-1)!);
+          osascriptPids.push(...pids);
+          callback(null, JSON.stringify(pids.map(pid => ({ pid, marker: false, errno: 0 }))));
+          return;
+        }
+        const table = new Map(queuedTables.shift() ?? rows);
+        table.set(`${process.pid} 1 ${process.pid} S Fri Nov 27 08:05:28 2026`, 'observer');
+        callback(null, [...table].map(([identity, command]) =>
+          args[0] === 'eww' ? `${identity} ${command}` : identity).join('\n'));
+      },
+    };
+    const observation = observeProcessTree(101, 'tree', dependencies);
+    const terminate = (requireConfirmedCleanup = true) => terminateProcessTree(101, () => {}, dependencies, {
+      observation, requireConfirmedCleanup,
+    });
+    return { rows, queuedTables, osascriptPids, kill, observation, terminate };
+  }
+
+  it.each([true, false])('rejects cleanup without signaling after both leaders exit between samples (periodic=%s)', async periodic => {
+    vi.useFakeTimers();
+    const { rows, kill, observation, terminate } = observeGroup({ enforceProcessMarker: periodic });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      rows.delete(root);
+      rows.set(foreign, 'unrelated');
+      const cleanup = expect(terminate()).rejects.toThrow(periodic ? 'lost its process marker' : 'unconfirmed ownership');
+      await Promise.all([cleanup, vi.runAllTimersAsync()]);
+      expect(observation.diagnostics[0]).toMatchObject({
+        stage: 'termination-start', affectedPids: [200],
+        reason: periodic ? 'initial-group-marker-missing' : 'initial-group-ownership-unconfirmed',
+      });
+      expect(kill).not.toHaveBeenCalled();
+    } finally { observation.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each([true, false])('handles an unknown initial-group survivor when the root exited before the first sample (confirmed=%s)', async confirmed => {
+    vi.useFakeTimers();
+    const { kill, observation, terminate } = observeGroup({
+      enforceProcessMarker: false, initialRows: [[foreign, 'unrelated']],
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const cleanup = terminate(confirmed).then(() => undefined, (error: Error) => error);
+      await vi.runAllTimersAsync();
+      if (confirmed) {
+        expect(await cleanup).toMatchObject({ message: expect.stringContaining('unconfirmed ownership') });
+        expect(observation.diagnostics[0]).toMatchObject({
+          stage: 'termination-start', rootPgidMode: 'missing',
+          reason: 'initial-group-ownership-unconfirmed', affectedPids: [200],
+        });
+      } else {
+        expect(await cleanup).toBeUndefined();
+        expect(observation.diagnostics).toEqual([]);
+      }
+      expect(kill).not.toHaveBeenCalled();
+    } finally { observation.dispose(); vi.useRealTimers(); }
+  });
+
+  it('preserves the shared group diagnosis when the root PID is reused', async () => {
+    vi.useFakeTimers();
+    const { rows, kill, observation, terminate } = observeGroup({
+      initialRoot: '101 1 99 S Fri Nov 27 08:05:29 2026', enforceCooperativeProcessGroup: true,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(observation.diagnostics[0]).toMatchObject({ reason: 'root-process-group-changed', rootPgidMode: 'shared' });
+      rows.clear();
+      rows.set(replacement, 'unrelated');
+      await expect(terminate()).rejects.toThrow('root left its initial process group');
+      expect(observation.diagnostics[1]).toMatchObject({ stage: 'termination-start', rootPgidMode: 'shared' });
+      expect(kill).not.toHaveBeenCalled();
+    } finally { observation.dispose(); vi.useRealTimers(); }
+  });
+
+  it('ignores foreign processes in the reused root PID group after a shared-group root', async () => {
+    vi.useFakeTimers();
+    const { rows, osascriptPids, kill, observation, terminate } = observeGroup({
+      initialRoot: '101 1 99 S Fri Nov 27 08:05:29 2026', enforceProcessMarker: true,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(observation.diagnostics).toEqual([]);
+      rows.clear();
+      rows.set(replacement, 'unrelated');
+      rows.set(foreign, platform === 'darwin' ? 'unrelated' : '[unrelated]');
+      const cleanup = terminate().catch((error: Error) => error);
+      await vi.runAllTimersAsync();
+      expect(await cleanup).toBeUndefined();
+      expect(observation.diagnostics).toEqual([]);
+      expect(osascriptPids).not.toContain(200);
+      expect(kill).not.toHaveBeenCalled();
+    } finally { observation.dispose(); vi.useRealTimers(); }
+  });
+
+  it('rejects an unknown survivor first seen at termination-kill without signaling its group', async () => {
+    vi.useFakeTimers();
+    const { rows, kill, observation, terminate } = observeGroup({ enforceProcessMarker: false });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      kill.mockImplementation(() => {
+        rows.delete(root);
+        rows.set(foreign, 'unrelated');
+      });
+      const cleanup = expect(terminate()).rejects.toThrow('unconfirmed ownership');
+      await Promise.all([cleanup, vi.runAllTimersAsync()]);
+      expect(observation.diagnostics[0]).toMatchObject({
+        stage: 'termination-kill', reason: 'initial-group-ownership-unconfirmed', affectedPids: [200],
+      });
+      expect(kill.mock.calls).toEqual([[-101, 'SIGTERM'], [101, 'SIGTERM']]);
+    } finally { observation.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each(['identity', 'marker', 'confirmation'])('remembers a replacement seen by %s ps and signals only the marked child', async scan => {
+    vi.useFakeTimers();
+    const { rows, queuedTables, kill, observation, terminate } = observeGroup();
+    const child = '102 1 102 S Fri Nov 27 08:05:30 2026';
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      rows.delete(root);
+      rows.set(replacement, 'unrelated');
+      if (scan === 'identity') {
+        await vi.advanceTimersByTimeAsync(250);
+        rows.delete(replacement);
+        rows.set(foreign, '(unrelated)');
+      }
+      rows.set(child, marked);
+      if (scan === 'confirmation') {
+        // The replacement only appears on Darwin's post-osascript identity
+        // check or Linux's marker recheck of an unreadable command.
+        const suspect = '103 1 101 S Fri Nov 27 08:05:30 2026';
+        queuedTables.push(new Map([[child, marked], [suspect, platform === 'darwin' ? 'suspect' : '[suspect]']]));
+      }
+      kill.mockImplementation((pid, signal) => {
+        if (pid !== 102) return;
+        rows.delete(replacement);
+        rows.set(foreign, '(unrelated)');
+        if (signal === 'SIGKILL') rows.delete(child);
+      });
+      const cleanup = terminate().catch((error: Error) => error);
+      await vi.runAllTimersAsync();
+      expect(kill.mock.calls).toEqual([[102, 'SIGTERM'], [102, 'SIGKILL']]);
+      expect(await cleanup).toBeUndefined();
+      expect(observation.diagnostics).toEqual([]);
+    } finally { observation.dispose(); vi.useRealTimers(); }
+  });
+
+  it('keeps group cleanup for a marked child after the original leader exits', async () => {
+    vi.useFakeTimers();
+    const { rows, kill, observation, terminate } = observeGroup();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      rows.delete(root);
+      rows.set('102 1 101 S Fri Nov 27 08:05:30 2026', marked);
+      kill.mockImplementation(pid => { if (pid === -101) rows.clear(); });
+      const cleanup = terminate();
+      await vi.runAllTimersAsync();
+      await expect(cleanup).resolves.toBeUndefined();
+      expect(kill).toHaveBeenCalledWith(-101, 'SIGTERM');
+    } finally { observation.dispose(); vi.useRealTimers(); }
+  });
+});
+
+it('detects a marked departure after Linux ps reaps a placeholder root and its PID is reused', async () => {
+  vi.useFakeTimers();
+  const observer = `${process.pid} 1 ${process.pid} S Fri Nov 27 08:05:28 2026`;
+  const marked = 'node AW_NATIVE_CLI_PROCESS_MARKER=tree';
+  let rows = [`101 0 4294967295 X Fri Nov 27 08:05:29 2026 ${marked}`];
+  const kill = vi.fn((pid: number) => { if (pid === 102) rows = []; });
+  const dependencies: ProcessTreeDependencies = {
+    platform: 'linux', enforceCooperativeProcessGroup: true, kill,
+    execFile: (_command, args, _options, callback) => {
+      callback(null, args[0] === 'eww' ? [`${observer} observer`, ...rows].join('\n') : observer);
+    },
+  };
+  const observation = observeProcessTree(101, 'tree', dependencies);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observation.diagnostics).toEqual([]);
+    rows = [
+      '101 1 101 S Fri Nov 27 08:05:31 2026 unrelated',
+      `102 1 102 S Fri Nov 27 08:05:30 2026 ${marked}`,
+      '200 1 101 S Fri Nov 27 08:05:32 2026 unrelated',
+    ];
+    const cleanup = terminateProcessTree(101, () => {}, dependencies, { observation, requireConfirmedCleanup: true })
+      .catch((error: Error) => error);
+    await vi.runAllTimersAsync();
+    expect(await cleanup).toMatchObject({ message: expect.stringContaining('left its initial process group') });
+    expect(observation.diagnostics[0]).toMatchObject({
+      reason: 'marked-process-group-changed', rootPgidMode: 'reused', rootPgid: 101, affectedPids: [102],
+    });
+    expect(kill.mock.calls).toEqual([[102, 'SIGTERM']]);
+  } finally { observation.dispose(); vi.useRealTimers(); }
+});
 
 it('rejects Darwin preflight when identity ps fails even though marker ps verified the sentinel', async () => {
   const stop = vi.fn(async () => {});
@@ -992,6 +1206,60 @@ it.skipIf(process.platform !== 'linux')('withholds an unreadable group and keeps
   } finally {
     observation.dispose();
     scan.mockRestore();
+  }
+});
+
+it.each(['snapshot', 'confirmation'])('remembers a replacement from a non-strict procfs %s', async source => {
+  vi.useFakeTimers();
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+  const root = process.pid + 1;
+  const child = root + 1;
+  const foreign = child + 1;
+  const scan = (entries: [number, number, string][], marked: number[], unreadable: number[] = []): linux.LinuxMarkerScan => ({
+    table: new Map([[process.pid, process.pid, '10'] as const, ...entries].map(([pid, pgid, startTime]) =>
+      [pid, { ppid: 1, pgid, state: 'S', startTime }])),
+    markerPidsByValue: new Map([['tree', new Set(marked)]]),
+    unreadablePids: new Set(unreadable),
+  });
+  const read = vi.spyOn(linux, 'readLinuxMarkerScan');
+  read.mockResolvedValueOnce(scan([[root, root, '20']], [root]));
+  if (source === 'confirmation') read.mockResolvedValueOnce(scan([[root, root, '20']], [], [root]));
+  read.mockResolvedValueOnce(scan([[root, root, '40'], [child, child, '30']], [child]));
+  read.mockResolvedValue(scan([[foreign, root, '50']], []));
+  const kill = vi.fn();
+  const observation = observeProcessTree(root, 'tree', { kill });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const cleanup = terminateProcessTree(root, () => {}, { kill }, { observation, requireConfirmedCleanup: true })
+      .catch((error: Error) => error);
+    await vi.runAllTimersAsync();
+    expect(await cleanup).toBeUndefined();
+    expect(kill.mock.calls).toEqual([[child, 'SIGTERM']]);
+    expect(observation.diagnostics).toEqual([]);
+  } finally {
+    observation.dispose();
+    read.mockRestore();
+    platform.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('ignores foreign processes in the reused root PID group after a shared-group leased procfs root', async () => {
+  vi.useFakeTimers();
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+  const f = await leasedLinuxFixture(false, () => [[101, '10', 99, true]], { enforceProcessMarker: true });
+  try {
+    expect(f.observation.diagnostics).toEqual([]);
+    f.sample(() => [[f.root, '40', f.root, false], [200, '41', f.root, false]]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.observation.diagnostics).toEqual([]);
+    await expect(f.terminate()).resolves.toBeUndefined();
+    expect(f.observation.diagnostics).toEqual([]);
+    expect(f.kill).not.toHaveBeenCalled();
+  } finally {
+    await f.close();
+    platform.mockRestore();
+    vi.useRealTimers();
   }
 });
 
