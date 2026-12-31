@@ -194,6 +194,13 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     effects: ['Saves each changed plugin once. Saved settings survive refresh failures.'],
     examples: [['aw', 'config', 'profile', 'apply', 'work', '--dry-run']],
   },
+  'config.profile.prune': {
+    description: 'Remove obsolete or invalid settings while keeping disabled layers', arguments: { id: profileId },
+    options: profileApplyOptions,
+    rules: ['Preview removals with --dry-run. Confirm with --yes. Restore missing sources separately.'],
+    effects: ['Pruning the active profile also clears affected local overrides. Local credentials are preserved.'],
+    examples: [['aw', 'config', 'profile', 'prune', 'default', '--dry-run']],
+  },
   'config.profile.delete': {
     description: 'Delete an inactive profile other than default', arguments: { id: profileId },
     examples: [['aw', 'config', 'profile', 'delete', 'work', '--yes']],

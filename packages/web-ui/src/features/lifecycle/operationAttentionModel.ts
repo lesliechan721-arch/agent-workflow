@@ -1,4 +1,4 @@
-import { humanizeDiagnostic, humanizeEffect, isAdditionalRisk } from '../../i18n/humanizeEffects.js';
+import { humanizeDiagnostic, humanizeEffect } from '../../i18n/humanizeEffects.js';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.js';
 import type {
   ConfirmationEffect, Diagnostic, LifecycleNodeResult, LifecycleRequest, NextAction, RootTargetStatus, UiLocale,
@@ -23,7 +23,32 @@ export type RootCauseBlocker = {
 
 type NodeRow = { node: LifecycleNodeResult; root?: RootTargetStatus };
 
+export type EffectAttentionTier = 'danger' | 'caution' | 'routine';
+
+const destructiveCodes = new Set([
+  'deletePluginConfig', 'configPurge', 'recoverHostConfig', 'removeCommandPackage',
+  'deletePluginSource', 'deleteConfigProfile', 'publishRemote', 'overwriteCiWorkflow',
+]);
+const routineCodes = new Set([
+  'replaceSharedOutput', 'changeCrossScopeProvider', 'upgradePlugin', 'upgradeCommandPackage',
+  'changeCommandRoutes', 'changeCommandRuntimeConfig', 'reviewCommandPackage', 'changeNativeTools',
+  'replaceConfigProfile', 'pruneConfigProfile', 'updateCli', 'refreshTarget', 'writePluginConfig',
+  'retainInactiveCommandRestriction', 'invocationPolicyNotApplied', 'hostPermissionRestored',
+]);
+
+export function classifyConfirmationEffect(
+  { code, impact }: ConfirmationEffect, disclosedEffects?: readonly string[],
+): EffectAttentionTier {
+  if (destructiveCodes.has(code)) return 'danger';
+  if (impact === 'unknown') return 'caution';
+  if (code === 'removeOwnedOutput') return impact === 'selected-scope' ? 'routine' : 'danger';
+  if (code === 'changeSource') return disclosedEffects?.includes(code) ? 'routine' : 'caution';
+  // Permission changes and any new effect codes stay visible until explicitly classified.
+  return routineCodes.has(code) ? 'routine' : 'caution';
+}
+
 export interface GroupedConfirmationEffect {
+  tier: EffectAttentionTier;
   effect: ConfirmationEffect;
   count: number;
   additionalRisk: boolean;
@@ -256,33 +281,32 @@ function effectExactKey(effect: ConfirmationEffect) {
 export function buildOperationAttentionModel(input: AttentionInput): OperationAttentionViewModel {
   const { result, disclosedEffects, locale, pluginDisplayNames } = input;
   const seenExactEffects = new Set<string>();
-  const highRiskGroups = new Map<string, GroupedConfirmationEffect>();
-  const routineGroups = new Map<string, GroupedConfirmationEffect>();
+  const groups: Record<EffectAttentionTier, Map<string, GroupedConfirmationEffect>> = {
+    danger: new Map(), caution: new Map(), routine: new Map(),
+  };
   for (const effect of input.effects ?? result?.data.confirmation?.effects ?? []) {
     const exactKey = effectExactKey(effect);
     if (seenExactEffects.has(exactKey)) continue;
     seenExactEffects.add(exactKey);
-    const additionalRisk = isAdditionalRisk(effect, disclosedEffects);
-    const highRisk = effect.impact !== 'selected-scope' || effect.actionLevel === 'update-shared-package'
-      || effect.code === 'configPurge' || effect.code === 'deletePluginConfig'
-      || additionalRisk;
+    const tier = classifyConfirmationEffect(effect, disclosedEffects);
+    const additionalRisk = tier !== 'routine' && (effect.impact === 'unknown' || !disclosedEffects?.includes(effect.code));
     const { title, context, description } = humanizeEffect(effect, locale, pluginDisplayNames);
     const groupKey = JSON.stringify([
       title, context, description,
       effect.subject?.pluginId ?? null, effect.subject?.sourceId ?? null,
       effect.subject?.target ?? null, effect.subject?.scope ?? null, effect.subject?.field ?? null,
     ]);
-    const bucket = highRisk ? highRiskGroups : routineGroups;
+    const bucket = groups[tier];
     const existing = bucket.get(groupKey);
     if (existing) {
       existing.count += 1;
       existing.additionalRisk = existing.additionalRisk || additionalRisk;
     } else {
-      bucket.set(groupKey, { effect, count: 1, additionalRisk });
+      bucket.set(groupKey, { effect, tier, count: 1, additionalRisk });
     }
   }
-  const highRiskEffects = [...highRiskGroups.values()];
-  const routineEffects = [...routineGroups.values()];
+  const highRiskEffects = [...groups.danger.values(), ...groups.caution.values()];
+  const routineEffects = [...groups.routine.values()];
   const { rootCauseBlockers, secondaryDiagnostics } = collectBlockers(input);
   const seen = new Set<string>();
   const fallbackActions = result?.nextActions.filter(action => {

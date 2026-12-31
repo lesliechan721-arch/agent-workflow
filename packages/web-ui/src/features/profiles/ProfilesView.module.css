@@ -178,14 +178,13 @@
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   text-align: left;
   padding: 2px 0;
 }
 
 .rowChev {
-  margin-top: 4px;
   color: var(--muted);
   transition: transform 160ms var(--ease-out), color 110ms ease;
 }
@@ -195,14 +194,9 @@
   color: var(--ink);
 }
 
-.rowMain {
-  flex: 1;
-  min-width: 0;
-}
-
 .rowHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px 12px;
   min-width: 0;
@@ -225,38 +219,48 @@
   gap: 5px;
   font-size: var(--text-meta);
   line-height: 1.35;
-  white-space: nowrap;
-}
-
-.rowStatusMatched {
-  color: var(--accent);
-  font-weight: 500;
-}
-
-.rowStatusDiff {
+  overflow-wrap: anywhere;
   color: var(--muted);
 }
 
-.rowStatusInvalid {
-  color: var(--danger);
-  font-weight: 500;
-}
+.rowStatus[data-state="error"], .issues [data-severity="blocking"] { color: var(--danger); }
+.rowStatus[data-state="warn"], .issues [data-severity="obsolete"] { color: var(--amber-ink); }
+.issues [data-severity="inactive"], .railLayerBtn[data-disabled="true"] { color: var(--muted); }
 
-.rowSummary {
-  margin-top: 3px;
+.issues {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
   font-size: var(--text-meta);
-  color: var(--muted);
-  line-height: 1.45;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
+.issues li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.issues button { flex: none; }
+.issues strong { color: var(--ink); }
+.profileDetail, .receiptBody { overflow-wrap: anywhere; }
+.profileRow { cursor: pointer; }
+.rowStatus { min-width: 0; }
 .rowActions {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 65%;
+}
+
+@media (max-width: 1080px) {
+  .rowActions button { padding-inline: 7px; }
+  .profileRow, .rowHead { gap: 6px; }
 }
 
 .rowActionSep {
@@ -276,6 +280,7 @@
   .rowActions {
     justify-content: flex-end;
     flex-wrap: wrap;
+    max-width: 100%;
     padding-left: 24px;
   }
 }
@@ -769,7 +774,13 @@
   line-height: 1.45;
 }
 
+.editorPane:focus-visible, .offlineFieldRow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .editorPane {
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
@@ -964,14 +975,14 @@
   background: var(--accent-soft);
 }
 
-.rowHint, .invalid, .drift {
+.invalid, .drift {
   margin: 0 0 12px 26px;
   color: var(--muted);
   font-size: var(--text-meta);
   overflow-wrap: anywhere;
 }
 
-.rowHint { text-align: right; }
+
 .drift, .source {
   display: flex;
   flex-wrap: wrap;

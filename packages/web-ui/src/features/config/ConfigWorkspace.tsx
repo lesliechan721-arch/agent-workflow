@@ -140,7 +140,7 @@ function ConfigSession(props: ConfigWorkspaceProps) {
       for (const { layer, field, value } of changes) {
         const data = layers.get(layer)!;
         const draft = clearRows(next[layer] ?? emptyDraft(), field);
-        if (data.fields[field]?.sensitive) {
+        if (Object.hasOwn(data.fields, field) && data.fields[field]?.sensitive) {
           next[layer] = { ...draft, secrets: { ...draft.secrets, [field]: value === MASK ? { mode: 'keep' } : typeof value === 'string'
             ? { mode: 'set', value } : { mode: data.stored.has(field) ? 'clear' : 'keep' } } };
         } else next[layer] = editField(data, draft, field, value, 'json');
@@ -240,7 +240,7 @@ function ConfigSession(props: ConfigWorkspaceProps) {
         titleExtra={<ProvenanceInline entry={entry} isDirty={isDirty} isCommonLayer={isCommonLayer}
           canRestore={canRestore} locale={locale} onRestore={onRestore} />} />;
     }
-    const json = (item: Layer) => ({ id: item.id, title: item.title, fields: item.fields, values: item.jsonValues });
+    const json = (item: Layer) => ({ id: item.id, title: item.title, fields: item.fields, values: item.jsonValues, removableKeys: item.staleKeys });
     return <ConfigJsonEditor key={selected + revision} current={json(layer)} onEdit={editJson} onInvalid={setInvalid}
       layers={[...layers.values()].map(json)} complete={layers.size === ids.length}
       disabled={locked} locale={locale} actions={layer.stored.size > 0 && resetButton}>
@@ -263,6 +263,20 @@ function ConfigSession(props: ConfigWorkspaceProps) {
             <div role={showTabs ? 'tabpanel' : undefined} className={styles.settingList}>
               {!Object.keys(fields).length && <p className="field-hint">{isCommonLayer && agents.length ? m.noShared : m.noFields}</p>}
               {section?.fieldKeys.map(renderField)}
+              {layer.staleKeys.length > 0 && <section className={styles.stale}>
+                <strong>{m.staleTitle}</strong>
+                <p className="field-hint">{m.staleHint}</p>
+                {layer.staleKeys.map(key => {
+                  const clearing = draft.unset.has(key);
+                  return <div key={key}>
+                    <span><code>{key}</code> · <code>{m.staleMask}</code> · {m.staleReason}</span>
+                    <button type="button" className={clearing ? 'btn btn-soft' : 'btn btn-danger-quiet'}
+                      onClick={() => update(d => editField(layer, d, key, clearing ? MASK : null))}>
+                      {clearing ? m.staleUndo : m.staleClear}
+                    </button>
+                  </div>;
+                })}
+              </section>}
             </div>
           </fieldset>
         </KvDraftContext.Provider>

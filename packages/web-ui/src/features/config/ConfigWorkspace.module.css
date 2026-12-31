@@ -898,3 +898,20 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+.stale {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 16px;
+  font-size: var(--text-meta);
+}
+
+.stale > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  color: var(--muted);
+}

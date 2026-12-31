@@ -436,7 +436,8 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
             confirmation: {
               required: true,
               provided: false,
-              effects: [{ code: 'sharedOut', message: 'Replaces shared command output.', impact: 'shared' as const }],
+              effects: [{ code: 'replaceSharedOutput', impact: 'shared', message: 'Shared files' },
+                { code: 'sharedOut', message: 'Replaces shared command output.', impact: 'shared' as const }],
             },
           },
           diagnostics: [],
@@ -501,7 +502,11 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     // Retry -> preview returns confirmation.required=true -> MUST NOT execute silently; MUST show confirmation dialog!
     fireEvent.click(screen.getByRole('button', { name: 'Install selected & continue' }));
     const confirmDialog = await screen.findByRole('dialog');
-    expect(within(confirmDialog).getByText('Additional impact')).toBeTruthy();
+    const warning = within(confirmDialog).getByText('Additional impact');
+    const plugin = within(confirmDialog).getByText('Decision Kit (official/decision-kit)');
+    const routine = within(confirmDialog).getByRole('button', { name: /Routine changes/, expanded: false });
+    expect(warning.compareDocumentPosition(plugin) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(plugin.compareDocumentPosition(routine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(confirmDialog).getByText(/Replaces shared command output/).closest('details')?.open).toBe(false);
     expect(executeLifecycle).not.toHaveBeenCalled();
 

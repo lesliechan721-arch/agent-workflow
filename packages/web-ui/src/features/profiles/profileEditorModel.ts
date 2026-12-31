@@ -1,6 +1,6 @@
 import type { ApiClient } from '../../api/apiClient.ts';
 import type {
-  CliReceipt, ConfigProfileDocumentDto, ConfigProfileLayer, ConfigProfileLayerSnapshotDto,
+  CliReceipt, ConfigProfileDocumentDto, ConfigProfileIssueItem, ConfigProfileLayer, ConfigProfileLayerSnapshotDto,
   ContextQuery, PlatformTarget, UiLocale,
 } from '../../types.ts';
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
@@ -12,7 +12,7 @@ import type { JsonLayer } from '../config/ConfigJsonEditor.tsx';
 import type { KvFieldErrorKind } from '../config/FieldRenderers.tsx';
 import {
   formatLayerLabel, getFieldMode, getLayerSnapshot, makeLayerKey, makeRedactedFieldKey,
-  parseLayerKey, parseScopedKvKey, type RedactedFieldCoordinate,
+  parseLayerKey, parseScopedKvKey, removeLayerFromDraft, updateDraftField, type RedactedFieldCoordinate,
 } from './profileHelpers.ts';
 
 export interface LoadedLayerView {
@@ -409,4 +409,47 @@ export async function loadCopySchemas({
       if (signal.aborted) return;
     }
   }
+}
+
+// Disabled locations are opaque. Only the server can restore their masked values.
+export type IssueLocation = Pick<ConfigProfileIssueItem, 'pluginId' | 'layer' | 'fieldKey'>;
+
+export function coversField(issue: IssueLocation, field: RedactedFieldCoordinate) {
+  return issue.pluginId === field.pluginId && (!issue.layer || issue.layer === field.layer)
+    && (!issue.fieldKey || issue.fieldKey === field.fieldKey);
+}
+
+export function pendingProfileIssues(initial: readonly ConfigProfileIssueItem[], baseline: ConfigProfileDocumentDto,
+  draft: ConfigProfileDocumentDto, redacted: readonly RedactedFieldCoordinate[]) {
+  return initial.filter(issue => {
+    const { pluginId, layer, fieldKey } = issue;
+    if (!layer) return Object.hasOwn(draft.plugins, pluginId);
+    const snapshot = getLayerSnapshot(draft, pluginId, layer);
+    if (!fieldKey) return Boolean(snapshot);
+    if (redacted.some(field => coversField(issue, field))) return true;
+    const before = getLayerSnapshot(baseline, pluginId, layer);
+    // A missing required setting may not have a saved override or even a location yet.
+    if (!before || !Object.hasOwn(before.set, fieldKey)) {
+      return !Object.hasOwn(snapshot?.set ?? {}, fieldKey);
+    }
+    return Object.hasOwn(snapshot?.set ?? {}, fieldKey) && snapshot?.set[fieldKey] === before.set[fieldKey];
+  });
+}
+
+export function omitDraftIssues(doc: ConfigProfileDocumentDto, issues: readonly IssueLocation[]) {
+  let next = doc;
+  for (const { pluginId, layer, fieldKey } of issues) {
+    if (!layer) {
+      const plugins = { ...next.plugins };
+      delete plugins[pluginId];
+      next = { ...next, plugins };
+    } else if (!fieldKey) {
+      next = removeLayerFromDraft(next, pluginId, layer);
+    } else {
+      const entry = next.plugins[pluginId];
+      if (!entry) continue;
+      next = updateDraftField(next, pluginId, layer, fieldKey, 'clear', undefined, entry.binding.sourceIdentity);
+    }
+  }
+  return next;
 }

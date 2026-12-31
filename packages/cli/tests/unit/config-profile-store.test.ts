@@ -103,10 +103,22 @@ async function fixture(commandProvider = false) {
   await fs.outputFile(path.join(root, 'plugins/cmd/tools/run.mjs'), 'console.log("ok");');
   if (commandProvider) await fs.outputFile(path.join(root, 'plugins/alternate/tools/run.mjs'), 'console.log("ok");');
   await createDependencyCatalogSnapshotFixture(root, [
+    { name: 'plain' },
+    { name: 'credential', configureManifest(manifest) {
+      manifest.platforms = ['codex'];
+      manifest.config = normalizePluginConfigDefinition({ schemaVersion: 5, fields: {
+        token: { type: 'string', sensitive: true, required: true },
+      } });
+    } },
+    { name: 'required', configureManifest(manifest) {
+      manifest.config = normalizePluginConfigDefinition({ schemaVersion: 5, fields: { count: { type: 'number', required: true } } });
+    } },
     { name: 'cmd', configureManifest(manifest) {
       manifest.kind = 'command';
       manifest.extensions = undefined;
-      manifest.config = normalizePluginConfigDefinition({ schemaVersion: 5, fields: { mode: { type: 'string' } } });
+      manifest.config = normalizePluginConfigDefinition({ schemaVersion: 5, fields: {
+        mode: { type: 'string' }, token: { type: 'string', sensitive: true },
+      } });
       manifest.command = normalizePluginCommand({ sourceDir: './tools', mode: 'static',
         routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs' }] } }, manifest);
     } },
@@ -114,6 +126,7 @@ async function fixture(commandProvider = false) {
       manifest.config = normalizePluginConfigDefinition({ schemaVersion: 5, fields: {
         registry: { type: 'array', default: [{ key: 'base' }], validation: { uniqueBy: 'key' },
           items: { type: 'object', additionalProperties: false, properties: { key: { type: 'string', required: true } } } },
+        localSelected: { type: 'string', valueRef: { field: 'registry', key: 'key' } },
         token: { type: 'string', sensitive: true }, tags: { type: 'set' }, mode: { type: 'string', default: 'basic' },
         count: { type: 'number' }, extra: { type: 'string' }, enabled: { type: 'boolean' },
       }, platforms: { codex: { fields: { localToken: { type: 'string', sensitive: true }, localMode: { type: 'string' } } } } });
@@ -163,6 +176,240 @@ async function fixture(commandProvider = false) {
 }
 
 describe('external configuration profiles', () => {
+  it('applies valid settings without touching obsolete entries or disabled layers, then prunes explicitly', async () => {
+    const f = await fixture();
+    const { binding } = f;
+    const pluginId = 'team/provider';
+    const inactive = { set: { mode: 'private-inactive' } };
+    const document = f.doc({
+      [pluginId]: { binding, common: { set: { mode: 'next', removed: 'private-old', localMode: 'private-local' } },
+        platforms: { claude: inactive } },
+      'team/cmd': { binding, platforms: { codex: { set: { mode: 'private-command' } } } },
+      'team/plain': { binding, common: { set: { old: 'private-plain' } } },
+    });
+    await f.save('provider', { mode: 'preserved' }, 'claude');
+    await fs.outputJson(f.file, document);
+    const original = await fs.readFile(f.file);
+    const summary = { obsoleteCount: 4, inactiveLayerCount: 1, blockingIssueCount: 0, prunableIssueCount: 4, canEdit: true };
+    const shown = await inspectConfigProfile(f);
+    expect(shown).toMatchObject({ ...summary, status: 'drifted', changedFieldCount: 1 });
+    expect(shown.issues.map(issue => issue.kind).sort()).toEqual([
+      'layerDisabled', 'platformOnlyInCommon', 'pluginNotConfigurable', 'unknownField', 'unknownLayer',
+    ]);
+    expect(JSON.stringify(shown)).not.toContain('private-');
+    await expect(prepareProfileMutation(f, f.id, { kind: 'edit', document })).rejects.toMatchObject({ code: 'profileSchemaInvalid' });
+    const batch = { cwd: f.cwd, env: f.env, profileId: f.id, mode: 'save-only' as const, context: 'user' as const, yes: true };
+    expect(await applyPluginConfigBatch(batch)).toMatchObject({ blockers: [], configWrite: { state: 'succeeded' } });
+    expect(await fs.readFile(f.file)).toEqual(original);
+    expect((await listConfigProfiles(f)).profiles.find(p => p.id === f.id)).toMatchObject({ ...summary, status: 'matched' });
+    expect(await readPluginConfigStore(f.store('provider'))).toMatchObject({
+      common: { mode: 'next' }, platforms: { claude: { mode: 'preserved' } },
+    });
+    const cleaned = { [pluginId]: { binding, common: { set: { mode: 'next' } }, platforms: { claude: inactive } } };
+    const copy = await f.lock(awHomeMutationToken => captureConfigProfile({ ...f, sourceId: f.id, id: 'copy', awHomeMutationToken }));
+    expect(JSON.stringify(copy)).not.toContain('private-');
+    expect((await fs.readJson(path.join(path.dirname(f.file), 'copy.json'))).plugins).toEqual(cleaned);
+    const result = await applyPluginConfigBatch({ ...batch, mutation: { kind: 'prune' } });
+    expect(result).toMatchObject({ blockers: [], profile: { preservedInactiveLayers: [{ pluginId, layer: 'claude' }] },
+      configWrite: { state: 'notStarted' } });
+    expect(JSON.stringify(result)).not.toContain('private-');
+    expect((await fs.readJson(f.file)).plugins).toEqual(cleaned);
+    const edited = (await inspectConfigProfile(f)).document!;
+    edited.name = 'Renamed';
+    expect(await applyPluginConfigBatch({ ...batch, mutation: { kind: 'edit', document: edited } })).toMatchObject({ blockers: [] });
+    expect(await fs.readJson(f.file)).toMatchObject({ name: 'Renamed', plugins: cleaned });
+    edited.plugins[pluginId]!.platforms!.claude!.set.mode = 'injected';
+    await expect(prepareProfileMutation(f, f.id, { kind: 'edit', document: edited })).rejects.toThrow();
+  });
+
+  it('reports all blockers without leaking private paths, including credentials on disabled layers', async () => {
+    const f = await fixture();
+    const { binding } = f;
+    const old = { binding, common: { set: { old: 'private-old' } } };
+    const document = f.doc({
+      'team/provider': { binding, common: { set: { registry: [{ key: 'base', privateKey: 'private-value' }] } },
+        platforms: { claude: { set: { token: 'private-secret', mode: 'keep' } } } },
+      'team/first': { binding, common: { set: { selected: 'private-reference' } } },
+      'team/gone': old, 'lost/plugin': old,
+      'team/second': { ...old, binding: { kind: 'source', sourceIdentity: identity.sourceIdentity } },
+    });
+    await fs.outputJson(f.file, document);
+    const shown = await inspectConfigProfile(f);
+    expect(shown).toMatchObject({ status: 'invalid', canEdit: true, blockingIssueCount: 6, prunableIssueCount: 4 });
+    expect(shown.issues.filter(i => i.severity === 'blocking').map(i => i.kind).sort()).toEqual([
+      'invalidReference', 'invalidValue', 'pluginUnavailable', 'sensitiveField', 'sourceIdentityMismatch', 'sourceMissing',
+    ]);
+    expect(shown.issues).toContainEqual(expect.objectContaining({ kind: 'sensitiveField', layer: 'claude', fieldKey: 'token' }));
+    expect(shown.invalidReason).toContain('team/provider');
+    expect(shown.invalidReason).toContain('edit');
+    const batch = { ...f, profileId: f.id, mode: 'save-only' as const, context: 'user' as const, yes: true };
+    const blocked = await applyPluginConfigBatch(batch);
+    expect(blocked.blockers.length).toBeGreaterThan(0);
+    const preview = await applyPluginConfigBatch({ ...batch, dryRun: true, yes: false, mutation: { kind: 'prune' } });
+    expect(preview.profile?.remainingBlockingIssues).toHaveLength(2);
+    expect(JSON.stringify([shown, blocked, preview])).not.toContain('private');
+    expect(await applyPluginConfigBatch({ ...batch, mutation: { kind: 'update', from: 'current' } })).toMatchObject({ blockers: [] });
+    expect((await fs.readJson(f.file)).plugins).toEqual({});
+  });
+
+  it('rejects misplaced credentials in shared and unsupported layers, including plaintext drafts', async () => {
+    const f = await fixture();
+    const { binding } = f;
+    for (const document of [
+      f.doc({ 'team/provider': { binding, common: { set: { localToken: 'private' } } } }),
+      f.doc({ 'team/cmd': { binding, platforms: { pi: { set: { token: 'private' } } } } }),
+    ]) {
+      await fs.outputJson(f.file, document);
+      const shown = await inspectConfigProfile(f);
+      expect.soft(shown).toMatchObject({ status: 'invalid', invalidCode: 'profileSensitiveFieldDenied',
+        issues: expect.arrayContaining([expect.objectContaining({ kind: 'sensitiveField', prunable: true })]) });
+      expect(JSON.stringify(shown)).not.toContain('private');
+      await expect.soft(resolveConfigRead({ ...f.store('provider'), profileDraft: document }))
+        .rejects.toMatchObject({ code: 'profileSensitiveFieldDenied' });
+    }
+  });
+
+  it('rechecks a required secret after pruning a credential or an unsupported layer', async () => {
+    const f = await fixture();
+    for (const entry of [
+      { common: { set: { token: 'private', old: 'removed' } } },
+      { common: { set: { token: 'private' } } },
+      { platforms: { pi: { set: { old: 'removed' } } } },
+    ]) {
+      const document = f.doc({ 'team/credential': { binding: f.binding, ...entry } });
+      await fs.outputJson(f.file, document);
+      for (const dryRun of [true, false]) {
+        const receipt = await applyPluginConfigBatch({ ...f, profileId: f.id, mode: 'apply', context: 'user',
+          dryRun, yes: !dryRun, mutation: { kind: 'prune' } });
+        expect.soft(receipt.blockers[0]?.message).toMatch(/missing-required.*edit/u);
+        expect(await fs.readJson(f.file)).toEqual(document);
+      }
+    }
+  });
+
+  it('rechecks required settings even when pruning would remove the entire plugin', async () => {
+    const f = await fixture();
+    const document = f.doc({ 'team/required': { binding: f.binding, common: { set: { count: 'private' } } } });
+    await fs.outputJson(f.file, document);
+    for (const dryRun of [true, false]) {
+      const receipt = await applyPluginConfigBatch({ ...f, profileId: f.id, mode: 'apply', context: 'user',
+        dryRun, yes: !dryRun, mutation: { kind: 'prune' } });
+      expect(receipt.blockers[0]?.message).toMatch(/missing-required.*edit/u);
+      expect(JSON.stringify(receipt)).not.toContain('private');
+      expect(await fs.readJson(f.file)).toEqual(document);
+    }
+  });
+
+  it('blocks pruning when an invalid selection would fall back to another broken reference', async () => {
+    const f = await fixture();
+    const { binding } = f;
+    const document = f.doc({
+      'team/provider': { binding, common: { set: { registry: [{ key: 'new' }] } } },
+      'team/first': { binding, common: { set: { selected: 'private-invalid' } } },
+    });
+    await fs.outputJson(f.file, document);
+    const result = await applyPluginConfigBatch({ ...f, profileId: f.id, mutation: { kind: 'prune' }, mode: 'apply', context: 'user', yes: true });
+    expect(result).toMatchObject({ configWrite: { state: 'notStarted' }, profile: {
+      removedIssues: [{ kind: 'invalidReference', fieldKey: 'selected' }],
+      remainingBlockingIssues: ['team/first', 'team/second'].flatMap(pluginId => ['common', 'codex'].map(layer =>
+        ({ kind: 'invalidReference', pluginId, fieldKey: 'selected', layer, reasonCode: 'valueRef', prunable: false }))),
+    } });
+    expect(result.blockers[0]?.message).toMatch(/valueRef.*edit/u);
+    expect(JSON.stringify(result)).not.toContain('private-invalid');
+    expect(await fs.readJson(f.file)).toEqual(document);
+  });
+
+  it('reports a live consumer blocking active prune even if the profile omitted that consumer', async () => {
+    const f = await fixture();
+    await f.save('provider', { registry: [{ key: 'base' }, { key: 'local' }] });
+    await f.save('first', { selected: 'local' });
+    const document = { ...f.doc({ 'team/provider': { binding: f.binding, common: { set: { registry: false } } } }), id: 'default' };
+    const file = path.join(path.dirname(f.file), 'default.json');
+    await fs.outputJson(file, document);
+    const result = await applyPluginConfigBatch({ ...f, profileId: 'default', mutation: { kind: 'prune' }, mode: 'apply', context: 'user', yes: true });
+    expect(result.blockers).toMatchObject([{ code: 'configReferenceInUse' }]);
+    expect(result.profile?.remainingBlockingIssues).toMatchObject([
+      { pluginId: 'team/first', layer: 'common', fieldKey: 'selected', kind: 'invalidReference' },
+    ]);
+    expect(await fs.readJson(file)).toEqual(document);
+  });
+
+  it('checks required fields on a plugin left with only obsolete settings', async () => {
+    const f = await fixture();
+    await fs.outputJson(f.file, f.doc({ 'team/required': { binding: f.binding, common: { set: { obsolete: 'old' } } } }));
+    for (const kind of ['apply', 'prune'] as const) {
+      const result = await applyPluginConfigBatch({ ...f, profileId: f.id, mode: 'save-only', context: 'user', dryRun: true, mutation: { kind } });
+      expect.soft(result.blockers[0]?.message).toMatch(/missing-required.*edit/u);
+    }
+  });
+
+  it('does not save redaction markers as valid strings, and persists normalized sets after repair', async () => {
+    const f = await fixture();
+    await fs.outputJson(f.file, f.doc({ 'team/provider': { binding: f.binding, common: { set: { mode: false } } } }));
+    const document = (await inspectConfigProfile(f)).document!;
+    const set = document.plugins['team/provider']!.common!.set;
+    expect(set.mode).toBe('[redacted]');
+    await expect(prepareProfileMutation(f, f.id, { kind: 'edit', document })).rejects.toMatchObject({ code: 'profileSchemaInvalid' });
+    set.mode = 'repaired';
+    set.tags = ['z', 'a'];
+    await f.lock(awHomeMutationToken => editConfigProfile({ ...f, document, awHomeMutationToken }));
+    expect((await fs.readJson(f.file)).plugins['team/provider'].common.set).toEqual({ mode: 'repaired', tags: ['a', 'z'] });
+  });
+
+  it('rejects a matching redaction marker in an active edit without replacing the live value', async () => {
+    const f = await fixture();
+    await f.save('provider', { mode: 'original' });
+    const document = { ...f.doc({ 'team/provider': { binding: f.binding, common: { set: { mode: '[redacted]' } } } }), id: 'default' };
+    await fs.outputJson(path.join(path.dirname(f.file), 'default.json'), document);
+    const result = await applyPluginConfigBatch({ ...f, profileId: document.id, context: 'user', mode: 'save-only',
+      yes: true, mutation: { kind: 'edit', document } });
+    expect.soft(result.blockers).toMatchObject([{ code: 'profileSchemaInvalid', message: expect.stringContaining('Replace or remove redacted settings') }]);
+    expect((await readPluginConfigStore(f.store('provider'))).values.mode).toBe('original');
+  });
+
+  it('masks stale Store references in unrelated and edit diffs and excludes them from captures', async () => {
+    const f = await fixture();
+    await f.save('provider', { localSelected: 'private-local-reference' });
+    await f.save('first', { selected: 'private-reference' });
+    await f.save('second', { selected: 'private-reference', suggested: 'keep' }, 'codex');
+    await fs.outputJson(f.file, f.doc({}));
+    const shown = await inspectConfigProfile(f);
+    const edited = await applyPluginConfigBatch({ ...f, profileId: 'default', context: 'user', mode: 'save-only',
+      dryRun: true, mutation: { kind: 'edit', document: { ...f.doc({}), id: 'default' } } });
+    expect(edited.blockers).toEqual([]);
+    for (const diffs of [shown.diffs, edited.profile?.diffs]) {
+      const refDiffs = diffs?.filter(d => d.fieldKey === 'selected' || d.fieldKey === 'localSelected');
+      expect.soft(refDiffs).toHaveLength(3);
+      expect.soft(refDiffs?.map(d => d.currentValue)).toEqual(['[redacted]', '[redacted]', '[redacted]']);
+    }
+    const copy = await f.lock(awHomeMutationToken => captureConfigProfile({ ...f, id: 'copy', awHomeMutationToken }));
+    expect.soft(JSON.stringify([shown, edited, copy])).not.toContain('private-reference');
+    expect.soft(JSON.stringify([shown, edited, copy])).not.toContain('private-local-reference');
+    expect.soft((await fs.readJson(path.join(path.dirname(f.file), 'copy.json'))).plugins).toEqual({
+      'team/second': { binding: f.binding, platforms: { codex: { set: { suggested: 'keep' } } } },
+    });
+    expect((await inspectConfigProfile({ ...f, id: 'copy' })).blockingIssueCount).toBe(0);
+  });
+
+  it('keeps a broken reference private even when the same selection exists in the local Store', async () => {
+    const f = await fixture();
+    const pluginId = 'team/first';
+    await f.save('first', { selected: 'private-reference' });
+    const document = f.doc({ [pluginId]: { binding: f.binding, common: { set: { selected: 'private-reference' } } } });
+    await fs.outputJson(f.file, document);
+    const shown = await inspectConfigProfile(f);
+    expect(shown).toMatchObject({ status: 'invalid', blockingIssueCount: 1, prunableIssueCount: 1, issues: [
+      { pluginId, kind: 'invalidReference', layer: 'common', fieldKey: 'selected', reasonCode: 'valueRef' },
+    ] });
+    expect(JSON.stringify(shown)).not.toContain('private-reference');
+    expect(shown.diffs).toContainEqual(expect.objectContaining({ pluginId, fieldKey: 'selected',
+      currentValue: '[redacted]', targetValue: '[redacted]' }));
+    const receipt = await applyPluginConfigBatch({ ...f, profileId: f.id, mutation: { kind: 'prune' }, mode: 'apply', context: 'user', yes: true });
+    expect(receipt).toMatchObject({ blockers: [], configWrite: { state: 'notStarted' } });
+    expect((await fs.readJson(f.file)).plugins).toEqual({});
+    expect((await readPluginConfigStore(f.store('first'))).values.selected).toBe('private-reference');
+  });
+
   it('protects platform references to a common provider without that platform on edit and apply', async () => {
     const f = await fixture(true);
     await f.save('alternate', { registry: [{ key: 'old' }] });
@@ -200,7 +447,7 @@ describe('external configuration profiles', () => {
       { pluginId: 'team/provider', layer: 'claude', fieldKey: 'mode' },
       { pluginId: 'lost/plugin', layer: 'common', fieldKey: 'mode' },
     ]);
-    const { document } = result;
+    const document = result.document!;
     delete document.plugins['lost/plugin'];
     delete document.plugins['team/provider']!.common!.set!.obsolete;
     delete document.plugins['team/provider']!.platforms;
@@ -233,16 +480,19 @@ describe('external configuration profiles', () => {
       .toEqual([['gone/ghost', 'mode'], ['team/provider', 'obsolete']]);
   });
 
-  it.each(['invalidJson', 'identityMismatch'])('preserves unset diffs and profile diagnostics for a provider with %s', async (invalidCode) => {
+  it.each(['invalidJson', 'identityMismatch'])('preserves unset diffs but masks unverified selections for a provider with %s', async (invalidCode) => {
     const f = await fixture();
     await f.save('first', { selected: 'base' });
+    const consumer = f.doc({ 'team/first': { binding: f.binding, common: { set: { suggested: 'other' } } } });
+    await fs.outputJson(f.file, consumer);
+    expect((await inspectConfigProfile(f)).diffs).toContainEqual(expect.objectContaining({
+      fieldKey: 'selected', kind: 'unset', currentValue: 'base',
+    }));
     const provider = f.store('provider');
     if (invalidCode === 'invalidJson') await fs.outputFile(resolvePluginConfigStorePath(provider), '{');
     else await writePluginConfigStore({ ...provider, sourceIdentity: identity.sourceIdentity, values: { mode: 'old' } });
     expect(await readPluginConfigStore(provider)).toMatchObject({ state: 'invalid', invalidCode });
 
-    const consumer = f.doc({ 'team/first': { binding: f.binding, common: { set: { suggested: 'other' } } } });
-    await fs.outputJson(f.file, consumer);
     await fs.writeJson(path.join(path.dirname(f.file), 'mixed.json'), {
       ...consumer, id: 'mixed', name: 'Mixed sources', plugins: {
         'gone/ghost': { binding: f.binding, common: { set: { mode: 'test' } } }, ...consumer.plugins,
@@ -258,7 +508,7 @@ describe('external configuration profiles', () => {
       const result = await inspectConfigProfile({ ...f, id: profile.id });
       expect(result).toMatchObject({ ...profile, status: 'invalid' });
       const diff = result.diffs.find(({ fieldKey }) => fieldKey === 'selected');
-      expect(diff).toMatchObject({ fieldKey: 'selected', kind: 'unset', currentValue: 'base' });
+      expect(diff).toMatchObject({ fieldKey: 'selected', kind: 'unset', currentValue: '[redacted]' });
       expect(diff).not.toHaveProperty('effectiveAfterUnset');
     }
   });
@@ -296,22 +546,27 @@ describe('external configuration profiles', () => {
     if (process.platform !== 'win32') await fs.symlink(f.file, file('link'));
     const list = await listConfigProfiles(f);
     expect(JSON.stringify(list)).not.toContain('private');
+    expect(list.profiles.find(p => p.id === 'future')).toMatchObject({ canRebuildFromCurrent: false, safeRegularFile: true });
+    expect(list.profiles.find(p => p.id === 'directory')).toMatchObject({ canRebuildFromCurrent: false, safeRegularFile: false });
     expect(Object.fromEntries(list.profiles.map((item) => [item.id, item.invalidCode ?? item.status]))).toEqual({
       default: 'matched', healthy: 'drifted', work: 'profileSensitiveFieldDenied', Upper: 'profileInvalid',
       future: 'profileVersionUnsupported', directory: 'profileInvalid', ...(process.platform !== 'win32' && { link: 'profileInvalid' }),
     });
   });
 
-  it('refuses to overwrite or delete a file containing sensitive data', async () => {
+  it('denies applying, copying or re-saving secrets but permits explicit removal', async () => {
     const f = await fixture();
     const unsafe = f.doc({ 'team/provider': { binding: f.binding, common: { set: { token: 'private' } } } });
     await fs.outputJson(f.file, unsafe);
-    await expect(resolveConfigRead({ ...f.store('provider'), profileId: f.id })).rejects.toMatchObject({ code: 'profileSensitiveFieldDenied' });
+    const denied = { code: 'profileSensitiveFieldDenied' };
+    await expect(prepareProfileMutation(f, f.id, { kind: 'apply' })).rejects.toMatchObject(denied);
     await f.lock(async awHomeMutationToken => {
       const options = { ...f, awHomeMutationToken };
-      await expect(editConfigProfile({ ...options, document: f.doc({}) })).rejects.toMatchObject({ code: 'profileSensitiveFieldDenied' });
-      await expect(deleteConfigProfile(options)).rejects.toMatchObject({ code: 'profileSensitiveFieldDenied' });
+      await expect(editConfigProfile({ ...options, document: unsafe })).rejects.toMatchObject(denied);
+      await expect(captureConfigProfile({ ...options, id: 'new', sourceId: f.id })).rejects.toMatchObject(denied);
       expect(await fs.readJson(f.file)).toEqual(unsafe);
+      expect(await deleteConfigProfile(options)).toEqual({ id: f.id, deleted: true });
+      expect(await fs.pathExists(f.file)).toBe(false);
     });
   });
 
@@ -323,12 +578,14 @@ describe('external configuration profiles', () => {
     for (const bytes of [malformed, Buffer.from('{"schemaVersion":2,' + json.slice(1)),
       Buffer.from(json.replace('"mode":', '"m\\u006fde":"other","mode":'))]) {
       await fs.outputFile(f.file, bytes);
-      await expect(inspectConfigProfile(f)).rejects.toMatchObject({ code: 'profileInvalid' });
+      expect(await inspectConfigProfile(f)).toMatchObject({ invalidCode: 'profileInvalid', canEdit: false, safeRegularFile: true, canRebuildFromCurrent: false });
+      await expect(resolveConfigRead({ ...f.store('cmd'), profileId: f.id })).rejects.toMatchObject({ code: 'profileInvalid' });
+      await expect(prepareProfileMutation(f, f.id, { kind: 'apply' })).rejects.toMatchObject({ code: 'profileInvalid' });
       await f.lock(async (awHomeMutationToken) => {
-        await expect(deleteConfigProfile({ ...f, awHomeMutationToken })).rejects.toMatchObject({ code: 'profileInvalid' });
         await expect(captureConfigProfile({ ...f, awHomeMutationToken })).rejects.toMatchObject({ code: 'profileInvalid' });
       });
       expect(await fs.readFile(f.file)).toEqual(bytes);
+      expect(await f.lock(awHomeMutationToken => deleteConfigProfile({ ...f, awHomeMutationToken }))).toMatchObject({ deleted: true });
     }
   });
 
@@ -375,23 +632,26 @@ describe('external configuration profiles', () => {
     });
   });
 
-  it('rejects an unsafe, aliased, newer or mismatched file on read, overwrite and delete without damage', async () => {
+  it('rejects unsafe paths and permits deleting only ordinary files with invalid contents', async () => {
     const f = setup();
     const valid = { schemaVersion: 2, id: f.id, name: 'Work', plugins: { 'team/provider': {
       binding: { kind: 'source', sourceIdentity: identity.sourceIdentity }, common: { set: { mode: 'test' } },
     } } };
     await f.lock(async (awHomeMutationToken) => {
       const options = { ...f, awHomeMutationToken };
-      const refuse = async () => {
-        await expect(inspectConfigProfile(options)).rejects.toThrow();
+      const refuse = async (safe = false) => {
+        expect(await inspectConfigProfile(options)).toMatchObject({ status: 'invalid', canEdit: false, safeRegularFile: safe, canRebuildFromCurrent: false });
+        await expect(prepareProfileMutation(options, f.id, { kind: 'update', from: 'current' })).rejects.toThrow();
+        await expect(prepareProfileMutation(options, f.id, { kind: 'apply' })).rejects.toThrow();
         await expect(captureConfigProfile(options)).rejects.toThrow();
-        await expect(deleteConfigProfile(options)).rejects.toThrow();
+        if (!safe) await expect(deleteConfigProfile(options)).rejects.toThrow();
       };
       for (const change of [{ schemaVersion: 1 }, { schemaVersion: 3 }, { id: 'other' }, { ['__proto__']: {} }]) {
         await fs.outputJson(f.file, { ...valid, ...change });
         const bytes = await fs.readFile(f.file);
-        await refuse();
+        await refuse(true);
         expect(await fs.readFile(f.file)).toEqual(bytes);
+        expect(await deleteConfigProfile(options)).toMatchObject({ deleted: true });
       }
       await fs.writeJson(f.file, valid);
       const alias = path.join(path.dirname(f.file), 'WORK.json');
@@ -429,12 +689,16 @@ describe('external configuration profiles', () => {
       await expect(editConfigProfile({ ...options, create: true, document })).rejects.toMatchObject(denied);
       await expect(resolveConfigRead({ ...f.store('provider'), profileDraft: document })).rejects.toMatchObject(denied);
       await fs.outputJson(f.file, document);
-      await expect(inspectConfigProfile(f)).rejects.toMatchObject(denied);
-      for (const [id, code] of [[pluginId, 'profileSchemaInvalid'], ['team/gone', 'profilePluginUnavailable'],
+      const sensitive = await inspectConfigProfile(f);
+      expect(sensitive).toMatchObject({ status: 'invalid', invalidCode: denied.code, canEdit: true });
+      expect(JSON.stringify(sensitive)).not.toContain('hidden');
+      for (const [id, code] of [[pluginId, undefined], ['team/gone', 'profilePluginUnavailable'],
         ['lost/provider', 'profileSourceMissing']] as const) {
         await fs.writeJson(f.file, f.doc({ [id]: { binding: f.binding, common: { set: { obsolete: 'do-not-disclose' } } } }));
         const result = await inspectConfigProfile(f);
-        expect(result).toMatchObject({ status: 'invalid', invalidCode: code, diffs: [{ targetValue: '[redacted]' }] });
+        expect(result).toMatchObject(code ? { status: 'invalid', invalidCode: code } : { status: 'matched', obsoleteCount: 1 });
+        expect(result.redactedFields).toEqual([{ pluginId: id, layer: 'common', fieldKey: 'obsolete' }]);
+        expect(result.diffs).toMatchObject([{ targetValue: '[redacted]' }]);
         const [sourceId, pluginName] = id.split('/');
         const offline = await resolveConfigRead({ ...f.store(pluginName!), sourceId, profileId: f.id });
         expect(offline.fields).toMatchObject([{ key: 'obsolete', effectiveValue: '[redacted]', writable: false, valid: false }]);
@@ -511,10 +775,21 @@ describe('external configuration profiles', () => {
     await withResolvedConfigPlugin({ selector: 'team/first', cliVersion: '1.0.0', env: f.env,
       consume: async ({ plugin, source, catalogReadScope }) => {
         const options = { ...f.store('first'), plugin, catalogSource: source, catalogReadScope, context: 'user' as const };
-        const draft = f.doc({ 'team/provider': provider });
+        const draft = f.doc({
+          'team/first': { binding: f.binding, common: { set: { suggested: '[redacted]', selected: 'new' } } },
+          'gone/other': { binding: f.binding, common: { set: { old: 'private' } } },
+          'team/provider': { binding: f.binding, common: { set: { ...provider.common.set, token: '[redacted]', obsolete: 'private', count: false } } },
+        });
+        const projected = await resolveConfigRead({ ...options, profileDraft: draft });
+        expect(projected.fields.find(field => field.key === 'selected')?.effectiveValue).toBe('new');
+        expect(projected.fields.find(field => field.key === 'suggested')?.effectiveValue).not.toBe('[redacted]');
         const prepared = await preparePluginConfigSuggestions({ ...options, fieldPath: ['suggested'], profileDraft: draft });
         expect(await prepared.run()).toMatchObject({ items: [{ value: 'new' }] });
         expect(prepared.sharedCacheKey).not.toEqual((await preparePluginConfigSuggestions({ ...options, fieldPath: ['suggested'] })).sharedCacheKey);
+        const plaintextDraft = f.doc({
+          'team/provider': { binding: f.binding, common: { set: { ...provider.common.set, token: 'do-not-disclose' } } },
+        });
+        await expect(resolveConfigRead({ ...options, profileDraft: plaintextDraft })).rejects.toMatchObject({ code: 'profileSensitiveFieldDenied' });
         const read = await resolveConfigRead({ ...options, profileDraft: document });
         expect(read.fields.find((field) => field.key === 'selected')?.effectiveValue).toBe('new');
         expect(JSON.stringify(read)).not.toContain('do-not-disclose');

@@ -18,7 +18,11 @@ import styles from './ConfigWorkspace.module.css';
 function reviewLayer(layer: Layer, locale: UiLocale) {
   const m = getConfigMessages(locale);
   const notes: string[] = [];
-  const changes = layer.patch.dirtyKeys.map((key): ConfigDiffChange => {
+  const changes = layer.patch.dirtyKeys.flatMap((key): ConfigDiffChange | [] => {
+    if (!Object.hasOwn(layer.fields, key)) {
+      notes.push(m.staleDiff + ' · ' + key);
+      return [];
+    }
     const field = layer.fields[key];
     const oldValue = layer.original[key];
     const unset = layer.patch.unset.includes(key);
@@ -226,6 +230,12 @@ export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, plug
   return <OperationProgressDialog locale={locale} title={title} onClose={close}
     pluginDisplayNames={pluginDisplayNames}
     effects={phase.kind === 'review' ? phase.confirmation?.effects : undefined} disclosed={[]}
+    details={<>
+      {reviewing && save && <TechnicalDetails locale={locale} summary={m.technicalPatch}
+        value={{ ...context, layers: save.layers, apply: save.apply }} />}
+      {phase.kind === 'review' && phase.confirmation?.effects.length
+        ? <TechnicalDetails locale={locale} value={phase.confirmation} /> : null}
+    </>}
     checking={phase.kind === 'preview'}
     progress={phase.kind === 'running' ? phase.rows : undefined} progressTitle={pluginDisplayName}
     footer={<>
@@ -241,7 +251,7 @@ export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, plug
       <div className={op.impact}><strong>{save.apply ? m.btnSaveAndApply : m.btnSaveOnly}</strong><p>{pluginDisplayName}</p></div>
       {save.groups.map(group => <section className={styles.reviewGroup} key={group.id}>
         <h2>{layerTitle(group.id, locale)}</h2>
-        <ConfigDiffView nodes={group.nodes} locale={locale} />
+        {group.nodes.length > 0 && <ConfigDiffView nodes={group.nodes} locale={locale} />}
         {group.notes.map((note, index) => <p className="field-hint" key={index}>{note}</p>)}
       </section>)}
       {retry && credentials.length > 0 && <>
@@ -251,12 +261,8 @@ export function ConfigSaveDiffModal({ action, secrets, apiClient, sourceId, plug
             onChange={event => setReentered(new Map(reentered).set(c.id, event.target.value))} />
         </label>)}
       </>}
-      <TechnicalDetails locale={locale} summary={m.technicalPatch}
-        value={{ ...context, layers: save.layers, apply: save.apply }} />
     </>}
     {reviewing && operation.kind === 'reset' && <p>{m.resetLayerConfirmDesc}</p>}
-    {phase.kind === 'review' && phase.confirmation?.effects.length
-      ? <TechnicalDetails locale={locale} value={phase.confirmation} /> : null}
     {phase.kind === 'blocked' && <>
       <p role="alert">{g.confirmBlockedTitle}</p>
       <Diagnostics items={phase.receipt.result.diagnostics} locale={locale} />

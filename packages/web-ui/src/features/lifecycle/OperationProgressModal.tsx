@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactElement, type ReactNode } from '
 import { ApiClientError, type ApiClient, type ProgressListener } from '../../api/apiClient.ts';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
 import { CopyButton } from '../../components/TechnicalDetails.js';
-import { humanizeDiagnostic, isAdditionalRisk } from '../../i18n/humanizeEffects.ts';
+import { humanizeDiagnostic } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type {
   ActiveWorkContextRef, ConfirmationEffect, HostConfigRecoverRequest, LifecycleRequest, OperationProgressFrame,
@@ -66,7 +66,7 @@ function levelOf(op: PendingOperationSpec) {
 // Shared dialog for the generic operation flow and the configuration review.
 // A dedicated L1 review owns its retry policy (e.g. apply again without rewriting).
 export function OperationProgressDialog({
-  title, locale, onClose, footer, checking, progress, progressTitle, effects, disclosed, pluginDisplayNames, children,
+  title, locale, onClose, footer, checking, progress, progressTitle, effects, disclosed, pluginDisplayNames, children, details,
 }: {
   title: string;
   locale: UiLocale;
@@ -79,6 +79,7 @@ export function OperationProgressDialog({
   disclosed?: readonly string[];
   pluginDisplayNames: ReadonlyMap<string, string> | undefined;
   children: ReactNode;
+  details?: ReactNode;
 }) {
   return <ModalDialog open wide dismissible={!progress} title={title} closeLabel={getMessages(locale).close}
     onClose={onClose} footer={!progress && <>
@@ -86,12 +87,16 @@ export function OperationProgressDialog({
       {checking && <button type="button" disabled className="btn btn-primary">{getMessages(locale).previewLoading}</button>}
     </>}>
     {checking && <CheckingBar locale={locale} />}
-    {!progress && children}
+    {!progress && (effects
+      ? <EffectReview effects={effects} locale={locale} disclosed={disclosed} pluginDisplayNames={pluginDisplayNames}>
+          {children}
+        </EffectReview>
+      : children)}
+    {!progress && details}
     {progress && <section>
       {progressTitle && <h2>{progressTitle}</h2>}
       <OperationProgressView rows={progress} locale={locale} />
     </section>}
-    {effects && <EffectReview effects={effects} locale={locale} disclosed={disclosed} pluginDisplayNames={pluginDisplayNames} />}
   </ModalDialog>;
 }
 
@@ -158,7 +163,7 @@ export function OperationProgressModal({
       if (signal.aborted) return;
       const confirmation = receipt?.result.data.confirmation;
       if (!op.disabled && level === 'L0' && receipt?.result.status === 'success' && canProceed(receipt)
-        && confirmation?.required === false && !confirmation.effects.some(e => isAdditionalRisk(e))) {
+        && confirmation?.required === false && confirmation.effects.length === 0) {
         void execute(false);
         return;
       }

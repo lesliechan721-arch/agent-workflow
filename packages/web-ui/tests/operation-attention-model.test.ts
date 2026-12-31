@@ -5,7 +5,8 @@ import { GridAttentionBar, OperationNodeResults, RootCauseBlockerList } from '..
 import { EffectReview } from '../src/features/lifecycle/OperationFeedback.js';
 import { attentionSummary } from '../src/features/lifecycle/attention.js';
 import { GlobalDependencyGraph } from '../src/features/plugins/GlobalDependencyGraph.js';
-import { buildOperationAttentionModel } from '../src/features/lifecycle/operationAttentionModel.js';
+import styles from '../src/features/lifecycle/OperationProgressModal.module.css';
+import { buildOperationAttentionModel, classifyConfirmationEffect } from '../src/features/lifecycle/operationAttentionModel.js';
 import type { Receipt } from '../src/features/lifecycle/lifecyclePlan.js';
 import type { ConfirmationEffect, Diagnostic, LifecycleNodeResult, NextAction, PluginStatusData } from '../src/types.js';
 import { buildPluginSummaries } from '../src/utils/pluginStatus.js';
@@ -198,23 +199,70 @@ it('keeps separate files and bound dependency evidence, merging repeated root an
   expect(model.secondaryDiagnostics).toEqual([warning, another, elsewhere]);
 });
 
-it('never folds shared removals, cross-project upgrades, global resets or additional risks', () => {
-  const high: ConfirmationEffect[] = [
-    { code: 'recoverHostConfig', message: '', impact: 'user-wide' },
-    { code: 'removeOwnedOutput', message: '', impact: 'shared' },
-    { code: 'replaceSharedOutput', message: '', impact: 'shared', actionLevel: 'update-shared-package' },
-    { code: 'changeCrossScopeProvider', message: '', impact: 'user-wide', actionLevel: 'upgrade-outdated' },
+it('classifies known effects and keeps unknown impacts and new codes visible even when disclosed', () => {
+  const tiers = {
+    danger: ['deletePluginConfig', 'configPurge', 'recoverHostConfig', 'removeCommandPackage',
+      'deletePluginSource', 'deleteConfigProfile', 'publishRemote', 'overwriteCiWorkflow'],
+    caution: ['trustHostProject', 'changeHostPermissions', 'changeRelatedProjectPermissions',
+      'hostPermissionAdditionalImpact', 'futureCode', 'constructor'],
+    routine: ['replaceSharedOutput', 'changeCrossScopeProvider', 'upgradePlugin', 'upgradeCommandPackage',
+      'changeCommandRoutes', 'changeCommandRuntimeConfig', 'reviewCommandPackage', 'changeNativeTools',
+      'replaceConfigProfile', 'pruneConfigProfile', 'updateCli', 'refreshTarget', 'writePluginConfig',
+      'retainInactiveCommandRestriction', 'invocationPolicyNotApplied', 'hostPermissionRestored'],
+  };
+  for (const [tier, codes] of Object.entries(tiers)) {
+    for (const code of codes) {
+      expect(classifyConfirmationEffect({ code, impact: 'shared', message: '' }, [code]), code).toBe(tier);
+      expect(classifyConfirmationEffect({ code, impact: 'unknown', message: '' }, [code]), code)
+        .toBe(tier === 'danger' ? 'danger' : 'caution');
+    }
+  }
+  for (const impact of ['selected-scope', 'shared', 'user-wide', 'unknown'] as const) {
+    const source = { code: 'changeSource', impact, message: '' };
+    expect(classifyConfirmationEffect(source)).toBe('caution');
+    expect(classifyConfirmationEffect(source, ['changeSource'])).toBe(impact === 'unknown' ? 'caution' : 'routine');
+    expect(classifyConfirmationEffect({ ...source, code: 'removeOwnedOutput' })).toBe(
+      impact === 'unknown' ? 'caution' : impact === 'selected-scope' ? 'routine' : 'danger');
+  }
+});
+
+it('prioritizes destructive changes stably and keeps identical descriptions in separate tiers', () => {
+  const effects: ConfirmationEffect[] = [
     { code: 'changeHostPermissions', message: '', impact: 'selected-scope' },
-    { code: 'unknown', message: '', impact: 'unknown' },
+    { code: 'replaceSharedOutput', message: '', impact: 'shared', actionLevel: 'update-shared-package' },
+    { code: 'deletePluginConfig', message: '', impact: 'unknown' },
+    { code: 'recoverHostConfig', message: '', impact: 'user-wide' },
+    { code: 'changeCrossScopeProvider', message: '', impact: 'user-wide', actionLevel: 'upgrade-outdated' },
+    { code: 'deletePluginConfig', message: '', impact: 'selected-scope' },
+    { code: 'removeOwnedOutput', message: '', impact: 'unknown' },
+    { code: 'removeOwnedOutput', message: '', impact: 'user-wide' },
   ];
-  const routine: ConfirmationEffect[] = [
-    { code: 'removeOwnedOutput', message: '', impact: 'selected-scope' },
-    { code: 'refreshTarget', message: '', impact: 'selected-scope' },
-  ];
-  const model = buildOperationAttentionModel({ ...base, effects: [...high, ...routine],
-    disclosedEffects: ['recoverHostConfig', 'removeOwnedOutput', 'replaceSharedOutput', 'changeCrossScopeProvider', 'refreshTarget'] });
-  expect(model.highRiskEffects.map(item => item.effect)).toEqual(high);
-  expect(model.routineEffects.map(item => item.effect)).toEqual(routine);
+  const model = buildOperationAttentionModel({ ...base, effects, disclosedEffects: ['deletePluginConfig'] });
+  expect(model.highRiskEffects.map(item => item.effect)).toEqual([effects[2], effects[3], effects[7], effects[0], effects[6]]);
+  expect(model.highRiskEffects[0]).toMatchObject({ tier: 'danger', count: 2, additionalRisk: true });
+  expect(model.routineEffects.map(item => item.effect)).toEqual([effects[1], effects[4]]);
+});
+
+it('shows three color-coded risks before the content and toggles only the remaining risks', () => {
+  const effects: ConfirmationEffect[] = ['changeHostPermissions', 'trustHostProject', 'deletePluginConfig',
+    'publishRemote', 'changeRelatedProjectPermissions', 'refreshTarget'].map(code => ({ code, impact: 'shared', message: '' }));
+  render(createElement(EffectReview, { locale: 'en', effects, pluginDisplayNames: undefined }, createElement('p', null, 'Main')));
+  const alert = screen.getByRole('alert');
+  expect(alert.compareDocumentPosition(screen.getByText('Main')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByText('Main').compareDocumentPosition(screen.getByRole('button', { name: /Routine changes/ }))
+    & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(alert.querySelectorAll('.' + styles.riskDanger)).toHaveLength(2);
+  expect(alert.querySelectorAll('.' + styles.riskCaution)).toHaveLength(1);
+  expect(within(alert).getByText('Change Agent permissions').closest('.' + styles.riskCaution)).toBeTruthy();
+  expect(within(alert).getByText('Delete plugin settings').closest('.' + styles.riskDanger)).toBeTruthy();
+  const toggle = screen.getByRole('button', { name: '2 more high-risk impacts', expanded: false });
+  expect(screen.queryByText('Trust current project')).toBeNull();
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText('Trust current project')).toBeTruthy();
+  expect(screen.getByText('Change related project permissions')).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(screen.queryByText('Trust current project')).toBeNull();
 });
 
 it('checks undisclosed project trust on the receipt when there is no explicit effect list', () => {
@@ -222,7 +270,7 @@ it('checks undisclosed project trust on the receipt when there is no explicit ef
     subject: { target: 'pi', scope: 'project' }, message: 'Trust project in Pi.' };
   const model = buildOperationAttentionModel({ ...base, result: { ...blocked,
     data: { confirmation: { required: true, provided: false, effects: [trust] } } } });
-  expect(model.highRiskEffects).toEqual([{ effect: trust, count: 1, additionalRisk: true }]);
+  expect(model.highRiskEffects).toEqual([{ effect: trust, tier: 'caution', count: 1, additionalRisk: true }]);
 });
 
 it('deduplicates repeated receipt effects and groups identical humanized effect rows with a count', () => {
@@ -250,20 +298,24 @@ it('deduplicates repeated receipt effects and groups identical humanized effect 
     ...base, effects: all, disclosedEffects: ['unknownA', 'refreshTarget'], pluginDisplayNames: displayNames,
   });
 
-  expect(model.highRiskEffects).toHaveLength(3);
-  expect(model.highRiskEffects[0]).toMatchObject({ effect: routes[0], count: 9, additionalRisk: true });
-  expect(model.highRiskEffects[1]).toMatchObject({ effect: sameDisplayOtherPlugin, count: 1, additionalRisk: true });
-  expect(model.highRiskEffects[2]).toMatchObject({ effect: disclosedAndUnknown[0], count: 2, additionalRisk: true });
-  expect(model.routineEffects).toEqual([{ effect: routineDupes[0], count: 2, additionalRisk: false }]);
+  expect(model.highRiskEffects).toEqual([
+    { effect: disclosedAndUnknown[0], tier: 'caution', count: 2, additionalRisk: true },
+  ]);
+  expect(model.routineEffects).toEqual([
+    { effect: routes[0], tier: 'routine', count: 9, additionalRisk: false },
+    { effect: sameDisplayOtherPlugin, tier: 'routine', count: 1, additionalRisk: false },
+    { effect: routineDupes[0], tier: 'routine', count: 2, additionalRisk: false },
+  ]);
 
   render(createElement(EffectReview, {
     locale: 'zh-CN', effects: [...routes, duplicateReceiptRoute, ...routineDupes],
     disclosed: ['refreshTarget'], pluginDisplayNames: new Map([[provider, 'Agent Subagent']]),
   }));
-  const alert = screen.getByRole('alert');
-  expect(within(alert).getAllByText('调整共享命令入口')).toHaveLength(1);
-  expect(within(alert).getByText('9 项')).toBeTruthy();
-  expect(screen.getByRole('button', { name: /常规变更影响.*2/ })).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText('调整共享命令入口')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /常规变更影响.*11/, expanded: false }));
+  expect(screen.getAllByText('调整共享命令入口')).toHaveLength(1);
+  expect(screen.getByText('9 项')).toBeTruthy();
 });
 
 it('groups failures first, counts every node once and joins the matching location', () => {

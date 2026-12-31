@@ -15,6 +15,7 @@ export interface JsonLayer {
   title: string;
   fields: Record<string, ConfigSchemaField>;
   values: ConfigObject;
+  removableKeys?: readonly string[];
 }
 export interface JsonChange {
   layer: ConfigLayerSelection;
@@ -63,7 +64,7 @@ function matchesShape(field: ConfigSchemaField, value: unknown, shared: boolean)
 
 function display(layer: JsonLayer): ConfigObject {
   return Object.fromEntries(Object.entries(layer.values).map(([key, value]) =>
-    [key, layer.fields[key] ? redact(value, layer.fields[key]) : MASK]));
+    [key, Object.hasOwn(layer.fields, key) ? redact(value, layer.fields[key]) : MASK]));
 }
 
 function displayAll(layers: JsonLayer[]) {
@@ -165,7 +166,8 @@ export function ConfigJsonEditor({ locale, current, layers, complete, profile, o
       const safe = text.replace(/("(?:[^"\\]|\\.)*")(\s*:\s*)"(?:[^"\\]|\\.)*"?/g, (pair, name, separator) => {
         let key: string;
         try { key = JSON.parse(name); } catch { return pair; }
-        return visible.some(layer => layer.fields[key]?.sensitive) ? name + separator + JSON.stringify(MASK) : pair;
+        return visible.some(layer => Object.hasOwn(layer.fields, key) && layer.fields[key]?.sensitive)
+          ? name + separator + JSON.stringify(MASK) : pair;
       });
       setBuffer({ text: safe, valid, error });
     }
@@ -196,6 +198,15 @@ export function ConfigJsonEditor({ locale, current, layers, complete, profile, o
         if (deepEqual(before[key], value)) continue;
         const shared = layer.id === 'all';
         if (!field || (shared && field.platformOnly) || (profile && field.sensitive)) {
+          const removable = layer.removableKeys?.includes(key) ?? false;
+          if ((removable || (profile && Object.hasOwn(before, key))) && value == null) {
+            changes.push({ layer: layer.id, field: key, value: null });
+            continue;
+          }
+          if (removable && !profile && value === MASK) {
+            changes.push({ layer: layer.id, field: key, value: MASK });
+            continue;
+          }
           error = m.jsonUnknown;
           continue;
         }

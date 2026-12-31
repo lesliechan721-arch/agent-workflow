@@ -27,7 +27,7 @@ export interface ProfileOptions {
   yes?: boolean;
 }
 
-export async function runConfigProfile(verb: 'list' | 'show' | 'save' | 'copy' | 'diff' | 'update' | 'edit' | 'apply' | 'delete',
+export async function runConfigProfile(verb: 'list' | 'show' | 'save' | 'copy' | 'diff' | 'update' | 'edit' | 'apply' | 'prune' | 'delete',
   id: string | undefined, raw: ProfileOptions, context: CliExecutionContext, input: unknown,
   progress?: OperationProgress): Promise<CommandResult<object>> {
   const { env, cwd, nativeCliRunner } = context;
@@ -56,11 +56,12 @@ export async function runConfigProfile(verb: 'list' | 'show' | 'save' | 'copy' |
       }
       case 'edit':
       case 'update':
+      case 'prune':
       case 'apply': {
         const work = await resolveWorkContext({ cwd, context: raw.context });
         const batch = await applyPluginConfigBatch({ profileId: id!, cwd, env, nativeCliRunner, signal: context.signal,
           mutation: verb === 'edit' ? { kind: 'edit', document: input, create: raw.create }
-            : verb === 'update' ? { kind: 'update', from: parsedFrom! } : { kind: 'apply' },
+            : verb === 'update' ? { kind: 'update', from: parsedFrom! } : { kind: verb },
           mode: raw.apply === false ? 'save-only' : raw.applyOnly ? 'apply-only' : 'apply',
           context: work.context, allowUpgradeSync: raw.sync, dryRun: raw.dryRun, yes: raw.yes, progress });
         const result = projectConfigProfileApplyReceipt(batch, verb);

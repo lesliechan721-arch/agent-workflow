@@ -15,20 +15,25 @@ const fields: Record<string, ConfigSchemaField> = {
   key: { type: 'string', title: 'Key', sensitive: true },
   size: { type: 'number', title: 'Size', default: 3, validation: { integer: true, minimum: 1 } },
 };
-function setup(schema = fields, suggestions: ReturnType<typeof vi.fn> = vi.fn(async () => ok({ kind: 'scalar', status: 'ok', items: [] }))) {
+function setup(schema = fields, suggestions: ReturnType<typeof vi.fn> = vi.fn(async () => ok({ kind: 'scalar', status: 'ok', items: [] })), legacy = false) {
   let finish!: () => void;
+  const skipped = { schemaVersion: 3, state: 'skipped', reason: 'noEffectiveConfigChange', nodeResults: [], rootResults: [] };
   const patchPluginConfig = vi.fn((_s, _p, _body, _signal, progress: ProgressListener) => {
+    if (legacy) return Promise.resolve(ok({ configWrite: 'succeeded', apply: skipped }));
     progress({ operationId: 'save', operationKind: 'config', protocol: 'aw.progress.v1', event: 'progress',
       stage: 'deliver', status: 'running', target: 'codex', current: 1, total: 2 });
     return new Promise(resolve => { finish = () => resolve(ok({ configWrite: 'succeeded' })); });
   });
-  const previewPluginConfigPatch = vi.fn(async () => ok({ confirmation: { required: true, effects: [
+  const previewPluginConfigPatch = vi.fn(async () => legacy ? ok({ confirmation: null, apply: skipped }) : ok({ confirmation: { required: true, effects: [
     { code: 'replaceSharedOutput', impact: 'shared', message: 'technical' },
   ] } }));
   const apiClient = {
     getPluginConfig: vi.fn(async (_s, _n, _q, _l, platform) => ({
       schema: ok({ fields: schema, configurableLayers: ['common', 'codex', 'claude'] }),
       get: ok({ fields: [
+        ...(legacy ? [{ key: 'legacy', valueState: 'configured', canSet: false, canUnset: true,
+          effectiveValue: '[redacted]', valid: false, storedSourceLayer: platform ? 'platform' : 'common',
+          sourceLayer: platform ? 'platform' : 'common' }] : []),
         { key: 'model', effectiveValue: platform === 'codex' ? 'special' : 'base', canUnset: platform !== 'claude',
           sourceLayer: platform === 'codex' ? 'platform' : 'common', valueState: 'configured',
           fallback: platform ? { state: 'valid', sourceLayer: 'common', effectiveValue: 'base' }
@@ -66,7 +71,12 @@ it('reviews a cross-layer unset against the edited shared value, then streams on
   click('Save & apply');
   const dialog = await screen.findByRole('dialog');
   const review = within(dialog);
-  expect(await review.findByText('Additional impact')).toBeTruthy();
+  const impacts = await review.findByRole('button', { name: /Routine changes.*1/, expanded: false });
+  expect(impacts.compareDocumentPosition(review.getByText(/JSON patch/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(review.queryByText('Additional impact')).toBeNull();
+  expect(review.getByText('New Agent setting').compareDocumentPosition(impacts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(impacts);
+  expect(review.getByText('Replace shared files')).toBeTruthy();
   expect(review.getByText('Uses shared settings: shared-new')).toBeTruthy();
   expect(review.getByText('New Agent setting')).toBeTruthy();
   expect(review.getByText('Replace access key')).toBeTruthy();
@@ -452,4 +462,101 @@ it('clears live choices on save without probing again until reopened', async () 
   expect(suggestions).toHaveBeenCalledOnce();
   await open();
   expect(suggestions).toHaveBeenCalledTimes(2);
+});
+
+it('localizes the removed setting mask without changing the undo value', async () => {
+  const { view, props } = setup(fields, undefined, true);
+  view.rerender(<ConfigWorkspace {...props} locale="zh-CN" />);
+  expect(await screen.findByText('legacy')).toBeTruthy();
+  expect(screen.getByText('[已脱敏]')).toBeTruthy();
+  click('清除此项');
+  click('撤销清除');
+  expect(screen.queryByText('[redacted]')).toBeNull();
+  expect(screen.getByRole('button', { name: '仅保存' }).matches(':disabled')).toBe(true);
+  click('清除此项');
+  click('保存并生效');
+  const review = within(await screen.findByRole('dialog'));
+  fireEvent.click(await review.findByRole('button', { name: '确认保存并生效' }));
+  expect(await review.findByText('有效配置未发生变化，无需重新同步。')).toBeTruthy();
+});
+
+it('clears removed settings only on request and reviews masked unsets across locations', async () => {
+  const api = setup(fields, undefined, true);
+  await screen.findByLabelText('Model');
+  expect(screen.getByText('legacy')).toBeTruthy();
+  expect(screen.getByText('[redacted]')).toBeTruthy();
+  click('Clear this item');
+  click('Undo clear');
+  expect(screen.getByRole('button', { name: 'Save only' }).matches(':disabled')).toBe(true);
+  click('Clear this item');
+  click(/^Codex/);
+  await screen.findByDisplayValue('special');
+  click('Clear this item');
+  expect(screen.getByText('2 locations changed')).toBeTruthy();
+  click('Save & apply');
+  const review = within(await screen.findByRole('dialog'));
+  expect(await review.findAllByText(/Clear removed setting · legacy/)).toHaveLength(2);
+  click('Confirm save & apply');
+  expect(api.patchPluginConfig.mock.calls[0][2].layers).toEqual({
+    common: { unset: ['legacy'] }, platforms: { codex: { unset: ['legacy'] } },
+  });
+  expect(await review.findByText('Effective settings did not change, so no Agent sync was needed.')).toBeTruthy();
+});
+
+it('allows deleting and restoring masked removed settings in JSON mode while still rejecting edits or unknown keys', async () => {
+  const api = setup(fields, undefined, true);
+  const copy = vi.fn(async (_value: string) => {});
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
+  try {
+    await screen.findByLabelText('Model');
+    click('JSON');
+    const initial = JSON.parse(editor().value);
+    expect(initial).toEqual({ model: 'base', key: '[redacted]', size: 3, legacy: '[redacted]' });
+    for (const invalid of [
+      { ...initial, legacy: 'overwrite' },
+      { ...initial, legacy: '' },
+      { ...initial, unknownKey: null },
+      { ...initial, unknownKey: '[redacted]' },
+    ]) {
+      change(editor(), JSON.stringify(invalid));
+      expect(screen.getByRole('alert').textContent).toContain('Check field names and the selected location.');
+      expect(screen.getByRole('button', { name: 'Save only' }).matches(':disabled')).toBe(true);
+    }
+    click('Restore last valid JSON');
+    expect(JSON.parse(editor().value)).toEqual(initial);
+    // Delete stale key in single-layer JSON
+    const { legacy: _removed, ...withoutLegacy } = initial;
+    change(editor(), JSON.stringify(withoutLegacy));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save only' }).matches(':disabled')).toBe(false);
+    click('Copy current location');
+    expect(JSON.parse(copy.mock.calls[0]![0])).toEqual(withoutLegacy);
+    // Switching to Form reflects pending clear; switching back to JSON and restoring the mask cancels clear
+    click('Form');
+    expect(screen.getByRole('button', { name: 'Undo clear' })).toBeTruthy();
+    click('JSON');
+    expect(JSON.parse(editor().value)).toEqual(withoutLegacy);
+    change(editor(), JSON.stringify(initial));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save only' }).matches(':disabled')).toBe(true);
+    // All-locations JSON: delete in Shared settings, set null in Codex, leave Claude Code untouched
+    click('All locations');
+    const all = JSON.parse(editor().value);
+    expect(all['Shared settings'].legacy).toBe('[redacted]');
+    expect(all.Codex.legacy).toBe('[redacted]');
+    expect(all['Claude Code'].legacy).toBe('[redacted]');
+    delete all['Shared settings'].legacy;
+    all.Codex.legacy = null;
+    change(editor(), JSON.stringify(all));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('2 locations changed')).toBeTruthy();
+    click('Save & apply');
+    const review = within(await screen.findByRole('dialog'));
+    expect(await review.findAllByText(/Clear removed setting · legacy/)).toHaveLength(2);
+    click('Confirm save & apply');
+    await waitFor(() => expect(api.patchPluginConfig).toHaveBeenCalledOnce());
+    expect(api.patchPluginConfig.mock.calls[0]![2].layers).toEqual({
+      common: { unset: ['legacy'] }, platforms: { codex: { unset: ['legacy'] } },
+    });
+  } finally { Reflect.deleteProperty(navigator, 'clipboard'); }
 });

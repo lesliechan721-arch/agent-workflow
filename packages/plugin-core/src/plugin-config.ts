@@ -2915,6 +2915,23 @@ export interface ConfigProfileDocumentV2 {
 type ConfigProfileMetadata = Pick<ConfigProfileDocumentV2, 'id' | 'name' | 'description'>
 type ProfileLayer = 'common' | PlatformTarget
 
+export type ConfigProfileIssueSeverity = 'obsolete' | 'blocking' | 'inactive'
+export type ConfigProfileIssueKind =
+  | 'unknownField' | 'pluginNotConfigurable' | 'platformOnlyInCommon' | 'unknownLayer'
+  | 'layerDisabled' | 'invalidValue' | 'invalidReference' | 'pluginUnavailable'
+  | 'sensitiveField' | 'sourceMissing' | 'sourceIdentityMismatch'
+
+export interface ConfigProfileIssueItem {
+  kind: ConfigProfileIssueKind
+  severity: ConfigProfileIssueSeverity
+  prunable: boolean
+  pluginId: string
+  sourceId?: string
+  layer?: ProfileLayer
+  fieldKey?: string
+  reasonCode?: 'type' | 'choice' | 'const' | 'range' | 'format' | 'constraint' | 'required' | 'valueRef' | 'platformOnlyProperty'
+}
+
 export interface PluginConfigIssue {
   type: 'missing-required' | 'invalid-config'
   code?: string

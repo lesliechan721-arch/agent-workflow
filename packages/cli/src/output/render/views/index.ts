@@ -36,6 +36,7 @@ const views: Record<PublicResultCommandId, ViewProjector> = {
   'config.profile.save': configView,
   'config.profile.edit': configView,
   'config.profile.apply': configView,
+  'config.profile.prune': configView,
   'config.profile.delete': configView,
   'plugin.config.schema': configView,
   'plugin.config.get': configView,

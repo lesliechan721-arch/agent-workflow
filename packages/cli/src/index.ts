@@ -2173,7 +2173,7 @@ export function buildProgram(
   }
 
   const profiles = program.command('config').command('profile');
-  for (const verb of ['list', 'show', 'save', 'copy', 'diff', 'update', 'edit', 'apply', 'delete'] as const) {
+  for (const verb of ['list', 'show', 'save', 'copy', 'diff', 'update', 'edit', 'apply', 'prune', 'delete'] as const) {
     const entry = profiles.command(verb);
     if (verb === 'copy') entry.argument('<sourceId>').argument('<newId>');
     else if (verb !== 'list') entry.argument('<id>');
@@ -2184,14 +2184,14 @@ export function buildProgram(
       .addOption(strictValueOption('--from <source>', 'Current settings (current) or a saved profile ID').makeOptionMandatory());
     if (verb === 'edit') entry.option('--create', 'Create a new profile')
       .requiredOption('--value-stdin', 'Read a complete profile document from stdin');
-    if (verb === 'apply' || verb === 'update' || verb === 'edit') entry
+    if (verb === 'apply' || verb === 'prune' || verb === 'update' || verb === 'edit') entry
       .addOption(strictValueOption('--context <context>', 'Installation context', ['user', 'project']))
       .addOption(new Option('--dry-run', 'Preview the planned changes without writing').conflicts('yes'))
       .addOption(new Option('--no-apply', 'Save settings only').conflicts(['applyOnly', 'sync']));
-    if (verb === 'apply' || verb === 'update') entry
+    if (verb === 'apply' || verb === 'prune' || verb === 'update') entry
       .option('--apply-only', 'Refresh outputs only if the saved settings still match')
       .option('--sync', 'Allow reviewed plugin and command package upgrades');
-    if (['delete', 'apply', 'update', 'edit'].includes(verb)) entry.option('-y, --yes', 'Confirm reviewed changes');
+    if (['delete', 'apply', 'prune', 'update', 'edit'].includes(verb)) entry.option('-y, --yes', 'Confirm reviewed changes');
     entry.action(async () => {
       const { runConfigProfile } = await import('./commands/config-profile.js');
       const raw = entry.opts<RawDiagnosticsOptions & import('./commands/config-profile.js').ProfileOptions>();
@@ -3337,7 +3337,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     positionals: command.args, options: command.opts(), explicitJson: presentation.json,
   });
   const configInterrupt = id === 'target.recover-config' || id === 'plugin.config.apply' || id === 'plugin.config.suggestions'
-    || id === 'config.profile.apply' || id === 'config.profile.update' || id === 'config.profile.edit';
+    || id === 'config.profile.prune' || id === 'config.profile.apply' || id === 'config.profile.update' || id === 'config.profile.edit';
   const controlledInterrupt = configInterrupt || ['plugin.install', 'plugin.remove', 'plugin.sync',
     'dev.plugin.create', 'dev.plugin.validate', 'dev.plugin.remove', 'dev.plugin.status',
     'dev.skill.create', 'dev.skill.validate'].includes(id ?? '');

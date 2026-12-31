@@ -78,10 +78,12 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
       />,
     );
 
-    expect((await screen.findByText('Replace shared files')).closest('[role=alert]')).toBeTruthy();
+    await screen.findByText('Remove shared plugin files');
+    expect(screen.queryByText('Replace shared files')).toBeNull();
     expect(screen.getByText('Remove shared plugin files').closest('[role=alert]')?.textContent).toContain('other projects');
     expect(screen.queryByText('Refresh Agent files')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Routine changes.*1/, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /Routine changes.*2/, expanded: false }));
+    expect(screen.getByText('Replace shared files').closest('[role=alert]')).toBeNull();
     expect(screen.getByText('Refresh Agent files')).toBeTruthy();
     expect(screen.getByText(/Updates shared output/).closest('details')?.open).toBe(false);
     expect(onClose).not.toHaveBeenCalled();

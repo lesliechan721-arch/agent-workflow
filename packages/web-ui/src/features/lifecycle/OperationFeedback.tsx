@@ -1,5 +1,6 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import type { ApiClient } from '../../api/apiClient.js';
+import { Icon } from '../../components/Icons.js';
 import { CopyButton } from '../../components/TechnicalDetails.js';
 import { humanizeDiagnostic, humanizeEffect } from '../../i18n/humanizeEffects.js';
 import { getMessages } from '../../i18n/messages.js';
@@ -37,16 +38,21 @@ interface ReviewProps {
   pluginDisplayNames: ReadonlyMap<string, string> | undefined;
 }
 
+const visibleRiskLimit = 3;
+
 function EffectSections({ model, locale, disclosed, pluginDisplayNames, children }: ReviewProps & {
   model: OperationAttentionViewModel;
   children?: ReactNode;
 }) {
   const m = getMessages(locale);
   const { highRiskEffects, routineEffects } = model;
+  const [expanded, setExpanded] = useState(false);
+  const remaining = highRiskEffects.length - visibleRiskLimit;
   const routineCount = routineEffects.reduce((sum, item) => sum + item.count, 0);
-  function row({ effect, count }: GroupedConfirmationEffect, i: number) {
+  function row({ effect, count, tier }: GroupedConfirmationEffect, i: number) {
     const { title, description, context } = humanizeEffect(effect, locale, pluginDisplayNames);
-    return <div className={styles.effectItem} key={i}>
+    const style = tier === 'routine' ? styles.effectItem : tier === 'danger' ? styles.riskDanger : styles.riskCaution;
+    return <div className={style} key={i}>
       <div className={styles.effectHead}>
         <span><strong>{title}</strong>{context && ` · ${context}`}</span>
         {count > 1 && <span className={styles.effectCount}>{m.effectCount.replace('{n}', String(count))}</span>}
@@ -55,16 +61,23 @@ function EffectSections({ model, locale, disclosed, pluginDisplayNames, children
     </div>;
   }
   return <>
-    {!!highRiskEffects.length && <section className={styles.risk + ' ' + styles.error} role="alert">
+    {!!highRiskEffects.length && <section className={styles.riskList} role="alert">
       {disclosed && highRiskEffects.some(e => e.additionalRisk) && <strong>{m.extraImpact}</strong>}
-      {highRiskEffects.map(row)}
+      {highRiskEffects.slice(0, visibleRiskLimit).map(row)}
+      {remaining > 0 && <>
+        <button type="button" className={styles.moreRisks} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size="sm" />
+          {expanded ? m.collapseHighRisk : m.moreHighRisk.replace('{n}', String(remaining))}
+        </button>
+        {expanded && highRiskEffects.slice(visibleRiskLimit).map(row)}
+      </>}
     </section>}
     {children}
     <DisclosureSection title={m.routineEffects} count={routineCount}>{routineEffects.map(row)}</DisclosureSection>
   </>;
 }
 
-export function EffectReview({ effects, ...props }: ReviewProps & { effects: readonly ConfirmationEffect[] }) {
+export function EffectReview({ effects, ...props }: ReviewProps & { effects: readonly ConfirmationEffect[]; children?: ReactNode }) {
   const model = buildOperationAttentionModel({
     effects, locale: props.locale, disclosedEffects: props.disclosed,
     pluginDisplayNames: props.pluginDisplayNames, hasResolveHandler: false,

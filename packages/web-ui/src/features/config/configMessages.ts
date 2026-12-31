@@ -2,6 +2,13 @@ import type { UiLocale } from '../../types.ts';
 
 export const CONFIG_MESSAGES = {
   'zh-CN': {
+    staleTitle: '插件已移除的旧配置项',
+    staleReason: '插件已移除此配置项',
+    staleHint: '保存后将从本机配置清除所选项，并自动同步当前使用的配置方案。',
+    staleClear: '清除此项',
+    staleMask: '[已脱敏]',
+    staleUndo: '撤销清除',
+    staleDiff: '清除已移除的旧配置项',
     layers: '生效范围',
     diffAdd: '+ 新增项',
     diffChange: '~ 修改项',
@@ -197,6 +204,13 @@ export const CONFIG_MESSAGES = {
     close: '关闭',
   },
   en: {
+    staleTitle: 'Settings removed by the plugin',
+    staleReason: 'The plugin no longer uses this setting',
+    staleHint: 'Saving clears the selected settings on this device and updates the active config profile.',
+    staleClear: 'Clear this item',
+    staleMask: '[redacted]',
+    staleUndo: 'Undo clear',
+    staleDiff: 'Clear removed setting',
     layers: 'Applies to',
     diffAdd: '+ Added',
     diffChange: '~ Changed',

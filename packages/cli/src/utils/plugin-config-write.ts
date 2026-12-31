@@ -109,7 +109,7 @@ export async function purgePluginConfig(options: {
     // Avoid creating empty namespaces on repeated cleanup. Recheck the path immediately before unlink.
     const existed = Boolean(await inspect());
     const deleted = existed && await atomicRemoveConfigFile({ allowedRoot, filePath });
-    const warning = await syncAfterRecovery({ ...options, awHomeMutationToken }, options.sourceId + '/' + options.pluginName);
+    const warning = await syncAfterRecovery({ ...options, awHomeMutationToken }, options.sourceId + '/' + options.pluginName, 'all');
     return { existed, deleted, warning };
   } });
 }
@@ -1447,7 +1447,10 @@ type ResetPluginConfigWriteOptions = {
   sharedNativeApplyConfirmed?: boolean;
 };
 
-async function resetPluginConfigWithHelperUnlocked(options: ResetPluginConfigWriteOptions): Promise<ResetPluginConfigWriteReceipt> {
+async function resetPluginConfigWithHelperUnlocked(options: ResetPluginConfigWriteOptions): Promise<{
+  receipt: ResetPluginConfigWriteReceipt;
+  wholeFileReset: boolean;
+}> {
   const pluginName = assertSafePluginConfigSegment(options.pluginName);
   let identity = options.plugin?.sourceId ? { sourceId: options.plugin.sourceId,
     sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity }
@@ -1460,11 +1463,13 @@ async function resetPluginConfigWithHelperUnlocked(options: ResetPluginConfigWri
     } catch { /* Reset remains available for unreadable identity metadata. */ }
   }
   let removedKeys: string[] = [];
+  let storeInvalid = false;
   try {
     const store = await readPluginConfigStore({ ...identity, pluginName, scope: 'user', platform: options.platform,
       cwd: options.cwd, env: options.env });
+    storeInvalid = store.state === 'invalid';
     removedKeys = collectRemovedConfigKeys(store.values);
-  } catch { /* Broken stores still have the path-based reset boundary. */ }
+  } catch { storeInvalid = true; /* Broken stores still have the path-based reset boundary. */ }
   const catalogRefs = runtimeCatalogRefOptions(options.rebuildRuntime, options.plugin?.sourceId ?? identity.sourceId);
   const warnings: string[] = [];
   if (options.plugin) {
@@ -1494,11 +1499,17 @@ async function resetPluginConfigWithHelperUnlocked(options: ResetPluginConfigWri
     } catch { warnings.push('The cleared configuration cannot be previewed. Check its schema and references before applying it.'); }
   }
   if (reset.existed) warnings.push(...otherProjectsWarning('user'));
-  return { plugin: pluginName, scope: 'user', context: options.scope, platform: options.platform, schema,
-    existed: reset.existed, deleted: reset.deleted, resetDisposition: reset.resetDisposition,
-    ...(reset.quarantineBasename ? { quarantineBasename: reset.quarantineBasename } : {}), removedKeys, effective,
-    configWrite: 'succeeded', overallState: 'succeeded', apply: skippedApply(reset.existed ? 'notRequested' : 'noConfigChange'),
-    otherProjectsMayRequireSync: reset.existed, warnings };
+  const wholeFileReset = reset.resetDisposition === 'unlinkedSymlink'
+    || reset.resetDisposition === 'quarantinedDirectory'
+    || (reset.resetDisposition === 'deletedFile' && storeInvalid);
+  return {
+    receipt: { plugin: pluginName, scope: 'user', context: options.scope, platform: options.platform, schema,
+      existed: reset.existed, deleted: reset.deleted, resetDisposition: reset.resetDisposition,
+      ...(reset.quarantineBasename ? { quarantineBasename: reset.quarantineBasename } : {}), removedKeys, effective,
+      configWrite: 'succeeded', overallState: 'succeeded', apply: skippedApply(reset.existed ? 'notRequested' : 'noConfigChange'),
+      otherProjectsMayRequireSync: reset.existed, warnings },
+    wholeFileReset,
+  };
 }
 
 export async function resetPluginConfigWithHelper(
@@ -1524,7 +1535,7 @@ export async function resetPluginConfigWithHelper(
             };
             const beforeWriteEpoch = awHomeMutationEpoch(awHomeMutationToken, 'all');
             const beforeInputEpoch = awHomeMutationEpoch(awHomeMutationToken, 'inputs');
-            const saved = await resetPluginConfigWithHelperUnlocked({ ...options, scope: options.context ?? options.scope,
+            const { receipt: saved, wholeFileReset } = await resetPluginConfigWithHelperUnlocked({ ...options, scope: options.context ?? options.scope,
               apply: false, awHomeMutationToken, rebuildRuntime });
             configCommitted = true;
             const source = options.sourceId ?? options.plugin?.sourceId;
@@ -1542,6 +1553,7 @@ export async function resetPluginConfigWithHelper(
                   awHomeMutationToken,
                 },
                 source + '/' + options.pluginName,
+                wholeFileReset ? 'all' : options.platform ?? 'common',
               );
               if (warning) saved.warnings.push(warning);
             }

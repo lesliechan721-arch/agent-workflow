@@ -7,8 +7,10 @@ import { TechnicalDetails } from '../../components/TechnicalDetails.tsx';
 import { getMessages } from '../../i18n/messages.ts';
 import type {
   ActiveWorkContextRef,
-  ConfigProfileApplyData,
   ConfigProfileDocumentDto,
+  CliReceipt,
+  ConfigProfileApplyData,
+  ConfigProfilePruneData,
   ConfigProfileUpdateData,
   ConfigProfileSummaryDto,
   Diagnostic,
@@ -19,6 +21,7 @@ import type { ConfigMutationData } from '../config/configTypes.ts';
 import { failedRequests, failureCount } from '../lifecycle/lifecyclePlan.ts';
 import { CheckingBar, OperationProgressView, recordProgress } from '../lifecycle/OperationProgressView.tsx';
 import {
+  effectiveProfileDiffs,
   formatProfileCodeMessage,
   formatProfileDiagnosticMessage,
   splitPluginId,
@@ -46,9 +49,13 @@ import styles from './ProfilesView.module.css';
 
 export type { ProfileApplyMode, ProfileSwitchCompletionNotice } from './profileSwitchModel.ts';
 
+export type ProfileMutationData = ConfigProfileUpdateData & ConfigProfilePruneData;
+
 export interface ProfileSwitchModalProps {
   profile: ConfigProfileSummaryDto;
   operation?: { kind: 'update'; profiles: readonly ConfigProfileSummaryDto[] }
+    | { kind: 'prune'; onEdit: () => void }
+    | { kind: 'rebuild' }
     | { kind: 'edit'; document: ConfigProfileDocumentDto };
   initialMode?: 'preview' | 'apply-only' | 'save-only';
   activeContext: ActiveWorkContextRef;
@@ -83,8 +90,8 @@ export function ProfileSwitchModal({
   const [lastApplyMode, setLastApplyMode] = useState<ProfileApplyMode>(initialMode === 'preview' ? 'apply' : initialMode);
   const [progress, setProgress] = useState<OperationProgressFrame[]>([]);
   const [upgradedNote, setUpgradedNote] = useState(false);
-  const [previewData, setPreviewData] = useState<ConfigProfileUpdateData | null>(null);
-  const [finalData, setFinalData] = useState<ConfigProfileApplyData | null>(null);
+  const [previewData, setPreviewData] = useState<ProfileMutationData | null>(null);
+  const [finalData, setFinalData] = useState<ProfileMutationData | null>(null);
   const [upgradePlan, setUpgradePlan] = useState<UpgradePreviewPlan | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -95,7 +102,9 @@ export function ProfileSwitchModal({
   const mountedRef = useRef(true);
   const autoStartedRef = useRef(false);
 
-  const fileOnly = operation?.kind === 'update' && (!sourceId || !(previewData?.isActiveTarget ?? profile.active));
+  const prune = operation?.kind === 'prune';
+  const rebuild = operation?.kind === 'rebuild';
+  const fileOnly = rebuild || operation?.kind === 'update' && (!sourceId || !(previewData?.isActiveTarget ?? profile.active));
   const isBusy = isSwitchPhaseBusy(phase);
 
   useEffect(() => {
@@ -123,15 +132,28 @@ export function ProfileSwitchModal({
       setUpgradePlan(null);
       try {
         const source = opts.source ?? sourceId;
-        const receipt = operation?.kind === 'update'
-          ? await apiClient.previewUpdateProfile(profileId, {
-              ...contextQuery, from: updateSource(source),
-            })
-          : operation?.kind === 'edit'
-            ? await apiClient.validateProfile(profileId, { ...contextQuery, document: operation.document })
-            : await apiClient.previewApplyProfile(profileId, contextQuery);
+        let receipt: CliReceipt<ProfileMutationData>;
+        switch (operation?.kind) {
+          case 'prune':
+            receipt = await apiClient.previewPruneProfile(profileId, contextQuery);
+            break;
+          case 'rebuild':
+          case 'update':
+            receipt = await apiClient.previewUpdateProfile(profileId, { ...contextQuery, from: updateSource(source) });
+            break;
+          case 'edit':
+            receipt = await apiClient.validateProfile(profileId, { ...contextQuery, document: operation.document });
+            break;
+          default:
+            receipt = await apiClient.previewApplyProfile(profileId, contextQuery);
+        }
         if (!mountedRef.current || mySeq !== seqRef.current) return;
-        let data: ConfigProfileUpdateData = receipt.result.data;
+        let data: ProfileMutationData = receipt.result.data;
+        if (operation?.kind === 'prune' && receipt.result.status === 'success' && !Array.isArray(data.removedIssues)) {
+          setErrorMsg(pm.switchPreviewError);
+          setPhase('preview-error');
+          return;
+        }
         if (!operation && receipt.result.status === 'success' && !data.upgradeBlockers?.length) {
           const detail = await apiClient.getProfile(profileId, contextQuery, locale);
           if (!mountedRef.current || mySeq !== seqRef.current) return;
@@ -141,7 +163,7 @@ export function ProfileSwitchModal({
             setPhase('preview-error');
             return;
           }
-          data = { ...data, diffs: detail.result.data.diffs };
+          data = { ...data, diffs: effectiveProfileDiffs(detail.result.data) };
         }
         const diags = receipt.result.diagnostics ?? [];
         setPreviewData(data);
@@ -225,13 +247,18 @@ export function ProfileSwitchModal({
         const from = updateSource(sourceId);
         const id = profileObj.id;
         // A refresh retry must never repeat a profile overwrite or an edit.
-        const outcome = mode === 'apply-only' || !operation
-          ? await apiClient.applyProfileStream(id, body, handlers)
-          : operation.kind === 'edit'
-            ? await apiClient.editProfileStream(id, { ...body, document: operation.document }, handlers)
-            : fileOnly
-              ? { kind: 'receipt' as const, receipt: await apiClient.updateProfile(id, { ...body, from }) }
-              : await apiClient.updateProfileStream(id, { ...body, from }, handlers);
+        let outcome;
+        if (operation?.kind === 'prune') {
+          outcome = await apiClient.pruneProfileStream(id, body, handlers);
+        } else if (mode === 'apply-only' || !operation) {
+          outcome = await apiClient.applyProfileStream(id, body, handlers);
+        } else if (operation.kind === 'edit') {
+          outcome = await apiClient.editProfileStream(id, { ...body, document: operation.document }, handlers);
+        } else if (fileOnly) {
+          outcome = { kind: 'receipt' as const, receipt: await apiClient.updateProfile(id, { ...body, from }) };
+        } else {
+          outcome = await apiClient.updateProfileStream(id, { ...body, from }, handlers);
+        }
         if (!mountedRef.current || mySeq !== seqRef.current) return;
 
         if (outcome.kind === 'streamDisconnected') {
@@ -270,7 +297,8 @@ export function ProfileSwitchModal({
         if (receipt.committed === undefined) {
           await onCompleted(receipt.notice, id);
         } else {
-          await onCompleted(receipt.notice, id, receipt.committed);
+          const notice = operation?.kind === 'prune' && receipt.notice ? { ...receipt.notice, prune: true } : receipt.notice;
+          await onCompleted(notice, id, receipt.committed);
         }
         if (closeAfterUpdate && mountedRef.current && mySeq === seqRef.current) onClose();
       } catch (err) {
@@ -307,7 +335,7 @@ export function ProfileSwitchModal({
     }
   }, [initialMode, profile, runPreview, runStreamApply]);
 
-  const retries = finalData?.apply ? failedRequests(finalData.apply, { action: 'sync' }) : [];
+  const retries = !prune && finalData?.apply ? failedRequests(finalData.apply, { action: 'sync' }) : [];
 
   // A profile-wide apply-only retry has no Agent selector. Use the saved plugin
   // settings directly when the receipt identifies failed deliveries.
@@ -366,7 +394,7 @@ export function ProfileSwitchModal({
     setPhase('refreshing');
     try {
       await onCompleted(
-        {
+        prune ? null : {
           kind: 'disconnected',
           profileId: profile.id,
           profileName: profile.name,
@@ -441,12 +469,14 @@ export function ProfileSwitchModal({
     !operation.profiles.some(p => p.id === sourceId && p.id !== profile.id && p.status !== 'invalid')
     || (phase === 'preview-blocked' && diagnostics.some(d => d.code.startsWith('profile')))
   );
+  const title = operation?.kind === 'update' ? pm.updateTitle : prune ? pm.prune
+    : rebuild ? profile.isDefault ? pm.rebuildDefault : pm.rebuild : pm.actionEdit;
   const rawTechLines = collectSwitchTechLines(diagnostics, previewData, upgradePlan, finalData, rawErrorDetails);
 
   return (
     <ModalDialog
       open
-      title={operation ? `${operation.kind === 'update' ? pm.updateTitle : pm.actionEdit} · ${profile.name}`
+      title={operation ? `${title} · ${profile.name}`
         : `${pm.switchTitlePrefix}${profile.name}${pm.switchTitleSuffix}`}
       closeLabel={pm.close}
       wide
@@ -459,6 +489,7 @@ export function ProfileSwitchModal({
           phase={phase}
           lastApplyMode={lastApplyMode}
           sourceInvalid={sourceInvalid}
+          emptyPrune={prune && previewData?.removedIssues?.length === 0}
           onClose={onClose}
           onPreview={() => void runPreview(profile.id)}
           onApply={mode => void runStreamApply(profile, mode)}
@@ -509,6 +540,7 @@ export function ProfileSwitchModal({
           lastApplyMode={lastApplyMode}
           upgradedNote={upgradedNote}
           fileOnly={fileOnly}
+          skipObsolete={!operation && (profile.obsoleteCount > 0 || profile.inactiveLayerCount > 0)}
           previewData={previewData}
           finalData={finalData}
           agentRows={agentRows}

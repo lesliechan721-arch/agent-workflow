@@ -397,6 +397,19 @@ it.skipIf(process.platform === 'win32')('captures, edits, previews and applies a
     expect(await call(profile, 'PUT', edit)).toMatchObject({ created: true, document });
     expect((await call(profile + '/config-view', 'POST', { pluginId })).fields)
       .toContainEqual(expect.objectContaining({ key: 'mode', effectiveValue: 'speed' }));
+    const saved = path.join(getCurrentSourceTestIsolation().layout.awHomeDir, 'config-profiles/fast.json');
+    const stale = structuredClone(document);
+    stale.plugins[pluginId].common.set.legacy = 'private-old';
+    await fs.writeFile(saved, JSON.stringify(stale));
+    expect(await call(profile + '/prune/preview', 'POST', {})).toMatchObject({
+      dryRun: true, removedIssues: [{ kind: 'unknownField' }], confirmation: { required: true },
+    });
+    const pruned = await api(profile + '/prune', 'POST', { yes: true }, ndjson);
+    expect(pruned.text).not.toContain('private-old');
+    const events = pruned.text.trim().split('\n').map(line => JSON.parse(line));
+    expect(events.at(-1)).toMatchObject({ event: 'result', receipt: { exitCode: 0, result: { command: 'config.profile.prune',
+      data: { configWrite: 'notStarted', isActiveTarget: false, document } } } });
+    expect(events[0]).toMatchObject({ event: 'progress', operationId: events.at(-1).receipt.result.data.operationId });
     const preview = await call(profile + '/apply/preview', 'POST', {});
     expect(preview.previewCommandPackages).toMatchObject([{ selector: pluginId, hasPluginIntent: false, action: 'update' }]);
     const stream = await api(profile + '/apply', 'POST', { yes: true }, ndjson);
@@ -457,6 +470,7 @@ it('rejects ambiguous profile writes, unsafe arguments, unavailable project root
       ['POST', profile + '/copy', { newId: '../bad', name: 'Copy' }],
       ['POST', profile + '/update/preview', { from: { profileId: '--yes' } }],
       ['POST', profile + '/update', { from: { profileId: 'base', extra: 1 } }],
+      ['POST', profile + '/prune', {}], ['POST', profile + '/prune/preview', { yes: true }],
       ['POST', profile + '/apply', {}], ['POST', profile + '/apply/preview', { yes: true }],
       ['POST', packageSync, { yes: 'true' }], ['POST', packageSync + '/preview', { yes: true }],
       ['POST', '/api/commands/--yes/demo/sync', { yes: true }], ['POST', '/api/commands/team/a%2Fb/sync/preview'],
@@ -523,7 +537,7 @@ it.skipIf(process.platform === 'win32').each(['result', 'disconnect'])(
         await once(res, 'close');
       }
       for (const [method, route] of [['POST', profiles], ['PUT', profile], ['DELETE', profile],
-        ['POST', profile + '/apply'], ['POST', packageSync], ['POST', '/api/targets'], ['PUT', '/api/proxy'], ['POST', '/api/targets/exclusion']]) {
+        ['POST', profile + '/prune'], ['POST', profile + '/apply'], ['POST', packageSync], ['POST', '/api/targets'], ['PUT', '/api/proxy'], ['POST', '/api/targets/exclusion']]) {
         expect(await api(route, method, {}, ndjson), route).toMatchObject({ status: 409, text: '{"code":"writeInProgress"}' });
       }
       if (mode === 'disconnect') {
@@ -546,6 +560,8 @@ it.skipIf(process.platform === 'win32').each(['result', 'disconnect'])(
             ['plugin', 'config', 'get', pluginId, '--platform', 'codex', '--context', 'user', '--profile-draft-stdin']],
           ['POST', profile + '/suggestions', { pluginId, fieldPath: 'choice', deps: { mode: 'a' }, timeoutMs: 500 },
             ['plugin', 'config', 'suggestions', pluginId, 'choice', '--context', 'user', '--dep', 'mode=a', '--timeout-ms', '500', '--profile', 'fast']],
+          ['POST', profile + '/prune/preview', { noApply: true },
+            ['config', 'profile', 'prune', 'fast', '--dry-run', '--context', 'user', '--no-apply']],
           ['POST', profile + '/apply/preview', { sync: true, applyOnly: true },
             ['config', 'profile', 'apply', 'fast', '--dry-run', '--context', 'user', '--sync', '--apply-only']],
           ['POST', packageSync + '/preview', { context: 'project', projectRoot }, ['command', 'package', 'sync', pluginId, '--dry-run']],

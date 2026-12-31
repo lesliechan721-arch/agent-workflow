@@ -17,7 +17,26 @@
   font-size: var(--text-meta);
 }
 
-.error { background: var(--danger-soft); color: var(--danger); }
+.riskList {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0;
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+.riskDanger, .riskCaution { padding: 7px 12px; border-radius: 8px; }
+.riskCaution { background: var(--amber-bg); color: var(--amber-ink); }
+.moreRisks {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  padding: 6px 0;
+  color: var(--accent-press);
+  font-weight: 600;
+}
+
+.riskDanger, .error { background: var(--danger-soft); color: var(--danger); }
 .note, .target small { color: var(--muted); font-size: var(--text-meta); }
 .note { margin: 14px 0 4px; }
 

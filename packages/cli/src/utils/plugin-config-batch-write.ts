@@ -274,7 +274,7 @@ async function executeBatch(options: BatchOptions, result: ConfigBatchResult, pr
     let joint: Joint;
     let commit: ((token: AwHomeMutationToken) => Promise<void>) | undefined;
     let fileOnly = false;
-    let confirmOverwrite = false;
+    let effect: 'replaceConfigProfile' | 'pruneConfigProfile' | undefined;
     if ('patch' in options) {
       joint = await validateMultiLayerPatch(options.patch);
       commit = await prepareProfileAutoSync(
@@ -296,9 +296,15 @@ async function executeBatch(options: BatchOptions, result: ConfigBatchResult, pr
       commit = plan.commit;
       fileOnly = !plan.writesStores;
       if (mutation.kind !== 'apply') result.profile = plan.details;
-      confirmOverwrite = mode !== 'apply-only' && (mutation.kind === 'update' || (mutation.kind === 'edit' && !fileOnly));
+      if (plan.problem) result.blockers.push({ code: plan.problem.code, message: plan.problem.message });
+      if (mode !== 'apply-only') {
+        if (mutation.kind === 'prune') {
+          if (plan.details.removedIssues?.length) effect = 'pruneConfigProfile';
+          else result.confirmation = { required: false, provided: options.yes === true, effects: [] };
+        } else if (mutation.kind === 'update' || mutation.kind === 'edit' && !fileOnly) effect = 'replaceConfigProfile';
+      }
     }
-    const managed = fileOnly ? [] : [...joint.afterStores.values()].filter(({ pluginId }) => joint.layers.has(pluginId));
+    const managed = fileOnly || result.blockers.length ? [] : [...joint.afterStores.values()].filter(({ pluginId }) => joint.layers.has(pluginId));
     const changed = new Set(managed.filter(({ store }) => {
       const before = joint.beforeStores.get(store.path)!.store;
       return !isDeepStrictEqual(before.common ?? {}, store.common ?? {})
@@ -308,13 +314,19 @@ async function executeBatch(options: BatchOptions, result: ConfigBatchResult, pr
     const pending = managed.filter(({ pluginId }) => changed.has(pluginId));
     write.unchangedPlugins = managed.filter(({ pluginId }) => !changed.has(pluginId)).map(({ pluginId }) => pluginId);
     write.unattemptedPlugins = pending.map(({ pluginId }) => pluginId);
-    const apply: ApplyPluginConfigOptions | undefined = managed.length ? { cwd, env, context, scope: 'user', nativeCliRunner, rebuildRuntime: { signal, nativeCliRunner, scriptTimeoutMs: 'patch' in options ? options.scriptTimeoutMs : undefined },
-      plugin: joint.plugins.get(managed[0]!.pluginId)!, awHomeMutationToken: token } : undefined;
+    const refresh = managed.find(({ pluginId }) => joint.layers.get(pluginId)?.length);
+    if ('patch' in options && mode === 'apply' && !refresh && !result.blockers.length) {
+      result.apply = { state: 'skipped', reason: 'noEffectiveConfigChange', targetResults: [] };
+    }
+    const apply: ApplyPluginConfigOptions | undefined = refresh ? { cwd, env, context, scope: 'user', nativeCliRunner, rebuildRuntime: { signal, nativeCliRunner, scriptTimeoutMs: 'patch' in options ? options.scriptTimeoutMs : undefined },
+      plugin: joint.plugins.get(refresh.pluginId)!, awHomeMutationToken: token } : undefined;
     const hook = !apply || mode === 'save-only' ? undefined : await withProposedPluginConfigStores(joint.afterStores,
       () => prepareBatch({ ...options, progress }, joint, apply, result, prepared));
-    if (confirmOverwrite) {
+    if (effect) {
       result.confirmation = { required: true, provided: options.yes === true, effects: [...result.confirmation?.effects ?? [],
-        { code: 'replaceConfigProfile', impact: 'user-wide', message: fileOnly
+        { code: effect, impact: 'user-wide', message: effect === 'pruneConfigProfile'
+          ? `Remove obsolete or invalid settings from ${profileId}${fileOnly ? '' : ' and clear affected local overrides'}.`
+          : fileOnly
           ? `Replace the saved profile ${profileId}.` : `Replace ${profileId} and the local non-sensitive settings.` }] };
       if (!options.dryRun && !options.yes && !result.blockers.length) {
         result.blockers.push({ code: 'confirmationRequired', message: 'Review the changes and repeat with --yes.' });
