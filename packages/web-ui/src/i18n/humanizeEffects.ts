@@ -400,3 +400,12 @@ export function humanizeDiagnostic({ code, detail }: Pick<Diagnostic, 'code' | '
       ? m.errorColumn.replace('{column}', String(column)) : '') : undefined;
   return { title: text.title, description: [path, location, reason, policyReason ?? text.description].filter(Boolean).join(' · ') };
 }
+
+export const HUMANIZE_COPY_TABLES = {
+  effects,
+  diagnostics,
+  cliDiagnostics,
+  invocationPolicyReasons,
+  piConsumerReasons,
+  hostPermissionImpactReasons,
+} as const;

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { scanJavaScriptImportSpecifiers } from '../packages/cli/authoring/scripts/lib/javascript-import-scanner.mjs';
+import { extractImportSpecifiers } from './lib/import-specifiers.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ts = createRequire(path.join(DEFAULT_ROOT, 'packages/cli/package.json'))('typescript');
@@ -569,71 +569,6 @@ function collectPackageEntryPoints(pkgContext) {
   }
 
   return [...entries];
-}
-
-function isJsSourceFile(filePath) {
-  const ext = path.extname(filePath);
-  return ext === '.js' || ext === '.mjs' || ext === '.cjs';
-}
-
-function extractImportSpecifiers(filePath) {
-  const content = readFileSync(filePath, 'utf8');
-  if (isJsSourceFile(filePath)) {
-    // Reuse the repository's single-source-of-truth JavaScript import scanner (docs/maintainers/README.md).
-    return scanJavaScriptImportSpecifiers(content).map((reference) => reference.specifier);
-  }
-
-  const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true, getScriptKind(filePath));
-  const specifiers = [];
-
-  function visit(node) {
-    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      specifiers.push(node.moduleSpecifier.text);
-    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      specifiers.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isCallExpression(node)
-      && node.expression.kind === ts.SyntaxKind.ImportKeyword
-      && node.arguments.length >= 1
-      && ts.isStringLiteralLike(node.arguments[0])
-    ) {
-      specifiers.push(node.arguments[0].text);
-    } else if (
-      ts.isCallExpression(node)
-      && ts.isIdentifier(node.expression)
-      && node.expression.text === 'require'
-      && node.arguments.length === 1
-      && ts.isStringLiteralLike(node.arguments[0])
-    ) {
-      specifiers.push(node.arguments[0].text);
-    } else if (
-      ts.isCallExpression(node)
-      && ts.isPropertyAccessExpression(node.expression)
-      && ts.isIdentifier(node.expression.expression)
-      && node.expression.expression.text === 'require'
-      && node.expression.name.text === 'resolve'
-      && node.arguments.length >= 1
-      && ts.isStringLiteralLike(node.arguments[0])
-    ) {
-      specifiers.push(node.arguments[0].text);
-    } else if (
-      ts.isImportTypeNode(node)
-      && ts.isLiteralTypeNode(node.argument)
-      && ts.isStringLiteralLike(node.argument.literal)
-    ) {
-      specifiers.push(node.argument.literal.text);
-    } else if (
-      ts.isImportEqualsDeclaration(node)
-      && ts.isExternalModuleReference(node.moduleReference)
-      && ts.isStringLiteralLike(node.moduleReference.expression)
-    ) {
-      specifiers.push(node.moduleReference.expression.text);
-    }
-    ts.forEachChild(node, visit);
-  }
-
-  visit(sourceFile);
-  return specifiers;
 }
 
 function isCalendarDate(value) {

@@ -27,6 +27,7 @@ function utf8Tail(text, maxBytes) {
 export async function runProbeProcess(invocation, {
   cwd, env, signal = AbortSignal.timeout(INTROSPECTION_TIMEOUT_MS),
   input, onLine, gracefulStop = false, maxOutputBytes = INTROSPECTION_MAX_BYTES, maxStderrBytes = 0, containment,
+  platform = process.platform, killProcess = process.kill,
 } = {}) {
   if (signal.aborted) throw timeoutError();
   const childEnv = invocation.env ?? env ?? process.env;
@@ -68,20 +69,30 @@ export async function runProbeProcess(invocation, {
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     const stderrDecoder = maxStderrBytes > 0 ? new TextDecoder('utf-8') : null;
     const chunks = [];
-    let size = 0, pending = '', stderr = '', failure, result, stopping = false, groupSignaled = false;
-    const stopGroup = () => {
-      if (!ownedGroup || !child.pid || groupSignaled) return;
-      groupSignaled = true;
-      try { process.kill(-child.pid, 'SIGKILL'); }
-      catch (error) { if (error.code !== 'ESRCH') failure = containmentError(); }
+    let size = 0, pending = '', stderr = '', failure, result, stopping = false;
+    let groupState = ownedGroup ? 'owned' : 'unmanaged';
+    const stopGroup = (phase) => {
+      if (!child.pid || (groupState !== 'owned' && groupState !== 'unconfirmed')) return;
+      // Darwin can deny a signal to a group containing only zombies. After
+      // reaping, check for absence without signaling a possibly reused PGID.
+      const checking = groupState === 'unconfirmed';
+      try {
+        killProcess(-child.pid, checking ? 0 : 'SIGKILL');
+        groupState = checking ? 'failed' : 'done';
+      } catch (error) {
+        if (error.code === 'ESRCH') groupState = 'done';
+        else if (platform === 'darwin' && error.code === 'EPERM' && phase !== 'close') groupState = 'unconfirmed';
+        else groupState = 'failed';
+      }
+      if (groupState === 'failed') failure = containmentError();
     };
     const stop = (error) => {
       if (stopping) return;
       stopping = true;
       failure ??= error;
       child.stdin?.end();
-      stopGroup();
-      if (child.pid && (!ownedGroup || failure?.code === 'introspectionContainmentFailed') &&
+      stopGroup('stop');
+      if (child.pid && groupState !== 'done' &&
           child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       // Descendants can inherit stdio. Release local pipes and let AW's
       // outer process group or Job clean up the rest of the tree.
@@ -109,7 +120,7 @@ export async function runProbeProcess(invocation, {
       child.stderr?.destroy();
       reject(failure);
     });
-    if (ownedGroup) child.once('exit', stopGroup);
+    if (ownedGroup) child.once('exit', () => stopGroup('exit'));
     child.stdin?.on('error', (error) => {
       if (error.code !== 'EPIPE' && error.code !== 'ERR_STREAM_DESTROYED') stop(probeError('introspectionInputFailed', 'The probe input could not be delivered.'));
     });
@@ -137,6 +148,7 @@ export async function runProbeProcess(invocation, {
     });
     child.once('close', (code, exitSignal) => {
       signal.removeEventListener('abort', abort);
+      if (groupState === 'unconfirmed') stopGroup('close');
       if (failure) { reject(failure); return; }
       // The verified Windows helper reserves exit codes 250 and 251.
       if (windowsJob && (code === 250 || code === 251)) { reject(containmentError()); return; }

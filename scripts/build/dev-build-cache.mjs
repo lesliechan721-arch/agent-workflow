@@ -16,6 +16,12 @@ const DEPENDENCY_INPUT_PATHS = [
   'pnpm-workspace.yaml',
 ];
 
+export const WEB_UI_SHARED_SOURCE_PATHS = Object.freeze([
+  'packages/cli/src/ui/ui-contract.ts',
+  'packages/plugin-core/src/plugin-category.ts',
+  'packages/plugin-core/src/strict-semver.ts',
+]);
+
 const TARGETS = [
   {
     id: 'process-runtime',
@@ -121,7 +127,7 @@ const TARGETS = [
     inputPaths: [
       ...DEPENDENCY_INPUT_PATHS,
       'tsconfig.base.json',
-      'packages/cli/src/ui/ui-contract.ts',
+      ...WEB_UI_SHARED_SOURCE_PATHS,
       'packages/web-ui/package.json',
       'packages/web-ui/tsconfig.json',
       'packages/web-ui/vite.config.ts',
@@ -474,6 +480,7 @@ export async function buildDevWithCache(repoRoot, options = {}) {
 
 export const devBuildCacheContract = {
   schemaVersion: DEV_CACHE_SCHEMA_VERSION,
+  webUiSharedSourcePaths: [...WEB_UI_SHARED_SOURCE_PATHS],
   targets: TARGETS.map((target) => ({
     id: target.id,
     inputPaths: target.inputPaths,

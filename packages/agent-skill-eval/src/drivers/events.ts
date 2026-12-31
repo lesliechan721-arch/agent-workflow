@@ -29,12 +29,13 @@ export function nativeSkill(
   return { type: 'skill_load', skillName, path: location, source: 'native-event', turnIndex };
 }
 
-type ReadSegment = { text: string; match?: 'whole' | 'prefix' };
-type Candidate = { load: Load; match?: ReadSegment['match'] };
+type Dialect = 'bash-zsh' | 'literal' | 'cmd' | 'powershell';
+type ShellPart = { text: string; gated: boolean; piped: boolean; dialect: Dialect };
+type ReadSegment = { text: string; tool: string; dialect: Dialect; match: 'whole' | 'prefix'; recoverable: boolean };
+type Candidate = { load: Load; segment?: ReadSegment; expanded?: boolean };
 
-type ShellPart = { text: string; gated: boolean; piped: boolean };
-
-function splitShellSegments(body: string, cmd = false): ShellPart[] {
+function splitShellSegments(body: string, dialect: Dialect): ShellPart[] {
+  const cmd = dialect === 'cmd';
   const segments: ShellPart[] = [];
   const groups: { close: ')' | '}'; gated: boolean }[] = [];
   const caseDepths: number[] = [];
@@ -50,7 +51,7 @@ function splitShellSegments(body: string, cmd = false): ShellPart[] {
       let text = current.trim();
       const prefix = /^(?:command|env|[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S*))\s+/;
       while (prefix.test(text)) text = text.replace(prefix, '');
-      segments.push({ text, gated, piped });
+      segments.push({ text, gated, piped, dialect });
     } else if (continuation && (next === '\n' || next === '\r')) return;
     piped = next === '|';
     continuation = piped || next === '&&' || next === '||';
@@ -69,7 +70,7 @@ function splitShellSegments(body: string, cmd = false): ShellPart[] {
       current += ch;
       continue;
     }
-    if (ch === '\\') {
+    if (ch === '\\' && !cmd && dialect !== 'powershell') {
       escape = true;
       current += ch;
       continue;
@@ -90,27 +91,28 @@ function splitShellSegments(body: string, cmd = false): ShellPart[] {
     }
     // A case arm ends its pattern with an unpaired ')'. Only groups
     // opened inside this case can close before the corresponding esac.
-    if (ch === 'c' && !cmd && !innerParens && !current.trim() && /^case\s/.test(body.slice(i))) {
+    if (!current && /[ \t]/.test(ch)) continue;
+    if (ch === 'c' && !cmd && !innerParens && !current && /^case\s/.test(body.slice(i))) {
       caseDepths.push(groups.length);
     }
-    if (ch === 'e' && caseDepths.length && !current.trim() && /^esac(?=$|[\s;|&)])/.test(body.slice(i))) {
+    if (ch === 'e' && caseDepths.length && !current && /^esac(?=$|[\s;|&)])/.test(body.slice(i))) {
       caseDepths.pop();
     }
     // Parentheses within a command (including $(...)) belong to that
     // command. Their separators and closers cannot end an outer group.
-    if (innerParens || (ch === '(' && current.trim())) {
+    if (innerParens || (ch === '(' && current)) {
       if (ch === '(') innerParens++;
       if (ch === ')') innerParens--;
       current += ch;
       continue;
     }
-    if ((ch === '(' || (ch === '{' && /\s/.test(body[i + 1] ?? ''))) && !current.trim()) {
+    if ((ch === '(' || (ch === '{' && /\s/.test(body[i + 1] ?? ''))) && !current) {
       groups.push({ close: ch === '(' ? ')' : '}', gated });
       continuation = false;
       continue;
     }
     const group = groups.at(-1);
-    if (group?.close === ch && (ch === ')' ? caseDepths.at(-1) !== groups.length : !current.trim())) {
+    if (group?.close === ch && (ch === ')' ? caseDepths.at(-1) !== groups.length : !current)) {
       flush();
       groups.pop();
       gated = group.gated;
@@ -121,7 +123,8 @@ function splitShellSegments(body: string, cmd = false): ShellPart[] {
       flush(ch + ch);
       continue;
     }
-    if (ch === '\n' || ch === '\r' || ch === ';' || ch === '|' || (cmd && ch === '&')) {
+    if (ch === '\n' || ch === '\r' || ch === ';' || ch === '|' ||
+        (ch === '&' && body[i - 1] !== '>' && body[i - 1] !== '<' && body[i + 1] !== '>')) {
       flush(ch);
       continue;
     }
@@ -133,16 +136,22 @@ function splitShellSegments(body: string, cmd = false): ShellPart[] {
 
 // Split the outer command first so a quoted shell program cannot swallow
 // following commands. An outer condition applies to every inner segment.
-function shellParts(command: string, cmd = false): ShellPart[] {
-  return splitShellSegments(command, cmd).flatMap((part) => {
-    const wrapped =
-      /^(?:(?:\S*\/)?(?:ba|z|da|a)?sh\s+-[a-zA-Z]*c|cmd(?:\.exe)?\s+(?:\/[a-zA-Z]+\s+)*\/c|powershell(?:\.exe)?\s+(?:-\S+\s+)*-Command)\s+([\s\S]+)$/i.exec(part.text);
-    if (!wrapped) return [part];
-    let inner = wrapped[1];
-    if (inner.startsWith("'") && inner.endsWith("'")) inner = inner.slice(1, -1);
-    else if (inner.startsWith('"') && inner.endsWith('"'))
-      inner = inner.slice(1, -1).replace(/\\(["\\])/g, '$1');
-    return shellParts(inner, /^cmd(?:\.exe)?\s/i.test(part.text)).map((child, i) => ({
+function shellParts(command: string, dialect: Dialect = 'bash-zsh'): ShellPart[] {
+  return splitShellSegments(command, dialect).flatMap((part) => {
+    if (dialect === 'bash-zsh' && /^(?:set\s+(?:\+B|-o\s+ignore_?braces|\+o\s+braceexpand)|setopt\s+ignore_?braces)\b/i.test(part.text))
+      dialect = 'literal';
+    const sh = /^(?:\S*\/)?((?:ba|z|da|a)?sh)\s+((?:[-+]\w+\s+)*-\w*c\w*)\s+([\s\S]+)$/i.exec(part.text);
+    const win = /^(?:(cmd)(?:\.exe)?\s+(?:\/[a-zA-Z]+\s+)*\/c|(?:powershell|pwsh)(?:\.exe)?\s+(?:-\S+\s+)*-Command)\s+([\s\S]+)$/i.exec(part.text);
+    let inner: string;
+    let childDialect: Dialect;
+    if (sh) {
+      childDialect = /^(bash|zsh)$/i.test(sh[1]) && !/\+\w*B/.test(sh[2]) ? 'bash-zsh' : 'literal';
+      inner = shellWords(sh[3], dialect).next().value?.text ?? '';
+    } else if (win) {
+      childDialect = win[1] ? 'cmd' : 'powershell';
+      inner = win[2].replace(/^(['"])([\s\S]*)\1$/, '$2');
+    } else return [{ ...part, dialect }];
+    return shellParts(inner, childDialect).map((child, i) => ({
       ...child, gated: part.gated || child.gated, piped: child.piped || (i === 0 && part.piped),
     }));
   });
@@ -153,16 +162,21 @@ function readCommandSegments(command: string): ReadSegment[] {
   const segments: ReadSegment[] = [];
   let terminated = false;
   let pipelineStart = 0;
-  for (const { text, gated, piped } of parts) {
+  for (const { text, gated, piped, dialect } of parts) {
     if (!piped) pipelineStart = segments.length;
     if (/^(?:exit|return|exec)\b/i.test(text)) terminated = true;
     const read = /^(?:[^\s"']*[\\/])?(cat|sed|head|tail|less|more|nl|awk|Get-Content|type)(?=\s|$)/i.exec(text);
     if (!read) continue;
     const partial = /^(?:head|sed|awk|tail)$/i.test(read[1]) || /^Get-Content\s.*-(?:Head|TotalCount)\b/i.test(text);
     if (partial && piped) {
-      for (const upstream of segments.slice(pipelineStart)) if (upstream.match) upstream.match = 'prefix';
+      for (const upstream of segments.slice(pipelineStart)) upstream.match = 'prefix';
     }
-    segments.push({ text, match: parts.length < 2 || gated || terminated ? undefined : partial ? 'prefix' : 'whole' });
+    const tool = read[1].toLowerCase();
+    segments.push({
+      text: text.slice(read[0].length), tool, match: partial ? 'prefix' : 'whole',
+      dialect: tool === 'get-content' ? 'powershell' : tool === 'type' ? 'cmd' : dialect,
+      recoverable: parts.length >= 2 && !gated && !terminated,
+    });
   }
   return segments;
 }
@@ -179,34 +193,74 @@ export function isReadCall(name: string, input: unknown): boolean {
     /^(?:[^\s"']*[\\/])?(?:cat|head|tail|nl|Get-Content|type)\s/i.test(parts[0].text);
 }
 
-function readSources(name: string, args: Record<string, unknown>): ReadSegment[] {
-  if (readTool.test(name)) {
-    const text = args.Path ?? args.file_path ?? args.filePath ?? args.path;
-    return typeof text === 'string' ? [{ text }] : [];
+type Word = { text: string; marks: number[] };
+
+// Keep offsets of active punctuation through quote removal and adjacent
+// fragments. Redirections consume one word, even without surrounding spaces.
+function* shellWords(source: string, dialect: Dialect): Generator<Word> {
+  const posix = dialect === 'bash-zsh' || dialect === 'literal';
+  let redirect = false;
+  let i = 0;
+  while (i < source.length) {
+    if (/\s/.test(source[i])) {
+      i++;
+      continue;
+    }
+    let text = '';
+    const marks: number[] = [];
+    let quote = '';
+    const start = i;
+    while (i < source.length) {
+      const ch = source[i];
+      if (!quote && /[\s<>]/.test(ch)) break;
+      i++;
+      if (ch === quote) {
+        quote = '';
+        continue;
+      }
+      if (!quote && (ch === '"' || ch === "'")) {
+        quote = ch;
+        continue;
+      }
+      if (posix && ch === '\\' && quote !== "'" && i < source.length && (!quote || /["\\$\x60\n]/.test(source[i]))) {
+        if (source[i] !== '\n') text += source[i];
+        i++;
+        continue;
+      }
+      if (!quote && /[{},]/.test(ch)) marks.push(text.length);
+      text += ch;
+    }
+    const operator = source[i] === '>' || source[i] === '<';
+    if (start < i && !redirect && !(operator && /^(?:\d*|&)$/.test(text))) yield { text, marks };
+    redirect = operator;
+    if (operator) {
+      i++;
+      while (i < source.length && /[<>&|]/.test(source[i])) i++;
+    }
   }
-  return shellTool.test(name) && typeof args.command === 'string'
-    ? readCommandSegments(args.command) : [];
 }
 
-// Best effort only. Never expand variables or access a tool-supplied path.
-function* shellFiles(text: string) {
-  const [command, ...words] = text.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [];
-  if (!command) return;
-  const tool = path.win32.basename(command).toLowerCase();
+function* fileArguments({ tool, text, dialect }: ReadSegment) {
   let script = tool === 'sed' || tool === 'awk';
+  let options = true;
   let skip = false;
-  for (const word of words) {
+  for (const word of shellWords(text, dialect)) {
+    const arg = word.text;
     if (skip) {
       skip = false;
       continue;
     }
-    if (/^\d*>|^&>/.test(word)) break;
-    if (word.startsWith('-')) {
-      skip = ((tool === 'head' || tool === 'tail') && /^(-[nc]|--lines|--bytes)$/.test(word)) ||
-        (tool === 'get-content' && /^-(TotalCount|Head|Tail)$/i.test(word));
-      if ((tool === 'sed' || tool === 'awk') && /^-[ef]$/.test(word)) {
+    if (options && arg.startsWith('-')) {
+      if (arg === '--') options = false;
+      if ((tool === 'sed' || tool === 'awk') && /^(-[ef]|--(?:expression|file|source)(?:=|$))/.test(arg)) {
         script = false;
-        skip = true;
+        skip = /^(-[ef]|--(?:expression|file|source))$/.test(arg);
+      } else {
+        skip = ((tool === 'head' || tool === 'tail') && /^(-[nc]|--lines|--bytes|--pid|-s|--sleep-interval)$/.test(arg)) ||
+          (tool === 'get-content' && /^-(TotalCount|Head|Tail|Encoding|ReadCount|Delimiter|Filter|Include|Exclude)$/i.test(arg)) ||
+          (tool === 'awk' && /^(-[Fv]|--assign|--field-separator)$/.test(arg)) ||
+          (tool === 'nl' && /^(-[bdfhilnpsvw]|--(?:body-numbering|number-separator|number-width))$/.test(arg)) ||
+          (tool === 'less' && /^(-[pPtx]|--pattern|--tabs)$/.test(arg));
       }
       continue;
     }
@@ -214,36 +268,147 @@ function* shellFiles(text: string) {
       script = false;
       continue;
     }
-    const file = word.replace(/^(['"])(.*)\1$/, '$2');
-    if (file && !/[$`*?<>]/.test(file)) yield file;
+    if (tool === 'awk' && /^[a-zA-Z_]\w*=/.test(arg)) continue;
+    if (arg) yield word;
   }
+}
+
+type Expansion = { parts: (string | Expansion[])[]; count: number; chars: number };
+type Budget = { count: number; chars: number };
+const expansionBudget = (): Budget => ({ count: 256, chars: 256 * 1024 });
+
+// Compute sums across alternatives and products across adjacent groups
+// before allocating any expanded strings. Reject an entire oversized word.
+function expandWord({ text, marks }: Word, budget: Budget): string[] | undefined {
+  let cursor = 0;
+  const limit = Math.min(64, budget.count);
+  function sequence(start: number, depth: number): Expansion | undefined {
+    if (depth > 16) return;
+    const parts: Expansion['parts'] = [];
+    let count = 1;
+    let chars = 0;
+    while (cursor < marks.length) {
+      const pos = marks[cursor];
+      if (text[pos] === ',' && !depth) {
+        cursor++;
+        continue;
+      }
+      if (text[pos] !== '{') break;
+      parts.push(text.slice(start, pos));
+      chars += count * (pos - start);
+      const choices: Expansion[] = [];
+      let size = 0;
+      let length = 0;
+      do {
+        const branch = sequence(marks[cursor++] + 1, depth + 1);
+        if (!branch) return;
+        size += branch.count;
+        length += branch.chars;
+        if (size * count > limit || chars * size + count * length > budget.chars) return;
+        choices.push(branch);
+      } while (text[marks[cursor]] === ',');
+      if (choices.length < 2 || text[marks[cursor]] !== '}') return;
+      start = marks[cursor++] + 1;
+      parts.push(choices);
+      chars = chars * size + count * length;
+      count *= size;
+    }
+    const end = marks[cursor] ?? text.length;
+    chars += count * (end - start);
+    if (chars > budget.chars) return;
+    parts.push(text.slice(start, end));
+    return { parts, count, chars };
+  }
+  function generate({ parts }: Expansion): string[] {
+    let paths = [''];
+    for (const part of parts) {
+      const suffixes = typeof part === 'string' ? [part] : part.flatMap(generate);
+      paths = paths.flatMap(prefix => suffixes.map(suffix => prefix + suffix));
+    }
+    return paths;
+  }
+  const plan = sequence(0, 0);
+  if (!plan || cursor !== marks.length || plan.count < 2) return;
+  budget.count -= plan.count;
+  budget.chars -= plan.chars;
+  return generate(plan);
+}
+
+type ShellRead = { file: string; segment: ReadSegment; expanded: boolean };
+
+// Either the stem or extension may be one alternative of an unresolved list.
+const unresolvedSkill = /(?:^|[\\/{,])(?:SKILL|\{(?:[^{}\\/,]*,)*SKILL(?:,[^{}\\/,]*)*\})\.(?:md|\{(?:[^{}\\/,]*,)*md(?:,[^{}\\/,]*)*\})(?:$|[,}])/i;
+
+// An unresolved skill operand is evidence of a gap, never a literal skill.
+// Other dynamic paths are irrelevant to skill observability.
+function* shellFiles(command: string, budget: Budget): Generator<ShellRead | undefined> {
+  for (const segment of readCommandSegments(command)) {
+    for (const word of fileArguments(segment)) {
+      const expanded = /[{}]/.test(word.text);
+      const files = /[$\x60*?<>[\]]/.test(word.text) ? undefined
+        : !expanded ? [word.text] : segment.dialect === 'bash-zsh' ? expandWord(word, budget) : undefined;
+      if (!files) {
+        if (unresolvedSkill.test(word.text)) yield undefined;
+        continue;
+      }
+      for (const file of files) {
+        if (file) yield { file, segment, expanded };
+      }
+    }
+  }
+}
+
+function exactPath(name: string, args: Record<string, unknown>): string | undefined {
+  if (!readTool.test(name)) return;
+  const file = args.Path ?? args.file_path ?? args.filePath ?? args.path;
+  return typeof file === 'string' && file.trim() ? file : undefined;
 }
 
 export function extractFileReads(events: readonly Event[]): FileRead[] {
   const reads = new Map<string, FileRead['confidence']>();
   for (const event of events) {
     if (event.type !== 'tool_call' || !isRecord(event.input)) continue;
-    for (const { text } of readSources(event.name, event.input)) {
-      if (!text.trim()) continue;
-      if (readTool.test(event.name)) reads.set(text, 'exact');
-      else for (const file of shellFiles(text)) if (!reads.has(file)) reads.set(file, 'shell-heuristic');
+    const exact = exactPath(event.name, event.input);
+    if (exact) reads.set(exact, 'exact');
+    if (shellTool.test(event.name) && typeof event.input.command === 'string') {
+      for (const read of shellFiles(event.input.command, expansionBudget())) {
+        if (read && !reads.has(read.file)) reads.set(read.file, 'shell-heuristic');
+      }
     }
   }
   return Array.from(reads, ([path, confidence]) => ({ path, confidence }));
 }
 
-function* skillEvents(name: string, input: unknown, turnIndex: number): Generator<Candidate> {
-  if (typeof input !== 'object' || !input) return;
-  const args = input as Record<string, unknown>;
+function* skillEvents(name: string, args: Record<string, unknown>, turnIndex: number, budget: Budget): Generator<Candidate | undefined> {
   const skill = args.skill ?? args.id ?? args.name;
   if (name.toLowerCase() === 'skill' && typeof skill === 'string') {
     yield { load: { type: 'skill_load', skillName: skill.split(':').at(-1)!, source: 'native-event', turnIndex } };
   }
-  const sources = readSources(name, args);
-  const pattern = /((?:[^\s"']*[\\/])?([^\\/\s"']+)[\\/]SKILL\.md)(?=$|[\s"';|&])/gi;
-  for (const { text, match: mode } of sources)
-    for (const match of text.matchAll(pattern))
-      yield { load: { type: 'skill_load', skillName: match[2], path: match[1], source: 'file-read', turnIndex }, match: mode };
+  const load = (path: string, skillName: string): Load => ({ type: 'skill_load', skillName, path, source: 'file-read', turnIndex });
+  const exact = exactPath(name, args);
+  if (exact) {
+    // Some hosts supply multiple space-separated paths in a single read.
+    const pattern = /((?:[^\s"']*[\\/])?([^\\/\s"']+)[\\/]SKILL\.md)(?=$|[\s"';|&])/gi;
+    for (const match of exact.matchAll(pattern)) {
+      if (!/[{}]/.test(match[2])) yield { load: load(match[1], match[2]) };
+    }
+  }
+  if (!shellTool.test(name) || typeof args.command !== 'string') return;
+  for (const read of shellFiles(args.command, budget)) {
+    if (!read) {
+      yield undefined;
+      continue;
+    }
+    const { file, segment, expanded } = read;
+    if (!/(?:^|[\\/])SKILL\.md$/i.test(file)) continue;
+    const parts = file.split(/[\\/]/);
+    const dir = parts.at(-2);
+    if (!dir || dir === '.' || parts.includes('..') || /[\s"'{}$*?<>|&;(),\x60]/.test(dir) || /[{}]/.test(file)) {
+      yield undefined;
+      continue;
+    }
+    yield { load: load(file, dir), segment, expanded };
+  }
 }
 
 // Only inspect tool output fields, never echoed arguments or arbitrary protocol metadata.
@@ -256,70 +421,122 @@ function outputText(value: unknown): string {
   return o.stderr ? text + '\n' + outputText(o.stderr) : text;
 }
 
-function matchesRead(output: string, path: string, disk: string | undefined, mode: ReadSegment['match']): boolean {
-  if (!disk?.trim()) return false;
-  const text = disk.replaceAll('\r\n', '\n');
+function readEvidence(output: string, text: string, mode: ReadSegment['match'], spans: Map<number, number>) {
+  if (!text.trim()) return;
   let required = text;
   if (mode === 'prefix') {
     const header = /^---[ \t]*\n[\s\S]*?\n---[ \t]*\n\s*\S/u.exec(text);
-    if (!header) return false;
+    if (!header) return;
     const prefix = /^.{1,200}/su.exec(text)![0];
     required = text.slice(0, Math.max(header[0].length, prefix.length));
   }
   let start = output.indexOf(required);
-  if (start < 0) return false;
-  // Strip every actual read, including partial lines beyond the minimum
-  // prefix. Error examples in the skill itself are not shell diagnostics.
-  const residual: string[] = [];
-  let cursor = 0;
+  let copies = 0;
   while (start >= 0) {
-    residual.push(output.slice(cursor, start));
+    copies++;
     let matched = required.length;
     while (matched < text.length && output[start + matched] === text[matched]) matched++;
-    cursor = start + matched;
-    start = output.indexOf(required, cursor);
+    spans.set(start, Math.max(spans.get(start) ?? 0, start + matched));
+    start = output.indexOf(required, start + matched);
+  }
+  if (copies) return { required, copies };
+}
+
+// Merge overlapping reads before inspecting diagnostics. A sibling's body
+// can itself contain an error example naming another file in the batch.
+function readFailures(output: string, spans: Map<number, number>, failed: boolean): (path: string) => boolean {
+  if (!spans.size) return () => false;
+  const residual: string[] = [];
+  let cursor = 0;
+  for (const [start, end] of [...spans].sort(([a], [b]) => a - b)) {
+    if (cursor < start) residual.push(output.slice(cursor, start));
+    cursor = Math.max(cursor, end);
   }
   residual.push(output.slice(cursor));
   const failure = /no such file|permission denied|access (?:is )?denied|cannot find (?:path|the file)|ENOENT|EACCES/i;
   const normalize = (s: string) => s.replaceAll('\\', '/').toLowerCase();
-  const target = normalize(path).replace(/^\.\//, '');
-  return !residual.join('\n').split('\n').some((line) => {
-    if (!failure.test(line)) return false;
+  const errors = new Set<string>();
+  for (const line of residual.join('\n').split('\n')) {
+    if (!failure.test(line)) continue;
     if (/SKILL\.md/i.test(line)) {
       const paths = normalize(line).match(/[^\s'"‘’]+skill\.md\b/gu) ?? [];
-      return !paths.length || paths.some((file) => file === target || file.endsWith('/' + target));
-    }
-    return !/^\s*\S+:\s+.+:\s+/.test(line);
-  });
+      if (failed && !paths.length) return () => true;
+      for (const file of paths) errors.add(file);
+    } else if (failed && !/^\s*\S+:\s+.+:\s+/.test(line)) return () => true;
+  }
+  return (path: string) => {
+    const target = normalize(path).replace(/^\.\//, '');
+    for (const file of errors) if (file === target || file.endsWith('/' + target)) return true;
+    return false;
+  };
 }
 
 export function pendingSkills(turnIndex: number) {
-  const pending = new Map<string, Candidate[]>();
+  const pending = new Map<string, { skills: Candidate[]; commands: Set<string>; budget: Budget }>();
   const finished = new Set<string>();
+  let gap = false;
   return {
     observe(callId: string, name: string, input: unknown) {
-      if (finished.has(callId)) return;
-      for (const candidate of skillEvents(name, input, turnIndex)) {
-        const skills = pending.get(callId) ?? [];
-        skills.push(candidate);
-        pending.set(callId, skills);
+      if (finished.has(callId) || !isRecord(input)) return;
+      const call = pending.get(callId) ?? { skills: [], commands: new Set<string>(), budget: expansionBudget() };
+      if (shellTool.test(name) && typeof input.command === 'string') {
+        if (call.commands.has(input.command)) return;
+        call.commands.add(input.command);
+        pending.set(callId, call);
+      }
+      for (const candidate of skillEvents(name, input, turnIndex, call.budget)) {
+        if (candidate) call.skills.push(candidate);
+        else gap = true;
+        pending.set(callId, call);
       }
     },
     finish(callId: string, failed?: boolean, output?: unknown, expected?: EvalSessionRequest['expectedSkillContent']) {
-      const skills = pending.get(callId);
+      const call = pending.get(callId);
       pending.delete(callId);
       finished.add(callId);
-      if (!skills || (failed && !expected)) return [];
-      const text = failed ? outputText(output).replaceAll('\r\n', '\n') : '';
+      if (!call?.skills.length) return [];
+      const hasExpansion = call.skills.some(c => c.expanded);
+      const text = failed || hasExpansion ? outputText(output).replaceAll('\r\n', '\n') : '';
       const loads = new Map<string, Load>();
-      for (const { load, match } of skills) {
-        if (failed && !(match && load.path && matchesRead(text, load.path, expected?.(load.path), match))) continue;
-        loads.set(load.skillName, load);
+      const spans = new Map<number, number>();
+      const disks = new Map<string, string>();
+      const groups = new Map<string, Set<string>>();
+      const reads = call.skills.map(({ load, segment, expanded }) => {
+        if (!failed && !hasExpansion) return { load };
+        const disk = load.path && expected?.(load.path)?.replaceAll('\r\n', '\n');
+        if (load.path && disk && hasExpansion) disks.set(load.path, disk);
+        const evidence = segment && disk && (!failed || segment.recoverable)
+          ? readEvidence(text, disk, segment.match, spans) : undefined;
+        if (!failed && !expanded) return { load };
+        if (load.path && evidence) {
+          const paths = groups.get(evidence.required) ?? new Set<string>();
+          groups.set(evidence.required, paths.add(load.path));
+          return { load, path: load.path, evidence, paths, expanded };
+        }
+        if (expanded) gap = true;
+      });
+      // A full cat can supply even a shorter head prefix or substring body.
+      // Count each competing path once, including repeated alternatives and updates.
+      for (const [required, paths] of groups) {
+        for (const [path, disk] of disks) if (disk.includes(required)) paths.add(path);
+      }
+      const readFailed = readFailures(text, spans, !!failed);
+      for (const entry of reads) {
+        if (!entry) continue;
+        if (entry.path && (readFailed(entry.path) || (entry.expanded && entry.paths.size > entry.evidence.copies))) {
+          if (entry.expanded) gap = true;
+          continue;
+        }
+        loads.set(entry.load.skillName, entry.load);
       }
       return [...loads.values()];
     },
     hasPending() {
-      return pending.size > 0;
+      for (const call of pending.values()) if (call.skills.length) return true;
+      return false;
+    },
+    hasObservabilityGap() {
+      return gap;
     },
   };
 }

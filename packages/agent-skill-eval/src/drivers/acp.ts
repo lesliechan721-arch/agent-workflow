@@ -239,15 +239,15 @@ Evaluate the provided input strictly according to the user prompt. Do not call a
                 const message = result.error?.message ?? result.errorMessage ?? result.stopReason;
                 yield { type: 'diagnostic', code: 'acpPromptFailed', message: scrub('session/prompt ' + message) };
               }
-              const skillsComplete = complete && !skills.hasPending();
+              const callsComplete = complete && !skills.hasPending();
               yield {
                 type: 'turn_end',
                 turnIndex,
                 finalText,
                 stopReason,
-                streamComplete: skillsComplete && stopReason === 'completed',
+                streamComplete: callsComplete && stopReason === 'completed',
                 observedToolTrace: complete ? 'complete' : 'partial',
-                observedSkillLoadObservability: skillsComplete ? 'complete' : 'partial',
+                observedSkillLoadObservability: callsComplete && !skills.hasObservabilityGap() ? 'complete' : 'partial',
               };
               return;
             }

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { openRollout } from '../../src/drivers/codex-rollout.js';
-import { pendingSkills } from '../../src/drivers/events.js';
+import { extractFileReads, pendingSkills } from '../../src/drivers/events.js';
 import * as transport from '../../src/drivers/process.js';
 import { eventCheck } from '../../src/grader/mechanical.js';
 import { aggregate } from '../../src/grader/results.js';
@@ -1243,6 +1243,315 @@ it('redacts before clipping a judge failure to 512 characters including the cred
   } finally {
     await box.dispose();
   }
+});
+
+const skillFile = (dir: string) => '.agents/skills/' + dir + '/SKILL.md';
+const skillBody = (file: string) => '---\nname: ' + file.split('/').at(-2) + '\n---\nBody for ' + file + '\n';
+const batch = 'cat ' + skillFile('{a,b}');
+const both = skillBody(skillFile('a')) + skillBody(skillFile('b'));
+const branches = (size: number) => '{' + Array.from({ length: size }, (_, i) => 's' + i).join(',') + '}';
+
+function shellEvidence(command: string, output = '', failed = false, expected?: (file: string) => string | undefined) {
+  const call = { type: 'tool_call', callId: 'id', name: 'bash', input: { command }, turnIndex: 1 } as const;
+  const skills = pendingSkills(1);
+  skills.observe('id', call.name, call.input);
+  skills.observe('id', call.name, call.input);
+  const loads = skills.finish('id', failed, output, expected);
+  expect(skills.finish('id', failed, output, expected)).toEqual([]);
+  expect(skills.hasPending()).toBe(false);
+  return { skills, names: loads.map(e => e.skillName), files: extractFileReads([call]).map(e => e.path) };
+}
+
+it.skipIf(process.platform === 'win32')('replays the zsh skill batch and separates Codex skill gaps from tool gaps', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await fs.writeFile(path.join(box.root, 'codex'), `#!/usr/bin/env node
+let input = '';
+for await (const chunk of process.stdin) input += chunk;
+const send = event => console.log(JSON.stringify(event));
+send({ type: 'thread.started', thread_id: 'tid' });
+for (const [id, { command, output }] of Object.entries(JSON.parse(input))) {
+  const item = { type: 'command_execution', id, command };
+  send({ type: 'item.started', item });
+  send({ type: 'item.completed', item: { ...item, exit_code: 0, aggregated_output: output } });
+}
+send({ type: 'turn.completed', usage: {} });
+`, { mode: 0o755 });
+    box.env.PATH = box.root + path.delimiter + process.env.PATH;
+    const session = await getDriver('codex').openSession({
+      cwd: box.cwd, env: box.env, isolation: box.isolation, permissionMode: 'auto',
+      expectedSkillContent: skillBody, signal: AbortSignal.timeout(10000),
+    });
+    try {
+      const command = "/bin/zsh -lc 'cat environment.md docs/rate-limiter-contract.md src/limiter.mjs .agents/skills/{orchestrate-swarm,spawn-subagent}/SKILL.md'";
+      const names = ['orchestrate-swarm', 'spawn-subagent'];
+      const paths = names.map(skillFile);
+      const events = await Array.fromAsync(session.sendTurn(JSON.stringify({
+        item_2: { command, output: 'environment\ncontract\nsource\n' + paths.map(skillBody).join('') },
+        item_11: { command: "/bin/zsh -lc 'ls aw-race*; cat aw-race*/*; node -v'", output: 'ok' },
+      })));
+      expect(events.filter(e => e.type === 'skill_load')).toEqual(names.map((skillName, i) => ({
+        type: 'skill_load', source: 'file-read', turnIndex: 1, skillName, path: paths[i],
+      })));
+      expect(extractFileReads(events)).toEqual(['environment.md', 'docs/rate-limiter-contract.md', 'src/limiter.mjs', ...paths]
+        .map(path => ({ path, confidence: 'shell-heuristic' })));
+      const obs = aggregate(session.runtimeCapabilities, events.filter(e => e.type === 'turn_end'));
+      const check = { id: 'load', kind: 'trigger-loaded' } as const;
+      for (const expectedLoaded of [true, false]) {
+        expect(eventCheck({ ...check, skill: names[0], expectedLoaded }, events, obs))
+          .toEqual({ status: expectedLoaded ? 'pass' : 'fail' });
+      }
+      expect(eventCheck({ ...check, expectedLoadedSkills: names }, events, obs)).toEqual({ status: 'pass' });
+      const limited = await Array.fromAsync(session.sendTurn(JSON.stringify([{ command: 'cat ' + skillFile(branches(65)) }])));
+      expectSkillGap(limited);
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+function expectSkillGap(events: EvalDriverEvent[]) {
+  expect(events.at(-1)).toMatchObject({
+    type: 'turn_end', streamComplete: true, observedToolTrace: 'complete', observedSkillLoadObservability: 'partial',
+  });
+  expect(events.filter(e => e.type === 'skill_load')).toEqual([]);
+  const obs = aggregate({ toolTrace: 'complete', skillLoadObservability: 'complete' }, events.filter(e => e.type === 'turn_end'));
+  expect(eventCheck({ id: 'tools', kind: 'tool-trace', forbidCall: ['write'] }, events, obs)).toEqual({ status: 'pass' });
+  expect(eventCheck({ id: 'absent', kind: 'trigger-loaded', skill: 'a', expectedLoaded: false }, events, obs))
+    .toEqual({ status: 'unscored', code: 'observabilityGap' });
+}
+
+it('keeps a complete ACP tool trace after a failed single batch read', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const session = await getDriver('acp').openSession({
+      cwd: box.cwd, env: box.env, permissionMode: 'default', signal: AbortSignal.timeout(5000),
+      acpCommand: [process.execPath, path.resolve('tests/fixtures/acp.mjs'), 'compound'], expectedSkillContent: skillBody,
+    });
+    try {
+      expectSkillGap(await Array.fromAsync(session.sendTurn(JSON.stringify([{ command: batch, output: skillBody(skillFile('a')) }]))));
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.each([
+  ['"dev-"{debug,benchmark}', ['dev-debug', 'dev-benchmark']],
+  ['{a,{b,c}}-{1,2}', ['a-1', 'a-2', 'b-1', 'b-2', 'c-1', 'c-2']],
+  ['{a/b,c,c}', ['a/b', 'c']],
+  [branches(64), Array.from({ length: 64 }, (_, i) => 's' + i)],
+] as const)('expands only static file arguments in shell order for %s', (dir, dirs) => {
+  const files = dirs.map(skillFile);
+  const evidence = shellEvidence("bash -lc 'cat -- " + skillFile(dir) + "'", files.map(skillBody).join(''), false, skillBody);
+  expect(evidence.files).toEqual(files);
+  expect(evidence.names).toEqual(dirs.map(d => d.split('/').at(-1)));
+  expect(evidence.skills.hasObservabilityGap()).toBe(false);
+});
+
+it('does not attribute a missing, dot or parent directory to the skills root', () => {
+  const evidence = shellEvidence('cat ' + skillFile('{a,,.,..}'), both, false, skillBody);
+  expect(evidence.names).toEqual(['a']);
+  expect(evidence.skills.hasObservabilityGap()).toBe(true);
+  const output = skillBody(skillFile('a')) + skillBody(skillFile('../evil'));
+  const traversal = shellEvidence('cat ' + skillFile('{a,../evil}'), output, false, skillBody);
+  expect(traversal.names).toEqual(['a']);
+  expect(traversal.skills.hasObservabilityGap()).toBe(true);
+});
+
+it('never treats quoted, dynamic, disabled or unsupported shell braces as skill names', () => {
+  const commands = [
+    ...["'{a,b}'", '"{a,b}"', '\\{a,b\\}', '{a\\,b}', '${VAR}', '${VAR:-{a,b}}', '{single}', '{1..3}', '*']
+      .map(dir => 'cat ' + skillFile(dir)),
+    ...['dash', 'sh'].map(sh => sh + " -c '" + batch + "'"),
+    "bash +lB -c '" + batch + "'",
+    ...['set +B', 'setopt IGNORE_BRACES', 'set -o ignorebraces'].map(option => option + '; ' + batch),
+    'cmd.exe /c "type skills\\{a,b}\\SKILL.md"', 'powershell -Command "Get-Content ' + skillFile('{a,b}') + '"',
+  ];
+  for (const command of commands) {
+    const evidence = shellEvidence(command, both, false, skillBody);
+    expect(evidence.names, command).toEqual([]);
+    expect(evidence.skills.hasObservabilityGap(), command).toBe(true);
+  }
+  const literal = skillFile('{a,b}');
+  const skills = pendingSkills(1);
+  skills.observe('r', 'read_file', { path: literal });
+  expect(skills.finish('r', false, both, skillBody)).toEqual([]);
+  expect(extractFileReads([{ type: 'tool_call', callId: 'r', name: 'read_file', input: { path: literal }, turnIndex: 1 }]))
+    .toEqual([{ path: literal, confidence: 'exact' }]);
+});
+
+it('excludes scripts, option values, redirection targets and comments from reads and skill gaps', () => {
+  const word = skillFile('{a,b}');
+  const evidence = shellEvidence([
+    "sed -n '" + word + "' one", 'awk -f ' + word + ' two', 'head -n ' + word + ' three',
+    'cat four>' + word, 'cat 2> ' + word + ' five # ' + word, 'cat {foo,bar}.ts aw-race*/*',
+  ].join('\n'), both, false, skillBody);
+  expect(evidence.files).toEqual(['one', 'two', 'three', 'four', 'five', 'foo.ts', 'bar.ts']);
+  expect(evidence.names).toEqual([]);
+  expect(evidence.skills.hasObservabilityGap()).toBe(false);
+});
+
+it('keeps descriptor duplication within a single read segment', () => {
+  const failed = shellEvidence(batch + ' <&0', both, true, skillBody);
+  expect.soft(failed.names).toEqual([]);
+  expect.soft(failed.skills.hasObservabilityGap()).toBe(true);
+  const read = shellEvidence('cat <&0 ' + skillFile('a'));
+  expect.soft(read.files).toEqual([skillFile('a')]);
+  expect.soft(read.names).toEqual(['a']);
+});
+
+it('requires attributable output on success and keeps compound failure distinct from single failure', () => {
+  const a = skillBody(skillFile('a'));
+  for (const command of ['true || ' + batch, 'exit 0; ' + batch, 'head -n0 ' + skillFile('{a,b}')]) {
+    const evidence = shellEvidence(command, '', false, skillBody);
+    expect(evidence.names, command).toEqual([]);
+    expect(evidence.skills.hasObservabilityGap()).toBe(true);
+  }
+  const partial = shellEvidence(batch + ' || true', a + 'cat: ' + skillFile('b') + ': Permission denied', false, skillBody);
+  expect(partial.names).toEqual(['a']);
+  expect(partial.skills.hasObservabilityGap()).toBe(true);
+  const failed = shellEvidence(batch, a, true, skillBody);
+  expect(failed.names).toEqual([]);
+  expect(failed.skills.hasObservabilityGap()).toBe(true);
+  expect(shellEvidence(batch + '; false', both, true, skillBody).names).toEqual(['a', 'b']);
+  expect(shellEvidence('false && ' + batch, both, true, skillBody).names).toEqual([]);
+  expect(shellEvidence('cat a/SKILL.md b/SKILL.md', both, true, skillBody).names).toEqual([]);
+});
+
+it('ignores error examples in ordinary files on success but keeps target diagnostics', () => {
+  const command = 'cat logs/session.md ' + skillFile('{a,b}');
+  const log = "均报 ENOENT\nif (err.code === 'ENOENT')\npermission denied\n";
+  const read = shellEvidence(command, log + both, false, skillBody);
+  expect(read.names).toEqual(['a', 'b']);
+  expect(read.skills.hasObservabilityGap()).toBe(false);
+  const denied = shellEvidence(command + ' || true', both + 'cat: ' + skillFile('a') + ': EACCES', false, skillBody);
+  expect(denied.names).toEqual(['b']);
+  expect(denied.skills.hasObservabilityGap()).toBe(true);
+  expect(shellEvidence(command + '; false', log + both, true, skillBody).names).toEqual([]);
+});
+
+it.each([false, true])('excludes all matched skill bodies from diagnostics (failed=%s)', failed => {
+  const a = skillBody(skillFile('a'));
+  const b = skillBody(skillFile('b')) + 'Handle ENOENT and permission denied.\ncat: ' + skillFile('a') + ': EACCES\n';
+  const read = shellEvidence(failed ? batch + '; false' : batch, a + b, failed, file => file === skillFile('a') ? a : b);
+  expect(read.names).toEqual(['a', 'b']);
+  expect(read.skills.hasObservabilityGap()).toBe(false);
+});
+
+it('does not reuse one copy of a skill body to prove two different expanded paths', () => {
+  for (const expected of [undefined, () => 'shared body\n']) {
+    const evidence = shellEvidence(batch, 'shared body\n', false, expected);
+    expect(evidence.names).toEqual([]);
+    expect(evidence.skills.hasObservabilityGap()).toBe(true);
+  }
+  expect(shellEvidence(batch, 'shared body\n'.repeat(2), false, () => 'shared body\n').names).toEqual(['a', 'b']);
+});
+
+it.each(['cat', 'head -n 6'])('does not lend a literal read to a skipped expanded %s', tool => {
+  const common = '---\nname: shared\n---\n' + 'x'.repeat(220) + '\n';
+  const a = common + 'end a\n';
+  const b = tool === 'cat' ? a : common + 'end b\n';
+  const expected = (file: string) => file === skillFile('a') ? a : b;
+  const literal = 'cat ' + skillFile('a');
+  const expanded = tool + ' ' + skillFile('{b,b}');
+  const skipped = shellEvidence(literal + '; true || ' + expanded, a, false, expected);
+  expect(skipped.names).toEqual(['a']);
+  expect(skipped.skills.hasObservabilityGap()).toBe(true);
+  const executed = shellEvidence(literal + '; ' + expanded, a + b + b, false, expected);
+  expect(executed.names).toEqual(['a', 'b']);
+  expect(executed.skills.hasObservabilityGap()).toBe(false);
+});
+
+it('does not lend an expanded read to a skipped expanded read across prefix or substring bodies', () => {
+  const common = '---\nname: shared\n---\n' + 'x'.repeat(220) + '\n';
+  const a = common + 'end a\n';
+  const c = '---\nname: other\n---\nbody c\n';
+  const cases = [
+    { tool: 'head -n 6', b: common + 'end b\n', expectedNames: ['a', 'c'], skippedB: '{b,b}' },
+    { tool: 'head -n 6', b: a, expectedNames: ['c'], skippedB: '{b,d}' },
+    { tool: 'cat', b: common, expectedNames: ['a', 'c'], skippedB: '{b,b}' },
+  ];
+  for (const { tool, b, expectedNames, skippedB } of cases) {
+    const expected = (file: string) => file === skillFile('a') ? a : file === skillFile('c') ? c : file === skillFile('b') ? b : undefined;
+    const cmd = 'cat ' + skillFile('{a,c}') + '; true || ' + tool + ' ' + skillFile(skippedB);
+    const skipped = shellEvidence(cmd, a + c, false, expected);
+    expect.soft(skipped.names, cmd).toEqual(expectedNames);
+    expect.soft(skipped.skills.hasObservabilityGap(), cmd).toBe(true);
+  }
+  const executed = shellEvidence(
+    'cat ' + skillFile('{a,c}') + '; head -n 6 ' + skillFile('{b,b}'),
+    a + c + common + common,
+    false,
+    file => file === skillFile('a') ? a : file === skillFile('c') ? c : common + 'end b\n',
+  );
+  expect(executed.names).toEqual(['a', 'c', 'b']);
+  expect(executed.skills.hasObservabilityGap()).toBe(false);
+});
+
+it('rejects excessive depth, sums, products and generated text atomically per argument', () => {
+  for (const dir of [branches(65), '{a,b}'.repeat(7), '{a,'.repeat(32) + 'b' + '}'.repeat(32), 'x'.repeat(8192) + branches(64)]) {
+    const evidence = shellEvidence('cat ' + skillFile(dir), both, false, skillBody);
+    expect(evidence.files).toEqual([]);
+    expect(evidence.names).toEqual([]);
+    expect(evidence.skills.hasObservabilityGap()).toBe(true);
+  }
+  const ordinary = Array.from({ length: 4 }, (_, i) => i + branches(64) + '.ts').join(' ');
+  const evidence = shellEvidence('cat ' + ordinary + '; ' + batch, both, false, skillBody);
+  expect(evidence.files).toHaveLength(256);
+  expect(evidence.names).toEqual([]);
+  expect(evidence.skills.hasObservabilityGap()).toBe(true);
+  expect(shellEvidence('cat ' + ordinary + ' {foo,bar}.ts').skills.hasObservabilityGap()).toBe(false);
+});
+
+it('only waits for unfinished calls with skill candidates', () => {
+  const skills = pendingSkills(1);
+  skills.observe('cancelled', 'execute', { command: 'ls' });
+  expect.soft(skills.hasPending()).toBe(false);
+  expect(skills.hasObservabilityGap()).toBe(false);
+  skills.observe('unresolved', 'execute', { command: "sh -c '" + batch + "'" });
+  expect.soft(skills.hasPending()).toBe(false);
+  expect(skills.hasObservabilityGap()).toBe(true);
+  skills.observe('read', 'execute', { command: batch });
+  expect(skills.hasPending()).toBe(true);
+  skills.finish('read', false, both, skillBody);
+  expect(skills.hasPending()).toBe(false);
+});
+
+it('shares a call budget across updates and keeps exact locations without replaying observations', () => {
+  const skills = pendingSkills(1);
+  const ordinary = { command: 'cat ' + Array.from({ length: 3 }, (_, i) => i + branches(64) + '.ts').join(' ') };
+  skills.observe('id', 'execute', ordinary);
+  skills.observe('id', 'execute', ordinary);
+  skills.observe('id', 'execute', { command: 'cat ' + skillFile(branches(64)) });
+  skills.observe('id', 'execute', { command: batch });
+  const files = Array.from({ length: 64 }, (_, i) => skillFile('s' + i));
+  const loads = skills.finish('id', false, files.map(skillBody).join('') + both, skillBody);
+  expect(loads.map(e => e.path)).toEqual(files);
+  expect(skills.hasObservabilityGap()).toBe(true);
+  for (const name of ['a', 'a', 'b']) skills.observe('r', 'read_file', { path: skillFile(name) });
+  expect(skills.finish('r', false).map(e => e.path)).toEqual([skillFile('a'), skillFile('b')]);
+  skills.observe('r', 'read_file', { path: skillFile('c') });
+  expect(skills.hasPending()).toBe(false);
+});
+
+it.each(['SKILL.{md,txt}', '{SKILL,README}.md'])('marks an unresolved split filename %s as a skill gap', filename => {
+  const file = '.agents/skills/a/' + filename;
+  expect.soft(shellEvidence("sh -c 'cat " + file + "'").skills.hasObservabilityGap()).toBe(true);
+  expect.soft(shellEvidence('cat ' + branches(65) + '/' + file).skills.hasObservabilityGap()).toBe(true);
+  expect(shellEvidence("sh -c 'cat " + file + ".bak aw-race*/*'").skills.hasObservabilityGap()).toBe(false);
+});
+
+it('limits unresolved skill evidence to skill operands and preserves shell script parameters', () => {
+  const evidence = shellEvidence("sh -c 'cat ordinary' " + skillFile('{a,b}') +
+    '; cat foo*SKILL.md */SKILL.md.bak >out; cat {a,b}.js', both, false, skillBody);
+  expect(evidence.names).toEqual([]);
+  expect(evidence.files).toEqual(['ordinary', 'a.js', 'b.js']);
+  expect(evidence.skills.hasObservabilityGap()).toBe(false);
 });
 
 it('attributes shell evidence to the executed path and excludes errors inside the matched text', () => {

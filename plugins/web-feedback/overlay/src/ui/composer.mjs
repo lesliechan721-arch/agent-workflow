@@ -1,5 +1,6 @@
 import { ALLOWED_MIMES, MAX_BATCH_IMAGES, MAX_IMAGE_BYTES, MAX_PAYLOAD_BYTES } from '../core/constants.mjs';
 import { isImeEvent } from '../core/dom.mjs';
+import { applyCardPos, attachCardDrag } from '../core/drag.mjs';
 import { describeTargetShort, snapshotElement } from '../core/snapshot.mjs';
 import {
   captureGhostRect,
@@ -397,17 +398,10 @@ export function createComposerController(ctx) {
     }
   }
 
-  function cleanupDrag() {
-    if (activeDragCleanup) {
-      activeDragCleanup();
-      activeDragCleanup = null;
-    }
-  }
-
   function open(opts) {
     if (onOpen) onOpen();
     cancelPendingFocus();
-    cleanupDrag();
+    activeDragCleanup?.();
     if (stylePreviewMgr) stylePreviewMgr.clearDraftPreview();
     inlineError = null;
     const initialComment = opts.comment || '';
@@ -457,7 +451,7 @@ export function createComposerController(ctx) {
 
   function close() {
     cancelPendingFocus();
-    cleanupDrag();
+    activeDragCleanup?.();
     if (!composer) return;
     if (stylePreviewMgr) stylePreviewMgr.clearDraftPreview();
     composer = null;
@@ -562,7 +556,7 @@ export function createComposerController(ctx) {
     // Mutual exclusion: revert any unsaved style/text preview before entering move-pick-dest.
     if (stylePreviewMgr) stylePreviewMgr.clearDraftPreview();
     cancelPendingFocus();
-    cleanupDrag();
+    activeDragCleanup?.();
     composer = null;
     inlineError = null;
     composerRoot.textContent = '';
@@ -646,7 +640,7 @@ export function createComposerController(ctx) {
       ghostRect: composer.tweak ? composer.tweak.ghostRect : null,
     };
     cancelPendingFocus();
-    cleanupDrag();
+    activeDragCleanup?.();
     composer = null;
     inlineError = null;
     composerRoot.textContent = '';
@@ -1004,79 +998,8 @@ export function createComposerController(ctx) {
     }
   }
 
-  function attachHeaderDrag(headEl, popEl) {
-    headEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      if (e.target && typeof e.target.closest === 'function' && e.target.closest('button')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      cleanupDrag();
-
-      const rect = popEl.getBoundingClientRect();
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origLeft = rect.left;
-      const origTop = rect.top;
-      const pointerId = e.pointerId;
-      let cleaned = false;
-
-      if (dragShieldEl) dragShieldEl.hidden = false;
-      try {
-        if (typeof headEl.setPointerCapture === 'function' && Number.isFinite(pointerId)) {
-          headEl.setPointerCapture(pointerId);
-        }
-      } catch {
-        // Ignore
-      }
-
-      const onMove = (ev) => {
-        if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
-        const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-        const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-        const left = clamp(origLeft + (ev.clientX - startX), 8, maxLeft);
-        const top = clamp(origTop + (ev.clientY - startY), 8, maxTop);
-        if (composer) composer.pos = { left: Math.round(left), top: Math.round(top) };
-        popEl.style.left = `${Math.round(left)}px`;
-        popEl.style.top = `${Math.round(top)}px`;
-      };
-
-      const onEnd = (ev) => {
-        if (ev && ev.type !== 'blur' && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) {
-          return;
-        }
-        cleanup();
-      };
-
-      const cleanup = () => {
-        if (cleaned) return;
-        cleaned = true;
-        if (dragShieldEl) dragShieldEl.hidden = true;
-        window.removeEventListener('pointermove', onMove, true);
-        window.removeEventListener('pointerup', onEnd, true);
-        window.removeEventListener('pointercancel', onEnd, true);
-        window.removeEventListener('blur', onEnd);
-        try {
-          if (typeof headEl.releasePointerCapture === 'function' && Number.isFinite(pointerId)) {
-            if (typeof headEl.hasPointerCapture !== 'function' || headEl.hasPointerCapture(pointerId)) {
-              headEl.releasePointerCapture(pointerId);
-            }
-          }
-        } catch {
-          // Ignore
-        }
-        if (activeDragCleanup === cleanup) activeDragCleanup = null;
-      };
-
-      activeDragCleanup = cleanup;
-      window.addEventListener('pointermove', onMove, true);
-      window.addEventListener('pointerup', onEnd, true);
-      window.addEventListener('pointercancel', onEnd, true);
-      window.addEventListener('blur', onEnd);
-    });
-  }
-
   function render() {
-    cleanupDrag();
+    activeDragCleanup?.();
     composerRoot.textContent = '';
     if (!composer) return;
 
@@ -1278,15 +1201,16 @@ export function createComposerController(ctx) {
       ]),
     ]);
 
-    attachHeaderDrag(headEl, pop);
+    attachCardDrag({
+      handle: headEl, element: pop, dragShieldEl, getCard: getComposer,
+      getActiveCleanup: () => activeDragCleanup,
+      setActiveCleanup: (fn) => { activeDragCleanup = fn; },
+    });
     composerRoot.appendChild(pop);
 
     const rect = pop.getBoundingClientRect();
     if (composer.pos) {
-      const left = clamp(composer.pos.left, 8, Math.max(8, window.innerWidth - rect.width - 8));
-      const top = clamp(composer.pos.top, 8, Math.max(8, window.innerHeight - rect.height - 8));
-      pop.style.left = `${Math.round(left)}px`;
-      pop.style.top = `${Math.round(top)}px`;
+      applyCardPos(pop, composer.pos, rect);
     } else {
       let targetRect = null;
       if (composer.targetEl && composer.targetEl.isConnected) {

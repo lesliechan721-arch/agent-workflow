@@ -109,6 +109,7 @@ function buildDrivers(hasModels) {
       readonlyFsEnforced: 'enforced',
       explicitSkillInjection: 'native-prefix',
       instructionsInjection: 'native',
+      effectiveEndpoint: { provider: 'openai', channel: 'unknown', baseUrlHost: null },
       level: 'strict',
       detectedUserSkills: [],
       conflictingSkills: [],
@@ -146,6 +147,7 @@ function buildDrivers(hasModels) {
       readonlyFsEnforced: 'none',
       explicitSkillInjection: 'native-prefix',
       instructionsInjection: 'native',
+      effectiveEndpoint: { provider: 'anthropic', channel: 'unknown', baseUrlHost: null },
       level: 'project-only',
       detectedUserSkills: [],
       conflictingSkills: [],
@@ -163,6 +165,7 @@ function buildDrivers(hasModels) {
       readonlyFsEnforced: 'none',
       explicitSkillInjection: 'native-prefix',
       instructionsInjection: 'native',
+      effectiveEndpoint: { provider: 'agy', channel: 'oauth', baseUrlHost: null },
       level: 'strict',
       detectedUserSkills: [],
       conflictingSkills: [],
@@ -180,6 +183,7 @@ function buildDrivers(hasModels) {
       readonlyFsEnforced: 'none',
       explicitSkillInjection: 'unsupported',
       instructionsInjection: 'unsupported',
+      effectiveEndpoint: { provider: 'opencode', channel: 'unknown', baseUrlHost: null },
       level: 'strict',
       detectedUserSkills: [],
       conflictingSkills: [],
@@ -197,6 +201,7 @@ function buildDrivers(hasModels) {
       readonlyFsEnforced: 'none',
       explicitSkillInjection: 'unsupported',
       instructionsInjection: 'unsupported',
+      effectiveEndpoint: { provider: 'copilot', channel: 'unknown', baseUrlHost: null },
       level: 'strict',
       detectedUserSkills: [],
       conflictingSkills: [],
@@ -208,8 +213,16 @@ function buildDrivers(hasModels) {
 
 function endpointFor(agent) {
   const driver = agent?.driver;
-  const provider = driver === 'codex' ? 'openai' : driver === 'claude' ? 'anthropic' : driver === 'pi' ? 'pi' : driver ?? 'unknown';
-  return { provider, channel: 'unknown' };
+  if (driver === 'acp') {
+    const preset = agent?.acpPreset;
+    return {
+      provider: preset && preset !== 'custom' ? preset : null,
+      channel: preset === 'agy' ? 'oauth' : 'unknown',
+      baseUrlHost: null,
+    };
+  }
+  const provider = driver === 'codex' ? 'openai' : driver === 'claude' ? 'anthropic' : driver === 'pi' ? 'pi' : driver ?? null;
+  return { provider, channel: 'unknown', baseUrlHost: null };
 }
 
 function judgeSafetyFor(driver) {
@@ -380,7 +393,7 @@ function handleRun(v, execution) {
         agent: preset.agent,
         configOrigin: 'preset',
         isolation: { level: 'strict', detectedUserSkills: [], conflictingSkills: [], blocked: false },
-        effectiveEndpoint: { provider: preset.agent?.driver === 'codex' ? 'openai' : preset.agent?.driver ?? 'unknown', channel: 'unknown' },
+        effectiveEndpoint: endpointFor(preset.agent),
       };
     }
     return {
@@ -390,7 +403,7 @@ function handleRun(v, execution) {
       agent: t.agent,
       configOrigin: 'inline-plan',
       isolation: { level: 'strict', detectedUserSkills: [], conflictingSkills: [], blocked: false },
-      effectiveEndpoint: { provider: t.agent?.driver === 'codex' ? 'openai' : t.agent?.driver ?? 'unknown', channel: 'unknown' },
+      effectiveEndpoint: endpointFor(t.agent),
     };
   });
 

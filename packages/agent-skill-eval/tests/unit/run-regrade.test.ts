@@ -5,12 +5,22 @@ import { expect, it, vi } from 'vitest';
 import { ProviderProcessCleanupError } from '@lesliechan721/aw-process-runtime';
 import * as processes from '../../src/drivers/process.js';
 import * as judges from '../../src/grader/judge.js';
-import { runPlan, regrade, dryRunPlan, dryRunRegrade, loadGrade, terminalTable } from '../../src/index.js';
+import { environmentRedactor } from '../../src/runner/environment.js';
+import { runPlan, regrade, dryRunPlan, dryRunRegrade, loadGrade, terminalTable, type GradedTrial } from '../../src/index.js';
 import { temp, bin, plan, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
 const preparedFile = { id: 'file', kind: 'file-exact', path: 'prepared', expectedContent: 'ready' };
 const frozenCommand = { id: 'frozen', kind: 'command', command: ['git', 'branch', '--show-current'],
   stdoutContains: ['topic'], runOnFrozenSnapshot: true };
+
+function expectPassed(trial: GradedTrial) {
+  const diagnostics = JSON.stringify({
+    code: trial.code ?? null,
+    meta: { diagnostics: trial.meta?.diagnostics ?? [] },
+    checks: trial.checks.map(({ id, kind, status, code, diagnostic }) => ({ id, kind, status, code, diagnostic })),
+  });
+  expect(trial.status, environmentRedactor()(diagnostics)).toBe('passed');
+}
 
 async function gitReplay(checks: object[], extraCases: object[] = [], timeoutMs?: number) {
   const cwd = await fixture();
@@ -38,9 +48,29 @@ async function gitReplay(checks: object[], extraCases: object[] = [], timeoutMs?
       git: { commits: [{ message: 'init' }], setupCommands: ['git switch -c topic', 'node setup.cjs git'] },
     }, checks,
   }, ...extraCases], { concurrency: 1 });
-  expect(first.trials[0].status).toBe('passed');
+  expectPassed(first.trials[0]);
   return { root, log, mode, pidFile };
 }
+
+it('redacts environment tokens from failed Git setup assertions', async () => {
+  vi.stubEnv('EVAL_TEST_TOKEN', 'setup-cleanup-canary');
+  const execute = processes.execute;
+  const spy = vi.spyOn(processes, 'execute').mockImplementation(async (args, ...rest) => {
+    if (args.includes('node setup.cjs git') || args.includes('..\\git-setup-1.cmd')) {
+      throw new ProviderProcessCleanupError(`cleanup failed ${process.env.EVAL_TEST_TOKEN}`, undefined);
+    }
+    return execute(args, ...rest);
+  });
+  try {
+    await expect(gitReplay([preparedFile])).rejects.toMatchObject({
+      actual: 'error', expected: 'passed',
+      message: expect.stringContaining('cleanup failed [REDACTED]'),
+    });
+  } finally {
+    spy.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
 
 it('replays Git setup for both file checks and independent frozen commands without rerunning static setup', async () => {
   const { root, log } = await gitReplay([preparedFile, frozenCommand]);
@@ -157,7 +187,7 @@ it('blocks damaged Git fixtures before replaying a frozen command', async () => 
     }, checks: [{ ...frozenCommand, command: [process.execPath, '-e',
       `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'ran'); console.log('topic')`] }],
   }]);
-  expect(grade.trials[0].status).toBe('passed');
+  expectPassed(grade.trials[0]);
   for (const gradeId of ['missing', 'link', 'file', 'nested']) {
     await fs.writeFile(mode, gradeId);
     const result = await regrade(path.join(cwd, 'run'), { gradeId });
@@ -767,7 +797,7 @@ it('never scores malformed or partial frozen Git snapshots as unchanged', async 
       { id: 'path', kind: 'git-state', preservePaths: ['absent'] },
     ],
   }]);
-  expect(grade.trials[0].status).toBe('passed');
+  expectPassed(grade.trials[0]);
   const file = path.join(root, grade.trials[0].trialPath!, 'git-state.json');
   const { before } = JSON.parse(await fs.readFile(file, 'utf8'));
   await fs.chmod(file, 0o644);

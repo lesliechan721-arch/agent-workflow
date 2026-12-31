@@ -21,6 +21,7 @@ import {
   restoreDraftFromSession,
   saveDraftToSession,
 } from '../overlay/src/core/draft-store.mjs';
+import { attachCardDrag, attachDrag } from '../overlay/src/core/drag.mjs';
 import { buildOfflineMarkdown } from '../overlay/src/core/markdown.mjs';
 import {
   buildMoveTarget,
@@ -50,6 +51,7 @@ import {
   parsePairCode,
   sanitizePagePath,
 } from '../overlay/src/core/utils.mjs';
+import { attachDockDrag } from '../overlay/src/ui/dock.mjs';
 
 test('only an active, visible editor above a page modal can take modal focus', () => {
   const active = {
@@ -124,6 +126,158 @@ test('inert overlay hit testing clips scrolled tabs and options before routing d
   const hit = (clientX, clientY) => names[controls.indexOf(inertControlAt(stage, { clientX, clientY }))] ?? 'page';
   assert.deepEqual([hit(90, 110), hit(120, 110), hit(50, 60), hit(50, 225), hit(50, 240)],
     ['tab', 'collapse', 'page', 'option', 'next']);
+});
+
+function dragFixture(t) {
+  // Node's EventTarget has no DOM ancestors. Dispatch window capture before
+  // the page gets a chance to stop an event from bubbling back to window.
+  const capture = new EventTarget();
+  const bubble = new EventTarget();
+  const phase = (options) => options === true || options?.capture ? capture : bubble;
+  const previous = globalThis.window;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  });
+  globalThis.window = {
+    innerWidth: 800, innerHeight: 600,
+    addEventListener(type, fn, options) { phase(options).addEventListener(type, fn); },
+    removeEventListener(type, fn, options) { phase(options).removeEventListener(type, fn); },
+  };
+  const handle = new EventTarget();
+  const captured = new Set();
+  handle.setPointerCapture = (id) => captured.add(id);
+  handle.hasPointerCapture = (id) => captured.has(id);
+  handle.releasePointerCapture = (id) => captured.delete(id);
+  const element = {
+    getBoundingClientRect: () => ({ left: 40, top: 50, width: 120, height: 80 }),
+    classList: new Set(), style: {},
+  };
+  let active = null;
+  const options = {
+    handle, dragShieldEl: { hidden: true },
+    getActiveCleanup: () => active,
+    setActiveCleanup: (fn) => { active = fn; },
+  };
+  function send(type, init = {}, stopAtPage = false) {
+    const event = Object.assign(new Event(type, { cancelable: true, bubbles: type !== 'blur' }), {
+      button: 0, clientX: 60, clientY: 70, pointerId: 1, ...init,
+    });
+    if (type === 'pointerdown') handle.dispatchEvent(event);
+    else if (type === 'blur') bubble.dispatchEvent(event);
+    else {
+      capture.dispatchEvent(event);
+      if (!stopAtPage) bubble.dispatchEvent(event);
+    }
+    return event;
+  }
+  return { options, element, send };
+}
+
+test('dock grip drag finishes even when the page stops pointerup bubbling', (t) => {
+  const { options, element, send } = dragFixture(t);
+  options.handle.closest = (selector) => selector === 'button' ? options.handle : null;
+  const state = {};
+  attachDockDrag({ ...options, dockEl: element, state });
+  send('pointerdown');
+  assert.equal(options.dragShieldEl.hidden, false);
+  send('pointermove', { clientX: 63 });
+  assert.equal(state.dockPos, undefined);
+  send('pointermove', { clientX: 65.5, clientY: 800 });
+  assert.deepEqual(state.dockPos, { left: 45.5, top: 512 });
+  assert.ok(element.classList.has('is-dragged'));
+  assert.deepEqual(element.style, { transform: 'none', left: '46px', top: '512px', bottom: 'auto' });
+  send('pointerup', {}, true);
+  assert.equal(options.dragShieldEl.hidden, true);
+  assert.equal(options.getActiveCleanup(), null);
+  assert.equal(options.handle.hasPointerCapture(1), false);
+});
+
+for (const type of ['pointerup', 'pointercancel']) {
+  test(`dock drag ignores another pointer's ${type}`, (t) => {
+    const { options, element, send } = dragFixture(t);
+    const state = {};
+    attachDockDrag({ ...options, dockEl: element, state });
+    send('pointerdown');
+    send(type, { pointerId: 2 });
+    assert.equal(options.dragShieldEl.hidden, false);
+    send('pointermove', { clientY: 74 }, true);
+    assert.deepEqual(state.dockPos, { left: 40, top: 54 });
+    send(type, {}, true);
+    assert.equal(options.dragShieldEl.hidden, true);
+  });
+}
+
+test('drag ignores secondary buttons and nested controls, and only a stationary pointerup counts as a tap', (t) => {
+  const { options, element, send } = dragFixture(t);
+  const moves = [];
+  const ends = [];
+  attachDrag({
+    ...options, element, thresholdPx: 4, ignoreSelector: 'button',
+    onMove: (pos) => moves.push(pos),
+    onEnd: (end) => ends.push(end),
+  });
+  assert.equal(send('pointerdown', { button: 2 }).defaultPrevented, false);
+  options.handle.closest = (selector) => selector === 'button' ? options.handle : null;
+  assert.equal(send('pointerdown').defaultPrevented, false);
+  assert.equal(options.getActiveCleanup(), null);
+  options.handle.closest = () => null;
+  assert.equal(send('pointerdown').defaultPrevented, true);
+  send('pointermove', { pointerId: 2, clientX: 100 }, true);
+  send('pointermove', { clientX: 62, clientY: 72 }, true);
+  send('pointerup', { clientX: 62 }, true);
+  assert.deepEqual(moves, []);
+  assert.deepEqual(ends, [{ isTap: true, startX: 60, startY: 70 }]);
+
+  send('pointerdown');
+  send('pointermove', { clientX: 64 }, true);
+  send('pointermove', { clientX: 61 }, true);
+  send('pointerup', {}, true);
+  assert.deepEqual(moves, [{ left: 44, top: 50 }, { left: 41, top: 50 }]);
+  send('pointerdown');
+  send('pointercancel', {}, true);
+  assert.deepEqual(ends.map((end) => end.isTap), [true, false, false]);
+});
+
+test('drag preemption releases only the old capture and blur ends the new drag without a tap', (t) => {
+  const { options, element, send } = dragFixture(t);
+  const ends = [];
+  attachDrag({ ...options, element, onMove: assert.fail, onEnd: ({ isTap }) => ends.push(isTap) });
+  send('pointerdown');
+  const first = options.getActiveCleanup();
+  assert.ok(options.handle.hasPointerCapture(1));
+  send('pointerdown', { pointerId: 2 });
+  const second = options.getActiveCleanup();
+  first();
+  assert.equal(options.handle.hasPointerCapture(1), false);
+  assert.ok(options.handle.hasPointerCapture(2));
+  assert.equal(options.dragShieldEl.hidden, false);
+  assert.equal(options.getActiveCleanup(), second);
+  send('pointerup');
+  assert.deepEqual(ends, []);
+  send('blur');
+  assert.equal(options.getActiveCleanup(), null);
+  assert.equal(options.dragShieldEl.hidden, true);
+  assert.equal(options.handle.hasPointerCapture(2), false);
+  send('pointermove', { pointerId: 2, clientX: 80 });
+  send('pointerup', { pointerId: 2 });
+  assert.deepEqual(ends, [false]);
+});
+
+test('card headers move immediately, round and clamp positions even without pointer capture', (t) => {
+  const { options, element, send } = dragFixture(t);
+  options.handle.setPointerCapture = () => { throw new Error('capture unavailable'); };
+  const card = {};
+  attachCardDrag({ ...options, element, getCard: () => card });
+  send('pointerdown');
+  send('pointermove', { clientX: 61.5, clientY: 69 }, true);
+  assert.deepEqual(card.pos, { left: 42, top: 49 });
+  assert.deepEqual(element.style, { left: '42px', top: '49px' });
+  send('pointermove', { clientX: -50, clientY: 900 }, true);
+  assert.deepEqual(card.pos, { left: 8, top: 512 });
+  assert.deepEqual(element.style, { left: '8px', top: '512px' });
+  options.getActiveCleanup()();
+  assert.equal(options.dragShieldEl.hidden, true);
 });
 
 function createMemoryStorage() {

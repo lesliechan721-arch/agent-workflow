@@ -329,8 +329,8 @@ async function terminatePosixProcessTree(
     ...(markerQuery ? [waitForSamplerDelivery(state, sampler?.markerDeliveries, markerQuery)] : []),
   ];
   const deadline = Date.now() + posixInspectionTimeout(state.platform);
-  const overlappingProcfsQuery = Boolean(sampler?.linuxMarker && (sampler.identityInFlight || sampler.markerInFlight
-    || state.initialFreshMarkerRead || state.deferredSamplerDelivery));
+  const overlappingProcfsQuery = sampler?.linuxMarkerEnvironmentVariable !== undefined &&
+    (identityQuery || markerQuery || state.initialFreshMarkerRead || state.deferredSamplerDelivery);
   if (sampler) {
     // Freeze this observer's delivery set at the completion boundary. Other
     // subscribers may keep sampling, but only these deliveries are drained.
@@ -346,12 +346,6 @@ async function terminatePosixProcessTree(
   } finally {
     state.disposed = true;
     stopObservingPosixState(state);
-  }
-  if (snapshot && overlappingProcfsQuery && snapshot.markerLookupAttempts === 1) {
-    // The boundary table proves completion facts. A concurrent observation
-    // could have rechecked identities or markers after it. Obtain signal
-    // authority after draining it, within the original stage deadline.
-    snapshot = await readImmediatePosixSnapshot(state, 'termination-start', { deadline, requireDescendantsExitedBeforeCompletion });
   }
   if (!snapshot) {
     if (!requireConfirmedCleanup && allowInspectionUnavailable) return;
@@ -381,14 +375,18 @@ async function terminatePosixProcessTree(
     }
   };
 
-  const initialTargets = liveIdentities(snapshot);
-  const initialMarkerPids = liveMarkerPids(snapshot);
-  const initialProcessGroup = safelyOwnedProcessGroup(state, snapshot);
-  if (
-    initialTargets.length === 0 &&
-    initialMarkerPids.length === 0 &&
-    initialProcessGroup === undefined
-  ) {
+  const hasTargets = (current: PosixProcessSnapshot) =>
+    liveIdentities(current).length > 0 || liveMarkerPids(current).length > 0 ||
+    safelyOwnedProcessGroup(state, current) !== undefined;
+  let needsCleanup = hasTargets(snapshot);
+  if (needsCleanup && overlappingProcfsQuery && snapshot.markerLookupAttempts === 1) {
+    // The boundary table proves completion facts. Only a signal needs fresh
+    // authority after draining overlapping observations, within the same deadline.
+    snapshot = await readImmediatePosixSnapshot(state, 'termination-start', { deadline, requireDescendantsExitedBeforeCompletion });
+    if (!snapshot) throw state.failure ?? cleanupUnconfirmed('POSIX process identity lookup failed.');
+    needsCleanup = hasTargets(snapshot);
+  }
+  if (!needsCleanup) {
     if (requireConfirmedCleanup && state.marker === undefined) {
       throw cleanupUnconfirmed('no inherited-pipe process identity was observed.');
     }

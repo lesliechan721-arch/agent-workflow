@@ -1223,3 +1223,80 @@ test('rejects || RHS fallback bypasses, standalone background & bypasses, and tr
     assert.match(res.stderr, /\[unwired-script-test\]/u, `expected unwired-script-test for ${label}`);
   }
 });
+
+test('strict YAML parsing fails closed when ci.yml or a local composite action contains explicit YAML tags', (t) => {
+  for (const [label, stepIf] of [
+    ['unwrapped !cancelled() tag', "!cancelled() && matrix.suite == 'unit'"],
+    ['space-separated ! tag', "! matrix.suite == 'unit'"],
+  ]) {
+    const repo = makeFixture(t, {
+      'package.json': JSON.stringify({
+        name: 'fixture-yaml-tag',
+        scripts: {
+          test: 'pnpm test:workers',
+          'test:unit': 'pnpm test:workers',
+          'test:workers': 'node --test scripts/ok.test.mjs',
+          'check:test-wiring': 'node scripts/check-test-wiring.mjs',
+          'check:static': 'pnpm check:test-wiring',
+        },
+      }),
+      '.github/workflows/ci.yml': minimalValidCiYaml().replace(
+        "      - if: matrix.suite == 'unit'\n        run: pnpm check:static",
+        `      - if: ${stepIf}\n        run: pnpm check:static`,
+      ),
+      'scripts/check-test-wiring.mjs': '// stub\n',
+      'scripts/ok.test.mjs': '',
+    });
+    const violations = findMissingCiStaticCheck(repo);
+    assert.equal(violations.length, 1, `expected strict YAML parse failure for ${label}`);
+    assert.equal(violations[0].rule, 'missing-ci-static-check');
+  }
+
+  const badCompositeRepo = makeFixture(t, {
+    'package.json': JSON.stringify({
+      name: 'fixture-bad-composite-yaml',
+      scripts: {
+        test: 'pnpm --filter @scope/a test && pnpm test:workers',
+        'test:unit': 'pnpm --filter @scope/a test:unit && pnpm test:workers',
+        'test:workers': 'node --test scripts/ok.test.mjs',
+        'check:test-wiring': 'node scripts/check-test-wiring.mjs',
+        'check:static': 'pnpm check:test-wiring',
+      },
+    }),
+    'packages/a/package.json': JSON.stringify({
+      name: '@scope/a',
+      scripts: { test: 'node --test', 'test:unit': 'node --test' },
+    }),
+    '.github/actions/setup-node24/action.yml': `name: Setup Node 24
+runs:
+  using: composite
+  steps:
+    - if: ! inputs.skip
+      uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+`,
+    '.github/workflows/ci.yml': `jobs:
+  linux-tests:
+    strategy:
+      matrix:
+        node: ['24']
+        suite: [unit]
+    steps:
+      - uses: ./.github/actions/setup-node24
+      - if: matrix.suite == 'unit'
+        run: pnpm --filter @scope/a test:unit
+      - if: matrix.suite == 'unit' && matrix.node == '24'
+        run: pnpm test:qualification:harness
+      - if: matrix.suite == 'unit'
+        run: pnpm check:static
+`,
+    'scripts/check-test-wiring.mjs': '// stub\n',
+    'scripts/ok.test.mjs': '',
+  });
+  const node24Violations = findMissingCiNode24UnitCoverage(badCompositeRepo);
+  assert.ok(
+    node24Violations.length > 0,
+    'expected malformed local composite action YAML to fail closed instead of proving Node 24 coverage',
+  );
+});

@@ -10,7 +10,7 @@ import { exportExtension } from '../commands/lib/extension-export.mjs';
 import { packHtml } from '../commands/lib/pack.mjs';
 import { removeFile, writeBatch } from '../commands/lib/store.mjs';
 import { bundleOverlay } from '../overlay/build.mjs';
-import { findLeakedSessions, parseActiveSessions, selectSessionsToClose } from './browser-smoke.mjs';
+import * as smoke from './browser-smoke.mjs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -541,7 +541,61 @@ test('overlay/build.mjs supports --help and prints actionable install guidance w
   assert.match(missing.stderr, /--ignore-workspace --frozen-lockfile/);
 });
 
+test('browser-smoke defaults to all groups and selects repeated CSV groups once in registered order', () => {
+  assert.deepEqual(smoke.parseSmokeCliArgs([]), { mode: 'run', groups: smoke.SMOKE_GROUPS });
+  assert.deepEqual(smoke.parseSmokeCliArgs(['--list']), { mode: 'list', groups: smoke.SMOKE_GROUPS });
+  assert.equal(smoke.parseSmokeCliArgs(['--help']).mode, 'help');
+  assert.deepEqual(smoke.parseSmokeCliArgs([
+    '--only', 'cdp-inputs,quick-choices', '--only=top-layer-single,cdp-inputs',
+  ]), { mode: 'run', groups: ['quick-choices', 'top-layer-single', 'cdp-inputs'] });
+});
+
+test('browser-smoke rejects missing, empty and unknown groups or arguments before running', () => {
+  for (const argv of [
+    ['--only'], ['--only='], ['--only', '--list'], ['--only', 'quick-choices,'],
+    ['--only=quick-choices,unknown'], ['--list', '--bad'], ['cdp-inputs'],
+  ]) {
+    assert.throws(() => smoke.parseSmokeCliArgs(argv), { exitCode: 2 }, JSON.stringify(argv));
+  }
+});
+
+test('browser-smoke only waits for viewport commands and converts CLI dimensions to numbers', () => {
+  assert.equal(smoke.parseViewportArgs(['open', 'viewport']), null);
+  assert.equal(smoke.parseViewportArgs(['set', 'device', 'iPhone']), null);
+  assert.equal(smoke.parseViewportArgs(['set', 'viewport', '390']), null);
+  assert.equal(smoke.parseViewportArgs(['set', 'viewport', 'abc', '900']), null);
+  assert.equal(smoke.parseViewportArgs(['set', 'viewport', '0', '900']), null);
+  assert.deepEqual(smoke.parseViewportArgs(['set', 'viewport', '390', '844']), { width: 390, height: 844 });
+});
+
+test('browser-smoke waits for both viewport dimensions and two frames at the target size', async () => {
+  const window = { innerWidth: 390, innerHeight: 900 };
+  let frames = 0;
+  const evaluate = async (js) => {
+    const result = await runInNewContext(js, {
+      window,
+      requestAnimationFrame(callback) {
+        if (window.innerHeight === 844) frames++;
+        queueMicrotask(callback);
+      },
+    });
+    window.innerHeight = 844;
+    return result;
+  };
+  await smoke.waitForViewport(evaluate, 390, 844, { pollMs: 0 });
+  assert.ok(frames >= 2);
+});
+
+test('browser-smoke reports target and last measured viewport when resize times out', async () => {
+  const window = { innerWidth: 1280, innerHeight: 844 };
+  await assert.rejects(smoke.waitForViewport(
+    (js) => runInNewContext(js, { window, requestAnimationFrame: queueMicrotask }),
+    390, 844, { timeoutMs: 0, pollMs: 0 },
+  ), /390x844.*1280x844/);
+});
+
 test('browser-smoke session cleanup parses exact session names and avoids double-closing stopped sessions', () => {
+  const { findLeakedSessions, parseActiveSessions, selectSessionsToClose } = smoke;
   const sessions = ['wf-smoke-abc-quick', 'wf-smoke-abc-layer', 'wf-smoke-abc-layer-compare'];
   const plainActive = parseActiveSessions('Active sessions:\n  wf-smoke-abc-layer-compare\n');
   assert.deepEqual([...plainActive], ['wf-smoke-abc-layer-compare']);

@@ -1,10 +1,61 @@
 import { expect, it, vi } from 'vitest';
+import * as linux from '../../src/linux-process-marker.js';
+import * as tree from '../../src/process-tree-types.js';
 import { runProviderProcess } from '../../src/process.js';
 
 const request = {
   executable: process.execPath, args: ['-e', ''], cwd: process.cwd(), env: process.env,
   timeoutMs: 60_000, maxBufferBytes: 1024,
 };
+
+it.each(['execFile', 'posixSamplerExecFile'] as const)('keeps verified Linux providers on ps when %s is injected', async executor => {
+  let token = '';
+  const read = vi.spyOn(linux, 'readLinuxMarkerScan');
+  const ps: typeof tree.defaultExecFile = (_command, args, _options, callback) => {
+    callback(null, '900010 1 900010 S sentinel-start' + (args.includes('eww') ? ` node ${token}` : ''));
+  };
+  // Sampler-only injection leaves preflight and termination on the private executor.
+  const privateExec = vi.spyOn(tree, 'defaultExecFile').mockImplementation(ps);
+  const injected = vi.fn(ps);
+  try {
+    const result = await runProviderProcess(request, {}, {
+      containment: 'verified-observed',
+      processTree: {
+        platform: 'linux',
+        createSentinel: async (name, value) => {
+          token = `${name}=${value}`;
+          return { pid: 900010, stop: async () => {} };
+        },
+        [executor]: injected,
+      },
+    });
+    expect(result).toMatchObject({ exitCode: 0, gradingEvidenceAccepted: true });
+    expect(injected.mock.calls.some(([command, args]) => command === 'ps' && args.includes('eww'))).toBe(true);
+    expect(privateExec.mock.calls.length > 0).toBe(executor === 'posixSamplerExecFile');
+    expect(read).not.toHaveBeenCalled();
+  } finally { privateExec.mockRestore(); read.mockRestore(); }
+});
+
+it.skipIf(process.platform !== 'linux')('uses native procfs for verified providers and rejects a detached marked child', async () => {
+  const read = vi.spyOn(linux, 'readLinuxMarkerScan');
+  try {
+    const options = { containment: 'verified-observed' } as const;
+    await expect(runProviderProcess(request, {}, options)).resolves.toMatchObject({
+      exitCode: 0, terminationReason: 'complete', gradingEvidenceAccepted: true,
+    });
+    expect(read.mock.calls.some(([name, markers]) =>
+      name === 'AW_AGENT_SKILL_EVAL_PROCESS_MARKER' && markers.size > 0)).toBe(true);
+    const script = `
+      require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'],
+        { detached: true, stdio: 'ignore' });
+    `;
+    await expect(runProviderProcess({ ...request, args: ['-e', script], timeoutMs: 8_000 }, {}, options))
+      .rejects.toMatchObject({
+        name: 'ProviderProcessCleanupError', result: { gradingEvidenceAccepted: false },
+        processTreeDiagnostics: expect.arrayContaining([expect.objectContaining({ reason: 'marked-process-group-changed' })]),
+      });
+  } finally { read.mockRestore(); }
+});
 
 it.each(['SIGTERM', 'SIGKILL', 'hang'] as const)(
   'keeps the Darwin provider lease until termination finishes (%s)', async (exitOn) => {

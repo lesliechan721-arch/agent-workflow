@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   assertCliEvalImportBoundary,
-  assertDiscoverCliStubParity,
+  assertEvalCliStubParity,
   assertRunnerSkillBundle,
 } from '../../../../scripts/verify-eval-runtime-owner.mjs'
 import { scanJavaScriptImportSpecifiers } from '../../authoring/scripts/lib/javascript-import-scanner.mjs'
@@ -63,7 +63,7 @@ async function writeCliSrcFixture(files: Record<string, string>): Promise<string
   return root
 }
 
-const sampleExpectedDiscoverSurface = {
+const sampleExpectedStubSurface = {
   awHelpCommands: [
     { command: 'dev.eval.materialize', name: 'materialize', description: 'Materialize' },
     { command: 'dev.eval.doctor', name: 'doctor', passthroughExitCode: true },
@@ -99,6 +99,15 @@ const sampleExpectedDiscoverSurface = {
       explicitSkillInjection: 'native-prefix',
       instructionsInjection: 'native',
       explicitCompaction: 'native',
+      effectiveEndpoint: { provider: 'openai', channel: 'unknown', baseUrlHost: null },
+    },
+    {
+      driver: 'pi',
+      judgeSafety: 'zero-tool-enforced',
+      readonlyFsEnforced: 'none',
+      explicitSkillInjection: 'native-prefix',
+      instructionsInjection: 'native',
+      explicitCompaction: 'native',
     },
     {
       driver: 'acp',
@@ -108,11 +117,12 @@ const sampleExpectedDiscoverSurface = {
       explicitSkillInjection: 'unsupported',
       instructionsInjection: 'unsupported',
       explicitCompaction: 'unsupported',
+      effectiveEndpoint: { provider: 'copilot', channel: 'unknown', baseUrlHost: null },
     },
   ],
 }
 
-async function writeDiscoverStubFixture(overrides: {
+async function writeEvalStubFixture(overrides: {
   awHelpCommands?: unknown
   awPassthrough?: string[]
   awEvalCommandHelp?: Record<string, unknown>
@@ -124,22 +134,31 @@ async function writeDiscoverStubFixture(overrides: {
   evalCapabilities?: unknown
   evalDrivers?: unknown
   evalDoctorDrivers?: unknown
+  writeLedgerInCwd?: boolean
 } = {}): Promise<string> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-discover-stub-parity-'))
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-eval-stub-parity-'))
   tempRoots.push(root)
-  const awHelpCommands = overrides.awHelpCommands ?? sampleExpectedDiscoverSurface.awHelpCommands.map(
+  const awHelpCommands = overrides.awHelpCommands ?? sampleExpectedStubSurface.awHelpCommands.map(
     ({ command, name, passthroughExitCode }) => ({ command, name, ...(passthroughExitCode ? { passthroughExitCode: true } : {}) }),
   )
   const awPassthrough = overrides.awPassthrough ?? ['doctor', 'compare', 'status', 'pricing', 'runs']
-  const awEvalCommandHelp = overrides.awEvalCommandHelp ?? sampleExpectedDiscoverSurface.evalCommandHelp
-  const awCapabilities = overrides.awCapabilities ?? sampleExpectedDiscoverSurface.evalCapabilities
-  const awDrivers = overrides.awDrivers ?? sampleExpectedDiscoverSurface.drivers
+  const awEvalCommandHelp = overrides.awEvalCommandHelp ?? sampleExpectedStubSurface.evalCommandHelp
+  const awCapabilities = overrides.awCapabilities ?? sampleExpectedStubSurface.evalCapabilities
+  const awDrivers = overrides.awDrivers ?? sampleExpectedStubSurface.drivers
   const awDoctorDrivers = overrides.awDoctorDrivers ?? awDrivers
-  const evalHelpCommands = overrides.evalHelpCommands ?? sampleExpectedDiscoverSurface.evalHelpCommands
-  const evalCommandHelp = overrides.evalCommandHelp ?? sampleExpectedDiscoverSurface.evalCommandHelp
-  const evalCapabilities = overrides.evalCapabilities ?? sampleExpectedDiscoverSurface.evalCapabilities
-  const evalDrivers = overrides.evalDrivers ?? sampleExpectedDiscoverSurface.drivers
+  const evalHelpCommands = overrides.evalHelpCommands ?? sampleExpectedStubSurface.evalHelpCommands
+  const evalCommandHelp = overrides.evalCommandHelp ?? sampleExpectedStubSurface.evalCommandHelp
+  const evalCapabilities = overrides.evalCapabilities ?? sampleExpectedStubSurface.evalCapabilities
+  const evalDrivers = overrides.evalDrivers ?? sampleExpectedStubSurface.drivers
   const evalDoctorDrivers = overrides.evalDoctorDrivers ?? evalDrivers
+  const recordLedgerSnippet = overrides.writeLedgerInCwd
+    ? [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'fs.mkdirSync(path.join(process.cwd(), ".cli-ledger"), { recursive: true });',
+        'fs.appendFileSync(path.join(process.cwd(), ".cli-ledger", "calls.jsonl"), "{}\\n");',
+      ]
+    : []
 
   const formatCommandHelp = `function formatCmd(map, pos) {
   const key = pos.length >= 2 && map[pos[0] + " " + pos[1]] ? pos[0] + " " + pos[1] : pos[0];
@@ -167,6 +186,7 @@ async function writeDiscoverStubFixture(overrides: {
     '  }',
     '  process.exit(0);',
     '}',
+    ...recordLedgerSnippet,
     'if (args[0] === "version") {',
     `  process.stdout.write(JSON.stringify({ name: "@lesliechan721/agent-skill-eval", capabilities: ${JSON.stringify(awCapabilities)} }) + "\\n");`,
     '  process.exit(0);',
@@ -196,6 +216,7 @@ async function writeDiscoverStubFixture(overrides: {
     '  }',
     '  process.exit(0);',
     '}',
+    ...recordLedgerSnippet,
     'if (args[0] === "version") {',
     `  process.stdout.write(JSON.stringify({ name: "@lesliechan721/agent-skill-eval", capabilities: ${JSON.stringify(evalCapabilities)} }) + "\\n");`,
     '  process.exit(0);',
@@ -503,21 +524,40 @@ describe('Eval runtime owner gate', () => {
     await expect(assertCliEvalImportBoundary(cliSrc)).rejects.toThrow(pattern)
   })
 
-  it('accepts discover-cli-bin stubs matching the built aw and aw-skill-eval surface', async () => {
-    const fixtureDir = await writeDiscoverStubFixture()
-    await expect(assertDiscoverCliStubParity({
-      fixtureDir,
-      expected: sampleExpectedDiscoverSurface,
+  it('accepts discover-cli-bin and envelope-cli-bin stubs matching the built surface, isolates ledger writes, and allows extra optional host fields', async () => {
+    const discoverDir = await writeEvalStubFixture({
+      evalDrivers: sampleExpectedStubSurface.drivers.map((entry) => ({
+        ...entry,
+        optionalHostDiagnostic: 'allowed-extra-field',
+      })),
+    })
+    await expect(assertEvalCliStubParity({
+      fixtureName: 'discover-cli-bin',
+      fixtureDir: discoverDir,
+      expected: sampleExpectedStubSurface,
     })).resolves.toMatchObject({
       stubs: ['aw', 'aw-skill-eval'],
       capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3', 'aw.eval-cli.v4', 'aw.eval-cli.v5', 'aw.eval-cli.v6', 'aw.eval-cli.v7'],
-      driverKeys: ['codex', 'acp/copilot'],
+      driverKeys: ['codex', 'pi', 'acp/copilot'],
       verified: true,
     })
+
+    const envelopeDir = await writeEvalStubFixture({ writeLedgerInCwd: true })
+    await expect(assertEvalCliStubParity({
+      fixtureName: 'envelope-cli-bin',
+      fixtureDir: envelopeDir,
+      expected: sampleExpectedStubSurface,
+    })).resolves.toMatchObject({
+      stubs: ['aw', 'aw-skill-eval'],
+      driverKeys: ['codex', 'pi', 'acp/copilot'],
+      verified: true,
+    })
+    expect(await fs.pathExists(path.join(envelopeDir, '.cli-ledger'))).toBe(false)
   })
 
   it.each([
     [
+      'discover-cli-bin',
       'stale aw dev eval --help --json missing status and pricing',
       {
         awHelpCommands: [
@@ -529,31 +569,36 @@ describe('Eval runtime owner gate', () => {
       /discover-cli-bin\/aw .* dev eval --help --json drifted/u,
     ],
     [
+      'discover-cli-bin',
       'aw stub missing forwarded subcommand from passthroughCommands',
       { awPassthrough: ['doctor'] },
       /discover-cli-bin\/aw .* dev eval compare --help --json drifted/u,
     ],
     [
+      'discover-cli-bin',
       'aw stub missing forwarded pricing',
       { awPassthrough: ['doctor', 'compare', 'status'] },
       /discover-cli-bin\/aw .* dev eval pricing --help --json drifted/u,
     ],
     [
+      'discover-cli-bin',
       'stale aw-skill-eval --help doctor flags',
       {
         evalCommandHelp: {
-          ...sampleExpectedDiscoverSurface.evalCommandHelp,
+          ...sampleExpectedStubSurface.evalCommandHelp,
           doctor: { command: 'doctor', options: ['--agent', '--json'] },
         },
       },
       /discover-cli-bin\/aw-skill-eval .* doctor --help --json drifted/u,
     ],
     [
+      'discover-cli-bin',
       'stale version --json capabilities in aw stub',
-      { awCapabilities: sampleExpectedDiscoverSurface.evalCapabilities.slice(0, -1) },
+      { awCapabilities: sampleExpectedStubSurface.evalCapabilities.slice(0, -1) },
       /discover-cli-bin\/aw .* version --json drifted/u,
     ],
     [
+      'discover-cli-bin',
       'stale driver roster in aw-skill-eval drivers inspect',
       {
         evalDrivers: [
@@ -563,82 +608,92 @@ describe('Eval runtime owner gate', () => {
       /discover-cli-bin\/aw-skill-eval .* drivers inspect --json drifted/u,
     ],
     [
+      'discover-cli-bin',
       'stale aw stub missing forwarded runs',
       { awPassthrough: ['doctor', 'compare', 'status', 'pricing'] },
       /discover-cli-bin\/aw .* dev eval runs --help --json drifted/u,
     ],
     [
+      'envelope-cli-bin',
+      'missing explicitCompaction in envelope-cli-bin drivers inspect',
+      {
+        evalDrivers: sampleExpectedStubSurface.drivers.map(({ explicitCompaction: _dropped, ...rest }) => rest),
+      },
+      /envelope-cli-bin\/aw-skill-eval .* drivers inspect --json drifted/u,
+    ],
+    [
+      'discover-cli-bin',
       'stale explicitCompaction metadata in aw doctor output',
-      { awDoctorDrivers: sampleExpectedDiscoverSurface.drivers.map(d => ({ ...d, explicitCompaction: 'native' })) },
+      { awDoctorDrivers: sampleExpectedStubSurface.drivers.map(d => ({ ...d, explicitCompaction: 'native' })) },
       /discover-cli-bin\/aw .* doctor --json drifted/u,
     ],
     [
+      'discover-cli-bin',
       'stale judgeSafety metadata in aw doctor output',
       {
-        awDoctorDrivers: [
-          {
-            driver: 'codex',
-            judgeSafety: 'advisory',
-            readonlyFsEnforced: 'enforced',
-            explicitSkillInjection: 'native-prefix',
-            instructionsInjection: 'native',
-            explicitCompaction: 'native',
-          },
-          {
-            driver: 'acp',
-            acpPreset: 'copilot',
-            judgeSafety: 'advisory',
-            readonlyFsEnforced: 'none',
-            explicitSkillInjection: 'unsupported',
-            instructionsInjection: 'unsupported',
-            explicitCompaction: 'unsupported',
-          },
-        ],
+        awDoctorDrivers: sampleExpectedStubSurface.drivers.map(d =>
+          d.driver === 'codex' ? { ...d, judgeSafety: 'advisory' } : d),
       },
       /discover-cli-bin\/aw .* doctor --json drifted/u,
     ],
     [
+      'discover-cli-bin',
       'stale explicitSkillInjection capability in aw-skill-eval drivers inspect',
       {
-        evalDrivers: [
-          {
-            driver: 'codex',
-            judgeSafety: 'os-readonly-enforced',
-            readonlyFsEnforced: 'enforced',
-            explicitSkillInjection: 'unsupported',
-            instructionsInjection: 'native',
-            explicitCompaction: 'native',
-          },
-          {
-            driver: 'acp',
-            acpPreset: 'copilot',
-            judgeSafety: 'advisory',
-            readonlyFsEnforced: 'none',
-            explicitSkillInjection: 'unsupported',
-            instructionsInjection: 'unsupported',
-            explicitCompaction: 'unsupported',
-          },
-        ],
+        evalDrivers: sampleExpectedStubSurface.drivers.map(d =>
+          d.driver === 'codex' ? { ...d, explicitSkillInjection: 'unsupported' } : d),
       },
       /discover-cli-bin\/aw-skill-eval .* drivers inspect --json drifted/u,
     ],
-  ])('rejects discover-cli-bin drift: %s', async (_label, overrides, pattern) => {
-    const fixtureDir = await writeDiscoverStubFixture(overrides)
-    await expect(assertDiscoverCliStubParity({
+    [
+      'envelope-cli-bin',
+      'missing effectiveEndpoint on non-pi driver',
+      {
+        evalDrivers: sampleExpectedStubSurface.drivers.map(({ effectiveEndpoint: _dropped, ...rest }) => rest),
+      },
+      /envelope-cli-bin\/aw-skill-eval .* drivers inspect --json drifted/u,
+    ],
+    [
+      'envelope-cli-bin',
+      'malformed effectiveEndpoint missing baseUrlHost',
+      {
+        evalDrivers: sampleExpectedStubSurface.drivers.map(d =>
+          d.driver === 'codex'
+            ? { ...d, effectiveEndpoint: { provider: 'openai', channel: 'unknown' } }
+            : d),
+      },
+      /envelope-cli-bin\/aw-skill-eval .* drivers inspect --json drifted/u,
+    ],
+    [
+      'discover-cli-bin',
+      'spurious effectiveEndpoint on pi driver',
+      {
+        evalDrivers: sampleExpectedStubSurface.drivers.map(d =>
+          d.driver === 'pi'
+            ? { ...d, effectiveEndpoint: { provider: 'pi', channel: 'unknown', baseUrlHost: null } }
+            : d),
+      },
+      /discover-cli-bin\/aw-skill-eval .* drivers inspect --json drifted/u,
+    ],
+  ])('rejects %s drift: %s', async (fixtureName, _label, overrides, pattern) => {
+    const fixtureDir = await writeEvalStubFixture(overrides)
+    await expect(assertEvalCliStubParity({
+      fixtureName,
       fixtureDir,
-      expected: sampleExpectedDiscoverSurface,
+      expected: sampleExpectedStubSurface,
     })).rejects.toThrow(pattern)
   })
 
-  it.skipIf(process.platform === 'win32')('rejects symlinked discover-cli-bin stub files', async () => {
-    const fixtureDir = await writeDiscoverStubFixture()
+  it.skipIf(process.platform === 'win32')('rejects symlinked stub files', async () => {
+    const fixtureDir = await writeEvalStubFixture()
     const target = path.join(fixtureDir, 'real-aw')
     await fs.move(path.join(fixtureDir, 'aw'), target)
     await fs.symlink(target, path.join(fixtureDir, 'aw'))
-    await expect(assertDiscoverCliStubParity({
+    await expect(assertEvalCliStubParity({
+      fixtureName: 'envelope-cli-bin',
       fixtureDir,
-      expected: sampleExpectedDiscoverSurface,
-    })).rejects.toThrow(/discover-cli-bin\/aw must be a regular non-symlink file/u)
+      expected: sampleExpectedStubSurface,
+    })).rejects.toThrow(/envelope-cli-bin\/aw must be a regular non-symlink file/u)
   })
 })
 

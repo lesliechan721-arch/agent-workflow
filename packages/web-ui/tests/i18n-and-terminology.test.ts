@@ -1,4 +1,4 @@
-import { humanizeDiagnostic, humanizeEffect } from '../src/i18n/humanizeEffects.ts';
+import { cliDiagnostic, HUMANIZE_COPY_TABLES, humanizeDiagnostic, humanizeEffect } from '../src/i18n/humanizeEffects.ts';
 import architecture from '../../../docs/maintainers/architecture/web-ui.md?raw';
 import { describe, expect, it } from 'vitest';
 
@@ -228,6 +228,82 @@ export function auditBilingualModules(
   return { discoveredExports, violations };
 }
 
+const REQUIRED_COPY_FIELDS = ['title', 'description'] as const;
+
+interface HumanizeCopyTablesInput {
+  readonly effects: Readonly<Record<string, unknown>>;
+  readonly diagnostics: Readonly<Record<string, unknown>>;
+  readonly cliDiagnostics: Readonly<Record<string, unknown>>;
+  readonly invocationPolicyReasons: Readonly<Record<string, unknown>>;
+  readonly piConsumerReasons: Readonly<Record<string, unknown>>;
+  readonly hostPermissionImpactReasons: Readonly<Record<string, unknown>>;
+}
+
+function auditCopyTable(
+  tableName: string,
+  table: Readonly<Record<string, unknown>>,
+  violations: string[],
+): number {
+  const keys = Object.keys(table).sort();
+  if (keys.length === 0) {
+    violations.push(`${tableName}: copy table must not be empty`);
+    return 0;
+  }
+  for (const key of keys) {
+    const entryLabel = `${tableName}.${key}`;
+    const entry = table[key];
+    const beforeCount = violations.length;
+    auditDictionaryExport(entryLabel, entry, violations);
+    if (isPlainObject(entry)) {
+      for (const locale of LOCALES) {
+        const localeMap = entry[locale];
+        if (!isPlainObject(localeMap)) continue;
+        const missingFields = REQUIRED_COPY_FIELDS.filter((field) => !Object.hasOwn(localeMap, field));
+        if (missingFields.length > 0) {
+          violations.push(`${entryLabel}.${locale}: missing required field(s): ${missingFields.join(', ')}`);
+        }
+        const extraFields = Object.keys(localeMap).filter(
+          (field) => !REQUIRED_COPY_FIELDS.includes(field as (typeof REQUIRED_COPY_FIELDS)[number]),
+        );
+        if (extraFields.length > 0) {
+          violations.push(`${entryLabel}.${locale}: unexpected copy field(s): ${extraFields.join(', ')}`);
+        }
+      }
+    } else if (violations.length === beforeCount) {
+      violations.push(`${entryLabel}: expected bilingual copy entry`);
+    }
+  }
+  return keys.length;
+}
+
+export function auditHumanizeCopyTables(tables: HumanizeCopyTablesInput): {
+  entryCount: number;
+  violations: string[];
+} {
+  const violations: string[] = [];
+  let entryCount = 0;
+
+  entryCount += auditCopyTable('effects', tables.effects, violations);
+  entryCount += auditCopyTable('diagnostics', tables.diagnostics, violations);
+  entryCount += auditCopyTable('piConsumerReasons', tables.piConsumerReasons, violations);
+  entryCount += auditCopyTable('hostPermissionImpactReasons', tables.hostPermissionImpactReasons, violations);
+
+  auditDictionaryExport('invocationPolicyReasons', tables.invocationPolicyReasons, violations);
+  entryCount += Object.keys(tables.invocationPolicyReasons).length;
+
+  const cliKeys = Object.keys(tables.cliDiagnostics).sort();
+  if (cliKeys.length === 0) {
+    violations.push('cliDiagnostics: subset must not be empty');
+  }
+  for (const key of cliKeys) {
+    if (!Object.hasOwn(tables.diagnostics, key)) {
+      violations.push(`cliDiagnostics.${key}: missing from diagnostics table`);
+    }
+  }
+
+  return { entryCount, violations };
+}
+
 describe('bilingual dictionary and terminology discipline', () => {
   it('distinguishes dependency updates and names the disclosure sections in both languages', () => {
     const violations: string[] = [];
@@ -251,7 +327,7 @@ describe('bilingual dictionary and terminology discipline', () => {
   it('explains risky effects and common errors in both languages without echoing raw messages', () => {
     const violations: string[] = [];
     for (const code of ['changeHostPermissions', 'replaceSharedOutput', 'changeCommandRoutes', 'changeNativeTools', 'configPurge', 'removeOwnedOutput', 'deletePluginConfig', 'changeRelatedProjectPermissions', 'writePluginConfig', 'refreshTarget', 'updateCli', 'pruneConfigProfile']) {
-      const item = { code, impact: 'shared' as const, message: 'RAW' };
+      const item = { code, impact: 'selected-scope' as const, message: 'RAW' };
       const [zh, en] = LOCALES.map(locale => humanizeEffect(item, locale));
       expect(zh.title).not.toBe('还有其他变更');
       expect(en.title).not.toBe('Additional changes');
@@ -505,6 +581,168 @@ describe('bilingual dictionary and terminology discipline', () => {
       expect(result.discoveredExports).toContain(name);
     }
     expect(result.violations).toEqual([]);
+  });
+
+  it('exhaustively audits every copy entry in humanizeEffects without manual allowlist drift', () => {
+    const result = auditHumanizeCopyTables(HUMANIZE_COPY_TABLES);
+    expect(result.entryCount).toBeGreaterThanOrEqual(120);
+    expect(result.violations).toEqual([]);
+  });
+
+  it('dispatches all humanizeEffects tables, special impacts, reason overrides, aliases, and cliDiagnostic without silent fallbacks', () => {
+    for (const locale of LOCALES) {
+      const unknownEffect = HUMANIZE_COPY_TABLES.effects.unknown[locale];
+      const unknownDiagnostic = HUMANIZE_COPY_TABLES.diagnostics.unknown[locale];
+
+      for (const [code, entry] of Object.entries(HUMANIZE_COPY_TABLES.effects)) {
+        if (code === 'unknown') continue;
+        const result = humanizeEffect({ code, impact: 'selected-scope', message: 'RAW_SECRET_PAYLOAD' }, locale);
+        expect({ title: result.title, description: result.description }, `effect:${code}:${locale}`).toEqual(entry[locale]);
+        expect(result.title, `effect:${code}:${locale}`).not.toBe(unknownEffect.title);
+        expect(JSON.stringify(result)).not.toContain('RAW_SECRET_PAYLOAD');
+      }
+
+      // Special impact overrides and fallback
+      expect(humanizeEffect({ code: 'recoverHostConfig', impact: 'selected-scope', message: 'RAW' }, locale))
+        .toMatchObject(HUMANIZE_COPY_TABLES.effects.recoverHostConfig[locale]);
+      expect(humanizeEffect({ code: 'recoverHostConfig', impact: 'user-wide', message: 'RAW' }, locale))
+        .toMatchObject(HUMANIZE_COPY_TABLES.effects.recoverGlobalHostConfig[locale]);
+      expect(humanizeEffect({ code: 'removeOwnedOutput', impact: 'selected-scope', message: 'RAW' }, locale))
+        .toMatchObject(HUMANIZE_COPY_TABLES.effects.removeOwnedOutput[locale]);
+      expect(humanizeEffect({ code: 'removeOwnedOutput', impact: 'shared', message: 'RAW' }, locale))
+        .toMatchObject(HUMANIZE_COPY_TABLES.effects.removeSharedOutput[locale]);
+      expect(humanizeEffect({ code: 'nonexistentEffectCode', impact: 'selected-scope', message: 'RAW' }, locale))
+        .toMatchObject(unknownEffect);
+
+      // Effect aliases
+      for (const [alias, target] of [
+        ['updateCommandRuntimeConfig', 'changeCommandRuntimeConfig'],
+        ['commandRuntimeConfig', 'changeCommandRuntimeConfig'],
+        ['writeConfig', 'writePluginConfig'],
+      ] as const) {
+        expect(humanizeEffect({ code: alias, impact: 'selected-scope', message: 'RAW' }, locale))
+          .toMatchObject(HUMANIZE_COPY_TABLES.effects[target][locale]);
+      }
+
+      // Diagnostics table and fallback
+      for (const [code, entry] of Object.entries(HUMANIZE_COPY_TABLES.diagnostics)) {
+        if (code === 'unknown') continue;
+        const result = humanizeDiagnostic({ code }, locale);
+        expect(result, `diagnostic:${code}:${locale}`).toEqual(entry[locale]);
+        expect(result.title, `diagnostic:${code}:${locale}`).not.toBe(unknownDiagnostic.title);
+      }
+      expect(humanizeDiagnostic({ code: 'nonexistentDiagnosticCode' }, locale)).toEqual(unknownDiagnostic);
+
+      // Diagnostic aliases
+      for (const [alias, target] of [
+        ['dependencyInstallFailed', 'dependencyApplyFailed'],
+        ['targetApplyFailed', 'targetFailed'],
+        ['sourceUnavailable', 'catalogSourceUnavailable'],
+        ['stale', 'confirmationRequired'],
+        ['componentOutputUnconfirmed', 'deliveryStateUnconfirmed'],
+      ] as const) {
+        expect(humanizeDiagnostic({ code: alias }, locale))
+          .toEqual(HUMANIZE_COPY_TABLES.diagnostics[target][locale]);
+      }
+
+      // Reason overrides + unknown reason fallback
+      const parentPolicy = HUMANIZE_COPY_TABLES.diagnostics.invocationPolicyNotApplied[locale];
+      for (const [reasonCode, entry] of Object.entries(HUMANIZE_COPY_TABLES.invocationPolicyReasons)) {
+        const result = humanizeDiagnostic({ code: 'invocationPolicyNotApplied', detail: { reasonCode } }, locale);
+        expect(result, `policyReason:${reasonCode}:${locale}`).toEqual({ title: parentPolicy.title, description: entry[locale] });
+      }
+      expect(humanizeDiagnostic({ code: 'invocationPolicyNotApplied', detail: { reasonCode: 'unknown-reason' } }, locale))
+        .toEqual(parentPolicy);
+
+      const parentPi = HUMANIZE_COPY_TABLES.diagnostics.piAgentConsumerUnavailable[locale];
+      for (const [reasonCode, entry] of Object.entries(HUMANIZE_COPY_TABLES.piConsumerReasons)) {
+        expect(humanizeDiagnostic({ code: 'piAgentConsumerUnavailable', detail: { reasonCode } }, locale))
+          .toEqual(entry[locale]);
+      }
+      expect(humanizeDiagnostic({ code: 'piAgentConsumerUnavailable', detail: { reasonCode: 'unknown-reason' } }, locale))
+        .toEqual(parentPi);
+
+      const parentPerm = HUMANIZE_COPY_TABLES.diagnostics.hostPermissionAdditionalImpact[locale];
+      for (const [reasonCode, entry] of Object.entries(HUMANIZE_COPY_TABLES.hostPermissionImpactReasons)) {
+        expect(humanizeDiagnostic({ code: 'hostPermissionAdditionalImpact', detail: { reasonCode } }, locale))
+          .toEqual(entry[locale]);
+      }
+      expect(humanizeDiagnostic({ code: 'hostPermissionAdditionalImpact', detail: { reasonCode: 'unknown-reason' } }, locale))
+        .toEqual(parentPerm);
+
+      // cliDiagnostic subset dispatch with unique sentinel fallback
+      const SENTINEL = '__CLI_DIAGNOSTIC_FALLBACK_SENTINEL__';
+      for (const code of [...Object.keys(HUMANIZE_COPY_TABLES.cliDiagnostics), 'writeInProgress', 'sessionShuttingDown']) {
+        const expected = HUMANIZE_COPY_TABLES.diagnostics[code as keyof typeof HUMANIZE_COPY_TABLES.diagnostics][locale].description;
+        const actual = cliDiagnostic(code, locale, SENTINEL);
+        expect(actual, `cliDiagnostic:${code}:${locale}`).toBe(expected);
+        expect(actual, `cliDiagnostic:${code}:${locale}`).not.toBe(SENTINEL);
+      }
+      expect(cliDiagnostic('configInvalid', locale, SENTINEL)).toBe(SENTINEL);
+      expect(cliDiagnostic('nonexistentCliCode', locale, SENTINEL)).toBe(SENTINEL);
+    }
+  });
+
+  it('rejects malformed, missing-field, jargon, emoji, placeholder-mismatched, or unmapped humanize copy tables', () => {
+    const validEntry = {
+      'zh-CN': { title: '有效标题', description: '共 {n} 项 ✓ #1' },
+      en: { title: 'Valid title', description: 'Total {n} item(s) ✓ #1' },
+    };
+    const validTables: HumanizeCopyTablesInput = {
+      effects: { ok: validEntry },
+      diagnostics: { okDiag: validEntry },
+      cliDiagnostics: { okDiag: validEntry },
+      invocationPolicyReasons: { okReason: { 'zh-CN': '已跳过', en: 'Skipped' } },
+      piConsumerReasons: { okPi: validEntry },
+      hostPermissionImpactReasons: { okPerm: validEntry },
+    };
+    expect(auditHumanizeCopyTables(validTables).violations).toEqual([]);
+
+    const badTables: HumanizeCopyTablesInput = {
+      effects: {
+        blankDesc: {
+          'zh-CN': { title: '标题', description: '说明' },
+          en: { title: 'Title', description: '   ' },
+        },
+        missingBothDesc: {
+          'zh-CN': { title: '只有标题' },
+          en: { title: 'Title only' },
+        },
+        jargonAndEmoji: {
+          'zh-CN': { title: '检查目录源 🚀', description: '当前 scope 无效' },
+          en: { title: 'Check Active', description: 'Invalid scope' },
+        },
+        placeholderMismatch: {
+          'zh-CN': { title: '标题', description: '共 {n} 项' },
+          en: { title: 'Title', description: 'Total {count} items' },
+        },
+      },
+      diagnostics: {},
+      cliDiagnostics: { missingFromDiag: validEntry },
+      invocationPolicyReasons: {
+        badPolicy: { 'zh-CN': '跳过 ✅', en: '' },
+      },
+      piConsumerReasons: {
+        missingLocale: { 'zh-CN': { title: '缺少英文', description: '说明' } },
+      },
+      hostPermissionImpactReasons: {},
+    };
+    const result = auditHumanizeCopyTables(badTables);
+    expect(result.violations).toEqual(expect.arrayContaining([
+      expect.stringContaining('effects.blankDesc.description.en: value must be non-empty'),
+      expect.stringContaining('effects.missingBothDesc.zh-CN: missing required field(s): description'),
+      expect.stringContaining('effects.missingBothDesc.en: missing required field(s): description'),
+      expect.stringContaining('effects.jargonAndEmoji.title.zh-CN: emoji character found'),
+      expect.stringContaining('effects.jargonAndEmoji.title.zh-CN: forbidden jargon'),
+      expect.stringContaining('effects.jargonAndEmoji.title.en: forbidden jargon'),
+      expect.stringContaining('effects.placeholderMismatch.description: placeholder set mismatch'),
+      expect.stringContaining('diagnostics: copy table must not be empty'),
+      expect.stringContaining('cliDiagnostics.missingFromDiag: missing from diagnostics table'),
+      expect.stringContaining('invocationPolicyReasons.badPolicy.zh-CN: emoji character found'),
+      expect.stringContaining('invocationPolicyReasons.badPolicy.en: value must be non-empty'),
+      expect.stringContaining('piConsumerReasons.missingLocale: missing locale(s): en'),
+      expect.stringContaining('hostPermissionImpactReasons: copy table must not be empty'),
+    ]));
   });
 
   it('rejects malformed modules, missing locales, blank target names, placeholder renames, forbidden jargon, scope in either language, and emoji while allowing placeholders and safe symbols', () => {

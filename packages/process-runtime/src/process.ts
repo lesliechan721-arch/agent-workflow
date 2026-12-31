@@ -148,9 +148,12 @@ export async function runProviderProcess(
     }
   }
 
-  const verifiedProcessTree = containment === 'verified-observed'
+  const verifiedProcessTree: ProcessTreeDependencies | undefined = containment === 'verified-observed'
     ? {
         ...dependencies.processTree,
+        ...(platform === 'linux' && process.platform === 'linux' &&
+          dependencies.processTree?.execFile === undefined && dependencies.processTree?.posixSamplerExecFile === undefined
+          ? { linuxProcessInspection: 'procfs' } : {}),
         markerEnvironmentVariable: PROVIDER_PROCESS_MARKER_ENV,
         enforceCooperativeProcessGroup: true,
       }
