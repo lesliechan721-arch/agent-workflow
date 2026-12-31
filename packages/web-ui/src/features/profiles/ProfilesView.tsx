@@ -20,9 +20,11 @@ import type {
 } from '../../types.ts';
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
 import { ProfileCreateModal } from './ProfileCreateModal.tsx';
+import { ProfileIssues } from './ProfileIssues.tsx';
 import { ProfileDiff } from './ProfileDiff.tsx';
 import { ProfileEditorView } from './ProfileEditorView.tsx';
 import {
+  effectiveProfileDiffs,
   formatProfileCodeMessage,
   formatProfileDiagnosticMessage,
   type RedactedFieldCoordinate,
@@ -49,8 +51,8 @@ export interface ProfilesViewProps {
   showToast: (msg: string) => void;
 }
 
-function hasProfile(data: ConfigProfileShowData | Record<string, never>): data is ConfigProfileShowData & { document: ConfigProfileDocumentDto } {
-  return Boolean(data.document);
+function hasProfile(data: ConfigProfileShowData | Record<string, never>): data is ConfigProfileShowData {
+  return Boolean(data.document) || (data.status === 'invalid' && data.canEdit === false);
 }
 
 interface ActionErrorState {
@@ -92,7 +94,8 @@ export function ProfilesView({
   const [modal, setModal] = useState<
     | { kind: 'create'; source?: ConfigProfileSummaryDto }
     | { kind: 'delete'; profile: ConfigProfileSummaryDto }
-    | { kind: 'update'; profile: ConfigProfileSummaryDto }
+    | { kind: 'update' | 'rebuild'; profile: ConfigProfileSummaryDto }
+    | { kind: 'prune'; profile: ConfigProfileSummaryDto; initialMode?: 'apply-only' }
     | { kind: 'switch'; profile: ConfigProfileSummaryDto; initialMode: 'preview' | 'apply-only' | 'save-only' }
     | null
   >(null);
@@ -101,7 +104,7 @@ export function ProfilesView({
   const [actionBusy, setActionBusy] = useState(false);
 
   const [editingState, setEditingState] = useState<{
-    profile: ConfigProfileSummaryDto;
+    profile: ConfigProfileShowData;
     loadGeneration: number;
     document: ConfigProfileDocumentDto;
     redactedFields: RedactedFieldCoordinate[];
@@ -302,7 +305,8 @@ export function ProfilesView({
   }
 
   async function handleOpenEditor(profile: ConfigProfileSummaryDto): Promise<void> {
-    if (hasActiveModal || actionBusy) return;
+    if (actionBusy || (modal && modal.kind !== 'prune')) return;
+    setModal(null);
     const myNavSeq = ++navSeqRef.current;
     abortPendingEdit();
     const controller = new AbortController();
@@ -316,13 +320,13 @@ export function ProfilesView({
         return;
       }
       const detail = res.result.data;
-      if (res.result.status !== 'success' || !hasProfile(detail) || detail.status === 'invalid') {
+      if (res.result.status !== 'success' || !hasProfile(detail)) {
         const firstDiag = res.result.diagnostics?.[0];
         setActionError({
           message: firstDiag
             ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
             : detail?.invalidCode ? formatProfileCodeMessage(detail.invalidCode, locale) : gm.errRequestFailed,
-          rawDetails: firstDiag?.message ?? detail?.invalidReason,
+          rawDetails: firstDiag?.message,
         });
         return;
       }
@@ -338,7 +342,12 @@ export function ProfilesView({
         next.delete(profile.id);
         return next;
       });
-      setModal(null);
+      if (!detail.canEdit || !detail.document) {
+        // The file may have changed since list. Keep its recovery actions available when collapsed.
+        setProfiles(prev => prev.map(item => item.id === profile.id ? detail : item));
+        setExpandedId(profile.id);
+        return;
+      }
       const loadGeneration = ++editLoadGenerationRef.current;
       setEditingState({
         profile: detail,
@@ -401,7 +410,7 @@ export function ProfilesView({
       invalidateDetailCache(id);
       clearProfileRecoveryState(id);
     }
-    if (notice?.kind === 'disconnected') {
+    if (notice?.kind === 'disconnected' && !notice.prune) {
       setDisconnectedModesById(prev => new Map(prev).set(notice.profileId, notice.mode ?? 'apply'));
     }
     setPendingSyncNotice(notice);
@@ -416,6 +425,7 @@ export function ProfilesView({
         profile={editingState.profile}
         onResult={handleResult}
         initialDocument={editingState.document}
+        initialIssues={editingState.profile.issues ?? []}
         initialRedactedFields={editingState.redactedFields}
         activeContext={activeContext}
         locale={locale}
@@ -445,12 +455,12 @@ export function ProfilesView({
     const detail = detailsById.get(profile.id);
     const detailError = detailErrorsById.get(profile.id);
     const isLoadingDetail = detailLoadingId === profile.id && !detail && !detailError;
-    const diffs = detail?.diffs ?? [];
+    const diffs = detail ? effectiveProfileDiffs(detail) : [];
     const changed = diffs.filter(d => d.kind !== 'unchanged').length;
-    const valid = profile.status !== 'invalid' && detail?.status !== 'invalid';
+    const valid = profile.status !== 'invalid';
     return (
       <div className={styles.profileDetail}>
-        {profile.status === 'invalid' && profile.description && <p>{profile.description}</p>}
+        {profile.description && <p>{profile.description}</p>}
         {isLoadingDetail ? (
           <p className="modal-copy">{pm.loadingDetail}</p>
         ) : detailError ? (
@@ -477,23 +487,36 @@ export function ProfilesView({
           </div>
         ) : (
           <>
-            <div className={styles.diffSectionLabel}>
-              <span className="tabular">
-                {changed > 0
-                  ? `${pm.diffTitlePrefix}${changed}${pm.diffTitleSuffix}`
-                  : valid ? pm.noChanges : pm.statusInvalid}
-              </span>
-              {valid && <div className={styles.headActions}>
-                <button type="button" className="btn btn-quiet" onClick={() => openModal({ kind: 'create', source: profile })}>
-                  <Icon name="copy" size="xs" />{pm.copyTitle}
-                </button>
-                <button type="button" className="btn btn-soft" onClick={() => openModal({ kind: 'update', profile })}>
-                  {pm.updateTitle}
-                </button>
-              </div>}
-            </div>
-            {diffs.length > 0 && <ProfileDiff showEmpty={false} diffs={diffs} activeContext={activeContext}
-              pluginDisplayNames={pluginDisplayNames} apiClient={apiClient} locale={locale} />}
+            {!profile.canEdit && profile.canRebuildFromCurrent && <p role="alert">{pm.backup}</p>}
+            {profile.canEdit && <>
+              <ProfileIssues issues={detail?.issues ?? []} locale={locale} pluginDisplayNames={pluginDisplayNames} />
+              {!!profile.inactiveLayerCount && <p className="field-hint">{pm.inactiveKept}</p>}
+              {!!profile.obsoleteCount && valid && <p className="field-hint">{pm.copySkip}</p>}
+              {profile.active && profile.status === 'drifted' &&
+                <div className={styles.drift}>
+                  {pm.drift}
+                  <button type="button" className="btn btn-amber-soft" onClick={() => openModal({ kind: 'update', profile })}>
+                    {pm.reconcile}
+                  </button>
+                </div>}
+              <div className={styles.diffSectionLabel}>
+                <span className="tabular">
+                  {changed > 0
+                    ? `${pm.diffTitlePrefix}${changed}${pm.diffTitleSuffix}`
+                    : valid ? pm.noChanges : pm.statusInvalid}
+                </span>
+                <div className={styles.headActions}>
+                  <button type="button" className="btn btn-quiet" disabled={!valid || profile.blockingIssueCount > 0} onClick={() => openModal({ kind: 'create', source: profile })}>
+                    <Icon name="copy" size="xs" />{pm.copyTitle}
+                  </button>
+                  <button type="button" className="btn btn-soft" onClick={() => openModal({ kind: 'update', profile })}>
+                    {pm.updateTitle}
+                  </button>
+                </div>
+              </div>
+              {diffs.length > 0 && <ProfileDiff showEmpty={false} diffs={diffs} activeContext={activeContext}
+                pluginDisplayNames={pluginDisplayNames} apiClient={apiClient} locale={locale} />}
+            </>}
             <TechnicalDetails locale={locale} summary={pm.techDetailsTitle} value={{
               [pm.techProfileId]: profile.id,
               [pm.techManagedPlugins]: Object.keys(detail?.document?.plugins ?? {}),
@@ -574,6 +597,11 @@ export function ProfilesView({
               onClick={() => {
                 const found = profiles.find((p) => p.id === pendingSyncNotice.profileId);
                 if (found) {
+                  if (pendingSyncNotice.prune) {
+                    if (pendingSyncNotice.kind === 'disconnected') void handleResult(null, found.id);
+                    else openModal({ kind: 'prune', profile: found, initialMode: 'apply-only' });
+                    return;
+                  }
                   if (pendingSyncNotice.kind === 'disconnected' && pendingSyncNotice.mode === 'save-only') {
                     openSwitchSurface(found, 'save-only');
                   } else {
@@ -584,8 +612,8 @@ export function ProfilesView({
                 }
               }}
             >
-              {pendingSyncNotice.kind === 'saved-only'
-                ? pm.btnApplyNow
+              {pendingSyncNotice.prune && pendingSyncNotice.kind === 'disconnected' ? gm.refreshCheck
+                : pendingSyncNotice.kind === 'saved-only' ? pm.btnApplyNow
                 : pendingSyncNotice.kind === 'disconnected' && pendingSyncNotice.mode === 'save-only'
                   ? pm.btnRetrySaveOnly
                   : pm.btnRetryApply}
@@ -621,17 +649,27 @@ export function ProfilesView({
         </div>
       ) : (
         <ul className={styles.profileList} aria-label={pm.listAria}>
-          {profiles.map((profile) => {
-            const expanded = expandedId === profile.id;
+          {profiles.map((summary) => {
+            const expanded = expandedId === summary.id;
+            const detail = expanded ? detailsById.get(summary.id) : undefined;
+            const profile = detail?.id === summary.id ? detail : summary;
             const isMatched = profile.status === 'matched';
-            const fresh = detailsById.get(profile.id);
-            const isInvalid = profile.status === 'invalid' || fresh?.status === 'invalid';
+            const isInvalid = profile.status === 'invalid';
+            const damaged = isInvalid && !profile.canEdit;
+            const sourceOnly = isInvalid && !damaged && profile.prunableIssueCount === 0
+              && profile.blockingIssueCount > 0 && (!profile.invalidCode || profile.invalidCode === 'profileSourceMissing'
+                || profile.invalidCode === 'profileSourceIdentityMismatch');
+            const unsafe = damaged && profile.safeRegularFile !== true;
             const protectedReason = profile.isDefault || profile.id === 'default'
               ? pm.protectedDefault : profile.active ? pm.protectedActive : undefined;
             const disconnectedMode = !isInvalid ? disconnectedModesById.get(profile.id) : undefined;
-            const invalidSummaryText = isInvalid
-              ? formatProfileCodeMessage(fresh?.invalidCode ?? profile.invalidCode, locale)
-              : null;
+            const status = damaged
+              ? profile.invalidCode === 'profileVersionUnsupported' ? pm.unsupported : pm.damaged
+              : sourceOnly ? pm.sourceUnavailable
+              : isInvalid ? formatProfileMessage(pm.repair, { n: profile.blockingIssueCount + profile.obsoleteCount })
+              : profile.obsoleteCount ? formatProfileMessage(pm.obsolete, { n: profile.obsoleteCount })
+              : isMatched ? pm.statusMatched : formatProfileCount(profile.changedFieldCount, pm.statusDiffOne, pm.statusDiff);
+            const toggle = () => void handleToggleExpand(profile);
 
             return (
               <li
@@ -639,81 +677,66 @@ export function ProfilesView({
                 className={styles.profileItem}
                 data-expanded={expanded ? 'true' : 'false'}
               >
-                <div className={styles.profileRow}>
+                <div className={styles.profileRow} onClick={event => {
+                  if (event.target === event.currentTarget) toggle();
+                }}>
                   <button
                     type="button"
                     className={styles.profileRowTrigger}
                     aria-expanded={expanded}
-                    onClick={() => void handleToggleExpand(profile)}
+                    onClick={toggle}
                   >
                     <Icon
                       name="chevronRight"
                       size="xs"
                       className={`${styles.rowChev} ${expanded ? styles.rowChevOpen : ''}`}
                     />
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowHead}>
-                        <span className={styles.rowName}>{profile.name}</span>
-                        {profile.active && <span className={styles.activeBadge}>{pm.current}</span>}
-                        {profile.isDefault && <span className={styles.defaultBadge}>{pm.defaultLabel}</span>}
-                        {isInvalid ? (
-                          <span className={`${styles.rowStatus} ${styles.rowStatusInvalid}`}>
-                            <span className="status-dot status-dot-danger" aria-hidden="true" />
-                            <span>{pm.statusInvalid}</span>
-                          </span>
-                        ) : isMatched ? (
-                          <span className={`${styles.rowStatus} ${styles.rowStatusMatched}`}>
-                            <Icon name="check" size="xs" />
-                            <span>{pm.statusMatched}</span>
-                          </span>
-                        ) : (
-                          <span className={`${styles.rowStatus} ${styles.rowStatusDiff} tabular`}>
-                            {formatProfileCount(profile.changedFieldCount, pm.statusDiffOne, pm.statusDiff)}
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className={styles.rowSummary}
-                        title={invalidSummaryText ?? profile.description ?? profile.id}
-                      >
-                        {invalidSummaryText ?? profile.description ?? profile.id}
-                      </div>
-                    </div>
+                    <span className={styles.rowHead}>
+                      <span className={styles.rowName}>{profile.name}</span>
+                      {profile.active && <span className={styles.activeBadge}>{pm.current}</span>}
+                      {profile.isDefault && <span className={styles.defaultBadge}>{pm.defaultLabel}</span>}
+                      <span className={styles.rowStatus} data-state={isInvalid ? 'error' : profile.obsoleteCount ? 'warn' : 'ok'}>
+                        {(isInvalid || profile.obsoleteCount > 0) &&
+                          <span className={isInvalid ? 'status-dot status-dot-danger' : 'status-dot status-dot-warn'} aria-hidden="true" />}
+                        <span>{status}</span>
+                      </span>
+                    </span>
                   </button>
 
-                  {!isInvalid && <div className={styles.rowActions}>
+                  <div className={styles.rowActions}>
+                    {sourceOnly && <button type="button" className="btn btn-soft" aria-expanded={expanded}
+                      onClick={toggle}>{pm.howToRestore}</button>}
+                    {damaged && profile.canRebuildFromCurrent &&
+                      <button type="button" className="btn btn-soft" onClick={() => openModal({ kind: 'rebuild', profile })}>
+                        {pm.rebuildDefault}
+                      </button>}
+                    {profile.canEdit && profile.prunableIssueCount > 0 &&
+                      <button type="button" className="btn btn-amber-soft" onClick={() => openModal({ kind: 'prune', profile })}>
+                        {pm.prune}
+                      </button>}
                     {disconnectedMode ? (
                       <button type="button" className="btn btn-amber-soft"
                         onClick={() => openSwitchSurface(profile, disconnectedMode === 'save-only'
                           ? 'save-only' : isMatched ? 'apply-only' : 'preview')}>
                         {disconnectedMode === 'save-only' ? pm.btnRetrySaveOnly : pm.btnRetryApply}
                       </button>
-                    ) : (!profile.active || !isMatched) && (
+                    ) : !isInvalid && (!profile.active || !isMatched) && (
                       <button type="button" className="btn btn-accent-soft" onClick={() => openSwitchSurface(profile, 'preview')}>
                         {profile.active ? pm.btnReapply : pm.actionSwitch}
                       </button>
                     )}
-                    <button type="button" className="btn btn-quiet" disabled={hasActiveModal || actionBusy}
-                      onClick={() => void handleOpenEditor(profile)}>{pm.actionEdit}</button>
-                    <span className={styles.rowActionSep} aria-hidden="true" />
-                    <button type="button" className="btn btn-danger-quiet" disabled={Boolean(protectedReason)}
-                      title={protectedReason} onClick={() => openModal({ kind: 'delete', profile })}>{pm.actionDelete}</button>
-                  </div>}
+                    {profile.canEdit && <button type="button" className="btn btn-quiet" disabled={hasActiveModal || actionBusy}
+                      onClick={() => void handleOpenEditor(profile)}>{pm.actionEdit}</button>}
+                    {!unsafe && <>
+                      <span className={styles.rowActionSep} aria-hidden="true" />
+                      <button type="button" className="btn btn-danger-quiet" disabled={Boolean(protectedReason)}
+                        title={protectedReason} onClick={() => openModal({ kind: 'delete', profile })}>{pm.actionDelete}</button>
+                    </>}
+                  </div>
                 </div>
-                {protectedReason && <p className={styles.rowHint}>{protectedReason}</p>}
-                {profile.active && profile.status === 'drifted' && !isInvalid &&
-                  <div className={styles.drift}>
-                    {pm.drift}
-                    <button type="button" className="btn btn-amber-soft" onClick={() => openModal({ kind: 'update', profile })}>
-                      {pm.reconcile}
-                    </button>
-                  </div>}
-                {isInvalid && <div className={styles.invalid}>
-                  <p>{pm.readOnly}</p>
-                  <TechnicalDetails locale={locale} value={{
-                    code: fresh?.invalidCode ?? profile.invalidCode, reason: fresh?.invalidReason ?? profile.invalidReason,
-                  }} />
-                </div>}
+                {unsafe && <p className={styles.invalid} role="alert">{pm.unsafe}</p>}
+                {damaged && !unsafe && profile.active && !profile.isDefault &&
+                  <p className={styles.invalid}>{pm.protectedActive}</p>}
                 {expanded ? renderInlineDetail(profile) : null}
               </li>
             );
@@ -721,11 +744,13 @@ export function ProfilesView({
         </ul>
       )}
 
-      {(modal?.kind === 'switch' || modal?.kind === 'update') && <ProfileSwitchModal
+      {modal && modal.kind !== 'create' && modal.kind !== 'delete' && <ProfileSwitchModal
         key={navSeqRef.current}
         profile={modal.profile}
-        operation={modal.kind === 'update' ? { kind: 'update', profiles } : undefined}
-        initialMode={modal.kind === 'switch' ? modal.initialMode : 'preview'}
+        operation={modal.kind === 'update' ? { kind: 'update', profiles }
+          : modal.kind === 'rebuild' ? { kind: 'rebuild' }
+          : modal.kind === 'prune' ? { kind: 'prune', onEdit: () => void handleOpenEditor(modal.profile) } : undefined}
+        initialMode={modal.kind === 'switch' || modal.kind === 'prune' ? modal.initialMode : 'preview'}
         activeContext={activeContext}
         locale={locale}
         apiClient={apiClient}
@@ -733,11 +758,16 @@ export function ProfilesView({
         onClose={() => setModal(null)}
         onBusyChange={onBusyChange}
         onDisconnected={(profile, mode) => {
+          if (modal.kind === 'prune') {
+            setPendingSyncNotice({ kind: 'disconnected', profileId: profile.id, profileName: profile.name, mode, prune: true });
+            return;
+          }
           setDisconnectedModesById(prev => new Map(prev).set(profile.id, mode));
           setPendingSyncNotice({ kind: 'disconnected', profileId: profile.id, profileName: profile.name, mode });
         }}
         onCompleted={async (notice, id, committed) => {
           if (modal.kind === 'update' && committed && !notice) showToast(pm.updateDoneToast);
+          if (modal.kind === 'rebuild' && committed && !notice) showToast(pm.rebuilt);
           await handleResult(notice, id);
         }}
       />}

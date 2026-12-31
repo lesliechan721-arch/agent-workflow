@@ -17,6 +17,8 @@ import type {
   HostConfigRevealFolderRequest,
   HostConfigRevealFolderResponse,
   TargetRecoverConfigData,
+  ConfigProfilePruneData,
+  ConfigProfilePruneRequest,
   ConfigProfileCopyData,
   ConfigProfileCopyRequest,
   ConfigProfileUpdateData,
@@ -526,6 +528,14 @@ export function createApiClient(options: ApiClientOptions) {
         `/profiles/${encodeURIComponent(id)}/suggestions`,
         { method: 'POST', body, signal },
       );
+    },
+
+    previewPruneProfile(id: string, body: ContextQuery, signal?: AbortSignal) {
+      return preview<ConfigProfilePruneData>(`/profiles/${encodeURIComponent(id)}/prune`, body, signal);
+    },
+
+    pruneProfileStream(id: string, body: ConfigProfilePruneRequest, handlers?: ProfileStreamHandlers) {
+      return profileStream<ConfigProfilePruneData>(`/profiles/${encodeURIComponent(id)}/prune`, body, handlers);
     },
 
     previewApplyProfile(

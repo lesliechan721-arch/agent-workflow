@@ -461,26 +461,25 @@ export function OnboardingFlow({
           </>
         }
       >
-        <p className="modal-copy">{m.onboardConfirmDesc}</p>
-        {pendingInstallConfirm?.plugins.length ? (
-          <ul className={styles.list}>
-            {pendingInstallConfirm.plugins.map((pluginId) => {
-              const displayName = pluginDisplayNames.get(pluginId);
-              return (
-                <li key={pluginId} className={styles.row}>
-                  <span className={styles.rowTitle}>
-                    {displayName ? `${displayName} (${pluginId})` : pluginId}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-        {pendingInstallConfirm?.effects.length ? (
-          <EffectReview effects={pendingInstallConfirm.effects} locale={locale} disclosed={[]} pluginDisplayNames={pluginDisplayNames} />
-        ) : (
-          <p className="field-hint">{m.confirmNoDestructiveEffects}</p>
-        )}
+        <EffectReview effects={pendingInstallConfirm?.effects ?? []} locale={locale}
+          disclosed={[]} pluginDisplayNames={pluginDisplayNames}>
+          <p className="modal-copy">{m.onboardConfirmDesc}</p>
+          {pendingInstallConfirm?.plugins.length ? (
+            <ul className={styles.list}>
+              {pendingInstallConfirm.plugins.map((pluginId) => {
+                const displayName = pluginDisplayNames.get(pluginId);
+                return (
+                  <li key={pluginId} className={styles.row}>
+                    <span className={styles.rowTitle}>
+                      {displayName ? `${displayName} (${pluginId})` : pluginId}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {!pendingInstallConfirm?.effects.length && <p className="field-hint">{m.confirmNoDestructiveEffects}</p>}
+        </EffectReview>
         {pendingInstallConfirm && <>
           <Diagnostics items={pendingInstallConfirm.diagnostics} locale={locale} />
           <TechnicalDetails value={pendingInstallConfirm} locale={locale} />

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import { runCli } from '../../src/index.js';
 import { addRoot } from '../../src/intent/intent-store.js';
+import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import { setProcessLockTestHooksForTests } from '../../src/utils/process-lock.js';
 import { withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.js';
@@ -88,6 +89,236 @@ async function hostPackageFixture() {
 }
 
 describe('public configuration profiles', () => {
+  it('previews prune without the write lock, confirms file-only removal, then returns a no-op', async () => {
+    const { profile, run, file, home, env } = await fixture();
+    const saved = path.join(home, 'config-profiles/default.json');
+    expect((await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { set: { token: 'local-secret', mode: 'keep' } })).exitCode).toBe(0);
+    const document = await fs.readJson(saved);
+    Object.assign(document.plugins[pluginId].common.set, { legacy: 'private-legacy', token: 'private-secret' });
+    await fs.writeJson(saved, document);
+    const before = await fs.readFile(file);
+    const args = ['prune', 'default'];
+    const shown = await profile(['show', 'default']);
+    expect(shown.data).toMatchObject({ status: 'invalid', canEdit: true, obsoleteCount: 1, blockingIssueCount: 1,
+      prunableIssueCount: 2, issues: [{ kind: 'unknownField' }, { kind: 'sensitiveField' }] });
+    const preview = await withAwHomeMutationLock({ env, action: () => profile([...args, '--dry-run']) });
+    expect(preview).toMatchObject({ exitCode: 0, command: 'config.profile.prune', data: { dryRun: true,
+      confirmation: { required: true, effects: [{ code: 'pruneConfigProfile' }] }, remainingBlockingIssues: [],
+      removedIssues: [{ kind: 'unknownField' }, { kind: 'sensitiveField' }] } });
+    expect(await profile(args)).toMatchObject({ exitCode: 3, diagnostics: [{ code: 'confirmationRequired' }] });
+    expect(await fs.readJson(saved)).toEqual(document);
+    const result = await profile([...args, '--yes']);
+    expect(result).toMatchObject({ exitCode: 0, data: { configWrite: 'notStarted' } });
+    expect(JSON.stringify([shown, preview, result])).not.toMatch(/private-|local-secret/u);
+    expect((await fs.readJson(saved)).plugins[pluginId].common.set).toEqual({ mode: 'keep' });
+    expect(await fs.readFile(file)).toEqual(before);
+    const stat = await fs.stat(saved);
+    expect(await profile(args)).toMatchObject({ exitCode: 0, data: { removedIssues: [], confirmation: { required: false, provided: false, effects: [] } } });
+    expect((await fs.stat(saved)).ino).toBe(stat.ino);
+    document.plugins = { 'lost/plugin': document.plugins[pluginId] };
+    await fs.writeJson(saved, document);
+    const missing = await profile([...args, '--yes']);
+    expect(missing).toMatchObject({ exitCode: 3, data: { removedIssues: [], remainingBlockingIssues: [{ kind: 'sourceMissing', prunable: false }] } });
+    expect(JSON.stringify(missing)).not.toContain('private-');
+    expect(await fs.readJson(saved)).toEqual(document);
+  });
+
+  it('refreshes a command package when active prune removes an invalid override', async () => {
+    const { profile, run, file, home } = await fixture();
+    const saved = path.join(home, 'config-profiles/default.json');
+    expect((await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { set: { mode: 'custom', token: 'secret' } })).exitCode).toBe(0);
+    expect((await run(['command', 'package', 'sync', pluginId, '--yes'])).exitCode).toBe(0);
+    const document = await fs.readJson(saved);
+    document.plugins[pluginId].common.set.mode = { privateKey: 'private' };
+    await fs.writeJson(saved, document);
+    const result = await profile(['prune', 'default', '--yes', '--progress-jsonl']);
+    expect(result).toMatchObject({ exitCode: 0, data: { configWrite: 'succeeded', removedIssues: [{ kind: 'invalidValue', reasonCode: 'type' }],
+      apply: { commandResults: [{ state: 'completed', action: 'updated' }] } } });
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(JSON.parse(result.stderr.trim().split('\n').at(-1))).toMatchObject({ operationId: result.data.operationId, status: 'done' });
+    expect((await fs.readJson(saved)).plugins).toEqual({});
+    expect((await fs.readJson(file)).common).toEqual({ token: 'secret' });
+    expect(await profile(['prune', 'default', '--apply-only', '--yes'])).toMatchObject({ exitCode: 0, data: { configWrite: 'notStarted' } });
+  });
+
+  it('blocks overwriting damaged non-default profiles but permits confirmed deletion', async () => {
+    const { profile, home } = await fixture();
+    const file = path.join(home, 'config-profiles/old.json');
+    for (const [bytes, code] of [['{"schemaVersion":1}', 'profileVersionUnsupported'], ['{', 'profileInvalid']] as const) {
+      await fs.outputFile(file, bytes);
+      expect.soft(await profile(['show', 'old'])).toMatchObject({ data: { invalidCode: code, canEdit: false,
+        safeRegularFile: true, canRebuildFromCurrent: false } });
+      const result = await profile(['update', 'old', '--from', 'current', '--yes']);
+      expect.soft(result).toMatchObject({ status: 'blocked', exitCode: 3, diagnostics: [{ code }] });
+      expect.soft(await fs.readFile(file, 'utf8')).toBe(bytes);
+      expect((await profile(['delete', 'old', '--yes'])).exitCode).toBe(0);
+      expect(await fs.pathExists(file)).toBe(false);
+    }
+  });
+
+  it('rebuilds only a safe damaged default from current after confirmation', async () => {
+    const { profile, run, home } = await fixture();
+    const saved = path.join(home, 'config-profiles/default.json');
+    expect((await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { set: { mode: 'keep' } })).exitCode).toBe(0);
+    const args = ['update', 'default', '--from', 'current'];
+    for (const bytes of ['{', '{"schemaVersion":1}']) {
+      await fs.writeFile(saved, bytes);
+      expect(await profile(['show', 'default'])).toMatchObject({ exitCode: 0, data: { status: 'invalid', canEdit: false, safeRegularFile: true, canRebuildFromCurrent: true } });
+      expect(await profile([...args, '--dry-run'])).toMatchObject({ exitCode: 0,
+        data: { confirmation: { required: true, effects: [{ code: 'replaceConfigProfile' }] } } });
+      expect(await profile(args)).toMatchObject({ exitCode: 3, diagnostics: [{ code: 'confirmationRequired' }] });
+      expect(await fs.readFile(saved, 'utf8')).toBe(bytes);
+      expect(await profile([...args, '--yes'])).toMatchObject({ exitCode: 0 });
+      expect(await fs.readJson(saved)).toMatchObject({ schemaVersion: 2, id: 'default', plugins: { [pluginId]: { common: { set: { mode: 'keep' } } } } });
+    }
+    const foreign = saved + '.original';
+    await fs.rename(saved, foreign);
+    const reject = async () => {
+      expect(await profile(['show', 'default'])).toMatchObject({ data: { status: 'invalid', safeRegularFile: false, canRebuildFromCurrent: false } });
+      expect(await profile([...args, '--yes'])).toMatchObject({ exitCode: 3 });
+    };
+    if (process.platform !== 'win32') {
+      await fs.symlink(foreign, saved);
+      await reject();
+      expect((await fs.lstat(saved)).isSymbolicLink()).toBe(true);
+      await fs.unlink(saved);
+    }
+    await fs.mkdir(saved);
+    await reject();
+    expect((await fs.stat(saved)).isDirectory()).toBe(true);
+  });
+
+  it('unsets only an existing residual key and synchronizes the active profile', async () => {
+    const { run, file, home } = await fixture();
+    const patch = ['plugin', 'config', 'patch', pluginId, '--value-stdin'];
+    expect((await run(patch, { set: { mode: 'live' } })).exitCode).toBe(0);
+    const saved = path.join(home, 'config-profiles/default.json');
+    const document = await fs.readJson(saved);
+    const store = await fs.readJson(file);
+    document.plugins[pluginId].common.set.legacy = store.common.legacy = 'private';
+    await fs.writeJson(saved, document);
+    await fs.writeJson(file, store);
+    const change = (common: object) => run(patch, { layers: { common } });
+    expect((await change({ set: { legacy: 'no' } })).exitCode).toBe(2);
+    expect((await change({ unset: ['absent'] })).exitCode).toBe(2);
+    const result = await run([...patch, '--apply', '--yes'], { layers: { common: { unset: ['legacy'] } } });
+    expect(result).toMatchObject({ exitCode: 0, data: { configWrite: 'succeeded',
+      apply: { state: 'skipped', reason: 'noEffectiveConfigChange' } } });
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect((await fs.readJson(file)).common).toEqual({ mode: 'live' });
+    expect((await fs.readJson(saved)).plugins[pluginId].common.set).toEqual({ mode: 'live' });
+  });
+
+  it('preserves disabled layers on single-layer resets except the explicitly cleared layer', async () => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const cwd = layout.fixtureCwd;
+    const root = path.join(cwd, 'catalog');
+    await createCatalogSnapshotFixture(root, 'demo', [], 'demo', manifest => {
+      manifest.platforms = ['codex', 'pi', 'claude'];
+      manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string' } } };
+    });
+    const { run, profile } = await activateCatalog(root);
+    await setTargets({ cwd, env, scope: 'user' }, ['codex', 'pi', 'claude']);
+    const patch = (mode: string) => ({ set: { mode } });
+    expect((await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { layers: { common: patch('shared'),
+      platforms: { codex: patch('active'), pi: patch('keep'), claude: patch('reset') } } })).exitCode).toBe(0);
+    await setTargets({ cwd, env, scope: 'user' }, ['codex']);
+    expect((await profile(['show', 'default'])).data.inactiveLayerCount).toBe(2);
+    const saved = path.join(layout.awHomeDir, 'config-profiles/default.json');
+    for (const platform of ['codex', undefined, 'claude']) {
+      const args = ['plugin', 'config', 'reset', pluginId, '--yes', ...platform ? ['--platform', platform] : []];
+      expect((await run(args)).exitCode).toBe(0);
+      expect.soft((await fs.readJson(saved)).plugins[pluginId]?.platforms).toEqual({
+        pi: patch('keep'), ...platform !== 'claude' && { claude: patch('reset') },
+      });
+    }
+    expect((await run(['plugin', 'config', 'purge', pluginId, '--yes'])).exitCode).toBe(0);
+    expect((await fs.readJson(saved)).plugins).toEqual({});
+  });
+
+  it('preserves disabled layers when single-layer reset deletes the last valid Store layer or finds an absent Store', async () => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const cwd = layout.fixtureCwd;
+    const root = path.join(cwd, 'catalog');
+    await createCatalogSnapshotFixture(root, 'demo', [], 'demo', manifest => {
+      manifest.platforms = ['codex', 'pi', 'claude'];
+      manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string' } } };
+    });
+    const { run, profile } = await activateCatalog(root);
+    await setTargets({ cwd, env, scope: 'user' }, ['codex', 'pi', 'claude']);
+    const patch = (mode: string) => ({ set: { mode } });
+    expect((await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { layers: {
+      common: patch('shared'), platforms: { pi: patch('keep'), claude: patch('reset') },
+    } })).exitCode).toBe(0);
+    expect((await profile(['save', 'work', '--name', 'Work'])).exitCode).toBe(0);
+    // Clear live Store and disable pi/claude before applying work so live Store only holds common.
+    expect((await run(['plugin', 'config', 'purge', pluginId, '--yes'])).exitCode).toBe(0);
+    await setTargets({ cwd, env, scope: 'user' }, ['codex']);
+    expect((await profile(['apply', 'work', '--no-apply', '--yes'])).exitCode).toBe(0);
+    const workFile = path.join(layout.awHomeDir, 'config-profiles/work.json');
+    const storeFile = path.join(layout.awHomeDir, 'plugin-config/team/demo/config.json');
+    // Case 1A: resetting common deletes the last valid Store layer (deletedFile), yet must preserve pi & claude.
+    const resetCommon = await run(['plugin', 'config', 'reset', pluginId, '--yes']);
+    expect(resetCommon).toMatchObject({ exitCode: 0, data: { resetDisposition: 'deletedFile' } });
+    expect.soft((await fs.readJson(workFile)).plugins[pluginId]?.platforms).toEqual({
+      pi: patch('keep'), claude: patch('reset'),
+    });
+    // Case 1B: resetting an active layer when Store is absent (absent) must preserve pi & claude.
+    const resetAbsent = await run(['plugin', 'config', 'reset', pluginId, '--platform', 'codex', '--yes']);
+    expect(resetAbsent).toMatchObject({ exitCode: 0, data: { resetDisposition: 'absent' } });
+    expect.soft((await fs.readJson(workFile)).plugins[pluginId]?.platforms).toEqual({
+      pi: patch('keep'), claude: patch('reset'),
+    });
+    // Case 1C: Store contains only disabled claude; resetting --platform claude (deletedFile) removes claude but keeps pi.
+    const sourceIdentity = (await fs.readJson(workFile)).plugins[pluginId].binding.sourceIdentity;
+    await fs.outputJson(storeFile, {
+      schemaVersion: 6, sourceId: 'team', pluginName: 'demo',
+      binding: { kind: 'source', sourceIdentity }, common: {}, platforms: { claude: { mode: 'reset' } },
+    });
+    const resetClaude = await run(['plugin', 'config', 'reset', pluginId, '--platform', 'claude', '--yes']);
+    expect(resetClaude).toMatchObject({ exitCode: 0, data: { resetDisposition: 'deletedFile' } });
+    expect.soft((await fs.readJson(workFile)).plugins[pluginId]?.platforms).toEqual({ pi: patch('keep') });
+    // Whole-file broken Store recovery still removes the plugin entry cleanly.
+    await fs.outputFile(storeFile, '{corrupt');
+    const resetCorrupt = await run(['plugin', 'config', 'reset', pluginId, '--yes']);
+    expect(resetCorrupt).toMatchObject({ exitCode: 0, data: { resetDisposition: 'deletedFile' } });
+    expect((await fs.readJson(workFile)).plugins).toEqual({});
+  });
+
+  it('retains disabled profile settings while clearing local historical keys, including on a disabled layer', async () => {
+    const { run, file, home } = await fixture();
+    const patch = ['plugin', 'config', 'patch', pluginId, '--value-stdin'];
+    expect((await run(patch, { set: { mode: 'live' } })).exitCode).toBe(0);
+    const saved = path.join(home, 'config-profiles/default.json');
+    const document = await fs.readJson(saved);
+    const store = await fs.readJson(file);
+    store.common.legacy = 'private';
+    store.platforms.codex = { legacy: 'private', mode: 'local' };
+    document.plugins[pluginId].platforms = { codex: { set: { mode: 'saved' } } };
+    await fs.writeJson(saved, document);
+    await fs.writeJson(file, store);
+    const unset = { unset: ['legacy'] };
+    expect((await run(patch, { layers: { common: unset } })).exitCode).toBe(0);
+    expect.soft((await fs.readJson(saved)).plugins[pluginId].platforms).toEqual(document.plugins[pluginId].platforms);
+    expect((await run(patch, { layers: { platforms: { codex: unset } } })).exitCode).toBe(0);
+    expect((await fs.readJson(file)).platforms.codex).toEqual({ mode: 'local' });
+    expect((await fs.readJson(saved)).plugins[pluginId].platforms).toEqual(document.plugins[pluginId].platforms);
+  });
+
+  it('rejects invalid live settings as an update source without discarding the saved profile', async () => {
+    const { run, profile, file, home } = await fixture();
+    expect((await run(['plugin', 'config', 'patch', pluginId, '--value-stdin'], { set: { mode: 'valid' } })).exitCode).toBe(0);
+    const saved = path.join(home, 'config-profiles/default.json');
+    const before = await fs.readFile(saved);
+    const store = await fs.readJson(file);
+    store.common.mode = { privateKey: 'private' };
+    await fs.writeJson(file, store);
+    const result = await profile(['update', 'default', '--from', 'current', '--yes']);
+    expect(result).toMatchObject({ exitCode: 3, status: 'blocked' });
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(await fs.readFile(saved)).toEqual(before);
+  });
+
   it('materializes a virtual default, switches the whole workspace, and isolates broken state during recovery', async () => {
     const { run, profile, home, file } = await fixture();
     const dir = path.join(home, 'config-profiles');
@@ -190,6 +421,10 @@ describe('public configuration profiles', () => {
     expect(await profile(['list'])).toMatchObject({ exitCode: 0, data: { profiles: [
       { id: 'default', status: 'invalid' }, { id: 'healthy', status: 'matched' }, { id: 'mixed', status: 'invalid' },
     ] } });
+    const offline = await run(['plugin', 'config', 'get', pluginId, '--profile', 'mixed']);
+    expect(offline).toMatchObject({ exitCode: 0, data: { fields: expect.arrayContaining([
+      expect.objectContaining({ key: 'mode', effectiveValue: 'saved' }),
+    ]) } });
     expect((await saveMode('second/extra')).exitCode).not.toBe(0);
     for (const [args, patch, expected] of [
       [['set', pluginId, 'mode', '--value-json', '"new"'], undefined, 'new'],
@@ -755,11 +990,13 @@ it('synchronizes only the written plugin and blocks invalid sources before overw
     await fs.writeFile(other, bytes);
     const before = await fs.readFile(active);
     for (const args of [['update', 'default', '--from', 'other', '--yes'], ['diff', 'default', '--from', 'other'],
-      ['copy', 'other', 'bad', '--name', 'Bad'], ['delete', 'other', '--yes']]) {
+      ['copy', 'other', 'bad', '--name', 'Bad'], ['apply', 'other', '--yes']]) {
       expect(await profile(args)).toMatchObject({ exitCode: 3, diagnostics: [{ code: 'profileVersionUnsupported' }] });
     }
     expect(await fs.readFile(other, 'utf8')).toBe(bytes);
     expect(await fs.readFile(active)).toEqual(before);
+    expect(await profile(['delete', 'other', '--yes'])).toMatchObject({ exitCode: 0, data: { deleted: true } });
+    expect(await fs.pathExists(other)).toBe(false);
   }
   const set = ['plugin', 'config', 'set', pluginId, 'mode', '--value-json', '"live"'];
   for (const clear of [['unset', pluginId, 'mode'], ['reset', pluginId, '--yes'], ['purge', pluginId, '--yes']]) {

@@ -226,7 +226,7 @@ CLI 的动态建议只读当前来源、配置层（layer）及非敏感配置�
 ### 4.3 配置变更命令行为与显式恢复（Set / Unset / Reset）
 
 - **`aw plugin config set`**：使用编译后的字段定义校验输入，通过 schema 与引用预检后原子提交。
-- **`aw plugin config unset`**：可删除用户文档当前配置层中存在的 stale key，并在回执中标记，不伪造 effective 配置变化，也不触发无关 apply。
+- **`aw plugin config unset` 与 `patch` 清除旧键**：`unset` 与多层/单层 `patch --value-stdin` 的 `unset` 均可删除用户文档当前配置层中确实存在的 stale key（`set` 仍严格限于现行编译 schema 字段），仅清除旧键时不触发刷新，指定 `--apply` 时回执返回 `apply.state: skipped`、`apply.reason: noEffectiveConfigChange`；保存成功后同步更新当前激活方案并剔除已删旧键。
 - **`aw plugin config reset`（显式恢复语义）**：
   - 清除当前 common 或指定平台覆盖，并报告可能失效的引用。CLI 带 `--apply` 时由同一份确认计划披露配置删除和刷新影响。配置删除前，在当前写锁内核验候选配置与命令包证据。
   - 损坏用户文档仍可通过 schema-independent 恢复处理：
@@ -242,14 +242,21 @@ CLI 的动态建议只读当前来源、配置层（layer）及非敏感配置�
 
 - **存储边界与所有权**：方案文档持久化在 `<AW_HOME>/config-profiles/<id>.json`（`schemaVersion: 2`，每层仅保存 `set` 非敏感字段，无 `unset`，POSIX `0600` 同目录独占临时文件原子 `rename`），当前激活方案指针持久化在 `<AW_HOME>/config-profiles/_state.json`（`schemaVersion: 1`，`{ schemaVersion: 1, activeProfileId }`）。两者唯一写者均为 `packages/cli/src/utils/plugin-config-profiles.ts`（须持 `AwHomeMutationToken`，共用单一 `AW_HOME` 写锁，绝不新增第二把锁；`$AW_HOME/ui-state.json` 严禁保存 `activeProfileId`）。因合法方案 ID 禁止前导 `_`，`_state.json` 物理上永不与 `<id>.json` 碰撞。
 - **虚拟 `default` 与原子物化**：全新环境或磁盘尚无 `_state.json` 与 `default.json` 时，只读查询（`list`/`show default`/`diff`）零写盘、零写锁派生激活的虚拟 `default` 方案（`active: true`、`isDefault: true`、`isImplicitDefault: true`，快照与当前本机有效非敏感 Store v6 一致）；首次执行配置写或方案写时，在单一 `AW_HOME` 写锁内原子物化 `default.json` 与 `_state.json`（`activeProfileId: "default"`）。
-- **边界解析、删除保护与损坏隔离**：
-  - 方案 ID 匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`，拒绝 Windows 保留设备名，并在扫描目录时阻断仅 ASCII 大小写不同的碰撞。读取磁盘文件拒绝符号链接、非普通文件、旧版 v1 或未知高版本（`schemaVersion !== 2`）、文件名与 `doc.id` 不一致及原型污染键，fail-closed 只读报错且绝不静默覆写或删除原文件。
-  - 每个插件条目记录与 Store v6 同构的强来源身份绑定 `binding: { kind: 'source', sourceIdentity }`；Active Catalog 缺失、来源重绑失配、插件下架或字段与当前编译 Schema 冲突时该方案报 `invalid`。敏感字段（`sensitive: true`）严禁写入任何方案文件，捕获与自动同步均剥离敏感键，磁盘或输入含敏感字段一律 fail-fast 拒绝（`profileSensitiveFieldDenied`）。
-  - `default` 方案（`profileDefaultProtected`）与当前正在激活的方案（`profileActiveProtected`）均永久禁止删除。
+- **边界解析、结构化分析、删除保护与损坏恢复**：
+  - 方案 ID 匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`，拒绝 Windows 保留设备名，并在扫描目录时阻断仅 ASCII 大小写不同的碰撞。读取磁盘文件在边界统一解析为 `LoadedProfileState`（`valid | absent | corrupted | unsupported-version`），经 `assertSafeFileMutationPath` 拒绝符号链接、非普通文件、文件名与 `doc.id` 不一致及原型污染键；只读查询、`apply` 与普通 `save` 对损坏或版本不受支持文件保持 fail-closed 且绝不静默覆写。
+  - 每个插件条目记录与 Store v6 同构的强来源身份绑定 `binding: { kind: 'source', sourceIdentity }`，由单一分析器（`plugin-config-profile-analysis.ts` + `plugin-config-profiles.ts`）产出 11 类结构化 `issues[]`：
+    - 非阻断 `obsolete`（`prunable: true`：`unknownField`、`pluginNotConfigurable`、`platformOnlyInCommon`、`unknownLayer`）与 `inactive`（`prunable: false`：`layerDisabled`，当插件 manifest 可解析时仍检查敏感键）：仅含这两类问题时方案按有效字段报 `matched` 或 `drifted`（不报 `invalid`），`apply` 跳过过时项与停用层并正常对齐其余有效设置，**绝不静默改写 `<id>.json`**；`copy` 自动滤除 `obsolete` 并保留 `layerDisabled`。
+    - 阻断 `blocking`（可清理：`invalidValue`、`invalidReference`、`pluginUnavailable`、`sensitiveField`；需恢复来源不可自动清理：`sourceMissing`、`sourceIdentityMismatch`）：阻断直接 `apply` 与 `copy`，`show` 与摘要返回精确 `issues[]`、`obsoleteCount`、`blockingIssueCount`、`inactiveLayerCount`、`prunableIssueCount`、`canEdit` 与 `canRebuildFromCurrent`。
+  - **脱敏红线**：所有未通过当前非敏感 schema 校验的字段、失效值、失效引用、敏感键、下架/源缺失插件及停用层值在公开文档、差异、问题项与诊断中统一脱敏为 `[redacted]`，`reasonCode` 限定闭集校验码，绝不回显原始值或私有对象子键路径。捕获当前配置时，针对含跨插件引用的插件按本机 Store 复核引用，失效字段仅保留差异坐标。`common` 和不再支持的平台层按公共及所有平台分支检查敏感键。
+  - **自助清理、编辑与损坏恢复**：
+    - `aw config profile prune <id>` 通过 `buildPrunedProfileDocument` 仅移除 `prunable: true` 项，保留全部有效设置与 `layerDisabled` 层，清理 `sensitiveField` 绝不触动 Store v6 密钥；清理后复核现存必填项与跨插件 `valueRef`，复用 `applyPluginConfigBatch` 区分仅写方案文件（`fileOnly`）与激活方案 Store 变更刷新闭环。
+    - `withConfigProfileView` 容忍跨插件/同插件过时、阻断与 `[redacted]` 占位项仅投影已验证子集；`edit` 写盘严格拒绝残留 `obsolete`/`blocking` 与活跃层 `[redacted]`，但允许按原磁盘记录无损保留既有 `layerDisabled` 层（支持仅移除其中敏感键）。
+    - `update <id> --from <current|validProfile>` 允许覆盖结构完好但含过时或失效项的目标方案。文件损坏或版本不受支持时，`safeRegularFile` 仅表示路径与文件类型安全。只有安全的 `default.json` 支持显式确认的 `update default --from current --yes`，在写锁内经路径安全复核后原子重建有效 v2 文件。非默认损坏文件拒绝覆盖，符号链接、非普通文件或名称碰撞始终拒写。
+    - `default` 方案（`profileDefaultProtected`）与当前激活方案（`profileActiveProtected`）永久禁止删除；非默认且非激活的失效、含敏感字段或损坏普通文件经路径安全校验与 `--yes` 确认后允许原子删除 `<id>.json`。
   - 差异投影精确区分 `add` / `change` / `unset` / `unchanged`，覆盖方案对比当前 Store 以及 `--from <current|sourceId|profile:id>` 跨方案更新预检（HTTP `from: { profileId }` 经 `--from profile:<id>` 与实时 `current` 严格消歧）；对 `unset` 项复用有效配置解析投影真实回退状态（`validity`、`sourceLayer`、`value?`、`issues?`）。
 - **写配置自动同步与恢复隔离**：
-  - 常规插件配置写入（`plugin config set/unset/patch`）在写前先核对 `_state.json` 与当前激活方案可读有效（损坏/版本不兼容则 fail-closed 拒绝且不覆写坏文件），成功原子提交本机 Store v6 后在同一 `AW_HOME` 写锁内将受影响插件最新非敏感配置同步写回 `<activeProfileId>.json`（无剩余非敏感键时移除该插件条目）。
-  - `plugin config reset` 与 `plugin config purge` 恢复命令绝不被损坏或版本不兼容的方案/状态文件阻断：方案健康时同步更新，方案损坏时完成本机 Store 恢复/清除并附非阻塞 warning 诊断（`profileAutoSyncSkipped`），保留磁盘原坏文件不动。外部手改 Store 导致与当前激活方案偏离时，列表诚实标示 `drifted` 供显式对账。
+  - 常规插件配置写入（`plugin config set/unset/patch`）在写前先核对 `_state.json` 与当前激活方案可读有效（损坏/版本不兼容则 fail-closed 拒绝且不覆写坏文件），成功原子提交本机 Store v6 后在同一 `AW_HOME` 写锁内将受影响插件最新非敏感配置同步写回 `<activeProfileId>.json`（保留已有停用层，无剩余非敏感键时移除该插件条目）。
+  - `plugin config reset` 与 `plugin config purge` 恢复命令绝不被损坏或版本不兼容的方案/状态文件阻断：方案健康时同步更新，单层重置保留其他已停用层，整文件重置或清除移出该插件。方案损坏时完成本机 Store 恢复/清除并附非阻塞 warning 诊断（`profileAutoSyncSkipped`），保留磁盘原坏文件不动。外部手改 Store 导致与当前激活方案偏离时，列表诚实标示 `drifted` 供显式对账。
 - **写前双阶段门禁与批量提交（`plugin-config-batch-write.ts`）**：
   1. **Phase 1（无 ALS 基线校验）**：严格在无 ALS 覆盖状态下读取真实磁盘 `beforeStores`，按完整工作区并集语义合成跨插件多层联合终态 `afterStores`（写入目标方案全部非敏感键、清空当前 Store 中目标未设的非敏感键、完整保留全部 `sensitive: true` 密钥不变），执行全量 Schema、`platformOnly`、敏感字段及同源全量 `valueRef` 闭包校验。
   2. **Phase 2（多 Store ALS 恢复准备）**：经 `withProposedPluginConfigStores(afterStores)` 注入内存目标视图，对 Native、Generic、共享片段与共享命令包执行完整恢复准备，保留既有诊断优先级（`nativeToolSyncRequired` 优先于 `configApplyVersionMismatch` 与来源摘要漂移），冻结批量计划并经 `receipt-projection.ts` 投影公开 `previewTargets`、`previewCommandPackages`、`apply`（恢复 v3）与必填 `confirmation: Confirmation | null`。

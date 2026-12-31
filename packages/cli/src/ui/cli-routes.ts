@@ -1,7 +1,13 @@
 import path from 'node:path';
 
 import { isPlatformTarget, type PlatformTarget as CorePlatformTarget } from '@lesliechan721/aw-plugin-core';
-import { normalizeConfigProfileDocument, validateConfigProfileId } from '@lesliechan721/aw-plugin-core/manifest';
+import {
+  normalizeConfigProfileDocument,
+  validateConfigProfileId,
+  type ConfigProfileIssueItem as CoreConfigProfileIssueItem,
+  type ConfigProfileIssueKind as CoreConfigProfileIssueKind,
+  type ConfigProfileIssueSeverity as CoreConfigProfileIssueSeverity,
+} from '@lesliechan721/aw-plugin-core/manifest';
 
 import { createSafeNeutralCwd } from '../intent/scope-context.js';
 import { isRecoverableHostConfigSlot } from '../platforms/host-config-slots.js';
@@ -15,7 +21,7 @@ import { ApiError, check, only, record, type Fields } from './request.js';
 import type {
   CliReceipt, ConfigSuggestionsRequest, CliUpdateChannel, CliUpdateExecuteRequest, CliUpdatePreferencesData, CliUpdatePreferencesRequest,
   CommandPackageSyncData, ConfigProfileApplyData, ConfigProfileApplyRequest, ConfigProfileDeleteData,
-  ConfigProfileCopyData, ConfigProfileCopyRequest, ConfigProfileUpdateData, ConfigProfileUpdateRequest,
+  ConfigProfilePruneData, ConfigProfileCopyData, ConfigProfileCopyRequest, ConfigProfileUpdateData, ConfigProfileUpdateRequest,
   ConfigProfileEditData, ConfigProfileEditRequest, ConfigProfileListData, ConfigProfileSaveData, ConfigProfileSaveRequest,
   ConfigProfileShowData, ConfigProfileSuggestionsRequest, ConfigProfileViewRequest,
   ContextQuery, HostConfigRecoverRequest, HostConfigRevealFolderRequest, TargetRecoverConfigData,
@@ -28,6 +34,18 @@ import type {
 type AssertExact<A, B> = [A, B] extends [B, A] ? true : false;
 type Assert<T extends true> = T;
 export type PlatformTargetCheck = Assert<AssertExact<PlatformTarget, CorePlatformTarget>>;
+export type ProfileIssueSeverityCheck = Assert<AssertExact<
+  import('./ui-contract.js').ConfigProfileIssueSeverity,
+  CoreConfigProfileIssueSeverity
+>>;
+export type ProfileIssueKindCheck = Assert<AssertExact<
+  import('./ui-contract.js').ConfigProfileIssueKind,
+  CoreConfigProfileIssueKind
+>>;
+export type ProfileIssueItemCheck = Assert<AssertExact<
+  import('./ui-contract.js').ConfigProfileIssueItem,
+  CoreConfigProfileIssueItem
+>>;
 
 export type ProgressFrameCheck = Assert<AssertExact<OperationProgressFrame, import('../output/progress-jsonl.js').OperationProgressFrame>>;
 export type ProxyEndpointCheck = Assert<AssertExact<import('./ui-contract.js').RedactedProxyEndpointView,
@@ -75,6 +93,8 @@ const routes = [
   [/^GET \/api\/profiles\/([^/]+)$/u, 'profileShow', 'read'],
   [/^POST \/api\/profiles$/u, 'profileSave', 'write'],
   [/^POST \/api\/profiles\/([^/]+)\/copy$/u, 'profileCopy', 'write'],
+  [/^POST \/api\/profiles\/([^/]+)\/prune\/preview$/u, 'profilePrune', 'read'],
+  [/^POST \/api\/profiles\/([^/]+)\/prune$/u, 'profilePrune', 'write'],
   [/^POST \/api\/profiles\/([^/]+)\/update\/preview$/u, 'profileUpdate', 'read'],
   [/^POST \/api\/profiles\/([^/]+)\/update$/u, 'profileUpdate', 'write'],
   [/^PUT \/api\/profiles\/([^/]+)$/u, 'profileEdit', 'write'],
@@ -381,7 +401,7 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     if (body.draft === undefined) return run([...argv, '--profile', id]);
     return run([...argv, '--profile-draft-stdin'], documentInput(body, 'draft', id));
   }
-  if (action === 'profileApply' || action === 'profileUpdate' || action === 'packageSync') {
+  if (action === 'profileApply' || action === 'profilePrune' || action === 'profileUpdate' || action === 'packageSync') {
     if (action !== 'profileUpdate' && mutating) check(body.yes === true);
     const keys = [...contextKeys, 'yes'] satisfies (keyof ConfigProfileApplyRequest)[];
     if (action === 'packageSync') {
@@ -395,7 +415,7 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     if (update) allowed.push('from');
     only(body, allowed);
     check(!body.noApply || !(body.sync || body.applyOnly));
-    const argv = ['config', 'profile', update ? 'update' : 'apply', profileId(match[1])];
+    const argv = ['config', 'profile', update ? 'update' : action === 'profilePrune' ? 'prune' : 'apply', profileId(match[1])];
     if (update) {
       const { from } = body;
       if (from === 'current') argv.push('--from', 'current');
@@ -409,7 +429,7 @@ export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof mat
     if (!mutating) argv.push(...confirm);
     argv.push(...ctx, ...flags(body, 'noApply', 'sync', 'applyOnly'));
     if (mutating) argv.push(...confirm);
-    return operation<ConfigProfileApplyData | ConfigProfileUpdateData>(argv);
+    return operation<ConfigProfileApplyData | ConfigProfileUpdateData | ConfigProfilePruneData>(argv);
   }
   if (action === 'exclusion') {
     only(body, [...contextKeys, 'pluginId', 'target', 'action', 'yes'] satisfies (keyof TargetExclusionRequest)[]);

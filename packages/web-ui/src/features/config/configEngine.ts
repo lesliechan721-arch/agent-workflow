@@ -914,6 +914,10 @@ export function sanitizeValueForPatch(
   return value;
 }
 
+export function isRemovableStaleEntry(entry: ConfigFieldEntry | undefined): boolean {
+  return entry?.canSet === false && entry.canUnset === true;
+}
+
 /**
  * Determine whether a field currently has a stored value in the active selected layer.
  */
@@ -998,6 +1002,14 @@ export function buildConfigPatch(input: {
         set[key] = cleanDraft;
         dirtyKeys.push(key);
       }
+    }
+  }
+
+  // A removed setting can only be cleared, never recreated.
+  for (const key of [...unsetKeys].sort()) {
+    if (!Object.hasOwn(fields, key) && isRemovableStaleEntry(entriesByKey[key])) {
+      unset.push(key);
+      dirtyKeys.push(key);
     }
   }
 

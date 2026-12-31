@@ -1,7 +1,7 @@
 import { useMemo, type ReactElement } from 'react';
 
 import { Icon, iconForPlugin } from '../../components/Icons.tsx';
-import type { ConfigProfileDocumentDto, ConfigProfileLayer, Diagnostic, UiLocale } from '../../types.ts';
+import type { ConfigProfileDocumentDto, ConfigProfileIssueItem, ConfigProfileLayer, Diagnostic, UiLocale } from '../../types.ts';
 import { buildRailGroups, type AddLayerTarget, type ConfigurableLayers, type OtherLayerLocalError } from './profileEditorModel.ts';
 import {
   countDocumentManagedFields, countSnapshotFields, formatLayerLabel, getLayerSnapshot, splitPluginId, type RedactedFieldCoordinate,
@@ -10,13 +10,14 @@ import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import styles from './ProfilesView.module.css';
 
 export function ProfileEditorRail({
-  locale, saving, draftDoc, includedLayers, activeLayerKey, pluginDisplayNames,
+  locale, saving, draftDoc, issues, includedLayers, activeLayerKey, pluginDisplayNames,
   validateDiagnostics, unresolvedRedacted, otherLayerLocalErrors, activeHasErrors,
   collapsed, onCollapse, remaining, canOpenAddLayer, onSelectLayer, onRemoveLayer, onOpenAddLayer,
 }: {
   locale: UiLocale;
   saving: boolean;
   draftDoc: ConfigProfileDocumentDto;
+  issues: readonly ConfigProfileIssueItem[];
   includedLayers: readonly string[];
   activeLayerKey: string | null;
   pluginDisplayNames: ReadonlyMap<string, string>;
@@ -52,9 +53,12 @@ export function ProfileEditorRail({
           const addLabel = full ? `${displayName} · ${pm.editorRailAllAdded}`
             : formatProfileMessage(pm.editorAddAgent, { plugin: displayName });
           const pluginError = validateDiagnostics.some(d => d.subject?.pluginId === pluginId);
+          const problems = issues.filter(i => i.pluginId === pluginId);
           const rows = layers.map(({ layer, key }) => ({
             layer, key, isActive: activeLayerKey === key,
-            hasError: pluginError || (activeLayerKey === key && activeHasErrors)
+            disabled: problems.some(i => i.layer === layer && i.kind === 'layerDisabled'),
+            hasError: problems.some(i => i.severity !== 'inactive' && (!i.layer || i.layer === layer))
+              || pluginError || (activeLayerKey === key && activeHasErrors)
               || unresolvedRedacted.some(r => r.pluginId === pluginId && r.layer === layer)
               || otherLayerLocalErrors.some(e => e.layerKey === key),
           }));
@@ -76,7 +80,7 @@ export function ProfileEditorRail({
                 </button>
               </div>
               {!folded && <div className={styles.layerTree}>
-                {rows.map(({ layer, key, isActive, hasError }) => {
+                {rows.map(({ layer, key, isActive, hasError, disabled }) => {
                   const layerLabel = formatLayerLabel(layer, locale);
                   const managedInLayer = countSnapshotFields(getLayerSnapshot(draftDoc, pluginId, layer));
                   return (
@@ -86,10 +90,10 @@ export function ProfileEditorRail({
                     >
                       <button
                         type="button"
-                        className={styles.railLayerBtn}
+                        className={styles.railLayerBtn} data-disabled={disabled}
                         disabled={saving}
                         aria-current={isActive ? 'true' : undefined}
-                        aria-label={`${displayName} · ${layerLabel}`}
+                        aria-label={`${displayName} · ${layerLabel}${disabled ? ' · ' + pm.disabled : ''}`}
                         title={layerLabel}
                         onClick={() => onSelectLayer(key)}
                       >
@@ -98,7 +102,7 @@ export function ProfileEditorRail({
                           <span className={styles.railLayerName}>{layer === 'common' ? <strong>{layerLabel}</strong> : layerLabel}</span>
                           {hasError && errorDot}
                         </span>
-                        <span className={`${styles.railLayerCount} tabular`}>{managedInLayer}</span>
+                        <span className={`${styles.railLayerCount} tabular`}>{disabled ? pm.disabled : managedInLayer}</span>
                       </button>
                       <button
                         type="button"

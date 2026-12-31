@@ -43,6 +43,8 @@ const effects = {
   deletePluginConfig: copy('删除插件设置', '选定的本机设置将被永久清除。', 'Delete plugin settings', 'Selected local settings will be permanently deleted.'),
   configPurge: copy('清理残留配置', '此插件保留的本机设置和密钥将永久删除。', 'Delete retained settings', 'Retained settings and access keys for this plugin will be permanently deleted.'),
   replaceConfigProfile: copy('替换方案设置', '请核对目标方案和差异，确认后原设置将被替换。', 'Replace profile settings', 'Check the target profile and changes before replacing its settings.'),
+  pruneConfigProfile: copy('清理配置方案中的失效项', '仅移除预览列出的失效项，保留其他设置和已停用 Agent 的设置。',
+    'Clean up a config profile', 'Remove only the invalid entries listed in the preview. Keep other settings, including those for disabled Agents.'),
   deleteConfigProfile: copy('删除配置方案', '删除此方案，保留当前生效的设置。', 'Delete a config profile', 'Delete the profile and keep the current settings.'),
   upgradePlugin: copy('升级插件', '按启用的插件源版本更新已安装文件。', 'Upgrade plugin', 'Update installed files to the version in the enabled source.'),
   upgradeCommandPackage: copy('升级共享命令包', '依赖它的项目将一起使用新版本。', 'Upgrade shared command package', 'Dependent projects will also use the new version.'),
@@ -397,10 +399,4 @@ export function humanizeDiagnostic({ code, detail }: Pick<Diagnostic, 'code' | '
     ? m.errorLine.replace('{line}', String(line)) + (column && Number.isSafeInteger(column) && column > 0
       ? m.errorColumn.replace('{column}', String(column)) : '') : undefined;
   return { title: text.title, description: [path, location, reason, policyReason ?? text.description].filter(Boolean).join(' · ') };
-}
-
-export function isAdditionalRisk(effect: ConfirmationEffect, disclosed: readonly string[] = []): boolean {
-  if (effect.impact === 'unknown') return true;
-  if (disclosed.includes(effect.code)) return false;
-  return effect.impact !== 'selected-scope' || effect.code !== 'removeOwnedOutput';
 }

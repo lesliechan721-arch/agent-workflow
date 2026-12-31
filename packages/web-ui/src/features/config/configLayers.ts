@@ -1,6 +1,6 @@
 import { TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type { MultiLayerConfigPatchPayload, UiLocale } from '../../types.ts';
-import { buildConfigPatch, isStoredInCurrentLayer, validateDraftFields } from './configEngine.ts';
+import { buildConfigPatch, isRemovableStaleEntry, isStoredInCurrentLayer, validateDraftFields } from './configEngine.ts';
 import { clearRecordPrefix, collectActiveKvPaths, pruneRecordToActivePaths } from './ConfigFormBody.tsx';
 import { MASK, redact } from './structuredDiff.ts';
 import { getConfigMessages } from './configMessages.ts';
@@ -35,6 +35,11 @@ export function clearRows(draft: LayerDraft, prefix: string): LayerDraft {
 
 export function editField(data: LayerData, draft: LayerDraft, key: string, value: unknown, source: 'form' | 'json' = 'form'): LayerDraft {
   const unset = new Set(draft.unset);
+  if (!Object.hasOwn(data.fields, key)) {
+    if (value == null && isRemovableStaleEntry(data.entries[key])) unset.add(key);
+    else unset.delete(key);
+    return { ...draft, unset };
+  }
   const jsonKeys = new Set(draft.jsonKeys);
   if (value != null && source === 'json') jsonKeys.add(key);
   else jsonKeys.delete(key);
@@ -57,6 +62,8 @@ type Patch = ReturnType<typeof buildConfigPatch>;
 export function projectLayer(data: LayerData, draft: LayerDraft, locale: UiLocale, identity: RowIdentityRegistry, shared?: Patch) {
   const { fields, entries, id } = data;
   const m = getConfigMessages(locale);
+  const staleKeys = Object.entries(entries).filter(([key, entry]) => !Object.hasOwn(fields, key) && isRemovableStaleEntry(entry))
+    .map(([key]) => key).sort();
   const baseline: ConfigObject = {};
   const original: ConfigObject = {};
   const fallbacks: Record<string, ConfigFieldEntry['fallback']> = {};
@@ -86,6 +93,7 @@ export function projectLayer(data: LayerData, draft: LayerDraft, locale: UiLocal
   }
   const values = { ...baseline, ...draft.edits };
   for (const key of draft.unset) {
+    if (!Object.hasOwn(fields, key)) continue;
     const fallback = fallbacks[key];
     values[key] = fallback ? fallback.effectiveValue : fields[key]?.default;
   }
@@ -99,6 +107,9 @@ export function projectLayer(data: LayerData, draft: LayerDraft, locale: UiLocal
     const configured = mode === 'clear' || inherited ? fallbacks[key]?.effectiveValue != null : original[key] === MASK;
     if (mode === 'set' || configured) jsonValues[key] = MASK;
   }
+  for (const key of staleKeys) {
+    if (!draft.unset.has(key)) jsonValues[key] = MASK;
+  }
   const paths = collectActiveKvPaths(fields, values, id === 'all', identity);
   const errors = pruneRecordToActivePaths(draft.errors, paths);
   const rows = pruneRecordToActivePaths(draft.rows, paths);
@@ -110,7 +121,7 @@ export function projectLayer(data: LayerData, draft: LayerDraft, locale: UiLocal
     dirty.add(path.split('.')[0]);
     validation[path] = kind === 'duplicateKey' ? m.errDuplicateKvKey : m.errBlankKvKey;
   }
-  return { ...data, title: layerTitle(id, locale), original, baseline, fallbacks, stored, patch, dirty,
+  return { ...data, staleKeys, title: layerTitle(id, locale), original, baseline, fallbacks, stored, patch, dirty,
     validation, values, jsonValues, draft: { ...draft, rows, errors } };
 }
 

@@ -153,6 +153,21 @@ it('uses native folder selection, keeps a cancelled value, reports conflicts and
   expect(screen.getByRole('textbox')).toBe(path);
 });
 
+it('requires a click at L0 even for a selected-scope cleanup with required false', async () => {
+  const executeLifecycle = vi.fn(async () => receipt(safe));
+  const effects = [{ code: 'removeOwnedOutput', message: 'Clean up', impact: 'selected-scope' as const }];
+  const previewLifecycle = async () => receipt({ confirmation: { ...safe.confirmation, effects } });
+  render(<OperationProgressModal operation={{
+    kind: 'lifecycle', title: '测试', summary: 'Demo', level: 'L0',
+    request: { action: 'sync', plugins: ['origin/demo'] },
+  }} pluginDisplayNames={undefined} locale="zh-CN" apiClient={{ ...shell(), executeLifecycle, previewLifecycle }}
+    onClose={vi.fn()} onRetryTargets={vi.fn()} onCompleted={vi.fn()} />);
+  await act(async () => {});
+  expect(executeLifecycle).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('button', { name: '确认执行' }));
+  await waitFor(() => expect(executeLifecycle).toHaveBeenCalledTimes(1));
+});
+
 it.each(['L0', 'L1', 'L2'] as const)('runs %s with translated preflight and live Agent progress', async level => {
   const effects = level === 'L1' ? [permissionEffect] : [];
   const hold = deferred<void>();
@@ -214,6 +229,23 @@ it('streams split UTF-8 lines, forwards multiple layers, and distinguishes error
   await expect(client.executeLifecycle({ action: 'sync' })).rejects.toMatchObject({ code: 'writeInProgress' });
   await expect(client.executeLifecycle({ action: 'sync' })).rejects.toMatchObject({ code: 'streamDisconnected' });
   await expect(client.executeLifecycle({ action: 'sync' })).rejects.toMatchObject({ code: 'streamDisconnected' });
+});
+
+it('folds shared updates below startup plugin selection without an alert', async () => {
+  const client = shell();
+  client.getPlugins.mockResolvedValue(overview(true));
+  client.checkSource.mockImplementation(async () => remote('a'));
+  const effects = [{ code: 'replaceSharedOutput', message: 'Replace', impact: 'shared' as const }];
+  const previewLifecycle = async () => receipt({ confirmation: { required: true, provided: false, effects } });
+  render(<App initialToken="token" apiClient={{ ...client, previewLifecycle }} />);
+  const modal = within(await screen.findByRole('dialog', { name: '更新与异常提醒' }));
+  const plugin = await modal.findByRole('checkbox', { name: /Demo Plugin/ });
+  expect(modal.queryByRole('alert')).toBeNull();
+  const toggle = modal.getByRole('button', { name: /常规变更影响.*1/, expanded: false });
+  expect(plugin.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(modal.queryByText('替换共享文件')).toBeNull();
+  fireEvent.click(toggle);
+  expect(modal.getByText('替换共享文件')).toBeTruthy();
 });
 
 it('shows the plugin display name in startup preview effects', async () => {

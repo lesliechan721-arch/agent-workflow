@@ -593,10 +593,13 @@ it('renders downstream plugin display names from full summaries in the config sa
   fireEvent.click(screen.getByRole('button', { name: '保存并生效' }));
 
   const dialog = within(await screen.findByRole('dialog'));
-  expect(await dialog.findByText(/Dev Workflow · Codex · 全局 · Decision Kit, team\/unlisted/)).toBeTruthy();
-  const risk = within(dialog.getByRole('alert'));
-  expect(risk.getByText(/Decision Kit · Codex · 全局/)).toBeTruthy();
-  expect(risk.queryByText(/team\/child/)).toBeNull();
+  const toggle = await dialog.findByRole('button', { name: /常规变更影响.*2/, expanded: false });
+  expect(dialog.queryByRole('alert')).toBeNull();
+  fireEvent.click(toggle);
+  const impacts = within(toggle.closest('section')!);
+  expect(impacts.getByText(/Dev Workflow · Codex · 全局 · Decision Kit, team\/unlisted/)).toBeTruthy();
+  expect(impacts.getByText(/Decision Kit · Codex · 全局/)).toBeTruthy();
+  expect(impacts.queryByText(/team\/child/)).toBeNull();
 });
 
 

@@ -1,4 +1,4 @@
-import { humanizeDiagnostic, humanizeEffect, isAdditionalRisk } from '../src/i18n/humanizeEffects.ts';
+import { humanizeDiagnostic, humanizeEffect } from '../src/i18n/humanizeEffects.ts';
 import architecture from '../../../docs/maintainers/architecture/web-ui.md?raw';
 import { describe, expect, it } from 'vitest';
 
@@ -250,7 +250,7 @@ describe('bilingual dictionary and terminology discipline', () => {
 
   it('explains risky effects and common errors in both languages without echoing raw messages', () => {
     const violations: string[] = [];
-    for (const code of ['changeHostPermissions', 'replaceSharedOutput', 'changeCommandRoutes', 'changeNativeTools', 'configPurge', 'removeOwnedOutput', 'deletePluginConfig', 'changeRelatedProjectPermissions', 'writePluginConfig', 'refreshTarget', 'updateCli']) {
+    for (const code of ['changeHostPermissions', 'replaceSharedOutput', 'changeCommandRoutes', 'changeNativeTools', 'configPurge', 'removeOwnedOutput', 'deletePluginConfig', 'changeRelatedProjectPermissions', 'writePluginConfig', 'refreshTarget', 'updateCli', 'pruneConfigProfile']) {
       const item = { code, impact: 'shared' as const, message: 'RAW' };
       const [zh, en] = LOCALES.map(locale => humanizeEffect(item, locale));
       expect(zh.title).not.toBe('还有其他变更');
@@ -276,14 +276,13 @@ describe('bilingual dictionary and terminology discipline', () => {
     expect(violations).toEqual([]);
   });
 
-  it('flags Pi project trust as an additional risk and explains what Pi can load', () => {
+  it('explains Pi project trust and what Pi can load', () => {
     const effect = {
       code: 'trustHostProject',
       impact: 'selected-scope',
       subject: { target: 'pi', scope: 'project' },
       message: 'Trust project /private/demo in Pi (/private/trust.json).',
     } as const;
-    expect(isAdditionalRisk(effect)).toBe(true);
     const [zh, en] = LOCALES.map(locale => humanizeEffect(effect, locale));
     expect(zh).toEqual({
       title: '信任当前项目',

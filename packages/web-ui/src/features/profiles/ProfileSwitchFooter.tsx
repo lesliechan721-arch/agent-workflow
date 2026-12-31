@@ -11,6 +11,7 @@ interface FooterProps extends Pick<ProfileSwitchModalProps, 'locale' | 'operatio
   phase: SwitchModalPhase;
   lastApplyMode: ProfileApplyMode;
   sourceInvalid: boolean;
+  emptyPrune?: boolean;
   onPreview: () => void;
   onApply: (mode: ProfileApplyMode) => void;
   onPreviewUpgrade: () => void;
@@ -21,7 +22,7 @@ interface FooterProps extends Pick<ProfileSwitchModalProps, 'locale' | 'operatio
 }
 
 export function ProfileSwitchFooter({
-  locale, operation, phase, lastApplyMode, sourceInvalid, onClose, onPreview, onApply,
+  locale, operation, phase, lastApplyMode, sourceInvalid, emptyPrune, onClose, onPreview, onApply,
   onPreviewUpgrade, onConfirmUpgrade, onBack, onRetryDeliveries, onRefreshCheck,
 }: FooterProps): ReactElement {
   const pm = getProfileMessages(locale);
@@ -41,6 +42,10 @@ export function ProfileSwitchFooter({
     case 'preview-error':
     case 'preview-blocked':
     case 'done-error':
+      if (operation?.kind === 'prune' && phase === 'preview-blocked') return <>
+        {close}
+        <button type="button" className="btn btn-primary" onClick={operation.onEdit}>{pm.actionEdit}</button>
+      </>;
       return <>
         {close}
         <button type="button" className="btn btn-primary" onClick={onPreview}>{pm.retryLoad}</button>
@@ -64,15 +69,17 @@ export function ProfileSwitchFooter({
         </button>
       </>;
     case 'ready':
+      if (emptyPrune) return close;
       return <>
         {cancel}
-        {operation?.kind !== 'update' && (
+        {(!operation || operation.kind === 'edit') && (
           <button type="button" className="btn btn-soft" onClick={() => onApply('save-only')}>
             {pm.btnSaveOnly}
           </button>
         )}
         <button type="button" className="btn btn-primary" disabled={sourceInvalid} onClick={() => onApply('apply')}>
-          {operation?.kind === 'update' ? pm.updateConfirmBtn
+          {operation?.kind === 'prune' ? pm.confirmPrune : operation?.kind === 'rebuild' ? pm.confirmRebuild
+            : operation?.kind === 'update' ? pm.updateConfirmBtn
             : operation?.kind === 'edit' ? pm.confirmEdit : pm.btnConfirmSwitch}
         </button>
       </>;
@@ -97,6 +104,10 @@ export function ProfileSwitchFooter({
       </>;
     case 'done-write-failed':
     case 'done-half-write':
+      if (operation?.kind === 'prune' || operation?.kind === 'rebuild') return <>
+        {close}
+        <button type="button" className="btn btn-primary" onClick={onPreview}>{gm.refreshCheck}</button>
+      </>;
       return <>
         {close}
         <button type="button" className="btn btn-primary" onClick={() => onApply(saveOnly ? 'save-only' : 'apply')}>
@@ -107,10 +118,10 @@ export function ProfileSwitchFooter({
     case 'refreshing':
       return <>
         <button type="button" className="btn btn-quiet" disabled={isBusy} onClick={onClose}>{pm.close}</button>
-        <button type="button" className="btn btn-amber-soft" disabled={isBusy}
+        {operation?.kind !== 'prune' && <button type="button" className="btn btn-amber-soft" disabled={isBusy}
           onClick={() => onApply(saveOnly ? 'save-only' : 'apply-only')}>
           {saveOnly ? pm.btnRetrySaveOnly : pm.btnRetryApply}
-        </button>
+        </button>}
         <button type="button" className="btn btn-primary" disabled={isBusy} onClick={onRefreshCheck}>
           {isBusy ? <>{spinner}<span>{pm.btnRefreshingCheck}</span></> : gm.refreshCheck}
         </button>

@@ -217,6 +217,9 @@ function mutationView(result: Parameters<ViewProjector>[0], data: MutationData, 
 }
 
 interface ProfileData extends Partial<ConfigProfileInspection> {
+  removedIssues?: ConfigProfileInspection['issues'];
+  remainingBlockingIssues?: ConfigProfileInspection['issues'];
+  preservedInactiveLayers?: Array<{ pluginId: string; layer: string }>;
   profiles?: Omit<ConfigProfileInspection, 'diffs' | 'document'>[];
   profileId?: string;
   activeProfileId?: string;
@@ -242,10 +245,19 @@ function profileView(data: ProfileData, options: RenderOptions): ResultDocument 
   if (data.configWrite) summary.push({ label: 'Config write', value: data.configWrite });
   if (data.invalidReason) sections.push({ blocks: [{ kind: 'note', tone: 'warning', text: data.invalidReason }] });
   if (data.profiles) sections.push({ title: 'Profiles', blocks: [{ kind: 'table',
-    columns: [{ key: 'id' }, { key: 'name' }, { key: 'status' }, { key: 'differences' }],
-    rows: data.profiles.map(({ id, name, status, changedFieldCount }) => ({ id, name, status, differences: String(changedFieldCount) })),
+    columns: [{ key: 'id' }, { key: 'name' }, { key: 'status' }, { key: 'differences' },
+      { key: 'obsolete' }, { key: 'blocking' }, { key: 'inactive' }],
+    rows: data.profiles.map(p => ({ id: p.id, name: p.name, status: p.status, differences: String(p.changedFieldCount),
+      obsolete: String(p.obsoleteCount), blocking: String(p.blockingIssueCount), inactive: String(p.inactiveLayerCount) })),
     emptyText: 'No profiles saved. Use aw config profile save <id> --name <name>.',
   }] });
+  for (const [title, issues] of [['Issues', data.issues], ['Prune', data.removedIssues],
+    ['Remaining issues', data.remainingBlockingIssues]] as const) {
+    if (issues?.length) sections.push({ title, blocks: [{ kind: 'list', items: issues.map(issue => ({
+      marker: '•', text: [issue.pluginId, issue.layer, issue.fieldKey].filter(Boolean).join(' / ') + '  ' +
+        [issue.kind, issue.reasonCode].filter(Boolean).join(' '),
+    })) }] });
+  }
   if (data.diffs) sections.push({ title: 'Fields', blocks: [{ kind: 'list', items: data.diffs.map((diff) => {
     const fallback = diff.effectiveAfterUnset;
     const value = fallback ? `${fallback.sourceLayer} (${fallback.validity}) ${displayValue(fallback.value)}` : displayValue(diff.targetValue);
@@ -254,6 +266,7 @@ function profileView(data: ProfileData, options: RenderOptions): ResultDocument 
   const items = [
     ...data.previewTargets?.map(({ pluginId, target, scope, action }) => `${pluginId} / ${target} / ${scope}  ${action}`) ?? [],
     ...data.previewCommandPackages?.map(({ selector, action }) => `${selector}  ${action}`) ?? [],
+    ...data.preservedInactiveLayers?.map(({ pluginId, layer }) => `${pluginId} / ${layer}  kept (inactive)`) ?? [],
     ...data.excludedSensitiveFields?.map(({ pluginId, layer, fieldKey }) => `${pluginId} / ${layer} / ${fieldKey}  excluded (sensitive)`) ?? [],
   ];
   if (items.length) sections.push({ blocks: [{ kind: 'list', items: items.map((text) => ({ marker: '•', text })) }] });

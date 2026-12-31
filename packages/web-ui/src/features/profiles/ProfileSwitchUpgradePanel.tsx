@@ -157,58 +157,56 @@ export function ProfileSwitchUpgradePanel({
         </div>
       </div>
 
-      {upgradePlan && upgradePlan.effects.length > 0 ? (
-        <EffectReview locale={locale} effects={upgradePlan.effects} pluginDisplayNames={pluginDisplayNames}
-          disclosed={['upgradePlugin', 'upgradeCommandPackage']} />
-      ) : null}
+      <EffectReview locale={locale} effects={upgradePlan?.effects ?? []} pluginDisplayNames={pluginDisplayNames}
+        disclosed={['upgradePlugin', 'upgradeCommandPackage']}>
+        {upgradePlan && upgradePlan.pluginIds.length > 0 ? (
+          <>
+            <div className={styles.modalSectionHead}>
+              <span className={styles.modalSectionTitle}>{pm.switchUpgradeConfirmPluginsTitle}</span>
+              <span className={`${styles.modalSectionMeta} tabular`}>
+                {upgradePlan.pluginIds.length}
+              </span>
+            </div>
+            <div className={styles.modalStatusList}>
+              {upgradePlan.pluginIds.map((pid) => (
+                <div key={pid} className={styles.modalStatusRow}>
+                  <div className={styles.modalStatusLeft}>
+                    <span className={styles.modalStatusName}>
+                      {pluginDisplayNames.get(pid) ?? pid}
+                    </span>
+                  </div>
+                  <div className={styles.modalStatusRight}>
+                    <ProfileStatusBadge state="pending" locale={locale} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        ) : null}
 
-      {upgradePlan && upgradePlan.pluginIds.length > 0 ? (
-        <>
-          <div className={styles.modalSectionHead}>
-            <span className={styles.modalSectionTitle}>{pm.switchUpgradeConfirmPluginsTitle}</span>
-            <span className={`${styles.modalSectionMeta} tabular`}>
-              {upgradePlan.pluginIds.length}
-            </span>
-          </div>
-          <div className={styles.modalStatusList}>
-            {upgradePlan.pluginIds.map((pid) => (
-              <div key={pid} className={styles.modalStatusRow}>
-                <div className={styles.modalStatusLeft}>
-                  <span className={styles.modalStatusName}>
-                    {pluginDisplayNames.get(pid) ?? pid}
-                  </span>
+        {upgradePlan && upgradePlan.standaloneCommands.length > 0 ? (
+          <>
+            <div className={styles.modalSectionHead}>
+              <span className={styles.modalSectionTitle}>{pm.switchUpgradeConfirmCommandsTitle}</span>
+              <span className={`${styles.modalSectionMeta} tabular`}>
+                {upgradePlan.standaloneCommands.length}
+              </span>
+            </div>
+            <div className={styles.modalStatusList}>
+              {upgradePlan.standaloneCommands.map((cmd) => (
+                <div key={cmd.selector} className={styles.modalStatusRow}>
+                  <div className={styles.modalStatusLeft}>
+                    <span className={styles.modalStatusName}>{cmd.selector}</span>
+                  </div>
+                  <div className={styles.modalStatusRight}>
+                    <ProfileStatusBadge state="pending" locale={locale} />
+                  </div>
                 </div>
-                <div className={styles.modalStatusRight}>
-                  <ProfileStatusBadge state="pending" locale={locale} />
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      ) : null}
-
-      {upgradePlan && upgradePlan.standaloneCommands.length > 0 ? (
-        <>
-          <div className={styles.modalSectionHead}>
-            <span className={styles.modalSectionTitle}>{pm.switchUpgradeConfirmCommandsTitle}</span>
-            <span className={`${styles.modalSectionMeta} tabular`}>
-              {upgradePlan.standaloneCommands.length}
-            </span>
-          </div>
-          <div className={styles.modalStatusList}>
-            {upgradePlan.standaloneCommands.map((cmd) => (
-              <div key={cmd.selector} className={styles.modalStatusRow}>
-                <div className={styles.modalStatusLeft}>
-                  <span className={styles.modalStatusName}>{cmd.selector}</span>
-                </div>
-                <div className={styles.modalStatusRight}>
-                  <ProfileStatusBadge state="pending" locale={locale} />
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      ) : null}
+              ))}
+            </div>
+          </>
+        ) : null}
+      </EffectReview>
     </>
   );
 }

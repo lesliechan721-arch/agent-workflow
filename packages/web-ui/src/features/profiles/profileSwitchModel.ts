@@ -22,6 +22,7 @@ export interface ProfileSwitchCompletionNotice {
   profileId: string;
   profileName: string;
   mode?: ProfileApplyMode;
+  prune?: boolean;
 }
 
 export interface AgentLiveState {

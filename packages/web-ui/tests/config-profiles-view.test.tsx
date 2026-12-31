@@ -4,10 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient, type ApiClient } from '../src/api/apiClient.ts';
 import { App } from '../src/App.tsx';
 import { ProfileSwitchFooter } from '../src/features/profiles/ProfileSwitchFooter.tsx';
+import { omitDraftIssues } from '../src/features/profiles/profileEditorModel.ts';
 import { getMessages } from '../src/i18n/messages.ts';
 import type {
   CliReceipt,
   ConfigProfileApplyData,
+  ConfigProfileIssueItem,
+  ConfigProfilePruneData,
   OperationProgressFrame,
   OperationStreamFrame,
   ConfigProfileDocumentDto,
@@ -16,6 +19,14 @@ import type {
   ConfigProfileShowData,
   ConfigProfileSummaryDto,
 } from '../src/types.ts';
+
+function checkImpactOrder(dialog: HTMLElement, title: string) {
+  const warning = within(dialog).getByText('额外影响提示');
+  const main = within(dialog).getByText(title);
+  const routine = within(dialog).getByRole('button', { name: /常规变更影响/, expanded: false });
+  expect(warning.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(main.compareDocumentPosition(routine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+}
 
 function okReceipt<T extends object>(command: string, data: T): CliReceipt<T> {
   return {
@@ -51,6 +62,10 @@ function makeNdjsonResponse(frames: OperationStreamFrame<ConfigProfileApplyData>
   });
 }
 
+const profileIssueDefaults = {
+  obsoleteCount: 0, blockingIssueCount: 0, inactiveLayerCount: 0, prunableIssueCount: 0, canEdit: true,
+};
+
 function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unknown>> = {}) {
   const summaries: ConfigProfileSummaryDto[] = [
     {
@@ -58,22 +73,22 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
       name: '全量主力方案',
       description: '启用全部执行器与高配路由',
       status: 'matched',
-      active: true, isDefault: false, pluginCount: 2, changedFieldCount: 0,
+      active: true, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 0,
     },
     {
       id: 'no-codex',
       name: '省额降级方案',
       description: '移除 Codex 并收窄下游候选池',
       status: 'drifted',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 6,
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 6,
     },
     {
       id: 'broken-source',
       name: '失效来源方案',
       description: '来源已被重绑',
       status: 'invalid',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 0,
-      invalidCode: 'profileSourceIdentityMismatch',
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 0,
+      blockingIssueCount: 1, invalidCode: 'profileSourceIdentityMismatch',
       invalidReason: '插件源 official 的来源身份与方案记录不一致',
     },
   ];
@@ -370,6 +385,8 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
       return okReceipt<ConfigProfileShowData>('config.profile.show', {
         ...summary,
         document: id === 'no-codex' ? baseDoc : { ...baseDoc, id: summary.id, name: summary.name },
+        issues: id === 'broken-source' ? [{ kind: 'sourceIdentityMismatch', severity: 'blocking', prunable: false,
+          sourceId: 'official', pluginId: 'official/agent-subagent' }] : [],
         diffs: id === 'no-codex' ? fiveUnsetDiffs : [],
       });
     }),
@@ -546,13 +563,19 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
     expect(await screen.findByText('全量主力方案')).toBeTruthy();
     expect(screen.getByText('省额降级方案')).toBeTruthy();
     expect(screen.getByText('失效来源方案')).toBeTruthy();
-    expect(screen.getByText(/来源身份与方案记录不一致，请恢复/)).toBeTruthy();
+    expect(screen.getByText('插件源待恢复')).toBeTruthy();
 
     const matchedRow = screen.getByText('全量主力方案').closest('li')!;
     expect(within(matchedRow).getByText('当前使用')).toBeTruthy();
     expect(within(matchedRow).getByRole('button', { name: '删除' }).matches(':disabled')).toBe(true);
     const broken = screen.getByText('失效来源方案').closest('li')!;
-    expect(within(broken).queryByRole('button', { name: '编辑方案' })).toBeNull();
+    expect(within(broken).getByRole('button', { name: '编辑方案' })).toBeTruthy();
+    expect(within(broken).queryByRole('button', { name: '一键清理失效项' })).toBeNull();
+    expect(within(broken).queryByRole('button', { name: '切换使用' })).toBeNull();
+    fireEvent.click(within(broken).getByRole('button', { name: '查看恢复方法' }));
+    expect(await within(broken).findByText(/来源身份与方案记录不一致，请恢复/)).toBeTruthy();
+    expect(within(broken).getByRole('button', { name: '删除' }).matches(':disabled')).toBe(false);
+    expect(within(broken).getByRole('button', { name: '复制方案' }).matches(':disabled')).toBe(true);
     expect(within(matchedRow).getByRole('button', { name: '编辑方案' })).toBeTruthy();
     expect(within(matchedRow).getByRole('button', { name: '删除' })).toBeTruthy();
     expect(within(matchedRow).queryByText('···')).toBeNull();
@@ -805,7 +828,10 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
         }),
       );
 
-    const apiClient = createBaseMockApiClient({ previewApplyProfile });
+    const apiClient = createBaseMockApiClient({ previewApplyProfile, previewLifecycle: vi.fn(async () =>
+      okReceipt('plugin.sync', { nodeResults: [], rootResults: [], confirmation: { required: true, provided: false,
+        effects: [{ code: 'deletePluginConfig', impact: 'shared', message: 'danger' },
+          { code: 'replaceSharedOutput', impact: 'shared', message: 'routine' }] } })) });
     render(<App apiClient={apiClient} initialToken="tok-123" />);
 
     fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
@@ -818,6 +844,7 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
 
     // Must run preview first before confirming upgrade execution (no blind refresh: true)
     const confirmUpgradeBtn = await within(dialog).findByRole('button', { name: '确认升级并继续' });
+    checkImpactOrder(dialog, '待同步插件');
     expect(apiClient.previewLifecycle).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'sync',
@@ -1077,14 +1104,14 @@ describe('Config Profiles view, switch modal, creation, snapshot editor, and i18
       name: 'Single Diff Profile',
       description: 'Unique profile description text',
       status: 'drifted',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
     };
     const multiDiffSummary: ConfigProfileSummaryDto = {
       id: 'multi-diff',
       name: 'Multi Diff Profile',
       description: 'Three diffs across two groups',
       status: 'drifted',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 3,
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 3,
     };
 
     const multiDoc: ConfigProfileDocumentDto = {
@@ -1177,7 +1204,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
       id: 'repair',
       name: '待修复方案',
       status: 'drifted',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 2,
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 2,
     };
     const repairDoc: ConfigProfileDocumentDto = {
       schemaVersion: 2,
@@ -1645,7 +1672,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
             id: 'no-codex',
             name: '省额降级方案',
             status: storeMatched ? 'matched' : 'drifted',
-            active: storeMatched, isDefault: false, pluginCount: 2, changedFieldCount: storeMatched ? 0 : 2,
+            active: storeMatched, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: storeMatched ? 0 : 2,
           },
         ],
       }),
@@ -1818,7 +1845,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         name: persistedDoc.name,
         description: persistedDoc.description,
         status: 'drifted',
-        active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+        active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
         document: structuredClone(persistedDoc),
         diffs: [],
       }),
@@ -1831,7 +1858,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
             name: persistedDoc.name,
             description: persistedDoc.description,
             status: 'drifted',
-            active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+            active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
           },
         ],
       }),
@@ -1897,7 +1924,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         id: 'full-power',
         name: '全量主力方案',
         status: 'matched',
-        active: false, isDefault: false, pluginCount: 2, changedFieldCount: 0,
+        active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 0,
         document: { schemaVersion: 2, id: 'full-power', name: '全量主力方案', plugins: {} },
         diffs: [],
       }),
@@ -1912,7 +1939,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         id: 'no-codex',
         name: '省额降级方案',
         status: 'drifted',
-        active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+        active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
         document: {
           schemaVersion: 2,
           id: 'no-codex',
@@ -1970,7 +1997,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
           id: 'no-codex',
           name: '省额降级方案',
           status: 'drifted',
-          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+          active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
           document: docWithExecutors,
           diffs: [],
         }),
@@ -2050,7 +2077,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
           id: 'no-codex',
           name: '省额降级方案',
           status: 'drifted',
-          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+          active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
           document: kvDoc,
           diffs: [],
         }),
@@ -2239,7 +2266,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
       status: 'invalid',
       invalidCode: 'profileSourceMissing',
       invalidReason: 'Restore or sync the Active source',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 0,
+      active: false, isDefault: false, ...profileIssueDefaults, blockingIssueCount: 1, pluginCount: 2, changedFieldCount: 0,
     };
     const rawEffectPreview = okReceipt<ConfigProfileApplyData>('config.profile.apply', {
       operationId: 'op-loc-1',
@@ -2258,6 +2285,9 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         required: true,
         provided: false,
         effects: [
+          {
+            code: 'replaceSharedOutput', message: 'routine', impact: 'shared',
+          },
           {
             code: 'updateCommandRuntimeConfig',
             impact: 'shared',
@@ -2305,7 +2335,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         okReceipt<ConfigProfileListData>('config.profile.list', {
           activeProfileId: 'default', profiles: [
             rawInvalidSummary,
-            { id: 'no-codex', name: '省额降级方案', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 },
+            { id: 'no-codex', name: '省额降级方案', status: 'drifted', active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1 },
           ],
         }),
       ),
@@ -2319,8 +2349,8 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     // Main list row MUST show localized Chinese guidance, NOT raw English "Restore or sync the Active source"
     expect(await screen.findByText('失效方案')).toBeTruthy();
     const invalidRow = screen.getByText('失效方案').closest('li')!;
-    expect(within(invalidRow).getByText(/Restore or sync the Active source/).closest('details')).toBeTruthy();
-    expect(within(invalidRow).getByText(/插件源已不存在或尚未就绪/)).toBeTruthy();
+    expect(invalidRow.textContent).not.toContain('Restore or sync the Active source');
+    expect(within(invalidRow).getByText('插件源待恢复')).toBeTruthy();
 
     // Open switch modal -> confirmation effect must be localized in main UI, raw text only inside <details>
     const driftedRow = screen.getByText('省额降级方案').closest('li')!;
@@ -2328,6 +2358,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     const dialog = await screen.findByRole('dialog');
     await within(dialog).findByRole('button', { name: '确认切换并生效' });
     expect(within(dialog).getByText('额外影响提示')).toBeTruthy();
+    checkImpactOrder(dialog, '待写入插件配置');
     expect(within(dialog).getByText('更新命令运行设置')).toBeTruthy();
     const rawEffectNode = within(dialog).queryByText(/Runtime configuration for common/);
     if (rawEffectNode) {
@@ -2363,7 +2394,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          activeProfileId: 'default', profiles: [{ id: 'long-name', name: longName, status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'long-name', name: longName, status: 'drifted', active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1 }],
         }),
       ),
       getProfile: vi.fn(async () =>
@@ -2371,7 +2402,7 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
           id: 'long-name',
           name: longName,
           status: 'drifted',
-          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+          active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
           document: longDoc,
           diffs: [],
         }),
@@ -2406,13 +2437,13 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       id: 'prof-a',
       name: '方案 A',
       status: 'drifted',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
     };
     const profileB: ConfigProfileSummaryDto = {
       id: 'prof-b',
       name: '方案 B',
       status: 'drifted',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
     };
     const docA: ConfigProfileDocumentDto = {
       schemaVersion: 2,
@@ -2533,13 +2564,13 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       id: 'cmd-confirm',
       name: 'Cmd Confirm',
       status: 'drifted',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
     };
     const profileB: ConfigProfileSummaryDto = {
       id: 'host-b',
       name: 'Host B',
       status: 'drifted',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 2,
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 2,
     };
 
     const previewApplyProfile = vi.fn(async (id: string) => {
@@ -2692,7 +2723,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       }
       return Promise.resolve(
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          activeProfileId: 'default', profiles: [{ id: 'no-codex', name: '省额降级方案', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'no-codex', name: '省额降级方案', status: 'drifted', active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1 }],
         }),
       );
     });
@@ -2729,7 +2760,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     // Completing refresh closes the dialog cleanly
     resolveDelayedRefresh(
       okReceipt<ConfigProfileListData>('config.profile.list', {
-        activeProfileId: 'default', profiles: [{ id: 'no-codex', name: '省额降级方案', status: 'matched', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 0 }],
+        activeProfileId: 'default', profiles: [{ id: 'no-codex', name: '省额降级方案', status: 'matched', active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 0 }],
       }),
     );
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -2797,7 +2828,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
       name: 'Constructor Profile',
       description: 'Valid profile ID matching Object.prototype key',
       status: 'drifted',
-      active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+      active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
     };
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
@@ -2863,7 +2894,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          activeProfileId: 'default', profiles: [{ id: 'opt-num', name: '可选字段测试', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'opt-num', name: '可选字段测试', status: 'drifted', active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1 }],
         }),
       ),
       getProfile: vi.fn(async () =>
@@ -2871,7 +2902,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'opt-num',
           name: '可选字段测试',
           status: 'drifted',
-          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+          active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
           document: docWithOptional,
           diffs: [],
         }),
@@ -2970,7 +3001,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          activeProfileId: 'default', profiles: [{ id: 'lock-test', name: '原名称', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'lock-test', name: '原名称', status: 'drifted', active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1 }],
         }),
       ),
       getProfile: vi.fn(async () =>
@@ -2978,7 +3009,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'lock-test',
           name: '原名称',
           status: 'drifted',
-          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+          active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
           document: doc,
           diffs: [],
         }),
@@ -3040,7 +3071,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const apiClient = createBaseMockApiClient({
       listProfiles: vi.fn(async () =>
         okReceipt<ConfigProfileListData>('config.profile.list', {
-          activeProfileId: 'default', profiles: [{ id: 'kv-prune', name: '嵌套 KV 清理', status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 }],
+          activeProfileId: 'default', profiles: [{ id: 'kv-prune', name: '嵌套 KV 清理', status: 'drifted', active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1 }],
         }),
       ),
       getProfile: vi.fn(async () =>
@@ -3048,7 +3079,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'kv-prune',
           name: '嵌套 KV 清理',
           status: 'drifted',
-          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+          active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
           document: docWithTwoPlugins,
           diffs: [],
         }),
@@ -3268,7 +3299,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'broken-source',
           name: '失效来源方案',
           status: 'invalid',
-          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 3,
+          active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 3,
           invalidCode: 'profileSourceMissing',
           document: { schemaVersion: 2, id: 'broken-source', name: '失效来源方案', plugins: {} },
           diffs,
@@ -3298,7 +3329,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id,
           name: '省额降级方案',
           status: 'drifted',
-          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+          active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
           document: {
             schemaVersion: 2,
             id,
@@ -3420,7 +3451,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const listProfiles = vi.fn(async () =>
       okReceipt<ConfigProfileListData>('config.profile.list', {
         activeProfileId: 'default', profiles: [
-          { id: 'no-codex', name: currentName, status: 'drifted', active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1 },
+          { id: 'no-codex', name: currentName, status: 'drifted', active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1 },
         ],
       }),
     );
@@ -3429,7 +3460,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
         id,
         name: currentName,
         status: 'drifted',
-        active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+        active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
         document: {
           schemaVersion: 2,
           id,
@@ -3598,7 +3629,7 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
           id: 'no-codex',
           name: '省额降级方案',
           status: 'drifted',
-          active: false, isDefault: false, pluginCount: 2, changedFieldCount: 1,
+          active: false, isDefault: false, ...profileIssueDefaults, pluginCount: 2, changedFieldCount: 1,
           document: singlePluginDoc,
           diffs: [],
         }),
@@ -3712,13 +3743,17 @@ it('sends v2 profile requests with preview confirmation stripped and PUT progres
   await api.updateProfileStream('default', body, { onProgress });
   const document: ConfigProfileDocumentDto = { schemaVersion: 2, id: 'default', name: 'Home', plugins: {} };
   await api.editProfileStream('default', { document, yes: true }, { onProgress });
-  expect(onProgress).toHaveBeenCalledTimes(2);
+  await api.previewPruneProfile('work', { context: 'user' });
+  await api.pruneProfileStream('work', { context: 'user', yes: true }, { onProgress });
+  expect(onProgress).toHaveBeenCalledTimes(3);
   expect(fetchImpl.mock.calls.map(([url, init]) => [url, init?.method, JSON.parse(String(init?.body))])).toEqual([
     ['/api/profiles/work/copy', 'POST', { newId: 'home', name: 'Home' }],
     ['/api/profiles/home/update/preview', 'POST', { from: body.from }],
     ['/api/profiles/home/update', 'POST', body],
     ['/api/profiles/default/update', 'POST', body],
     ['/api/profiles/default', 'PUT', { document, yes: true }],
+    ['/api/profiles/work/prune/preview', 'POST', { context: 'user' }],
+    ['/api/profiles/work/prune', 'POST', { context: 'user', yes: true }],
   ]);
 });
 
@@ -3782,8 +3817,8 @@ describe('active profiles', () => {
     const api = createBaseMockApiClient({
       listProfiles: vi.fn(async () => okReceipt('config.profile.list', {
         activeProfileId: 'default', profiles: [
-          { id: 'default', name: 'Daily', active: true, isDefault: true, status: 'drifted', changedFieldCount: 1, pluginCount: 1 },
-          { id: 'current', name: 'Work', active: false, isDefault: false, status: 'matched', changedFieldCount: 0, pluginCount: 1 },
+          { ...profileIssueDefaults, id: 'default', name: 'Daily', active: true, isDefault: true, status: 'drifted', changedFieldCount: 1, pluginCount: 1 },
+          { ...profileIssueDefaults, id: 'current', name: 'Work', active: false, isDefault: false, status: 'matched', changedFieldCount: 0, pluginCount: 1 },
         ],
       })),
       previewUpdateProfile: vi.fn(async (_id, { from }) => okReceipt('config.profile.update', {
@@ -3804,9 +3839,10 @@ describe('active profiles', () => {
     expect(row.getByText('默认方案')).toBeTruthy();
     expect(row.getByRole('button', { name: '删除' }).matches(':disabled')).toBe(true);
     expect(row.getByRole('button', { name: '重新应用' })).toBeTruthy();
-    expect(row.getByRole('button', { name: '用当前配置对账' }).getAttribute('type')).toBe('button');
+
     expect(within(screen.getByText('Work').closest('li')!).getByRole('button', { name: '切换使用' }).matches(':disabled')).toBe(false);
     fireEvent.click(row.getByRole('button', { name: /Daily/ }));
+    expect((await row.findByRole('button', { name: '用当前配置对账' })).getAttribute('type')).toBe('button');
     fireEvent.click(await row.findByRole('button', { name: '更新此方案' }));
     const modal = within(await screen.findByRole('dialog'));
     fireEvent.click(modal.getByRole('combobox', { name: '更新来源' }));
@@ -3910,5 +3946,326 @@ describe('active profiles', () => {
     const loadingBtn = screen.getByRole('button', { name: getMessages('zh-CN').previewLoading }) as HTMLButtonElement;
     expect(loadingBtn.disabled).toBe(true);
     expect(loadingBtn.getAttribute('type')).toBe('button');
+  });
+});
+
+describe('profile repair', () => {
+  afterEach(cleanup);
+  const pluginId = 'official/agent-subagent';
+  const binding = { kind: 'source' as const, sourceIdentity: 'git:official#main' };
+  const old: ConfigProfileIssueItem = { pluginId, sourceId: 'official', kind: 'unknownField', layer: 'common',
+    fieldKey: 'oldKey', severity: 'obsolete', prunable: true };
+  const disabled: ConfigProfileIssueItem = { pluginId, sourceId: 'official', kind: 'layerDisabled', layer: 'pi',
+    severity: 'inactive', prunable: false };
+  const bad: ConfigProfileIssueItem = { ...old, severity: 'blocking', kind: 'invalidValue', fieldKey: 'routingMode', reasonCode: 'choice' };
+  const secret: ConfigProfileIssueItem = { ...disabled, severity: 'blocking', kind: 'sensitiveField', fieldKey: 'apiSecret', prunable: true };
+  const gone: ConfigProfileIssueItem = { kind: 'pluginUnavailable', pluginId: 'official/gone', sourceId: 'official',
+    severity: 'blocking', prunable: true };
+  const base: ConfigProfileSummaryDto = { ...profileIssueDefaults, id: 'work', name: 'Work', isDefault: false,
+    active: false, status: 'matched', pluginCount: 1, changedFieldCount: 0 };
+  const obsolete = { ...base, obsoleteCount: 1, inactiveLayerCount: 1, prunableIssueCount: 1 };
+  const repair: ConfigProfileSummaryDto = { ...obsolete, pluginCount: 2, status: 'invalid', blockingIssueCount: 3,
+    prunableIssueCount: 4, invalidCode: 'profileSchemaInvalid' };
+  const detail: ConfigProfileShowData = { ...repair, issues: [old, bad, disabled, secret, gone],
+    document: { schemaVersion: 2, id: 'work', name: 'Work', plugins: {
+      [pluginId]: { binding, common: { set: { oldKey: '[redacted]', routingMode: '[redacted]' } },
+        platforms: { pi: { set: { routingMode: '[redacted]', apiSecret: '[redacted]' } } } },
+      'official/gone': { binding, common: { set: { legacy: '[redacted]' } } },
+    } },
+    redactedFields: [
+      { pluginId, layer: 'common', fieldKey: 'oldKey' }, { pluginId, layer: 'common', fieldKey: 'routingMode' },
+      { pluginId, layer: 'pi', fieldKey: 'routingMode' }, { pluginId, layer: 'pi', fieldKey: 'apiSecret' },
+      { pluginId: 'official/gone', layer: 'common', fieldKey: 'legacy' },
+    ] };
+  const preview: ConfigProfilePruneData = { targetId: 'work', isActiveTarget: false, removedIssues: [old],
+    preservedInactiveLayers: [{ pluginId, layer: 'pi' }], remainingBlockingIssues: [], configWrite: 'notStarted',
+    confirmation: { required: true, provided: false, effects: [{ code: 'pruneConfigProfile', impact: 'user-wide', message: 'Prune' }] } };
+  async function open(profiles: ConfigProfileSummaryDto[], overrides: Partial<Record<keyof ApiClient, unknown>> = {}) {
+    const api = createBaseMockApiClient({
+      listProfiles: vi.fn(async () => okReceipt('config.profile.list', { activeProfileId: 'default', profiles })),
+      getProfile: vi.fn(async () => okReceipt('config.profile.show', detail)),
+      ...overrides,
+    });
+    render(<App apiClient={api} initialToken="tok" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    await screen.findByText(profiles[0].name);
+    // The shell also reads the active name on navigation. Count only post-mutation reloads.
+    vi.mocked(api.listProfiles).mockClear();
+    return api;
+  }
+
+  it('keeps obsolete profiles usable, previews removals and refreshes the open detail after confirmation', async () => {
+    const getProfile = vi.fn(async () => okReceipt('config.profile.show', { ...obsolete, issues: [old, disabled],
+      document: { schemaVersion: 2, id: 'work', name: 'Work', plugins: { [pluginId]: { binding,
+        common: { set: { oldKey: '[redacted]', routingMode: 'balanced' } },
+        platforms: { pi: { set: { routingMode: '[redacted]' } } } } } } }));
+    const previewPruneProfile = vi.fn(async () => okReceipt('config.profile.prune', { ...preview, dryRun: true }));
+    const pruneProfileStream = vi.fn(async () => ({ kind: 'receipt', receipt: okReceipt('config.profile.prune', preview) }));
+    const api = await open([obsolete], { getProfile, previewPruneProfile, pruneProfileStream });
+    fireEvent.click(screen.getByText('含过时配置 · 1 项'));
+    expect(screen.getByRole('button', { name: '切换使用' })).toBeTruthy();
+    expect(await screen.findByText(/子代理调度 · 通用设置 · oldKey/)).toBeTruthy();
+    expect(screen.getByText(/已保留本机已停用/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '复制方案' }).matches(':disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '一键清理失效项' }));
+    const modal = within(await screen.findByRole('dialog'));
+    expect(await modal.findByText(/oldKey/)).toBeTruthy();
+    expect(modal.getByText(/保留其余有效设置/)).toBeTruthy();
+    expect(modal.getByText(/子代理调度 · Pi/)).toBeTruthy();
+    expect(previewPruneProfile).toHaveBeenCalledOnce();
+    expect(pruneProfileStream).not.toHaveBeenCalled();
+    fireEvent.click(modal.getByRole('button', { name: '确认清理' }));
+    await waitFor(() => expect(getProfile).toHaveBeenCalledTimes(2));
+    expect(api.listProfiles).toHaveBeenCalledTimes(1);
+    expect(pruneProfileStream).toHaveBeenCalledExactlyOnceWith('work', { context: 'user', yes: true }, expect.anything());
+    expect(await modal.findByText('已清理失效项')).toBeTruthy();
+  });
+
+  it('guides a blocked prune into the editor without a write', async () => {
+    const receipt = okReceipt('config.profile.prune', { ...preview, removedIssues: [old, bad, secret, gone],
+      remainingBlockingIssues: [{ ...bad, reasonCode: 'required', prunable: false }] });
+    receipt.result.status = 'blocked';
+    receipt.exitCode = 3;
+    receipt.result.diagnostics = [{ code: 'profileSchemaInvalid', message: 'missing-required', severity: 'error' }];
+    const pruneProfileStream = vi.fn();
+    await open([repair], { previewPruneProfile: async () => receipt, pruneProfileStream });
+    expect(screen.getByText('需修复 · 4 项')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '切换使用' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '一键清理失效项' }));
+    const modal = within(await screen.findByRole('dialog'));
+    expect(await modal.findByText(/必填项缺失/)).toBeTruthy();
+    expect(modal.queryByRole('button', { name: '确认清理' })).toBeNull();
+    fireEvent.click(modal.getByRole('button', { name: '编辑方案' }));
+    expect(await screen.findByRole('heading', { name: 'Work' })).toBeTruthy();
+    expect(pruneProfileStream).not.toHaveBeenCalled();
+  });
+
+  it('ignores field removals after the whole plugin was removed from the draft', () => {
+    const next = omitDraftIssues(detail.document!, [gone, { pluginId: gone.pluginId, layer: 'common', fieldKey: 'legacy' }]);
+    expect(next.plugins).toEqual({ [pluginId]: detail.document!.plugins[pluginId] });
+  });
+
+  it('rebuilds only a safe default and protects default, active and unsafe files', async () => {
+    const broken: ConfigProfileSummaryDto = { ...base, id: 'default', name: 'default', isDefault: true, status: 'invalid',
+      canEdit: false, safeRegularFile: true, canRebuildFromCurrent: true, invalidCode: 'profileInvalid', pluginCount: 0 };
+    const damaged = { ...broken, isDefault: false, canRebuildFromCurrent: false };
+    const files = [broken, { ...damaged, id: 'other', name: 'other', invalidCode: 'profileVersionUnsupported' },
+      { ...damaged, id: 'unsafe', name: 'unsafe', safeRegularFile: false },
+      { ...damaged, id: 'work', name: 'Work', active: true }];
+    const api = await open(files, { getProfile: async (id: string) => okReceipt('config.profile.show', files.find(f => f.id === id)!) });
+    const row = (id: string) => within(screen.getByText(id).closest('li')!);
+    expect(row('unsafe').queryByRole('button', { name: /重建|删除/ })).toBeNull();
+    expect(row('unsafe').getByText(/路径/)).toBeTruthy();
+    expect(row('other').queryByRole('button', { name: /重建/ })).toBeNull();
+    expect(row('other').getByRole('button', { name: '删除' }).matches(':disabled')).toBe(false);
+    expect(row('Work').getByRole('button', { name: '删除' }).matches(':disabled')).toBe(true);
+    expect(row('Work').getByText(/先切换到其他方案再删除/)).toBeTruthy();
+    expect(row('default').getByRole('button', { name: '删除' }).matches(':disabled')).toBe(true);
+    fireEvent.click(screen.getByText('default'));
+    expect(await row('default').findByText(/核对备份/)).toBeTruthy();
+    expect(row('default').queryByRole('button', { name: '更新此方案' })).toBeNull();
+    fireEvent.click(row('default').getByRole('button', { name: '用当前生效配置重建默认方案' }));
+    const modal = within(await screen.findByRole('dialog'));
+    expect(await modal.findByText(/核对备份/)).toBeTruthy();
+    expect(modal.queryByRole('combobox')).toBeNull();
+    expect(api.updateProfile).not.toHaveBeenCalled();
+    fireEvent.click(modal.getByRole('button', { name: '确认重建' }));
+    await waitFor(() => expect(api.updateProfile).toHaveBeenCalledWith('default', { context: 'user', from: 'current', yes: true }));
+  });
+
+  it('locates and replaces a rejected value, removes a plugin and a disabled access key, retaining other masked settings', async () => {
+    const api = await open([repair]);
+    fireEvent.click(screen.getByRole('button', { name: '编辑方案' }));
+    const clearOld = await screen.findByRole('button', { name: '一键清除过时项' });
+    fireEvent.click(clearOld);
+    expect(screen.queryByText(/oldKey/)).toBeNull();
+    const locate = (text: RegExp) => {
+      const banner = screen.getByText('待处理的配置项').closest<HTMLElement>('[role="alert"]')!;
+      const item = within(banner).getByText(text).closest('li')!;
+      fireEvent.click(within(item).getByRole('button', { name: '定位修改' }));
+    };
+    locate(/^official\/gone$/);
+    fireEvent.click(screen.getByRole('button', { name: '从方案移出' }));
+    locate(/Pi · apiSecret/);
+    expect(screen.getByText('已停用')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '清除此项' }));
+    locate(/通用设置 · routingMode/);
+    const group = await screen.findByRole('group', { name: '路由策略' });
+    fireEvent.click(within(group).getByRole('button', { name: '平衡' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]);
+    await waitFor(() => expect(api.editProfile).toHaveBeenCalledWith('work', { context: 'user', document: {
+      schemaVersion: 2, id: 'work', name: 'Work', plugins: { [pluginId]: { binding,
+        common: { set: { routingMode: 'balanced' } }, platforms: { pi: { set: { routingMode: '[redacted]' } } } } },
+    } }));
+  });
+
+  it('allows individual clears and explicit removal of the entire disabled location', async () => {
+    const api = await open([repair]);
+    fireEvent.click(screen.getByRole('button', { name: '编辑方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: '清除此项' }));
+    fireEvent.click(screen.getByRole('button', { name: '清除此项设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '子代理调度 · Pi · 已停用' }));
+    fireEvent.click(screen.getByRole('button', { name: '移出此范围' }));
+    fireEvent.click(screen.getByRole('button', { name: 'official/gone · 通用设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '从方案移出' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]);
+    await waitFor(() => expect(api.editProfile).toHaveBeenCalledWith('work',
+      expect.objectContaining({ document: expect.objectContaining({ plugins: {} }) })));
+  });
+
+  it('retries only the failed application through prune and refreshes on disconnect', async () => {
+    const data: ConfigProfilePruneData = { ...preview, isActiveTarget: true, removedIssues: [bad] };
+    const receipt = okReceipt<ConfigProfilePruneData>('config.profile.prune', { ...data, configWrite: 'succeeded',
+      apply: { schemaVersion: 3, state: 'partial', nodeResults: [], rootResults: [] } });
+    receipt.result.status = 'partial';
+    const pruneProfileStream = vi.fn().mockResolvedValueOnce({ kind: 'receipt', receipt })
+      .mockResolvedValueOnce({ kind: 'streamDisconnected' });
+    const api = await open([{ ...base, active: true, status: 'invalid', blockingIssueCount: 1, prunableIssueCount: 1 }],
+      { previewPruneProfile: async () => okReceipt('config.profile.prune', data), pruneProfileStream });
+    fireEvent.click(screen.getByRole('button', { name: '一键清理失效项' }));
+    const modal = within(await screen.findByRole('dialog'));
+    fireEvent.click(await modal.findByRole('button', { name: '确认清理' }));
+    fireEvent.click(await modal.findByRole('button', { name: '重试生效' }));
+    expect(pruneProfileStream.mock.calls[1][1]).toEqual({ context: 'user', yes: true, applyOnly: true });
+    fireEvent.click(await modal.findByRole('button', { name: '刷新核对状态' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.applyProfileStream).not.toHaveBeenCalled();
+    expect(pruneProfileStream).toHaveBeenCalledTimes(2);
+    expect(api.listProfiles).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not offer a write for an empty prune preview', async () => {
+    const pruneProfileStream = vi.fn();
+    await open([obsolete], { previewPruneProfile: async () => okReceipt('config.profile.prune',
+      { ...preview, removedIssues: [], confirmation: null }), pruneProfileStream });
+    fireEvent.click(screen.getByRole('button', { name: '一键清理失效项' }));
+    const modal = within(await screen.findByRole('dialog'));
+    expect(await modal.findByText('没有可清理的失效项。')).toBeTruthy();
+    expect(modal.queryByRole('button', { name: '确认清理' })).toBeNull();
+    expect(pruneProfileStream).not.toHaveBeenCalled();
+  });
+
+  it('offers safe recovery when the file became unreadable between list and edit', async () => {
+    const api = await open([base], { getProfile: async () => okReceipt<ConfigProfileShowData>('config.profile.show', {
+      ...base, name: 'work', status: 'invalid', canEdit: false, safeRegularFile: true, canRebuildFromCurrent: false, pluginCount: 0,
+      invalidCode: 'profileVersionUnsupported', issues: [], redactedFields: [], diffs: [],
+    }) });
+    fireEvent.click(screen.getByRole('button', { name: '编辑方案' }));
+    expect(await screen.findByText('不支持此文件版本')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /重建/ })).toBeNull();
+    expect(screen.getByRole('button', { name: '删除' }).matches(':disabled')).toBe(false);
+    expect(screen.queryByRole('button', { name: '编辑方案' })).toBeNull();
+    expect(api.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('shows a source-only profile without a diagnostic code and lets the user remove it offline', async () => {
+    const summary: ConfigProfileSummaryDto = { ...base, status: 'invalid', blockingIssueCount: 1 };
+    const getPluginConfig = vi.fn();
+    const api = await open([summary], { getPluginConfig, getProfile: async () => okReceipt<ConfigProfileShowData>('config.profile.show', {
+      ...summary, issues: [{ kind: 'sourceMissing', sourceId: 'offline', pluginId: 'offline/tool', severity: 'blocking', prunable: false }],
+      document: { schemaVersion: 2, id: 'work', name: 'Work', plugins: {
+        'offline/tool': { binding: { kind: 'source', sourceIdentity: 'git:offline' }, common: { set: { option: '[redacted]' } } },
+      } }, redactedFields: [{ pluginId: 'offline/tool', layer: 'common', fieldKey: 'option' }],
+    }) });
+    fireEvent.click(screen.getByRole('button', { name: '查看恢复方法' }));
+    expect(await screen.findByText(/offline\/tool · offline/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '更新此方案' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '编辑方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从方案移出' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]);
+    await waitFor(() => expect(api.editProfile).toHaveBeenCalledWith('work',
+      expect.objectContaining({ document: expect.objectContaining({ plugins: {} }) })));
+    expect(getPluginConfig).not.toHaveBeenCalled();
+  });
+
+  it('removes obsolete plugin and Agent entries together and keeps other settings without probing retired plugins', async () => {
+    const summary: ConfigProfileSummaryDto = { ...base, pluginCount: 2, obsoleteCount: 3, prunableIssueCount: 3 };
+    const api = await open([summary], { getProfile: async () => okReceipt<ConfigProfileShowData>('config.profile.show', {
+      ...summary, issues: [
+        { ...old, kind: 'platformOnlyInCommon' },
+        { ...disabled, kind: 'unknownLayer', severity: 'obsolete', prunable: true },
+        { ...gone, kind: 'pluginNotConfigurable', severity: 'obsolete' },
+      ],
+      document: { schemaVersion: 2, id: 'work', name: 'Work', plugins: {
+        'official/gone': { binding, common: { set: { old: '[redacted]' } } },
+        [pluginId]: { binding, common: { set: { oldKey: '[redacted]', routingMode: 'balanced' } },
+          platforms: { pi: { set: { legacy: '[redacted]' } } } },
+      } },
+      redactedFields: [{ pluginId: 'official/gone', layer: 'common', fieldKey: 'old' },
+        { pluginId, layer: 'common', fieldKey: 'oldKey' }, { pluginId, layer: 'pi', fieldKey: 'legacy' }],
+    }) });
+    fireEvent.click(screen.getByRole('button', { name: '编辑方案' }));
+    expect(await screen.findByRole('button', { name: '从方案移出' })).toBeTruthy();
+    expect(api.getPluginConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '一键清除过时项' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]);
+    await waitFor(() => expect(api.editProfile).toHaveBeenCalledWith('work', { context: 'user', document: {
+      schemaVersion: 2, id: 'work', name: 'Work', plugins: { [pluginId]: { binding, common: { set: { routingMode: 'balanced' } } } },
+    } }));
+  });
+
+  it('keeps the remaining source warning visible and refuses to confirm an incomplete preview', async () => {
+    const previewPruneProfile = vi.fn().mockResolvedValueOnce(okReceipt('config.profile.prune',
+      { ...preview, remainingBlockingIssues: [{ ...gone, kind: 'sourceMissing', prunable: false }] }))
+      .mockResolvedValueOnce(okReceipt('config.profile.prune', {}));
+    await open([{ ...obsolete, status: 'invalid', blockingIssueCount: 1 }], { previewPruneProfile });
+    const trigger = screen.getByRole('button', { name: '一键清理失效项' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText(/清理后仍需恢复/)).toBeTruthy();
+    expect(within(dialog).getByText(/official\/gone/)).toBeTruthy();
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
+    const second = within(await screen.findByRole('dialog'));
+    expect(await second.findByRole('alert')).toBeTruthy();
+    expect(second.queryByRole('button', { name: '确认清理' })).toBeNull();
+  });
+
+  it('allows deleting existing unknown and sensitive keys in profile JSON mode while blocking edits or new unknown keys', async () => {
+    const summary: ConfigProfileSummaryDto = { ...base, status: 'invalid', obsoleteCount: 1, blockingIssueCount: 1, prunableIssueCount: 2 };
+    const api = await open([summary], { getProfile: async () => okReceipt<ConfigProfileShowData>('config.profile.show', {
+      ...summary,
+      issues: [
+        old,
+        { pluginId, layer: 'common', fieldKey: 'apiSecret', kind: 'sensitiveField', severity: 'blocking', prunable: true },
+      ],
+      document: { schemaVersion: 2, id: 'work', name: 'Work', plugins: {
+        [pluginId]: { binding, common: { set: { oldKey: '[redacted]', apiSecret: '[redacted]', routingMode: 'balanced' } } },
+      } },
+      redactedFields: [
+        { pluginId, layer: 'common', fieldKey: 'oldKey' },
+        { pluginId, layer: 'common', fieldKey: 'apiSecret' },
+      ],
+    }) });
+    fireEvent.click(screen.getByRole('button', { name: '编辑方案' }));
+    await screen.findByRole('group', { name: '路由策略' });
+    fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
+    const input = screen.getByLabelText('编辑 JSON') as HTMLTextAreaElement;
+    expect(JSON.parse(input.value)).toEqual({ oldKey: '[redacted]', apiSecret: '[redacted]', routingMode: 'balanced' });
+    // Editing existing bad keys or introducing new unknown keys must stay blocked
+    for (const bad of [
+      { oldKey: 'new-value', apiSecret: '[redacted]', routingMode: 'balanced' },
+      { oldKey: '[redacted]', apiSecret: 'secret-value', routingMode: 'balanced' },
+      { oldKey: '[redacted]', apiSecret: '[redacted]', routingMode: 'balanced', brandNew: null },
+    ]) {
+      fireEvent.change(input, { target: { value: JSON.stringify(bad) } });
+      expect(screen.getByText('请检查字段名称和适用的生效范围。')).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: '保存方案修改' }).every(b => b.matches(':disabled'))).toBe(true);
+    }
+    fireEvent.click(screen.getByRole('button', { name: '还原为上次有效内容' }));
+    // Deleting oldKey and setting apiSecret to null resolves both issues cleanly
+    fireEvent.change(input, { target: { value: JSON.stringify({ apiSecret: null, routingMode: 'balanced' }) } });
+    expect(screen.queryByText('请检查字段名称和适用的生效范围。')).toBeNull();
+    // Re-adding [redacted] in profile mode must still be rejected (never writes literal mask into profile)
+    fireEvent.change(input, { target: { value: JSON.stringify({ oldKey: '[redacted]', routingMode: 'balanced' }) } });
+    expect(screen.getByText('请检查字段名称和适用的生效范围。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '还原为上次有效内容' }));
+    expect(JSON.parse(input.value)).toEqual({ routingMode: 'balanced' });
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]);
+    await waitFor(() => expect(api.editProfile).toHaveBeenCalledWith('work', { context: 'user', document: {
+      schemaVersion: 2, id: 'work', name: 'Work', plugins: { [pluginId]: { binding, common: { set: { routingMode: 'balanced' } } } },
+    } }));
   });
 });

@@ -1,4 +1,5 @@
 // Shared JSON fields only. Keep this module independent of the CLI runtime and Node types.
+
 export type UiLocale = 'zh-CN' | 'en';
 
 export type PlatformTarget =
@@ -658,6 +659,41 @@ export interface ConfigProfileDocumentDto {
   plugins: Record<string, ConfigProfilePluginSnapshotDto>;
 }
 
+export type ConfigProfileIssueSeverity = 'obsolete' | 'blocking' | 'inactive';
+
+export type ConfigProfileIssueKind =
+  | 'unknownField'
+  | 'pluginNotConfigurable'
+  | 'platformOnlyInCommon'
+  | 'unknownLayer'
+  | 'layerDisabled'
+  | 'invalidValue'
+  | 'invalidReference'
+  | 'pluginUnavailable'
+  | 'sensitiveField'
+  | 'sourceMissing'
+  | 'sourceIdentityMismatch';
+
+export interface ConfigProfileIssueItem {
+  kind: ConfigProfileIssueKind;
+  severity: ConfigProfileIssueSeverity;
+  prunable: boolean;
+  pluginId: string;
+  sourceId?: string;
+  layer?: ConfigProfileLayer;
+  fieldKey?: string;
+  reasonCode?:
+    | 'type'
+    | 'choice'
+    | 'const'
+    | 'range'
+    | 'format'
+    | 'constraint'
+    | 'required'
+    | 'valueRef'
+    | 'platformOnlyProperty';
+}
+
 export interface ConfigProfileIssueDto {
   type: 'missing-required' | 'invalid-config';
   code?: string;
@@ -695,6 +731,13 @@ export interface ConfigProfileSummaryDto {
   isImplicitDefault?: boolean;
   pluginCount: number;
   changedFieldCount: number;
+  obsoleteCount: number;
+  blockingIssueCount: number;
+  inactiveLayerCount: number;
+  prunableIssueCount: number;
+  canEdit: boolean;
+  canRebuildFromCurrent?: boolean;
+  safeRegularFile?: boolean;
   invalidCode?: string;
   invalidReason?: string;
 }
@@ -705,6 +748,7 @@ export interface ConfigProfileListData {
 }
 
 export interface ConfigProfileShowData extends ConfigProfileSummaryDto {
+  issues?: ConfigProfileIssueItem[];
   document?: ConfigProfileDocumentDto;
   diffs?: ConfigProfileFieldDiffDto[];
   redactedFields?: Array<{ pluginId: string; layer: ConfigProfileLayer; fieldKey: string }>;
@@ -731,6 +775,16 @@ export interface ConfigProfileCopyData {
 
 export interface ConfigProfileUpdateData extends ConfigProfileApplyData, Partial<ConfigProfileDiffData> {
   document?: ConfigProfileDocumentDto;
+}
+
+export interface ConfigProfilePruneData extends ConfigProfileApplyData {
+  targetId?: string;
+  isActiveTarget?: boolean;
+  document?: ConfigProfileDocumentDto;
+  diffs?: ConfigProfileFieldDiffDto[];
+  removedIssues?: ConfigProfileIssueItem[];
+  preservedInactiveLayers?: Array<{ pluginId: string; layer: PlatformTarget }>;
+  remainingBlockingIssues?: ConfigProfileIssueItem[];
 }
 
 export interface ConfigProfileEditData extends ConfigProfileApplyData {
@@ -930,6 +984,8 @@ export interface ConfigProfileCopyRequest extends ContextQuery {
   name: string;
   description?: string;
 }
+
+export type ConfigProfilePruneRequest = ConfigProfileApplyRequest;
 
 export interface ConfigProfileUpdateRequest extends ConfigProfileApplyRequest {
   from: 'current' | { profileId: string };

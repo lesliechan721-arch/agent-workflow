@@ -326,6 +326,25 @@ it('reconciles both native and generic deliveries after interruption, retains sa
   const upgraded = await applyPluginConfigBatch({ ...batch, allowUpgradeSync: true });
   expect(upgraded.apply.state, JSON.stringify(upgraded.blockers)).toBe('succeeded');
   expect((await applyPluginConfigBatch({ ...batch, dryRun: true })).upgradeBlockers).toEqual([]);
+
+  const active = path.join(profiles, 'default.json');
+  const document = await fs.readJson(active);
+  document.plugins['team/one'].common.set.mode = false;
+  document.plugins['lost/third'] = plugins['team/two'];
+  await fs.writeJson(active, document);
+  const prune = { ...options, profileId: 'default', mode: 'apply' as const, mutation: { kind: 'prune' as const } };
+  const controller = new AbortController();
+  const pruned = await applyPluginConfigBatch({ ...prune, signal: controller.signal, onProgress(event) {
+    if (event.stage === 'deliver' && event.status === 'running') controller.abort();
+  } });
+  expect(pruned).toMatchObject({ configWrite: { state: 'succeeded' }, apply: { state: 'partial' },
+    profile: { remainingBlockingIssues: [{ kind: 'sourceMissing' }] } });
+  const cleaned = await fs.readFile(active, 'utf8');
+  expect(JSON.parse(cleaned).plugins).toEqual({ 'team/two': plugins['team/two'], 'lost/third': plugins['team/two'] });
+  const retry = await applyPluginConfigBatch({ ...prune, mode: 'apply-only' });
+  expect(retry).toMatchObject({ blockers: [], configWrite: { state: 'notStarted' }, apply: { state: 'succeeded' },
+    profile: { removedIssues: [], remainingBlockingIssues: [{ kind: 'sourceMissing' }] } });
+  expect(await fs.readFile(active, 'utf8')).toBe(cleaned);
 }, 60_000);
 
 it('limits a shared Codex dependency upgrade with a project supplement to its consuming roots', async () => {

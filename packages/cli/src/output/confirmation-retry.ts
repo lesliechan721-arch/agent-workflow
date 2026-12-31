@@ -105,6 +105,7 @@ export function verifiedConfirmationRetrySpec(
       return withOptions([context, ['--value-stdin', true], ['--no-apply', raw.apply === false], ['--progress-jsonl', raw.progressJsonl]],
         { requiresSameCwd: sameContext, usesStdinValue: true });
     case 'config.profile.update':
+    case 'config.profile.prune':
     case 'config.profile.apply':
       return withOptions([context, ['--from', raw.from], ['--no-apply', raw.apply === false], ['--apply-only', raw.applyOnly], ['--sync', raw.sync], ['--progress-jsonl', raw.progressJsonl]],
         { requiresSameCwd: sameContext });

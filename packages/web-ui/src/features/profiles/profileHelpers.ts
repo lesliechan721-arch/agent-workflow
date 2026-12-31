@@ -31,6 +31,12 @@ export function makeRedactedFieldKey(
   return `${pluginId}\0${layer}\0${fieldKey}`;
 }
 
+// Show reports masked coordinates as synthetic changes. They are not effective differences.
+export function effectiveProfileDiffs({ diffs = [], redactedFields = [] }: Pick<ConfigProfileShowData, 'diffs' | 'redactedFields'>) {
+  const hidden = new Set(redactedFields.map(r => makeRedactedFieldKey(r.pluginId, r.layer, r.fieldKey)));
+  return diffs.filter(d => !hidden.has(makeRedactedFieldKey(d.pluginId, d.layer, d.fieldKey)));
+}
+
 export function makeScopedKvKey(
   pluginId: string,
   layer: ConfigProfileLayer,

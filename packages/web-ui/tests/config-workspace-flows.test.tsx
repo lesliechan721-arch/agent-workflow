@@ -229,7 +229,10 @@ describe('ConfigWorkspace critical operational flows (layer drafts, Save vs Save
     fireEvent.click(screen.getByRole('button', { name: 'Save & apply' }));
 
     const confirmDialog = await screen.findByRole('dialog');
-    expect(await within(confirmDialog).findByText('Replace shared files')).toBeTruthy();
+    const impacts = await within(confirmDialog).findByRole('button', { name: /Routine changes.*1/, expanded: false });
+    expect(within(confirmDialog).queryByText('Replace shared files')).toBeNull();
+    fireEvent.click(impacts);
+    expect(within(confirmDialog).getByText('Replace shared files')).toBeTruthy();
     expect(within(confirmDialog).getByText(/Updates shared runtime config/).closest('details')?.open).toBe(false);
     fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Confirm save & apply' }));
 

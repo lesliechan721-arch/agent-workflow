@@ -176,14 +176,15 @@ export type PublicConfigProfileApplyData = {
   confirmation: Confirmation | null;
 };
 
-export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult, verb: 'apply' | 'edit' | 'update' = 'apply'): CommandResult<PublicConfigProfileApplyData> {
+export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult, verb: 'apply' | 'edit' | 'update' | 'prune' = 'apply'): CommandResult<PublicConfigProfileApplyData> {
   const { configWrite, apply, mode, profileId, confirmation } = batch;
   const diagnostics = [...batch.blockers.map((problem) => diagnostic(problem)),
     ...batch.warnings.map((problem) => diagnostic(problem, 'warning'))];
   for (const problem of configWrite.failedPlugins) diagnostics.push(diagnostic(problem, 'error', { pluginId: problem.pluginId }));
   const nested = applyResult({ ...apply, commandResults: undefined }, diagnostics);
   const data: PublicConfigProfileApplyData = {
-    ...(batch.profile && pick(batch.profile, ['document', 'targetId', 'isActiveTarget', 'diffs', 'from', 'created'])),
+    ...(batch.profile && pick(batch.profile, ['document', 'targetId', 'isActiveTarget', 'diffs', 'from', 'created',
+      'removedIssues', 'preservedInactiveLayers', 'remainingBlockingIssues'])),
     ...(batch.dryRun && { dryRun: true }),
     operationId: batch.operationId, profileId, mode, configWrite: configWrite.state,
     configWriteDetails: pick(configWrite, ['writtenPlugins', 'unchangedPlugins', 'unattemptedPlugins', 'failedPlugins']),
@@ -249,7 +250,7 @@ function reviewSkills(value: RecordValue): RecordValue {
 }
 function requirementsObservations(value: RecordValue): RecordValue { return { ...pick(value, ['code', 'blocking', 'path', 'provenance', 'command', 'capability']), message: message(value.message, String(value.code)) }; }
 
-const writeCommands = new Set(['config.profile.copy', 'config.profile.update', 'config.profile.save', 'config.profile.edit', 'config.profile.apply', 'config.profile.delete',
+const writeCommands = new Set(['config.profile.copy', 'config.profile.update', 'config.profile.save', 'config.profile.edit', 'config.profile.apply', 'config.profile.prune', 'config.profile.delete',
   'source.add', 'source.update', 'source.remove', 'source.sync', 'cache.prune', 'target.set', 'target.exclude', 'target.include',
   'plugin.config.set', 'plugin.config.patch', 'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply', 'command.package.sync', 'command.package.remove',
   'dev.source.activate', 'dev.source.deactivate', 'dev.plugin.create', 'dev.plugin.remove', 'dev.plugin.build', 'dev.skill.create', 'dev.skill.export', 'dev.catalog.create', 'dev.catalog.version',
@@ -260,9 +261,12 @@ function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'
   switch (command) {
     case 'config.profile.list': return pick(r, ['activeProfileId', 'profiles']);
     case 'config.profile.show': return pick(r, ['id', 'name', 'description', 'status', 'active', 'isDefault', 'isImplicitDefault',
-      'pluginCount', 'changedFieldCount', 'diffs', 'redactedFields', 'invalidCode', 'invalidReason', 'document']);
+      'pluginCount', 'changedFieldCount', 'obsoleteCount', 'blockingIssueCount', 'inactiveLayerCount', 'prunableIssueCount',
+      'canEdit', 'canRebuildFromCurrent', 'safeRegularFile', 'issues', 'diffs', 'redactedFields', 'invalidCode', 'invalidReason', 'document']);
     case 'config.profile.copy': return pick(r, ['sourceId', 'document']);
     case 'config.profile.diff': return pick(r, ['targetId', 'from', 'isActiveTarget', 'diffs']);
+    case 'config.profile.prune': return pick(r, ['document', 'dryRun', 'targetId', 'isActiveTarget', 'diffs',
+      'removedIssues', 'preservedInactiveLayers', 'remainingBlockingIssues']);
     case 'config.profile.update':
     case 'config.profile.edit': return pick(r, ['document', 'created', 'dryRun', 'targetId', 'from', 'isActiveTarget', 'diffs']);
     case 'config.profile.save': return pick(r, ['document', 'excludedSensitiveFields']);
@@ -572,6 +576,7 @@ export function projectReceipt(command: string, input: unknown, options: {
   const r = record(input);
   if (!isProjectedCommandId(command)) throw new Error(`No public result projection is defined for ${command}.`);
   if (command === 'config.profile.apply') return projectConfigProfileApplyReceipt(input as ConfigBatchResult);
+  if (command === 'config.profile.prune' && r.operationId) return projectConfigProfileApplyReceipt(input as ConfigBatchResult, 'prune');
   const authorRoots = command.startsWith('dev.') && typeof r.workspaceRoot === 'string' ? [r.workspaceRoot] : [];
   const subject: Diagnostic['subject'] = {
     ...(typeof r.sourceId === 'string' ? { sourceId: r.sourceId } : {}),
@@ -579,7 +584,7 @@ export function projectReceipt(command: string, input: unknown, options: {
     ...(typeof r.pluginId === 'string' ? { pluginId: r.pluginId } : typeof record(r.plugin).id === 'string' ? { pluginId: String(record(r.plugin).id) } : {}),
     ...(r.scope === 'user' || r.scope === 'project' ? { scope: r.scope } : {}),
   };
-  const diagnostics = [...(Array.isArray(r.errors) ? r.errors : []), ...(Array.isArray(r.issues) ? r.issues : []), ...(Array.isArray(r.blockers) ? r.blockers : [])].map((entry) => diagnostic(entry, 'error', subject, authorRoots));
+  const diagnostics = [...(Array.isArray(r.errors) ? r.errors : []), ...(command !== 'config.profile.show' && Array.isArray(r.issues) ? r.issues : []), ...(Array.isArray(r.blockers) ? r.blockers : [])].map((entry) => diagnostic(entry, 'error', subject, authorRoots));
   if (r.error || r.ok === false && r.message) diagnostics.push(diagnostic({ code: r.code, message: r.error ?? r.message }, 'error', subject, authorRoots));
   if (Array.isArray(r.warnings)) diagnostics.push(...r.warnings.map((entry) => diagnostic(entry, 'warning', subject, authorRoots)));
   const data = projectData(command, r, diagnostics);

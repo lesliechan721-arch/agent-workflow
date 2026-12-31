@@ -76,16 +76,26 @@ function createReferenceEvidence(plugin: PluginMeta, platform?: PlatformTarget):
     stores: {}, sources: {} };
 }
 
-export function pluginConfigHasExternalReferences(manifest: NormalizedPluginManifest): boolean {
-  if (manifest.requires?.aw.capabilities?.includes('aw.plugin-config-cross-plugin-value-ref.v1')) return true;
+function hasMatchingValueReference(config: unknown, includeLocal: boolean): boolean {
   const visit = (value: unknown): boolean => {
     if (!value || typeof value !== 'object') return false;
     if (Array.isArray(value)) return value.some(visit);
     const record = value as Record<string, unknown>;
-    const reference = record.valueRef as { plugin?: unknown } | undefined;
-    return typeof reference?.plugin === 'string' || Object.values(record).some(visit);
+    const reference = record.valueRef as { plugin?: unknown; field?: unknown } | undefined;
+    const matched = typeof reference?.plugin === 'string' || (includeLocal && typeof reference?.field === 'string');
+    return matched || Object.values(record).some(visit);
   };
-  return visit(manifest.config);
+  return visit(config);
+}
+
+export function pluginConfigHasExternalReferences(manifest: NormalizedPluginManifest): boolean {
+  if (manifest.requires?.aw.capabilities?.includes('aw.plugin-config-cross-plugin-value-ref.v1')) return true;
+  return hasMatchingValueReference(manifest.config, false);
+}
+
+export function pluginConfigHasValueReferences(manifest: NormalizedPluginManifest): boolean {
+  if (manifest.requires?.aw.capabilities?.includes('aw.plugin-config-cross-plugin-value-ref.v1')) return true;
+  return hasMatchingValueReference(manifest.config, true);
 }
 
 function hasTopLevelObjectArrayField(fields: Readonly<Record<string, PluginConfigSchemaField>> | undefined): boolean {

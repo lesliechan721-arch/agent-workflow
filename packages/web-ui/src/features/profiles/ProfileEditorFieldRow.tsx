@@ -1,7 +1,7 @@
 import { useMemo, type ReactElement } from 'react';
 
 import { Icon } from '../../components/Icons.tsx';
-import type { ConfigProfileLayerSnapshotDto, UiLocale } from '../../types.ts';
+import type { ConfigProfileIssueItem, ConfigProfileLayerSnapshotDto, UiLocale } from '../../types.ts';
 import { CollectionSection } from '../config/CollectionSection.tsx';
 import { ConfigDiffView } from '../config/ConfigDiffView.tsx';
 import { ConfigTopLevelFieldControl, type ConfigTopLevelFieldControlProps } from '../config/ConfigFormBody.tsx';
@@ -10,11 +10,13 @@ import { getConfigMessages } from '../config/configMessages.ts';
 import type { ConfigFieldEntry, ConfigSchemaData, ConfigSchemaField } from '../config/configTypes.ts';
 import { KvDraftContext, type KvDraftStore } from '../config/FieldRenderers.tsx';
 import configStyles from '../config/ConfigWorkspace.module.css';
+import { issueReason } from './ProfileIssues.tsx';
 import { formatUnsetProjection, getFieldMode, type FieldMode } from './profileHelpers.ts';
 import { getProfileMessages } from './profileMessages.ts';
 import styles from './ProfilesView.module.css';
 
 interface RowProps {
+  issue?: ConfigProfileIssueItem;
   fieldKey: string;
   locale: UiLocale;
   saving: boolean;
@@ -31,7 +33,7 @@ type FieldControls = Pick<ConfigTopLevelFieldControlProps,
 };
 
 export function ProfileOfflineFieldRow({
-  fieldKey: key, field, entry, locale, saving, mode, isRedacted, onSetMode,
+  fieldKey: key, field, entry, locale, saving, mode, isRedacted, issue, onSetMode,
   isPrimaryCollection, presentation, onChangeField, ...controls
 }: RowProps & FieldControls & {
   field: ConfigSchemaField;
@@ -44,6 +46,8 @@ export function ProfileOfflineFieldRow({
   const label = field.title ?? key;
 
   if (field.sensitive || (isCommonLayer && field.platformOnly)) {
+    if (mode === 'set' && issue) return <ProfileUnknownFieldRow fieldKey={key} locale={locale}
+      saving={saving} mode={mode} isRedacted={isRedacted} issue={issue} onSetMode={onSetMode} />;
     return (
       <div className={styles.offlineFieldRow}>
         <div className={styles.offlineFieldTop}>
@@ -140,7 +144,7 @@ export function ProfileOfflineFieldRow({
   }
 
   return (
-    <div className={styles.offlineFieldRow}>
+    <div className={styles.offlineFieldRow} tabIndex={-1} data-field={key}>
       <div className={styles.offlineFieldTop}>
         <div className={styles.offlineFieldTitleLine}>
           <span className={styles.offlineFieldTitle}>{label}</span>
@@ -148,9 +152,9 @@ export function ProfileOfflineFieldRow({
         {modeSelector}
       </div>
       {field.description ? <p className={styles.offlineFieldDesc}>{field.description}</p> : null}
-      {isRedacted ? (
+      {issue || isRedacted ? (
         <div className={`${styles.fieldStateCopy} ${styles.fieldStateCopyWarn}`} role="alert">
-          {pm.editorRedactedFieldNotice}
+          {issue ? issueReason(issue, locale) : pm.editorRedactedFieldNotice}
         </div>
       ) : null}
       {bodyNode}
@@ -159,11 +163,11 @@ export function ProfileOfflineFieldRow({
 }
 
 export function ProfileUnknownFieldRow({
-  fieldKey: key, locale, saving, mode, isRedacted, onSetMode,
+  fieldKey: key, locale, saving, mode, isRedacted, issue, onSetMode,
 }: RowProps): ReactElement {
   const pm = getProfileMessages(locale);
   return (
-    <div className={styles.offlineFieldRow}>
+    <div className={styles.offlineFieldRow} tabIndex={-1} data-field={key}>
       <div className={styles.offlineFieldTop}>
         <div className={styles.offlineFieldTitleLine}>
           <span className={styles.offlineFieldTitle}>{key}</span>
@@ -176,12 +180,13 @@ export function ProfileUnknownFieldRow({
             aria-pressed={mode === 'clear'}
             onClick={() => onSetMode(key, 'clear')}
           >
-            {pm.editorModeUnset}
+            {pm.clearItem}
           </button>
         </div>
       </div>
       <div className={`${styles.fieldStateCopy} ${styles.fieldStateCopyWarn}`} role="alert">
-        {isRedacted ? pm.editorRedactedFieldNotice : pm.editorUnknownFieldNotice}
+        <code>[redacted]</code> · {issue ? issueReason(issue, locale)
+          : isRedacted ? pm.editorRedactedFieldNotice : pm.editorUnknownFieldNotice}
       </div>
     </div>
   );
@@ -189,8 +194,9 @@ export function ProfileUnknownFieldRow({
 
 export function ProfileEditorFields({
   locale, saving, fields, entriesByKey, activeSectionId, onSectionChange, activeLayerKey,
-  activeSnapshot, isRedacted, onSetMode, kvDraftStore, ...controls
+  activeSnapshot, isRedacted, onSetMode, kvDraftStore, issues, ...controls
 }: FieldControls & Pick<RowProps, 'locale' | 'saving' | 'onSetMode'> & {
+  issues: readonly ConfigProfileIssueItem[];
   fields: Record<string, ConfigSchemaField>;
   entriesByKey: Record<string, ConfigFieldEntry>;
   activeSectionId: string;
@@ -218,7 +224,7 @@ export function ProfileEditorFields({
   }, [activeSnapshot, fields]);
 
   function rowProps(key: string): RowProps {
-    return { fieldKey: key, locale, saving, mode: getFieldMode(activeSnapshot, key), isRedacted: isRedacted(key), onSetMode };
+    return { fieldKey: key, issue: issues.find(i => i.fieldKey === key), locale, saving, mode: getFieldMode(activeSnapshot, key), isRedacted: isRedacted(key), onSetMode };
   }
 
   return (
