@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('./check-plugin-esm.mjs', import.meta.url));
+const repoRoot = path.resolve(path.dirname(script), '..');
 
 function checkFixture(t, files, ...args) {
   const root = mkdtempSync(path.join(tmpdir(), 'aw-plugin-esm-'));
@@ -213,4 +214,14 @@ test('rejects blank, missing, or non-directory --root and --plugins-dir with exi
     assert.equal(result.status, 2, `args=${JSON.stringify(args)} stdout=${result.stdout} stderr=${result.stderr}`);
     assert.match(result.stderr, /Invalid --(?:root|plugins-dir)/u);
   }
+});
+
+test('passes on the real repository plugins directory', () => {
+  const result = spawnSync(process.execPath, [script, '--root', repoRoot], {
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /^Checked [1-9]\d* plugin \.mjs files\.$/m);
 });

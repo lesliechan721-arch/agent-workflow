@@ -245,6 +245,41 @@ test('missing-static-check-wire reports omitted checks, rejects non-&& chaining,
     }),
   });
   assert.deepEqual(findMissingStaticChecks(root), []);
+
+  // Any newly added scripts/check-*.mjs file on disk must also be declared and wired.
+  writeFixtureFiles(root, {
+    'scripts/check-new-guard.mjs': '// new guard\n',
+    'scripts/check-new-guard.test.mjs': '// test file should not be treated as a guard entry\n',
+  });
+  const unwiredOnDisk = findMissingStaticChecks(root);
+  assert.ok(unwiredOnDisk.some((v) => v.rule === 'missing-static-check-wire' && /scripts\/check-new-guard\.mjs/u.test(v.message)));
+  assert.ok(unwiredOnDisk.some((v) => v.rule === 'missing-static-check-wire' && /omits check:new-guard/u.test(v.message)));
+
+  writeFixtureFiles(root, {
+    'package.json': JSON.stringify({
+      scripts: {
+        'check:a': 'echo ok',
+        'check:new-guard': 'node scripts/check-new-guard.mjs --help',
+        'check:test-wiring': 'node scripts/check-test-wiring.mjs',
+        'check:static': 'pnpm check:a && pnpm check:new-guard && pnpm check:test-wiring',
+      },
+    }),
+  });
+  const bypassedOnDisk = findMissingStaticChecks(root);
+  assert.equal(bypassedOnDisk.length, 1);
+  assert.match(bypassedOnDisk[0].message, /scripts\/check-new-guard\.mjs/u);
+
+  writeFixtureFiles(root, {
+    'package.json': JSON.stringify({
+      scripts: {
+        'check:a': 'echo ok',
+        'check:new-guard': 'node scripts/check-new-guard.mjs',
+        'check:test-wiring': 'node scripts/check-test-wiring.mjs',
+        'check:static': 'pnpm check:a && pnpm check:new-guard && pnpm check:test-wiring',
+      },
+    }),
+  });
+  assert.deepEqual(findMissingStaticChecks(root), []);
 });
 
 // ---------------------------------------------------------------------------
@@ -304,6 +339,20 @@ test('missing-ci-static-check rejects wrong suite, excluded unit matrix, and con
 `,
   });
   assert.equal(findMissingCiStaticCheck(root).length, 1);
+
+  for (const [label, onBlock] of [
+    ['pull_request paths-ignore', "on:\n  pull_request:\n    paths-ignore:\n      - 'scripts/**'\n  push:\n    branches: [main]"],
+    ['pull_request paths', "on:\n  pull_request:\n    paths:\n      - 'packages/**'\n  push:\n    branches: [main]"],
+    ['push paths-ignore', "on:\n  pull_request:\n  push:\n    branches: [main]\n    paths-ignore:\n      - 'docs/**'"],
+  ]) {
+    writeFixtureFiles(root, {
+      '.github/workflows/ci.yml': `${onBlock}\n${minimalValidCiYaml()}`,
+    });
+    const pathFiltered = findMissingCiStaticCheck(root);
+    assert.equal(pathFiltered.length, 1, `expected violation for ${label}`);
+    assert.equal(pathFiltered[0].rule, 'missing-ci-static-check');
+    assert.match(pathFiltered[0].message, /paths\/paths-ignore/u);
+  }
 });
 
 test('missing-ci-qualification-harness enforces active Node 24 unit step without continue-on-error', (t) => {

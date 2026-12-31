@@ -7,6 +7,7 @@ import { parseStrictGithubYaml } from './lib/github-workflow-yaml.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const TEST_FILE_RE = /\.test\.(?:mjs|cjs|js|ts)$/u;
+const STATIC_CHECK_SCRIPT_RE = /^check-([A-Za-z0-9_-]+)\.mjs$/u;
 const EXCLUDED_SCAN_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.release']);
 
 const USAGE = 'Usage: node scripts/check-test-wiring.mjs [--root DIR] [--today YYYY-MM-DD] [--help]';
@@ -700,27 +701,38 @@ export function findMissingStaticChecks(rootDir) {
   const rootPkg = readJsonIfExists(path.join(resolvedRoot, 'package.json'));
   const scripts = rootPkg?.scripts ?? {};
   const aggregate = scripts['check:static'];
-  const hasTestWiringScriptFile = existsSync(path.join(resolvedRoot, 'scripts', 'check-test-wiring.mjs'));
+  const scriptsDir = path.join(resolvedRoot, 'scripts');
 
   const requiredSet = new Set(
     Object.keys(scripts).filter((name) => name.startsWith('check:') && name !== 'check:static'),
   );
   const violations = [];
 
-  if (hasTestWiringScriptFile) {
-    requiredSet.add('check:test-wiring');
-    const selfScript = scripts['check:test-wiring'];
-    const normalizedSelf = typeof selfScript === 'string' && !/[\r\n]/u.test(selfScript)
-      ? stripShellComments(selfScript).trim()
-      : '';
-    const selfInvokesGuard = /^node[ \t]+(?:\.\/)?scripts\/check-test-wiring\.mjs$/u.test(normalizedSelf);
-    if (!selfInvokesGuard) {
-      violations.push({
-        rule: 'missing-static-check-wire',
-        file: 'package.json',
-        message: 'Root package.json scripts["check:test-wiring"] is missing or does not directly invoke scripts/check-test-wiring.mjs.',
-        remediation: 'Set `"check:test-wiring": "node scripts/check-test-wiring.mjs"` in package.json scripts and include `pnpm check:test-wiring` in scripts["check:static"].',
-      });
+  if (statSync(scriptsDir, { throwIfNoEntry: false })?.isDirectory()) {
+    const checkEntries = readdirSync(scriptsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && STATIC_CHECK_SCRIPT_RE.test(entry.name))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of checkEntries) {
+      const match = STATIC_CHECK_SCRIPT_RE.exec(entry.name);
+      if (!match) continue;
+      const scriptName = `check:${match[1]}`;
+      const relPath = `scripts/${entry.name}`;
+      requiredSet.add(scriptName);
+      const declared = scripts[scriptName];
+      const normalized = typeof declared === 'string' && !/[\r\n]/u.test(declared)
+        ? stripShellComments(declared).trim()
+        : '';
+      const escapedRelPath = relPath.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+      const invokesGuard = new RegExp(`^node[ \\t]+(?:\\.\\/)?${escapedRelPath}$`, 'u').test(normalized);
+      if (!invokesGuard) {
+        violations.push({
+          rule: 'missing-static-check-wire',
+          file: 'package.json',
+          message: `Root package.json scripts["${scriptName}"] is missing or does not directly invoke ${relPath}.`,
+          remediation: `Set \`"${scriptName}": "node ${relPath}"\` in package.json scripts and include \`pnpm ${scriptName}\` in scripts["check:static"].`,
+        });
+      }
     }
   }
 
@@ -824,14 +836,33 @@ export function findMissingCiStaticCheck(rootDir) {
       && /^matrix\.suite\s*==\s*'unit'$/u.test(normalizeActionExpr(step.if))
       && isFailingStepAllowed(step['continue-on-error']));
 
-  return allNodesHaveActiveUnit && jobActive && hasFailingUnitStaticStep
-    ? []
-    : [{
+  const violations = [];
+  if (!(allNodesHaveActiveUnit && jobActive && hasFailingUnitStaticStep)) {
+    violations.push({
       rule: 'missing-ci-static-check',
       file: '.github/workflows/ci.yml',
       message: '.github/workflows/ci.yml jobs.linux-tests does not run check:static across every declared Node version in its unit lane.',
       remediation: "Add `run: pnpm check:static` with `if: matrix.suite == 'unit'` to `.github/workflows/ci.yml` `jobs.linux-tests` (without excluding unit jobs or setting `continue-on-error: true`).",
-    }];
+    });
+  }
+
+  const triggers = workflow?.on;
+  if (triggers && typeof triggers === 'object' && !Array.isArray(triggers)) {
+    for (const eventName of ['pull_request', 'pull_request_target', 'push']) {
+      const config = triggers[eventName];
+      if (!config || typeof config !== 'object' || Array.isArray(config)) continue;
+      if (config.paths !== undefined || config['paths-ignore'] !== undefined) {
+        violations.push({
+          rule: 'missing-ci-static-check',
+          file: '.github/workflows/ci.yml',
+          message: `.github/workflows/ci.yml on.${eventName} defines paths/paths-ignore filtering, which can silently skip check:static on guard script, config, or workflow changes.`,
+          remediation: `Remove paths and paths-ignore from on.${eventName} in .github/workflows/ci.yml so check:static runs on every ${eventName}.`,
+        });
+      }
+    }
+  }
+
+  return violations;
 }
 
 function isNode24Version(value) {
@@ -1177,7 +1208,7 @@ function inspectNativeToolTests(rootDir, validExceptionPaths) {
 
 function scriptTestRemediation(repoRel) {
   if (repoRel.startsWith('scripts/qualification/')) {
-    return `Register "${repoRel}" in root package.json scripts["test:qualification:harness"] (wired in .github/workflows/ci.yml jobs.linux-tests) or scripts["test:workers"] (wired in both scripts.test and scripts["test:unit"]).`;
+    return `Register "${repoRel}" in root package.json scripts["test:qualification:harness"] (wired in .github/workflows/ci.yml jobs.platform) or scripts["test:workers"] (wired in both scripts.test and scripts["test:unit"]).`;
   }
   if (repoRel.startsWith('scripts/release/')) {
     return `Register "${repoRel}" in root package.json scripts["test:release:automation"] (wired via scripts["release:verify:publish"] in .github/workflows/ci.yml) or scripts["test:workers"].`;

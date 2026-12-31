@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('./check-secret-literals.mjs', import.meta.url));
+const repoRoot = path.resolve(path.dirname(script), '..');
 const token = 'hf_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH';
 const bad = `use('${token}');`;
 const tag = '// secret-literal-ok: synthetic fixture';
@@ -163,13 +164,35 @@ test('catches raw templates, multiline escaped prefixes, and JSX text without du
 });
 
 test('skips non-directory or symlinked scan roots without crashing or escaping --root', (t) => {
-  const outside = workspace(t, { 'leak.ts': bad });
+  const outside = workspace(t, { 'leak.ts': bad, 'skills/nested-leak.mjs': bad });
   const root = workspace(t, {
     packages: 'not a directory',
     'scripts/hit.ts': bad,
   });
   symlinkSync(outside, path.join(root, 'plugins'), process.platform === 'win32' ? 'junction' : 'dir');
+  symlinkSync(outside, path.join(root, '.agents'), process.platform === 'win32' ? 'junction' : 'dir');
   const output = run(root, 1);
   assert.match(output, /scripts\/hit\.ts:1 \[hf-token\]/u);
   assert.ok(!output.includes('leak.ts'), output);
+  assert.ok(!output.includes('nested-leak.mjs'), output);
+});
+
+test('scans native-tools and .agents/skills for secret literals', (t) => {
+  const root = workspace(t, {
+    'native-tools/windows-job/helper.mjs': bad,
+    '.agents/skills/demo/scripts/verify.mjs': bad,
+  });
+  const output = run(root, 1);
+  assert.match(output, /native-tools\/windows-job\/helper\.mjs:1 \[hf-token\]/u);
+  assert.match(output, /\.agents\/skills\/demo\/scripts\/verify\.mjs:1 \[hf-token\]/u);
+});
+
+test('passes on the real repository', () => {
+  const result = spawnSync(process.execPath, [script, '--root', repoRoot], {
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /^Checked [1-9]\d* JS\/TS files for secret literals\.$/m);
 });

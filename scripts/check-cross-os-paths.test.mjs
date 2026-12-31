@@ -22,12 +22,20 @@ function makeFixture(t, files) {
   return root;
 }
 
-test('current repository passes cross-OS path checks with empty LEGACY_BASELINE and zero violations', () => {
-  assert.deepEqual(LEGACY_BASELINE, {});
+test('current repository passes cross-OS path checks with exact LEGACY_BASELINE and zero violations', () => {
+  assert.deepEqual(LEGACY_BASELINE, {
+    '.agents/skills/verify-agent-workflows/scripts/verify-aw.mjs::git-os-devnull': 1,
+  });
   const result = checkCrossOsPaths({ root: repoRoot, baseline: LEGACY_BASELINE });
   assert.deepEqual(result.violations, []);
   assert.deepEqual(result.staleBaseline, []);
   assert.ok(result.filesChecked > 100);
+
+  const withoutBaseline = checkCrossOsPaths({ root: repoRoot, baseline: null });
+  assert.deepEqual(
+    withoutBaseline.violations.map(({ file, rule }) => `${file}::${rule}`),
+    ['.agents/skills/verify-agent-workflows/scripts/verify-aw.mjs::git-os-devnull'],
+  );
 });
 
 function assertWaiverExamples(message) {
@@ -47,10 +55,12 @@ test('malformed waivers report their own lines even without a path violation and
       '// cross-os-path-ok: reason (until: 2026-12-30; approved-by:   )',
       '// cross-os-path-ok: reason (remove-when:   )',
       '// cross-os-path-ok:',
+      '// cross-os-path-ok',
+      '// cross-os-path-ok missing colon (until: 2026-12-30; approved-by: team)',
     ].join('\n'),
   });
   const { violations } = checkCrossOsPaths({ root, today: '2026-01-01' });
-  assert.deepEqual(violations.filter(hit => hit.rule === 'invalid-waiver').map(hit => hit.line), [1, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(violations.filter(hit => hit.rule === 'invalid-waiver').map(hit => hit.line), [1, 3, 4, 5, 6, 7, 8, 9, 10]);
   assert.ok(violations.some(hit => hit.rule === 'git-os-devnull' && hit.line === 2));
   for (const hit of violations) {
     assert.equal(hit.file, file);
@@ -575,4 +585,28 @@ test('missing or non-directory --root fails with a clear diagnostic while partia
     assert.match(result.stderr, /Invalid --root/u);
     assert.doesNotMatch(result.stdout, /Checked \d+ JS\/TS/u);
   }
+});
+
+test('scans native-tools and .agents/skills and skips symlinked scan roots safely', (t) => {
+  const outside = makeFixture(t, { 'skills/escaped.mjs': 'const env = { GIT_CONFIG_GLOBAL: os.devNull };\n' });
+  const root = makeFixture(t, {
+    'native-tools/windows-job/bad.mjs': 'const env = { GIT_CONFIG_GLOBAL: os.devNull };\n',
+    '.agents/skills/demo/scripts/bad.mjs': "const env = { GIT_CONFIG_SYSTEM: 'NUL' };\n",
+  });
+  const result = checkCrossOsPaths({ root, today: '2026-12-31' });
+  assert.equal(result.filesChecked, 2);
+  assert.deepEqual(result.staleBaseline, []);
+  assert.deepEqual(
+    result.violations.map(({ file, line, rule }) => `${file}:${line}:${rule}`),
+    [
+      'native-tools/windows-job/bad.mjs:1:git-os-devnull',
+      '.agents/skills/demo/scripts/bad.mjs:1:git-os-devnull',
+    ],
+  );
+
+  const symlinkRoot = makeFixture(t, { 'scripts/ok.mjs': 'export const ok = true;\n' });
+  fs.symlinkSync(outside, path.join(symlinkRoot, '.agents'), process.platform === 'win32' ? 'junction' : 'dir');
+  const symlinkResult = checkCrossOsPaths({ root: symlinkRoot, today: '2026-12-31' });
+  assert.equal(symlinkResult.filesChecked, 1);
+  assert.deepEqual(symlinkResult.violations, []);
 });
