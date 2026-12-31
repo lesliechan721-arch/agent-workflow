@@ -257,6 +257,7 @@ async function checkTopLayer(session, workDir, compare) {
   const editor = '.wf-composer-popover textarea';
 
   await check("!dialog && !win.getComputedStyle(doc.body).getPropertyValue('--page-modal')");
+  if (compare) await check("!host.querySelector('[data-wf-quick-choices]') && !__wf.getState().quickChoicesOpen");
   if (!compare) {
     await page(`
       const component = doc.body.appendChild(doc.createElement('demo-view'));
@@ -326,13 +327,27 @@ async function checkTopLayer(session, workDir, compare) {
     assert.deepEqual(await page(`return [menu.matches(':popover-open'), stage.matches(':modal'),
       root.activeElement === root.querySelector('${editor}'), root.activeElement.value]`),
       [true, false, true, 'new original'], 'editor caret and typing must preserve the page menu');
+    await page(`menu.addEventListener('pointerup', e => { win.stats.menuUps = (win.stats.menuUps || 0) + 1; e.stopPropagation(); });
+      menu.addEventListener('pointermove', e => e.stopPropagation());`);
+    const vw = await page('return win.innerWidth');
     const head = '.wf-composer-popover .wf-comp-head';
     const [left, top, width, height] = await move(head);
+    const compDx = left + width + 60 < vw ? 50 : -50;
+    const dropX = left + Math.round(width / 2) + compDx;
+    const dropY = top + Math.round(height / 2) + 30;
+    const beforeCompUps = await page('return win.stats.menuUps || 0');
     await ab(session, ['mouse', 'down', 'left']);
-    await ab(session, ['mouse', 'move', String(left + Math.round(width / 2) + 50), String(top + Math.round(height / 2) + 30)]);
+    await ab(session, ['mouse', 'move', String(left + Math.round(width / 2) + Math.round(compDx / 2)), String(top + Math.round(height / 2) + 15)]);
+    await page(`win.dispatchEvent(new PointerEvent('pointerup', { pointerId: 9999, bubbles: true }));
+      win.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 9999, bubbles: true }));`);
+    await ab(session, ['mouse', 'move', String(dropX), String(dropY)]);
     await ab(session, ['mouse', 'up', 'left']);
+    const afterCompDrop = await page(`return Math.round(root.querySelector('${head}').getBoundingClientRect().left)`);
+    await ab(session, ['mouse', 'move', String(dropX + (compDx > 0 ? 120 : -120)), String(dropY + 40)]);
     await check(`menu.matches(':popover-open') && root.querySelector('.wf-drag-shield').hidden
-      && root.querySelector('${head}').getBoundingClientRect().left > ${left + 40}`);
+      && (win.stats.menuUps || 0) === ${beforeCompUps}
+      && Math.abs(root.querySelector('${head}').getBoundingClientRect().left - ${afterCompDrop}) <= 1
+      && (${afterCompDrop} - ${left}) * Math.sign(${compDx}) > 40`);
     await click('[data-wf-summary-btn]');
     await click('[data-wf-dirty-return]');
     await check("menu.matches(':popover-open') && !__wf.getState().dirtyGuardOpen && __wf.getState().composerOpen");
@@ -351,6 +366,24 @@ async function checkTopLayer(session, workDir, compare) {
     await click('#opener', 'doc');
     await click('[data-wf-move-rel=inside]');
     await check("menu.matches(':popover-open') && root.querySelector('[data-wf-move-rel=inside]').ariaPressed === 'true'");
+    const moveHead = '.wf-move-card .wf-comp-head';
+    const [mLeft, mTop, mWidth, mHeight] = await move(moveHead);
+    const moveDx = mLeft + mWidth + 60 < vw ? 50 : -50;
+    const mDropX = mLeft + Math.round(mWidth / 2) + moveDx;
+    const mDropY = mTop + Math.round(mHeight / 2) + 30;
+    const beforeMoveUps = await page('return win.stats.menuUps || 0');
+    await ab(session, ['mouse', 'down', 'left']);
+    await ab(session, ['mouse', 'move', String(mLeft + Math.round(mWidth / 2) + Math.round(moveDx / 2)), String(mTop + Math.round(mHeight / 2) + 15)]);
+    await page(`win.dispatchEvent(new PointerEvent('pointerup', { pointerId: 9999, bubbles: true }));
+      win.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 9999, bubbles: true }));`);
+    await ab(session, ['mouse', 'move', String(mDropX), String(mDropY)]);
+    await ab(session, ['mouse', 'up', 'left']);
+    const afterMoveDrop = await page(`return Math.round(root.querySelector('${moveHead}').getBoundingClientRect().left)`);
+    await ab(session, ['mouse', 'move', String(mDropX + (moveDx > 0 ? 120 : -120)), String(mDropY + 40)]);
+    await check(`menu.matches(':popover-open') && root.querySelector('.wf-drag-shield').hidden
+      && (win.stats.menuUps || 0) === ${beforeMoveUps}
+      && Math.abs(root.querySelector('${moveHead}').getBoundingClientRect().left - ${afterMoveDrop}) <= 1
+      && (${afterMoveDrop} - ${mLeft}) * Math.sign(${moveDx}) > 40`);
   }
   await escape();
   await page(`menu.hidePopover();
@@ -380,6 +413,10 @@ async function checkTopLayer(session, workDir, compare) {
   await ab(session, ['mouse', 'up', 'left']);
   await check("stage.matches(':modal') && root.querySelector('.wf-composer-popover') && dialog.open");
   await escape();
+  if (compare) {
+    await click('[data-wf-choices-toggle]', 'host');
+    await check("host.querySelector('[data-wf-quick-choices]')");
+  }
   await tool('move');
   await click('#target', 'doc');
   await check("__wf.getState().tool === 'move-pick-dest' && dialog.open && !stage.matches(':modal')");
@@ -531,8 +568,12 @@ async function checkLegacyStage(session) {
 async function checkQuickChoices(session, workDir) {
   const input = join(workDir, 'quick.html');
   const choices = join(workDir, 'quick.json');
-  await writeFile(input, `<!doctype html><meta charset="utf-8"><button id="page">Page</button>
-    <dialog><button onclick="this.textContent='clicked'">Dialog</button></dialog>
+  await writeFile(input, `<!doctype html><meta charset="utf-8"><header id="sticky-nav" style="position:sticky;top:0;width:360px;height:48px;margin:0 auto">Sticky</header>
+    <div id="first" style="margin:24px auto;width:240px;height:48px">First</div>
+    <button id="page" popovertarget="pop-menu">Page</button>
+    <div id="pop-menu" popover="auto" style="position:fixed;inset:80px auto auto 80px;margin:0"><button id="pop-item">Pop</button></div>
+    <dialog closedby="any"><button onclick="this.textContent='clicked'">Dialog</button></dialog>
+    <dialog id="text-only-dlg" closedby="any">Only text</dialog>
     <style>#late:not(:target){display:none}</style>
     <div style="height:1500px"></div><div id="late">Late</div><div id="end" style="height:48px">End</div>`);
   const pair = ['--candidate', `A:横向=${input}`, '--candidate', `B:纵向=${input}`];
@@ -558,8 +599,87 @@ async function checkQuickChoices(session, workDir) {
     };
     ${body}
   })()`);
+  const dragSelectorBy = async (selector, dx, dy) => {
+    const [cx, cy] = await page(`
+      const r = $(${JSON.stringify(selector)}).getBoundingClientRect();
+      return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
+    `);
+    await ab(session, ['mouse', 'move', String(cx), String(cy)]);
+    await ab(session, ['mouse', 'down', 'left']);
+    await ab(session, ['mouse', 'move', String(cx + dx), String(cy + dy)]);
+    await ab(session, ['mouse', 'up', 'left']);
+    return [cx + dx, cy + dy];
+  };
+  const dragGripBy = (dx, dy) => dragSelectorBy('[data-wf-quick-grip]', dx, dy);
+  const dblclickGrip = async () => {
+    const [cx, cy] = await page(`
+      const r = $('[data-wf-quick-grip]').getBoundingClientRect();
+      return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
+    `);
+    await ab(session, ['batch', '--bail', `mouse move ${cx} ${cy}`, 'mouse down left', 'mouse up left', 'mouse down left', 'mouse up left']);
+  };
   await load('quick-plain', ['--input', input]);
   assert.equal(await page("return !!(card() || $('[data-wf-choices-toggle]'))"), false);
+  await ab(session, ['set', 'viewport', '1440', '860']);
+  const nested = join(workDir, 'nested.html');
+  await writeFile(nested, `<!doctype html><meta charset="utf-8"><style>
+    body { margin:0; height:3000px }
+    aside, section { overflow:auto; width:240px; height:200px }
+    aside { position:fixed; top:100px; left:40px }
+    section { margin-left:52% }
+    header, nav { position:sticky; top:0; height:48px }
+    nav { width:180px; margin-left:35% }
+  </style>
+  <nav id="nav">Navigation</nav>
+  <aside><div style="height:730px"></div><div id="deep" style="height:48px">Deep</div><div style="height:420px"></div></aside>
+  <div style="height:1300px"></div>
+  <section><header id="title">Title</header><div style="height:1100px"></div></section>`);
+  await writeFile(choices, JSON.stringify([{
+    id: 'nested', label: '定位', options: ['deep', 'title', 'nav'].map(id => ({ id, label: id, anchor: '#' + id })),
+  }]));
+  for (const compare of [false, true]) {
+    const mode = compare ? 'compare' : 'standalone';
+    const args = compare ? ['--candidate', `A:甲=${nested}`, '--candidate', `B:乙=${nested}`] : ['--input', nested];
+    await load('nested-' + mode, [...args, '--choices', choices]);
+    await page(`click('[data-wf-choices-toggle]'); if (${compare}) click('[data-wf-quick-step="nested"]');`);
+    for (const id of ['deep', 'title', 'nav']) {
+      if (id === 'nav') await dragGripBy(0, -700);
+      const result = await page(`
+        const win = ${compare ? 'frames[0]' : 'window'};
+        const doc = win.document;
+        const target = doc.getElementById('${id}');
+        const box = doc.getElementById('wf-overlay-host').shadowRoot.querySelector('.wf-hover-box');
+        const before = win.scrollY;
+        const overlaps = () => {
+          const r = target.getBoundingClientRect();
+          const c = card().getBoundingClientRect();
+          return c.left < r.right && c.right > r.left && c.top < r.bottom && c.bottom > r.top;
+        };
+        if (target.id === 'nav' && (!before || !overlaps())) throw Error('expected a covered sticky navigation');
+        let settled = target.id === 'nav';
+        if (!settled) doc.addEventListener('scrollend', () => { settled = true; }, { capture: true, once: true });
+        click('[data-wf-quick-view-opt="${id}"]');
+        await wait(() => settled && !box.hidden && !overlaps());
+        const r = target.getBoundingClientRect();
+        const b = box.getBoundingClientRect();
+        const ratio = await new Promise(resolve => {
+          const observer = new win.IntersectionObserver(([entry]) => {
+            observer.disconnect();
+            resolve(entry.intersectionRatio);
+          });
+          observer.observe(target);
+        });
+        return {
+          ratio, aligned: ['top', 'left', 'right', 'bottom'].every(key => Math.abs(b[key] - r[key]) < 2),
+          clear: !!card() && !overlaps(), pageY: win.scrollY, sidebarY: doc.querySelector('aside').scrollTop,
+          keptPosition: target.id !== 'nav' || win.scrollY === before,
+        };
+      `);
+      assert.equal(result.ratio, 1, mode + ' ' + id + ' must be fully visible');
+      assert.ok(result.aligned && result.clear && result.keptPosition, JSON.stringify(result));
+      logStep(mode + ' anchor ' + id, JSON.stringify(result));
+    }
+  }
   await ab(session, ['set', 'viewport', '1440', '900']);
   const options = [{ id: 'end', label: '底栏', anchor: '#end' }, { id: 'missing', label: '缺失', anchor: 'missing' }];
   const late = { id: 'late', label: '延迟显示', anchor: '#late' };
@@ -569,7 +689,9 @@ async function checkQuickChoices(session, workDir) {
   ]));
   await load('quick-compare', [...pair, '--choices', choices]);
   assert.deepEqual(await page(`
-    const initial = [!!card(), progress(), state().quickChoicesStepKey];
+    const initial = [!!card(), state().quickChoicesOpen, progress(), state().quickChoicesStepKey, state().quickChoicesPos];
+    click('[data-wf-choices-toggle]');
+    const noAlignButtons = root.querySelectorAll('[data-wf-quick-align]').length === 0;
     click('[data-wf-quick-next]');
     click('[data-wf-quick-prev]');
     click('[data-wf-quick-collapse]');
@@ -588,8 +710,8 @@ async function checkQuickChoices(session, workDir) {
     const aligned = toast.getBoundingClientRect().bottom < 100 && target.getBoundingClientRect().top > 0;
     click('[data-wf-quick-view=""]');
     await wait(() => toast.textContent.includes('未在当前视图找到锚点'));
-    return [...initial, progress(), state().activeCandidateId, aligned, !!card(), toast.classList.contains('is-top')];
-  `), [true, '选择 0/2', '__pref__', '选择 2/3', 'B', true, true, true]);
+    return [...initial, noAlignButtons, progress(), state().activeCandidateId, aligned, !!card(), toast.classList.contains('is-top')];
+  `), [false, false, '选择 0/2', '__pref__', null, true, '选择 2/3', 'B', true, true, true]);
   assert.deepEqual(await page(`
     click('[data-wf-quick-step="details"]');
     click('[data-wf-quick-neutral="deferred"]');
@@ -611,12 +733,59 @@ async function checkQuickChoices(session, workDir) {
   `), [[true, true, true], [true, 'true', 'true', 'true', '已选 2 / 2'], '选择 1/2', ['__pref__', false, 'true'], 'true', '选择 2/3']);
   await ab(session, ['reload']);
   assert.deepEqual(await page(`
+    const closedAfterReload = !card() && !state().quickChoicesOpen;
     const restored = progress();
-    const positions = ['left','right','center'].map(side => {
-      click('[data-wf-quick-align="' + side + '"]');
+    click('[data-wf-choices-toggle]');
+    const r = card().getBoundingClientRect();
+    const touchActions = [
+      getComputedStyle($('[data-wf-quick-grip]')).touchAction,
+      getComputedStyle($('[data-wf-quick-spacer]')).touchAction,
+      getComputedStyle($('.wf-qc-tabs')).touchAction,
+    ];
+    return [closedAfterReload, restored, Math.abs(r.left + r.right - innerWidth) < 2, root.querySelectorAll('[data-wf-quick-align]').length === 0, touchActions];
+  `), [true, '选择 2/3', true, true, ['none', 'none', 'pan-x']]);
+  // Drag quick-choices freely over candidate iframe to upper-left corner, verify position persistence & top-avoidance locate
+  await dragGripBy(-280, -420);
+  assert.deepEqual(await page(`
+    const afterDrag = card().getBoundingClientRect();
+    const pos = state().quickChoicesPos;
+    const shieldHidden = $('.wf-drag-shield').hidden;
+    click('[data-wf-quick-step="layout"]');
+    const afterStep = card().getBoundingClientRect();
+    click('[data-wf-quick-view="B"]');
+    const win = frames[1];
+    const target = win.document.getElementById('end');
+    const box = win.document.getElementById('wf-overlay-host').shadowRoot.querySelector('.wf-hover-box');
+    await wait(() => card() && !box.hidden && target.getBoundingClientRect().top >= card().getBoundingClientRect().bottom
+      && Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) < 4);
+    return [
+      shieldHidden,
+      afterDrag.left < 250 && afterDrag.top < 260,
+      pos !== null && Math.abs(pos.left - afterDrag.left) <= 1 && Math.abs(pos.top - afterDrag.top) <= 1,
+      Math.abs(afterStep.left - afterDrag.left) <= 1 && Math.abs(afterStep.top - afterDrag.top) <= 1,
+      target.getBoundingClientRect().top >= card().getBoundingClientRect().bottom,
+    ];
+  `), [true, true, true, true, true]);
+  // Drag to far right then shrink viewport: card must stay clamped inside viewport, and dblclick grip resets to center
+  await dragGripBy(900, 120);
+  await ab(session, ['set', 'viewport', '900', '700']);
+  assert.equal(await page(`
+    await wait(() => {
       const r = card().getBoundingClientRect();
-      return side === 'left' ? r.left < 25 : side === 'right' ? r.right > innerWidth - 25 : Math.abs(r.left + r.right - innerWidth) < 2;
+      return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
     });
+    return true;
+  `), true, 'dragged quick-choices card must clamp inside viewport on resize');
+  await ab(session, ['set', 'viewport', '1440', '900']);
+  assert.equal(await page(`
+    await wait(() => innerWidth === 1440 && innerHeight === 900);
+    $('[data-wf-quick-step]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    return state().quickChoicesPos !== null;
+  `), true, 'dblclick on a header button must not reset dragged position');
+  await dblclickGrip();
+  assert.deepEqual(await page(`
+    const r = card().getBoundingClientRect();
+    const resetCentered = state().quickChoicesPos === null && Math.abs(r.left + r.right - innerWidth) < 2 && r.bottom > innerHeight - 100;
     click('[data-wf-list-toggle]');
     const list = state().listOpen && !card();
     click('[data-wf-choices-toggle]');
@@ -644,8 +813,8 @@ async function checkQuickChoices(session, workDir) {
     const collapsed = !card();
     click('[data-wf-list-toggle]');
     esc();
-    return [restored, positions, list, back, tools, afterSummary, guarded && editor && restoredAfterEditor && collapsed && !state().listOpen && !card()];
-  `), ['选择 2/3', [true, true, true], true, true, [true, true, true, true, true], true, true]);
+    return [resetCentered, list, back, tools, afterSummary, guarded && editor && restoredAfterEditor && collapsed && !state().listOpen && !card()];
+  `), [true, true, true, [true, true, true, true, true], true, true]);
   await ab(session, ['set', 'viewport', '860', '900']);
   await ab(session, ['reload']);
   assert.equal(await page("return !card() && !!$('[data-wf-choices-toggle]')"), true);
@@ -691,12 +860,14 @@ async function checkQuickChoices(session, workDir) {
   for (const mode of ['single', 'multi']) {
     await load('quick-' + mode, [...pair, '--selection-mode', mode]);
     assert.deepEqual(await page(`
+      const closedByDefault = !card() && !state().quickChoicesOpen;
+      click('[data-wf-choices-toggle]');
       const beforeUnloadBlocked = () => {
         const ev = new Event('beforeunload', { cancelable: true });
         window.dispatchEvent(ev);
         return ev.defaultPrevented;
       };
-      const thin = card().classList.contains('is-thin') && card().offsetHeight < 60;
+      const thin = card().classList.contains('is-thin') && card().offsetHeight < 60 && root.querySelectorAll('[data-wf-quick-align]').length === 0;
       const beforeInitial = beforeUnloadBlocked();
       click('[data-wf-quick-pref="A"]');
       const beforePreferred = beforeUnloadBlocked();
@@ -707,9 +878,17 @@ async function checkQuickChoices(session, workDir) {
       const neutral = [state().preference.status, progress()];
       click('[data-wf-quick-neutral="none_fit"]');
       const beforeCleared = beforeUnloadBlocked();
-      return [thin, ids, neutral, progress(), [beforeInitial, beforePreferred, beforeNeutral, beforeCleared]];
-    `), [true, mode === 'multi' ? ['A', 'B'] : ['B'], ['none_fit', '选择 1/1'], '选择 0/1', [false, true, true, false]]);
+      return [closedByDefault, thin, ids, neutral, progress(), [beforeInitial, beforePreferred, beforeNeutral, beforeCleared]];
+    `), [true, true, mode === 'multi' ? ['A', 'B'] : ['B'], ['none_fit', '选择 1/1'], '选择 0/1', [false, true, true, false]]);
     if (mode === 'single') {
+      const beforeThinRect = await page('const r = card().getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)];');
+      await dragGripBy(-160, -240);
+      assert.equal(await page(`
+        const r = card().getBoundingClientRect();
+        return $('.wf-drag-shield').hidden && r.left < ${beforeThinRect[0] - 120} && r.top < ${beforeThinRect[1] - 200};
+      `), true, 'thin preference bar must be freely draggable');
+      await dblclickGrip();
+      assert.equal(await page('return state().quickChoicesPos === null'), true, 'dblclick grip must reset thin bar');
       const targetPt = await page(`
         click('[data-wf-tool="element"]');
         const r = frames[0].document.getElementById('page').getBoundingClientRect();
@@ -735,17 +914,153 @@ async function checkQuickChoices(session, workDir) {
       `), { dirtyAfterReload: false, summaryOpen: true, dirtyGuardOpen: false });
     }
   }
-  await writeFile(choices, JSON.stringify([{ id: 'single', label: '单页', options: [...options, late] }]));
+  await writeFile(choices, JSON.stringify([{
+    id: 'single', label: '单页',
+    options: [
+      { id: 'sticky', label: '吸顶', anchor: '#sticky-nav' },
+      { id: 'first', label: '页首', anchor: '#first' },
+      ...options, late,
+    ],
+  }]));
   await load('quick-dialog', ['--input', input, '--choices', choices]);
-  assert.equal(await page(`
+  assert.deepEqual(await page(`
+    const closedByDefault = !card() && !state().quickChoicesOpen;
+    click('[data-wf-choices-toggle]');
     const views = () => root.querySelectorAll('[data-wf-quick-view]');
-    views()[1].focus();
-    views()[1].click();
-    return root.activeElement === views()[1];
-  `), true, 'the second locate button must retain focus');
-  const point = await page(`
-    document.querySelector('dialog').showModal();
+    views()[3].focus();
+    views()[3].click();
+    return [closedByDefault, root.activeElement === views()[3]];
+  `), [true, true], 'standalone card must default closed and retain focus on locate click');
+  // B2 + B4: dragging over an open [popover="auto"] that calls stopPropagation() on pointerup must end cleanly
+  // and real double-click on grip must reset without leaking pointerup/dblclick to the popover.
+  const popBefore = await page(`
+    const pop = document.getElementById('pop-menu');
+    window.__popUp = 0;
+    window.__popDbl = 0;
+    pop.addEventListener('pointerup', e => { window.__popUp++; e.stopPropagation(); });
+    pop.addEventListener('dblclick', () => window.__popDbl++);
+    document.getElementById('page').click();
     await new Promise(requestAnimationFrame);
+    const r = card().getBoundingClientRect();
+    return [pop.matches(':popover-open'), Math.round(r.left), Math.round(r.top)];
+  `);
+  assert.equal(popBefore[0], true);
+  const [dropX, dropY] = await dragGripBy(140, -180);
+  await ab(session, ['mouse', 'move', String(dropX + 160), String(dropY + 40)]);
+  const afterPopDrag = await page(`
+    const r = card().getBoundingClientRect();
+    return [
+      document.getElementById('pop-menu').matches(':popover-open'),
+      $('.wf-drag-shield').hidden,
+      Math.round(r.left),
+      Math.round(r.top),
+      window.__popUp,
+    ];
+  `);
+  assert.equal(afterPopDrag[0], true, 'popover must stay open after drag');
+  assert.equal(afterPopDrag[1], true, 'drag shield must hide even if popover stops pointerup propagation');
+  assert.equal(afterPopDrag[4], 0, 'quick-choices drag release must not leak pointerup to popover');
+  assert.ok(afterPopDrag[2] > popBefore[1] + 100 && afterPopDrag[2] < popBefore[1] + 200, `card must not keep following pointer after release: ${JSON.stringify([popBefore, afterPopDrag])}`);
+  await delay(500);
+  await dblclickGrip();
+  assert.deepEqual(await page(`
+    const ok = [
+      document.getElementById('pop-menu').matches(':popover-open'),
+      state().quickChoicesPos === null,
+      window.__popUp === 0,
+      window.__popDbl === 0,
+    ];
+    document.getElementById('pop-menu').hidePopover();
+    return ok;
+  `), [true, true, true, true], 'real double-click on grip over open popover must reset card without leaking events');
+  // B3: top-dragged card covering #first (scrollY=0) or sticky #sticky-nav (when scrolled down) must auto-reposition clear of target.
+  await dragGripBy(0, -560);
+  assert.equal(await page(`
+    click('[data-wf-quick-view-opt="end"]');
+    await wait(() => scrollY > 0);
+    click('[data-wf-quick-view-opt="sticky"]');
+    const sticky = document.getElementById('sticky-nav');
+    const box = $('.wf-hover-box');
+    const clearOf = (el) => {
+      const fr = el.getBoundingClientRect();
+      const cr = card().getBoundingClientRect();
+      const br = box.getBoundingClientRect();
+      const overlap = cr.left < fr.right && cr.right > fr.left && cr.top < fr.bottom && cr.bottom > fr.top;
+      return !box.hidden && Math.abs(br.top - fr.top) < 4 && !overlap;
+    };
+    await wait(() => clearOf(sticky));
+    return true;
+  `), true, 'locating sticky header under a top-dragged card must move card clear of sticky header');
+  await dragGripBy(0, -500);
+  assert.equal(await page(`
+    click('[data-wf-quick-view-opt="first"]');
+    const first = document.getElementById('first');
+    const box = $('.wf-hover-box');
+    const clear = () => {
+      const fr = first.getBoundingClientRect();
+      const cr = card().getBoundingClientRect();
+      const br = box.getBoundingClientRect();
+      const overlap = cr.left < fr.right && cr.right > fr.left && cr.top < fr.bottom && cr.bottom > fr.top;
+      return !box.hidden && Math.abs(br.top - fr.top) < 4 && !overlap;
+    };
+    await wait(clear);
+    return true;
+  `), true, 'locating top-of-page target under a top-dragged card must move card clear of target');
+  await dblclickGrip();
+  // B1 (text-only dialog): dragging and double-clicking quick-choices over text-only <dialog closedby="any"> must keep dialog open.
+  const textDlgBefore = await page(`
+    const dlg = document.getElementById('text-only-dlg');
+    window.__textDlgCancels = 0;
+    dlg.addEventListener('cancel', () => window.__textDlgCancels++);
+    dlg.showModal();
+    await new Promise(requestAnimationFrame);
+    const r = card().getBoundingClientRect();
+    return [Math.round(r.left), Math.round(r.top)];
+  `);
+  await dragGripBy(-120, -160);
+  assert.equal(await page(`
+    const r = card().getBoundingClientRect();
+    return document.getElementById('text-only-dlg').open
+      && window.__textDlgCancels === 0
+      && $('.wf-drag-shield').hidden
+      && r.left < ${textDlgBefore[0] - 80}
+      && r.top < ${textDlgBefore[1] - 120};
+  `), true, 'dragging grip over text-only <dialog closedby="any"> must move card without closing dialog');
+  await delay(500);
+  await dblclickGrip();
+  assert.equal(await page(`
+    const ok = document.getElementById('text-only-dlg').open && window.__textDlgCancels === 0 && state().quickChoicesPos === null;
+    document.getElementById('text-only-dlg').close();
+    return ok;
+  `), true, 'double-clicking grip over text-only <dialog closedby="any"> must reset card without closing dialog');
+  // B1 (dialog with button): dragging and double-clicking quick-choices over <dialog closedby="any"> must move/reset card without closing dialog or leaking pointerup.
+  const dialogBefore = await page(`
+    const dlg = document.querySelector('dialog');
+    window.__dlgCancels = 0;
+    window.__dlgBtnUp = 0;
+    dlg.addEventListener('cancel', () => window.__dlgCancels++);
+    dlg.querySelector('button').addEventListener('pointerup', () => window.__dlgBtnUp++);
+    dlg.showModal();
+    await new Promise(requestAnimationFrame);
+    const r = card().getBoundingClientRect();
+    return [Math.round(r.left), Math.round(r.top)];
+  `);
+  await dragGripBy(-120, -180);
+  assert.equal(await page(`
+    const r = card().getBoundingClientRect();
+    return !!document.querySelector('dialog:modal')
+      && window.__dlgCancels === 0
+      && window.__dlgBtnUp === 0
+      && $('.wf-drag-shield').hidden
+      && r.left < ${dialogBefore[0] - 80}
+      && r.top < ${dialogBefore[1] - 140};
+  `), true, 'dragging quick-choices grip over native <dialog closedby="any"> must move card without closing dialog or leaking pointerup');
+  await delay(500);
+  await dblclickGrip();
+  assert.equal(await page(`
+    return !!document.querySelector('dialog:modal') && window.__dlgCancels === 0 && state().quickChoicesPos === null;
+  `), true, 'double-clicking grip over native <dialog closedby="any"> must reset card and keep dialog open');
+  const point = await page(`
     const rect = $('[data-wf-quick-option="end"]').getBoundingClientRect();
     return [rect.left + rect.width / 2, rect.top + rect.height / 2].map(Math.round);
   `);
@@ -755,21 +1070,26 @@ async function checkQuickChoices(session, workDir) {
   assert.deepEqual(await page(`
     const active = !!document.querySelector('dialog:modal') && !$('.wf-stage:modal');
     document.querySelector('dialog').close();
-    click('[data-wf-quick-view]');
+    click('[data-wf-quick-view-opt="end"]');
     await wait(() => document.getElementById('end').getBoundingClientRect().bottom < card().getBoundingClientRect().top);
-    return [active, progress(), !!$('[data-wf-quick-pref]'), state().quickChoicesStepKey, $('[data-wf-quick-view]').textContent];
+    return [active, progress(), !!$('[data-wf-quick-pref]'), state().quickChoicesStepKey, $('[data-wf-quick-view-opt="end"]').textContent];
   `), [true, '选择 1/1', false, 'single', '定位查看 ↗']);
   await load('quick-summary', ['--input', input, '--choices', choices]);
   assert.equal(await page(`
     click('[data-wf-summary-btn]');
-    click('.wf-dim-view-btn');
+    root.querySelectorAll('.wf-dim-view-btn')[2].click();
     const target = document.getElementById('end');
     const box = $('.wf-hover-box');
+    await wait(() => !card() && !box.hidden && Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) < 4);
+    click('[data-wf-choices-toggle]');
+    click('[data-wf-summary-btn]');
+    root.querySelectorAll('.wf-dim-view-btn')[2].click();
     await wait(() => card() && !box.hidden && target.getBoundingClientRect().bottom < card().getBoundingClientRect().top
       && Math.abs(box.getBoundingClientRect().top - target.getBoundingClientRect().top) < 4);
     return !state().summaryOpen && target.getBoundingClientRect().top > 0;
-  `), true, 'summary must locate #end above the restored card');
+  `), true, 'summary locate must respect closed default and locate above restored card when open');
   await load('quick-cancel', ['--input', input, '--choices', choices]);
+  await page("click('[data-wf-choices-toggle]')");
   await checkCancelled('window', '[data-wf-quick-collapse]');
   await page("click('[data-wf-choices-toggle]')");
   await checkCancelled('window', '[data-wf-list-toggle]');
@@ -777,6 +1097,7 @@ async function checkQuickChoices(session, workDir) {
     id: 'step' + i, label: '需要仔细对比的布局维度' + i, options,
   }))));
   await load('quick-overflow', ['--input', input, '--choices', choices]);
+  await page("click('[data-wf-choices-toggle]')");
   const collapse = await page(`
     document.querySelector('dialog').showModal();
     await new Promise(requestAnimationFrame);
@@ -799,7 +1120,7 @@ async function checkQuickChoices(session, workDir) {
   assert.deepEqual(await abErrors(session), []);
   assert.deepEqual(await abConsoleErrors(session), []);
   await ab(session, ['close']);
-  logStep('Quick choices', 'desktop, conditional drafts, summary sync, overview, alignment, tools, Esc, 860/390px, thin bars, native modal, bottom anchors');
+  logStep('Quick choices', 'default-closed desktop/narrow, free drag + dblclick reset, top/bottom anchor avoidance, popover drag, conditional drafts, summary sync, overview, tools, Esc, 860/390px, thin bars, native modal');
 }
 
 async function checkStandaloneAnchors(session, workDir) {

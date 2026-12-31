@@ -20,6 +20,8 @@ export function applyStageMode(stage, mode, { visible, raise = false }) {
 
 const CONTROLS = ['.wf-contrast-bar button', '.wf-dock button', '.wf-quick-choices button', '.wf-mode-banner button', '.wf-rescue-btn', '.wf-pin'];
 const CONTROL_SELECTOR = CONTROLS.join(',');
+const INERT_DRAG_HANDLES = ['[data-wf-quick-drag]'];
+const INERT_SURFACES = ['.wf-quick-choices'];
 
 const CLIPS_OVERFLOW = /^(auto|scroll|hidden|clip)$/;
 
@@ -39,14 +41,18 @@ function containsPoint(el, { clientX: x, clientY: y }, stage) {
   return true;
 }
 
-export function inertControlAt(stage, event) {
-  // Inert descendants cannot be returned by elementFromPoint. Check the uppermost groups first.
-  for (const selector of CONTROLS) {
+function inertMatchAt(stage, selectors, event) {
+  for (const selector of selectors) {
     for (const el of stage.querySelectorAll(selector)) {
       if (containsPoint(el, event, stage)) return el;
     }
   }
   return null;
+}
+
+export function inertControlAt(stage, event) {
+  // Inert descendants cannot be returned by elementFromPoint. Check the uppermost groups first.
+  return inertMatchAt(stage, CONTROLS, event);
 }
 
 function stop(event) {
@@ -58,15 +64,48 @@ function installPointerBridge(stage, layer, signal, dismissTarget) {
   const options = { capture: true, signal };
   let gesture = null;
   let suppressClick = null;
-  const release = () => {
-    if (!gesture) return;
+  let suppressDblclick = false;
+  let suppressDblclickTimer = 0;
+  let cancelGuard = null;
+  const clearCancelGuard = () => {
+    if (!cancelGuard) return;
+    clearTimeout(cancelGuard.timer);
+    cancelGuard.target.removeEventListener('cancel', guardCancel, true);
+    cancelGuard = null;
+  };
+  const armCancelGuard = (target) => {
+    clearCancelGuard();
+    if (!(target instanceof HTMLDialogElement)) return;
+    target.addEventListener('cancel', guardCancel, true);
+    cancelGuard = { target, timer: 0 };
+  };
+  const deferClearCancelGuard = () => {
+    if (!cancelGuard) return;
+    const active = cancelGuard;
+    clearTimeout(active.timer);
+    active.timer = setTimeout(() => {
+      if (cancelGuard === active) clearCancelGuard();
+    }, 0);
+  };
+  const clearSuppressions = () => {
+    suppressClick = null;
+    suppressDblclick = false;
+    clearTimeout(suppressDblclickTimer);
+    suppressDblclickTimer = 0;
+  };
+  const release = ({ deferCancel = false } = {}) => {
+    if (!gesture) {
+      if (!deferCancel) clearCancelGuard();
+      return;
+    }
     const { target, pointerId } = gesture;
-    target?.removeEventListener('cancel', guardCancel, true);
     gesture = null;
+    if (deferCancel) deferClearCancelGuard();
+    else clearCancelGuard();
     if (target?.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
   };
   window.addEventListener('pointerdown', (event) => {
-    suppressClick = null;
+    clearSuppressions();
     if (event.button !== 0 || !event.isPrimary || layer.getMode() !== 'popover') return;
     const popup = dismissTarget();
     const inert = layer.isCaptureInert();
@@ -79,12 +118,22 @@ function installPointerBridge(stage, layer, signal, dismissTarget) {
     const panel = hit?.closest('.wf-card, .wf-modal-backdrop');
     const control = inert ? inertControlAt(stage, event)
       : hit?.closest(panel ? 'button, input, label' : CONTROL_SELECTOR);
+    const inertDrag = inert && !control ? inertMatchAt(stage, INERT_DRAG_HANDLES, event) : null;
+    const inertCard = inert && !control && !inertDrag ? inertMatchAt(stage, INERT_SURFACES, event) : null;
     const mask = stage.querySelector('.wf-capture-mask:not([hidden])');
-    if (!panel && !control && !(mask && (inert || path.includes(mask)))) return;
+    if (!panel && !control && !inertDrag && !inertCard && !(mask && (inert || path.includes(mask)))) return;
     release();
-    const kind = panel ? 'panel' : control ? 'control' : 'pick';
-    gesture = { pointerId: event.pointerId, target, kind, control: hit === panel ? panel : control };
-    if (target instanceof HTMLDialogElement) target.addEventListener('cancel', guardCancel, true);
+    const handle = panel && !control && hit.closest('.wf-comp-head, [data-wf-quick-drag]');
+    const kind = panel ? 'panel' : control ? 'control' : (inertDrag || inertCard) ? 'inert-panel' : 'pick';
+    gesture = {
+      pointerId: event.pointerId,
+      target,
+      kind,
+      control: hit === panel ? panel : control,
+      inertDrag: Boolean(inertDrag),
+      stopPanelUp: Boolean(panel?.matches('.wf-quick-choices') || handle),
+    };
+    armCancelGuard(target);
     // Native light dismiss runs even after preventDefault. Keep the release inside
     // the page popup, while swallowing its events before they reach the page.
     const capture = () => {
@@ -94,13 +143,35 @@ function installPointerBridge(stage, layer, signal, dismissTarget) {
         // The pointer may already have gone away.
       }
     };
+    if (inertDrag) {
+      inertDrag.dispatchEvent(new PointerEvent('pointerdown', {
+        bubbles: false,
+        cancelable: true,
+        button: event.button,
+        pointerId: event.pointerId,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        isPrimary: event.isPrimary,
+      }));
+    }
     // Panels need native pointerdown for caret placement and dragging. Take
     // capture after the drag handle, which listens for move/up on window.
-    const handle = panel && hit.closest('.wf-comp-head');
     if (handle) handle.addEventListener('pointerdown', capture, { once: true });
     else capture();
-    if (kind === 'control') stop(event);
+    if (kind === 'control' || kind === 'inert-panel') stop(event);
   }, options);
+  // Under an open <dialog:modal>, the stage is inert so touch-action:none on
+  // the drag handle is ignored by hit-testing. Prevent scroll takeover directly.
+  window.addEventListener('touchstart', (event) => {
+    if (layer.getMode() !== 'popover' || !layer.isCaptureInert() || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const pt = { clientX: touch.clientX, clientY: touch.clientY };
+    if (inertControlAt(stage, pt)) return;
+    if (inertMatchAt(stage, INERT_DRAG_HANDLES, pt)) event.preventDefault();
+  }, { capture: true, passive: false, signal });
+  window.addEventListener('touchmove', (event) => {
+    if (gesture?.inertDrag) event.preventDefault();
+  }, { capture: true, passive: false, signal });
   // A text-only dialog has no descendant for capture. Its cancel event cannot
   // cross a shadow boundary, so guard the dialog itself for this gesture.
   function guardCancel(event) {
@@ -108,13 +179,27 @@ function installPointerBridge(stage, layer, signal, dismissTarget) {
   }
   window.addEventListener('pointerup', (event) => {
     if (gesture?.pointerId !== event.pointerId) return;
-    const { control, kind } = gesture;
+    const { control, kind, stopPanelUp } = gesture;
     suppressClick = event.pointerId;
-    release();
+    if (kind !== 'pick') {
+      suppressDblclick = true;
+      clearTimeout(suppressDblclickTimer);
+      suppressDblclickTimer = setTimeout(() => {
+        suppressDblclick = false;
+        suppressClick = null;
+        suppressDblclickTimer = 0;
+      }, 0);
+    }
+    release({ deferCancel: true });
     if (control) {
       if (kind === 'panel') event.stopPropagation();
       else stop(event);
       if (control.isConnected && containsPoint(control, event, stage)) control.click();
+    } else if (kind === 'inert-panel' || stopPanelUp) {
+      // Keep window-level capture listeners (card header drag cleanup) running
+      // while preventing pointerup from leaking into the prototype dialog/popover.
+      event.preventDefault();
+      event.stopPropagation();
     }
   }, options);
   window.addEventListener('click', (event) => {
@@ -123,9 +208,20 @@ function installPointerBridge(stage, layer, signal, dismissTarget) {
       stop(event);
     }
   }, options);
-  window.addEventListener('pointercancel', release, options);
-  window.addEventListener('blur', release, { signal });
-  signal.addEventListener('abort', release);
+  window.addEventListener('dblclick', (event) => {
+    if (suppressDblclick && event.isTrusted) {
+      suppressDblclick = false;
+      clearTimeout(suppressDblclickTimer);
+      suppressDblclickTimer = 0;
+      stop(event);
+    }
+  }, options);
+  window.addEventListener('pointercancel', (event) => {
+    if (gesture?.pointerId !== event.pointerId) return;
+    release({ deferCancel: true });
+  }, options);
+  window.addEventListener('blur', () => { clearSuppressions(); release(); }, { signal });
+  signal.addEventListener('abort', () => { clearSuppressions(); release(); });
   return (event) => (gesture?.pointerId === event.pointerId && gesture.kind === 'pick')
     || (event.type === 'pointerup' && suppressClick === event.pointerId);
 }
