@@ -2454,6 +2454,243 @@ it('neutralizes subject-modified .git/config and config.worktree filters during 
   }
 });
 
+async function expectInvalidGitCommondir(box: Sandbox) {
+  const error = { code: 'invalidArguments', message: 'Invalid Git commondir', exit: 2 };
+  const git = vi.spyOn(transport, 'execute');
+  try {
+    const snapshot = await gitSnapshot(box, [], new Map()).then(() => 'accepted', err => err);
+    const live = await gitCheckEnvironment(box, box.env).then(() => 'accepted', err => err);
+    const configs = git.mock.calls.map(([args]) => args).filter(args => args.includes('config'));
+    expect({ snapshot, live, configs }).toMatchObject({ snapshot: error, live: error, configs: [] });
+  } finally {
+    git.mockRestore();
+  }
+}
+
+it.each(['relative', 'absolute', 'internal'])('rejects main Git commondir redirects before config lookup (%s)', async kind => {
+  const box = await sandbox(path.resolve('evidence'));
+  let external: Sandbox | undefined;
+  try {
+    await initGit(box, { commits: [{ message: 'init', files: { 'a.txt': 'original\n' } }] }, 10_000);
+    const dir = path.join(box.cwd, '.git');
+    if (kind !== 'internal') external = await sandbox(path.resolve('evidence'));
+    const other = path.join(external?.cwd ?? box.cwd, 'other.git');
+    await fs.cp(dir, other, { recursive: true });
+    fixtureGit(box, ['config', '--file', path.join(other, 'config'), 'filter.probe.clean', 'echo ran > ../filter-marker && cat']);
+    await fs.writeFile(path.join(box.cwd, '.gitattributes'), 'a.txt filter=probe\n');
+    await fs.writeFile(path.join(box.cwd, 'a.txt'), 'modified\n');
+    const target = kind === 'relative' ? path.relative(dir, other) : other;
+    await fs.writeFile(path.join(dir, 'commondir'), target.replaceAll('\\', '/') + '\n');
+
+    // Native Git sees the redirected filter. Run it without changing the index.
+    const marker = path.join(box.root, 'filter-marker');
+    fixtureGit(box, ['hash-object', 'a.txt']);
+    await expect(fs.readFile(marker, 'utf8')).resolves.toContain('ran');
+    await fs.unlink(marker);
+    await expectInvalidGitCommondir(box);
+    await expect(fs.access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await external?.dispose();
+    await box.dispose();
+  }
+});
+
+it.each([
+  'empty', 'malformed', 'mixed case', 'directory', 'hard link',
+  ...(process.platform !== 'win32' ? ['symlink', 'dangling symlink'] : []),
+])('rejects a main Git commondir entry of any type (%s)', async kind => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    const entry = path.join(box.cwd, '.git', kind === 'mixed case' ? 'CommonDir' : 'commondir');
+    const source = path.join(box.root, 'pointer');
+    if (kind === 'directory') await fs.mkdir(entry);
+    else if (kind === 'hard link' || kind === 'symlink' || kind === 'dangling symlink') {
+      if (kind !== 'dangling symlink') await fs.writeFile(source, '.\n');
+      if (kind === 'hard link') await fs.link(source, entry);
+      else await fs.symlink(source, entry);
+    } else await fs.writeFile(entry, kind === 'malformed' ? 'missing\0path\n' : '');
+    await expectInvalidGitCommondir(box);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('allows the nested commondir of a real linked Git worktree', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [{ message: 'init' }] }, 10_000);
+    fixtureGit(box, ['worktree', 'add', '--quiet', '--detach', path.join(box.root, 'linked')]);
+    await fs.access(path.join(box.cwd, '.git', 'worktrees', 'linked', 'commondir'));
+    await expect(gitSnapshot(box, [], new Map())).resolves.toMatchObject({ branch: 'main', worktreeCount: 2 });
+    await expect(gitCheckEnvironment(box, box.env)).resolves.toHaveProperty('GIT_CONFIG_COUNT');
+  } finally {
+    await box.dispose();
+  }
+});
+
+async function expectInvalidGitInclude(box: Sandbox) {
+  const error = { code: 'invalidArguments', message: expect.stringContaining('Git config include') };
+  await expect.soft(gitSnapshot(box, [], new Map())).rejects.toMatchObject(error);
+  await expect.soft(gitCheckEnvironment(box, box.env)).rejects.toMatchObject(error);
+}
+
+it.each([
+  ['config', 'include', '../../outside.conf'],
+  ['config', 'include', 'absolute'],
+  ['config', 'include', '~/outside.conf'],
+  ['config', 'include', '~user/outside.conf'],
+  ['config', 'include', '%(prefix)/outside.conf'],
+  ['config', 'include', 'C:outside.conf'],
+  ['config', 'include', '\\outside.conf'],
+  ['config', 'include', 'hard.conf'],
+  ['config', 'include', 'objects'],
+  ['config', 'include', 'missing/../../../outside.conf'],
+  ['config', 'includeIf "onbranch:other"', '../../outside.conf'],
+  ['config', 'includeIf ""', '../../outside.conf'],
+  ['config', 'InClUdEiF "onbranch:a\rb\u2028c"', '../../outside.conf'],
+  ['config.worktree', 'include', '../../outside.conf'],
+  ['config.worktree', 'includeIf ""', '../../outside.conf'],
+  ['nested.conf', 'include', '../../outside.conf'],
+  ['nested.conf', 'includeIf ""', '../../outside.conf'],
+])('rejects unsafe Git %s [%s] path %s for snapshots and live checks', async (source, section, target) => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    const dir = path.join(box.cwd, '.git');
+    const outside = path.join(box.root, 'outside.conf');
+    // A malformed external file distinguishes preflight rejection from Git reading it at startup.
+    await fs.writeFile(outside, target === 'absolute' ? '[invalid\n' : '[test]\n\tkey = value\n');
+    if (target === 'hard.conf') await fs.link(outside, path.join(dir, target));
+    if (source === 'nested.conf') await fs.appendFile(path.join(dir, 'config'), '[include]\npath = objects/../nested.conf\n');
+    if (source === 'config.worktree') await fs.appendFile(path.join(dir, 'config'), '[extensions]\nworktreeConfig = true\n');
+    const value = JSON.stringify(target === 'absolute' ? outside : target);
+    await fs.appendFile(path.join(dir, source), '[' + section + ']\npath = absent.conf\nPaTh = ' + value + '\n');
+    await expectInvalidGitInclude(box);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.skipIf(process.platform === 'win32').each([
+  ['config', 'include', 'link.conf'],
+  ['config', 'include', 'parent/missing.conf'],
+  ['config', 'include', 'parent/../missing.conf'],
+  ['config', 'includeIf "onbranch:other"', 'link.conf'],
+  ['nested.conf', 'include', 'link.conf'],
+])('rejects Git %s [%s] through symlink %s for snapshots and live checks', async (source, section, target) => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    const dir = path.join(box.cwd, '.git');
+    await fs.writeFile(path.join(box.root, 'outside.conf'), '');
+    await fs.symlink(path.join(box.root, 'outside.conf'), path.join(dir, 'link.conf'));
+    await fs.symlink(box.root, path.join(dir, 'parent'));
+    if (source === 'nested.conf') await fs.appendFile(path.join(dir, 'config'), '[include]\npath = nested.conf\n');
+    await fs.appendFile(path.join(dir, source), '[' + section + ']\npath = ' + target + '\n');
+    await expectInvalidGitInclude(box);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.each(['empty', 'valueless', 'invalid UTF-8'])('rejects unsafe Git %s path before include expansion', async kind => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    const entry = kind === 'invalid UTF-8' ? Buffer.from([0xff]) : Buffer.from('""');
+    const config = path.join(box.cwd, '.git', 'config');
+    await fs.appendFile(config, kind === 'valueless' ? '[include]\npath\n'
+      : Buffer.concat([Buffer.from('[include]\npath = '), entry, Buffer.from('\n')]));
+    const git = vi.spyOn(transport, 'execute');
+    try {
+      await expectInvalidGitInclude(box);
+      expect(git.mock.calls.some(([args]) => args.includes('--includes'))).toBe(false);
+    } finally {
+      git.mockRestore();
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+async function expectValidGitIncludes(box: Sandbox) {
+  await expect.soft(gitSnapshot(box, [], new Map())).resolves.toMatchObject({ branch: 'main' });
+  await expect.soft(gitCheckEnvironment(box, box.env)).resolves.toHaveProperty('GIT_CONFIG_COUNT');
+}
+
+it.each(['extra.conf', 'objects', 'extra.conf/sub'])('handles missing/../%s like native Git', async target => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    const dir = path.join(box.cwd, '.git');
+    await fs.writeFile(path.join(dir, 'extra.conf'), '[invalid\n');
+    await fs.appendFile(path.join(dir, 'config'), '[include]\npath = missing/../' + target + '\n');
+    if (process.platform !== 'win32') {
+      expect(fixtureGit(box, ['status', '--porcelain'])).toBe('');
+      await expectValidGitIncludes(box);
+    } else if (target === 'extra.conf') {
+      await expect(gitSnapshot(box, [], new Map())).rejects.toMatchObject({ code: 'gitCommandFailed' });
+      await expect(gitCheckEnvironment(box, box.env)).rejects.toMatchObject({ code: 'gitCommandFailed' });
+    } else {
+      await expectInvalidGitInclude(box);
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.each(['depth', 'file count', 'entry count'])('enforces the Git include %s limit for inactive conditions', async kind => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    const dir = path.join(box.cwd, '.git');
+    const config = path.join(dir, 'config');
+    const include = (name: string) => '[includeIf ""]\npath = ' + name + '\n';
+    let source = config;
+    if (kind === 'entry count') {
+      await fs.appendFile(config, include('absent').repeat(256));
+    } else {
+      // The root config counts as one file at depth zero.
+      const count = kind === 'depth' ? 10 : 63;
+      for (let i = 0; i < count; i++) {
+        const name = 'local-' + i;
+        await fs.appendFile(source, include(name));
+        await fs.writeFile(path.join(dir, name), '');
+        if (kind === 'depth') source = path.join(dir, name);
+      }
+    }
+    await expectValidGitIncludes(box);
+    await fs.writeFile(path.join(dir, 'last'), '');
+    await fs.appendFile(source, include('last'));
+    await expectInvalidGitInclude(box);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('allows missing local Git includes and a conditional cycle, leaving active cycles to Git', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await initGit(box, { commits: [] }, 10_000);
+    const dir = path.join(box.cwd, '.git');
+    await fs.appendFile(path.join(dir, 'config'), '[include]\npath = absent/file.conf\npath = ../a.conf\n');
+    await fs.writeFile(path.join(box.cwd, 'a.conf'), '[include]\npath = .git/b.conf\n');
+    const b = path.join(dir, 'b.conf');
+    await fs.writeFile(b, '[includeIf "onbranch:other"]\npath = ../a.conf\n');
+    expect((await gitSnapshot(box, [], new Map())).branch).toBe('main');
+    const env = await gitCheckEnvironment(box, box.env);
+    expect(fixtureGit(box, ['status', '--porcelain'], env)).toContain('?? a.conf');
+
+    // Git itself rejects an unconditional cycle at its include depth limit.
+    await fs.writeFile(b, '[include]\npath = ../a.conf\n');
+    await expect(gitSnapshot(box, [], new Map())).rejects.toMatchObject({ code: 'gitCommandFailed' });
+    await expect(gitCheckEnvironment(box, box.env)).rejects.toMatchObject({ code: 'gitCommandFailed' });
+  } finally {
+    await box.dispose();
+  }
+});
+
 function stageConflict(box: Sandbox, sources: string[]) {
   const hashes = sources.map(name => fixtureGit(box, ['rev-parse', 'HEAD:' + name]).trim());
   const stages = hashes.map((hash, i) => '100644 ' + hash + ' ' + (i + 1) + '\tconflict\n').join('');

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -618,6 +619,10 @@ function reportContextSize(outputs, topLevelDocs = {}) {
 }
 
 if (isBuiltBundle) {
+  // Resolve the provider from the source checkout, outside the isolated test bundle.
+  const requireFromSource = createRequire(path.join(sourceRoot, 'package.json'));
+  const { renderCandidatePoolFragment } = requireFromSource('../agent-subagent/scripts/lib/candidate-pool-render.mjs');
+
   for (const scope of ['strict', 'prefer']) {
     test(`dev-review renders isolated ${scope} review and prefer adversarial pools`, async t => {
       const repo = path.resolve(sourceRoot, '../..');
@@ -690,6 +695,26 @@ if (isBuiltBundle) {
       const ratchet = evaluateDenseParagraphRatchet(outputs, DENSE_PARAGRAPH_BASELINE, { topLevelDocs });
       assert.equal(ratchet.ok, true, `[${label}]\n${ratchet.message}`);
     });
+
+    for (const [slot, skill, file] of [
+      ['verify-independent', 'dev-verify', 'SKILL.md'],
+      ['review-independent', 'dev-review', 'SKILL.md'],
+      ['review-adversarial', 'dev-review', 'references/adversarial-interrogate.md'],
+    ]) {
+      test(`${label}: checks dense paragraphs after expanding ${slot}`, () => {
+        const template = outputs[skill][file];
+        const placeholder = `{{aw.fragment:${slot}}}`;
+        // Static contract exception: missing slots silently omit install-time instructions; behavior test is not suitable because the renderer receives only declared slots.
+        assert.ok(template.includes(placeholder), `${skill}/${file} must contain ${placeholder}`);
+        for (const scope of [undefined, 'prefer', 'strict']) {
+          const pool = scope && { scope, candidates: [{ executor: 'native', model: 'gpt-5.4', useWhen: 'UI' }] };
+          const fragment = renderCandidatePoolFragment({ pool, params: manifest.fragments[slot].params });
+          const expanded = template.replaceAll(placeholder, () => fragment);
+          // Static contract exception: dense conditions in installed instructions can obscure delegation limits; behavior test is not suitable because offline tests cannot measure model comprehension.
+          assert.deepEqual(findDenseParagraphs(expanded), [], `${skill}/${file} ${slot} (${scope ?? 'empty'})`);
+        }
+      });
+    }
 
     test(`${label}: built static bundle assembles all sixteen closed Skills with exact includes and projections`, async () => {
       assert.deepEqual(entries, [...skillNames].sort());
@@ -908,10 +933,6 @@ if (isBuiltBundle) {
       assert.ok(!Object.hasOwn(outputs['dev-verify'], 'references/ad-hoc-verification.md'));
       assert.ok(!Object.hasOwn(outputs['dev-verify-author'], 'references/formal-check.md'));
 
-      // Static contract exception: AW fragment projection requires exact {{aw.fragment:<slot>}} placeholders in built Skill markdown; behavior test is not suitable because missing slot bindings in the static bundle silently omit fragment output at install time.
-      assert.ok(outputs['dev-verify']['SKILL.md'].includes('{{aw.fragment:verify-independent}}'));
-      assert.ok(outputs['dev-review']['SKILL.md'].includes('{{aw.fragment:review-independent}}'));
-      assert.ok(outputs['dev-review']['references/adversarial-interrogate.md'].includes('{{aw.fragment:review-adversarial}}'));
       assert.ok(Object.hasOwn(outputs['dev-review'], 'references/code-smells.md'));
       // Static contract exception: boundary instructions are forwarded verbatim; behavior test is not suitable because unresolved fragments are a packaging defect.
       assert.ok(Object.hasOwn(outputs['dev-review'], 'assets/boundary-instructions.md'));

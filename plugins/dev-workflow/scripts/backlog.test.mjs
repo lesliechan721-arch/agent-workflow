@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -124,6 +124,139 @@ for (const failure of ['ENOENT', 'broken gitfile', ...(process.platform === 'win
   });
 }
 
+for (const damage of ['empty .git', 'missing HEAD', 'missing objects', 'invalid HEAD', 'dangling .git', 'damaged ancestor',
+  ...(process.platform !== 'win32' && process.getuid() !== 0 ? ['unreadable HEAD'] : [])]) {
+  test(`backlog: ${damage} never qualifies as a non-Git ledger`, async (t) => {
+    const { directory, options, cli } = await backlogFixture(t);
+    const marker = path.join(directory, '.git');
+    const head = path.join(marker, 'HEAD');
+    const repo = damage === 'damaged ancestor' ? path.join(directory, 'a', 'b') : directory;
+    if (repo !== directory) await mkdir(repo, { recursive: true });
+    if (damage === 'dangling .git') {
+      const target = path.join(directory, 'missing');
+      await mkdir(target);
+      await symlink(target, marker, process.platform === 'win32' ? 'junction' : 'dir');
+      await rm(target, { recursive: true });
+    } else if (damage === 'empty .git' || damage === 'damaged ancestor') {
+      await mkdir(marker);
+    } else {
+      gitFixture(options);
+      if (damage === 'missing objects') await rm(path.join(marker, 'objects'), { recursive: true });
+      if (damage === 'missing HEAD') await rm(head);
+      if (damage === 'invalid HEAD') await writeFile(head, 'invalid\n');
+      if (damage === 'unreadable HEAD') await chmod(head, 0);
+    }
+    try {
+      const first = cli([...addArgs, '--repo', repo]);
+      const { isGit, ignored, autoWriteSafe } = cli(['locate', '--repo', repo]);
+      assert.deepEqual({ isGit, ignored, autoWriteSafe, warnings: first.warnings.length },
+        { isGit: null, ignored: false, autoWriteSafe: false, warnings: 1 });
+    } finally {
+      if (damage === 'unreadable HEAD') await chmod(head, 0o644);
+    }
+  });
+}
+
+for (const [damage, repo] of [['empty', 'inner'], ['HEAD', 'inner/src'], ['objects', 'inner']]) {
+  test(`backlog: Git discovery cannot skip inner .git damage (${damage}) to an outer ledger`, async (t) => {
+    const { directory, options, cli, file } = await backlogFixture(t);
+    gitFixture(options);
+    const inner = path.join(directory, 'inner');
+    await mkdir(path.join(inner, 'src'), { recursive: true });
+    if (damage === 'empty') await mkdir(path.join(inner, '.git'));
+    else {
+      gitFixture({ ...options, cwd: inner });
+      await rm(path.join(inner, '.git', damage), { recursive: true });
+    }
+    if (damage !== 'objects') await writeFile(path.join(directory, '.gitignore'), '.dev-workflows/\n');
+    const { isGit, ignored, autoWriteSafe, backlogPath } = cli(['locate', '--repo', repo]);
+    assert.deepEqual({ isGit, ignored, autoWriteSafe }, { isGit: null, ignored: false, autoWriteSafe: false });
+    assert.equal(backlogPath, path.join(directory, repo, '.dev-workflows', 'backlog.md'));
+    assert.match(cli([...addArgs, '--repo', repo, '--require-auto-write-safe'], 1).error, /autoWriteSafe/u);
+    assert.match(cli([...addArgs, '--repo', repo]).warnings[0], /无法确认 Git 状态/u);
+    await assert.rejects(readFile(file), { code: 'ENOENT' });
+  });
+}
+
+test('backlog: non-canonical case --repo paths preserve Git ownership on case-insensitive filesystems', async (t) => {
+  const { directory, options, cli } = await backlogFixture(t);
+  const app = path.join(directory, 'WorkSpace', 'MyApp');
+  const src = path.join(app, 'src');
+  const bare = path.join(directory, 'BareRepo.git');
+  await mkdir(src, { recursive: true });
+  gitFixture({ ...options, cwd: app });
+  await writeFile(path.join(app, '.gitignore'), '.dev-workflows/\n');
+  const bareInit = spawnSync('git', ['-c', 'core.longpaths=true', 'init', '-q', '--bare', bare], options);
+  assert.equal(bareInit.status, 0, bareInit.stderr);
+  if (!await realpath(path.join(directory, 'workspace', 'myapp', 'src')).then(() => true, () => false)) {
+    t.skip('case-sensitive filesystem');
+    return;
+  }
+  const expectedLedger = path.join(app, '.dev-workflows', 'backlog.md');
+  const seeded = cli([...addArgs, '--repo', app]);
+  let expectedSha = seeded.sha256;
+  let expectedSamples = 1;
+  for (const variant of ['workspace/MyApp/src', 'WorkSpace/myapp/src', 'workspace/MyApp']) {
+    const found = cli(['locate', '--repo', variant]);
+    assert.deepEqual(
+      { isGit: found.isGit, ignored: found.ignored, autoWriteSafe: found.autoWriteSafe, backlogPath: found.backlogPath },
+      { isGit: true, ignored: true, autoWriteSafe: true, backlogPath: expectedLedger },
+    );
+    assert.equal(cli(['list', '--repo', variant]).cards.length, 1);
+    const bumped = cli(['bump', '--id', seeded.card.id, '--repo', variant, '--expected-sha256', expectedSha, '--require-auto-write-safe']);
+    expectedSamples += 1;
+    assert.equal(bumped.card.samples, expectedSamples);
+    expectedSha = bumped.sha256;
+  }
+  const bareFound = cli(['locate', '--repo', 'barerepo.git']);
+  assert.deepEqual(
+    { isGit: bareFound.isGit, ignored: bareFound.ignored, autoWriteSafe: bareFound.autoWriteSafe },
+    { isGit: true, ignored: false, autoWriteSafe: false },
+  );
+});
+
+for (const outer of ['ignored', 'non-Git']) {
+  for (const nested of ['independent', 'damaged', 'bare']) {
+    test(`backlog: ${nested} repository in .dev-workflows overrides ${outer} write permission`, async (t) => {
+      const { directory, file, options, cli } = await backlogFixture(t);
+      if (outer === 'ignored') {
+        gitFixture(options);
+        await writeFile(path.join(directory, '.gitignore'), '.dev-workflows/\n');
+      }
+      const dir = path.dirname(file);
+      await mkdir(dir);
+      if (nested === 'damaged') await mkdir(path.join(dir, '.git'));
+      else {
+        const args = nested === 'bare' ? ['--bare'] : [];
+        const init = spawnSync('git', ['-c', 'core.longpaths=true', 'init', '-q', ...args, dir], options);
+        assert.equal(init.status, 0, init.stderr);
+      }
+      const first = cli(addArgs);
+      const { ignored, autoWriteSafe } = cli(['locate']);
+      assert.deepEqual({ ignored, autoWriteSafe, warnings: first.warnings.length },
+        { ignored: false, autoWriteSafe: false, warnings: 1 });
+    });
+  }
+}
+
+test('backlog: unreadable Git markers cannot authorize automatic writes', async (t) => {
+  const { directory, file, cli } = await seededBacklog(t);
+  for (const dir of [directory, path.dirname(file)]) {
+    const denied = `
+      import fs from 'node:fs';
+      const { lstatSync } = fs;
+      fs.lstatSync = (file, ...args) => {
+        if (file === ${JSON.stringify(path.join(dir, '.git'))}) {
+          throw Object.assign(new Error('permission denied'), { code: 'EACCES', syscall: 'lstat', path: file });
+        }
+        return lstatSync(file, ...args);
+      };`;
+    const found = cli(['locate'], 0, ['--import', 'data:text/javascript,' + encodeURIComponent(denied)]);
+    assert.equal(found.autoWriteSafe, false);
+    assert.equal(found.isGit, null);
+  }
+});
+
 test('backlog: tracked ignored ledger is unsafe and broken gitfile keeps hex-baseSha drift reads non-fatal', async (t) => {
   const { options, directory, cli } = await backlogFixture(t);
   const { git, revision } = gitFixture(options);
@@ -205,7 +338,16 @@ test('backlog: locate shares the main ledger across linked worktrees and uses th
   assert.equal(found.backlogPath, file);
   assert.equal(found.exists, false);
   assert.ok(!(await readdir(directory)).includes('.dev-workflows'));
+  const added = cli([...addArgs, '--repo', linked, '--require-auto-write-safe']);
+  assert.equal(added.card.baseSha, head);
+  assert.deepEqual(cli(['list']).cards, [added.card]);
   const other = await backlogFixture(t);
+  const sibling = path.join(other.directory, 'sibling');
+  git(['worktree', 'add', '-q', '--detach', sibling]);
+  await mkdir(path.join(sibling, 'src'));
+  assert.equal(other.cli(['locate', '--repo', 'sibling/src']).backlogPath, file);
+  await mkdir(path.join(sibling, 'src', '.git'));
+  assert.equal(other.cli(['locate', '--repo', 'sibling/src']).isGit, null);
   other.options.env.GIT_DIR = path.join(directory, '.git');
   other.options.env.GIT_WORK_TREE = directory;
   const local = other.cli(['locate', '--repo', other.directory]);
@@ -359,6 +501,103 @@ test('backlog: check and list preserve the complete ledger snapshot and filter b
 const addArgs = ['add', '--kind', 'verify', '--target', 'other.md', '--source', 'test',
   '--summary', 'observed', '--predicate', 'check'];
 
+test('backlog: --require-auto-write-safe rejects unsafe first creation before making a directory', async (t) => {
+  const { cli, directory } = await backlogFixture(t);
+  assert.match(cli([...addArgs, '--require-auto-write-safe'], 1).error, /autoWriteSafe/iu);
+  assert.deepEqual(await readdir(directory), []);
+  const first = cli(addArgs);
+  const bumped = cli(['bump', '--id', first.card.id, '--require-auto-write-safe', '--expected-sha256', first.sha256]);
+  assert.equal(bumped.card.samples, 2);
+});
+
+const bumpArgs = ['bump', '--id', 'B-20261216-1'];
+for (const args of [addArgs, bumpArgs]) {
+  test(`backlog: ${args[0]} with --require-auto-write-safe rejects a stale locate even with a matching hash`, async (t) => {
+    const { cli, file, options, directory } = await seededBacklog(t);
+    gitFixture(options);
+    const ignore = path.join(directory, '.gitignore');
+    await writeFile(ignore, '.dev-workflows/\n');
+    const { autoWriteSafe, sha256 } = cli(['locate']);
+    assert.equal(autoWriteSafe, true);
+    await rm(ignore);
+    const write = [...args, '--expected-sha256', sha256];
+    assert.match(cli([...write, '--require-auto-write-safe'], 1).error, /autoWriteSafe/iu);
+    assert.equal(await readFile(file, 'utf8'), ledgerSnapshot);
+    assert.notEqual(cli(write).sha256, sha256);
+  });
+}
+
+// Publish the real lock, then change only Git state before the writer can commit.
+function afterLock(change) {
+  const hook = `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { execFileSync } from 'node:child_process';
+    const git = (...args) => execFileSync('git', ['-c', 'core.longpaths=true', ...args]);
+    const { renameSync } = fs;
+    fs.renameSync = (from, to) => {
+      renameSync(from, to);
+      if (path.basename(to) === '.backlog.lock') { ${change} }
+    };`;
+  return ['--import', 'data:text/javascript,' + encodeURIComponent(hook)];
+}
+
+for (const [args, change, effect] of [
+  [addArgs, "fs.unlinkSync('.gitignore')", 'ignore removed'],
+  [bumpArgs, "git('update-index', '--add', '.dev-workflows/backlog.md')", 'ledger tracked'],
+  [[...addArgs, '--require-auto-write-safe'], "fs.mkdirSync('.dev-workflows/.git')", 'nested .git created'],
+  [[...bumpArgs, '--require-auto-write-safe'], "fs.unlinkSync('.git/HEAD')", 'HEAD removed'],
+]) {
+  test(`backlog: ${args[0]} rechecks permission under lock when ${effect}`, async (t) => {
+    const { cli, directory, file, options } = await seededBacklog(t);
+    gitFixture(options);
+    await writeFile(path.join(directory, '.gitignore'), '.dev-workflows/\n');
+    const { autoWriteSafe, sha256 } = cli(['locate']);
+    assert.equal(autoWriteSafe, true);
+    const failure = cli([...args, '--expected-sha256', sha256], 1, afterLock(change));
+    assert.match(failure.error, /autoWriteSafe/iu);
+    assert.equal(cli(['locate']).autoWriteSafe, false);
+    assert.equal(await readFile(file, 'utf8'), ledgerSnapshot);
+    assert.deepEqual((await readdir(path.dirname(file))).filter(name => name !== '.git'), ['backlog.md']);
+  });
+}
+
+for (const args of [addArgs, bumpArgs]) {
+  test(`backlog: ${args[0]} rejects an incomplete ancestor repository appearing under lock`, async (t) => {
+    const { cli, directory, file, options } = await seededBacklog(t);
+    gitFixture(options);
+    await writeFile(path.join(directory, '.gitignore'), '.dev-workflows/\n');
+    await mkdir(path.join(directory, 'inner', 'src'), { recursive: true });
+    const repo = ['--repo', 'inner/src'];
+    const found = cli(['locate', ...repo]);
+    assert.equal(found.backlogPath, file);
+    assert.equal(found.autoWriteSafe, true);
+    const write = [...args, ...repo, '--expected-sha256', found.sha256, '--require-auto-write-safe'];
+    assert.match(cli(write, 1, afterLock("fs.mkdirSync('inner/.git')")).error, /path/iu);
+    assert.match(cli(write, 1).error, /autoWriteSafe/u);
+    assert.deepEqual(cli(['list', ...repo]).cards, []);
+    assert.equal(await readFile(file, 'utf8'), ledgerSnapshot);
+    assert.deepEqual(await readdir(path.dirname(file)), ['backlog.md']);
+  });
+}
+
+test('backlog: add rejects a different safe ledger selected by --repo under lock', async (t) => {
+  const { cli, directory, options, file } = await backlogFixture(t);
+  gitFixture(options);
+  await writeFile(path.join(directory, '.gitignore'), '.dev-workflows/\n');
+  const repo = path.join(directory, 'sub');
+  await mkdir(repo);
+  await writeFile(path.join(repo, '.gitignore'), '.dev-workflows/\n');
+  assert.equal(cli(['locate', '--repo', repo]).backlogPath, file);
+  const failure = cli([...addArgs, '--repo', repo], 1, afterLock("git('init', '-q', 'sub')"));
+  assert.match(failure.error, /path/iu);
+  const found = cli(['locate', '--repo', repo]);
+  assert.equal(found.autoWriteSafe, true);
+  assert.equal(found.exists, false);
+  assert.notEqual(found.backlogPath, file);
+  assert.deepEqual(await readdir(path.dirname(file)), []);
+});
+
 test('backlog: corruption is reported by line, valid cards remain readable and every write fails closed', async (t) => {
   const id = 'B-20261209-1';
   const good = ledgerSnapshot.split('\n\n')[3];
@@ -413,7 +652,7 @@ test('backlog: accepts dash-prefixed text but never consumes a declared flag as 
   const args = [...addArgs.slice(0, -3), summary, '--predicate'];
   const { card } = cli([...args, predicate, '--dry-run']);
   assert.deepEqual([card.summary, card.predicate], [summary, predicate]);
-  for (const flag of ['--dry-run', '--ref=README.md', '--state', '--json']) {
+  for (const flag of ['--dry-run', '--require-auto-write-safe', '--ref=README.md', '--state', '--json']) {
     assert.ok(cli([...args, flag], 2).error);
   }
 });
@@ -441,6 +680,7 @@ test('backlog: rejects malformed write arguments and escaping POSIX and Windows 
   const { cli, directory } = await backlogFixture(t);
   const id = 'B-20261216-2';
   const invalid = [
+    [...addArgs, '--require-auto-write-safe=false'], ['remove', '--id', id, '--reason', 'closed', '--require-auto-write-safe'],
     [...addArgs, '--state', 'deferred'], [...addArgs, '--recheck', 'later'],
     [...addArgs, '--state', 'closed'], [...addArgs, '--expected-sha256', 'abc'],
     ['add', '--kind', 'debt'], addArgs.slice(0, -2), [...addArgs.slice(0, -1), '  '],
