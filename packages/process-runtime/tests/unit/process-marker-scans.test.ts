@@ -1246,7 +1246,6 @@ it.each(['snapshot', 'confirmation'])('remembers a replacement from a non-strict
 
 it('ignores foreign processes in the reused root PID group after a shared-group leased procfs root', async () => {
   vi.useFakeTimers();
-  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
   const f = await leasedLinuxFixture(false, () => [[101, '10', 99, true]], { enforceProcessMarker: true });
   try {
     expect(f.observation.diagnostics).toEqual([]);
@@ -1258,7 +1257,6 @@ it('ignores foreign processes in the reused root PID group after a shared-group 
     expect(f.kill).not.toHaveBeenCalled();
   } finally {
     await f.close();
-    platform.mockRestore();
     vi.useRealTimers();
   }
 });
@@ -1446,6 +1444,7 @@ async function leasedLinuxFixture(knownChild = false, initialObservation?: ReadL
   let includeSentinel = true;
   let rows: ReadLeasedRows = () => knownChild
     ? [[root, '10', root, true], [child, '20', child, true]] : [[root, '10', root, true]];
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
   const visibility = vi.spyOn(linux, 'assertLinuxProcfsProcessVisibility').mockResolvedValue(undefined);
   const read = vi.spyOn(linux, 'readLinuxMarkerScan').mockImplementation(async (name, markers, _signal, _maxBytes, _proc, pids) => {
     if (markers.size) expect(name).toBe(markerName);
@@ -1459,17 +1458,42 @@ async function leasedLinuxFixture(knownChild = false, initialObservation?: ReadL
       unreadablePids: new Set(current.filter(row => markers.size && row[3] === null).map(row => row[0])),
     };
   });
-  const lease = await acquireProcessTreeInspectionLease(dependencies);
-  if (initialObservation) rows = initialObservation;
-  const observation = observeProcessTree(root, lease.marker, dependencies, lease);
-  await vi.advanceTimersByTimeAsync(0);
-  return { root, child, kill, confirmation, observation, dependencies, lease,
+  let lease: Awaited<ReturnType<typeof acquireProcessTreeInspectionLease>> | undefined;
+  let observation: ReturnType<typeof observeProcessTree> | undefined;
+  try {
+    lease = await acquireProcessTreeInspectionLease(dependencies);
+    if (initialObservation) rows = initialObservation;
+    observation = observeProcessTree(root, lease.marker, dependencies, lease);
+    await vi.advanceTimersByTimeAsync(0);
+  } catch (error) {
+    try {
+      observation?.dispose();
+      await lease?.release();
+    } finally {
+      read.mockRestore();
+      visibility.mockRestore();
+      platform.mockRestore();
+    }
+    throw error;
+  }
+  const activeLease = lease;
+  const activeObservation = observation;
+  return { root, child, kill, confirmation, observation: activeObservation, dependencies, lease: activeLease,
     sample: (readRows: typeof rows) => { rows = readRows; },
     loseSentinel: () => { includeSentinel = false; },
     terminate: (requireDescendantsExitedBeforeCompletion = false) => terminateProcessTree(root, () => {}, dependencies, {
-      observation, requireConfirmedCleanup: true, requireDescendantsExitedBeforeCompletion,
+      observation: activeObservation, requireConfirmedCleanup: true, requireDescendantsExitedBeforeCompletion,
     }),
-    close: async () => { observation.dispose(); read.mockRestore(); visibility.mockRestore(); await lease.release(); },
+    close: async () => {
+      try {
+        activeObservation.dispose();
+        await activeLease.release();
+      } finally {
+        read.mockRestore();
+        visibility.mockRestore();
+        platform.mockRestore();
+      }
+    },
   };
 }
 
@@ -1614,7 +1638,7 @@ it.skipIf(process.platform !== 'linux')('batches procfs termination only by envi
   } finally { f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux').each(['identity', 'marker'] as const)(
+it.each(['identity', 'marker'] as const)(
   'retains the initial procfs identity departure when %s returns first', async first => {
     vi.useFakeTimers();
     const f = await leasedLinuxFixture(false, async query => {
@@ -1637,7 +1661,7 @@ it.skipIf(process.platform !== 'linux').each(['identity', 'marker'] as const)(
   },
 );
 
-it.skipIf(process.platform !== 'linux')('retains a departure in the full procfs identity recheck before partial recovery', async () => {
+it('retains a departure in the full procfs identity recheck before partial recovery', async () => {
   vi.useFakeTimers();
   let identities = 0;
   const f = await leasedLinuxFixture(false, query => {
@@ -1658,7 +1682,7 @@ it.skipIf(process.platform !== 'linux')('retains a departure in the full procfs 
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux').each(['recheck', 'initial', 'periodic'] as const)(
+it.each(['recheck', 'initial', 'periodic'] as const)(
   'checks procfs identity departures after an unreadable root exits (%s)', async mode => {
     vi.useFakeTimers();
     let identities = 0;
@@ -1687,7 +1711,7 @@ it.skipIf(process.platform !== 'linux').each(['recheck', 'initial', 'periodic'] 
   },
 );
 
-it.skipIf(process.platform !== 'linux').each(['identity', 'marker'] as const)(
+it.each(['identity', 'marker'] as const)(
   'keeps checking procfs departures after root reuse on the %s table', async kind => {
     vi.useFakeTimers();
     const f = await leasedLinuxFixture(false, () => [[101, '10', 101, true], [102, '20', 101, true]], cooperative);
@@ -1706,7 +1730,7 @@ it.skipIf(process.platform !== 'linux').each(['identity', 'marker'] as const)(
   },
 );
 
-it.skipIf(process.platform !== 'linux')('rejects completion when a previously marked procfs child exits during an unreadable recheck', async () => {
+it('rejects completion when a previously marked procfs child exits during an unreadable recheck', async () => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture(false, () => [[101, '10', 101, true], [102, '20', 101, true, 'S', 101]], cooperative);
   try {
@@ -1729,7 +1753,7 @@ it('rejects non-Linux procfs inspection before starting a sentinel', async () =>
   expect(createSentinel).not.toHaveBeenCalled();
 });
 
-it.skipIf(process.platform !== 'linux')('binds cooperative procfs inspection to native execution and the exact lease', async () => {
+it('binds cooperative procfs inspection to native execution and the exact lease', async () => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture(false, undefined, cooperative);
   try {
@@ -1750,7 +1774,7 @@ it.skipIf(process.platform !== 'linux')('binds cooperative procfs inspection to 
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux').each([
+it.each([
   ['shared root', 'root-process-group-changed', 101, 'shared'],
   ['detached child', 'marked-process-group-changed', 102, 'owned'],
   ['root in exec', 'marked-process-group-changed', 102, undefined],
@@ -1760,7 +1784,7 @@ it.skipIf(process.platform !== 'linux').each([
   let scans = 0;
   const f = await leasedLinuxFixture(false, query => {
     if (query !== 'marker' || ++scans > 1) return [];
-    const rows: LeasedRow[] = [[104, '30', 101, null]];
+    const rows: LeasedRow[] = [[104, '30', scenario === 'shared root' ? 99 : 101, null, 'S', scenario === 'shared root' ? 101 : 1]];
     if (scenario !== 'exited root') rows.push([101, '10', scenario === 'shared root' ? 99 : 101,
       scenario === 'root in exec' ? null : true]);
     if (scenario !== 'shared root') rows.push([102, '20', 102, true]);
@@ -1776,7 +1800,7 @@ it.skipIf(process.platform !== 'linux').each([
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux').each(['identity', 'invalid sentinel', 'marker loss'])(
+it.each(['identity', 'invalid sentinel', 'marker loss'])(
   'checks a known cooperative procfs identity on departure (%s)', async scenario => {
     vi.useFakeTimers();
     const f = await leasedLinuxFixture(false, () => [[101, '10', 101, true], [102, '20', 101, true]], cooperative);
@@ -1793,7 +1817,7 @@ it.skipIf(process.platform !== 'linux').each(['identity', 'invalid sentinel', 'm
   },
 );
 
-it.skipIf(process.platform !== 'linux').each(['recovers', 'leaves', 'is replaced'])(
+it.each(['recovers', 'leaves', 'is replaced'])(
   'verifies a cooperative procfs child that %s during exec', async outcome => {
     vi.useFakeTimers();
     let scans = 0;
@@ -1825,7 +1849,7 @@ it.skipIf(process.platform !== 'linux').each(['recovers', 'leaves', 'is replaced
   },
 );
 
-it.skipIf(process.platform !== 'linux')('does not infer a missing root from a partial cooperative procfs scan', async () => {
+it('does not infer a missing root from a partial cooperative procfs scan', async () => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture(false, query => query === 'marker'
     ? [[101, '10', 101, null], [102, '20', 101, null]]
@@ -1842,7 +1866,7 @@ it.skipIf(process.platform !== 'linux')('does not infer a missing root from a pa
 
 // Independent identity and marker queries can finish in either order. Cleanup
 // must wait for both and retain the marker error even when its own scan succeeds.
-it.skipIf(process.platform !== 'linux').each(['marker', 'identity'] as const)(
+it.each(['marker', 'identity'] as const)(
   'retains the first procfs marker query failure when %s returns first', async first => {
     vi.useFakeTimers();
     const startedAt = Date.now();
@@ -1877,7 +1901,7 @@ it.skipIf(process.platform !== 'linux').each(['marker', 'identity'] as const)(
   },
 );
 
-it.skipIf(process.platform !== 'linux')('ignores foreign group members after the Linux group leader PID is reused', async () => {
+it('ignores foreign group members after the Linux group leader PID is reused', async () => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture();
   try {
@@ -1897,7 +1921,7 @@ it.skipIf(process.platform !== 'linux')('ignores foreign group members after the
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux')('retains a negative marker from a short-lived descendant in a separate group', async () => {
+it('retains a negative marker from a short-lived descendant in a separate group', async () => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture(false, query => query === 'identity' ? [] : [
     [101, '10', 101, true], [102, '20', 102, false, 'S', 101],
@@ -1914,7 +1938,7 @@ it.skipIf(process.platform !== 'linux')('retains a negative marker from a short-
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux').each([
+it.each([
   ['recovers', undefined], ['exits', undefined], ['becomes a zombie', undefined],
   ['loses its marker', 'known-process-marker-missing'], ['is replaced', 'process-marker-unreadable'],
   ['is replaced by a zombie', 'process-marker-unreadable'],
@@ -1954,7 +1978,7 @@ it.skipIf(process.platform !== 'linux').each([
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux')('keeps a recovered reparented group member relevant after it leaves the group and loses its marker', async () => {
+it('keeps a recovered reparented group member relevant after it leaves the group and loses its marker', async () => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture();
   try {
@@ -1977,7 +2001,7 @@ it.skipIf(process.platform !== 'linux')('keeps a recovered reparented group memb
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux')('withholds the group signal after the scoped recheck sees a replacement root', async () => {
+it('withholds the group signal after the scoped recheck sees a replacement root', async () => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture();
   try {
@@ -1999,7 +2023,7 @@ it.skipIf(process.platform !== 'linux')('withholds the group signal after the sc
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux').each([
+it.each([
   ['observation', false], ['observation', null], ['termination-start', false], ['termination-start', null],
 ] as const)('checks a detached child first seen on the second %s table with marker %s', async (stage, marker) => {
   vi.useFakeTimers();
@@ -2033,7 +2057,7 @@ it.skipIf(process.platform !== 'linux').each([
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux').each([true, false])('checks completion before replacing an unreadable table (marked descendant: %s)', async marked => {
+it.each([true, false])('checks completion before replacing an unreadable table (marked descendant: %s)', async marked => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture();
   try {
@@ -2058,7 +2082,7 @@ it.skipIf(process.platform !== 'linux').each([true, false])('checks completion b
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux')('skips procfs signal revalidation when an overlapping observation leaves no targets', async () => {
+it('skips procfs signal revalidation when an overlapping observation leaves no targets', async () => {
   vi.useFakeTimers();
   const pending = Promise.withResolvers<LeasedRow[]>();
   const f = await leasedLinuxFixture(false, query => query === 'marker' ? pending.promise : [], cooperative);
@@ -2075,7 +2099,7 @@ it.skipIf(process.platform !== 'linux')('skips procfs signal revalidation when a
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux')('shares the termination deadline with procfs signal revalidation', async () => {
+it('shares the termination deadline with procfs signal revalidation', async () => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture(false, async query => {
     if (query === 'marker') await new Promise(resolve => setTimeout(resolve, 1_900));
@@ -2096,7 +2120,7 @@ it.skipIf(process.platform !== 'linux')('shares the termination deadline with pr
   } finally { await f.close(); vi.useRealTimers(); }
 });
 
-it.skipIf(process.platform !== 'linux')('revalidates group and individual signals after an overlapping observation', async () => {
+it('revalidates group and individual signals after an overlapping observation', async () => {
   vi.useFakeTimers();
   let resolveObservation!: (rows: LeasedRow[]) => void;
   const f = await leasedLinuxFixture(false, query => query === 'identity' ? [] :
@@ -2124,7 +2148,7 @@ it.skipIf(process.platform !== 'linux')('revalidates group and individual signal
 
 // A live candidate can change while its marker is read. Its original identity
 // and the sentinel decide which evidence may exempt this one observation.
-it.skipIf(process.platform !== 'linux').each([
+it.each([
   'exit', 'zombie', 'initial-negative', 'marker-negative', 'still-unreadable', 'post-identity-absent', 'sentinel-lost',
   'new-unreadable', 'new-exited', 'replacement-unreadable',
 ] as const)('checks the leased Linux candidate when the confirmation reports %s', async outcome => {
@@ -2171,7 +2195,7 @@ it.skipIf(process.platform !== 'linux').each([
 
 // Rechecking tick 20 cannot authorize tick 30, even with a valid marker.
 // The independent escalation stage can discover and clean that newer lifetime.
-it.skipIf(process.platform !== 'linux').each([false, true])('claims a replacement only on a fresh Linux cleanup scan (previously known: %s)', async known => {
+it.each([false, true])('claims a replacement only on a fresh Linux cleanup scan (previously known: %s)', async known => {
   vi.useFakeTimers();
   const f = await leasedLinuxFixture(known);
   try {
