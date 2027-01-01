@@ -91,6 +91,19 @@ async function publishFile(temporary, target) {
   }
 }
 
+export async function unlinkFile(target) {
+  for (let attempt = 0; ; attempt++) {
+    try { await fs.unlink(target); return; }
+    catch (error) {
+      if (error.code === 'ENOENT') return;
+      // Windows readers or scanners can briefly deny unlinking a delivered
+      // queue/temp file. Bound retries symmetrically with publishFile.
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 5) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * 2 ** attempt));
+    }
+  }
+}
+
 export function fileFailureDiagnostic(error, directory) {
   if (!['open', 'read', 'write', 'close', 'rename', 'unlink', 'lstat', 'stat', 'scandir', 'mkdir', 'rmdir'].includes(error?.syscall)) return undefined;
   const resource = (target) => {
@@ -136,7 +149,7 @@ export async function atomicFiles(entries) {
   } finally {
     await Promise.all(created.map(async ({ temporary, handle }) => {
       if (handle.fd !== -1) await handle.close();
-      await fs.unlink(temporary).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+      await unlinkFile(temporary);
     }));
   }
 }

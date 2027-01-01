@@ -2,6 +2,8 @@
 
 当现有单一路线无法覆盖完整目标（如跨探索、迁移、实现、寻优的混合多阶段任务），或用户显式只要先设计定制工作流路线时采用。常规多单元功能交付直接走 `playbooks/implement.md`，宽范围机械重构先走 `playbooks/refactor.md` 第 1 节锁行为基线后再切入 `playbooks/implement.md`，不在此重复实施基建。
 
+含底座改造的多阶段 AF 试点在此编排：底座与交付沿用 `playbooks/implement.md`，单段等价瘦身走 `playbooks/refactor.md`，多轮逐项消融走 `playbooks/hillclimb.md`（通用 AF 文档按 `agent-content` 与 `audit-agent-content/references/ablation-protocol.md` 验收，仅 Skill 载体叠加 `agent-skill/references/ablation-acceptance.md`）。
+
 ## Phase A：定框、可证伪谓词与相称严谨度
 
 前置需求模糊、含未定产品取舍或命中未定型 UI/复杂状态原型校准时，先流内读取并执行 `playbooks/design.md`，按 `SKILL.md` 的流内暂停规则决定是否停在 Part I 待确认。
