@@ -489,4 +489,28 @@ describe('public domain result projection', () => {
       }
     }
   });
+
+  it('retains summary receipt errors carrying unique detail.reasonCode not present on target blockers', async () => {
+    const { filterUnexplainedReceiptSummaryErrors } = await import('../../src/commands/public-lifecycle-result.js');
+    const receipt: RecoveryReceipt = {
+      schemaVersion: 1, kind: 'aw-recovery', scope: 'project', command: 'sync', ok: false,
+      intent: { state: 'valid', roots: ['team/b'] }, requestedRoots: ['team/b'], requestedTargets: [],
+      selection: { agents: ['generic'], origin: 'preference', preferences: '' },
+      blockers: [],
+      errors: [
+        { code: 'operationReviewStale', message: 'Catalog state invalid.', subject: { sourceId: 'team' }, detail: { reasonCode: 'catalogGenerationStateInvalid' } },
+        { code: 'operationReviewStale', message: 'Plain summary without detail.' },
+      ],
+      targetResults: [{
+        pluginId: 'team/b', agent: 'generic', scope: 'project', delivery: null,
+        execution: 'not-run', observation: 'unknown', requiredBy: ['team/b'],
+        blockers: [{ code: 'operationReviewStale', message: 'Review stale.' }],
+      }],
+      remainingTargets: [], recoveryActions: [],
+      declarationChanged: false, preferencesChanged: false, configChanged: false, outputsMayHaveChanged: false,
+    };
+    expect(filterUnexplainedReceiptSummaryErrors(receipt)).toEqual([
+      expect.objectContaining({ code: 'operationReviewStale', detail: { reasonCode: 'catalogGenerationStateInvalid' } }),
+    ]);
+  });
 });

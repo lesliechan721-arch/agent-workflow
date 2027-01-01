@@ -204,7 +204,7 @@ describe('Grok native recovery batch evidence', () => {
         }));
         if (await fs.pathExists(userRule)) projectInstructions.push({ path: userRule, scope: 'user',
           fileType: 'rules', sizeBytes: 10, approxTokens: 2 });
-        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ grokVersion: '1.0.77', plugins, skills: [], agents, mcpServers: [], hooks, projectInstructions,
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ grokVersion: '1.0.77', projectRoot: project ? cwd : null, plugins, skills: [], agents, mcpServers: [], hooks, projectInstructions,
           projectTrusted: change !== 'project trust' || !externalChange || !project }) };
       };
       const options = { cwd, env, cliVersion: '1.0.0', scope: 'project' as const, context: 'project' as const, targets: ['grok'], yes: true };
@@ -554,7 +554,7 @@ describe('Grok native recovery batch evidence', () => {
       else if (args[0] === 'inspect') {
         const packageRoot = scope === 'user' ? userSource && installed : await fs.pathExists(projectPackage) ? projectPackage : undefined;
         const reportedPath = process.platform === 'win32' && scope === 'project' ? packageRoot?.replace('\\plugins\\', '/plugins\\') : packageRoot;
-        stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true, plugins: packageRoot ? [
+        stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: scope === 'project' ? cwd : null, projectTrusted: true, plugins: packageRoot ? [
           { name: 'demo', scope, path: reportedPath, enabled: true },
         ] : [], skills: [], agents: [], mcpServers: [] });
       } else throw new Error('Unexpected automatic native mutation.');
@@ -838,5 +838,119 @@ describe('Grok native recovery batch evidence', () => {
       }
     }
   }, 45_000);
+
+  // V-01: Real grok 1.0.122 `plugin install --trust` initializes/updates $GROK_HOME/config.toml
+  // (`[plugins].enabled`) and `configSources.layers`. Sibling #2 must accept this verified
+  // transition while still rejecting concurrent foreign edits with operationPlanStale.
+  it.each(['two-plain-fresh', 'perm-and-plain-fresh', 'concurrent-foreign-edit'] as const)(
+    'revalidates Grok User batch install when grok 1.0.122 updates config.toml (%s)', async (scenario) => {
+      installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
+      const { env, layout } = getCurrentSourceTestIsolation();
+      const cwd = await fs.realpath(layout.fixtureCwd);
+      const catalog = path.join(cwd, 'grok-v01-catalog');
+      const host = await fs.realpath(await fs.ensureDir(resolvePlatformConfigRoot('grok', { cwd, env })).then(() => resolvePlatformConfigRoot('grok', { cwd, env })));
+      const configPath = path.join(host, 'config.toml');
+      const names = ['plain-a', 'plain-b'] as const;
+      for (const name of names) {
+        const skill = path.join(catalog, 'plugins', name, 'skills', name);
+        await fs.outputFile(path.join(skill, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}.\n---\nUse ${name}.\n`);
+        await fs.outputFile(path.join(skill, 'README.md'), `Use ${name}.\n`);
+      }
+      await createDependencyCatalogSnapshotFixture(catalog, names.map((name) => ({
+        name,
+        dependencies: [],
+        configureManifest(manifest) {
+          manifest.platforms = ['grok'];
+          manifest.skills = './skills';
+          delete manifest.extensions;
+          if (scenario === 'perm-and-plain-fresh' && name === 'plain-a') {
+            manifest.extensions = { permissions: [{ name: 'report', allow: ['sample-a'] }] };
+          }
+        },
+      })));
+      const config = await readCatalogSourcesConfigSnapshot(env);
+      await replaceCatalogSourcesConfig({
+        config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] },
+        expectedDigest: config.digest, env,
+      });
+      await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
+      await setTargets({ cwd, env, scope: 'user' }, ['grok']);
+
+      const registered = new Map<string, { name: string; repo_key: string; path: string; source: string; version: string }>();
+      let firstCompleted = false;
+      let foreignTampered = false;
+      const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
+        if (args.includes('--version')) return { exitCode: 0, stdout: 'grok 1.0.77', stderr: '' };
+        if (args[0] === 'plugin' && args[1] === 'list') {
+          return { exitCode: 0, stdout: JSON.stringify([...registered.values()].map((entry) => ({ ...entry, status: 'installed' }))), stderr: '' };
+        }
+        if (args[0] === 'plugin' && args[1] === 'install') {
+          const sourcePath = args[2]!;
+          const manifest = await fs.readJson(path.join(sourcePath, '.grok-plugin/plugin.json')) as { name: string; version: string };
+          const repoKey = `${manifest.name}-1234abcd`;
+          const installed = path.join(host, 'installed-plugins', repoKey);
+          await fs.copy(sourcePath, installed);
+          registered.set(manifest.name, { name: manifest.name, repo_key: repoKey, path: installed, source: sourcePath, version: manifest.version });
+          // Mirror real grok 1.0.122 creating/updating $GROK_HOME/config.toml with [plugins].enabled
+          const existing = await fs.pathExists(configPath) ? await fs.readFile(configPath, 'utf8') : '';
+          const enabled = [...registered.keys()];
+          const extraPerm = existing.includes('sample-a')
+            ? '\n[[permission.rules]]\naction = "allow"\ntool = "bash"\npattern = "sample-a"\n' : '';
+          await fs.outputFile(configPath, `[plugins]\nenabled = ${JSON.stringify(enabled)}\n${extraPerm}`);
+          return { exitCode: 0, stdout: `Installed 1 plugin(s): ${manifest.name}\n`, stderr: '' };
+        }
+        if (args[0] === 'plugin' && args[1] === 'enable') return { exitCode: 0, stdout: '', stderr: '' };
+        if (args[0] === 'inspect') {
+          if (scenario === 'concurrent-foreign-edit' && firstCompleted && !foreignTampered) {
+            foreignTampered = true;
+            await fs.appendFile(configPath, '\n[[permission.rules]]\naction = "deny"\ntool = "bash"\npattern = "foreign-rule"\n');
+          }
+          const configExists = await fs.pathExists(configPath);
+          const configRaw = configExists ? await fs.readFile(configPath, 'utf8') : '';
+          const ruleCount = (configRaw.match(/pattern = /gu) ?? []).length;
+          const plugins = [...registered.values()].map(({ name, path: installed }) => ({
+            name, scope: 'user', path: installed, enabled: true, trusted: true,
+          }));
+          const skills = plugins.map(({ name, path: installed }) => ({
+            name, source: { type: 'plugin', plugin_name: name, path: path.join(installed, 'skills', name, 'SKILL.md') },
+          }));
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: JSON.stringify({
+              grokVersion: '1.0.77',
+              projectRoot: null,
+              projectTrusted: true,
+              plugins,
+              skills,
+              agents: [],
+              hooks: [],
+              mcpServers: [],
+              permissions: { sources: ruleCount ? [`${configPath} (config)`] : [], loaded: ruleCount },
+              configSources: { layers: configExists ? [{ role: 'user', path: configPath }] : [] },
+            }),
+          };
+        }
+        throw new Error(`Unexpected Grok command: ${JSON.stringify(args)}`);
+      };
+
+      const result = await runRecovery('install', ['local/plain-a', 'local/plain-b'],
+        { cwd, env, cliVersion: '1.0.0', scope: 'user', context: 'user', targets: ['grok'], yes: true },
+        { nativeCliRunner, onInstallProgress: ({ completed }) => { if (completed === 1) firstCompleted = true; } });
+      const first = result.targetResults.find(({ pluginId }) => pluginId === 'local/plain-a');
+      const second = result.targetResults.find(({ pluginId }) => pluginId === 'local/plain-b');
+      expect(first?.execution, JSON.stringify(result)).toBe('applied');
+      if (scenario === 'concurrent-foreign-edit') {
+        expect(foreignTampered).toBe(true);
+        expect(second?.blockers.map(({ code }) => code)).toContain('operationPlanStale');
+        expect(registered.has('plain-b')).toBe(false);
+      } else {
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+        expect(second?.execution).toBe('applied');
+        expect(second?.blockers).toEqual([]);
+        expect(registered.has('plain-a')).toBe(true);
+        expect(registered.has('plain-b')).toBe(true);
+      }
+    }, 30_000);
 
 });

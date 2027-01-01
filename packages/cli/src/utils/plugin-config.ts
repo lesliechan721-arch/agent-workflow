@@ -422,10 +422,16 @@ export function assertHostConfigSize(bytes: number): void {
 }
 
 /** Keep the BOM and distinguish an absent file from an empty one for byte-exact comparisons. */
-export async function readHostConfigText(filePath: string): Promise<string | null> {
-  await assertSafeFileMutationPath({ filePath, allowedRoot: path.dirname(filePath), label: 'Host configuration' });
+export async function readHostConfigText(
+  filePath: string,
+  options: { allowSymlinkParent?: boolean } = {},
+): Promise<string | null> {
+  if (!options.allowSymlinkParent) {
+    await assertSafeFileMutationPath({ filePath, allowedRoot: path.dirname(filePath), label: 'Host configuration' });
+  }
   const stat = await lstatIfExists(filePath);
   if (!stat) return null;
+  if (stat.isSymbolicLink()) throw new Error(`Host configuration path cannot contain a symbolic link: ${filePath}`);
   if (!stat.isFile()) throw new Error('Host configuration must be a regular file.');
   assertHostConfigSize(stat.size);
   const bytes = await nodeFs.readFile(filePath);

@@ -215,6 +215,14 @@ export function OperationProgressModal({
   const retry = () => setAttempt(n => n + 1);
   const disconnected = state.kind === 'error' && state.code === 'streamDisconnected';
   const level = levelOf(operation);
+  const effectiveContext: ActiveWorkContextRef | undefined =
+    (operation.kind === 'host-config' || operation.kind === 'lifecycle') && operation.request.context
+      ? (operation.request.context === 'project'
+        ? (operation.request.projectRoot
+          ? { kind: 'project', projectRoot: operation.request.projectRoot }
+          : activeContext)
+        : 'user')
+      : activeContext;
   function continueSync() {
     if (!initial || !operation || !continuation) return;
     setTargeted({ initial, next: {
@@ -286,7 +294,7 @@ export function OperationProgressModal({
       </p>}
       {blocked && <p role="alert">{m.confirmBlockedTitle}</p>}
       <BlockedTargets key={state.kind} result={receipt?.result} pluginDisplayNames={pluginDisplayNames} locale={locale}
-        onResolve={onResolve} apiClient={apiClient} activeContext={activeContext} enabledTargets={enabledTargets}
+        onResolve={onResolve} apiClient={apiClient} activeContext={effectiveContext} enabledTargets={enabledTargets}
         continuation={continuation}
         executed={state.kind === 'result'}
         disclosed={level === 'L1' ? operation.disclosedEffects ?? [] : undefined}
@@ -307,8 +315,8 @@ export function OperationProgressModal({
               <AiHandoffCard
                 locale={locale}
                 mode="host-config-in-place-repair"
-                scope={operation.request.scope}
-                projectRoot={operation.request.context === 'project' ? operation.request.projectRoot : null}
+                context={effectiveContext && effectiveContext !== 'user' ? 'project' : 'user'}
+                projectRoot={effectiveContext && effectiveContext !== 'user' ? effectiveContext.projectRoot : null}
                 enabledTargets={enabledTargets}
                 showBlockerSummary={false}
                 compact

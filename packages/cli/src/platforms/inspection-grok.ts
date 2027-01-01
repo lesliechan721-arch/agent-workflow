@@ -5,7 +5,7 @@ import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import type { DeploymentBinding, DeploymentObservation, GrokOrderEntry, ReadContext } from './contracts.js';
 import { grokProjectPermissionsAuthorized } from './grok-permission-config.js';
 import { parseGrokPermissionDocument } from './grok-permission-document.js';
-import { inspectHostProjectTrust, recordHostProjectTrustEvidence } from './host-trust.js';
+import { grokProjectRootMatches, inspectHostProjectTrust, recordHostProjectTrustEvidence } from './host-trust.js';
 import { decodeHostConfig } from './host-config-slots.js';
 import { hostConfigDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
@@ -149,20 +149,25 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
   const own = nativeRoot === undefined ? [] : plugins.filter((plugin) => plugin.name === name
     && path.normalize(plugin.path as string) === path.normalize(nativeRoot) && plugin.scope === binding.scope.kind);
   const hasLoadedResources = own.length === 1 && effective.some(({ source }) => source.plugin_name === name && within(nativeRoot!, source.path));
+  const canonicalHostRoot = await canonicalizePathThroughExistingAncestor(hostRoot);
   // Scoped host authorization remains separate from consent to install a new source.
   if (binding.scope.kind === 'user') {
     result.grokScopeAuthorization = inspect.projectRoot === null
       ? inspect.projectTrusted === true ? 'granted' : inspect.projectTrusted === false ? 'denied' : 'unknown'
       : 'unknown';
   } else {
-    result.grokScopeAuthorization = inspect.projectTrusted === true ? 'granted' : inspect.projectTrusted === false ? 'denied' : 'unknown';
     const trust = await inspectHostProjectTrust({
       platform: 'grok',
-      hostConfigRoot: hostRoot,
+      hostConfigRoot: canonicalHostRoot,
       projectRoot: binding.scope.projectRoot,
       grokInspectProjectTrusted: inspect.projectTrusted,
+      grokInspectProjectRoot: inspect.projectRoot,
       osPlatform: ctx.platform,
     });
+    const projectRootMatches = await grokProjectRootMatches(inspect.projectRoot, trust.canonicalProjectRoot, { osPlatform: ctx.platform });
+    result.grokScopeAuthorization = projectRootMatches
+      ? inspect.projectTrusted === true ? 'granted' : inspect.projectTrusted === false ? 'denied' : 'unknown'
+      : 'unknown';
     result.hostProjectTrust = trust.state;
     recordHostProjectTrustEvidence(result, trust);
   }
@@ -174,7 +179,7 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
   const projectRoot = binding.scope.kind === 'project' ? binding.scope.projectRoot : undefined;
   const configPaths = [path.join(hostRoot, 'config.toml'), ...(projectRoot ? [path.join(projectRoot, '.grok', 'config.toml')] : [])];
   const scopedConfig = configPaths.at(-1)!;
-  const canonicalUserConfig = path.join(await canonicalizePathThroughExistingAncestor(hostRoot), 'config.toml');
+  const canonicalUserConfig = path.join(canonicalHostRoot, 'config.toml');
   const permissionPath = (file: string) => file === configPaths[0] ? canonicalUserConfig : file;
   // Query cwd and detected projectRoot describe the temporary observation
   // context. Stable policy, resources and sources still invalidate a plan.
@@ -186,10 +191,11 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
   const permissionConfigs: Array<{ path: string; digest: string | null }> = [];
   const nativeRuleCounts = new Map<string, number>();
   for (const file of configPaths) {
+    const allowStaticUntrustedRead = Boolean(projectRoot && file === scopedConfig
+      && ctx.allowGrokUntrustedProjectConfigRead === true && result.hostProjectTrust === 'required');
     try {
       const stat = await fs.lstat(file);
       if (projectRoot && file === scopedConfig) {
-        const allowStaticUntrustedRead = result.hostProjectTrust === 'required';
         if (!allowStaticUntrustedRead && (result.grokScopeAuthorization !== 'granted'
           || !await grokProjectPermissionsAuthorized(ctx, hostRoot, projectRoot))) {
           throw new Error('grokProjectAuthorizationUnconfirmed');
@@ -222,7 +228,7 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
         if (!permissionConfigs.some((config) => config.path === permissionPath(file))) permissionConfigs.push({ path: permissionPath(file), digest: 'unreadable' });
         if (file === scopedConfig) result.configuration.activation = 'unknown';
         const issue = await hostConfigDiagnostic(ctx, 'grok', file === configPaths[0] ? 'user' : 'project', file,
-          result.hostProjectTrust === 'required' ? 'granted' : result.grokScopeAuthorization);
+          allowStaticUntrustedRead ? 'granted' : result.grokScopeAuthorization);
         result.configuration.reasonCodes.push(issue?.code ?? 'grokConfigurationUnconfirmed');
         result.diagnostics.push(issue ?? { code: 'grokConfigurationUnconfirmed', severity: 'warning',
           message: 'Grok supplemental configuration could not be read.', subject: { target: 'grok', scope: binding.scope.kind } });

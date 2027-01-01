@@ -10,6 +10,8 @@ import {
   applyCodexConfigTransactionFile,
   applyConditionalCodexConfigTransactionFile,
   composeManagedDeveloperInstructionsBlock,
+  isCodexMarketplaceConfigTransition,
+  isCodexPluginConfigTransition,
   parseRenderedCodexMcpFileContent,
   getAwManagedSentinelPrefix,
   parseCodexConfig,
@@ -495,5 +497,41 @@ describe('Codex project trust transactions', () => {
     await expect(applyConditionalCodexConfigTransactionFile(file, () => ({ upsertPluginActivations: { 'foo@aw': true } }),
       { guardProjectRoot: '/proj' })).rejects.toMatchObject({ code: 'codexProjectTrustDenied', mutation: 'none' });
     expect(await fs.readFile(file, 'utf8')).toBe(external);
+  });
+
+  it('allows read-only readCodexConfigFile through a symlinked parent while rejecting a symlinked config file', async () => {
+    const { readCodexConfigFile } = await import('../../src/utils/codex-config.js');
+    const base = getCurrentSourceTestIsolation().layout.fixtureCwd;
+    const realDir = path.join(base, 'codex-real-parent');
+    const linkDir = path.join(base, 'codex-link-parent');
+    await fs.ensureDir(realDir);
+    await fs.symlink(realDir, linkDir);
+    await expect(readCodexConfigFile(path.join(linkDir, 'config.toml'))).resolves.toMatchObject({ content: '' });
+    const targetFile = path.join(base, 'outside-codex.toml');
+    await fs.writeFile(targetFile, 'model = "gpt-5"\n', 'utf8');
+    await fs.symlink(targetFile, path.join(realDir, 'config.toml'));
+    await expect(readCodexConfigFile(path.join(linkDir, 'config.toml'))).rejects.toThrow('symbolic link');
+  });
+
+  it('validates Codex native plugin and marketplace TOML transitions while rejecting in-flight external edits', () => {
+    const base = '# user header\nmodel = "o3"\n\n[projects."/proj"]\ntrust_level = "trusted"\n';
+    const withMarketplace = `${base}\n[marketplaces.aw-local]\nsource = "/tmp/aw/mkt"\nsource_type = "local"\nlast_updated = "2026-04-25T12:00:00.000Z"\n`;
+    const withPlugin = `${withMarketplace}\n[plugins."alpha@aw-local"]\nenabled = true\n`;
+    const withoutPlugin = withMarketplace;
+
+    expect(isCodexMarketplaceConfigTransition(base, withMarketplace, 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(true);
+    expect(isCodexMarketplaceConfigTransition(null, '[marketplaces.aw-local]\nsource = "/tmp/aw/mkt"\nsource_type = "local"\n', 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(true);
+    expect(isCodexMarketplaceConfigTransition(base, `${withMarketplace}\n# external edit\n`, 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(false);
+    expect(isCodexMarketplaceConfigTransition(base, `${withMarketplace}\n[other]\nk = 1\n`, 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(false);
+    expect(isCodexMarketplaceConfigTransition(base, `${withMarketplace}extra = "x"\n`, 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(false);
+    expect(isCodexMarketplaceConfigTransition(base, withMarketplace.replace('/tmp/aw/mkt', '/tmp/foreign'), 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(false);
+
+    expect(isCodexPluginConfigTransition(withMarketplace, withPlugin, 'add', 'alpha@aw-local')).toBe(true);
+    expect(isCodexPluginConfigTransition(withPlugin, withoutPlugin, 'remove', 'alpha@aw-local')).toBe(true);
+    expect(isCodexPluginConfigTransition(withMarketplace, `${withPlugin}\n# external edit\n`, 'add', 'alpha@aw-local')).toBe(false);
+    expect(isCodexPluginConfigTransition(withMarketplace, `${withPlugin}\n[external]\nflag = true\n`, 'add', 'alpha@aw-local')).toBe(false);
+    expect(isCodexPluginConfigTransition(withMarketplace, `${withPlugin}\n[plugins."beta@aw-local"]\nenabled = true\n`, 'add', 'alpha@aw-local')).toBe(false);
+    expect(isCodexPluginConfigTransition(withMarketplace, `${withPlugin}extra = 1\n`, 'add', 'alpha@aw-local')).toBe(false);
+    expect(isCodexPluginConfigTransition(withMarketplace, withPlugin.replace('"trusted"', '"untrusted"'), 'add', 'alpha@aw-local')).toBe(false);
   });
 });

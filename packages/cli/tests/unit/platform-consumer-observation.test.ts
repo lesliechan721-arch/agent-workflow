@@ -676,7 +676,7 @@ describe('public native consumer observation', () => {
     await fs.ensureDir(item.layout.packageRoot);
     const config = path.join(item.host, 'config.toml'); await fs.outputFile(config, '[plugins]\nenabled=[]');
     item.ctx.runner = async ({ args }) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify(args[0] === 'plugin' ? [] : {
-      grokVersion: '1.0.77', projectTrusted: false, configSources: { layers: [{ role: 'user', path: config }] },
+      grokVersion: '1.0.77', projectRoot: item.ctx.cwd, projectTrusted: false, configSources: { layers: [{ role: 'user', path: config }] },
       plugins: [{ name: item.layout.nativeIdentity.packageId, scope: 'project', path: item.layout.packageRoot, enabled: false }], skills: [], agents: [], mcpServers: [],
     }) });
     const observation = await inspectDeployment(item.ctx, item.binding);
@@ -693,7 +693,7 @@ describe('public native consumer observation', () => {
     await fs.outputFile(path.join(compatibility, '.claude-plugin/plugin.json'), '{');
     await fs.outputFile(path.join(item.ctx.cwd, '.grok', 'config.toml'), '[plugins');
     item.ctx.runner = async ({ args }) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify(args[0] === 'plugin' ? [] : {
-      grokVersion: '1.0.77', projectTrusted: true, configSources: { layers: [] },
+      grokVersion: '1.0.77', projectRoot: item.ctx.cwd, projectTrusted: true, configSources: { layers: [] },
       plugins: [{ name, scope: 'project', path: item.layout.packageRoot, enabled: true },
         { name, scope: 'project', path: compatibility, enabled: true }],
       skills: [{ name: 'native-skill', source: { plugin_name: name, path: path.join(item.layout.packageRoot, 'skills/demo/SKILL.md') } }],

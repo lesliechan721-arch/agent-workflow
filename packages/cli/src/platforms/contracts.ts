@@ -376,6 +376,15 @@ export interface MutationContext extends ReadContext {
   stopAfterFailedDeactivation?: boolean;
   /** Notify the current observation owner before reading back a changed or uncertain host. */
   onMutation?: (scope: 'all' | 'inspect') => void;
+  /** Record a confirmed host config file transition produced during native lifecycle execution. */
+  onHostConfigWrite?: (write: {
+    readonly platform: 'codex' | 'grok';
+    readonly filePath: string;
+    readonly previousRawText: string | null;
+    readonly currentRawText: string;
+    readonly previousSidecarRaw?: string | null;
+    readonly currentSidecarRaw?: string | null;
+  }) => void | Promise<void>;
   /** Operation-local receipts for native actions on a shared registration. */
   nativeEffects?: Map<string, Promise<MutationOutcome>>;
   services: {

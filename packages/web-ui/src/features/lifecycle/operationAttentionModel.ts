@@ -51,6 +51,7 @@ const permissionCodes = new Set([
   'hostPermissionRestored',
   'retainInactiveCommandRestriction',
   'changeRelatedProjectPermissions',
+  'permissionRelatedProjectUpdated',
 ]);
 const routineCodes = new Set([
   'replaceSharedOutput', 'changeCrossScopeProvider', 'upgradePlugin', 'upgradeCommandPackage',
@@ -110,6 +111,7 @@ interface AttentionInput {
   hasResolveHandler: boolean;
   pluginDisplayNames?: ReadonlyMap<string, string>;
   locale: UiLocale;
+  executed?: boolean;
 }
 
 function asPlatformTarget(value: string | undefined): PlatformTarget | undefined {
@@ -215,6 +217,31 @@ export function selectGridAttentionDiagnostics(
   return uniqueDiagnostics(filterGridAttentionRawDiagnostics(statusDiagnostics, summaries, statusUnreadable));
 }
 
+function rowIssueReasonCodes(
+  row: PluginSummaryView['targetResults'][number],
+  code: string,
+): Set<string> {
+  const reasons = new Set<string>();
+  const collect = (issues?: readonly Diagnostic[]) => {
+    for (const issue of issues ?? []) {
+      if (issue.code === code && issue.detail?.reasonCode) {
+        reasons.add(issue.detail.reasonCode);
+      }
+    }
+  };
+  const own = row.own as (NonNullable<RootTargetStatus['own']> & { alignment?: { issues?: readonly Diagnostic[] } }) | undefined;
+  collect(own?.alignment?.issues);
+  for (const dep of row.dependencies ?? []) {
+    if (dep.kind === 'bound') {
+      const assessment = dep.assessment as (typeof dep.assessment & { alignment?: { issues?: readonly Diagnostic[] } }) | undefined;
+      collect(assessment?.alignment?.issues);
+    } else {
+      collect([dep.diagnostic]);
+    }
+  }
+  return reasons;
+}
+
 export function collectGridAttentionBlockers(
   statusDiagnostics: readonly Diagnostic[],
   summaries: readonly PluginSummaryView[],
@@ -234,13 +261,17 @@ export function collectGridAttentionBlockers(
     diagnostic: Diagnostic;
     pluginIds: Set<string>;
     labels: Set<string>;
+    hasUnscopedDiagnostic: boolean;
   }>();
+  const groupCountByCodeLocation = new Map<string, number>();
+  const pluginDiagReasons = new Map<string, Set<string | null>>();
 
   for (const diag of raw) {
     const target = asPlatformTarget(diag.subject?.target);
     const scope = diag.subject?.scope;
     const reasonCode = diag.detail?.reasonCode;
     const key = JSON.stringify([diag.code, target ?? null, scope ?? null, reasonCode ?? null]);
+    const locKey = JSON.stringify([diag.code, target ?? null, scope ?? null]);
     let entry = groups.get(key);
     if (!entry) {
       entry = {
@@ -252,25 +283,57 @@ export function collectGridAttentionBlockers(
         diagnostic: diag,
         pluginIds: new Set<string>(),
         labels: new Set<string>(),
+        hasUnscopedDiagnostic: false,
       };
       groups.set(key, entry);
+      groupCountByCodeLocation.set(locKey, (groupCountByCodeLocation.get(locKey) ?? 0) + 1);
     }
     if (diag.subject?.pluginId) {
       entry.pluginIds.add(diag.subject.pluginId);
+      const pluginLocKey = JSON.stringify([diag.subject.pluginId, diag.code, target ?? null, scope ?? null]);
+      let reasons = pluginDiagReasons.get(pluginLocKey);
+      if (!reasons) {
+        reasons = new Set<string | null>();
+        pluginDiagReasons.set(pluginLocKey, reasons);
+      }
+      reasons.add(reasonCode ?? null);
+    } else {
+      entry.hasUnscopedDiagnostic = true;
     }
   }
 
-  // Enrich plugin sets from summaries whose targetResults carry the same blockerCode/target/scope.
+  // Enrich plugin sets from summaries whose targetResults carry the same blockerCode/target/scope
+  // without cross-contaminating across distinct reasonCodes.
   for (const entry of groups.values()) {
+    const locKey = JSON.stringify([entry.code, entry.target ?? null, entry.scope ?? null]);
+    const singleGroupForLocation = (groupCountByCodeLocation.get(locKey) ?? 0) === 1;
     for (const summary of summaries) {
-      const matchedTarget = summary.targetResults.some(row =>
+      const pluginId = summary.item.pluginId;
+      if (entry.pluginIds.has(pluginId)) continue;
+      const matchingRows = summary.targetResults.filter(row =>
         row.blockerCodes.includes(entry.code)
         && (!entry.target || row.target === entry.target)
         && (!entry.scope || row.requirementScope === entry.scope || row.physicalScope === entry.scope),
       );
+      const matchedTarget = matchingRows.length > 0;
       const matchedRoot = !entry.target && summary.blockerCodes.includes(entry.code);
-      if (matchedTarget || matchedRoot) {
-        entry.pluginIds.add(summary.item.pluginId);
+      if (!matchedTarget && !matchedRoot) continue;
+
+      const knownReasons = new Set<string | null>();
+      const diagReasons = pluginDiagReasons.get(JSON.stringify([pluginId, entry.code, entry.target ?? null, entry.scope ?? null]));
+      if (diagReasons) {
+        for (const r of diagReasons) knownReasons.add(r);
+      }
+      for (const row of matchingRows) {
+        for (const r of rowIssueReasonCodes(row, entry.code)) knownReasons.add(r);
+      }
+
+      if (knownReasons.size > 0) {
+        if (knownReasons.has(entry.reasonCode ?? null)) {
+          entry.pluginIds.add(pluginId);
+        }
+      } else if (singleGroupForLocation && (!entry.reasonCode || entry.hasUnscopedDiagnostic)) {
+        entry.pluginIds.add(pluginId);
       }
     }
   }
@@ -398,17 +461,27 @@ function collectBlockers({ result, locale, pluginDisplayNames }: AttentionInput)
     }
     const normalizedTarget = target ?? undefined;
     const matching = diagnostics.filter(d => !hostConfigFile(d) && diagnosticMatchesTarget(d, { pluginId, target: normalizedTarget, scope, code }));
-    for (const d of matching) absorbed.add(d);
-    const primary = matching[0];
-    addUnrecoverable({
-      code,
-      target: normalizedTarget,
-      scope,
-      pluginId,
-      reasonCode: primary?.detail?.reasonCode,
-      safePath: primary?.detail?.path,
-      diagnostic: primary,
-    });
+    if (matching.length > 0) {
+      for (const d of matching) {
+        absorbed.add(d);
+        addUnrecoverable({
+          code,
+          target: normalizedTarget,
+          scope,
+          pluginId,
+          reasonCode: d.detail?.reasonCode,
+          safePath: d.detail?.path,
+          diagnostic: d,
+        });
+      }
+    } else {
+      addUnrecoverable({
+        code,
+        target: normalizedTarget,
+        scope,
+        pluginId,
+      });
+    }
   }
 
   // 1. Collect all rootResults blockers
@@ -579,6 +652,7 @@ function collectPermissionDetails(
   diagnostics: readonly Diagnostic[],
   locale: UiLocale,
   pluginDisplayNames?: ReadonlyMap<string, string>,
+  executed = false,
 ): PermissionDetailEntry[] {
   const m = getMessages(locale);
   const buckets = new Map<string, {
@@ -591,6 +665,12 @@ function collectPermissionDetails(
     rawLines: string[];
     count: number;
   }>();
+  const diagLinesBySubject = new Map<string, Set<string>>();
+  const relatedUpdatedLocations = new Set<string>();
+
+  function subjectKey(code: string, pluginId?: string, target?: string, scope?: string) {
+    return JSON.stringify([code, pluginId ?? null, target ?? null, scope ?? null]);
+  }
 
   function addEntry(item: {
     source: 'effect' | 'diagnostic';
@@ -630,21 +710,6 @@ function collectPermissionDetails(
     }
   }
 
-  for (const effect of permissionEffects) {
-    const { title, description, context } = humanizeEffect(effect, locale, pluginDisplayNames);
-    addEntry({
-      source: 'effect',
-      code: effect.code,
-      title,
-      description,
-      context,
-      pluginId: effect.subject?.pluginId,
-      target: effect.subject?.target,
-      scope: effect.subject?.scope,
-      lines: effect.message ? [effect.message] : [],
-    });
-  }
-
   for (const diag of diagnostics) {
     if (!permissionCodes.has(diag.code)) continue;
     const { title, description } = humanizeDiagnostic(diag, locale);
@@ -670,13 +735,54 @@ function collectPermissionDetails(
       scope: diag.subject?.scope,
       lines,
     });
+    const key = subjectKey(diag.code, diag.subject?.pluginId, diag.subject?.target, diag.subject?.scope);
+    let recorded = diagLinesBySubject.get(key);
+    if (!recorded) {
+      recorded = new Set<string>();
+      diagLinesBySubject.set(key, recorded);
+    }
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed) recorded.add(trimmed);
+    }
+    if (diag.code === 'permissionRelatedProjectUpdated') {
+      relatedUpdatedLocations.add(JSON.stringify([diag.subject?.target ?? null, diag.subject?.scope ?? null]));
+    }
+  }
+
+  for (const effect of permissionEffects) {
+    if (
+      executed
+      && effect.code === 'changeRelatedProjectPermissions'
+      && relatedUpdatedLocations.has(JSON.stringify([effect.subject?.target ?? null, effect.subject?.scope ?? null]))
+    ) {
+      continue;
+    }
+    const diagKey = subjectKey(effect.code, effect.subject?.pluginId, effect.subject?.target, effect.subject?.scope);
+    const recordedDiagLines = diagLinesBySubject.get(diagKey);
+    const trimmedMessage = effect.message?.trim() ?? '';
+    if (recordedDiagLines && (executed || !trimmedMessage || recordedDiagLines.has(trimmedMessage))) {
+      continue;
+    }
+    const { title, description, context } = humanizeEffect(effect, locale, pluginDisplayNames);
+    addEntry({
+      source: 'effect',
+      code: effect.code,
+      title,
+      description,
+      context,
+      pluginId: effect.subject?.pluginId,
+      target: effect.subject?.target,
+      scope: effect.subject?.scope,
+      lines: effect.message ? [effect.message] : [],
+    });
   }
 
   return [...buckets.values()];
 }
 
 export function buildOperationAttentionModel(input: AttentionInput): OperationAttentionViewModel {
-  const { result, disclosedEffects, locale, pluginDisplayNames } = input;
+  const { result, disclosedEffects, locale, pluginDisplayNames, executed = false } = input;
   const seenExactEffects = new Set<string>();
   const groups: Record<Exclude<EffectAttentionTier, 'permission'>, Map<string, GroupedConfirmationEffect>> = {
     danger: new Map(),
@@ -692,9 +798,12 @@ export function buildOperationAttentionModel(input: AttentionInput): OperationAt
     seenExactEffects.add(exactKey);
     const tier = classifyConfirmationEffect(effect, disclosedEffects);
     if (tier === 'permission') {
-      permissionEffects.push(effect);
+      if (!executed || result?.status !== 'blocked') {
+        permissionEffects.push(effect);
+      }
       continue;
     }
+    if (executed) continue;
     const additionalRisk = (tier === 'danger' || tier === 'notice')
       && (effect.impact === 'unknown' || !disclosedEffects?.includes(effect.code));
     const { title, context, description } = humanizeEffect(effect, locale, pluginDisplayNames);
@@ -702,6 +811,7 @@ export function buildOperationAttentionModel(input: AttentionInput): OperationAt
       title, context, description,
       effect.subject?.pluginId ?? null, effect.subject?.sourceId ?? null,
       effect.subject?.target ?? null, effect.subject?.scope ?? null,
+      tier === 'trust' ? (effect.message ?? null) : null,
     ]);
     const bucket = groups[tier];
     const existing = bucket.get(groupKey);
@@ -722,6 +832,7 @@ export function buildOperationAttentionModel(input: AttentionInput): OperationAt
     result?.diagnostics ?? [],
     locale,
     pluginDisplayNames,
+    executed,
   );
   const { hostConfigBlockers, unrecoverableBlockers, secondaryDiagnostics } = collectBlockers(input);
   const seen = new Set<string>();

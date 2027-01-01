@@ -182,6 +182,12 @@ const diagnostics = {
     'Could not save permission ownership record',
     'The Agent permission file changed, but its ownership record could not be saved. Check file permissions and sync again.',
   ),
+  permissionRelatedProjectUpdated: copy(
+    '已更新关联项目的命令权限',
+    '已同步更新关联项目中的 Agent 命令权限规则，详情见下方变更明细。',
+    'Updated related project command permissions',
+    'Updated Agent command permission rules in the related project. See the changes listed below.',
+  ),
   deploymentOwnershipConflict: copy(
     '安装位置存在归属冲突',
     '该 Agent 的安装位置已有非 AW 管理的插件或登记，请先在对应 Agent 中核对并处理后再同步。',

@@ -4,6 +4,7 @@ import { CopyButton } from '../../components/TechnicalDetails.tsx';
 import { humanizeDiagnostic, humanizeEffect } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type { Diagnostic, NextAction, UiLocale } from '../../types.ts';
+import { sanitizeHandoffText } from './aiHandoffPrompt.ts';
 import type {
   GroupedConfirmationEffect,
   NodeRow,
@@ -112,8 +113,14 @@ export function OperationDetailsDrawer({
     ? (typeof technicalValue === 'string' ? technicalValue : JSON.stringify(technicalValue, null, 2) ?? '')
     : '';
 
-  function renderEffectRow({ effect, count }: GroupedConfirmationEffect, key: string) {
+  function renderEffectRow({ effect, count }: GroupedConfirmationEffect, key: string, showDetails = false) {
     const { title, description, context } = humanizeEffect(effect, locale, pluginDisplayNames);
+    const detailLines = showDetails && effect.message
+      ? effect.message
+        .split(/\r?\n/)
+        .map((line) => sanitizeHandoffText(line))
+        .filter(Boolean)
+      : [];
     return (
       <div className={styles.item} key={key}>
         <div className={styles.itemHead}>
@@ -121,6 +128,11 @@ export function OperationDetailsDrawer({
           {count > 1 && <span className={styles.count}>{m.effectCount.replace('{n}', String(count))}</span>}
         </div>
         <div>{description}</div>
+        {detailLines.length > 0 && (
+          <ul className={styles.rawList}>
+            {detailLines.map((line, idx) => <li key={idx}>{line}</li>)}
+          </ul>
+        )}
       </div>
     );
   }
@@ -179,7 +191,7 @@ export function OperationDetailsDrawer({
                 <p className={styles.empty}>{m.noChangesDetail}</p>
               ) : (
                 <>
-                  {trustEffects.map((item, i) => renderEffectRow(item, `trust:${i}`))}
+                  {trustEffects.map((item, i) => renderEffectRow(item, `trust:${i}`, true))}
                   {routineEffects.map((item, i) => renderEffectRow(item, `routine:${i}`))}
                   {extraChanges}
                   {allNodes.length > 0 && (

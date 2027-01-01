@@ -243,16 +243,18 @@ export async function refreshPermissionSidecarHostDigest(
   previousHost: string | null,
   currentHost: string,
 ): Promise<{ previousSidecarRaw: string | null; currentSidecarRaw: string | null }> {
+  const normalizedPrevious = previousHost === null ? null : previousHost.replace(/^\uFEFF/u, '');
+  const normalizedCurrent = currentHost.replace(/^\uFEFF/u, '');
   const snapshot = await readPermissionSidecar(env, platform, destination);
-  if (snapshot.unreadable || !snapshot.state || snapshot.state.hostDigest !== digest(previousHost)) {
+  if (snapshot.unreadable || !snapshot.state || snapshot.state.hostDigest !== digest(normalizedPrevious)) {
     return { previousSidecarRaw: snapshot.raw, currentSidecarRaw: snapshot.raw };
   }
-  const nextState: PermissionOwnership = { ...snapshot.state, hostDigest: digest(currentHost) };
+  const nextState: PermissionOwnership = { ...snapshot.state, hostDigest: digest(normalizedCurrent) };
   const nextRaw = JSON.stringify({ ...nextState, checksum: identityDigest(nextState) }, null, 2) + '\n';
   await atomicReplaceSafeFile({
     filePath: snapshot.file, allowedRoot: snapshot.root, content: nextRaw, label: 'Permission ownership',
     beforeRename: async () => {
-      if (await readPermissionHost(snapshot.target) !== currentHost || await readOptional(snapshot.file) !== snapshot.raw) {
+      if (await readPermissionHost(snapshot.target) !== normalizedCurrent || await readOptional(snapshot.file) !== snapshot.raw) {
         throw permissionConflict();
       }
     },

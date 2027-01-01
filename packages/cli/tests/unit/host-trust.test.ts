@@ -142,6 +142,18 @@ it('requires live Grok confirmation when inspecting an existing grant against th
   for (const grokInspectProjectTrusted of [false, null, 'true']) {
     expect((await inspectHostProjectTrust({ ...input, grokInspectProjectTrusted })).state).toBe('unknown');
   }
-  expect(await inspectHostProjectTrust({ ...input, grokInspectProjectTrusted: true }))
+  const otherRoot = path.join(path.dirname(input.projectRoot), 'other-grok-project');
+  for (const grokInspectProjectRoot of [undefined, null, 'relative/project', otherRoot]) {
+    expect((await inspectHostProjectTrust({
+      ...input,
+      grokInspectProjectTrusted: true,
+      grokInspectProjectRoot,
+    })).state, String(grokInspectProjectRoot)).toBe('unknown');
+  }
+  expect(await inspectHostProjectTrust({
+    ...input,
+    grokInspectProjectTrusted: true,
+    grokInspectProjectRoot: input.projectRoot,
+  }))
     .toMatchObject({ state: 'trusted', detail: { decidedAtSeconds: 123 } });
 });

@@ -897,7 +897,10 @@ describe('five namespaced write commands', () => {
     const packageBefore = await snapshotRegularTree(packageRoot);
     const marketplaceBefore = await snapshotRegularTree(marketplaceRoot);
     const userConfigPath = path.join(isolation.env.CODEX_HOME!, 'config.toml');
-    await applyCodexConfigTransactionFile(userConfigPath, { upsertPluginActivations: { [nativeId('a')]: false } });
+    await applyCodexConfigTransactionFile(userConfigPath, {
+      upsertProjectTrust: { [await fs.realpath(isolation.layout.fixtureCwd)]: 'trusted' },
+      upsertPluginActivations: { [nativeId('a')]: false },
+    });
     const userConfigBefore = await fs.readFile(userConfigPath);
     const foreignPath = path.join(isolation.layout.fixtureCwd, '.codex', 'foreign-policy.md');
     await fs.outputFile(foreignPath, 'Keep foreign project policy.\n');
@@ -1790,6 +1793,9 @@ describe('five namespaced write commands', () => {
     );
     const userConfigPath = path.join(isolation.env.CODEX_HOME!, 'config.toml');
     const projectConfigPath = path.join(isolation.layout.fixtureCwd, '.codex', 'config.toml');
+    await applyCodexConfigTransactionFile(userConfigPath, {
+      upsertProjectTrust: { [await fs.realpath(isolation.layout.fixtureCwd)]: 'trusted' },
+    });
     const [marketplaceBefore, payloadBefore, userConfigBefore, projectConfigBefore] = await Promise.all([
       snapshotRegularTree(marketplaceRoot),
       snapshotRegularTree(nativePayloadRoot),
@@ -1912,6 +1918,11 @@ describe('five namespaced write commands', () => {
       const userRolePath = path.join(isolation.env.CODEX_HOME!, 'agents', 'aw-team-demo-shared-role.toml');
       const userRoleBefore = await fs.readFile(userRolePath);
       const userConfigPath = path.join(isolation.env.CODEX_HOME!, 'config.toml');
+      if (kind === 'mixed') {
+        await applyCodexConfigTransactionFile(userConfigPath, {
+          upsertProjectTrust: { [await fs.realpath(isolation.layout.fixtureCwd)]: 'trusted' },
+        });
+      }
       const userConfigBefore = await fs.readFile(userConfigPath).catch(() => undefined);
       const projectRolePath = path.join(isolation.layout.fixtureCwd, '.codex', 'agents',
         'aw-team-demo-shared-role.toml');

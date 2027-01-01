@@ -14,7 +14,7 @@ import { queryNativeDeployment } from './inspection-query.js';
 import { inspectHostProjectTrust, recordHostProjectTrustEvidence, type HostProjectTrustWrite } from './host-trust.js';
 import { rethrowFatalError } from '../utils/codex-executable-discovery.js';
 import { readSkillOwnerMarker } from '../utils/ownership.js';
-import { resolveUserHome } from '../utils/state-paths.js';
+import { canonicalizePathThroughExistingAncestor, resolveUserHome } from '../utils/state-paths.js';
 
 type ObjectValue = Record<string, unknown>;
 function object(value: unknown): ObjectValue {
@@ -370,7 +370,13 @@ async function inspectPiConfiguration(ctx: ReadContext, binding: DeploymentBindi
 
   let projectTrust: AgentConsumerObservation['trust'] = 'unknown';
   const trust = projectRoot
-    ? await inspectHostProjectTrust({ platform: 'pi', hostConfigRoot: agentRoot, projectRoot, piUserSettings: user, osPlatform: ctx.platform })
+    ? await inspectHostProjectTrust({
+      platform: 'pi',
+      hostConfigRoot: await canonicalizePathThroughExistingAncestor(agentRoot),
+      projectRoot,
+      piUserSettings: user,
+      osPlatform: ctx.platform,
+    })
     : undefined;
   if (trust) {
     if (trust.detail?.defaultProjectTrust === undefined || trust.detail.savedDecision === undefined) {

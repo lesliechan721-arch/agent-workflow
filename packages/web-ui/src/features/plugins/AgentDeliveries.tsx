@@ -190,7 +190,7 @@ function AgentRow({ row, target, diagnostics, apiClient, activeContext, enabledT
       <AiHandoffCard
         locale={locale}
         mode="unrecoverable"
-        scope={row.physicalScope}
+        context={activeContext !== 'user' ? 'project' : 'user'}
         projectRoot={activeContext !== 'user' ? activeContext.projectRoot : null}
         enabledTargets={enabledTargets}
         blockers={handoffBlockers}

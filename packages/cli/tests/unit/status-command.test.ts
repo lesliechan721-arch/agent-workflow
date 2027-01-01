@@ -1313,4 +1313,25 @@ describe('status safety and recovery evidence', () => {
     expect(status.allSatisfied).not.toBe(true);
     expect(await snapshot(value.isolation.layout.rootDir)).toEqual(before);
   });
+
+  // A-A01: Plain `aw plugin status` must never bypass untrusted Grok project config boundaries
+  // by statically reading an existing .grok/config.toml when hostProjectTrust is 'required'.
+  it('does not statically read untrusted project .grok/config.toml during plain status', async () => {
+    const value = await fixture('grok', { available: true, scope: 'project' });
+    const projectConfig = path.join(value.cwd, '.grok', 'config.toml');
+    await fs.outputFile(projectConfig, '[plugins]\nenabled = ["demo"]\n');
+    const probe = value.runner.getMockImplementation()!;
+    value.runner.mockImplementation(async (invocation) => invocation.args[0] === 'inspect' && invocation.args.includes('--json')
+      ? { exitCode: 0, stderr: '', stdout: JSON.stringify({
+        grokVersion: '1.0.77', cwd: invocation.cwd, projectRoot: invocation.cwd, projectTrusted: false,
+        configSources: { layers: [] }, plugins: [], skills: [], agents: [], mcpServers: [], hooks: [],
+      }) }
+      : invocation.args[0] === 'plugin' && invocation.args.includes('list') && invocation.args.includes('--json')
+        ? { exitCode: 0, stderr: '', stdout: '[]' } : probe(invocation));
+    const status = await value.read();
+    const obs = target(status).deploymentObservations?.[0]?.after;
+    expect(obs?.hostProjectTrust).toBe('required');
+    expect(obs?.configuration?.activation).toBe('unknown');
+    expect(obs?.configuration?.reasonCodes).toContain('grokConfigurationUnconfirmed');
+  });
 });

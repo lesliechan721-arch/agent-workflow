@@ -173,6 +173,31 @@ function grokUserWorkspace(ctx) {
   return path.join(ctx.env.AW_HOME, 'runtime', 'user');
 }
 
+export async function assertGrokUserSourceLocation(ctx, plan, receipt) {
+  assert.equal(receipt.bindingId, plan.bindingId);
+  assert.equal(receipt.after.ownership, 'aw');
+  assert.equal(receipt.after.package, 'present');
+  assert.equal(receipt.after.nativeIdentity?.route, 'grok-cli');
+  assert.equal(receipt.after.nativeIdentity.packageId, ctx.pluginName);
+  const publishes = plan.effects.filter((effect) => effect.kind === 'publish-package');
+  const registers = plan.effects.filter((effect) => effect.kind === 'register');
+  assert.equal(publishes.length, 1);
+  assert.equal(registers.length, 1);
+  const source = publishes[0].destination;
+  assert.equal(typeof source, 'string');
+  assert(path.isAbsolute(source));
+  const actualSource = await fs.realpath(source);
+  assert.equal(actualSource, path.resolve(source), 'The self-created source must not use a symlink.');
+  const parts = path.relative(await fs.realpath(ctx.env.AW_HOME), actualSource).split(path.sep);
+  assert.equal(parts.length, 6);
+  assert.deepEqual([parts[0], parts[1], parts[3], parts[4], parts[5]],
+    ['platforms', 'grok', 'packages', 'qualification', ctx.pluginName]);
+  assert.match(parts[2], /^[a-f0-9]{64}$/u);
+  assert.equal(registers[0].destination, source);
+  assert.equal(receipt.after.nativeIdentity.sourceLocation, source);
+  return { source, actualSource, publish: publishes[0], register: registers[0] };
+}
+
 export async function grokBootstrapSource(ctx, result, pluginId) {
   assert.equal(result.command, 'plugin.install');
   assert.equal(result.status, 'partial');
@@ -200,42 +225,22 @@ export async function grokBootstrapSource(ctx, result, pluginId) {
   assert.deepEqual(plan.expected.components, [{ id: `skill:${ctx.skillName}`, kind: 'skill', name: ctx.skillName }]);
   assert.deepEqual(plan.expected.omitted, []);
   assert.deepEqual(plan.expected.unmet, []);
-  assert.equal(receipt.bindingId, plan.bindingId);
-  assert.equal(receipt.after.ownership, 'aw');
-  assert.equal(receipt.after.package, 'present');
   assert.equal(receipt.after.registration, 'absent');
-  assert.equal(receipt.after.nativeIdentity?.route, 'grok-cli');
-  assert.equal(receipt.after.nativeIdentity.packageId, ctx.pluginName);
-  const publishes = plan.effects.filter((effect) => effect.kind === 'publish-package');
-  const registers = plan.effects.filter((effect) => effect.kind === 'register');
   const activates = plan.effects.filter((effect) => effect.kind === 'activate');
-  assert.equal(publishes.length, 1);
-  assert.equal(registers.length, 1);
   assert.equal(activates.length, 1);
   assert.equal(plan.effects.length, 3);
-  const source = publishes[0].destination;
-  assert.equal(typeof source, 'string');
-  assert(path.isAbsolute(source));
-  const actualSource = await fs.realpath(source);
-  assert.equal(actualSource, path.resolve(source), 'The self-created source must not use a symlink.');
-  const parts = path.relative(await fs.realpath(ctx.env.AW_HOME), actualSource).split(path.sep);
-  assert.equal(parts.length, 6);
-  assert.deepEqual([parts[0], parts[1], parts[3], parts[4], parts[5]],
-    ['platforms', 'grok', 'packages', 'qualification', ctx.pluginName]);
-  assert.match(parts[2], /^[a-f0-9]{64}$/u);
-  assert.equal(registers[0].destination, source);
-  assert.equal(receipt.after.nativeIdentity.sourceLocation, source);
+  const { source, actualSource, publish, register } = await assertGrokUserSourceLocation(ctx, plan, receipt);
   const effectResult = (effect) => {
     const matches = receipt.effects.filter((item) => item.id === effect.id);
     assert.equal(matches.length, 1);
     return matches[0];
   };
   assert.equal(receipt.effects.length, plan.effects.length);
-  const published = effectResult(publishes[0]);
+  const published = effectResult(publish);
   assert.equal(published.status, 'applied');
   assert.equal(published.mutation, 'confirmed');
   assert.deepEqual(published.diagnostics, []);
-  const blocked = effectResult(registers[0]);
+  const blocked = effectResult(register);
   assert.equal(blocked.status, 'blocked');
   assert.equal(blocked.mutation, 'none');
   assert(blocked.diagnostics.some((item) => item.code === 'nativeTrustRequired'
@@ -523,8 +528,14 @@ async function qualifyPublicLifecycle(ctx, preparedEntry) {
     const result = await ctx.aw(['plugin', 'install', pluginId, '--scope', ctx.scope, '--target', ctx.platform, '--yes']);
     if (ctx.platform === 'grok' && ctx.scope === 'user') {
       const target = result.data.nodeResults.find(item => item.pluginId === pluginId && item.target === 'grok' && item.scope === 'user');
-      ctx.grokPublicSource = target?.deploymentReceipts?.[0]?.after?.nativeIdentity?.sourceLocation;
-      assert(ctx.grokPublicSource, 'Expected Grok user install receipt to report native source location.');
+      assert(target, 'Expected Grok user install node result.');
+      assert.equal(target.deploymentPlans.length, 1);
+      assert.equal(target.deploymentReceipts.length, 1);
+      const plan = target.deploymentPlans[0];
+      const receipt = target.deploymentReceipts[0];
+      assert.equal(receipt.after.registration, 'present');
+      const { actualSource } = await assertGrokUserSourceLocation(ctx, plan, receipt);
+      ctx.grokPublicSource = actualSource;
     }
     return { command: result.command, status: result.status,
       ...(ctx.platform === 'opencode' ? { publication: await capturePublicOpenCodePublication(ctx, result, 1, publicFixtureVersion(1)) } : {}) };

@@ -703,4 +703,214 @@ describe('Agent settings recovery', () => {
     expect(fallbackBox.value).toMatch(/^\/skill:aw-help\n/);
     expect(fallbackBox.value).toContain('grokProjectAuthorizationDenied');
   });
+
+  it('AF-A1: preserves project context + projectRoot while keeping user scope on target in OperationProgressModal in-place repair and AgentDeliveries', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const previewHostConfigRecovery = vi.fn(async () => ({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2 as const,
+        command: 'target.recover-config',
+        status: 'success' as const,
+        data: {
+          schemaVersion: 1 as const,
+          operationId: 'rec-pi',
+          target: 'pi' as const,
+          scope: 'user' as const,
+          slotPath: '/repo/proj/pi-agent/settings.json',
+          format: 'json' as const,
+          slotStatus: 'corrupted' as const,
+          parseError: { format: 'json' as const, reasonCode: 'hostConfigSyntaxInvalid' as const, line: 1, column: 2 },
+          quarantineStatus: 'notStarted' as const,
+          action: 'none' as const,
+          backupPath: null,
+          retainedStagingPath: null,
+          dryRun: true,
+          applyRequested: true,
+          apply: null,
+          confirmation: {
+            required: true,
+            provided: false,
+            effects: [{ code: 'recoverHostConfig', impact: 'user-wide' as const, subject: { target: 'pi', scope: 'user' as const }, message: 'Reset Pi global config' }],
+          },
+        },
+        diagnostics: [],
+        nextActions: [],
+      },
+    }));
+
+    const { unmount } = render(
+      <OperationProgressModal
+        pluginDisplayNames={undefined}
+        operation={{
+          kind: 'host-config', level: 'L2', title: '备份并重置恢复', summary: 'Pi · 全局',
+          confirmLabel: '备份并重置恢复',
+          request: {
+            target: 'pi',
+            scope: 'user',
+            context: 'project',
+            projectRoot: '/repo/proj',
+            expectedPath: '/repo/proj/pi-agent/settings.json',
+            apply: true,
+          },
+        }}
+        locale="zh-CN"
+        activeContext={{ kind: 'project', projectRoot: '/repo/proj' }}
+        apiClient={{ ...createApiClient({ getToken: () => null }), previewHostConfigRecovery } as unknown as ApiClient}
+        onClose={vi.fn()}
+        onCompleted={vi.fn(async () => {})}
+      />,
+    );
+    await screen.findByRole('button', { name: '备份并重置恢复' });
+    fireEvent.click(screen.getByRole('button', { name: /交给 Agent 处理/, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /复制提示词/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const repairPrompt = String(writeText.mock.calls[0]?.[0] ?? '');
+    expect(repairPrompt).toContain('- 上下文：当前项目（/repo/proj）');
+    expect(repairPrompt).toContain('目标：Pi · 全局');
+    expect(repairPrompt).toContain('文件：/repo/proj/pi-agent/settings.json');
+    unmount();
+
+    // AgentDeliveries: project activeContext with a user-scope physical delivery blocked on Pi
+    writeText.mockClear();
+    const items = [{ pluginId: 'official/dev-workflow', sourceId: 'official', name: 'dev-workflow', version: '1.0', displayName: '研发工作流' }];
+    const statusData = {
+      requirements: { state: 'valid' as const, declarations: [{ scope: 'project' as const, state: 'valid' as const, roots: ['official/dev-workflow'] }] },
+      inventory: [{
+        pluginId: 'official/dev-workflow', sourceId: 'official', sourceState: 'ready' as const, blockerCodes: [],
+        targetResults: [{
+          pluginId: 'official/dev-workflow', requirementScope: 'project' as const, target: 'pi' as const,
+          summary: 'blocked' as const, blockerCodes: ['piProjectTrustDenied'],
+          own: { physicalScope: 'user' as const },
+        }],
+      }],
+    };
+    const summaries = buildPluginSummaries(items, statusData, 'project');
+    render(
+      <AgentDeliveries
+        apiClient={createApiClient({ getToken: () => null })}
+        activeContext={{ kind: 'project', projectRoot: '/repo/proj' }}
+        locale="zh-CN"
+        summary={summaries[0]!}
+        diagnostics={[{
+          code: 'piProjectTrustDenied', severity: 'error' as const, message: 'Denied',
+          subject: { pluginId: 'official/dev-workflow', target: 'pi', scope: 'user' as const },
+        }]}
+        location="project"
+        onOperation={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Pi · 交给 Agent 处理/, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /复制提示词/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const deliveryPrompt = String(writeText.mock.calls[0]?.[0] ?? '');
+    expect(deliveryPrompt).toContain('- 上下文：当前项目（/repo/proj）');
+    expect(deliveryPrompt).toContain('目标：Pi · 全局');
+  });
+
+  it('A-A02: renders concrete trust target paths in Changes tab without leaking subject.field and retains applied permission effects after execution', async () => {
+    const previewLifecycle = vi.fn(async () => ({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2 as const,
+        command: 'plugin.sync',
+        status: 'success' as const,
+        data: {
+          dryRun: true,
+          confirmation: {
+            required: true,
+            provided: false,
+            effects: [
+              {
+                code: 'trustHostProject',
+                impact: 'selected-scope' as const,
+                subject: { target: 'codex', scope: 'project' as const, field: 'internal.secretField' },
+                message: 'Trust project /repo/app in Codex (/home/u/.codex/config.toml).',
+              },
+              {
+                code: 'trustHostPlugin',
+                impact: 'selected-scope' as const,
+                subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'user' as const, field: 'internal.pluginField' },
+                message: 'Install and trust Grok plugin official/web-feedback from /aw/pkg/web-feedback with --trust.',
+              },
+              {
+                code: 'changeHostPermissions',
+                impact: 'selected-scope' as const,
+                subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'project' as const, field: 'permissions.web-feedback-read' },
+                message: 'Configure permissions in /repo/app/.grok/config.toml\nallow shell aw-wf',
+              },
+            ],
+          },
+        },
+        diagnostics: [],
+        nextActions: [],
+      },
+    }));
+    const executeLifecycle = vi.fn(async () => ({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2 as const,
+        command: 'plugin.sync',
+        status: 'success' as const,
+        data: {
+          nodeResults: [{ pluginId: 'official/web-feedback', target: 'grok' as const, scope: 'project' as const, execution: 'applied' as const }],
+          confirmation: {
+            required: true,
+            provided: true,
+            effects: [
+              {
+                code: 'trustHostProject',
+                impact: 'selected-scope' as const,
+                subject: { target: 'codex', scope: 'project' as const },
+                message: 'Trust project /repo/app in Codex (/home/u/.codex/config.toml).',
+              },
+              {
+                code: 'changeHostPermissions',
+                impact: 'selected-scope' as const,
+                subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'project' as const, field: 'permissions.web-feedback-read' },
+                message: 'Configure permissions in /repo/app/.grok/config.toml\nallow shell aw-wf',
+              },
+            ],
+          },
+        },
+        diagnostics: [],
+        nextActions: [],
+      },
+    }));
+
+    render(
+      <OperationProgressModal
+        pluginDisplayNames={new Map([['official/web-feedback', '网页批注']])}
+        operation={{
+          kind: 'lifecycle', level: 'L1', title: '确认同步', summary: '同步插件',
+          request: { action: 'sync', plugins: ['official/web-feedback'], context: 'project', projectRoot: '/repo/app' },
+        }}
+        locale="zh-CN"
+        activeContext={{ kind: 'project', projectRoot: '/repo/app' }}
+        apiClient={{ ...createApiClient({ getToken: () => null }), previewLifecycle, executeLifecycle } as ApiClient}
+        onClose={vi.fn()}
+        onCompleted={vi.fn(async () => {})}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    await screen.findByText('将自动完成');
+    fireEvent.click(screen.getByRole('button', { name: /查看详情/, expanded: false }));
+    // Changes tab (default active) must show concrete trust target paths and never leak subject.field
+    expect(dialog.textContent).toContain('/repo/app');
+    expect(dialog.textContent).toContain('/home/u/.codex/config.toml');
+    expect(dialog.textContent).toContain('/aw/pkg/web-feedback');
+    expect(dialog.textContent).not.toContain('internal.secretField');
+    expect(dialog.textContent).not.toContain('internal.pluginField');
+
+    // Execute -> L1 must NOT re-show "将自动完成", while L2 Permissions tab retains applied changeHostPermissions even with diagnostics: []
+    fireEvent.click(screen.getByRole('button', { name: '确认执行' }));
+    await screen.findByText('已完成');
+    expect(within(dialog).queryByText('将自动完成')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /查看详情/, expanded: false }));
+    fireEvent.click(screen.getByRole('tab', { name: /权限说明/ }));
+    expect(dialog.textContent).toContain('Configure permissions in /repo/app/.grok/config.toml');
+    expect(dialog.textContent).toContain('allow shell aw-wf');
+  });
 });

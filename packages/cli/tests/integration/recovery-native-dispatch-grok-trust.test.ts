@@ -68,7 +68,8 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
   await setTargets({ cwd, env, scope: 'user' }, failProject ? ['grok'] : platforms);
 
   const registered = new Map<string, { name: string; path: string; source: string }>();
-  const runner = async ({ command, args }: NativeCliInvocation) => {
+  const canonicalCwd = await fs.realpath(cwd);
+  const runner = async ({ command, args, cwd: invocationCwd }: NativeCliInvocation) => {
     expect(command).toBe(process.execPath);
     const plugins = [...registered.values()];
     let stdout = '';
@@ -96,7 +97,8 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
       const config = permissionOnly && await fs.pathExists(configPath)
         ? getStaticTOMLValue(parseTOML(await fs.readFile(configPath, 'utf8'))) as { permission?: { rules: unknown[] } } : undefined;
       const loaded = config?.permission?.rules.length ?? 0;
-      stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: null, projectTrusted: true,
+      const isProjectCwd = Boolean(invocationCwd && await fs.realpath(invocationCwd).catch(() => null) === canonicalCwd);
+      stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: isProjectCwd ? canonicalCwd : null, projectTrusted: true,
         ...(permissionOnly ? { permissions: { sources: loaded ? [configPath + ' (config)'] : [], loaded },
           configSources: { layers: config ? [{ role: 'user', path: configPath }] : [] } } : {}),
         plugins: plugins.map(({ name, path: installed }) => ({ name, path: installed, scope: 'user', enabled: true })),

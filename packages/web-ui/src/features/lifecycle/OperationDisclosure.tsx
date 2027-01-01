@@ -167,7 +167,7 @@ export function GridAttentionBar({
   const notice = loadError ? loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed
     : statusUnreadable ? m.noticeStatusUnknown : undefined;
   const count = files.length + blockers.length + Number(Boolean(onEnableAgents)) + Number(Boolean(notice && !blockers.length));
-  const scope: 'user' | 'project' = activeContext !== 'user' ? 'project' : 'user';
+  const handoffContext: 'user' | 'project' = activeContext !== 'user' ? 'project' : 'user';
   const projectRoot = activeContext !== 'user' ? activeContext.projectRoot : null;
 
   return <DisclosureSection title={m.gridAttention} count={count} warning>
@@ -185,7 +185,7 @@ export function GridAttentionBar({
       <AiHandoffCard
         locale={locale}
         mode="unrecoverable"
-        scope={scope}
+        context={handoffContext}
         projectRoot={projectRoot}
         enabledTargets={enabledTargets}
         blockers={blockers.map((b) => ({

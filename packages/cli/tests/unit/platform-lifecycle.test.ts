@@ -1311,4 +1311,118 @@ describe('platform inspection and native activation', () => {
     });
     expect(blocked.status).toBe('blocked');
   });
+
+  // A-B01: Grok project trust or activation failure must block owned-file instruction contributions as well as config-entry permissions.
+  it.each(['trust-failed', 'activate-failed', 'instruction-only-trust-succeeded'] as const)(
+    'gates Grok project owned-file instruction rules on trust and activation (%s)', async (scenario) => {
+      const ctx = await environment();
+      const projectRoot = path.join(ctx.cwd, `grok-rule-${scenario}`);
+      await fs.ensureDir(projectRoot);
+      const grokHome = path.join(ctx.cwd, `grok-home-${scenario}`);
+      const rulePath = path.join(projectRoot, '.grok', 'rules', 'aw-test-demo-guide.md');
+      const stagingPath = path.join(ctx.cwd, `staging-${scenario}.md`);
+      await fs.outputFile(stagingPath, '# Guide\n');
+
+      const input = fixture('grok-directory');
+      input.binding.scope = { kind: 'project', projectRoot };
+      input.binding.consumers[0]!.entry = { kind: 'cli', executable: '/fake/grok', configRoot: grokHome };
+      const layout = await getDeploymentLayout(ctx, input.binding);
+      input.binding.physicalKey = layout.renderUnits[0]!.physicalKey;
+      input.binding.renderUnitIds = layout.renderUnits.map((unit) => unit.id);
+      input.evidence.layout = layout;
+      input.evidence.renderUnits = layout.renderUnits;
+      input.evidence.nativeIdentity = layout.nativeIdentity;
+
+      const ruleUnit = layout.renderUnits.find((unit) => unit.output === 'supplement') ?? layout.renderUnits[0]!;
+      const ruleContribution = {
+        id: 'instruction:guide',
+        componentIds: ['instruction:guide'],
+        kind: 'owned-file' as const,
+        destination: rulePath,
+        contentDigest: 'sha256:' + '3'.repeat(64),
+        stagingPath,
+      };
+      const ruleComponent = {
+        kind: 'owned-text-file' as const,
+        path: rulePath,
+        allowedRoot: path.dirname(rulePath),
+        identity: {
+          owner: 'agent-workflows' as const,
+          sourceId: input.binding.plugin.sourceId,
+          pluginId: input.binding.plugin.pluginId,
+          plugin: 'demo',
+          sourceIdentity: input.binding.plugin.sourceIdentity,
+          physicalKey: ruleUnit.physicalKey,
+          platform: 'grok' as const,
+          scope: 'project' as const,
+          artifactKey: path.basename(rulePath),
+        },
+      };
+
+      const instructionOnly = scenario === 'instruction-only-trust-succeeded';
+      input.projections = instructionOnly
+        ? [{ renderUnitId: ruleUnit.id, bundle: null, components: [], supplements: [ruleContribution], diagnostics: [] }]
+        : [
+          { ...input.projections[0]!, renderUnitId: layout.renderUnits[0]!.id },
+          { renderUnitId: ruleUnit.id, bundle: null, components: [], supplements: [ruleContribution], diagnostics: [] },
+        ];
+      input.expected = {
+        components: [
+          ...(instructionOnly ? [] : input.expected.components),
+          { id: 'instruction:guide', kind: 'instruction', name: 'guide' },
+        ],
+        omitted: [],
+        unmet: [],
+        sources: {},
+      };
+      input.evidence.ownership = [
+        ...(instructionOnly ? [] : [{ state: 'absent' as const, component: deploymentPackageComponent(input.binding, layout) }]),
+        { state: 'absent' as const, component: ruleComponent, physicalKey: ruleUnit.physicalKey },
+      ];
+      input.observation = {
+        ...input.observation,
+        physicalKey: input.binding.physicalKey,
+        grokScopeAuthorization: 'denied',
+        ...({ hostProjectTrust: 'required' } as object),
+      };
+
+      const plan = prepared(input);
+      const writeContribution = vi.fn(async () => confirmed);
+      const services = {
+        verifyEvidence: vi.fn(async () => true),
+        trustProject: vi.fn(async () => {
+          if (scenario === 'trust-failed') {
+            throw Object.assign(new Error('denied'), { code: 'grokProjectAuthorizationDenied', mutation: 'confirmed' });
+          }
+          return confirmed;
+        }),
+        publishPackage: vi.fn(async () => confirmed),
+        writeContribution,
+        removeOwned: vi.fn(async () => confirmed),
+        setActivation: vi.fn(async () => {
+          if (scenario === 'activate-failed') {
+            throw Object.assign(new Error('conflict'), { code: 'configurationActivationConflict', mutation: 'none' });
+          }
+          return confirmed;
+        }),
+        registerMarketplace: vi.fn(async () => confirmed),
+      };
+      const receipt = await executePlatformLifecycle({
+        ...ctx,
+        inspect: vi.fn(async () => ({ ...input.observation, hostProjectTrust: 'trusted', grokScopeAuthorization: 'granted' })),
+        services,
+      }, plan);
+
+      const writeEffect = plan.plan.effects.find((effect) => effect.kind === 'write-supplement');
+      expect(writeEffect).toBeDefined();
+      const writeResult = receipt.effects.find((effect) => effect.id === writeEffect!.id);
+      if (instructionOnly) {
+        expect(writeContribution).toHaveBeenCalledTimes(1);
+        expect(writeResult).toMatchObject({ status: 'applied', mutation: 'confirmed' });
+      } else {
+        expect(writeContribution).not.toHaveBeenCalled();
+        expect(writeResult).toMatchObject({ status: 'skipped', mutation: 'none' });
+        expect(writeResult?.diagnostics.map((d) => d.code)).toContain('deploymentDependencyFailed');
+      }
+    });
 });

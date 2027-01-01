@@ -246,14 +246,25 @@ export function filterUnexplainedReceiptSummaryErrors(receipt: RecoveryReceipt):
     const errorTarget = error.subject?.target;
     const errorScope = error.subject?.scope;
     const errorSourceId = error.subject?.sourceId;
-    const errorPath = error.detail?.path;
+    const errorField = error.subject?.field;
+    const errorDetailEntries = Object.entries(error.detail ?? {}).filter(([, value]) => value !== undefined);
     return !locatedBlockers.some(({ target, blocker }) => {
       if (blocker.code !== error.code) return false;
       if (errorPluginId && errorPluginId !== (blocker.subject?.pluginId ?? blocker.pluginId ?? target.pluginId)) return false;
       if (errorTarget && errorTarget !== (blocker.subject?.target ?? target.agent)) return false;
       if (errorScope && errorScope !== (blocker.subject?.scope ?? target.scope)) return false;
       if (errorSourceId && errorSourceId !== (blocker.subject?.sourceId ?? target.pluginId.split('/', 1)[0])) return false;
-      if (errorPath && errorPath !== blocker.detail?.path) return false;
+      if (errorField && errorField !== blocker.subject?.field) return false;
+      if (errorDetailEntries.length) {
+        const blockerDetail = blocker.detail as Record<string, unknown> | undefined;
+        if (!blockerDetail) return false;
+        for (const [key, value] of errorDetailEntries) {
+          const candidate = blockerDetail[key];
+          if (candidate === value) continue;
+          if (typeof value === 'object' && value !== null && JSON.stringify(candidate) === JSON.stringify(value)) continue;
+          return false;
+        }
+      }
       return true;
     });
   });

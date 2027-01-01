@@ -532,7 +532,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       || (!trustReady || !packageReady) && ['register', 'refresh', 'activate'].includes(effect.kind)
       || !nativeReady && (effect.kind === 'activate' || binding.route === 'grok-cli'
         && contribution?.component.kind === 'shared-config' && contribution.component.locator.kind === 'host-permissions')
-      || (!trustReady || !packageReady || !activationReady && binding.route === 'grok-directory') && contribution?.contribution.kind === 'config-entry'
+      || (!trustReady || !packageReady || !activationReady && binding.route === 'grok-directory') && Boolean(contribution)
       || removal && (plan.operation === 'ensure' || plan.operation === 'reinstall') && (!packageReady || !nativeReady)
       || packageRemoval && (!nativeRemoved || !activationRemoved);
     if (ctx.signal?.aborted || dependencyFailed) {

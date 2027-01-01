@@ -342,9 +342,11 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
   }
   switch (binding.route) {
     case 'codex-marketplace': {
+      let codexHostRawText: string | null | undefined;
       await inspectConfiguration(ctx, binding, layout, result, async () => {
         const config = await readCodexConfigFile(path.join(layout.activationPath, 'config.toml'));
         const host = binding.scope.kind === 'user' ? config : await readCodexConfigFile(path.join(layout.physicalIdentity.namespaceRoot, 'config.toml'));
+        codexHostRawText = host.rawText;
         const marketplaces = [host.snapshot, config.snapshot].map((snapshot) => snapshot.marketplaces[layout.marketplaceName!]).filter((entry) => entry !== undefined);
         const canonical = (entry: CodexMarketplaceSnapshot): boolean => retirement
           ? entry.sourceType === 'local' && !entry.sourcePointsToManifest && pathMatches(entry.source, layout.marketplaceRoot!)
@@ -368,6 +370,7 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
           hostConfigRoot: layout.physicalIdentity.namespaceRoot,
           projectRoot: binding.scope.projectRoot,
           osPlatform: ctx.platform,
+          ...(codexHostRawText !== undefined ? { codexRawTrustText: codexHostRawText } : {}),
         });
         result.hostProjectTrust = codexTrust.state;
         recordHostProjectTrustEvidence(result, codexTrust);

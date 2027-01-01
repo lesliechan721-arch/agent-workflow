@@ -309,7 +309,7 @@ it.each(['ready', 'missing User copy', 'hidden hook after retirement', 'rule onl
         const leaf = visible.get('leaf');
         const hook = leaf && (scenario !== 'hidden hook after retirement' || workspace !== cwd || leaf.scope === 'project')
           && await fs.pathExists(path.join(leaf.path, 'hooks/hooks.json'));
-        stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true, plugins, agents: [], mcpServers: [],
+        stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: workspace === cwd ? cwd : null, projectTrusted: true, plugins, agents: [], mcpServers: [],
           skills: plugins.map(({ name, path: root }) => ({ name: name + '-skill', source: { type: 'plugin', plugin_name: name,
             path: path.join(root, 'skills', name + '-skill', 'SKILL.md') } })),
           hooks: hook ? [{ event: '(plugin)', hookType: 'file', matcher: null, target: path.join(leaf.path, 'hooks/hooks.json'),
@@ -438,7 +438,7 @@ it.each(['visible', 'hidden'] as const)('verifies Grok Project visibility after 
       const leaf = visible.get('leaf');
       const hook = leaf && (visibility !== 'hidden' || workspace !== cwd || leaf.scope === 'project')
         && await fs.pathExists(path.join(leaf.path, 'hooks/hooks.json'));
-      stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true, plugins, agents: [], mcpServers: [],
+      stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: workspace === cwd ? cwd : null, projectTrusted: true, plugins, agents: [], mcpServers: [],
         skills: plugins.map(({ name, path: root }) => ({ name: name + '-skill', source: { type: 'plugin', plugin_name: name,
           path: path.join(root, 'skills', name + '-skill', 'SKILL.md') } })),
         hooks: hook ? [{ event: '(plugin)', hookType: 'file', matcher: null, target: path.join(leaf.path, 'hooks/hooks.json'),
@@ -553,7 +553,7 @@ it('switches Grok Project->User with a rules-only transitive dependency', async 
         if (await fs.pathExists(projectPackage(name))) visible.set(name, { name, path: projectPackage(name), scope: 'project', enabled: true });
       }
       const plugins = [...visible.values()];
-      stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true, plugins, agents: [], mcpServers: [],
+      stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: workspace === cwd ? cwd : null, projectTrusted: true, plugins, agents: [], mcpServers: [],
         skills: plugins.map(({ name, path: root }) => ({ name: name + '-skill', source: { type: 'plugin', plugin_name: name,
           path: path.join(root, 'skills', name + '-skill', 'SKILL.md') } })), hooks: [] });
     } else if (args[0] === 'plugin' && args[1] === 'install') {
@@ -602,7 +602,7 @@ it.each(['grok-untrusted', 'grok-hidden-hook'] as const)('protects retained unde
       const leaf = visible.get('leaf');
       const hook = leaf && (mode !== 'grok-hidden-hook' || workspace !== cwd || leaf.scope === 'project')
         && await fs.pathExists(path.join(leaf.path, 'hooks/hooks.json'));
-      stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: workspace === cwd ? projectTrusted : true, plugins, agents: [], mcpServers: [],
+      stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: workspace === cwd ? cwd : null, projectTrusted: workspace === cwd ? projectTrusted : true, plugins, agents: [], mcpServers: [],
         skills: plugins.map(({ name, path: root }) => ({ name: name + '-skill', source: { type: 'plugin', plugin_name: name,
           path: path.join(root, 'skills', name + '-skill', 'SKILL.md') } })),
         hooks: hook ? [{ event: '(plugin)', hookType: 'file', matcher: null, target: path.join(leaf.path, 'hooks/hooks.json'),

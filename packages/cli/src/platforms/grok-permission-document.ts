@@ -269,3 +269,66 @@ export function applyGrokTrustedFolder(raw: string | null, canonicalProjectRoot:
   if (readGrokTrustedFolder(content, canonicalProjectRoot)?.decidedAtSeconds !== decidedAtSeconds) throw invalid();
   return { content, changed: true };
 }
+
+function parseGrokPluginTransition(beforeText: string | null, afterText: string | null): {
+  beforeEnabled: string[];
+  beforeDisabled: string[];
+  afterEnabled: string[];
+  afterDisabled: string[];
+} | null {
+  if (afterText === null || beforeText === afterText) return null;
+  try {
+    const parse = (text: string | null) => text === null ? {}
+      : getStaticTOMLValue(parseHostToml(text.replace(/^\uFEFF/u, ''), 'Unable to parse Grok config TOML.'));
+    const beforeDoc = object(parse(beforeText));
+    const afterDoc = object(parse(afterText));
+    if (!beforeDoc || !afterDoc) return null;
+    const { plugins: beforePluginsRaw, ...beforeRest } = beforeDoc;
+    const { plugins: afterPluginsRaw, ...afterRest } = afterDoc;
+    if (identityDigest(beforeRest) !== identityDigest(afterRest)) return null;
+    const beforePlugins = beforePluginsRaw === undefined ? {} : object(beforePluginsRaw);
+    const afterPlugins = afterPluginsRaw === undefined ? {} : object(afterPluginsRaw);
+    if (!beforePlugins || !afterPlugins) return null;
+    const { enabled: beforeEnabledRaw, disabled: beforeDisabledRaw, ...beforePluginRest } = beforePlugins;
+    const { enabled: afterEnabledRaw, disabled: afterDisabledRaw, ...afterPluginRest } = afterPlugins;
+    if (identityDigest(beforePluginRest) !== identityDigest(afterPluginRest)) return null;
+    const beforeEnabled = beforeEnabledRaw === undefined ? [] : beforeEnabledRaw;
+    const beforeDisabled = beforeDisabledRaw === undefined ? [] : beforeDisabledRaw;
+    const afterEnabled = afterEnabledRaw === undefined ? [] : afterEnabledRaw;
+    const afterDisabled = afterDisabledRaw === undefined ? [] : afterDisabledRaw;
+    if (![beforeEnabled, beforeDisabled, afterEnabled, afterDisabled].every(
+      (list) => Array.isArray(list) && list.every((entry) => typeof entry === 'string'),
+    )) return null;
+    return {
+      beforeEnabled: beforeEnabled as string[],
+      beforeDisabled: beforeDisabled as string[],
+      afterEnabled: afterEnabled as string[],
+      afterDisabled: afterDisabled as string[],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Verify a Grok config.toml write only enabled (or kept enabled) this package via native install/enable. */
+export function isGrokEnableConfigTransition(beforeText: string | null, afterText: string | null, packageName: string): boolean {
+  const transition = parseGrokPluginTransition(beforeText, afterText);
+  if (!transition) return false;
+  const expectedEnabled = transition.beforeEnabled.includes(packageName)
+    ? transition.beforeEnabled : [...transition.beforeEnabled, packageName];
+  const expectedDisabledWithout = transition.beforeDisabled.filter((name) => name !== packageName);
+  return identityDigest(transition.afterEnabled) === identityDigest(expectedEnabled)
+    && (identityDigest(transition.afterDisabled) === identityDigest(transition.beforeDisabled)
+      || identityDigest(transition.afterDisabled) === identityDigest(expectedDisabledWithout));
+}
+
+/** Verify a Grok config.toml write only disabled this package via native disable. */
+export function isGrokDisableConfigTransition(beforeText: string | null, afterText: string | null, packageName: string): boolean {
+  const transition = parseGrokPluginTransition(beforeText, afterText);
+  if (!transition) return false;
+  const expectedEnabled = transition.beforeEnabled.filter((name) => name !== packageName);
+  const expectedDisabled = transition.beforeDisabled.includes(packageName)
+    ? transition.beforeDisabled : [...transition.beforeDisabled, packageName];
+  return identityDigest(transition.afterEnabled) === identityDigest(expectedEnabled)
+    && identityDigest(transition.afterDisabled) === identityDigest(expectedDisabled);
+}

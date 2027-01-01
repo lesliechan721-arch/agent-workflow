@@ -2,17 +2,30 @@ import path from 'node:path';
 import fs from 'fs-extra';
 
 import { isCanonicalCodexMarketplaceRegistration } from '../utils/codex-shared-native.js';
-import { applyCodexConfigTransaction, applyCodexConfigTransactionFile, readCodexConfigFile } from '../utils/codex-config.js';
+import {
+  applyCodexConfigTransaction,
+  applyCodexConfigTransactionFile,
+  isCodexMarketplaceConfigTransition,
+  readCodexConfigFile,
+} from '../utils/codex-config.js';
 import { atomicReplaceSafeFile, assertSafeFileMutationPath } from '../utils/safe-fs.js';
 import { assertHostConfigSize, atomicReplaceConfigFile, readHostConfigText } from '../utils/plugin-config.js';
 import { runNativeCliChecked } from '../utils/native-cli.js';
 import { installationInvocation, resolvePlatformConfigRoot, selectNativeProduct } from './discovery.js';
 import { applyGrokProjectPluginActivation } from './grok-permission-document.js';
-import { canonicalizeHostTrustPath, grantHostProjectTrust, type HostProjectTrustPlatform, type HostProjectTrustWrite } from './host-trust.js';
+import {
+  canonicalizeHostTrustPath,
+  grantHostProjectTrust,
+  grokProjectRootMatches,
+  inspectHostProjectTrust,
+  type HostProjectTrustPlatform,
+  type HostProjectTrustWrite,
+} from './host-trust.js';
 import { refreshPermissionSidecarHostDigest } from './permission-sidecar.js';
 import { getDeploymentLayout } from './layout.js';
 import { inspectClaudeMarketplaceSource, inspectCopilotMarketplaceSource } from './inspection-native.js';
 import { inspectRetirementMarketplace } from './retirement-native.js';
+import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
 import type { DeploymentBinding, MutationContext, NativeIdentity, PreparationEvidence, ReadContext } from './contracts.js';
 
 export interface HostConfigWriteRecord {
@@ -32,6 +45,14 @@ async function readObject(file: string): Promise<Record<string, unknown>> {
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw error; }
 }
 function fail(code: string): never { throw Object.assign(new Error(code), { code, mutation: 'none' }); }
+async function canonicalHostConfigRoot(rawRoot: string): Promise<string> {
+  const stat = await fs.lstat(rawRoot).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  });
+  if (stat?.isSymbolicLink()) throw new Error(`Host config root cannot be a symbolic link: ${rawRoot}`);
+  return canonicalizePathThroughExistingAncestor(rawRoot);
+}
 
 /** Fixed host operations for the existing lock-owning execution pipeline. */
 export function createNativeLifecycleServices(ctx: ReadContext, evidence: PreparationEvidence,
@@ -55,7 +76,8 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
       const platform = binding.platform as HostProjectTrustPlatform;
       const product = selectNativeProduct(binding.consumers);
       const entry = product?.entry;
-      const hostConfigRoot = entry?.kind === 'cli' ? entry.configRoot : resolvePlatformConfigRoot(platform, ctx);
+      const rawHostConfigRoot = entry?.kind === 'cli' ? entry.configRoot : resolvePlatformConfigRoot(platform, ctx);
+      const hostConfigRoot = await canonicalHostConfigRoot(rawHostConfigRoot);
       const result = await grantHostProjectTrust({
         platform,
         hostConfigRoot,
@@ -73,20 +95,39 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
         if (!product) fail('clientInstallEntryUnavailable');
         const invocation = await installationInvocation(product, { ...ctx, cwd: binding.scope.projectRoot }, ['inspect', '--json']);
         let projectTrusted: unknown;
+        let reportedProjectRoot: unknown;
         try {
           const output = await runNativeCliChecked({ ...invocation, signal: ctx.signal, timeoutMs: 60_000 }, ctx.runner);
           const parsed: unknown = JSON.parse(output.stdout);
-          projectTrusted = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>).projectTrusted : undefined;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            projectTrusted = (parsed as Record<string, unknown>).projectTrusted;
+            reportedProjectRoot = (parsed as Record<string, unknown>).projectRoot;
+          }
         } catch (error) {
           throw Object.assign(
             error instanceof Error ? error : new Error('grokProjectAuthorizationDenied'),
             { code: 'grokProjectAuthorizationDenied', mutation: result.changed ? 'confirmed' : 'none' },
           );
         }
-        if (projectTrusted !== true) {
+        const rootsMatch = await grokProjectRootMatches(reportedProjectRoot, result.canonicalProjectRoot, { osPlatform: ctx.platform });
+        if (projectTrusted !== true || !rootsMatch) {
           throw Object.assign(
-            new Error('Grok did not confirm project authorization after updating trusted_folders.toml.'),
+            new Error('Grok did not confirm project authorization for the bound project root after updating trusted_folders.toml.'),
+            { code: 'grokProjectAuthorizationDenied', mutation: result.changed ? 'confirmed' : 'none' },
+          );
+        }
+        const persisted = await inspectHostProjectTrust({
+          platform: 'grok',
+          hostConfigRoot,
+          projectRoot: binding.scope.projectRoot,
+          grokInspectProjectTrusted: true,
+          grokInspectProjectRoot: reportedProjectRoot,
+          osPlatform: ctx.platform,
+        });
+        if (persisted.state !== 'trusted'
+          || (result.changed && persisted.detail?.decidedAtSeconds !== result.decidedAtSeconds)) {
+          throw Object.assign(
+            new Error('Grok persisted project authorization no longer matches the committed decision.'),
             { code: 'grokProjectAuthorizationDenied', mutation: result.changed ? 'confirmed' : 'none' },
           );
         }
@@ -100,7 +141,7 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
       if (binding.route === 'codex-marketplace') {
         const product = binding.consumers.find((item) => item.entry?.kind === 'cli');
         if (!product || product.entry?.kind !== 'cli') fail('clientInstallEntryUnavailable');
-        const configFile = path.join(product.entry.configRoot, 'config.toml');
+        const configFile = path.join(await canonicalHostConfigRoot(product.entry.configRoot), 'config.toml');
         const registered = async (): Promise<boolean> => {
           const old = (await readCodexConfigFile(configFile)).snapshot.marketplaces[layout.marketplaceName!];
           if (!old) return false;
@@ -115,7 +156,8 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
         const previousRawText = await readHostConfigText(configFile);
         await run(binding, ['plugin', 'marketplace', 'add', layout.marketplaceRoot]);
         const currentRawText = await readHostConfigText(configFile);
-        if (currentRawText !== null && currentRawText !== previousRawText) {
+        if (currentRawText !== null && currentRawText !== previousRawText
+          && isCodexMarketplaceConfigTransition(previousRawText, currentRawText, layout.marketplaceName, layout.marketplaceRoot, ctx.platform)) {
           await onHostConfigWrite?.({ platform: 'codex', filePath: configFile, previousRawText, currentRawText });
         }
       } else if (binding.route === 'claude-marketplace' || binding.route === 'copilot-marketplace') {
@@ -150,11 +192,15 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
           filePath: configPath, allowedRoot: binding.scope.projectRoot, content: updated.content,
           beforeRename: async () => { if (await readHostConfigText(configPath) !== previousRawText) fail('operationPlanStale'); },
         });
-        const sidecarUpdate = await refreshPermissionSidecarHostDigest(ctx.env, 'grok', configPath, previousRawText, updated.content);
-        await onHostConfigWrite?.({
-          platform: 'grok', filePath: configPath, previousRawText, currentRawText: updated.content,
-          previousSidecarRaw: sidecarUpdate.previousSidecarRaw, currentSidecarRaw: sidecarUpdate.currentSidecarRaw,
-        });
+        try {
+          const sidecarUpdate = await refreshPermissionSidecarHostDigest(ctx.env, 'grok', configPath, previousRawText, updated.content);
+          await onHostConfigWrite?.({
+            platform: 'grok', filePath: configPath, previousRawText, currentRawText: updated.content,
+            previousSidecarRaw: sidecarUpdate.previousSidecarRaw, currentSidecarRaw: sidecarUpdate.currentSidecarRaw,
+          });
+        } catch (error) {
+          throw Object.assign(error instanceof Error ? error : new Error(String(error)), { mutation: 'confirmed' });
+        }
         return { changed: true, mutation: 'confirmed' };
       }
       const product = binding.consumers.find((item) => item.entry?.kind === 'cli'
@@ -187,9 +233,11 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
             if (binding.route === 'codex-marketplace') {
               const config = await readCodexConfigFile(file);
               if (!config.snapshot.plugins[id]) continue;
+              const updated = applyCodexConfigTransaction(config.content, { removePluginEntries: [id] });
               await atomicReplaceSafeFile({ filePath: file, allowedRoot,
-                content: applyCodexConfigTransaction(config.content, { removePluginEntries: [id] }), label: 'Codex retirement activation',
+                content: updated, label: 'Codex retirement activation',
                 beforeRename: async () => { if (await fs.readFile(file, 'utf8') !== config.content) fail('operationPlanStale'); } });
+              await onHostConfigWrite?.({ platform: 'codex', filePath: file, previousRawText: config.rawText, currentRawText: updated });
               changed = true;
             } else if (binding.route === 'copilot-marketplace') {
               const settings = await readObject(file);
@@ -215,7 +263,7 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
       }
       if (binding.route === 'codex-marketplace') {
         let changed = false;
-        const userConfigPath = path.join(product.entry.configRoot, 'config.toml');
+        const userConfigPath = path.join(await canonicalHostConfigRoot(product.entry.configRoot), 'config.toml');
         if (binding.scope.kind === 'project') {
           if (enabled) {
             if (typeof evidence.userActivationEnabled !== 'boolean') fail('nativeActivationEvidenceUnknown');

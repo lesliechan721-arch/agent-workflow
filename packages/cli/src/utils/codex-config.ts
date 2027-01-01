@@ -1,8 +1,10 @@
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import fs from 'fs-extra';
-import type { AST } from 'toml-eslint-parser';
+import { getStaticTOMLValue, type AST } from 'toml-eslint-parser';
 import { hostConfigError, parseHostToml } from '../platforms/host-config-slots.js';
+import { isCanonicalCodexMarketplaceRegistration } from './codex-shared-native.js';
 
 import {
   assertHostConfigSize,
@@ -1447,10 +1449,12 @@ export function removeManagedDeveloperInstructions(
 
 export async function readCodexConfigFile(
   configPath: string,
-): Promise<{ content: string; snapshot: CodexConfigSnapshot }> {
-  const content = await readHostConfigText(configPath) ?? '';
+): Promise<{ content: string; rawText: string | null; snapshot: CodexConfigSnapshot }> {
+  const rawText = await readHostConfigText(configPath, { allowSymlinkParent: true });
+  const content = rawText ?? '';
   return {
     content,
+    rawText,
     snapshot: parseCodexConfig(content),
   };
 }
@@ -1704,4 +1708,88 @@ export function validateInstructionBodyForCodexConfig(value: string): void {
 
 export function getAwManagedSentinelPrefix(): string {
   return AW_MANAGED_PREFIX;
+}
+
+function parseCodexTransitionPair(
+  beforeText: string | null,
+  afterText: string | null,
+): { beforeValue: Record<string, unknown>; afterValue: Record<string, unknown> } | null {
+  if (afterText === null || beforeText === afterText) return null;
+  if (beforeText !== null && beforeText.startsWith('\uFEFF') !== afterText.startsWith('\uFEFF')) return null;
+  try {
+    const beforeDoc = parseTomlDocument(beforeText ?? '');
+    const afterDoc = parseTomlDocument(afterText);
+    const beforeComments = beforeDoc.ast.comments.map((comment) => comment.value);
+    const afterComments = afterDoc.ast.comments.map((comment) => comment.value);
+    if (!isDeepStrictEqual(beforeComments, afterComments)) return null;
+    const beforeValue = getStaticTOMLValue(beforeDoc.ast);
+    const afterValue = getStaticTOMLValue(afterDoc.ast);
+    if (!isRecord(beforeValue) || !isRecord(afterValue)) return null;
+    return { beforeValue, afterValue };
+  } catch {
+    return null;
+  }
+}
+
+/** Verify a native Codex CLI plugin add/remove write only mutated the exact target plugin entry. */
+export function isCodexPluginConfigTransition(
+  beforeText: string | null,
+  afterText: string | null,
+  action: 'add' | 'remove',
+  pluginId: string,
+): boolean {
+  const pair = parseCodexTransitionPair(beforeText, afterText);
+  if (!pair || afterText === null) return false;
+  const { plugins: beforePluginsRaw, ...beforeRest } = pair.beforeValue;
+  const { plugins: afterPluginsRaw, ...afterRest } = pair.afterValue;
+  if (!isDeepStrictEqual(beforeRest, afterRest)) return false;
+  const beforePlugins = beforePluginsRaw === undefined ? {} : beforePluginsRaw;
+  const afterPlugins = afterPluginsRaw === undefined ? {} : afterPluginsRaw;
+  if (!isRecord(beforePlugins) || !isRecord(afterPlugins)) return false;
+  const { [pluginId]: beforeTargetRaw, ...beforeOtherPlugins } = beforePlugins;
+  const { [pluginId]: afterTargetRaw, ...afterOtherPlugins } = afterPlugins;
+  if (!isDeepStrictEqual(beforeOtherPlugins, afterOtherPlugins)) return false;
+  if (beforeTargetRaw !== undefined && !isRecord(beforeTargetRaw)) return false;
+  const { enabled: _beforeEnabled, ...beforeTargetRest } = beforeTargetRaw ?? {};
+  if (action === 'add') {
+    if (!isRecord(afterTargetRaw) || afterTargetRaw.enabled !== true) return false;
+    const { enabled: _afterEnabled, ...afterTargetRest } = afterTargetRaw;
+    if (!isDeepStrictEqual(beforeTargetRest, afterTargetRest)) return false;
+    return parseCodexConfig(afterText).plugins[pluginId]?.enabled === true;
+  }
+  if (afterTargetRaw === undefined) return true;
+  if (!isRecord(afterTargetRaw) || (afterTargetRaw.enabled !== undefined && afterTargetRaw.enabled !== false)) return false;
+  const { enabled: _afterEnabled, ...afterTargetRest } = afterTargetRaw;
+  return isDeepStrictEqual(beforeTargetRest, afterTargetRest);
+}
+
+const ALLOWED_CODEX_MARKETPLACE_KEYS = new Set(['source', 'source_type', 'last_updated']);
+
+/** Verify a native Codex CLI marketplace add write only registered the canonical target marketplace entry. */
+export function isCodexMarketplaceConfigTransition(
+  beforeText: string | null,
+  afterText: string | null,
+  marketplaceName: string,
+  canonicalMarketplaceRoot: string,
+  osPlatform: NodeJS.Platform = process.platform,
+): boolean {
+  const pair = parseCodexTransitionPair(beforeText, afterText);
+  if (!pair || afterText === null) return false;
+  const { marketplaces: beforeMktsRaw, ...beforeRest } = pair.beforeValue;
+  const { marketplaces: afterMktsRaw, ...afterRest } = pair.afterValue;
+  if (!isDeepStrictEqual(beforeRest, afterRest)) return false;
+  const beforeMkts = beforeMktsRaw === undefined ? {} : beforeMktsRaw;
+  if (!isRecord(beforeMkts) || !isRecord(afterMktsRaw)) return false;
+  const { [marketplaceName]: _beforeTarget, ...beforeOtherMkts } = beforeMkts;
+  const { [marketplaceName]: afterTargetRaw, ...afterOtherMkts } = afterMktsRaw;
+  if (!isDeepStrictEqual(beforeOtherMkts, afterOtherMkts)) return false;
+  if (!isRecord(afterTargetRaw)) return false;
+  if (Object.keys(afterTargetRaw).some((key) => !ALLOWED_CODEX_MARKETPLACE_KEYS.has(key))) return false;
+  const lastUpdated = afterTargetRaw.last_updated;
+  if (lastUpdated !== undefined && typeof lastUpdated !== 'string' && !(lastUpdated instanceof Date)) return false;
+  return isCanonicalCodexMarketplaceRegistration(
+    parseCodexConfig(afterText).marketplaces[marketplaceName],
+    canonicalMarketplaceRoot,
+    osPlatform,
+  );
 }

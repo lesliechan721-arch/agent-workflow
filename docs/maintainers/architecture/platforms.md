@@ -168,16 +168,28 @@ Codex Instructions 不写顶层 developer_instructions 或共享 AGENTS；角色
 
 Pi 在 User 和 Project 都按 `aw.pi.agents.v1` 交付可保真的角色。在包中写入按统一 Agent 命名策略带前缀的 Markdown，并用 `package.json` 的 `pi.subagents.agents` 声明目录。AW 检查名称冲突，跳过无法保留必要限制的角色。用户自行选择和安装执行扩展。
 
-Pi 项目部署按规范化的项目根路径在所选 Pi 配置根的 `trust.json`（默认 `~/.pi/agent/trust.json`）中查找本目录或最近祖先的布尔决定，跳过 `null`。没有保存决定时才采用用户 `settings.json` 的 `defaultProjectTrust`。只读观察在 `piProjectTrust` 中报告四种状态。
+Pi、Codex、Copilot 与 Grok 的项目部署共享统一四态项目授信观测（`hostProjectTrust`，内部原始文件内容 `rawTrustFileText` 不进入公开投影）：
+
+- **Pi**：按规范化项目根路径在所选配置根的 `trust.json`（默认 `~/.pi/agent/trust.json`）中查找本目录或最近祖先的布尔决定（跳过 `null`，按路径边界匹配，Windows 大小写冲突键拒绝优先）；仅在无保存决定（`savedDecision === null`）时回退用户 `settings.json` 的 `defaultProjectTrust`（`never` → `denied`、`ask`/缺省 → `required`、`always` → `trusted`）。
+- **Codex**：读取 `~/.codex/config.toml` 中 `[projects."<canonicalProjectRoot>"].trust_level`（`"trusted"` → `trusted`、`"untrusted"` → `denied`、缺失 → `required`，其余非法值或无法安全扩展的内联/点号表 → `unknown`）。
+- **Copilot**：读取 `~/.copilot/config.json` 的 `trusted_folders`，按规范路径边界匹配当前项目根或祖先目录（如 `/tmp/proj` 绝不误匹配 `/tmp/proj-other`）；使用 `jsonc-parser` 检测并拒绝重复 `trusted_folders` 键。
+- **Grok**：联合核对 `~/.grok/trusted_folders.toml` 的 `[folders."<canonicalProjectRoot>"]`（`trusted` 布尔与安全整数 `decided_at`）与实时 `grok inspect --json` 的 `projectTrusted`（持久拒绝优先，持久记录缺失为 `required`，实时字段不可判或与已授信记录冲突为 `unknown`）。
 
 | 状态 | 判定与处理 |
 | --- | --- |
-| `trusted` | 保存了 `true` 或默认策略为 `always`，直接按原生登记证据部署。 |
-| `required` | 默认策略未设置或为 `ask`。有效清单显示登记缺席或隐藏项目段时，先请求确认。 |
-| `denied` | 保存了 `false` 或默认策略为 `never`，以 `piProjectTrustDenied` 阻断部署。请在 Pi 中用 `/trust` 或检查用户设置后重试。AW 不覆盖拒绝决定。 |
-| `unknown` | 无法安全读取或解析信任配置，或默认策略无法识别。以 `nativeObservationUnknown` 阻断部署，保留原文件。 |
+| `trusted` | 宿主已明确信任当前项目，直接按原生登记与配置证据部署。 |
+| `required` | 尚未决策。统一经 `confirmation.effects` 中的 `trustHostProject` 请求一次确认（同一项目与信任文件只提示一次），确认前不写信任文件或项目包。 |
+| `denied` | 用户已显式拒绝（Pi 保存 `false` 或默认 `never` 报 `piProjectTrustDenied`；Codex `trust_level = "untrusted"` 报 `codexProjectTrustDenied`；Grok `trusted = false` 报 `grokProjectAuthorizationDenied`），严格阻断部署且绝不覆盖。 |
+| `unknown` | 信任文件存在语法错误、非法 Schema、重复键、符号链接/不安全路径、超过 1 MiB 限制或实时观察不可判定，阻断部署并原样保留原文件。 |
 
-授信会让 Pi 加载该项目的本地设置、包、Skill、MCP 服务器和扩展。CLI 与 Web 控制台共用 `confirmation.effects` 中的 `trustHostProject`，同一项目和信任文件只提示一次。确认前不写信任文件或项目包。用户在界面确认或传入 `--yes` 后，AW 在准备写入和原子替换前都检查用户 `settings.json` 的默认策略及 `trust.json` 的决定，复核信任文件原文后写入该项目的 `true`，再发布包并执行 `pi install --local`。授信失败时跳过发布和登记。同批后续安装或重建只接受本次实际写入的信任文件原文变化和已确认的项目登记，其他冻结证据变化仍使计划失效。
+用户确认（Web 控制台确认或 CLI `--yes`）后，AW 在锁内执行 `trust-project` 原子授信并按固定顺序进入后续发布、登记、激活与权限写入；授信失败即阻断全部后续依赖效应：
+
+- **Pi**：准备写入与原子替换前均重读磁盘 `settings.json` 与 `trust.json` 复核拒信与原文后写入该项目的 `true`，再发布包并执行 `pi install --local`。
+- **Codex**：`~/.codex/config.toml` 的全部写者（含 `trust-project` 与 `setActivation`）经 `atomicReplaceConfigFile` 启用生产级 `beforeRename` 原始字节 CAS 比对；在原生 `codex plugin add` / `marketplace add` 之后恢复 User 激活前，重新读取最新磁盘配置并复核当前项目未被外部改判为 `trust_level = "untrusted"`（命中拒信立即以 `codexProjectTrustDenied` 零写入中止，其他外部漂移报 `operationPlanStale`），保留原文件其余节与注释。
+- **Copilot**：经 `jsonc-parser` `modify`/`applyEdits` 向 `trusted_folders` 追加规范项目根路径并原子落盘，完整保留原文件 `//` 注释、格式与无关字段。
+- **Grok**：原子写入 `~/.grok/trusted_folders.toml` 的 `trusted = true` 与 `decided_at`（不刷新既有决定的时间戳），随即运行非缓存 `grok inspect --json` 复核持久记录与实时 `projectTrusted === true` 双重授权成立（实时仍拒绝或未确认时阻断后续激活与权限写入）。
+
+各平台写入信任文件后均立即失效对应平台的观测缓存（Codex 同步失效 `codexObservationSession`），同批后续目标仅接受 `PlatformRebuildSession` 中由本批合法写盘序列解释的精确文件变化与状态迁移，外来并发改动仍触发 `operationPlanStale`。
 
 inspect 只读返回候选身份、版本、有效 scope、enabled、trust、packageAccess、promptMode/loadExtensions 和配置证据。识别 `pi-subagents` 和 `@tintinweb/pi-subagents` 以改善提示。完成发现但未找到可用扩展，或已确认所有相关候选停用、受信任限制或拒绝包访问时，角色仍正常交付并附提示。配置不可读时，执行保持未知，另用实际读取失败原因 `piConfigurationUnconfirmed` 生成非阻塞角色提示；可能有未知自定义消费者或候选状态无法判定时仍保持未知，不声称扩展缺失。多个候选及未核验版本不影响角色写入。已知缺少必要的执行限制仍按交付能力处理。Pi 注册所需状态若无法安全写入或核验，按原生包实际结果报告。
 
@@ -191,13 +203,15 @@ Pi 会将 AW 包来源保存为相对 settings 所在目录的 `aw-packages/...`
 
 Copilot/Grok 按[角色正文组合合同](../../reference/plugin-runtime.md#35-合并命令闭包与冻结)投影 Instructions。Grok User 和 Project 都将同范围的包与规则补足一起准备，专属角色正文通过包内角色文件核验。Grok 的 Claude 兼容来源仅观测并报告，Grok 清理不删除 Claude 内容。
 
-Grok Project 处理同批的后续目标时，重新核对本批在该项目新增或更新的包及独立规则。更新已有包需要确认更新前后的同一原生来源、独占归属和已发布的新包内容。当显式安装的项目包遮住同名个人包时，还要核对个人包的登记、AW 源和原生副本。包内 Hook 必须指向该包实际交付的 Hook 文件，AW 核对个人和项目两份安装清单后才能接受生效路径的变化。独立规则须匹配已确认写入的路径、原生规则记录，以及含 AW 归属头的完整字节。切换静态 Skill 依赖时，后续目标核对旧 Project 副本的精确删除回执，并匹配刚显现的同源 User 原生副本及其完整包字节。只有本次已确认操作能够解释的变化可以继续。配置、项目信任、其他来源、外来文件及其他原生组件顺序的变化仍会使计划失效。
+Grok Project（`grok-directory`）在确认执行后严格按序完成：① 原子写入 `~/.grok/trusted_folders.toml` 并立即经 `grok inspect --json` 复核双重授权成立 → ② 发布独占目录 `.grok/plugins/<packageId>` → ③ 经无损 TOML 编辑在 `<project>/.grok/config.toml` 的 `[plugins].enabled` 登记 `<packageId>`（`activate` 效应；若 `<packageId>` 仅位于 `disabled` 且用户显式执行 `ensure`/`reinstall`，则从 `disabled` 移出并加入 `enabled`；若同时出现在 `enabled` 与 `disabled`，判定配置冲突并 fail-closed 报 `configurationActivationConflict`；配置不可验证时报 `grokConfigurationUnconfirmed`）→ ④ 写入补充规则与 `[permission].rules`。卸载或清理（`deactivate`）仅在归属确认且 `<packageId>` 位于 `enabled` 时将其从 `enabled` 移除，绝不误删非 AW 条目、其余节或注释；离线目录清理移除已确认的 AW 项目包后同步执行该包的 `deactivate` 并刷新权限归属侧车的 `hostDigest`。
 
-Grok 的 `list` 提供登记信息。`inspect` 的版本须有效且与本次入口一致，匹配精确来源的 `enabled` 表示原生报告的启用状态。加载状态另行取证。配置中的 enabled/disabled 集合用于补充展示。Project 目录就绪需要该项目的有效启用。首次 User 安装保留 AW 源包，用户按回执在 Grok 中明确同意这一来源后再运行 `sync`。
+Grok Project 处理同批的后续目标时，重新核对本批在该项目新增或更新的包、独立规则及 `.grok/config.toml` 的激活/权限指纹变化（含本批 `hostProjectTrust` 由 `required` 转为 `trusted` 且 `projectTrusted` 翻转为 `true` 的合法迁移）。更新已有包需要确认更新前后的同一原生来源、独占归属和已发布的新包内容。当显式安装的项目包遮住同名个人包时，还要核对个人包的登记、AW 源和原生副本。包内 Hook 必须指向该包实际交付的 Hook 文件，AW 核对个人和项目两份安装清单后才能接受生效路径的变化。独立规则须匹配已确认写入的路径、原生规则记录，以及含 AW 归属头的完整字节。切换静态 Skill 依赖时，后续目标核对旧 Project 副本的精确删除回执，并匹配刚显现的同源 User 原生副本及其完整包字节。只有本次已确认操作能够解释的变化可以继续，其余 `scopeDigest` 字段、来源顺序、外来文件及其他原生组件顺序的变化仍会使计划失效。
 
-刷新已登记的 User 包时，AW 在个人工作目录 `$AW_HOME/runtime/user` 核对 Grok 的两份证据。该目录在 `trusted_folders.toml` 中必须有明确同意的记录，且在同一目录运行 `grok inspect --json` 必须返回 `projectRoot: null` 和 `projectTrusted: true`。Grok 1.0.77 在没有启用 Hook 时，即使用户已拒绝该目录，也可能返回 `projectTrusted: true`。回执给出需要授权的准确目录。用户拒绝、记录缺失或无法确认时，AW 保留现有登记及原生副本。授权核实且登记精确同源、独占时，AW 才在该目录执行 `uninstall --confirm --keep-data` 和 `install --trust`，保留插件持久数据，并核对实际副本的完整摘要。最终移除使用默认卸载。刷新中途失败且登记缺失时，AW 保留新源包，回执给出恢复该来源的宿主安装参数。每次重试都重新核验现场。
+Grok 的 `list` 提供登记信息。`inspect` 的版本须有效且与本次入口一致，匹配精确来源的 `enabled` 表示原生报告的启用状态。加载状态另行取证。配置中的 `enabled`/`disabled` 集合用于补充展示与项目激活判定。Project 目录就绪需要双重项目授权、`[plugins].enabled` 有效启用与消费副本核验一致。
 
-User 批量安装和同步会再次核对本次已确认刷新的登记、AW 源包和 Grok 实际副本。首次登记因来源授信明确受阻且原生登记未改变时，后续独立目标仍可接受本批已确认写入的独立规则，须匹配原生规则记录及含 AW 归属头的完整字节；不接受未完成的包登记、其他失败或不确定的原生变更。两种范围都允许升级包新增或移除自己的组件。已有组件的顺序与批次开始时核对，新组件的位置与写入后的原生回执核对。升级一个包后，内容未变的其他包可以返回无需改动，外来的顺序变化仍会中止后续写入。User 批量移除同样在同一次操作会话中核销前序已确认的卸载、仅变更 `[plugins]` 列表的 `disable` 配置改写、自有规则删除与离线权限撤回；已禁用包和存在兼容层重叠的包按精确原生安装根核销并保留兼容内容，半途失败、外源变更或剩余登记顺序漂移仍中止后续移除。
+Grok 全局（`grok-cli`）的首次安装、刷新与配置生效在确认计划（含 `config-apply` 过滤）中统一规划 `trustHostPlugin` 确认影响（`subject: { pluginId, target: 'grok', scope: 'user' }`、`impact: 'selected-scope'`）。用户确认后，AW 直接执行 `grok plugin install <aw-package-root> --trust` 完成首次安装，或在刷新已核验同源独占的既有登记时执行 `uninstall --confirm --keep-data` 后再执行 `install --trust`，保留插件持久数据并核对实际消费副本的完整摘要，不再依赖 `$AW_HOME/runtime/user` 写入 `~/.grok/trusted_folders.toml`。当 `$AW_HOME` 或其祖先目录存在杂散 `.agent-workflows` / `.agents` 目录导致默认用户工作目录不可用时，Grok 全局只读探测与原生执行（`list`、`inspect`、`install --trust`、`enable`、`disable`、`uninstall`）自动回落至临时中性工作目录 `createSafeNeutralCwd(env, true)`。最终移除使用默认卸载；安装或刷新中途失败且登记缺失时，AW 保留新源包并在回执中给出恢复提示，每次重试均重新核验现场。
+
+User 批量安装和同步在 `PlatformRebuildSession` 中同时核销本批已确认的首次 `register --trust` 与 `refresh`（核对登记来源、独占归属、`nativePackageContentDigest` 及兄弟来源顺序）及独立规则写入。两种范围都允许升级包新增或移除自己的组件。已有组件的顺序与批次开始时核对，新组件的位置与写入后的原生回执核对。升级一个包后，内容未变的其他包可以返回无需改动，外来的顺序变化仍会中止后续写入。User 批量移除同样在同一次操作会话中核销前序已确认的卸载、仅变更 `[plugins]` 列表的 `disable` 配置改写、自有规则删除与离线权限撤回；已禁用包和存在兼容层重叠的包按精确原生安装根核销并保留兼容内容，半途失败、外源变更或剩余登记顺序漂移仍中止后续移除。
 
 ### 平台权限投影
 
@@ -220,7 +234,7 @@ User 批量安装和同步会再次核对本次已确认刷新的登记、AW 源
 #### Grok Build
 
 - AW 合并多个插件的声明时，无法写入的 `ask` 或 `deny` 仍会阻止可能重叠的 AW 允许规则。手工限制只覆盖一部分允许范围时，Review 和回执列出相关限制。通配符交集无法确定时，提示可能重叠。需要处理权限时，附加配置层无法读取会在 Review 和回执中指明文件，即使没有新增规则或声明全部跳过。重复同步无需写入时，回执仍保留这个提醒。目标配置仍须通过校验。
-- User 写入 `GROK_HOME` 下的 `config.toml`，默认位置为 `~/.grok/config.toml`。Project 使用本次选择的项目根下的 `.grok/config.toml`。Project 权限写入须核验精确项目根已有的持久授权及宿主观察；AW 从不生成项目授信记录。
+- User 写入 `GROK_HOME` 下的 `config.toml`，默认位置为 `~/.grok/config.toml`。Project 使用本次选择的项目根下的 `.grok/config.toml`。Project 权限写入须核验精确项目根的持久授权与实时宿主观察双重成立：仅当预检识别 `hostProjectTrust: 'required'` 且同计划包含 `trust-project` 时，允许预检静态 fail-closed 解析既存 `.grok/config.toml`（文件不存在视为空配置，不可读/非法/符号链接仍阻断）并以确定性 `planned-grant` 占位完成权限预检；执行期在 `trust-project` 原子写入 `trusted_folders.toml` 并复查实时 `projectTrusted === true` 后，仅接受本批刚提交的 `decided_at` 精确推进 `reviewDigest`，其余规则或配置漂移仍触发 `permissionConfigurationConflict`。显式拒绝（`trusted = false`）与损坏信任文件始终 fail-closed，绝不覆盖。
 - AW 只编辑 `[permission].rules` 数组或等价 TOML 表中的自有条目，保留其他配置、规则顺序和注释。Grok 对 `env` 等包装，以及 `command`、`exec`、`builtin` 的执行形式，使用内部命令匹配 `allow`。AW 在内部命令可确定时写入对应 pattern，并提示直接执行内部命令也可能放行。声明停在包装命令时，AW 保留宿主可以匹配的外层用法并报告部分施加。附加参数指定的内部命令由 Grok 单独审核。`command -v` 和 `command -V` 等查询形式保留原文，`ask` 和 `deny` 也保留原文。`sh -c` 等内联脚本的外层规则会标明脚本内命令由 Grok 另行审核。Grok 按 `deny > ask > allow` 决策。已读取的更严格规则阻挡声明时，按动作报告冲突，仍可应用未被遮挡的匹配范围。Review 展示实际规则和额外影响。会话模式、其他已加载规则和记忆审批仍由 Grok 决定。[宿主审批验证范围](../../reference/managed-commands.md#宿主审批验证范围)
 
 #### 宿主规则归属

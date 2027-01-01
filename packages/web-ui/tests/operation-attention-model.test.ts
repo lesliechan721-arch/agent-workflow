@@ -6,10 +6,11 @@ import { EffectReview } from '../src/features/lifecycle/OperationFeedback.js';
 import { attentionSummary } from '../src/features/lifecycle/attention.js';
 import { GlobalDependencyGraph } from '../src/features/plugins/GlobalDependencyGraph.js';
 import styles from '../src/features/lifecycle/OperationProgressModal.module.css';
-import { buildOperationAttentionModel, classifyConfirmationEffect } from '../src/features/lifecycle/operationAttentionModel.js';
+import { buildOperationAttentionModel, classifyConfirmationEffect, collectGridAttentionBlockers } from '../src/features/lifecycle/operationAttentionModel.js';
 import {
-  buildAiHandoffPrompt, HANDOFF_INVOCATION_PREFIX, selectDefaultHandoffAgent,
+  buildAiHandoffPrompt, HANDOFF_INVOCATION_PREFIX, sanitizeHandoffText, selectDefaultHandoffAgent,
 } from '../src/features/lifecycle/aiHandoffPrompt.ts';
+import { humanizeDiagnostic } from '../src/i18n/humanizeEffects.ts';
 import type { Receipt } from '../src/features/lifecycle/lifecyclePlan.js';
 import type { ConfirmationEffect, Diagnostic, LifecycleNodeResult, NextAction, PluginStatusData } from '../src/types.js';
 import { buildPluginSummaries } from '../src/utils/pluginStatus.js';
@@ -679,7 +680,7 @@ it('builds sanitized AI handoff prompts for all 7 Agents + generic with safety b
         locale,
         mode: 'unrecoverable',
         agent,
-        scope: 'project',
+        context: 'project',
         projectRoot: '/repo/http://alice:supersecret@proxy.local?token=abc123',
         blockers: [{
           code: 'grokProjectAuthorizationDenied',
@@ -725,4 +726,376 @@ it('builds sanitized AI handoff prompts for all 7 Agents + generic with safety b
       expect(prompt).not.toContain('sess999');
     }
   }
+});
+
+it('B-CE4: sanitizeHandoffText redacts JSON/quoted secrets, #sessionToken, auth schemes, @-in-password proxy URLs, and Unicode line separators', () => {
+  const jsonSecret = sanitizeHandoffText('{"sessionToken":"sess_live_987654"}');
+  expect(jsonSecret).not.toContain('sess_live_987654');
+  expect(jsonSecret).toContain('[redacted]');
+
+  const doubleQuoted = sanitizeHandoffText('token="quoted_secret_123"');
+  expect(doubleQuoted).not.toContain('quoted_secret_123');
+  expect(doubleQuoted).toContain('[redacted]');
+
+  const singleQuoted = sanitizeHandoffText("api_key='single_quoted_456'");
+  expect(singleQuoted).not.toContain('single_quoted_456');
+  expect(singleQuoted).toContain('[redacted]');
+
+  const hashSession = sanitizeHandoffText('http://127.0.0.1:4321/#sessionToken=hash_sess_789');
+  expect(hashSession).not.toContain('hash_sess_789');
+  expect(hashSession).toContain('[redacted]');
+
+  for (const scheme of ['Bearer', 'Basic', 'Token', 'Digest', 'ApiKey', 'OAuth']) {
+    const auth = sanitizeHandoffText(`Authorization: ${scheme} custom_auth_secret_321`);
+    expect(auth, scheme).not.toContain('custom_auth_secret_321');
+    expect(auth, scheme).toContain('[redacted]');
+  }
+
+  const proxyAtPass = sanitizeHandoffText('https://alice:p@ssword99@proxy.corp:8080/api');
+  expect(proxyAtPass).not.toContain('alice');
+  expect(proxyAtPass).not.toContain('ssword99');
+  expect(proxyAtPass).toBe('https://[redacted]@proxy.corp:8080/api');
+
+  // Must not corrupt scoped package URLs where @ appears in the path after authority
+  expect(sanitizeHandoffText('https://registry.npmjs.org/@scope/pkg')).toBe('https://registry.npmjs.org/@scope/pkg');
+
+  expect(sanitizeHandoffText('line1\u2028INJECTED_LINE')).toBe('line1 INJECTED_LINE');
+  expect(sanitizeHandoffText('line1\u2029INJECTED_LINE')).toBe('line1 INJECTED_LINE');
+
+  // R2-3 / F-2: Normal project paths with spaced scheme words (including mid-path "Basic") must stay intact
+  // while parameterized, RFC 5987, and non-standard Authorization headers redact fully.
+  for (const normalPath of [
+    '/work/Token Service/app',
+    '/work/Token Service/app/pi-agent/settings.json',
+    '/work/OAuth Provider/app',
+    '/work/Digest Auth/app',
+    '/work/ApiKey Vault/app',
+    '/work/Basic Tools/app',
+    '/work/Visual Basic Projects/app',
+    '/work/Visual Basic Projects/app/pi-agent/settings.json',
+  ]) {
+    expect(sanitizeHandoffText(normalPath), normalPath).toBe(normalPath);
+  }
+
+  // Normal prose mentioning "authorization" must not be over-redacted.
+  expect(sanitizeHandoffText('Grok project authorization required for repo')).toBe('Grok project authorization required for repo');
+
+  for (const [raw, forbidden] of [
+    ['Authorization: Token token="EXAMPLE"', ['EXAMPLE', 'token=']],
+    ['Authorization: Digest username="u", response="EXAMPLE"', ['EXAMPLE', '"u"', 'username=', 'response=']],
+    ['Authorization: Digest username*=UTF-8\'\'user, response="EXAMPLE"', ['EXAMPLE', 'UTF-8', 'username*', 'response=']],
+    ['Authorization: Signature keyId="u",signature="EXAMPLE"', ['EXAMPLE', 'keyId=', 'signature=']],
+    [`Authorization: AWS4-HMAC-SHA256 Credential=${'AKIA' + 'TESTEXAMPLE00001'}/20270101/us-east-1/s3/aws4_request, Signature=deadbeef99`, ['TESTEXAMPLE00001', 'deadbeef99']],
+    ['Authorization: CustomScheme EXAMPLE', ['EXAMPLE']],
+    ['Authorization: OAuth oauth_consumer_key="ck", oauth_token="EXAMPLE"', ['ck', 'EXAMPLE']],
+    ['Authorization: ApiKey key="EXAMPLE"', ['EXAMPLE', 'key=']],
+    ['Authorization Token raw_bearer_777', ['raw_bearer_777']],
+    ['/work/Authorization: Token token="EXAMPLE"', ['EXAMPLE']],
+    ['/work/Authorization: Digest username="u", response="EXAMPLE"', ['EXAMPLE', '"u"']],
+    ['/work/Authorization: [redacted] token="EXAMPLE"', ['EXAMPLE']],
+    ['/work/Authorization: [redacted] username="u", response="EXAMPLE"', ['EXAMPLE', '"u"']],
+    ['/work/Authorization: [redacted] username*=UTF-8\'\'user, response="EXAMPLE"', ['EXAMPLE', 'UTF-8']],
+    ['/work/Authorization: [redacted] keyId="u",signature="EXAMPLE"', ['EXAMPLE', 'keyId=']],
+    ['/work/Authorization: [redacted] EXAMPLE', ['EXAMPLE']],
+  ] as const) {
+    const cleaned = sanitizeHandoffText(raw);
+    expect(cleaned, raw).toContain('[redacted]');
+    for (const token of forbidden) {
+      expect(cleaned, `${raw} -> ${cleaned}`).not.toContain(token);
+    }
+  }
+
+  for (const root of ['/work/Token Service/app', '/work/Visual Basic Projects/app']) {
+    const promptWithSpacedPath = buildAiHandoffPrompt({
+      locale: 'en',
+      mode: 'host-config-in-place-repair',
+      agent: 'generic',
+      context: 'project',
+      projectRoot: root,
+      blockers: [{
+        code: 'hostConfigInvalid',
+        target: 'pi',
+        scope: 'user',
+        safePath: `${root}/pi-agent/settings.json`,
+        pluginIds: [],
+        displayNames: [],
+      }],
+    });
+    expect(promptWithSpacedPath, root).toContain(`- Context: Current project (${root})`);
+    expect(promptWithSpacedPath, root).toContain(`File: ${root}/pi-agent/settings.json`);
+  }
+});
+
+it('B-CE5: routes permissionRelatedProjectUpdated into L2 permissionDetails with dedicated bilingual copy and keeps it out of secondaryDiagnostics', () => {
+  const diag: Diagnostic = {
+    code: 'permissionRelatedProjectUpdated',
+    severity: 'info',
+    message: 'Updated OpenCode Project permissions.\nAdd allow shell git status *',
+    subject: { target: 'opencode', scope: 'project' },
+    detail: {
+      path: '/proj/opencode.json',
+      reasonCode: 'permissionRelatedProjectUpdated',
+      permissionChanges: [{ change: 'add', effect: 'allow', resource: 'git status *' }],
+    },
+  };
+  const zh = humanizeDiagnostic(diag, 'zh-CN');
+  const en = humanizeDiagnostic(diag, 'en');
+  expect(zh.title).not.toBe('需要核对操作详情');
+  expect(en.title).not.toBe('Review operation details');
+  expect(zh.description).toContain('/proj/opencode.json');
+  expect(en.description).toContain('/proj/opencode.json');
+
+  const model = buildOperationAttentionModel({
+    locale: 'zh-CN',
+    hasResolveHandler: true,
+    executed: true,
+    result: { ...blocked, status: 'success', diagnostics: [diag] },
+  });
+  expect(model.secondaryDiagnostics).toEqual([]);
+  expect(model.permissionDetails).toHaveLength(1);
+  expect(model.permissionDetails[0]!.code).toBe('permissionRelatedProjectUpdated');
+  expect(model.permissionDetails[0]!.rawLines).toContain('add: allow git status *');
+});
+
+it('A-A02: retains applied permission confirmation effects in L2 permissionDetails when executed without re-showing L1 confirmation cards', () => {
+  const permEffect: ConfirmationEffect = {
+    code: 'changeHostPermissions',
+    impact: 'selected-scope',
+    subject: { pluginId: consumer, target: 'grok', scope: 'project', field: 'permissions.read' },
+    message: 'Configure permissions in /repo/.grok/config.toml\nallow shell aw-wf',
+  };
+  const dupImpactEffect: ConfirmationEffect = {
+    code: 'hostPermissionAdditionalImpact',
+    impact: 'selected-scope',
+    subject: { pluginId: consumer, target: 'grok', scope: 'project' },
+    message: 'Prefix rule matches subcommands.',
+  };
+  const trustEffect: ConfirmationEffect = {
+    code: 'trustHostProject',
+    impact: 'selected-scope',
+    subject: { target: 'grok', scope: 'project' },
+    message: 'Trust project /repo in Grok (/home/u/.grok/trusted_folders.toml).',
+  };
+  const dangerEffect: ConfirmationEffect = {
+    code: 'deletePluginConfig',
+    impact: 'selected-scope',
+    subject: { pluginId: consumer, scope: 'project' },
+    message: 'Delete local config',
+  };
+
+  // Executed result with confirmation effects and NO diagnostics
+  const execOnlyEffects = buildOperationAttentionModel({
+    ...base,
+    executed: true,
+    pluginDisplayNames: new Map([[consumer, 'Web Feedback']]),
+    result: {
+      ...blocked,
+      status: 'success',
+      data: { confirmation: { required: true, provided: true, effects: [permEffect, trustEffect, dangerEffect] } },
+      diagnostics: [],
+    },
+  });
+  expect(execOnlyEffects.dangerEffects).toEqual([]);
+  expect(execOnlyEffects.noticeEffects).toEqual([]);
+  expect(execOnlyEffects.trustEffects).toEqual([]);
+  expect(execOnlyEffects.routineEffects).toEqual([]);
+  expect(execOnlyEffects.permissionDetails).toHaveLength(1);
+  expect(execOnlyEffects.permissionDetails[0]!.rawLines).toEqual([
+    'Configure permissions in /repo/.grok/config.toml\nallow shell aw-wf',
+  ]);
+
+  // Executed result with BOTH confirmation effects AND post-exec permission diagnostic -> dedup-merged
+  const execMerged = buildOperationAttentionModel({
+    ...base,
+    executed: true,
+    pluginDisplayNames: new Map([[consumer, 'Web Feedback']]),
+    result: {
+      ...blocked,
+      status: 'success',
+      data: { confirmation: { required: true, provided: true, effects: [permEffect, dupImpactEffect] } },
+      diagnostics: [{
+        code: 'hostPermissionAdditionalImpact',
+        severity: 'warning',
+        message: 'Prefix rule matches subcommands.',
+        subject: { pluginId: consumer, target: 'grok', scope: 'project' },
+        detail: { reasonCode: 'grok-manual-restriction-preserved' },
+      }],
+    },
+  });
+  expect(execMerged.permissionDetails).toHaveLength(2);
+  expect(execMerged.permissionDetails.filter(e => e.code === 'hostPermissionAdditionalImpact')).toHaveLength(1);
+  expect(execMerged.permissionDetails.filter(e => e.code === 'changeHostPermissions')).toHaveLength(1);
+});
+
+it('A-A03: preserves distinct reasonCodes per node during blocker absorption and prevents cross-reason contamination in collectGridAttentionBlockers', () => {
+  // 1. Single node, same code, two distinct reasonCodes -> both preserved
+  const diagA: Diagnostic = {
+    code: 'operationPlanStale',
+    severity: 'error',
+    message: 'Trust file changed.',
+    subject: { pluginId: consumer, target: 'codex', scope: 'project' },
+    detail: { reasonCode: 'trustChanged', path: '/home/u/.codex/config.toml' },
+  };
+  const diagB: Diagnostic = {
+    code: 'operationPlanStale',
+    severity: 'error',
+    message: 'Config drifted.',
+    subject: { pluginId: consumer, target: 'codex', scope: 'project' },
+    detail: { reasonCode: 'configDrifted', path: '/repo/.codex/config.toml' },
+  };
+  const model = buildOperationAttentionModel({
+    ...base,
+    pluginDisplayNames: new Map([[consumer, 'Consumer']]),
+    result: {
+      ...blocked,
+      data: {
+        skippedBlockedTargets: [{
+          pluginId: consumer, target: 'codex', scope: 'project',
+          blockerCode: 'operationPlanStale', recoveryHintKey: 'operationPlanStale',
+        }],
+      },
+      diagnostics: [diagA, diagB],
+    },
+  });
+  expect(model.unrecoverableBlockers).toHaveLength(2);
+  expect(model.unrecoverableBlockers.map(b => b.reasonCode).sort()).toEqual(['configDrifted', 'trustChanged']);
+
+  // 2. collectGridAttentionBlockers: two plugins with same code/target/scope but different reasonCodes must NOT mix
+  const gridStatus: PluginStatusData = {
+    requirements: { state: 'valid', declarations: [{ scope: 'project', state: 'valid', roots: [consumer, provider] }] },
+    inventory: [
+      {
+        pluginId: consumer, sourceId: 'team', sourceState: 'ready', blockerCodes: [],
+        targetResults: [{
+          pluginId: consumer, target: 'codex', requirementScope: 'project', summary: 'blocked',
+          blockerCodes: ['operationPlanStale'], own: { physicalScope: 'project' },
+        }],
+      },
+      {
+        pluginId: provider, sourceId: 'team', sourceState: 'ready', blockerCodes: [],
+        targetResults: [{
+          pluginId: provider, target: 'codex', requirementScope: 'project', summary: 'blocked',
+          blockerCodes: ['operationPlanStale'], own: { physicalScope: 'project' },
+        }],
+      },
+    ],
+  };
+  const summaries = buildPluginSummaries(items, gridStatus, 'project');
+  const gridDiags: Diagnostic[] = [
+    {
+      code: 'operationPlanStale', severity: 'error', message: 'A',
+      subject: { pluginId: consumer, target: 'codex', scope: 'project' },
+      detail: { reasonCode: 'reasonA' },
+    },
+    {
+      code: 'operationPlanStale', severity: 'error', message: 'B',
+      subject: { pluginId: provider, target: 'codex', scope: 'project' },
+      detail: { reasonCode: 'reasonB' },
+    },
+  ];
+  const gridBlockers = collectGridAttentionBlockers(gridDiags, summaries, 'en');
+  expect(gridBlockers).toHaveLength(2);
+  const groupA = gridBlockers.find(b => b.reasonCode === 'reasonA')!;
+  const groupB = gridBlockers.find(b => b.reasonCode === 'reasonB')!;
+  expect(groupA.affectedPluginIds).toEqual([consumer]);
+  expect(groupB.affectedPluginIds).toEqual([provider]);
+});
+
+it('A-A04: enforces a global cap of 5 unique pluginIds across multiple blockers in buildAiHandoffPrompt with accurate overall overflow count', () => {
+  for (const locale of ['zh-CN', 'en'] as const) {
+    const prompt = buildAiHandoffPrompt({
+      locale,
+      mode: 'unrecoverable',
+      agent: 'codex',
+      context: 'project',
+      projectRoot: '/repo/proj',
+      blockers: [
+        {
+          code: 'grokProjectAuthorizationDenied',
+          target: 'grok',
+          scope: 'project',
+          pluginIds: ['p/1', 'p/2', 'p/3', 'p/4'],
+          displayNames: ['P1', 'P2', 'P3', 'P4'],
+        },
+        {
+          code: 'codexProjectTrustDenied',
+          target: 'codex',
+          scope: 'project',
+          pluginIds: ['p/5', 'p/6', 'p/7', 'p/8'],
+          displayNames: ['P5', 'P6', 'P7', 'P8'],
+        },
+      ],
+    });
+    for (const shown of ['p/1', 'p/2', 'p/3', 'p/4', 'p/5']) {
+      expect(prompt, `${locale}:${shown}`).toContain(shown);
+    }
+    for (const omitted of ['p/6', 'p/7', 'p/8']) {
+      expect(prompt, `${locale}:${omitted}`).not.toContain(omitted);
+    }
+    if (locale === 'zh-CN') {
+      expect(prompt).toContain('共 8 个');
+      expect(prompt).toContain('另有 3 个未列出');
+    } else {
+      expect(prompt).toContain('8 total');
+      expect(prompt).toContain('+3 more');
+    }
+  }
+
+  // Overlapping omitted plugin across two blockers -> overall remainder counts unique plugins (7 total -> 2 omitted, not 3)
+  const overlapPrompt = buildAiHandoffPrompt({
+    locale: 'en',
+    mode: 'unrecoverable',
+    agent: 'generic',
+    context: 'user',
+    blockers: [
+      { code: 'errA', target: 'grok', scope: 'user', pluginIds: ['p/1', 'p/2', 'p/3', 'p/4', 'p/5', 'p/6'], displayNames: [] },
+      { code: 'errB', target: 'codex', scope: 'user', pluginIds: ['p/6', 'p/7'], displayNames: [] },
+    ],
+  });
+  expect(overlapPrompt).toContain('p/5');
+  expect(overlapPrompt).not.toContain('p/6');
+  expect(overlapPrompt).not.toContain('p/7');
+  expect(overlapPrompt).toContain('7 total');
+  expect(overlapPrompt).toContain('+2 more');
+});
+
+it('AF-A1: separates execution context (project + projectRoot) from blocker scope (user) in buildAiHandoffPrompt', () => {
+  const zhPrompt = buildAiHandoffPrompt({
+    locale: 'zh-CN',
+    mode: 'host-config-in-place-repair',
+    agent: 'codex',
+    context: 'project',
+    projectRoot: '/repo/proj',
+    blockers: [{
+      code: 'hostConfigInvalid',
+      reasonCode: 'hostConfigSyntaxInvalid',
+      target: 'pi',
+      scope: 'user',
+      pluginIds: [],
+      displayNames: [],
+      safePath: '/repo/proj/pi-agent/settings.json',
+    }],
+  });
+  expect(zhPrompt).toContain('- 上下文：当前项目（/repo/proj）');
+  expect(zhPrompt).toContain('目标：Pi · 全局');
+  expect(zhPrompt).toContain('文件：/repo/proj/pi-agent/settings.json');
+
+  const enPrompt = buildAiHandoffPrompt({
+    locale: 'en',
+    mode: 'host-config-in-place-repair',
+    agent: 'generic',
+    context: 'project',
+    projectRoot: '/repo/proj',
+    blockers: [{
+      code: 'hostConfigInvalid',
+      reasonCode: 'hostConfigSyntaxInvalid',
+      target: 'pi',
+      scope: 'user',
+      pluginIds: [],
+      displayNames: [],
+      safePath: '/repo/proj/pi-agent/settings.json',
+    }],
+  });
+  expect(enPrompt).toContain('- Context: Current project (/repo/proj)');
+  expect(enPrompt).toContain('Target: Pi · Global');
 });

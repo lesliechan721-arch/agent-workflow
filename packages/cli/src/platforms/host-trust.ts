@@ -6,6 +6,7 @@ import { applyCodexConfigTransactionFile, readCodexProjectTrust } from '../utils
 import { rethrowFatalError } from '../utils/codex-executable-discovery.js';
 import { assertHostConfigSize, atomicReplaceConfigFile, readHostConfigText,
   type AtomicReplaceConfigFileOptions } from '../utils/plugin-config.js';
+import { assertSafeFileMutationPath } from '../utils/safe-fs.js';
 import { applyGrokTrustedFolder, readGrokTrustedFolder } from './grok-permission-document.js';
 import { checkUniqueHostFields } from './host-config-slots.js';
 import type { DeploymentObservation } from './contracts.js';
@@ -57,6 +58,9 @@ export interface GrantHostProjectTrustInput extends TrustLocation {
 interface InspectInput extends TrustLocation {
   readonly piUserSettings?: Readonly<Record<string, unknown>>;
   readonly grokInspectProjectTrusted?: unknown;
+  readonly grokInspectProjectRoot?: unknown;
+  /** Optional raw text already read from ~/.codex/config.toml in the same inspection pass; path safety is still re-checked. */
+  readonly codexRawTrustText?: string | null;
 }
 
 type TrustStore = Record<string, boolean | null>;
@@ -96,6 +100,21 @@ export async function canonicalizeHostTrustPath(targetPath: string, options: Pat
       current = parent;
     }
   }
+}
+
+export async function grokProjectRootMatches(
+  reportedProjectRoot: unknown,
+  canonicalProjectRoot: string,
+  options: PathOptions = {},
+): Promise<boolean> {
+  const os = options.osPlatform ?? process.platform;
+  const api = os === 'win32' ? path.win32 : path.posix;
+  if (typeof reportedProjectRoot !== 'string' || !api.isAbsolute(reportedProjectRoot)) return false;
+  const reportedCanonicalRoot = await canonicalizeHostTrustPath(reportedProjectRoot, options).catch(() => undefined);
+  if (reportedCanonicalRoot === undefined) return false;
+  return os === 'win32'
+    ? path.win32.relative(reportedCanonicalRoot, canonicalProjectRoot) === ''
+    : reportedCanonicalRoot === canonicalProjectRoot;
 }
 
 function matchingKeys(store: Readonly<TrustStore>, directory: string, platform: NodeJS.Platform): string[] {
@@ -181,9 +200,18 @@ Promise<Pick<HostProjectTrustObservation, 'state' | 'detail'>> {
       const folder = readGrokTrustedFolder(raw ?? '', canonical, os);
       const detail = folder?.decidedAtSeconds === undefined ? undefined : { decidedAtSeconds: folder.decidedAtSeconds };
       if (folder?.trusted === false) return { state: 'denied', detail };
-      // A grant reads the persisted file alone. A live inspection must also confirm an existing grant.
-      if ('grokInspectProjectTrusted' in input && (typeof input.grokInspectProjectTrusted !== 'boolean'
-        || folder && !input.grokInspectProjectTrusted)) return { state: 'unknown', detail };
+      // A grant reads the persisted file alone. A live inspection must also confirm an existing grant
+      // against the same canonical project root.
+      if ('grokInspectProjectTrusted' in input) {
+        if (typeof input.grokInspectProjectTrusted !== 'boolean') return { state: 'unknown', detail };
+        if (folder) {
+          if (!input.grokInspectProjectTrusted) return { state: 'unknown', detail };
+          if ('grokInspectProjectRoot' in input
+            && !await grokProjectRootMatches(input.grokInspectProjectRoot, canonical, input)) {
+            return { state: 'unknown', detail };
+          }
+        }
+      }
       return { state: folder ? 'trusted' : 'required', detail };
     }
   }
@@ -196,7 +224,12 @@ export async function inspectHostProjectTrust(input: InspectInput): Promise<Host
   let rawTrustFileText: string | null = null;
   try {
     canonicalProjectRoot = await canonicalizeHostTrustPath(input.projectRoot, input);
-    rawTrustFileText = await readHostConfigText(trustFilePath);
+    if (platform === 'codex' && input.codexRawTrustText !== undefined) {
+      await assertSafeFileMutationPath({ filePath: trustFilePath, allowedRoot: input.hostConfigRoot, label: 'Host config file' });
+      rawTrustFileText = input.codexRawTrustText;
+    } else {
+      rawTrustFileText = await readHostConfigText(trustFilePath);
+    }
     const decision = await decide(input, canonicalProjectRoot, rawTrustFileText);
     return { platform, trustFilePath, canonicalProjectRoot, rawTrustFileText, ...decision };
   } catch (error) {
@@ -276,6 +309,11 @@ export function recordHostProjectTrustEvidence(observation: DeploymentObservatio
 
 export function readHostProjectTrustEvidence(observation: DeploymentObservation): HostProjectTrustObservation | undefined {
   return hostTrustEvidence.get(observation);
+}
+
+export function copyHostProjectTrustEvidence(source: DeploymentObservation, target: DeploymentObservation): void {
+  const trust = hostTrustEvidence.get(source);
+  if (trust) hostTrustEvidence.set(target, trust);
 }
 
 export function hostProjectTrustTransitionMatches(

@@ -454,7 +454,7 @@ describe('public plugin lifecycle', () => {
       if (platform === 'grok') expect(command).toBe(process.execPath);
       const loaded = (await fs.readFile(file, 'utf8').catch(() => '')).includes('fixture-report check');
       const stdout = args.includes('--version') ? 'grok 1.0.77' : args[0] === 'inspect' ? JSON.stringify({
-        grokVersion: '1.0.77', projectTrusted: true, plugins: [], skills: [], agents: [], mcpServers: [],
+        grokVersion: '1.0.77', projectRoot: project, projectTrusted: true, plugins: [], skills: [], agents: [], mcpServers: [],
         permissions: { sources: loaded ? [file + ' (config)'] : [], loaded: Number(loaded) },
         configSources: { layers: loaded ? [{ role: 'project', path: file }] : [] },
       }) : '[]';

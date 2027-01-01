@@ -245,7 +245,7 @@ export function BlockedTargets({
     hasResolveHandler: !!onResolve,
     pluginDisplayNames,
     disclosedEffects: disclosed,
-    effects: executed ? [] : undefined,
+    executed,
   });
   const {
     hostConfigBlockers,
@@ -258,7 +258,7 @@ export function BlockedTargets({
     permissionDetails,
   } = model;
 
-  const scope: 'user' | 'project' = activeContext && activeContext !== 'user' ? 'project' : 'user';
+  const handoffContext: 'user' | 'project' = activeContext && activeContext !== 'user' ? 'project' : 'user';
   const projectRoot = activeContext && activeContext !== 'user' ? activeContext.projectRoot : null;
 
   return (
@@ -284,7 +284,7 @@ export function BlockedTargets({
         <AiHandoffCard
           locale={locale}
           mode="unrecoverable"
-          scope={scope}
+          context={handoffContext}
           projectRoot={projectRoot}
           enabledTargets={enabledTargets}
           blockers={unrecoverableBlockers.map((b) => ({

@@ -15,7 +15,7 @@ import styles from './AiHandoffCard.module.css';
 export interface AiHandoffCardProps {
   locale: UiLocale;
   mode: 'unrecoverable' | 'host-config-in-place-repair';
-  scope: 'user' | 'project';
+  context: 'user' | 'project';
   projectRoot?: string | null;
   blockers: readonly AiHandoffBlockerInput[];
   enabledTargets?: readonly TargetAvailabilityEntry[];
@@ -32,7 +32,7 @@ function agentButtonLabel(agent: HandoffAgentId, locale: UiLocale): string {
 export function AiHandoffCard({
   locale,
   mode,
-  scope,
+  context,
   projectRoot,
   blockers,
   enabledTargets,
@@ -55,10 +55,10 @@ export function AiHandoffCard({
     locale,
     mode,
     agent: selectedAgent,
-    scope,
+    context,
     projectRoot,
     blockers,
-  }), [locale, mode, selectedAgent, scope, projectRoot, blockers]);
+  }), [locale, mode, selectedAgent, context, projectRoot, blockers]);
 
   const fullPrompt = useMemo(() => buildAiHandoffPrompt(promptInput), [promptInput]);
   const compactPreview = useMemo(() => buildAiHandoffCompactPreview(promptInput), [promptInput]);
