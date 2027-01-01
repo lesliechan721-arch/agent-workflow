@@ -1,3 +1,4 @@
+import { atomicReplaceConfigFile, setAtomicConfigBeforeRenameHookForTests } from '../../src/utils/plugin-config.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -51,4 +52,21 @@ describe('shared config atomic updates', () => {
     await expect(fs.readFile(path.join(externalParent, 'settings.json'), 'utf8'))
       .resolves.toBe('{"external":true}\n');
   });
+});
+
+it('aborts a flushed atomic write on a production guard failure and removes the temporary file', async () => {
+  const allowedRoot = await makeTempRoot();
+  const filePath = path.join(allowedRoot, 'config');
+  await fs.writeFile(filePath, 'original');
+  setAtomicConfigBeforeRenameHookForTests(async () => { throw new Error('unexpected test hook'); });
+  try {
+    await expect(atomicReplaceConfigFile({ allowedRoot, filePath, content: 'next', flush: true,
+      beforeRename: async (target, temporary) => {
+        expect(target).toBe(filePath);
+        expect(await fs.readFile(temporary, 'utf8')).toBe('next');
+        throw new Error('guard refused');
+      } })).rejects.toThrow('guard refused');
+  } finally { setAtomicConfigBeforeRenameHookForTests(undefined); }
+  expect(await fs.readFile(filePath, 'utf8')).toBe('original');
+  expect(await fs.readdir(allowedRoot)).toEqual(['config']);
 });

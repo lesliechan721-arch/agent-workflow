@@ -24,7 +24,9 @@ import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import type { RelatedOpenCodeProjectBatch } from '../platforms/opencode-related-permissions.js';
 import { missingPermissionOwnershipWarning, pendingRelatedProjectNotices, relatedProjectPermissionNotices, reviewPermissionRemovals,
   updateHostPermissions, type PermissionRemovalReview } from '../platforms/permission-ownership.js';
-import { permissionConflict, permissionFailureNotice } from '../platforms/permission-sidecar.js';
+import { permissionConflict, permissionFailureNotice, refreshPermissionSidecarHostDigest } from '../platforms/permission-sidecar.js';
+import { applyGrokProjectPluginActivation } from '../platforms/grok-permission-document.js';
+import { assertSafeFileMutationPath } from '../utils/safe-fs.js';
 import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
 import { getDeploymentLayout, getOpenCodePermissionRoot, hasSharedUserPackage, scopedPermissionPath } from '../platforms/layout.js';
 import type { DeploymentExclusion, Diagnostic } from '../platforms/contracts.js';
@@ -118,7 +120,10 @@ import { resolveAwHome, resolveCliPackageRoot, resolveCodexPaths } from '../util
 import { supportsPlatform } from '../utils/platform-support.js';
 import { pluginConfigTargetRenderScopes } from '../utils/plugin-config-impact.js';
 import {
+  assertHostConfigSize,
+  atomicReplaceConfigFile,
   inspectPluginConfigResetTarget,
+  readHostConfigText,
   readNamespacedPluginConfigStoreIdentity,
   resolveEffectivePluginConfig,
   resolvePluginConfigStorePath,
@@ -162,6 +167,7 @@ import {
   disposePreparedPlatformRebuildSession,
   inspectNativeMarketplaceRegistration,
   isNativeActivationOnlyTarget,
+  recordPreparedGrokOfflineConfigWrite,
   recordPreparedGrokOfflineRuleRemoval,
   recordPreparedOfflinePermissionRemoval,
   recordPreparedPermissionWrite,
@@ -1428,6 +1434,42 @@ async function cleanupOfflineOwnedComponents(options: {
         target: desired,
         driver: integration.driver,
       });
+      if (target.platform === 'grok' && target.scope === 'project'
+        && result.status === 'succeeded' && !result.failures.length && !result.residual.length && !result.quarantined.length) {
+        const projectRoot = canonicalizePathThroughExistingAncestorSync(resolveRepoRootSync(options.cwd));
+        const pluginsRoot = canonicalizePathThroughExistingAncestorSync(path.join(projectRoot, '.grok', 'plugins'));
+        const removedGrokPackages = desired.ownedComponents.filter((component): component is Extract<OwnedComponent, { kind: 'owned-directory' }> =>
+          component.kind === 'owned-directory'
+          && result.removed.includes(component.path)
+          && path.dirname(canonicalizePathThroughExistingAncestorSync(component.path)) === pluginsRoot);
+        if (removedGrokPackages.length) {
+          const configPath = path.join(projectRoot, '.grok', 'config.toml');
+          await assertSafeFileMutationPath({ filePath: configPath, allowedRoot: projectRoot, label: 'Grok project deactivation' });
+          let currentRaw = await readHostConfigText(configPath);
+          if (currentRaw !== null) {
+            for (const component of removedGrokPackages) {
+              const previousRaw = currentRaw;
+              const updated = applyGrokProjectPluginActivation(previousRaw, component.identity.plugin, false);
+              if (!updated.changed) continue;
+              assertHostConfigSize(Buffer.byteLength(updated.content));
+              await atomicReplaceConfigFile({
+                filePath: configPath, allowedRoot: projectRoot, content: updated.content,
+                beforeRename: async () => { if (await readHostConfigText(configPath) !== previousRaw) throw new Error('operationReviewStale'); },
+              });
+              const sidecarUpdate = await refreshPermissionSidecarHostDigest(options.env, 'grok', configPath, previousRaw, updated.content);
+              if (options.preparedArtifactRenderResults) {
+                await recordPreparedGrokOfflineConfigWrite(
+                  options.preparedArtifactRenderResults,
+                  configPath, previousRaw, updated.content,
+                  sidecarUpdate.previousSidecarRaw, sidecarUpdate.currentSidecarRaw,
+                );
+              }
+              options.nativePreparation?.context.nativeObservationBatch?.invalidatePlatform('grok', 'inspect');
+              currentRaw = updated.content;
+            }
+          }
+        }
+      }
       if (target.platform === 'grok' && options.preparedArtifactRenderResults
         && result.status === 'succeeded' && !result.failures.length && !result.residual.length && !result.quarantined.length) {
         const scopeRoot = target.scope === 'project'

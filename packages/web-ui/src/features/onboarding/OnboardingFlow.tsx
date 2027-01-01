@@ -471,7 +471,7 @@ export function OnboardingFlow({
                 return (
                   <li key={pluginId} className={styles.row}>
                     <span className={styles.rowTitle}>
-                      {displayName ? `${displayName} (${pluginId})` : pluginId}
+                      {displayName ?? pluginId}
                     </span>
                   </li>
                 );

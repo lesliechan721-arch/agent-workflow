@@ -142,7 +142,7 @@ export function PluginWorkspacePage(props: Props) {
       {!configOpen && <div role={configurable ? 'tabpanel' : undefined} id={id + '-panel0'}
         aria-labelledby={configurable ? id + '-tab0' : undefined}>
         {(!summary.cleanup || (summary.installedAny && summary.cleanup === 'orphaned-output')) && summary.visualState !== 'unknown' &&
-          <AgentDeliveries apiClient={apiClient} activeContext={activeContext} locale={locale} summary={summary}
+          <AgentDeliveries apiClient={apiClient} activeContext={activeContext} enabledTargets={props.targets} locale={locale} summary={summary}
             location={selected} diagnostics={status?.diagnostics ?? []} onOperation={onOperation} />}
         <DependencyGraph summary={summary} summaries={summaries} locale={locale} onOpen={props.onOpen} />
         <TechnicalDetails locale={locale} summary={m.techDetails} value={status}>

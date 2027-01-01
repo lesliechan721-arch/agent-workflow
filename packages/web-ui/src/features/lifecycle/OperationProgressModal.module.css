@@ -17,15 +17,15 @@
   font-size: var(--text-meta);
 }
 
-.riskList {
+.riskList, .noticeList {
   display: grid;
   gap: 5px;
   margin: 8px 0;
   font-size: var(--text-meta);
   overflow-wrap: anywhere;
 }
-.riskDanger, .riskCaution { padding: 7px 12px; border-radius: 8px; }
-.riskCaution { background: var(--amber-bg); color: var(--amber-ink); }
+.riskDanger, .riskNotice { padding: 7px 12px; border-radius: 8px; }
+.riskNotice { background: var(--amber-bg); color: var(--amber-ink); }
 .moreRisks {
   display: inline-flex;
   align-items: center;
@@ -34,6 +34,49 @@
   padding: 6px 0;
   color: var(--accent-press);
   font-weight: 600;
+}
+
+.autoCard {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: var(--accent-press);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+.autoHead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-body);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.autoLine {
+  margin: 3px 0 0;
+  color: var(--accent-press);
+}
+
+.repairAlternative {
+  margin: 10px 0 4px;
+  font-size: var(--text-meta);
+}
+
+.altToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  color: var(--accent);
+  font-size: var(--text-meta);
+  font-weight: 500;
+}
+
+.altToggle:hover {
+  text-decoration: underline;
 }
 
 .riskDanger, .error { background: var(--danger-soft); color: var(--danger); }

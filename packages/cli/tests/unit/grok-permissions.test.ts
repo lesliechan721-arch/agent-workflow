@@ -1,3 +1,11 @@
+import { applyGrokProjectPluginActivation, applyGrokTrustedFolder } from '../../src/platforms/grok-permission-document.js';
+import { grantHostProjectTrust, inspectHostProjectTrust } from '../../src/platforms/host-trust.js';
+import { assertGrokPermissionPath, grokProjectPermissionsAuthorized, inspectGrokPermissionConfig, parseGrokPermissionDocument } from '../../src/platforms/grok-permission-config.js';
+import { readPermissionSidecar, refreshPermissionSidecarHostDigest, type PermissionClaim } from '../../src/platforms/permission-sidecar.js';
+import { createNativeLifecycleServices } from '../../src/platforms/lifecycle-native-services.js';
+import { executePlatformLifecycle, preparePlatformLifecycle } from '../../src/platforms/lifecycle.js';
+import { getDeploymentLayout } from '../../src/platforms/layout.js';
+import { setAtomicConfigAfterRenameHookForTests } from '../../src/utils/plugin-config.js';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { expect, it, vi } from 'vitest';
@@ -6,11 +14,9 @@ import { publicDiagnostic } from '../../src/commands/public-lifecycle-result.js'
 import type { DeploymentBinding } from '../../src/platforms/contracts.js';
 import { getInvocationPolicyPath, getInvocationPolicyPhysicalKey } from '../../src/platforms/layout.js';
 import { hostPermissionClaims, selectPlatformInvocationPolicy } from '../../src/generators/permissions.js';
-import { assertGrokPermissionPath, inspectGrokPermissionConfig, parseGrokPermissionDocument } from '../../src/platforms/grok-permission-config.js';
 import { grokPrefixesOverlap, mergeGrokPermissions } from '../../src/platforms/grok-permissions.js';
 import { hostPermissionDiagnostics } from '../../src/platforms/host-permission-policy.js';
-import { permissionComponent, previewHostPermissions, updateHostPermissions } from '../../src/platforms/permission-ownership.js';
-import type { PermissionClaim } from '../../src/platforms/permission-sidecar.js';
+import { permissionComponent, previewHostPermissions, previewPermissionBatch, updateHostPermissions } from '../../src/platforms/permission-ownership.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 const argv = ['aw', 'command', 'run', 'catalog/guide', '--'];
@@ -425,4 +431,228 @@ it('retains safe positions for invalid Grok TOML', () => {
   expect(() => parseGrokPermissionDocument('\naw[plugins."private-value"]')).toThrow(expect.objectContaining({
     line: 2, column: 3, reasonCode: 'hostConfigSyntaxInvalid', message: expect.not.stringContaining('private-value'),
   }));
+});
+
+it('adds a Grok decision once, preserving foreign decisions and refusing a denial', () => {
+  const source = '# keep\r\n[folders."/other"]\r\ntrusted = false # reason\r\n';
+  const result = applyGrokTrustedFolder(source, '/project', 1234);
+  expect(result.content.startsWith(source)).toBe(true);
+  expect(getStaticTOMLValue(parseTOML(result.content)).folders).toEqual({
+    '/other': { trusted: false }, '/project': { trusted: true, decided_at: 1234 },
+  });
+  expect(applyGrokTrustedFolder(result.content, '/project', 555)).toEqual({ ...result, changed: false });
+  expect(() => applyGrokTrustedFolder(source, '/other', 1234))
+    .toThrow(expect.objectContaining({ code: 'grokProjectAuthorizationDenied', mutation: 'none' }));
+  expect(() => applyGrokTrustedFolder(null, '/project', 0.5)).toThrow();
+});
+
+it.each([
+  ['', [], {}], ['[plugins]\n', [], {}],
+  ['plugins = { disabled = ["aw"] }\n', [], { disabled: [] }],
+  ['plugins.disabled = ["aw"]\n', [], { disabled: [] }],
+  ['[plugins]\nenabled = ["foreign", # old\n]\ndisabled = [ "aw", # keep\n "other" ]\n',
+    ['foreign'], { disabled: ['other'] }],
+] as const)('moves only the selected Grok plugin and retains all comments in %j', (raw, foreign, retained) => {
+  const source = raw + '[unrelated]\nx = 1 # preserved\n';
+  const read = (content: string) => getStaticTOMLValue(parseTOML(content)).plugins;
+  const activated = applyGrokProjectPluginActivation(source, 'aw', true);
+  expect(activated.changed).toBe(true);
+  expect(read(activated.content)).toEqual({ ...retained, enabled: [...foreign, 'aw'] });
+  expect(applyGrokProjectPluginActivation(activated.content, 'aw', true)).toEqual({ ...activated, changed: false });
+  const removed = applyGrokProjectPluginActivation(activated.content, 'aw', false);
+  expect(read(removed.content)).toEqual({ ...retained, enabled: foreign });
+  expect(removed.content).toContain('[unrelated]\nx = 1 # preserved\n');
+  expect(removed.content.match(/#.*/gu)).toEqual(source.match(/#.*/gu));
+  expect(applyGrokProjectPluginActivation(source, 'aw', false)).toEqual({ content: source, changed: false });
+});
+
+it.each([true, false])('rejects ambiguous Grok activation before changing enabled=%s', (enabled) => {
+  expect(() => applyGrokProjectPluginActivation('[plugins]\nenabled=["aw"]\ndisabled=["aw"]', 'aw', enabled))
+    .toThrow(expect.objectContaining({ code: 'configurationActivationConflict', mutation: 'none' }));
+  expect(() => applyGrokProjectPluginActivation('[plugins]\ndisabled = [1]', 'aw', enabled)).toThrow();
+});
+
+it.each(['absent-config', 'manual-rules', 'decided-at-drift', 'explicit-denial', 'malformed-existing'] as const)(
+  'advances planned-grant Grok project reviewDigest safely under %s', async (scenario) => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const projectRoot = await fs.realpath(layout.fixtureCwd);
+    const host = path.join(layout.homeDir, 'grok-planned');
+    const ctx = { cwd: projectRoot, env: { ...env, GROK_HOME: host } };
+    const binding = grokBinding(host, 'reports', { kind: 'project', projectRoot });
+    const destination = (await getInvocationPolicyPath(ctx, binding))!;
+    const locator = permissionComponent(binding, destination, await getInvocationPolicyPhysicalKey(ctx, binding)).locator;
+    const permissions = [claim('allow', 'sample-report')];
+    const manual = '# manual comment\n[permission]\nrules = [{ action = "deny", tool = "bash", pattern = "manual-rule" }]\n';
+
+    if (scenario === 'manual-rules') await fs.outputFile(destination, manual);
+    if (scenario === 'malformed-existing') await fs.outputFile(destination, '[permission]\nrules = [\n');
+    if (scenario === 'explicit-denial') {
+      await fs.outputFile(path.join(host, 'trusted_folders.toml'),
+        `[folders.${JSON.stringify(projectRoot)}]\ntrusted = false\ndecided_at = 1700000000\n`);
+    }
+
+    if (scenario === 'explicit-denial') {
+      await expect(previewHostPermissions(ctx, binding, destination, permissions, { plannedGrant: true }))
+        .rejects.toMatchObject({ code: 'grokProjectAuthorizationDenied' });
+      return;
+    }
+    if (scenario === 'malformed-existing') {
+      await expect(previewHostPermissions(ctx, binding, destination, permissions, { plannedGrant: true }))
+        .rejects.toMatchObject({ code: 'permissionConfigurationConflict' });
+      return;
+    }
+
+    const preview = await previewHostPermissions(ctx, binding, destination, permissions, { plannedGrant: true });
+    expect(preview.effective).toEqual([{ action: 'shell', effect: 'allow', resource: 'sample-report' }]);
+    const grant = await grantHostProjectTrust({ platform: 'grok', hostConfigRoot: host, projectRoot, nowSeconds: () => 1740000100 });
+    expect(grant.decidedAtSeconds).toBe(1740000100);
+
+    if (scenario === 'decided-at-drift') {
+      // Simulate external decided_at change after trust grant before permission write.
+      await fs.writeFile(grant.trustFilePath, grant.currentRawText.replace('1740000100', '1740000999'));
+      await expect(updateHostPermissions(ctx, locator, { ...preview, kind: 'grok-permissions', permissions },
+        undefined, undefined, undefined, undefined, undefined,
+        { canonicalProjectRoot: grant.canonicalProjectRoot, decidedAtSeconds: grant.decidedAtSeconds! }))
+        .rejects.toMatchObject({ code: 'permissionConfigurationConflict' });
+      return;
+    }
+
+    // Without grantedGrokTrust proof, a planned-grant digest cannot commit.
+    await expect(updateHostPermissions(ctx, locator, { ...preview, kind: 'grok-permissions', permissions }))
+      .rejects.toMatchObject({ code: 'permissionConfigurationConflict' });
+
+    expect(await updateHostPermissions(ctx, locator, { ...preview, kind: 'grok-permissions', permissions },
+      undefined, undefined, undefined, undefined, undefined,
+      { canonicalProjectRoot: grant.canonicalProjectRoot, decidedAtSeconds: grant.decidedAtSeconds! })).toBe(true);
+    const written = await fs.readFile(destination, 'utf8');
+    expect(nativeRules(written)).toEqual({
+      rules: [
+        ...(scenario === 'manual-rules' ? [native('deny', 'manual-rule')] : []),
+        native('allow', 'sample-report'),
+      ],
+    });
+    if (scenario === 'manual-rules') expect(written).toContain('# manual comment');
+  });
+
+// B-CE2: Grok projectTrust() must unify onto readGrokTrustedFolder() (BOM stripping & optional decided_at).
+it('matches inspectHostProjectTrust on UTF-8 BOM and decided_at-less trusted_folders.toml entries', async () => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const projectRoot = await fs.realpath(layout.fixtureCwd);
+  const host = path.join(layout.homeDir, 'grok-ce2');
+  await fs.ensureDir(host);
+  const ctx = { cwd: projectRoot, env: { ...env, GROK_HOME: host } };
+  const trustPath = path.join(host, 'trusted_folders.toml');
+  const destination = path.join(projectRoot, '.grok', 'config.toml');
+
+  await fs.writeFile(trustPath, `\uFEFF[folders.${JSON.stringify(projectRoot)}]\ntrusted = true\ndecided_at = 1700000000\n`);
+  expect((await inspectHostProjectTrust({ platform: 'grok', hostConfigRoot: host, projectRoot, grokInspectProjectTrusted: true })).state).toBe('trusted');
+  expect(await grokProjectPermissionsAuthorized(ctx, host, projectRoot)).toBe(true);
+
+  await fs.writeFile(trustPath, `\uFEFF[folders."/other/repo"]\ntrusted = true\ndecided_at = 1700000000\n`);
+  expect((await inspectHostProjectTrust({ platform: 'grok', hostConfigRoot: host, projectRoot, grokInspectProjectTrusted: false })).state).toBe('required');
+  expect(await assertGrokPermissionPath(ctx, destination, host, projectRoot, { plannedGrant: true })).toEqual({
+    state: 'planned-grant', canonical: projectRoot,
+  });
+
+  await fs.writeFile(trustPath, `[folders.${JSON.stringify(projectRoot)}]\ntrusted = true\n`);
+  expect((await inspectHostProjectTrust({ platform: 'grok', hostConfigRoot: host, projectRoot, grokInspectProjectTrusted: true })).state).toBe('trusted');
+  expect(await grokProjectPermissionsAuthorized(ctx, host, projectRoot)).toBe(true);
+});
+
+// B-CE3: Grok setActivation upgrades post-rename sidecar conflict to mutation: 'confirmed' and BOM files refresh sidecar hostDigest.
+it('upgrades post-rename sidecar errors in Grok setActivation to confirmed mutation and refreshes sidecar for BOM configs', async () => {
+  const { env: baseEnv, layout: testLayout } = getCurrentSourceTestIsolation();
+  const projectRoot = await fs.realpath(testLayout.fixtureCwd);
+  const grokHome = path.join(testLayout.homeDir, 'grok-ce3');
+  await fs.ensureDir(grokHome);
+  const env = { ...baseEnv, GROK_HOME: grokHome };
+  const ctx = { cwd: projectRoot, env };
+  await grantHostProjectTrust({ platform: 'grok', hostConfigRoot: grokHome, projectRoot, nowSeconds: () => 1234 });
+
+  // Part 1: Post-rename sidecar refresh failure must report mutation: 'confirmed', reload: 'new-session', and invalidate cache.
+  const cfgPath = path.join(projectRoot, '.grok', 'config.toml');
+  const binding = grokBinding(grokHome, 'p1', { kind: 'project', projectRoot });
+  const layout = await getDeploymentLayout(ctx, binding);
+  binding.physicalKey = layout.renderUnits[0]!.physicalKey;
+  binding.activationKey = 'ak-ce3';
+  const pk = await getInvocationPolicyPhysicalKey(ctx, binding, layout);
+  const { locator } = permissionComponent(binding, cfgPath, pk);
+  const claims = [claim('allow', 'ls')];
+  const prev = await previewPermissionBatch(ctx, locator, claims, { [locator.ownerKey]: claims });
+  await updateHostPermissions(ctx, locator, { kind: 'grok-permissions', permissions: claims, effective: prev.effective, reviewDigest: prev.reviewDigest },
+    undefined, { owners: { [locator.ownerKey]: claims }, reviewDigest: prev.reviewDigest, effective: prev.effective });
+
+  const beforeObs = {
+    physicalKey: binding.physicalKey, package: 'present' as const, ownership: 'aw' as const, registration: 'not-applicable' as const,
+    hostProjectTrust: 'trusted' as const, grokScopeAuthorization: 'granted' as const,
+    configuration: { scope: 'project' as const, activation: 'absent' as const, reasonCodes: [] },
+    consumers: [{ productId: 'cli', activationKey: 'ak-ce3', activation: 'disabled' as const, load: 'not-observed' as const }],
+    components: [{ id: 'skill:s1', presence: 'present' as const, reasonCodes: [] }],
+    nativeIdentity: layout.nativeIdentity,
+    prerequisites: { agentConsumers: { observation: 'complete' as const, candidates: [], reasonCodes: [] } },
+    diagnostics: [],
+  };
+  const bundle = { stagingRoot: testLayout.tmpDir, contentDigest: 'sha256:' + '9'.repeat(64) };
+  const pkgComp = {
+    kind: 'owned-directory' as const, path: layout.packageRoot, allowedRoot: path.dirname(layout.packageRoot),
+    identity: { owner: 'agent-workflows' as const, sourceId: 'catalog', pluginId: 'catalog/p1', plugin: 'p1',
+      sourceIdentity: binding.plugin.sourceIdentity, physicalKey: binding.physicalKey, platform: 'grok' as const, scope: 'project' as const,
+      artifactKey: path.basename(layout.packageRoot) },
+  };
+  const prep = preparePlatformLifecycle({
+    operation: 'ensure', binding, observation: beforeObs,
+    projections: [{ renderUnitId: layout.renderUnits[0]!.id, bundle, components: [{ id: 'skill:s1', nativeName: 's1', relativeOutputs: [] }], supplements: [], diagnostics: [] }],
+    expected: { components: [{ id: 'skill:s1', kind: 'skill', name: 's1' }], omitted: [], unmet: [], sources: {} },
+    evidence: { fingerprint: 'fp', layout, renderUnits: layout.renderUnits, ownership: [{ component: pkgComp, state: 'present', contentDigest: bundle.contentDigest, physicalKey: binding.physicalKey }], sharedReferences: 'none', nativeIdentity: layout.nativeIdentity, contentMatches: true },
+  });
+  expect(prep.status).toBe('ready');
+  if (prep.status !== 'ready') throw new Error('expected ready');
+  const services = createNativeLifecycleServices(ctx, prep.prepared.plan.evidence);
+  let mutationInvalidations = 0;
+  setAtomicConfigAfterRenameHookForTests(async (targetPath) => {
+    if (targetPath === cfgPath) await fs.writeFile(cfgPath, (await fs.readFile(cfgPath, 'utf8')) + '# external\n');
+  });
+  let receipt;
+  try {
+    receipt = await executePlatformLifecycle({
+      ...ctx, onMutation: () => { mutationInvalidations += 1; }, inspect: async () => beforeObs,
+      services: { ...services, verifyEvidence: async () => true, publishPackage: async () => ({ mutation: 'none', changed: false }),
+        writeContribution: async () => ({ mutation: 'none', changed: false }), removeOwned: async () => ({ mutation: 'none', changed: false }) },
+    }, prep.prepared);
+  } finally {
+    setAtomicConfigAfterRenameHookForTests(undefined);
+  }
+  expect(await fs.readFile(cfgPath, 'utf8')).toContain('[plugins]');
+  expect(receipt.effects[0]).toMatchObject({ status: 'failed', mutation: 'confirmed' });
+  expect(receipt.effects[0]?.diagnostics.map((d) => d.code)).toContain('permissionConfigurationConflict');
+  expect(receipt.reload).toBe('new-session');
+  expect(mutationInvalidations).toBeGreaterThan(0);
+
+  // Part 2: BOM-prefixed .grok/config.toml refreshes sidecar hostDigest cleanly.
+  const proj2 = path.join(testLayout.tmpDir, 'proj-bom');
+  await fs.ensureDir(path.join(proj2, '.grok'));
+  const canonProj2 = await fs.realpath(proj2);
+  const cfgPath2 = path.join(canonProj2, '.grok', 'config.toml');
+  await grantHostProjectTrust({ platform: 'grok', hostConfigRoot: grokHome, projectRoot: canonProj2, nowSeconds: () => 1234 });
+  await fs.writeFile(cfgPath2, '\uFEFF[permission]\nrules = [{ action = "deny", tool = "bash", pattern = "ls" }]\n');
+  const b2 = grokBinding(grokHome, 'p1', { kind: 'project', projectRoot: canonProj2 });
+  const layout2 = await getDeploymentLayout({ cwd: canonProj2, env }, b2);
+  b2.physicalKey = layout2.renderUnits[0]!.physicalKey;
+  const pk2 = await getInvocationPolicyPhysicalKey({ cwd: canonProj2, env }, b2, layout2);
+  const { locator: loc2 } = permissionComponent(b2, cfgPath2, pk2);
+  const prev2 = await previewPermissionBatch({ cwd: canonProj2, env }, loc2, claims, { [loc2.ownerKey]: claims });
+  await updateHostPermissions({ cwd: canonProj2, env }, loc2, { kind: 'grok-permissions', permissions: claims, effective: prev2.effective, reviewDigest: prev2.reviewDigest },
+    undefined, { owners: { [loc2.ownerKey]: claims }, reviewDigest: prev2.reviewDigest, effective: prev2.effective });
+  const scBefore = await readPermissionSidecar(env, 'grok', cfgPath2);
+  const services2 = createNativeLifecycleServices({ cwd: canonProj2, env }, { layout: layout2, ownership: [], sharedReferences: 'none', fingerprint: 'fp', nativeIdentity: layout2.nativeIdentity, contentMatches: false });
+  await services2.setActivation(b2, layout2.nativeIdentity, true);
+  const scAfter = await readPermissionSidecar(env, 'grok', cfgPath2);
+  expect(await fs.readFile(cfgPath2, 'utf8')).toContain('[plugins]');
+  expect(scAfter.state?.hostDigest).not.toBe(scBefore.state?.hostDigest);
+  // Direct refreshPermissionSidecarHostDigest sanity with BOM
+  const beforeBom = await fs.readFile(cfgPath2, 'utf8');
+  const updatedBom = beforeBom + '# trailing\n';
+  await fs.writeFile(cfgPath2, updatedBom);
+  const direct = await refreshPermissionSidecarHostDigest(env, 'grok', cfgPath2, beforeBom, updatedBom);
+  expect(direct.currentSidecarRaw).not.toBe(direct.previousSidecarRaw);
 });

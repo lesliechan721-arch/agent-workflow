@@ -194,16 +194,17 @@ it.each(['L0', 'L1', 'L2'] as const)('runs %s with translated preflight and live
     expect(executeLifecycle).not.toHaveBeenCalled();
     if (level === 'L1') {
       expect(screen.getByText('自定义内容')).toBeTruthy();
-      expect(screen.getByText('额外影响提示')).toBeTruthy();
-      expect(screen.getByText(/更改 Agent 命令权限/)).toBeTruthy();
-      const impact = within(dialog).getByRole('alert').textContent;
-      expect(impact).toContain('Demo Plugin');
-      expect(impact).not.toContain('origin/demo');
-      expect(screen.getByText(/raw message/).closest('details')?.open).toBe(false);
+      expect(within(dialog).queryByRole('alert')).toBeNull();
+      fireEvent.click(within(dialog).getByRole('button', { name: /查看详情/, expanded: false }));
+      expect(within(dialog).getByRole('tab', { name: /权限说明/, selected: true })).toBeTruthy();
+      const panel = within(dialog).getByRole('tabpanel').textContent;
+      expect(panel).toContain('更改 Agent 命令权限');
+      expect(panel).toContain('Demo Plugin');
+      expect(panel).not.toContain('origin/demo');
     }
     fireEvent.click(button);
   }
-  expect(await screen.findByText(/正在更新 origin\/demo.*Codex/)).toBeTruthy();
+  expect(await screen.findByText(/正在更新 Demo Plugin.*Codex/)).toBeTruthy();
   await act(async () => hold.resolve());
   expect(screen.getByRole('dialog')).toBe(dialog);
   expect(executeLifecycle).toHaveBeenCalledTimes(1);
@@ -244,23 +245,26 @@ it('folds shared updates below startup plugin selection without an alert', async
   const modal = within(await screen.findByRole('dialog', { name: '更新与异常提醒' }));
   const plugin = await modal.findByRole('checkbox', { name: /Demo Plugin/ });
   expect(modal.queryByRole('alert')).toBeNull();
-  const toggle = modal.getByRole('button', { name: /常规变更影响.*1/, expanded: false });
+  const toggle = modal.getByRole('button', { name: /查看详情.*1/, expanded: false });
   expect(plugin.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(modal.queryByText('替换共享文件')).toBeNull();
   fireEvent.click(toggle);
   expect(modal.getByText('替换共享文件')).toBeTruthy();
 });
 
-it('shows the plugin display name in startup preview effects', async () => {
+it('shows the plugin display name in startup preview effects inside the Permissions tab', async () => {
   const client = shell();
   client.getPlugins.mockResolvedValue(overview(true));
   client.checkSource.mockImplementation(async () => remote('a'));
   const previewLifecycle = async () => receipt({ confirmation: { required: true, provided: false, effects: [permissionEffect] } });
   render(<App initialToken="token" apiClient={{ ...client, previewLifecycle }} />);
   const dialog = await screen.findByRole('dialog', { name: '更新与异常提醒' });
-  const impact = within(dialog).getByRole('alert').textContent;
-  expect(impact).toContain('Demo Plugin');
-  expect(impact).not.toContain('origin/demo');
+  expect(within(dialog).queryByRole('alert')).toBeNull();
+  fireEvent.click(within(dialog).getByRole('button', { name: /查看详情/, expanded: false }));
+  expect(within(dialog).getByRole('tab', { name: /权限说明/, selected: true })).toBeTruthy();
+  const panel = within(dialog).getByRole('tabpanel').textContent;
+  expect(panel).toContain('Demo Plugin');
+  expect(panel).not.toContain('origin/demo');
 });
 
 it('shows plugin-only updates without syncing sources, previews selection and keeps the live dialog', async () => {
@@ -280,7 +284,7 @@ it('shows plugin-only updates without syncing sources, previews selection and ke
   expect((await screen.findByRole('button', { name: /升级所选插件/ }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(plugin);
   fireEvent.click(await screen.findByRole('button', { name: /升级所选插件/ }));
-  expect(await screen.findByText(/正在更新 origin\/demo.*Codex/)).toBeTruthy();
+  expect(await screen.findByText(/正在更新 Demo Plugin.*Codex/)).toBeTruthy();
   expect(apiClient.executeSourceMutation).not.toHaveBeenCalled();
   expect(execute.mock.calls[0]?.[0]).toEqual({ action: 'sync', context: 'project', projectRoot: '/demo', plugins: ['origin/demo'] });
   apiClient.getPlugins.mockResolvedValue(overview(false));
@@ -526,7 +530,7 @@ it('replaces the startup selection after partial execution and retries just the 
   const retry = await screen.findByRole('button', { name: '重试失败目标' });
   expect(screen.getByText(/Demo Plugin · Codex · 全局/)).toBeTruthy();
   expect(screen.queryByText(/Demo Plugin · Claude Code · 全局/)).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: /执行明细.*2/, expanded: false }));
+  fireEvent.click(screen.getByRole('button', { name: /查看详情.*2/, expanded: false }));
   expect(screen.getByText(/Demo Plugin · Claude Code · 全局/)).toBeTruthy();
   fireEvent.click(retry);
   await waitFor(() => expect(previewLifecycle).toHaveBeenLastCalledWith(expect.objectContaining({

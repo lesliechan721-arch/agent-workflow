@@ -107,8 +107,9 @@ async function qualifyCodexScopes(ctx, { status, ready, pluginId }) {
       });
       await ctx.check('codex-project-layer-refused-by-host', async () => {
         await configure(false, true, false);
-        return { ...await readPair(false, false), public: await status({ expected: { ...ready, activation: 'disabled',
-          scopeActivation: 'disabled', summary: 'action-required' } }) };
+        return { ...await readPair(false, false), public: await status({ expected: { ...ready, activation: 'blocked',
+          scopeActivation: 'disabled', summary: 'blocked', blockerCodes: ['codexProjectTrustDenied'] },
+          diagnostic: 'codexProjectTrustDenied' }) };
       });
     } else {
       await ctx.check('codex-user-native-disability', async () => {

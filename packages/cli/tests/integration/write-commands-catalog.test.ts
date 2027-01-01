@@ -420,7 +420,7 @@ describe('five namespaced write commands', () => {
     expect(await runPublic(['plugin', 'config', 'reset', 'team/demo', '--context', 'project', '--yes']))
       .toMatchObject({ exitCode: 0 });
     expect(await runPublic([
-      'plugin', 'install', 'team/demo', '--scope', 'project',
+      'plugin', 'install', 'team/demo', '--scope', 'project', '--yes',
     ])).toMatchObject({ exitCode: 0 });
     expect(await runPublic([
       'plugin', 'config', 'set', 'team/demo', 'mode', '--context', 'project', '--value-json', '"second"',

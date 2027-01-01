@@ -53,10 +53,12 @@ export async function sealPermissionBatches(targets: readonly DesiredTarget[], c
     const owners: PermissionBatchOwners = {};
     for (const ownerKey of extraRemovals) owners[ownerKey] = [];
     for (const entry of entries.sort((a, b) => a.locator.ownerKey.localeCompare(b.locator.ownerKey))) owners[entry.locator.ownerKey] = entry.claims;
+    const plannedGrant = entries.some(({ deployment, locator }) => locator.platform === 'grok' && Boolean(locator.projectRoot)
+      && deployment.plan.effects.some((effect) => effect.kind === 'trust-project'));
     for (const { target, deployment, locator, contribution, claims } of entries) {
       const { plan } = deployment;
       if (plan.evidence.permissionBatch && identityDigest(plan.evidence.permissionBatch.owners) === identityDigest(owners)) continue;
-      const preview = await previewPermissionBatch(context(target), locator, claims, owners);
+      const preview = await previewPermissionBatch(context(target), locator, claims, owners, { plannedGrant });
       if (only?.contribution && !preview.relatedProjects.length) continue;
       const evidence = structuredClone(plan.evidence);
       evidence.permissionBatch = { owners, reviewDigest: preview.reviewDigest, effective: preview.effective, restorations: preview.restorations,

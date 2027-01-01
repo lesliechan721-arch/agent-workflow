@@ -147,7 +147,7 @@ Windows 文件、ACL 和进程操作使用固定的版本化 JSON stdin/stdout �
 
 每个附加的 adapter/backend 使用独占、命名且私有的 Windows Job。helper 先以 suspended 状态创建 root，加入 Job，写入并验证私有 ready 文件，再恢复 root。root 正常退出、父进程退出或 helper 终止后清理全部后代；保留 root 退出码，containment 失败使用 250，父进程提前退出使用 251。helper 缺失或失败时不回退为仅按 PID/PPID 执行。
 
-Windows 原子文件发布对 rename 的 `EPERM`/`EACCES`/`EBUSY` 最多重试五次，总退避 620ms，复用同一份已保护临时文件。worker 能保存最终结果时，文件错误的 diagnostic 包含操作名及受限资源类别（`owner.json`/`snapshot.json`/`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md` 等），不包含绝对路径、动态文件名、原始错误正文或堆栈。
+Windows 原子文件发布对 rename 及队列/临时文件 unlink 的 `EPERM`/`EACCES`/`EBUSY` 最多重试五次，总退避 620ms，复用同一份已保护临时文件。worker 能保存最终结果时，文件错误的 diagnostic 包含操作名及受限资源类别（`owner.json`/`snapshot.json`/`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md` 等），不包含绝对路径、动态文件名、原始错误正文或堆栈。
 
 ## 升级与验证
 

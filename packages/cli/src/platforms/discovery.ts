@@ -62,6 +62,8 @@ export interface ReadContext {
   nativeQuerySession?: import('./inspection-query.js').NativeQuerySession;
   /** Explicit status observation may start a supported native app-server or private local server. */
   observeNative?: boolean;
+  /** Permit static read of an untrusted Grok project config only during ensure/reinstall planning that may grant trust. */
+  allowGrokUntrustedProjectConfigRead?: true;
   /** Isolated filesystem boundary for App discovery tests. */
   macApplicationsDirectories?: readonly string[];
   windowsApplicationsDirectories?: readonly string[];

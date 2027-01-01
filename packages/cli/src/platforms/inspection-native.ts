@@ -17,6 +17,7 @@ import type { DeploymentBinding, DeploymentConfigurationObservation, DeploymentO
 import type { DeploymentLayout } from './layout.js';
 import { inspectPiDeployment } from './inspection-pi.js';
 import { inspectGrokDeployment } from './inspection-grok.js';
+import { inspectHostProjectTrust, recordHostProjectTrustEvidence } from './host-trust.js';
 import { canonicalNamespaceRoot, getPhysicalKey, identityDigest } from './identity.js';
 import { queryNativeDeployment } from './inspection-query.js';
 import { assertSafeFileMutationPath } from '../utils/safe-fs.js';
@@ -341,9 +342,11 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
   }
   switch (binding.route) {
     case 'codex-marketplace': {
+      let codexHostRawText: string | null | undefined;
       await inspectConfiguration(ctx, binding, layout, result, async () => {
         const config = await readCodexConfigFile(path.join(layout.activationPath, 'config.toml'));
         const host = binding.scope.kind === 'user' ? config : await readCodexConfigFile(path.join(layout.physicalIdentity.namespaceRoot, 'config.toml'));
+        codexHostRawText = host.rawText;
         const marketplaces = [host.snapshot, config.snapshot].map((snapshot) => snapshot.marketplaces[layout.marketplaceName!]).filter((entry) => entry !== undefined);
         const canonical = (entry: CodexMarketplaceSnapshot): boolean => retirement
           ? entry.sourceType === 'local' && !entry.sourcePointsToManifest && pathMatches(entry.source, layout.marketplaceRoot!)
@@ -361,6 +364,17 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
         }
         return { activation: configuredActivation(config.snapshot.plugins[nativeId]?.enabled), marketplace };
       });
+      if (binding.scope.kind === 'project') {
+        const codexTrust = await inspectHostProjectTrust({
+          platform: 'codex',
+          hostConfigRoot: layout.physicalIdentity.namespaceRoot,
+          projectRoot: binding.scope.projectRoot,
+          osPlatform: ctx.platform,
+          ...(codexHostRawText !== undefined ? { codexRawTrustText: codexHostRawText } : {}),
+        });
+        result.hostProjectTrust = codexTrust.state;
+        recordHostProjectTrustEvidence(result, codexTrust);
+      }
       const product = selectNativeProduct(binding.consumers);
       if (!product || product.entry?.kind !== 'cli') {
         result.registration = 'unknown';
@@ -494,6 +508,16 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
         }
         return { activation: await copilotConfiguredActivation(settingsPath, nativeId) };
       });
+      if (binding.scope.kind === 'project') {
+        const copilotTrust = await inspectHostProjectTrust({
+          platform: 'copilot',
+          hostConfigRoot: layout.physicalIdentity.namespaceRoot,
+          projectRoot: binding.scope.projectRoot,
+          osPlatform: ctx.platform,
+        });
+        result.hostProjectTrust = copilotTrust.state;
+        recordHostProjectTrustEvidence(result, copilotTrust);
+      }
       // These inventories are independent. Finish both reads before returning,
       // including when one fails, so no native read outlives this inspection.
       const [marketplaceRead, pluginsRead] = await Promise.allSettled([

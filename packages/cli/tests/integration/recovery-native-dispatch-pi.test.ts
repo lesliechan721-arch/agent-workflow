@@ -361,7 +361,7 @@ describe('Directory and Pi native recovery', () => {
       const applied = await aw(...args, '--yes');
       expect(applied.exitCode, JSON.stringify(applied.value.diagnostics)).toBe(0);
       expect(applied.value.data).toMatchObject({ nodeResults: [{ postAssessment: { deployments: [{ registration: 'present',
-        platformObservation: { after: { piProjectTrust: 'trusted' } } }] } }] });
+        platformObservation: { after: { hostProjectTrust: 'trusted' } } }] } }] });
       expect(await fs.readJson(trustFile)).toEqual({ [project]: true });
       expect(await fs.readJson(settings)).toMatchObject({ packages: ['aw-packages/aw-local-guide'] });
       await fs.remove(settings);

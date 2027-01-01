@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClientError, contextRefToQuery, type ApiClient, type ProgressListener } from '../../api/apiClient.ts';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
 import { getMessages } from '../../i18n/messages.ts';
-import type { ActiveWorkContextRef, LifecycleRequest, OperationProgressFrame, UiLocale } from '../../types.ts';
+import type { ActiveWorkContextRef, LifecycleRequest, OperationProgressFrame, TargetAvailabilityEntry, UiLocale } from '../../types.ts';
 import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
 import { needsRepair, updateSummary, type Attention } from './attention.ts';
 import { canProceed, failedRequests, failureCount, lifecycleBatch, type Receipt } from './lifecyclePlan.ts';
-import { BlockedTargets, CleanupLinks, type ResolveIssue, TechnicalDetails } from './OperationFeedback.tsx';
+import { BlockedTargets, CleanupLinks, type ResolveIssue } from './OperationFeedback.tsx';
 import { CheckingBar, OperationProgressView, recordProgress } from './OperationProgressView.tsx';
 import ui from './OperationProgressModal.module.css';
 import styles from './StartupAttentionModal.module.css';
@@ -25,6 +25,7 @@ interface Props {
   apiClient: ApiClient;
   locale: UiLocale;
   activeContext: ActiveWorkContextRef;
+  enabledTargets?: readonly TargetAvailabilityEntry[];
   updates: SourceUpdate[];
   pluginDisplayNames: ReadonlyMap<string, string> | undefined;
   attention: Attention;
@@ -63,7 +64,7 @@ function version({ item, targetResults, commandEntry }: PluginSummaryView) {
 }
 
 export function StartupAttentionModal({
-  apiClient, locale, activeContext, updates, attention, pluginDisplayNames, automatic, onPresent, onActivated, onRefresh, onResolve, onClose, onBusyChange,
+  apiClient, locale, activeContext, enabledTargets, updates, attention, pluginDisplayNames, automatic, onPresent, onActivated, onRefresh, onResolve, onClose, onBusyChange,
 }: Props) {
   const m = getMessages(locale);
   function repairLabel({ worstSummary, commandEntry }: PluginSummaryView) {
@@ -235,7 +236,7 @@ export function StartupAttentionModal({
         : !done && hasAction && <button type="button" className="btn btn-primary" onClick={() => checkAgain()}>{m.outcomeRePreview}</button>}
     </>}>
     {checking && <CheckingBar locale={locale} />}
-    {phase.kind === 'running' && <OperationProgressView rows={phase.rows} locale={locale} />}
+    {phase.kind === 'running' && <OperationProgressView rows={phase.rows} locale={locale} pluginDisplayNames={displayNames} />}
     {done && <div className={ui.impact}>{phase.count ? m.upgradeDone.replace('{n}', String(phase.count)) : m.noUpgrade}</div>}
     {!busy && !done && <>
       <div className={ui.impact}>
@@ -259,7 +260,9 @@ export function StartupAttentionModal({
     </>}
     {!busy && <BlockedTargets result={outcome?.result ?? previewFeedback(previews)} locale={locale}
       pluginDisplayNames={displayNames} executed={!!outcome} onResolve={onResolve} apiClient={apiClient}
-      activeContext={activeContext} disclosed={sources ? ['changeSource'] : ['upgradePlugin', 'refreshTarget']}>
+      activeContext={activeContext} enabledTargets={enabledTargets}
+      disclosed={sources ? ['changeSource'] : ['upgradePlugin', 'refreshTarget']}
+      technicalValue={{ previews, receipts, error: phase.kind === 'error' ? phase : undefined }}>
       {!done && <>
         <div className={styles.changes}>
           {Array.from(available.groups).map(([main, children]) => {
@@ -287,6 +290,5 @@ export function StartupAttentionModal({
         <CleanupLinks items={available.cleanup} locale={locale} onResolve={onResolve} />
       </>}
     </BlockedTargets>}
-    {!busy && <TechnicalDetails locale={locale} value={{ previews, receipts, error: phase.kind === 'error' ? phase : undefined }} />}
   </ModalDialog>;
 }

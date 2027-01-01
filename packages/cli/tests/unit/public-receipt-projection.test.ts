@@ -408,4 +408,109 @@ describe('public domain result projection', () => {
     const resolved = projectReceipt('dev.catalog.publish.apply', { ...receipt, workspaceRoot: '/workspace', remote: 'publish' }, { yes: true });
     expect(resolved.nextActions).toEqual([expect.objectContaining({ argv: ['aw', 'dev', 'catalog', 'publish', 'apply', '--workspace-root', '/workspace', '--remote', 'publish', '--branch', 'catalog', '--expected-plan-digest', outcome.planDigest], requiresConfirmation: true })]);
   });
+
+  // Test Value Gate: target.{set,exclude,include} must unify execution (r.apply) and
+  // top-level preflight/blocked (no r.apply) receipts: preserve target.reasons and
+  // hostConfigInvalid detail.path, exclude explained summary receipt.errors, and
+  // avoid duplicate unscoped "user:" / "The affected inventory scope:" fallback actions.
+  it.each([
+    ['target.set', true], ['target.set', false],
+    ['target.exclude', true], ['target.exclude', false],
+    ['target.include', true], ['target.include', false],
+  ] as const)('projects %s receipt consistently with hasApply=%s', (command, hasApply) => {
+    const configPath = '/work/.codex/config.toml';
+    const hostConfigIssue = {
+      code: 'hostConfigInvalid',
+      message: 'The host configuration is invalid.',
+      subject: { target: 'codex', scope: 'project' as const },
+      detail: { reasonCode: 'hostConfigSyntaxInvalid', path: configPath, format: 'toml' as const, line: 4, column: 2 },
+    };
+    const foreignIssue = { code: 'foreignOutput', message: 'Foreign output present.' };
+    const reasonIssue = { code: 'platformInputDrift', message: 'Inputs changed and need sync.' };
+    const target: RecoveryTarget = {
+      pluginId: 'team/demo', agent: 'codex', scope: 'project', delivery: { kind: 'native', platform: 'codex' },
+      relation: 'root', execution: hasApply ? 'failed' : 'not-run', observation: 'verified',
+      blockers: [hostConfigIssue, foreignIssue],
+      reasons: [reasonIssue],
+      requiredBy: ['team/demo'],
+    };
+    const lifecycleReceipt: RecoveryReceipt = {
+      schemaVersion: 1, kind: 'aw-recovery', scope: 'user', command: hasApply ? 'sync' : command.replace('.', ':'),
+      ok: false, intent: { state: 'valid', roots: ['team/demo'] }, requestedRoots: ['team/demo'],
+      requestedTargets: [{ pluginId: 'team/demo', agent: 'codex', scope: 'project', delivery: { kind: 'native', platform: 'codex' } }],
+      selection: { agents: ['codex'], origin: 'preference', preferences: '' },
+      blockers: [],
+      // Roll-up summary errors duplicating located target blockers (unscoped) plus an independent global error.
+      errors: [
+        { code: 'hostConfigInvalid', message: 'Host config invalid summary.' },
+        { code: 'foreignOutput', message: 'Foreign output summary.' },
+        { code: 'sourceMissing', message: 'Catalog source missing.', subject: { sourceId: 'extra' } },
+      ],
+      targetResults: [target], remainingTargets: [{ pluginId: 'team/demo', agent: 'codex', scope: 'project', delivery: { kind: 'native', platform: 'codex' } }],
+      recoveryActions: [], declarationChanged: false, preferencesChanged: hasApply, configChanged: false, outputsMayHaveChanged: false,
+    };
+    const input = hasApply
+      ? { ...lifecycleReceipt, command: command.replace('.', ':'), policy: { schemaVersion: 2, targets: ['codex'], exclusions: [] }, apply: lifecycleReceipt }
+      : { ...lifecycleReceipt, dryRun: true, policy: { schemaVersion: 2, targets: ['codex'], exclusions: [] } };
+    const result = projectReceipt(command, input);
+    expect(result.status).toBe(hasApply ? 'partial' : 'blocked');
+    if (!hasApply) {
+      expect(result.data).toMatchObject({ dryRun: true, changes: { requirements: 'none', preferences: 'none', config: 'none', sources: 'none', outputs: 'none' } });
+    } else {
+      expect(result.data).toMatchObject({ preferencesChanged: true });
+    }
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'hostConfigInvalid', subject: { target: 'codex', scope: 'project' },
+      detail: expect.objectContaining({ path: configPath, format: 'toml', line: 4, column: 2 }),
+    }));
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'platformInputDrift', severity: 'warning',
+      subject: { pluginId: 'team/demo', target: 'codex', scope: 'project' },
+    }));
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'sourceMissing', subject: expect.objectContaining({ sourceId: 'extra' }),
+    }));
+    expect(result.nextActions).toContainEqual(expect.objectContaining({
+      kind: 'command', argv: ['aw', 'target', 'recover-config', 'codex', '--scope', 'project', '--apply'],
+    }));
+    expect(result.nextActions).toContainEqual(expect.objectContaining({
+      kind: 'manual', message: expect.stringContaining(`${configPath}:4:2`),
+    }));
+    expect(result.nextActions).toContainEqual(expect.objectContaining({
+      kind: 'manual', message: expect.stringContaining('team/demo / codex / project'),
+    }));
+    expect(result.nextActions).toContainEqual(expect.objectContaining({
+      kind: 'manual', message: expect.stringContaining('Catalog source extra'),
+    }));
+    // No duplicate unscoped fallback actions for explained target blockers.
+    for (const action of result.nextActions) {
+      if (action.kind === 'manual') {
+        expect(action.message).not.toMatch(/^(?:user:|The affected inventory scope:)/u);
+      }
+    }
+  });
+
+  it('retains summary receipt errors carrying unique detail.reasonCode not present on target blockers', async () => {
+    const { filterUnexplainedReceiptSummaryErrors } = await import('../../src/commands/public-lifecycle-result.js');
+    const receipt: RecoveryReceipt = {
+      schemaVersion: 1, kind: 'aw-recovery', scope: 'project', command: 'sync', ok: false,
+      intent: { state: 'valid', roots: ['team/b'] }, requestedRoots: ['team/b'], requestedTargets: [],
+      selection: { agents: ['generic'], origin: 'preference', preferences: '' },
+      blockers: [],
+      errors: [
+        { code: 'operationReviewStale', message: 'Catalog state invalid.', subject: { sourceId: 'team' }, detail: { reasonCode: 'catalogGenerationStateInvalid' } },
+        { code: 'operationReviewStale', message: 'Plain summary without detail.' },
+      ],
+      targetResults: [{
+        pluginId: 'team/b', agent: 'generic', scope: 'project', delivery: null,
+        execution: 'not-run', observation: 'unknown', requiredBy: ['team/b'],
+        blockers: [{ code: 'operationReviewStale', message: 'Review stale.' }],
+      }],
+      remainingTargets: [], recoveryActions: [],
+      declarationChanged: false, preferencesChanged: false, configChanged: false, outputsMayHaveChanged: false,
+    };
+    expect(filterUnexplainedReceiptSummaryErrors(receipt)).toEqual([
+      expect.objectContaining({ code: 'operationReviewStale', detail: { reasonCode: 'catalogGenerationStateInvalid' } }),
+    ]);
+  });
 });

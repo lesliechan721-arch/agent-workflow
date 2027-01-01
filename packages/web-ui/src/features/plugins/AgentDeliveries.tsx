@@ -4,9 +4,10 @@ import { PathPopover } from '../../components/PathPopover.tsx';
 import { Icon } from '../../components/Icons.tsx';
 import { humanizeDiagnostic } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
+import { AiHandoffCard } from '../lifecycle/AiHandoffCard.tsx';
 import { HostConfigRecoveryCard } from '../lifecycle/HostConfigRecoveryCard.js';
 import { hostConfigFiles } from '../../utils/hostConfig.js';
-import type { ActiveWorkContextRef, Diagnostic, PlatformTarget, UiLocale } from '../../types.ts';
+import type { ActiveWorkContextRef, Diagnostic, PlatformTarget, TargetAvailabilityEntry, UiLocale } from '../../types.ts';
 import type { Delivery, PluginSummaryView } from '../../utils/pluginStatus.ts';
 import type { PendingOperationSpec } from '../lifecycle/OperationProgressModal.tsx';
 import styles from './PluginWorkspacePage.module.css';
@@ -14,6 +15,7 @@ import styles from './PluginWorkspacePage.module.css';
 interface AgentProps {
   apiClient: ApiClient;
   activeContext: ActiveWorkContextRef;
+  enabledTargets?: readonly TargetAvailabilityEntry[];
   locale: UiLocale;
   summary: PluginSummaryView;
   diagnostics: readonly Diagnostic[];
@@ -28,10 +30,11 @@ export function deliveryVersion(row: Delivery, locale: UiLocale, fallback: strin
   return 'v' + row.installedVersion + (row.summary === 'update-available' && to && row.installedVersion !== to ? ' → v' + to : '');
 }
 
-function AgentRow({ row, target, diagnostics, apiClient, activeContext, locale, summary, onOperation }: AgentProps & {
+function AgentRow({ row, target, diagnostics, apiClient, activeContext, enabledTargets, locale, summary, onOperation }: AgentProps & {
   row: Delivery; target: PlatformTarget;
 }) {
   const [menu, setMenu] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menuId = useId();
@@ -66,6 +69,30 @@ function AgentRow({ row, target, diagnostics, apiClient, activeContext, locale, 
     : row.summary === 'not-installed' ? m.missingReason : row.blockerCodes.length
       ? humanizeDiagnostic({ code: row.blockerCodes[0] }, locale).description
       : needsRepair ? m.targetStatusBlockedGeneric : undefined;
+  const nonHostConfigCodes = row.blockerCodes.filter(c => c !== 'hostConfigInvalid');
+  const canAskAgent = needsRepair && !files.length
+    && (nonHostConfigCodes.length > 0 || row.summary === 'blocked' || row.summary === 'action-required' || row.summary === 'unconfirmed');
+  const handoffBlockers = canAskAgent
+    ? (nonHostConfigCodes.length > 0 ? nonHostConfigCodes : [row.summary === 'unconfirmed' ? 'deliveryStateUnconfirmed' : 'targetFailed'])
+      .map((code) => {
+        const matched = diagnostics.find((d) =>
+          d.code === code
+          && (!d.subject?.target || d.subject.target === target)
+          && (!d.subject?.pluginId || d.subject.pluginId === pluginId),
+        );
+        const humanized = humanizeDiagnostic(matched ?? { code }, locale);
+        return {
+          code,
+          reasonCode: matched?.detail?.reasonCode,
+          target,
+          scope: row.physicalScope,
+          pluginIds: [pluginId],
+          displayNames: [summary.displayName],
+          safePath: matched?.detail?.path ?? row.deliveryPath ?? undefined,
+          title: humanized.title,
+        };
+      })
+    : [];
 
   useEffect(() => {
     if (!menu) return;
@@ -124,6 +151,17 @@ function AgentRow({ row, target, diagnostics, apiClient, activeContext, locale, 
     </div>
     <div className={styles.deliveryActions}>
       {row.deliveryPath && <PathPopover locale={locale} items={[{ label: agent + ' · ' + place, path: row.deliveryPath }]} />}
+      {canAskAgent && (
+        <button
+          type="button"
+          className="btn btn-accent-soft"
+          aria-expanded={handoffOpen}
+          aria-label={agent + ' · ' + m.handoffAskAgent}
+          onClick={() => setHandoffOpen((prev) => !prev)}
+        >
+          {handoffOpen ? m.handoffHideAgent : m.handoffAskAgent}
+        </button>
+      )}
       {!files.length && <button type="button" aria-label={agent + ' · ' + action}
         className={'btn btn-' + button}
         onClick={() => excluded ? setExcluded('include') : sync(ready)}>{action}</button>}
@@ -148,6 +186,18 @@ function AgentRow({ row, target, diagnostics, apiClient, activeContext, locale, 
     </div>
     {files.map(file => <HostConfigRecoveryCard compact key={file.key} file={file} locale={locale}
       activeContext={activeContext} apiClient={apiClient} onOperation={onOperation} />)}
+    {canAskAgent && handoffOpen && (
+      <AiHandoffCard
+        locale={locale}
+        mode="unrecoverable"
+        context={activeContext !== 'user' ? 'project' : 'user'}
+        projectRoot={activeContext !== 'user' ? activeContext.projectRoot : null}
+        enabledTargets={enabledTargets}
+        blockers={handoffBlockers}
+        showBlockerSummary={false}
+        compact
+      />
+    )}
   </div>;
 }
 

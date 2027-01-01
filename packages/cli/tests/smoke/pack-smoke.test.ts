@@ -1115,11 +1115,11 @@ describe('pack smoke', () => {
     });
     const privateCacheFile = path.join(externalAuthoringEnv.CODEX_HOME, 'plugins', 'cache', 'foreign', 'keep.txt');
     await fs.outputFile(privateCacheFile, 'Keep private client content.\n');
-    const installNative = async () => {
+    const installNative = async (extraArgs: string[] = ['--yes']) => {
       let rawStdout = '';
       let rawStderr = '';
       const output = await execAw([
-        'plugin', 'install', `${developmentSourceId}/packed-build`, '--scope', 'project', '--yes', '--json',
+        'plugin', 'install', `${developmentSourceId}/packed-build`, '--scope', 'project', ...extraArgs, '--json',
       ], { cwd: standaloneWorkspace, env: externalAuthoringEnv, maxBuffer: 10 * 1024 * 1024,
         onStdout: (chunk) => { rawStdout += chunk; }, onStderr: (chunk) => { rawStderr += chunk; } }).then(
         (value) => ({ ...value, exitCode: 0 }),
@@ -1130,8 +1130,10 @@ describe('pack smoke', () => {
         },
       );
       const receipt = readCommandResult(output.stdout, 'plugin.install');
-      const nativeCalls = (await fs.readFile(externalAuthoringEnv.AW_PACK_NATIVE_CALL_LOG, 'utf8')).trim().split('\n')
-        .map((line) => JSON.parse(line));
+      const rawCalls = await fs.pathExists(externalAuthoringEnv.AW_PACK_NATIVE_CALL_LOG)
+        ? (await fs.readFile(externalAuthoringEnv.AW_PACK_NATIVE_CALL_LOG, 'utf8')).trim()
+        : '';
+      const nativeCalls = rawCalls ? rawCalls.split('\n').map((line) => JSON.parse(line)) : [];
       return { ...output, receipt, diagnostic: sanitizeTestDiagnostic(JSON.stringify({ receipt, nativeCalls }, null, 2), externalAuthoringEnv) };
     };
     const nativeStatePath = path.join(externalAuthoringEnv.CODEX_HOME, 'fake-plugin-state.json');
@@ -1139,14 +1141,41 @@ describe('pack smoke', () => {
       marketplaces: Record<string, string>;
       plugins: Record<string, { pluginName: string; marketplaceName: string; version: string; path: string }>;
     }> => await fs.pathExists(nativeStatePath) ? fs.readJson(nativeStatePath) : { marketplaces: {}, plugins: {} };
-    const projectInstallBeforeTrust = await installNative();
-    expect(projectInstallBeforeTrust.exitCode, projectInstallBeforeTrust.diagnostic).toBe(4);
-    expect(projectInstallBeforeTrust.receipt, projectInstallBeforeTrust.diagnostic).toMatchObject({
-      status: 'partial',
+    const projectInstallPreview = await installNative([]);
+    expect(projectInstallPreview.exitCode, projectInstallPreview.diagnostic).toBe(3);
+    expect(projectInstallPreview.receipt, projectInstallPreview.diagnostic).toMatchObject({
+      status: 'blocked',
+      data: {
+        schemaVersion: 3,
+        request: { scope: 'project', targets: ['codex'], targetOrigin: 'preference' },
+        confirmation: expect.objectContaining({
+          required: true,
+          provided: false,
+          effects: expect.arrayContaining([expect.objectContaining({
+            code: 'trustHostProject',
+            subject: { target: 'codex', scope: 'project' },
+          })]),
+        }),
+      },
+    });
+    await expect(fs.pathExists(path.join(externalAuthoringEnv.CODEX_HOME, 'config.toml'))).resolves.toBe(false);
+    await expect(fs.pathExists(path.join(standaloneWorkspace, '.codex', 'config.toml'))).resolves.toBe(false);
+    const projectInstallAutoTrust = await installNative();
+    expect(projectInstallAutoTrust.exitCode, projectInstallAutoTrust.diagnostic).toBe(0);
+    expect(projectInstallAutoTrust.receipt, projectInstallAutoTrust.diagnostic).toMatchObject({
+      status: 'success',
       data: {
         schemaVersion: 3,
         request: { scope: 'project', targets: ['codex'], targetOrigin: 'preference' },
         requirements: { state: 'valid', roots: [`${developmentSourceId}/packed-build`] },
+        confirmation: expect.objectContaining({
+          required: true,
+          provided: true,
+          effects: expect.arrayContaining([expect.objectContaining({
+            code: 'trustHostProject',
+            subject: { target: 'codex', scope: 'project' },
+          })]),
+        }),
         changes: { requirements: 'changed' },
         nodeResults: expect.arrayContaining([expect.objectContaining({
           pluginId: `${developmentSourceId}/packed-build`,
@@ -1155,27 +1184,28 @@ describe('pack smoke', () => {
         })]),
         rootResults: expect.arrayContaining([expect.objectContaining({
           pluginId: `${developmentSourceId}/packed-build`, target: 'codex', requirementScope: 'project',
-          summary: 'action-required', satisfaction: 'pending',
+          summary: 'ready', satisfaction: 'satisfied',
           own: expect.objectContaining({ alignment: expect.objectContaining({
-            outputHealth: 'intact', activationHealth: 'disabled',
+            outputHealth: 'intact', activationHealth: 'active',
           }) }),
         })]),
       },
     });
-    const codexBeforeTrust = projectInstallBeforeTrust.receipt.data.nodeResults.find((target: { target: string }) => target.target === 'codex');
-    const nativeBeforeTrust = await readNativeState();
-    const installedNativeEntry = Object.entries(nativeBeforeTrust.plugins);
-    expect(installedNativeEntry, projectInstallBeforeTrust.diagnostic).toHaveLength(1);
+    const codexAutoTrust = projectInstallAutoTrust.receipt.data.nodeResults.find((target: { target: string }) => target.target === 'codex');
+    const nativeAfterTrust = await readNativeState();
+    const installedNativeEntry = Object.entries(nativeAfterTrust.plugins);
+    expect(installedNativeEntry, projectInstallAutoTrust.diagnostic).toHaveLength(1);
     const [id, nativePlugin] = installedNativeEntry[0]!;
     const nativePluginId = id;
     const nativePackageRoot = nativePlugin.path;
     expect(id).toBe(`packed-build@${nativePlugin.marketplaceName}`);
     expect(nativePlugin.marketplaceName).toBe(`aw-${developmentSourceId}`);
-    expect(nativePackageRoot).toBe(path.join(nativeBeforeTrust.marketplaces[nativePlugin.marketplaceName]!, 'plugins', 'packed-build'));
-    expect(codexBeforeTrust, projectInstallBeforeTrust.diagnostic).toMatchObject({ execution: 'partial', deploymentReceipts: expect.arrayContaining([
+    expect(nativePackageRoot).toBe(path.join(nativeAfterTrust.marketplaces[nativePlugin.marketplaceName]!, 'plugins', 'packed-build'));
+    expect(codexAutoTrust, projectInstallAutoTrust.diagnostic).toMatchObject({ execution: 'applied', deploymentReceipts: expect.arrayContaining([
       expect.objectContaining({ after: expect.objectContaining({ package: 'present', registration: 'present', ownership: 'aw',
+        hostProjectTrust: 'trusted',
         configuration: expect.objectContaining({ scope: 'project', activation: 'enabled' }),
-        consumers: expect.arrayContaining([expect.objectContaining({ activation: 'disabled' })]) }) }),
+        consumers: expect.arrayContaining([expect.objectContaining({ activation: 'enabled' })]) }) }),
     ]) });
     expect(await fs.readJson(path.join(nativePackageRoot, '.agent-workflows-owner.json'))).toMatchObject({
       schemaVersion: 3, owner: 'agent-workflows', sourceId: developmentSourceId,
@@ -1188,16 +1218,13 @@ describe('pack smoke', () => {
       })]) },
     });
     expect(await fs.readJson(path.join(nativePackageRoot, '.codex-plugin', 'plugin.json'))).toMatchObject({ name: 'packed-build', version: '0.1.0' });
-    const projectConfigBeforeTrust = await fs.readFile(path.join(standaloneWorkspace, '.codex', 'config.toml'), 'utf8');
-    expect(projectConfigBeforeTrust).toContain(`[plugins.${JSON.stringify(id)}]`);
-    expect(projectConfigBeforeTrust).toContain('enabled = true');
+    const userCodexConfigAfterTrust = await fs.readFile(path.join(externalAuthoringEnv.CODEX_HOME, 'config.toml'), 'utf8');
+    expect(userCodexConfigAfterTrust).toContain(`[projects.${JSON.stringify(await fs.realpath(standaloneWorkspace))}]`);
+    expect(userCodexConfigAfterTrust).toContain('trust_level = "trusted"');
+    const projectConfigAfterTrust = await fs.readFile(path.join(standaloneWorkspace, '.codex', 'config.toml'), 'utf8');
+    expect(projectConfigAfterTrust).toContain(`[plugins.${JSON.stringify(id)}]`);
+    expect(projectConfigAfterTrust).toContain('enabled = true');
     const nativePackageFiles = await listFilesRecursively(nativePackageRoot);
-    await fs.appendFile(path.join(externalAuthoringEnv.CODEX_HOME, 'config.toml'), [
-      '',
-      `[projects.${JSON.stringify(await fs.realpath(standaloneWorkspace))}]`,
-      'trust_level = "trusted"',
-      '',
-    ].join('\n'));
     await execAw(['target', 'set', 'codex', 'claude', '--json'], {
       cwd: standaloneWorkspace, env: externalAuthoringEnv,
     });

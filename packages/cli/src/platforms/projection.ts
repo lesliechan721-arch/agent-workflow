@@ -366,7 +366,9 @@ async function policyContributions(ctx: StageContext, input: ProjectionInput, fi
     }
     const entry = input.binding.consumers[0]?.entry;
     const hostRoot = entry && entry.kind !== 'generic' ? entry.configRoot : undefined;
-    if (platform === 'grok' && input.binding.scope.kind === 'project'
+    const grokPlannedGrant = platform === 'grok' && input.binding.scope.kind === 'project'
+      && input.grokPlannedProjectTrust === true;
+    if (platform === 'grok' && input.binding.scope.kind === 'project' && !grokPlannedGrant
       && (input.grokScopeAuthorization === 'denied' || input.grokScopeAuthorization === 'unknown'
         || !await grokProjectPermissionsAuthorized(ctx, hostRoot ?? resolvePlatformConfigRoot('grok', ctx), input.binding.scope.projectRoot))) {
       diagnostics.push(...hostPermissionDiagnostics({ skipped: permissions.map((claim) => ({ ...claim, reasonCode: 'grok-project-trust-required' })),
@@ -380,7 +382,7 @@ async function policyContributions(ctx: StageContext, input: ProjectionInput, fi
         ownershipDegraded: false }, input.binding, platform === 'opencode' ? 'OPENCODE_CONFIG_DIR' : 'HOME'));
       return [];
     }
-    const preview = await previewHostPermissions(ctx, input.binding, destination, permissions);
+    const preview = await previewHostPermissions(ctx, input.binding, destination, permissions, { plannedGrant: grokPlannedGrant });
     diagnostics.push(...hostPermissionDiagnostics(preview, input.binding, destination));
     const kind = `${platform}-permissions`;
     const relative = kind + '.json';
