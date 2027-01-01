@@ -157,6 +157,7 @@ export function ConfigTopLevelFieldControl({
           value={value}
           error={validationErrors[fieldKey]}
           locale={locale}
+          hideDescription={hideTitleRow}
           onChange={onChange}
         />
       </div>

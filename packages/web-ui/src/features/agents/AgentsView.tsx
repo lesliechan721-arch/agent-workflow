@@ -189,7 +189,7 @@ export function AgentsView({
         {' · '}{availabilityLabel(pending.availability, locale)}</div>}
     </ModalDialog>
     <OperationProgressModal operation={operation} locale={locale} apiClient={apiClient}
-      pluginDisplayNames={pluginDisplayNames}
+      pluginDisplayNames={pluginDisplayNames} enabledTargets={targets}
       onClose={() => setOperation(null)} onExecutingChange={onBusyChange}
       onCompleted={async ({ result }) => {
         if (result.status === 'success' || result.status === 'partial') setDraft(undefined);

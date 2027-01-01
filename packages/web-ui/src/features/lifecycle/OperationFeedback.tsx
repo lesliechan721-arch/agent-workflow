@@ -1,21 +1,24 @@
 import { useState, type ReactElement, type ReactNode } from 'react';
-import type { ApiClient } from '../../api/apiClient.js';
-import { Icon } from '../../components/Icons.js';
-import { CopyButton } from '../../components/TechnicalDetails.js';
-import { humanizeDiagnostic, humanizeEffect } from '../../i18n/humanizeEffects.js';
-import { getMessages } from '../../i18n/messages.js';
-import type { ActiveWorkContextRef, ConfirmationEffect, Diagnostic, LifecycleRequest, PlatformTarget, UiLocale } from '../../types.js';
-import type { HostConfigFile } from '../../utils/hostConfig.js';
-import type { PluginSummaryView } from '../../utils/pluginStatus.js';
-import type { Receipt } from './lifecyclePlan.js';
+import type { ApiClient } from '../../api/apiClient.ts';
+import { Icon } from '../../components/Icons.tsx';
+import { humanizeDiagnostic, humanizeEffect } from '../../i18n/humanizeEffects.ts';
+import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
+import type {
+  ActiveWorkContextRef, ConfirmationEffect, Diagnostic, LifecycleRequest, PlatformTarget, TargetAvailabilityEntry, UiLocale,
+} from '../../types.ts';
+import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
+import { AiHandoffCard } from './AiHandoffCard.tsx';
+import type { Receipt } from './lifecyclePlan.ts';
 import {
   buildOperationAttentionModel, uniqueDiagnostics,
-  type GroupedConfirmationEffect, type OperationAttentionViewModel,
-} from './operationAttentionModel.js';
-import { DisclosureSection, OperationNodeResults, RootCauseBlockerList } from './OperationDisclosure.js';
+  type GroupedConfirmationEffect, type OperationAttentionViewModel, type ResolveIssue,
+} from './operationAttentionModel.ts';
+import { OperationDetailsDrawer } from './OperationDetailsDrawer.tsx';
+import { DisclosureSection, OperationNodeResults, RootCauseBlockerList } from './OperationDisclosure.tsx';
 import styles from './OperationProgressModal.module.css';
 
-export { TechnicalDetails } from '../../components/TechnicalDetails.js';
+export { TechnicalDetails } from '../../components/TechnicalDetails.tsx';
+export type { ResolveIssue };
 
 export function Diagnostics({ items, locale, collapsed }: {
   items: readonly Diagnostic[];
@@ -40,85 +43,275 @@ interface ReviewProps {
 
 const visibleRiskLimit = 3;
 
-function EffectSections({ model, locale, disclosed, pluginDisplayNames, children }: ReviewProps & {
-  model: OperationAttentionViewModel;
+function formatTrustSummaryLines(
+  trustEffects: readonly GroupedConfirmationEffect[],
+  locale: UiLocale,
+): string[] {
+  if (!trustEffects.length) return [];
+  const m = getMessages(locale);
+  const sep = locale === 'zh-CN' ? '、' : ', ';
+  const projectTargets: string[] = [];
+  const pluginTargets: string[] = [];
+  for (const { effect } of trustEffects) {
+    const rawTarget = effect.subject?.target as PlatformTarget | undefined;
+    const label = rawTarget && Object.hasOwn(TARGET_DISPLAY_NAMES, rawTarget)
+      ? TARGET_DISPLAY_NAMES[rawTarget][locale]
+      : undefined;
+    if (effect.code === 'trustHostProject') {
+      if (label && !projectTargets.includes(label)) projectTargets.push(label);
+    } else if (effect.code === 'trustHostPlugin') {
+      if (label && !pluginTargets.includes(label)) pluginTargets.push(label);
+    }
+  }
+  const lines: string[] = [];
+  if (projectTargets.length > 0) {
+    lines.push(m.autoTrustProjectSummary.replace('{targets}', projectTargets.join(sep)));
+  }
+  if (pluginTargets.length > 0) {
+    lines.push(m.autoTrustPluginSummary.replace('{targets}', pluginTargets.join(sep)));
+  }
+  if (!lines.length) {
+    for (const { effect } of trustEffects) {
+      lines.push(humanizeEffect(effect, locale).title);
+    }
+  }
+  return lines;
+}
+
+function AttentionLeadBlocks({
+  model,
+  locale,
+  disclosed,
+  pluginDisplayNames,
+}: ReviewProps & { model: OperationAttentionViewModel }) {
+  const m = getMessages(locale);
+  const { dangerEffects, noticeEffects, trustEffects } = model;
+  const [dangerExpanded, setDangerExpanded] = useState(false);
+  const [noticeExpanded, setNoticeExpanded] = useState(false);
+  const remainingDanger = dangerEffects.length - visibleRiskLimit;
+  const remainingNotices = noticeEffects.length - visibleRiskLimit;
+  const trustLines = formatTrustSummaryLines(trustEffects, locale);
+
+  function renderEffectCard({ effect, count, tier }: GroupedConfirmationEffect, i: number) {
+    const { title, description, context } = humanizeEffect(effect, locale, pluginDisplayNames);
+    const cls = tier === 'danger' ? styles.riskDanger : styles.riskNotice;
+    return (
+      <div className={cls} key={i}>
+        <div className={styles.effectHead}>
+          <span><strong>{title}</strong>{context && ` · ${context}`}</span>
+          {count > 1 && <span className={styles.effectCount}>{m.effectCount.replace('{n}', String(count))}</span>}
+        </div>
+        <div>{description}</div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {dangerEffects.length > 0 && (
+        <section className={styles.riskList} role="alert">
+          {disclosed && dangerEffects.some(e => e.additionalRisk) && <strong>{m.extraImpact}</strong>}
+          {dangerEffects.slice(0, visibleRiskLimit).map(renderEffectCard)}
+          {remainingDanger > 0 && (
+            <>
+              <button
+                type="button"
+                className={styles.moreRisks}
+                aria-expanded={dangerExpanded}
+                onClick={() => setDangerExpanded(!dangerExpanded)}
+              >
+                <Icon name={dangerExpanded ? 'chevronDown' : 'chevronRight'} size="sm" />
+                {dangerExpanded ? m.collapseHighRisk : m.moreHighRisk.replace('{n}', String(remainingDanger))}
+              </button>
+              {dangerExpanded && dangerEffects.slice(visibleRiskLimit).map(renderEffectCard)}
+            </>
+          )}
+        </section>
+      )}
+
+      {noticeEffects.length > 0 && (
+        <section className={styles.noticeList} aria-label={m.noticesHeading}>
+          {disclosed && noticeEffects.some(e => e.additionalRisk) && <strong>{m.extraImpact}</strong>}
+          {noticeEffects.slice(0, visibleRiskLimit).map(renderEffectCard)}
+          {remainingNotices > 0 && (
+            <>
+              <button
+                type="button"
+                className={styles.moreRisks}
+                aria-expanded={noticeExpanded}
+                onClick={() => setNoticeExpanded(!noticeExpanded)}
+              >
+                <Icon name={noticeExpanded ? 'chevronDown' : 'chevronRight'} size="sm" />
+                {noticeExpanded ? m.collapseNotices : m.moreNotices.replace('{n}', String(remainingNotices))}
+              </button>
+              {noticeExpanded && noticeEffects.slice(visibleRiskLimit).map(renderEffectCard)}
+            </>
+          )}
+        </section>
+      )}
+
+      {trustLines.length > 0 && (
+        <section className={styles.autoCard} aria-label={m.willRunAutomatically}>
+          <div className={styles.autoHead}>
+            <Icon name="shield" size="sm" />
+            <span>{m.willRunAutomatically}</span>
+          </div>
+          {trustLines.map((line, i) => (
+            <p className={styles.autoLine} key={i}>{line}</p>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
+export function EffectReview({ effects, children, ...props }: ReviewProps & {
+  effects: readonly ConfirmationEffect[];
   children?: ReactNode;
 }) {
-  const m = getMessages(locale);
-  const { highRiskEffects, routineEffects } = model;
-  const [expanded, setExpanded] = useState(false);
-  const remaining = highRiskEffects.length - visibleRiskLimit;
-  const routineCount = routineEffects.reduce((sum, item) => sum + item.count, 0);
-  function row({ effect, count, tier }: GroupedConfirmationEffect, i: number) {
-    const { title, description, context } = humanizeEffect(effect, locale, pluginDisplayNames);
-    const style = tier === 'routine' ? styles.effectItem : tier === 'danger' ? styles.riskDanger : styles.riskCaution;
-    return <div className={style} key={i}>
-      <div className={styles.effectHead}>
-        <span><strong>{title}</strong>{context && ` · ${context}`}</span>
-        {count > 1 && <span className={styles.effectCount}>{m.effectCount.replace('{n}', String(count))}</span>}
-      </div>
-      <div>{description}</div>
-    </div>;
-  }
-  return <>
-    {!!highRiskEffects.length && <section className={styles.riskList} role="alert">
-      {disclosed && highRiskEffects.some(e => e.additionalRisk) && <strong>{m.extraImpact}</strong>}
-      {highRiskEffects.slice(0, visibleRiskLimit).map(row)}
-      {remaining > 0 && <>
-        <button type="button" className={styles.moreRisks} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size="sm" />
-          {expanded ? m.collapseHighRisk : m.moreHighRisk.replace('{n}', String(remaining))}
-        </button>
-        {expanded && highRiskEffects.slice(visibleRiskLimit).map(row)}
-      </>}
-    </section>}
-    {children}
-    <DisclosureSection title={m.routineEffects} count={routineCount}>{routineEffects.map(row)}</DisclosureSection>
-  </>;
-}
-
-export function EffectReview({ effects, ...props }: ReviewProps & { effects: readonly ConfirmationEffect[]; children?: ReactNode }) {
+  const m = getMessages(props.locale);
   const model = buildOperationAttentionModel({
-    effects, locale: props.locale, disclosedEffects: props.disclosed,
-    pluginDisplayNames: props.pluginDisplayNames, hasResolveHandler: false,
+    effects,
+    locale: props.locale,
+    disclosedEffects: props.disclosed,
+    pluginDisplayNames: props.pluginDisplayNames,
+    hasResolveHandler: false,
   });
-  return <EffectSections {...props} model={model} />;
+  const routineCount = model.routineEffects.reduce((sum, item) => sum + item.count, 0);
+  const permCount = model.permissionDetails.reduce((sum, item) => sum + item.count, 0);
+
+  return (
+    <>
+      <AttentionLeadBlocks model={model} {...props} />
+      {children}
+      <DisclosureSection title={m.routineEffects} count={routineCount}>
+        {model.routineEffects.map(({ effect, count }, i) => {
+          const { title, description, context } = humanizeEffect(effect, props.locale, props.pluginDisplayNames);
+          return (
+            <div className={styles.effectItem} key={i}>
+              <div className={styles.effectHead}>
+                <span><strong>{title}</strong>{context && ` · ${context}`}</span>
+                {count > 1 && <span className={styles.effectCount}>{m.effectCount.replace('{n}', String(count))}</span>}
+              </div>
+              <div>{description}</div>
+            </div>
+          );
+        })}
+      </DisclosureSection>
+      <DisclosureSection title={m.tabPermissions} count={permCount}>
+        {model.permissionDetails.map((entry) => (
+          <div className={styles.effectItem} key={entry.id}>
+            <div className={styles.effectHead}>
+              <span><strong>{entry.title}</strong>{entry.context && ` · ${entry.context}`}</span>
+              {entry.count > 1 && <span className={styles.effectCount}>{m.effectCount.replace('{n}', String(entry.count))}</span>}
+            </div>
+            <div>{entry.description}</div>
+            {entry.rawLines.map((line, idx) => <p className={styles.note} key={idx}>{line}</p>)}
+          </div>
+        ))}
+      </DisclosureSection>
+    </>
+  );
 }
 
-export type ResolveIssue =
-  | (HostConfigFile & { pluginId?: string })
-  | { pluginId: string; target?: PlatformTarget | null; scope?: 'user' | 'project'; code?: string };
-
-export function BlockedTargets({ result, locale, onResolve, pluginDisplayNames, continuation, apiClient, activeContext,
-  disclosed, executed, children }: ReviewProps & {
+export function BlockedTargets({
+  result,
+  locale,
+  onResolve,
+  pluginDisplayNames,
+  continuation,
+  apiClient,
+  activeContext,
+  enabledTargets,
+  disclosed,
+  executed,
+  technicalValue,
+  children,
+}: ReviewProps & {
   result?: Receipt['result'];
   continuation?: LifecycleRequest;
   onResolve?: (issue: ResolveIssue) => void;
   apiClient?: ApiClient;
   activeContext?: ActiveWorkContextRef;
+  enabledTargets?: readonly TargetAvailabilityEntry[];
   executed?: boolean;
+  technicalValue?: unknown;
   children?: ReactNode;
 }) {
-  const m = getMessages(locale);
-  const model = buildOperationAttentionModel({ result, locale, continuation, hasResolveHandler: !!onResolve,
-    pluginDisplayNames, disclosedEffects: disclosed, effects: executed ? [] : undefined });
-  const { rootCauseBlockers, nodeSummary, secondaryDiagnostics, fallbackActions } = model;
-  return <>
-    <EffectSections model={model} locale={locale} disclosed={disclosed} pluginDisplayNames={pluginDisplayNames}>
-      <RootCauseBlockerList blockers={rootCauseBlockers} locale={locale} onResolve={onResolve}
-        apiClient={apiClient} activeContext={activeContext} />
-      {executed && <OperationNodeResults summary={nodeSummary} locale={locale} pluginDisplayNames={pluginDisplayNames} />}
+  const model = buildOperationAttentionModel({
+    result,
+    locale,
+    continuation,
+    hasResolveHandler: !!onResolve,
+    pluginDisplayNames,
+    disclosedEffects: disclosed,
+    effects: executed ? [] : undefined,
+  });
+  const {
+    hostConfigBlockers,
+    unrecoverableBlockers,
+    nodeSummary,
+    secondaryDiagnostics,
+    fallbackActions,
+    trustEffects,
+    routineEffects,
+    permissionDetails,
+  } = model;
+
+  const scope: 'user' | 'project' = activeContext && activeContext !== 'user' ? 'project' : 'user';
+  const projectRoot = activeContext && activeContext !== 'user' ? activeContext.projectRoot : null;
+
+  return (
+    <>
+      <AttentionLeadBlocks model={model} locale={locale} disclosed={disclosed} pluginDisplayNames={pluginDisplayNames} />
+      <RootCauseBlockerList
+        blockers={hostConfigBlockers}
+        locale={locale}
+        onResolve={onResolve}
+        apiClient={apiClient}
+        activeContext={activeContext}
+      />
+      {executed && nodeSummary && nodeSummary.failed.length > 0 && (
+        <OperationNodeResults
+          summary={nodeSummary}
+          locale={locale}
+          pluginDisplayNames={pluginDisplayNames}
+          failuresOnly
+        />
+      )}
       {children}
-    </EffectSections>
-    <Diagnostics collapsed items={secondaryDiagnostics} locale={locale} />
-    <DisclosureSection title={m.nextSteps} count={fallbackActions.length}>
-      {fallbackActions.map((action, i) => {
-        if (action.kind === 'manual') return <p key={i}>{action.message}</p>;
-        const command = action.argv.join(' ');
-        return <div key={i} className={styles.row}><code>{command}</code><CopyButton text={command} locale={locale} /></div>;
-      })}
-    </DisclosureSection>
-  </>;
+      {unrecoverableBlockers.length > 0 && (
+        <AiHandoffCard
+          locale={locale}
+          mode="unrecoverable"
+          scope={scope}
+          projectRoot={projectRoot}
+          enabledTargets={enabledTargets}
+          blockers={unrecoverableBlockers.map((b) => ({
+            code: b.code,
+            reasonCode: b.reasonCode,
+            target: b.target,
+            scope: b.scope,
+            pluginIds: b.affectedPluginIds,
+            displayNames: b.affectedDisplayNames,
+            safePath: b.safePath,
+            title: b.title,
+          }))}
+        />
+      )}
+      <OperationDetailsDrawer
+        locale={locale}
+        trustEffects={trustEffects}
+        routineEffects={routineEffects}
+        permissionDetails={permissionDetails}
+        secondaryDiagnostics={secondaryDiagnostics}
+        fallbackActions={fallbackActions}
+        nodeSummary={executed ? nodeSummary : undefined}
+        pluginDisplayNames={pluginDisplayNames}
+        technicalValue={technicalValue}
+      />
+    </>
+  );
 }
 
 export function CleanupLinks({ items, locale, onResolve }: {

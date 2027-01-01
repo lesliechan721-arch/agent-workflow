@@ -7,6 +7,9 @@ import { attentionSummary } from '../src/features/lifecycle/attention.js';
 import { GlobalDependencyGraph } from '../src/features/plugins/GlobalDependencyGraph.js';
 import styles from '../src/features/lifecycle/OperationProgressModal.module.css';
 import { buildOperationAttentionModel, classifyConfirmationEffect } from '../src/features/lifecycle/operationAttentionModel.js';
+import {
+  buildAiHandoffPrompt, HANDOFF_INVOCATION_PREFIX, selectDefaultHandoffAgent,
+} from '../src/features/lifecycle/aiHandoffPrompt.ts';
 import type { Receipt } from '../src/features/lifecycle/lifecyclePlan.js';
 import type { ConfirmationEffect, Diagnostic, LifecycleNodeResult, NextAction, PluginStatusData } from '../src/types.js';
 import { buildPluginSummaries } from '../src/utils/pluginStatus.js';
@@ -119,25 +122,28 @@ const blocked: Receipt['result'] = {
   schemaVersion: 2, command: 'plugin.sync', status: 'blocked', data: {}, diagnostics: [], nextActions: [],
 };
 
-it('groups six unavailable targets into one plugin action while keeping other plugins and codes separate', () => {
+it('groups blocked targets by root cause (code, target, scope, reasonCode) while preserving full affected plugin sets', () => {
   const code = 'pluginUnavailable';
-  const rows = (['user', 'project'] as const).flatMap(scope => (['codex', 'claude', 'generic'] as const)
+  const rows = (['user', 'project'] as const).flatMap(scope => (['codex', 'claude'] as const)
     .map(target => ({ pluginId: consumer, target, scope, blockerCode: code, recoveryHintKey: code })));
-  const model = buildOperationAttentionModel({ ...base, pluginDisplayNames: new Map([[consumer, 'Browser Use']]),
-    result: { ...blocked, data: { skippedBlockedTargets: [...rows, rows[0], { ...rows[0], pluginId: provider },
-      { ...rows[0], blockerCode: 'targetUnavailable' }] },
+  const model = buildOperationAttentionModel({ ...base, pluginDisplayNames: new Map([[consumer, 'Browser Use'], [provider, 'Provider']]),
+    result: { ...blocked, data: { skippedBlockedTargets: [
+      ...rows, rows[0],
+      { ...rows[0], pluginId: provider },
+      { ...rows[0], blockerCode: 'targetUnavailable' },
+    ] },
     diagnostics: rows.map(({ pluginId, target, scope }) => ({ code, severity: 'error', message: '', subject: { pluginId, target, scope } })) } });
-  expect(model.rootCauseBlockers).toHaveLength(3);
-  const [group, other, single] = model.rootCauseBlockers;
-  expect(group).toMatchObject({ title: 'Browser Use', affectedCount: 6 });
-  expect(new Set(group.affectedLabels).size).toBe(6);
-  expect(other.issue).toEqual({ pluginId: provider, code, target: 'codex', scope: 'user' });
-  expect(single.title).toBe('Browser Use · Codex · Global');
+  // 4 distinct (code, target, scope) for pluginUnavailable + 1 for targetUnavailable = 5 grouped root causes
+  expect(model.unrecoverableBlockers).toHaveLength(5);
+  const codexUser = model.unrecoverableBlockers.find(b => b.code === code && b.target === 'codex' && b.scope === 'user')!;
+  expect(codexUser.affectedPluginIds).toEqual([consumer, provider]);
+  expect(codexUser.affectedDisplayNames).toEqual(['Browser Use', 'Provider']);
+  expect(codexUser.affectedCount).toBe(2);
   expect(model.secondaryDiagnostics).toEqual([]);
   const onResolve = vi.fn();
-  render(createElement(RootCauseBlockerList, { locale: 'en', blockers: model.rootCauseBlockers, onResolve }));
-  fireEvent.click(screen.getByRole('button', { name: /^Browser Use · [^·]+$/ }));
-  expect(onResolve).toHaveBeenCalledWith({ pluginId: consumer, code });
+  render(createElement(RootCauseBlockerList, { locale: 'en', blockers: [codexUser], onResolve }));
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(`${codexUser.title} · `) }));
+  expect(onResolve).toHaveBeenCalledWith({ pluginId: consumer, target: 'codex', scope: 'user', code });
 });
 
 it('shows each fallback command and manual step once across receipts', () => {
@@ -162,11 +168,11 @@ it('merges four project targets blocked by one global Agent file without losing 
     nextActions: [manual, recover, other, sync] };
   const model = buildOperationAttentionModel({ ...base, result, pluginDisplayNames: new Map([[consumer, 'Consumer']]),
     continuation: { action: 'sync', context: 'project', projectRoot: '/project', targets: ['pi'], plugins: [consumer] } });
-  expect(model.rootCauseBlockers).toHaveLength(1);
-  expect(model.rootCauseBlockers[0]).toMatchObject({ kind: 'host-config', hostConfigFile: file,
-    affectedCount: 4, actionKind: 'recover-host-config', issue: file });
-  expect(model.rootCauseBlockers[0].affectedLabels).toHaveLength(4);
-  expect(model.rootCauseBlockers[0].affectedLabels.join(' ')).toContain('Consumer');
+  expect(model.hostConfigBlockers).toHaveLength(1);
+  expect(model.hostConfigBlockers[0]).toMatchObject({ kind: 'host-config', hostConfigFile: file,
+    affectedCount: 4, issue: { ...file, pluginId: consumer } });
+  expect(model.hostConfigBlockers[0].affectedLabels).toHaveLength(4);
+  expect(model.hostConfigBlockers[0].affectedLabels.join(' ')).toContain('Consumer');
   expect(model.secondaryDiagnostics).toEqual([]);
   expect(model.fallbackActions).toEqual([manual, other]);
   expect(buildOperationAttentionModel({ ...base, result, hasResolveHandler: false }).fallbackActions).toEqual(result.nextActions);
@@ -193,42 +199,45 @@ it('keeps separate files and bound dependency evidence, merging repeated root an
       skippedBlockedTargets: [{ ...subject, blockerCode: code, recoveryHintKey: code }],
     }, diagnostics: [project, cause, warning, { ...warning, message: 'repeat' }, another, elsewhere],
   } });
-  expect(model.rootCauseBlockers).toHaveLength(3);
-  expect(model.rootCauseBlockers.find(b => b.hostConfigFile?.scope === 'user')).toMatchObject({ affectedCount: 1, hostConfigFile: file });
-  expect(model.rootCauseBlockers.find(b => b.kind === 'target-blocker')).toMatchObject({ affectedCount: 1, issue: { ...subject, code } });
-  expect(model.secondaryDiagnostics).toEqual([warning, another, elsewhere]);
+  expect(model.hostConfigBlockers).toHaveLength(2);
+  expect(model.hostConfigBlockers.find(b => b.hostConfigFile?.scope === 'user')).toMatchObject({ affectedCount: 1, hostConfigFile: file });
+  expect(model.unrecoverableBlockers).toHaveLength(2);
+  expect(model.unrecoverableBlockers.find(b => b.scope === 'user')).toMatchObject({ affectedCount: 1, issue: { ...subject, code } });
+  expect(model.secondaryDiagnostics).toEqual([warning, another]);
 });
 
-it('classifies known effects and keeps unknown impacts and new codes visible even when disclosed', () => {
+it('classifies known effects into 5 tiers and keeps unknown impacts and new codes visible as notice even when disclosed', () => {
   const tiers = {
     danger: ['deletePluginConfig', 'configPurge', 'recoverHostConfig', 'removeCommandPackage',
       'deletePluginSource', 'deleteConfigProfile', 'publishRemote', 'overwriteCiWorkflow'],
-    caution: ['trustHostProject', 'changeHostPermissions', 'changeRelatedProjectPermissions',
-      'hostPermissionAdditionalImpact', 'futureCode', 'constructor'],
+    trust: ['trustHostProject', 'trustHostPlugin'],
+    permission: ['changeHostPermissions', 'changeRelatedProjectPermissions',
+      'hostPermissionAdditionalImpact', 'retainInactiveCommandRestriction',
+      'invocationPolicyNotApplied', 'hostPermissionRestored'],
+    notice: ['futureCode', 'constructor'],
     routine: ['replaceSharedOutput', 'changeCrossScopeProvider', 'upgradePlugin', 'upgradeCommandPackage',
       'changeCommandRoutes', 'changeCommandRuntimeConfig', 'reviewCommandPackage', 'changeNativeTools',
-      'replaceConfigProfile', 'pruneConfigProfile', 'updateCli', 'refreshTarget', 'writePluginConfig',
-      'retainInactiveCommandRestriction', 'invocationPolicyNotApplied', 'hostPermissionRestored'],
+      'replaceConfigProfile', 'pruneConfigProfile', 'updateCli', 'refreshTarget', 'writePluginConfig'],
   };
   for (const [tier, codes] of Object.entries(tiers)) {
     for (const code of codes) {
       expect(classifyConfirmationEffect({ code, impact: 'shared', message: '' }, [code]), code).toBe(tier);
       expect(classifyConfirmationEffect({ code, impact: 'unknown', message: '' }, [code]), code)
-        .toBe(tier === 'danger' ? 'danger' : 'caution');
+        .toBe(tier === 'danger' ? 'danger' : 'notice');
     }
   }
   for (const impact of ['selected-scope', 'shared', 'user-wide', 'unknown'] as const) {
     const source = { code: 'changeSource', impact, message: '' };
-    expect(classifyConfirmationEffect(source)).toBe('caution');
-    expect(classifyConfirmationEffect(source, ['changeSource'])).toBe(impact === 'unknown' ? 'caution' : 'routine');
+    expect(classifyConfirmationEffect(source)).toBe('notice');
+    expect(classifyConfirmationEffect(source, ['changeSource'])).toBe(impact === 'unknown' ? 'notice' : 'routine');
     expect(classifyConfirmationEffect({ ...source, code: 'removeOwnedOutput' })).toBe(
-      impact === 'unknown' ? 'caution' : impact === 'selected-scope' ? 'routine' : 'danger');
+      impact === 'unknown' ? 'notice' : impact === 'selected-scope' ? 'routine' : 'danger');
   }
 });
 
-it('prioritizes destructive changes stably and keeps identical descriptions in separate tiers', () => {
+it('separates danger, notice, trust, permission, and routine tiers cleanly', () => {
   const effects: ConfirmationEffect[] = [
-    { code: 'changeHostPermissions', message: '', impact: 'selected-scope' },
+    { code: 'changeHostPermissions', message: 'Allow git status', impact: 'selected-scope' },
     { code: 'replaceSharedOutput', message: '', impact: 'shared', actionLevel: 'update-shared-package' },
     { code: 'deletePluginConfig', message: '', impact: 'unknown' },
     { code: 'recoverHostConfig', message: '', impact: 'user-wide' },
@@ -238,39 +247,46 @@ it('prioritizes destructive changes stably and keeps identical descriptions in s
     { code: 'removeOwnedOutput', message: '', impact: 'user-wide' },
   ];
   const model = buildOperationAttentionModel({ ...base, effects, disclosedEffects: ['deletePluginConfig'] });
-  expect(model.highRiskEffects.map(item => item.effect)).toEqual([effects[2], effects[3], effects[7], effects[0], effects[6]]);
-  expect(model.highRiskEffects[0]).toMatchObject({ tier: 'danger', count: 2, additionalRisk: true });
+  expect(model.dangerEffects.map(item => item.effect)).toEqual([effects[2], effects[3], effects[7]]);
+  expect(model.dangerEffects[0]).toMatchObject({ tier: 'danger', count: 2, additionalRisk: true });
+  expect(model.noticeEffects.map(item => item.effect)).toEqual([effects[6]]);
+  expect(model.permissionDetails).toHaveLength(1);
+  expect(model.permissionDetails[0]!.rawLines).toEqual(['Allow git status']);
   expect(model.routineEffects.map(item => item.effect)).toEqual([effects[1], effects[4]]);
 });
 
-it('shows three color-coded risks before the content and toggles only the remaining risks', () => {
-  const effects: ConfirmationEffect[] = ['changeHostPermissions', 'trustHostProject', 'deletePluginConfig',
-    'publishRemote', 'changeRelatedProjectPermissions', 'refreshTarget'].map(code => ({ code, impact: 'shared', message: '' }));
+it('renders danger alerts and gentle notices separately without mislabeling notices or permissions as high-risk', () => {
+  const effects: ConfirmationEffect[] = [
+    'deletePluginConfig', 'publishRemote', 'deleteConfigProfile', 'overwriteCiWorkflow',
+    'changeHostPermissions', 'trustHostProject', 'unknownA', 'unknownB', 'unknownC', 'unknownD', 'refreshTarget',
+  ].map(code => ({ code, impact: 'shared', message: '' }));
   render(createElement(EffectReview, { locale: 'en', effects, pluginDisplayNames: undefined }, createElement('p', null, 'Main')));
   const alert = screen.getByRole('alert');
   expect(alert.compareDocumentPosition(screen.getByText('Main')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByText('Main').compareDocumentPosition(screen.getByRole('button', { name: /Routine changes/ }))
     & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(alert.querySelectorAll('.' + styles.riskDanger)).toHaveLength(2);
-  expect(alert.querySelectorAll('.' + styles.riskCaution)).toHaveLength(1);
-  expect(within(alert).getByText('Change Agent permissions').closest('.' + styles.riskCaution)).toBeTruthy();
-  expect(within(alert).getByText('Delete plugin settings').closest('.' + styles.riskDanger)).toBeTruthy();
-  const toggle = screen.getByRole('button', { name: '2 more high-risk impacts', expanded: false });
-  expect(screen.queryByText('Trust current project')).toBeNull();
-  fireEvent.click(toggle);
-  expect(toggle.getAttribute('aria-expanded')).toBe('true');
-  expect(screen.getByText('Trust current project')).toBeTruthy();
-  expect(screen.getByText('Change related project permissions')).toBeTruthy();
-  fireEvent.click(toggle);
-  expect(screen.queryByText('Trust current project')).toBeNull();
+  expect(alert.querySelectorAll('.' + styles.riskDanger)).toHaveLength(3);
+  expect(alert.querySelectorAll('.' + styles.riskNotice)).toHaveLength(0);
+  // Overflow on danger is 1 high-risk impact; notices are NOT mislabeled as high-risk
+  const dangerToggle = screen.getByRole('button', { name: '1 more high-risk impacts', expanded: false });
+  fireEvent.click(dangerToggle);
+  expect(dangerToggle.getAttribute('aria-expanded')).toBe('true');
+  expect(within(alert).getByText('Replace publishing workflow')).toBeTruthy();
+  // Permissions are hidden from L1 and placed in Permissions disclosure
+  expect(within(alert).queryByText('Change Agent permissions')).toBeNull();
+  expect(screen.getByRole('button', { name: /Permissions.*1/, expanded: false })).toBeTruthy();
+  // Trust is calmly shown in "Will run automatically"
+  expect(screen.getByRole('region', { name: 'Will run automatically' })).toBeTruthy();
 });
 
-it('checks undisclosed project trust on the receipt when there is no explicit effect list', () => {
+it('classifies project trust on the receipt into calm trustEffects rather than danger or notice', () => {
   const trust: ConfirmationEffect = { code: 'trustHostProject', impact: 'selected-scope',
     subject: { target: 'pi', scope: 'project' }, message: 'Trust project in Pi.' };
   const model = buildOperationAttentionModel({ ...base, result: { ...blocked,
     data: { confirmation: { required: true, provided: false, effects: [trust] } } } });
-  expect(model.highRiskEffects).toEqual([{ effect: trust, tier: 'caution', count: 1, additionalRisk: true }]);
+  expect(model.dangerEffects).toEqual([]);
+  expect(model.noticeEffects).toEqual([]);
+  expect(model.trustEffects).toEqual([{ effect: trust, tier: 'trust', count: 1, additionalRisk: false }]);
 });
 
 it('deduplicates repeated receipt effects and groups identical humanized effect rows with a count', () => {
@@ -298,8 +314,9 @@ it('deduplicates repeated receipt effects and groups identical humanized effect 
     ...base, effects: all, disclosedEffects: ['unknownA', 'refreshTarget'], pluginDisplayNames: displayNames,
   });
 
-  expect(model.highRiskEffects).toEqual([
-    { effect: disclosedAndUnknown[0], tier: 'caution', count: 2, additionalRisk: true },
+  expect(model.dangerEffects).toEqual([]);
+  expect(model.noticeEffects).toEqual([
+    { effect: disclosedAndUnknown[0], tier: 'notice', count: 2, additionalRisk: true },
   ]);
   expect(model.routineEffects).toEqual([
     { effect: routes[0], tier: 'routine', count: 9, additionalRisk: false },
@@ -350,12 +367,12 @@ it('keeps failed nodes visible and reveals all details only on request', () => {
 });
 
 it('routes recovery to the actual file and keeps it usable when opening the folder fails', async () => {
-  const { rootCauseBlockers } = buildOperationAttentionModel({ ...base, result: { ...blocked, diagnostics: [invalid],
+  const { hostConfigBlockers } = buildOperationAttentionModel({ ...base, result: { ...blocked, diagnostics: [invalid],
     data: { skippedBlockedTargets: [consumer, provider].map(pluginId =>
       ({ pluginId, target: 'pi', scope: 'project', blockerCode: file.code, recoveryHintKey: '' })) } } });
   const revealHostConfigFolder = vi.fn(async () => ({ opened: false, path: file.path }));
   const onResolve = vi.fn();
-  render(createElement(RootCauseBlockerList, { locale: 'en', blockers: rootCauseBlockers,
+  render(createElement(RootCauseBlockerList, { locale: 'en', blockers: hostConfigBlockers,
     apiClient: { revealHostConfigFolder }, activeContext: { kind: 'project', projectRoot: '/project' }, onResolve }));
   expect(screen.getByText(/Affected items.*2/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Open containing folder' }));
@@ -497,5 +514,215 @@ it('ignores non-blocking advisories, update drift and card-surfaced repair warni
   ] satisfies Diagnostic[]) {
     view.rerender(createElement(GridAttentionBar, { ...props, statusDiagnostics: [realIssue] }));
     expect(screen.getByRole('button', { name: /待处理异常.*1/ }), realIssue.code).toBeTruthy();
+  }
+});
+
+it('classifies confirmation effects into 5 tiers without mislabeling permissions/trust/unknown as high-risk', () => {
+  expect(classifyConfirmationEffect({ code: 'trustHostProject', impact: 'selected-scope', message: '' })).toBe('trust');
+  expect(classifyConfirmationEffect({ code: 'trustHostPlugin', impact: 'selected-scope', message: '' })).toBe('trust');
+  for (const code of [
+    'changeHostPermissions',
+    'hostPermissionAdditionalImpact',
+    'invocationPolicyNotApplied',
+    'hostPermissionRestored',
+    'retainInactiveCommandRestriction',
+    'changeRelatedProjectPermissions',
+  ]) {
+    expect(classifyConfirmationEffect({ code, impact: 'selected-scope', message: '' }), code).toBe('permission');
+    expect(classifyConfirmationEffect({ code, impact: 'shared', message: '' }), code).toBe('permission');
+    expect(classifyConfirmationEffect({ code, impact: 'unknown', message: '' }), code).toBe('notice');
+  }
+  expect(classifyConfirmationEffect({ code: 'futureUnknownCode', impact: 'shared', message: '' })).toBe('notice');
+  expect(classifyConfirmationEffect({ code: 'changeSource', impact: 'shared', message: '' })).toBe('notice');
+  expect(classifyConfirmationEffect({ code: 'changeSource', impact: 'shared', message: '' }, ['changeSource'])).toBe('routine');
+  expect(classifyConfirmationEffect({ code: 'removeOwnedOutput', impact: 'unknown', message: '' })).toBe('notice');
+  expect(classifyConfirmationEffect({ code: 'removeOwnedOutput', impact: 'selected-scope', message: '' })).toBe('routine');
+  expect(classifyConfirmationEffect({ code: 'removeOwnedOutput', impact: 'shared', message: '' })).toBe('danger');
+  expect(classifyConfirmationEffect({ code: 'deletePluginConfig', impact: 'unknown', message: '' })).toBe('danger');
+});
+
+it('preserves distinct permission effect messages and post-execution permission diagnostics in permissionDetails', () => {
+  const permEffects: ConfirmationEffect[] = [
+    {
+      code: 'changeHostPermissions', impact: 'selected-scope',
+      subject: { pluginId: consumer, target: 'grok', scope: 'project', field: 'permissions.web-feedback-read' },
+      message: 'Allow read-only web feedback commands (3 rules).',
+    },
+    {
+      code: 'changeHostPermissions', impact: 'selected-scope',
+      subject: { pluginId: consumer, target: 'grok', scope: 'project', field: 'permissions.web-feedback-control' },
+      message: 'Allow control web feedback commands (7 rules).',
+    },
+  ];
+  const precheckModel = buildOperationAttentionModel({
+    ...base,
+    effects: permEffects,
+    pluginDisplayNames: new Map([[consumer, 'Web Feedback']]),
+  });
+  expect(precheckModel.dangerEffects).toEqual([]);
+  expect(precheckModel.noticeEffects).toEqual([]);
+  expect(precheckModel.permissionDetails).toHaveLength(1);
+  expect(precheckModel.permissionDetails[0]!.context).not.toContain('permissions.');
+  expect(precheckModel.permissionDetails[0]!.rawLines).toEqual([
+    'Allow read-only web feedback commands (3 rules).',
+    'Allow control web feedback commands (7 rules).',
+  ]);
+
+  // Post-execution: effects: [] MUST still preserve permission diagnostics in permissionDetails
+  const postExecModel = buildOperationAttentionModel({
+    ...base,
+    effects: [],
+    pluginDisplayNames: new Map([[consumer, 'Web Feedback']]),
+    result: {
+      ...blocked,
+      status: 'success',
+      diagnostics: [
+        {
+          code: 'hostPermissionAdditionalImpact',
+          severity: 'warning',
+          message: 'Prefix rule "aw-wf" also matches subcommands.',
+          subject: { pluginId: consumer, target: 'grok', scope: 'project', field: 'permissions.web-feedback-read' },
+          detail: { reasonCode: 'grok-manual-restriction-preserved', path: '/project/.grok/config.toml' },
+        },
+        {
+          code: 'invocationPolicyNotApplied',
+          severity: 'warning',
+          message: 'Skipped allow rule on Pi.',
+          subject: { pluginId: consumer, target: 'pi', scope: 'user' },
+          detail: { reasonCode: 'delivery-unavailable' },
+        },
+      ],
+    },
+  });
+  expect(postExecModel.permissionDetails).toHaveLength(2);
+  expect(postExecModel.permissionDetails[0]!.source).toBe('diagnostic');
+  expect(postExecModel.permissionDetails[0]!.rawLines).toContain('Prefix rule "aw-wf" also matches subcommands.');
+  expect(postExecModel.permissionDetails[1]!.rawLines).toContain('Skipped allow rule on Pi.');
+});
+
+it('collects all root causes before collapsing: failed/partial nodes, multi-plugin raw diagnostics, and coexisting hostConfigInvalid', () => {
+  const names = new Map([
+    ['official/dev-workflow', '研发工作流'],
+    ['official/frontend-design', '前端设计'],
+    ['official/web-feedback', '网页批注'],
+  ]);
+  const model = buildOperationAttentionModel({
+    locale: 'zh-CN',
+    hasResolveHandler: true,
+    pluginDisplayNames: names,
+    result: {
+      ...blocked,
+      status: 'partial',
+      data: {
+        nodeResults: [
+          { pluginId: 'official/web-feedback', target: 'codex', scope: 'user', execution: 'failed' },
+          { pluginId: 'official/frontend-design', target: 'codex', scope: 'user', execution: 'partial' },
+        ],
+        skippedBlockedTargets: [
+          { pluginId: 'official/dev-workflow', target: 'grok', scope: 'project', blockerCode: 'grokProjectAuthorizationDenied', recoveryHintKey: '' },
+          { pluginId: 'official/frontend-design', target: 'grok', scope: 'project', blockerCode: 'grokProjectAuthorizationDenied', recoveryHintKey: '' },
+          { pluginId: 'official/web-feedback', target: 'grok', scope: 'project', blockerCode: 'grokProjectAuthorizationDenied', recoveryHintKey: '' },
+        ],
+      },
+      diagnostics: [
+        invalid,
+        { code: 'grokProjectAuthorizationDenied', severity: 'error', message: '', subject: { pluginId: 'official/dev-workflow', target: 'grok', scope: 'project' } },
+        { code: 'grokProjectAuthorizationDenied', severity: 'error', message: '', subject: { pluginId: 'official/frontend-design', target: 'grok', scope: 'project' } },
+        { code: 'grokProjectAuthorizationDenied', severity: 'error', message: '', subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'project' } },
+        { code: 'catalogSourceUnavailable', severity: 'error', message: 'Source unreachable' },
+      ],
+    },
+  });
+  expect(model.hostConfigBlockers).toHaveLength(1);
+  expect(model.hostConfigBlockers[0]!.hostConfigFile).toEqual(file);
+  const grokBlocker = model.unrecoverableBlockers.find(b => b.code === 'grokProjectAuthorizationDenied');
+  expect(grokBlocker).toBeDefined();
+  expect(grokBlocker!.affectedPluginIds).toEqual(['official/dev-workflow', 'official/frontend-design', 'official/web-feedback']);
+  expect(grokBlocker!.affectedDisplayNames).toEqual(['研发工作流', '前端设计', '网页批注']);
+  const failedCodex = model.unrecoverableBlockers.find(b => b.target === 'codex');
+  expect(failedCodex).toBeDefined();
+  expect(failedCodex!.affectedPluginIds).toEqual(['official/web-feedback', 'official/frontend-design']);
+  expect(model.unrecoverableBlockers.some(b => b.code === 'catalogSourceUnavailable')).toBe(true);
+});
+
+it('builds sanitized AI handoff prompts for all 7 Agents + generic with safety boundaries, 5-plugin cap, and credential stripping', () => {
+  // Default agent selection: picks first enabled & available concrete Agent, else falls back to generic
+  expect(selectDefaultHandoffAgent([
+    { id: 'codex', selected: false, availability: 'available' },
+    { id: 'claude', selected: true, availability: 'missing' },
+    { id: 'grok', selected: true, availability: 'available' },
+    { id: 'generic', selected: true, availability: 'notApplicable' },
+  ])).toBe('grok');
+  expect(selectDefaultHandoffAgent([
+    { id: 'codex', selected: true, availability: 'missing' },
+    { id: 'generic', selected: true, availability: 'notApplicable' },
+  ])).toBe('generic');
+  expect(selectDefaultHandoffAgent([])).toBe('generic');
+
+  // Verify exact 7 invocation prefixes + generic no prefix
+  const expectedPrefixes = {
+    codex: '$aw-help',
+    claude: '/aw-help:aw-help',
+    antigravity: '/aw-help:aw-help',
+    grok: '/aw-help',
+    pi: '/skill:aw-help',
+    copilot: '/aw-help:aw-help',
+    opencode: '@aw-help',
+    generic: null,
+  } as const;
+  expect(HANDOFF_INVOCATION_PREFIX).toEqual(expectedPrefixes);
+
+  const sevenPlugins = ['p/1', 'p/2', 'p/3', 'p/4', 'p/5', 'p/6', 'p/7'];
+  for (const [agent, prefix] of Object.entries(expectedPrefixes) as Array<[keyof typeof expectedPrefixes, string | null]>) {
+    for (const locale of ['zh-CN', 'en'] as const) {
+      const prompt = buildAiHandoffPrompt({
+        locale,
+        mode: 'unrecoverable',
+        agent,
+        scope: 'project',
+        projectRoot: '/repo/http://alice:supersecret@proxy.local?token=abc123',
+        blockers: [{
+          code: 'grokProjectAuthorizationDenied',
+          reasonCode: 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+          target: 'grok',
+          scope: 'project',
+          pluginIds: sevenPlugins,
+          displayNames: sevenPlugins,
+          safePath: '/repo/.grok/config.toml?api_key=sk-1234567890abcdef#token=sess999',
+        }],
+      });
+
+      if (prefix) {
+        expect(prompt.startsWith(prefix + '\n'), `${agent}:${locale}`).toBe(true);
+      } else {
+        expect(prompt.startsWith('/') || prompt.startsWith('$') || prompt.startsWith('@'), `generic:${locale}`).toBe(false);
+      }
+
+      // Mandatory safety boundaries present in EVERY mode including generic!
+      if (locale === 'zh-CN') {
+        expect(prompt, `${agent}:zh`).toMatch(/粘贴摘要.*起点/);
+        expect(prompt, `${agent}:zh`).toMatch(/只读.*aw CLI/);
+        expect(prompt, `${agent}:zh`).toMatch(/征得.*同意/);
+        expect(prompt, `${agent}:zh`).toContain('另有 2 个未列出');
+      } else {
+        expect(prompt, `${agent}:en`).toMatch(/starting point/i);
+        expect(prompt, `${agent}:en`).toMatch(/read-only aw CLI/i);
+        expect(prompt, `${agent}:en`).toMatch(/explicit approval/i);
+        expect(prompt, `${agent}:en`).toContain('+2 more');
+      }
+
+      // Cap at 5 pluginIds (p/6 and p/7 omitted)
+      expect(prompt).toContain('p/1');
+      expect(prompt).toContain('p/5');
+      expect(prompt).not.toContain('p/6');
+      expect(prompt).not.toContain('p/7');
+
+      // Defensive sanitization strips ALL credential patterns
+      expect(prompt).not.toContain('alice:supersecret');
+      expect(prompt).not.toContain('abc123');
+      expect(prompt).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+      expect(prompt).not.toContain('sk-1234567890abcdef');
+      expect(prompt).not.toContain('sess999');
+    }
   }
 });

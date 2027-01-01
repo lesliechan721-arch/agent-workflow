@@ -984,7 +984,7 @@ export function App({ apiClient: injectedClient, initialToken, onNavigate }: App
             />
           ) : activeNav === 'plugins' ? (
             <PluginsGridView
-              key={activeContextKey} activeContext={activeContext} apiClient={apiClient}
+              key={activeContextKey} activeContext={activeContext} enabledTargets={targets} apiClient={apiClient}
               locale={locale} project={activeProject?.label}
               checking={checking}
               onCheckUpdates={() => {
@@ -1058,7 +1058,7 @@ export function App({ apiClient: injectedClient, initialToken, onNavigate }: App
         </main>
       </div>
 
-      {syncOpen && <SyncAllModal pluginDisplayNames={pluginDisplayNames}
+      {syncOpen && <SyncAllModal pluginDisplayNames={pluginDisplayNames} enabledTargets={targets}
         onResolve={resolveIssue} onRefresh={refreshOperation} updates={updates ?? []} summaries={pluginSummaries} activeContext={activeContext} project={activeProject?.label}
         apiClient={apiClient} locale={locale} onClose={() => setSyncOpen(false)} onExecutingChange={handleOperationBusy}
         onCompleted={async () => { await loadPlugins(); }} />}
@@ -1079,7 +1079,7 @@ export function App({ apiClient: injectedClient, initialToken, onNavigate }: App
       {cliUpdate.open && <CliUpdateModal update={cliUpdate} version={bootstrap.cli.version} locale={locale} onAction={handleCliAction} />}
 
       {startupModalOpen && !cliUpdate.open && (
-        <StartupAttentionModal pluginDisplayNames={pluginDisplayNames}
+        <StartupAttentionModal pluginDisplayNames={pluginDisplayNames} enabledTargets={targets}
           key={activeContextKey} locale={locale} apiClient={apiClient} activeContext={activeContext}
           automatic={wizard === 'auto'} onPresent={handlePresentWizard} onResolve={resolveIssue}
           updates={updates ?? []} attention={attention} onBusyChange={handleOperationBusy}
@@ -1087,7 +1087,7 @@ export function App({ apiClient: injectedClient, initialToken, onNavigate }: App
       )}
 
       <OperationProgressModal
-        pluginDisplayNames={pluginDisplayNames}
+        pluginDisplayNames={pluginDisplayNames} enabledTargets={targets}
         operation={pendingOp} activeContext={activeContext} onResolve={resolveIssue} onRefresh={refreshOperation}
         onStart={pendingOp?.kind === 'source' || (pendingOp?.kind === 'lifecycle' && pendingOp.request.refresh) ? invalidate : undefined}
         locale={locale}

@@ -6,11 +6,12 @@ import { humanizeDiagnostic } from '../../i18n/humanizeEffects.ts';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type {
   ActiveWorkContextRef, ConfirmationEffect, HostConfigRecoverRequest, LifecycleRequest, OperationProgressFrame,
-  SourceMutationRequest, UiLocale,
+  SourceMutationRequest, TargetAvailabilityEntry, UiLocale,
 } from '../../types.ts';
+import { AiHandoffCard } from './AiHandoffCard.tsx';
 import { canProceed, failedRequests, failureCount, lifecycleBatch, recoverySyncRequest, type Receipt } from './lifecyclePlan.ts';
 import { CheckingBar, OperationProgressView, recordProgress } from './OperationProgressView.tsx';
-import { BlockedTargets, type ResolveIssue, EffectReview, TechnicalDetails } from './OperationFeedback.tsx';
+import { BlockedTargets, type ResolveIssue, EffectReview } from './OperationFeedback.tsx';
 import styles from './OperationProgressModal.module.css';
 
 export type PendingOperationSpec = {
@@ -38,6 +39,7 @@ interface OperationProps {
   locale: UiLocale;
   apiClient: ApiClient;
   activeContext?: ActiveWorkContextRef;
+  enabledTargets?: readonly TargetAvailabilityEntry[];
   onClose: () => void;
   onStart?: () => void;
   onCompleted: (receipt: Receipt) => Promise<void>;
@@ -95,22 +97,27 @@ export function OperationProgressDialog({
     {!progress && details}
     {progress && <section>
       {progressTitle && <h2>{progressTitle}</h2>}
-      <OperationProgressView rows={progress} locale={locale} />
+      <OperationProgressView rows={progress} locale={locale} pluginDisplayNames={pluginDisplayNames} />
     </section>}
   </ModalDialog>;
 }
 
 export function OperationProgressModal({
-  operation: initial, apiClient, activeContext, locale, onClose, onStart, onCompleted, onRetryTargets, onExecutingChange, onRefresh, onResolve, pluginDisplayNames,
+  operation: initial, apiClient, activeContext, enabledTargets, locale, onClose, onStart, onCompleted, onRetryTargets, onExecutingChange, onRefresh, onResolve, pluginDisplayNames,
 }: OperationProps): ReactElement | null {
   const m = getMessages(locale);
   const [targeted, setTargeted] = useState<{ initial: PendingOperationSpec; next: PendingOperationSpec }>();
   const operation = targeted && targeted.initial === initial ? targeted.next : initial;
   const [phase, setPhase] = useState<Phase>({ kind: 'previewing' });
   const [attempt, setAttempt] = useState(0);
+  const [showRepairHandoff, setShowRepairHandoff] = useState(false);
   const current = useRef<{ op: PendingOperationSpec; confirm?: () => void } | null>(null);
   const completed = useRef(onCompleted);
   completed.current = onCompleted;
+
+  useEffect(() => {
+    setShowRepairHandoff(false);
+  }, [operation]);
 
   useEffect(() => {
     if (!operation) return;
@@ -220,7 +227,8 @@ export function OperationProgressModal({
     const [request, ...additionalRequests] = retries;
     const next: PendingOperationSpec = {
       kind: 'lifecycle', title: m.outcomeRetryFailed, level: level === 'L2' ? 'L2' : 'L1',
-      summary: retries.map(r => r.plugins?.join(', ') + ' · ' + r.targets?.map(t => TARGET_DISPLAY_NAMES[t][locale]).join(', ')).join(' / '),
+      summary: retries.map(r => (r.plugins?.map(id => pluginDisplayNames?.get(id) ?? id).join(', ') ?? '')
+        + ' · ' + r.targets?.map(t => TARGET_DISPLAY_NAMES[t][locale]).join(', ')).join(' / '),
       request, additionalRequests, backupPath: backupPath ?? undefined,
     };
     if (onRetryTargets) onRetryTargets(next);
@@ -276,14 +284,48 @@ export function OperationProgressModal({
         {disconnected ? m.streamDisconnected : state.code === 'writeInProgress' ? m.errWriteInProgress
           : state.code === 'sessionShuttingDown' ? m.errShuttingDown : m.errRequestFailed}
       </p>}
-      {state.kind === 'error' && <TechnicalDetails locale={locale} value={{ code: state.code }} />}
       {blocked && <p role="alert">{m.confirmBlockedTitle}</p>}
-      <BlockedTargets result={receipt?.result} pluginDisplayNames={pluginDisplayNames} locale={locale}
-        onResolve={onResolve} apiClient={apiClient} activeContext={activeContext} continuation={continuation}
-        executed={state.kind === 'result'} disclosed={level === 'L1' ? operation.disclosedEffects ?? [] : undefined}>
+      <BlockedTargets key={state.kind} result={receipt?.result} pluginDisplayNames={pluginDisplayNames} locale={locale}
+        onResolve={onResolve} apiClient={apiClient} activeContext={activeContext} enabledTargets={enabledTargets}
+        continuation={continuation}
+        executed={state.kind === 'result'}
+        disclosed={level === 'L1' ? operation.disclosedEffects ?? [] : undefined}
+        technicalValue={receipt ?? (state.kind === 'error' ? { code: state.code } : undefined)}>
         {(state.kind === 'confirm' || state.kind === 'previewing') && operation.content}
+        {operation.kind === 'host-config' && state.kind === 'confirm' && !absent && (
+          <div className={styles.repairAlternative}>
+            <p className={styles.note}>{m.handoffRepairInsteadHint}</p>
+            <button
+              type="button"
+              className={styles.altToggle}
+              aria-expanded={showRepairHandoff}
+              onClick={() => setShowRepairHandoff((prev) => !prev)}
+            >
+              {showRepairHandoff ? m.handoffHideAgent : m.handoffAskAgent}
+            </button>
+            {showRepairHandoff && (
+              <AiHandoffCard
+                locale={locale}
+                mode="host-config-in-place-repair"
+                scope={operation.request.scope}
+                projectRoot={operation.request.context === 'project' ? operation.request.projectRoot : null}
+                enabledTargets={enabledTargets}
+                showBlockerSummary={false}
+                compact
+                blockers={[{
+                  code: 'hostConfigInvalid',
+                  reasonCode: parseError?.reasonCode,
+                  target: operation.request.target,
+                  scope: operation.request.scope,
+                  pluginIds: [],
+                  displayNames: [],
+                  safePath: recovery?.slotPath ?? operation.request.expectedPath,
+                }]}
+              />
+            )}
+          </div>
+        )}
       </BlockedTargets>
-      {receipt && <TechnicalDetails key={state.kind} locale={locale} value={receipt} />}
     </OperationProgressDialog>
   );
 }

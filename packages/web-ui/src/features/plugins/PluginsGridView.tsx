@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { ApiClient } from '../../api/apiClient.ts';
 import { Icon, iconForPlugin } from '../../components/Icons.tsx';
 import { formatOriginalLanguageNote, getMessages, shouldShowOriginalLanguageNote } from '../../i18n/messages.ts';
-import type { ActiveWorkContextRef, Diagnostic, UiLocale } from '../../types.ts';
+import type { ActiveWorkContextRef, Diagnostic, TargetAvailabilityEntry, UiLocale } from '../../types.ts';
 import { categories, type PluginSummaryView } from '../../utils/pluginStatus.ts';
 import { GridAttentionBar } from '../lifecycle/OperationDisclosure.js';
 import type { PendingOperationSpec } from '../lifecycle/OperationProgressModal.js';
@@ -14,6 +14,7 @@ interface GridProps {
   locale: UiLocale;
   apiClient: ApiClient;
   activeContext: ActiveWorkContextRef;
+  enabledTargets?: readonly TargetAvailabilityEntry[];
   project?: string;
   summaries: readonly PluginSummaryView[];
   loading: boolean;
@@ -53,7 +54,7 @@ type Choice = { label: string; match: (entry: PluginSummaryView) => boolean; dis
 type Dimension = 'status' | 'category' | 'location' | 'source';
 
 export function PluginsGridView({
-  locale, apiClient, activeContext, project, summaries, loading, loadError, hasNoTargets,
+  locale, apiClient, activeContext, enabledTargets, project, summaries, loading, loadError, hasNoTargets,
   statusUnreadable, statusDiagnostics = [], onRefreshStatus, onOpenDetail, onSyncAll, onOperation,
   onCheckUpdates, checking, updates, onGoAgents,
 }: GridProps) {
@@ -169,7 +170,7 @@ export function PluginsGridView({
     {updates}
     <GridAttentionBar summaries={summaries} locale={locale} statusDiagnostics={statusDiagnostics}
       statusUnreadable={statusUnreadable} loadError={loadError} onRefreshStatus={onRefreshStatus}
-      apiClient={apiClient} activeContext={activeContext} onOperation={onOperation}
+      apiClient={apiClient} activeContext={activeContext} enabledTargets={enabledTargets} onOperation={onOperation}
       onEnableAgents={hasNoTargets ? onGoAgents : undefined} />
     {loading && !summaries.length ? <PluginLoading locale={locale} /> : !summaries.length && (statusUnreadable || loadError)
       ? <div className="empty-state"><p className="empty-title">{m.emptyStatusUnknownTitle}</p><p className="empty-desc">{m.emptyStatusUnknownDesc}</p></div>

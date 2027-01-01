@@ -941,3 +941,81 @@ it('distinguishes Agent settings errors and the machine-wide reset risk in both 
     expect(violations).toEqual([]);
   }
 });
+
+it('never leaks subject.field in humanized effects, explains cross-host trustHostProject, and covers all 12 new codes', () => {
+  const violations: string[] = [];
+  for (const locale of LOCALES) {
+    // Zero internal subject.field leak
+    const perm = humanizeEffect({
+      code: 'hostPermissionAdditionalImpact',
+      impact: 'selected-scope',
+      message: 'RAW permission detail',
+      subject: {
+        pluginId: 'official/web-feedback',
+        target: 'grok',
+        scope: 'project',
+        field: 'permissions.web-feedback-read',
+      },
+    }, locale, new Map([['official/web-feedback', locale === 'zh-CN' ? '网页批注' : 'Web Feedback']]));
+    expect(perm.context).not.toContain('permissions.web-feedback-read');
+    expect(perm.context).not.toContain('permissions.');
+    expect(perm.context).toContain(locale === 'zh-CN' ? '网页批注' : 'Web Feedback');
+
+    // Cross-host trustHostProject (Codex, Copilot, Grok, plus Pi preserved)
+    const codex = humanizeEffect({
+      code: 'trustHostProject', impact: 'selected-scope', message: 'RAW',
+      subject: { target: 'codex', scope: 'project' },
+    }, locale);
+    const copilot = humanizeEffect({
+      code: 'trustHostProject', impact: 'selected-scope', message: 'RAW',
+      subject: { target: 'copilot', scope: 'project' },
+    }, locale);
+    const grok = humanizeEffect({
+      code: 'trustHostProject', impact: 'selected-scope', message: 'RAW',
+      subject: { target: 'grok', scope: 'project' },
+    }, locale);
+    const pi = humanizeEffect({
+      code: 'trustHostProject', impact: 'selected-scope', message: 'RAW',
+      subject: { target: 'pi', scope: 'project' },
+    }, locale);
+    expect(codex.description).toMatch(/Codex/);
+    expect(codex.description).not.toMatch(/Pi|trust\.json/);
+    expect(copilot.description).toMatch(/Copilot/);
+    expect(copilot.description).not.toMatch(/Pi|trust\.json/);
+    expect(grok.description).toMatch(/Grok/);
+    expect(grok.description).not.toMatch(/Pi|trust\.json/);
+    expect(pi.description).toMatch(/trust\.json/);
+    for (const entry of [codex, copilot, grok, pi]) {
+      auditStringEntry(`trustHostProject.${entry.context}`, locale, entry.title + ' ' + entry.description, violations);
+    }
+
+    // trustHostPlugin effect
+    const pluginTrust = humanizeEffect({
+      code: 'trustHostPlugin', impact: 'selected-scope', message: 'RAW',
+      subject: { pluginId: 'official/dev-workflow', target: 'grok', scope: 'user' },
+    }, locale, new Map([['official/dev-workflow', locale === 'zh-CN' ? '研发工作流' : 'Dev Workflow']]));
+    expect(pluginTrust.title).not.toBe(HUMANIZE_COPY_TABLES.effects.unknown[locale].title);
+    auditStringEntry('trustHostPlugin', locale, pluginTrust.title + ' ' + pluginTrust.description, violations);
+
+    // 11 new diagnostics
+    const unknownTitle = HUMANIZE_COPY_TABLES.diagnostics.unknown[locale].title;
+    for (const code of [
+      'codexProjectTrustDenied',
+      'nativeTrustRequired',
+      'nativeRegistrationMissing',
+      'deploymentPostcheckFailed',
+      'platformComponentsUnmet',
+      'nativeIdentityUnconfirmed',
+      'nativeObservationUnknown',
+      'grokNativeInstallRecovery',
+      'clientInstallEntryUnavailable',
+      'exclusiveOwnerEvidenceInvalid',
+      'operationPlanStale',
+    ] as const) {
+      const text = humanizeDiagnostic({ code }, locale);
+      expect(text.title, `${code}:${locale}`).not.toBe(unknownTitle);
+      auditStringEntry(code, locale, text.title + ' ' + text.description, violations);
+    }
+  }
+  expect(violations).toEqual([]);
+});
