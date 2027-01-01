@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,10 +10,12 @@ const require = createRequire(import.meta.url);
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const cliRoot = path.resolve(scriptDir, '..');
 
-async function loadPlatformTargets() {
+async function loadPlatformTargets(cwd) {
   try {
-    const manifest = await import('@lesliechan721/aw-plugin-core/manifest');
-    return Array.isArray(manifest.PLATFORM_TARGETS) ? manifest.PLATFORM_TARGETS : undefined;
+    const schemaPath = path.resolve(cwd, '..', 'plugin-core', 'schemas', 'plugin-manifest-v4.json');
+    const schema = JSON.parse(await readFile(schemaPath, 'utf8'));
+    const targets = schema?.properties?.platforms?.items?.enum;
+    return Array.isArray(targets) && targets.every((target) => typeof target === 'string') ? targets : undefined;
   } catch {
     return undefined;
   }
@@ -33,7 +36,7 @@ export async function runPluginTestCli(args, {
   stdout = (text) => process.stdout.write(`${text}\n`),
   stderr = (text) => process.stderr.write(`${text}\n`),
 } = {}) {
-  const resolvedPlatformTargets = platformTargets ?? await loadPlatformTargets();
+  const resolvedPlatformTargets = platformTargets ?? await loadPlatformTargets(cwd);
   try {
     const parsed = parsePluginTestArgs(args, { platformTargets: resolvedPlatformTargets });
     if (parsed.help) {
@@ -47,6 +50,7 @@ export async function runPluginTestCli(args, {
 
   const tscBin = require.resolve('typescript/bin/tsc');
   const steps = [
+    [path.resolve(cwd, '..', 'plugin-core', 'scripts', 'build.mjs')],
     [tscBin, '-p', path.resolve(cwd, '..', 'process-runtime', 'tsconfig.json')],
     [tscBin, '-p', 'tsconfig.json'],
     [path.join(cwd, 'scripts', 'copy-dev-guides.mjs')],

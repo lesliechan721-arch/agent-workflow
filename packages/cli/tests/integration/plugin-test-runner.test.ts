@@ -2046,20 +2046,65 @@ describe('plugin test native preparation', () => {
     expect(runStep).not.toHaveBeenCalled();
   });
 
-  it('forwards --all and named plugin arguments unchanged after compilation', async () => {
+  it('reads platform targets from the plugin-core source schema without requiring dist', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-test-schema-'));
+    tempDirs.push(tempRoot);
+    const cliDir = path.join(tempRoot, 'packages', 'cli');
+    await fs.ensureDir(cliDir);
+    await fs.outputJson(path.join(tempRoot, 'packages', 'plugin-core', 'schemas', 'plugin-manifest-v4.json'), {
+      properties: {
+        platforms: {
+          items: {
+            enum: ['codex', 'generic', 'future-target'],
+          },
+        },
+      },
+    });
+
+    const invalidOutput = captureOutput();
+    const invalidRunStep = vi.fn(() => 0);
+    expect(await runPluginTestCli(['demo-plugin', '--platform', 'unknown-target'], {
+      cwd: cliDir,
+      ...invalidOutput,
+      runStep: invalidRunStep,
+    })).toBe(1);
+    expect(invalidOutput.readStderr()).toContain('--platform must be one of: codex, generic, future-target, both.');
+    expect(invalidRunStep).not.toHaveBeenCalled();
+
+    const validSteps: string[][] = [];
+    const validOutput = captureOutput();
+    expect(await runPluginTestCli(['demo-plugin', '--platform', 'future-target'], {
+      cwd: cliDir,
+      ...validOutput,
+      runStep: (stepArgs: string[]) => { validSteps.push(stepArgs); return 0; },
+    })).toBe(0);
+    expect(validOutput.readStderr()).toBe('');
+    expect(validSteps.at(-1)?.slice(1)).toEqual(['demo-plugin', '--platform', 'future-target']);
+  });
+
+  it('builds plugin-core and process-runtime before CLI compilation, propagates step failures, and forwards arguments', async () => {
     const steps: string[][] = [];
     expect(await runPluginTestCli(['--all', '--progress', 'summary'], {
       runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
     })).toBe(0);
-    expect(steps).toHaveLength(6);
-    expect(steps[0]?.[0]).toContain('tsc');
-    expect(steps[0]?.[2]).toContain(path.join('process-runtime', 'tsconfig.json'));
+    expect(steps).toHaveLength(7);
+    expect(steps[0]?.[0]).toContain(path.join('plugin-core', 'scripts', 'build.mjs'));
     expect(steps[1]?.[0]).toContain('tsc');
-    expect(steps[2]?.[0]).toMatch(/copy-dev-guides\.mjs$/u);
-    expect(steps[3]?.[0]).toContain(path.join('native-runtime', 'scripts', 'embed.mjs'));
-    expect(steps[4]?.[0]).toContain(path.join('process-runtime', 'scripts', 'embed.mjs'));
-    expect(steps[5]?.[0]).toMatch(/test-plugin-scripts\.js$/u);
-    expect(steps[5]?.slice(1)).toEqual(['--all', '--progress', 'summary']);
+    expect(steps[1]?.[2]).toContain(path.join('process-runtime', 'tsconfig.json'));
+    expect(steps[2]?.[0]).toContain('tsc');
+    expect(steps[2]?.[2]).toBe('tsconfig.json');
+    expect(steps[3]?.[0]).toMatch(/copy-dev-guides\.mjs$/u);
+    expect(steps[4]?.[0]).toContain(path.join('native-runtime', 'scripts', 'embed.mjs'));
+    expect(steps[5]?.[0]).toContain(path.join('process-runtime', 'scripts', 'embed.mjs'));
+    expect(steps[6]?.[0]).toMatch(/test-plugin-scripts\.js$/u);
+    expect(steps[6]?.slice(1)).toEqual(['--all', '--progress', 'summary']);
+
+    const abortedSteps: string[][] = [];
+    expect(await runPluginTestCli(['--all'], {
+      runStep: (stepArgs: string[]) => { abortedSteps.push(stepArgs); return 2; },
+    })).toBe(2);
+    expect(abortedSteps).toHaveLength(1);
+    expect(abortedSteps[0]?.[0]).toContain(path.join('plugin-core', 'scripts', 'build.mjs'));
 
     const args = ['--', 'first', 'second', 'first', '--progress', 'summary'];
     expect(await runPluginTestCli(args, {

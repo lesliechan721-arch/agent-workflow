@@ -18,9 +18,43 @@ import { createRun, removeScratch, storeContext } from '../commands/scripts/runt
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 
 const platformUrl = pathToFileURL(path.join(guideRuntimeScripts(import.meta.url), 'runtime/platform.mjs')).href;
+async function stopChildHandle(child, closed) {
+  try { child.stdin?.destroy(); } catch {}
+  if (child.exitCode === null && child.signalCode === null) {
+    try { child.kill('SIGKILL'); } catch {}
+  }
+  await closed.catch(() => {});
+}
+
+function createCleanup() {
+  const operations = [];
+  return {
+    add(operation) {
+      operations.push(operation);
+    },
+    async run() {
+      let firstError;
+      for (const operation of operations.reverse()) {
+        try {
+          await operation();
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError) throw firstError;
+    },
+  };
+}
+
 async function temporary(t, beforeRemove = async () => {}) {
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-subagent-platform-'));
-  t.after(async () => { await beforeRemove(); await fs.rm(directory, { recursive: true, force: true }); });
+  t.after(async () => {
+    try {
+      await beforeRemove();
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
   return directory;
 }
 
@@ -156,16 +190,18 @@ test('native Windows package shim resolves a package junction, preserves argv, a
 // Test Value Gate: the native Job must preserve module-path values and absence
 // in the backend environment, without starting a PowerShell host.
 test('native Windows job preserves backend module paths and their absence', { skip: process.platform !== 'win32', timeout: 120000 }, async (t) => {
-  const directory = await temporary(t);
+  const cleanup = createCleanup();
+  const directory = await temporary(t, () => cleanup.run());
   await protectPrivatePath(directory, 'directory');
   const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !['psmodulepath', 'winpsmodulepath'].includes(name.toLowerCase())));
   for (const expected of [
     { PSModulePath: 'C:\\fixture modules 中文;C:\\other modules', WinPSModulePath: 'C:\\saved fixture modules' },
     {},
   ]) {
-    const code = 'process.stdin.once("data",()=>{process.stdout.write(JSON.stringify({PSModulePath:process.env.PSModulePath,WinPSModulePath:process.env.WinPSModulePath}));process.exit(0)});';
+    const code = 'setTimeout(()=>process.exit(0),30000).unref();process.stdin.once("data",()=>{process.stdout.write(JSON.stringify({PSModulePath:process.env.PSModulePath,WinPSModulePath:process.env.WinPSModulePath}));process.exit(0)});';
     const child = await safeSpawn(process.execPath, ['-e', code], { cwd: directory, resourceDirectory: directory, env: { ...base, ...expected, AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex') }, stdio: ['pipe', 'pipe', 'pipe'] });
     const closed = once(child, 'close');
+    cleanup.add(() => stopChildHandle(child, closed));
     let stdout = '', stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
     child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
@@ -272,17 +308,23 @@ test('native Windows isolated home uses its prepared tool for platform and Job A
 // Test Value Gate: a persisted PID requires its original start identity.
 // Cleanup of one native scope must preserve an unrelated sibling.
 test('native ownership and tree stop preserve an unrelated sibling', { timeout: 40000 }, async (t) => {
-  const cleanup = [];
-  const directory = await temporary(t, async () => { for (const operation of cleanup.reverse()) await operation(); });
+  const cleanup = createCleanup();
+  const directory = await temporary(t, () => cleanup.run());
   const token = randomBytes(24).toString('hex');
   const environment = { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token };
   const siblingToken = randomBytes(24).toString('hex');
   const sibling = await safeSpawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { cwd: directory, env: { ...environment, AW_SUBAGENT_PROCESS_TOKEN: siblingToken }, stdio: 'ignore' });
   const siblingClosed = once(sibling, 'close');
-  cleanup.push(async () => { await stopOwnedTree(sibling.pid, [sibling.processIdentity].filter(Boolean), siblingToken); await siblingClosed; });
+  cleanup.add(async () => {
+    await stopOwnedTree(sibling.pid, [sibling.processIdentity].filter(Boolean), siblingToken).catch(() => {});
+    await stopChildHandle(sibling, siblingClosed);
+  });
   const root = await safeSpawn(process.execPath, ['-e', "const {spawn}=require('node:child_process');const child=spawn(process.execPath,['-e','setTimeout(() => {}, 20000)'],{stdio:'ignore',env:process.env});process.stdout.write(JSON.stringify({pid:child.pid})+'\\n');setTimeout(() => {},20000)"], { cwd: directory, env: environment, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'ignore'] });
   const rootClosed = once(root, 'close');
-  cleanup.push(async () => { await stopOwnedTree(root.pid, [root.processIdentity].filter(Boolean), token); await rootClosed; });
+  cleanup.add(async () => {
+    await stopOwnedTree(root.pid, [root.processIdentity].filter(Boolean), token).catch(() => {});
+    await stopChildHandle(root, rootClosed);
+  });
   let line = '';
   const spawned = new Promise((resolve) => root.stdout.on('data', (chunk) => { line += chunk; if (line.includes('\n')) resolve(JSON.parse(line.trim())); }));
   const descendant = await spawned;
@@ -308,20 +350,22 @@ test('native ownership and tree stop preserve an unrelated sibling', { timeout: 
 // Test Value Gate: neither a short-lived middle process nor the original root
 // need survive until the next sample. Native scope emptiness must prove cleanup.
 test('native scope stops an orphan after its middle process and root have exited', { timeout: 120000 }, async (t) => {
-  const directory = await temporary(t);
+  const cleanup = createCleanup();
+  const directory = await temporary(t, () => cleanup.run());
   await protectPrivatePath(directory, 'directory');
   const pidFile = path.join(directory, 'orphan.json');
   const token = randomBytes(24).toString('hex');
   const middle = `const {spawn}=require('node:child_process'); const child=spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{stdio:'ignore',env:process.env}); require('node:fs').writeFileSync(${JSON.stringify(pidFile)},JSON.stringify({pid:child.pid})); child.unref();`;
-  const rootCode = `process.stdin.once('data',()=>{const child=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(middle)}],{stdio:'ignore',env:process.env});child.once('exit',()=>process.exit(0));});`;
+  const rootCode = `setTimeout(()=>process.exit(0),30000).unref();process.stdin.once('data',()=>{const child=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(middle)}],{stdio:'ignore',env:process.env});child.once('exit',()=>process.exit(0));});`;
   const root = await safeSpawn(process.execPath, ['-e', rootCode], { cwd: directory, resourceDirectory: directory, env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token }, detached: process.platform !== 'win32', stdio: ['pipe', 'ignore', 'pipe'] });
   const closed = once(root, 'close');
+  cleanup.add(() => stopChildHandle(root, closed));
   const identity = await root.identityReady;
   assert.ok(identity?.scope);
   root.stdin.end('go\n');
   assert.deepEqual(await closed, [0, null]);
   const orphan = JSON.parse(await fs.readFile(pidFile, 'utf8'));
-  t.after(async () => { try { process.kill(orphan.pid, 'SIGKILL'); } catch {} });
+  cleanup.add(() => { try { process.kill(orphan.pid, 'SIGKILL'); } catch {} });
   const result = await stopOwnedTree(root.pid, [identity], token);
   assert.equal(result.stopped, true);
   const table = await processTable();
@@ -331,13 +375,16 @@ test('native scope stops an orphan after its middle process and root have exited
 // Test Value Gate: a caller's shared group has no private scope. Missing
 // ancestry samples must yield unconfirmed cleanup and must preserve siblings.
 test('POSIX shared group never claims complete stop from an empty sampled tree', { skip: process.platform === 'win32', timeout: 40000 }, async (t) => {
-  const directory = await temporary(t);
+  const cleanup = createCleanup();
+  const directory = await temporary(t, () => cleanup.run());
   const token = randomBytes(24).toString('hex');
   const env = { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token };
   const sibling = await safeSpawn(process.execPath, ['-e', 'setTimeout(()=>{},20000)'], { cwd: directory, env, stdio: 'ignore' });
+  const siblingClosed = once(sibling, 'close');
+  cleanup.add(() => stopChildHandle(sibling, siblingClosed));
   const root = await safeSpawn(process.execPath, ['-e', 'setTimeout(()=>{},20000)'], { cwd: directory, env, stdio: 'ignore' });
-  const rootClosed = once(root, 'close'), siblingClosed = once(sibling, 'close');
-  t.after(async () => { root.kill('SIGKILL'); sibling.kill('SIGKILL'); await Promise.all([rootClosed, siblingClosed]); });
+  const rootClosed = once(root, 'close');
+  cleanup.add(() => stopChildHandle(root, rootClosed));
   const identity = await root.identityReady;
   const siblingIdentity = await sibling.identityReady;
   assert.equal(identity.scope, undefined);
@@ -349,7 +396,8 @@ test('POSIX shared group never claims complete stop from an empty sampled tree',
 // Test Value Gate: the worker remains alive while an attached backend exits.
 // Native observers must not become task members and block scratch cleanup.
 test('POSIX stopped backend is confirmed while its private-group caller stays alive', { skip: process.platform === 'win32', timeout: 40000 }, async (t) => {
-  const directory = await temporary(t);
+  const cleanup = createCleanup();
+  const directory = await temporary(t, () => cleanup.run());
   const processesUrl = new URL('./processes.mjs', platformUrl).href;
   const code = `
     import { once } from 'node:events';
@@ -374,6 +422,7 @@ test('POSIX stopped backend is confirmed while its private-group caller stays al
   `;
   const child = await safeSpawn(process.execPath, ['--input-type=module', '-e', code], { cwd: directory, env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex') }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = once(child, 'close');
+  cleanup.add(() => stopChildHandle(child, closed));
   let stdout = '', stderr = '';
   child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
   child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
@@ -388,7 +437,8 @@ test('POSIX stopped backend is confirmed while its private-group caller stays al
 // observeTree must prune exited non-root entries while retaining root scope,
 // and stopOwnedTree must finish promptly without per-PID ps storms on dead PIDs.
 test('observeTree prunes exited descendants and stopOwnedTree ignores stale dead history', { timeout: 40000 }, async (t) => {
-  const directory = await temporary(t);
+  const cleanup = createCleanup();
+  const directory = await temporary(t, () => cleanup.run());
   await protectPrivatePath(directory, 'directory');
   const token = randomBytes(24).toString('hex');
   const env = { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token };
@@ -411,12 +461,14 @@ test('observeTree prunes exited descendants and stopOwnedTree ignores stale dead
     cwd: directory, resourceDirectory: directory, env, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'ignore'],
   });
   const rootClosed = once(root, 'close');
+  cleanup.add(async () => {
+    if (root.processIdentity) {
+      await stopOwnedTree(root.pid, [root.processIdentity], token).catch(() => {});
+    }
+    await stopChildHandle(root, rootClosed);
+  });
   const rootIdentity = await root.identityReady;
   assert.ok(rootIdentity?.scope);
-  t.after(async () => {
-    await stopOwnedTree(root.pid, [rootIdentity], token).catch(() => {});
-    await rootClosed;
-  });
   let buffer = '';
   const nextMessage = () => new Promise((resolve) => {
     const onData = (chunk) => {
@@ -527,10 +579,11 @@ test('native Windows process identities preserve CIM and full tick precision', {
   assert.equal(await windowsNativeOperation('processStart', { pid: process.pid }), reference.full);
   assert.equal((await processIdentity(process.pid)).started, reference.cim);
   assert.equal((await processTable([process.pid])).find((row) => row.pid === process.pid).started, reference.cim);
-  const directory = await temporary(t);
+  const cleanup = createCleanup();
+  const directory = await temporary(t, () => cleanup.run());
   const child = await safeSpawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { cwd: directory, env: {}, stdio: 'ignore' });
   const closed = once(child, 'close');
-  t.after(async () => { child.kill(); await closed; });
+  cleanup.add(() => stopChildHandle(child, closed));
   const identity = await processIdentity(child.pid);
   const owner = await currentUserIdentity();
   assert.equal(await windowsNativeOperation('processStop', { pid: child.pid, started: (BigInt(identity.started) + 10n).toString(), sid: owner.sid }), false);
@@ -652,7 +705,8 @@ test('native Windows Job rejects name collisions and occupied ready paths before
 // Test Value Gate: a scopeless known root entry with the same (pid, started)
 // must not drop launch.identity.scope when stopping same-pgid survivors after root exit.
 test('stopOwnedTree retains launched root scope even when known contains a scopeless root entry', { skip: process.platform === 'win32', timeout: 20000 }, async (t) => {
-  const directory = await temporary(t);
+  const cleanup = createCleanup();
+  const directory = await temporary(t, () => cleanup.run());
   const token = randomBytes(24).toString('hex');
   const gcFile = path.join(directory, 'grandchild.pid');
   const gcTmpFile = `${gcFile}.tmp`;
@@ -673,22 +727,81 @@ test('stopOwnedTree retains launched root scope even when known contains a scope
     }, 10);
   `], { cwd: directory, detached: true, stdio: 'ignore', env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token } });
   const exited = once(root, 'close');
-  t.after(async () => {
+  cleanup.add(async () => {
     await fs.writeFile(releaseFile, '').catch(() => {});
-    if (root.exitCode === null && root.signalCode === null) { try { process.kill(root.pid, 'SIGKILL'); } catch {} }
+    await stopChildHandle(root, exited);
   });
   const rootId = await root.identityReady;
   assert.ok(rootId?.scope);
   while (!await fs.access(gcFile).then(() => true, () => false)) await new Promise((resolve) => setTimeout(resolve, 20));
   const gcPid = Number((await fs.readFile(gcFile, 'utf8')).trim());
   assert.ok(Number.isSafeInteger(gcPid) && gcPid > 0);
-  t.after(() => { try { process.kill(gcPid, 'SIGKILL'); } catch {} });
+  cleanup.add(() => { try { process.kill(gcPid, 'SIGKILL'); } catch {} });
   await fs.writeFile(releaseFile, '');
   await exited;
   const scopeless = [{ pid: rootId.pid, ppid: rootId.ppid, pgid: rootId.pgid, started: rootId.started }];
   const stopped = await stopOwnedTree(rootId.pid, scopeless, token);
   assert.equal(stopped.stopped, true);
   assert.throws(() => process.kill(gcPid, 0), { code: 'ESRCH' });
+});
+
+// Test Value Gate: process observation failures (e.g. sandbox EPERM on /bin/ps)
+// must still surface the original error and terminate direct child handles
+// before removing scratch directories, even if another cleanup callback throws.
+test('cleanup terminates stdin-waiting child handles before scratch removal when /bin/ps fails', { skip: process.platform === 'win32', timeout: 15000 }, async () => {
+  const { EventEmitter } = await import('node:events');
+  const original = childProcess.spawn;
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-subagent-platform-cleanup-'));
+  const events = [];
+  const cleanup = createCleanup();
+  childProcess.spawn = (command, args, options) => {
+    if (command === '/bin/ps') {
+      const fake = new EventEmitter();
+      fake.stdout = new EventEmitter();
+      fake.stderr = new EventEmitter();
+      fake.kill = () => {};
+      process.nextTick(() => {
+        fake.emit('error', Object.assign(new Error('spawn /bin/ps EPERM'), { code: 'EPERM' }));
+        fake.emit('close', null, null);
+      });
+      return fake;
+    }
+    return original.call(childProcess, command, args, options);
+  };
+  let root;
+  try {
+    syncBuiltinESMExports();
+    root = await safeSpawn(process.execPath, ['-e', "process.stdin.once('data', () => process.exit(0));"], {
+      cwd: directory,
+      detached: true,
+      env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex') },
+      stdio: ['pipe', 'ignore', 'pipe'],
+    });
+    const closed = once(root, 'close');
+    cleanup.add(async () => {
+      await stopChildHandle(root, closed);
+      events.push('child-closed');
+    });
+    cleanup.add(async () => {
+      throw new Error('simulated earlier cleanup failure');
+    });
+    await assert.rejects(root.identityReady, { code: 'processObservationFailed' });
+    const startedAt = performance.now();
+    await assert.rejects(cleanup.run(), /simulated earlier cleanup failure/);
+    assert.ok(performance.now() - startedAt < 3000, 'Expected immediate handle-based child exit');
+    assert.ok(root.exitCode !== null || root.signalCode !== null);
+    assert.throws(() => process.kill(root.pid, 0), { code: 'ESRCH' });
+    await fs.rm(directory, { recursive: true, force: true });
+    events.push('dir-removed');
+    assert.deepEqual(events, ['child-closed', 'dir-removed']);
+  } finally {
+    childProcess.spawn = original;
+    syncBuiltinESMExports();
+    if (root && root.exitCode === null && root.signalCode === null) {
+      try { root.kill('SIGKILL'); } catch {}
+    }
+    await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
+  }
 });
 
 test('package aliases stay out of child_process spawn options', async () => {
