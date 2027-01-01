@@ -1,5 +1,51 @@
 import fs from 'node:fs/promises';
 
+export async function confirmOwnedTreesStopped(records, observeTable) {
+  if (!Array.isArray(records)) return false;
+  const identities = [];
+  for (const meta of records) {
+    if (meta?.localTreeStopped !== true || !Array.isArray(meta.processes)) return false;
+    for (const identity of [meta.worker, ...meta.processes]) {
+      if (!Number.isSafeInteger(identity?.pid) || identity.pid <= 0 || identity.pid > 0xffffffff ||
+          typeof identity.started !== 'string' || !/^\d{1,20}$/.test(identity.started)) return false;
+      identities.push(identity);
+    }
+  }
+  if (identities.length === 0) return true;
+  const requiredPids = [...new Set(identities.map(({ pid }) => pid))];
+  const table = await observeTable(requiredPids);
+  return identities.every(({ pid, started }) => !table.some((row) => row.pid === pid && row.started === started));
+}
+
+const resultStates = new Set(['starting', 'running', 'closing', 'completed', 'failed', 'cancelled', 'unknown', 'unavailable']);
+const fileCodes = new Set(['ENOENT', 'EPERM', 'EACCES', 'EBUSY', 'EISDIR', 'unavailable']);
+const validRuntimeCode = (code) => typeof code === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/u.test(code);
+
+export function qualificationFailureDetails(error) {
+  const result = {};
+  const details = error?.details;
+  if (details && typeof details === 'object' && !Array.isArray(details)) {
+    if (Number.isSafeInteger(details.exitCode) || details.exitCode === null) result.exitCode = details.exitCode;
+    if (resultStates.has(details.state)) result.state = details.state;
+    if (validRuntimeCode(details.runtimeCode)) result.runtimeCode = details.runtimeCode;
+    if (typeof details.textMatches === 'boolean') result.textMatches = details.textMatches;
+    if (typeof details.exported === 'boolean') result.exported = details.exported;
+    if (Number.isSafeInteger(details.bytes)) result.bytes = details.bytes;
+    if (fileCodes.has(details.fileCode)) result.fileCode = details.fileCode;
+  }
+  const failure = error?.nativeFailure;
+  if (failure && typeof failure === 'object' && !Array.isArray(failure)) {
+    const nativeFailure = {};
+    for (const key of ['operation', 'reason', 'detail']) {
+      const value = failure[key];
+      if (typeof value === 'string' && /^[a-z][A-Za-z0-9]{1,31}$/u.test(value)) nativeFailure[key] = value;
+    }
+    if (Number.isSafeInteger(failure.exitCode)) nativeFailure.exitCode = failure.exitCode;
+    if (Object.keys(nativeFailure).length) result.nativeFailure = nativeFailure;
+  }
+  return result;
+}
+
 export function receipt(response) {
   try { return JSON.parse(response.stdout); }
   catch { return {}; }
@@ -10,8 +56,8 @@ function resultDetails(response, data) {
   const code = data.error?.code ?? data.code;
   return {
     exitCode: Number.isSafeInteger(response.exit) ? response.exit : null,
-    state: ['starting', 'running', 'closing', 'completed', 'failed', 'cancelled', 'unknown'].includes(state) ? state : 'unavailable',
-    runtimeCode: /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(code ?? '') ? code : 'unavailable',
+    state: resultStates.has(state) ? state : 'unavailable',
+    runtimeCode: validRuntimeCode(code) ? code : 'unavailable',
   };
 }
 
@@ -37,7 +83,7 @@ export async function checkQualificationExport(response, outputFile, expectedTex
   try { text = await fs.readFile(outputFile, 'utf8'); }
   catch (error) {
     resultFailure('resultExportReadFailed', { ...details,
-      fileCode: ['ENOENT', 'EPERM', 'EACCES', 'EBUSY', 'EISDIR'].includes(error.code) ? error.code : 'unavailable' });
+      fileCode: fileCodes.has(error.code) ? error.code : 'unavailable' });
   }
   if (text !== expectedText) resultFailure('resultExportTextMismatch', details);
   return { ...details, textMatches: true };

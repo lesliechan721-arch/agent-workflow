@@ -138,7 +138,9 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 - **release native evidence**：只等待 `native-windows-job` 成功；下载本次的 `windows-job-qualified`，使用 `readCandidate` 与 `assertWindowsJobCandidateEvidence` 校验候选、可复现报告及真实 Windows x64、arm64 资格证据，不重新 build。
 - 自动 Beta 必须等待上述两项、原生候选工作流与其余普通 CI 检查全部成功。
 
-`windows-job.yml` 在 Linux candidate job 中构建固定工具链候选及可复现报告，并另行构建 `process-runtime`、`plugin-core`、`agent-skill-eval` dist 和 `agent-subagent` 的命令运行时。后者通过独立 `windows-job-qualification-runtime` 制品交给两架构资格 runner；它们检出候选的精确源码 SHA、保留 `pnpm install --frozen-lockfile`、固定 Go 版本校验和 `go test ./...`，无需再执行全量 `pnpm build`。arm64 通过 `npm_config_store_dir` 将 pnpm store 固定在 Runner 临时目录、可卸载 VHD 之外，使 `setup-node` 缓存恢复、跨卷依赖安装与卸载后的缓存保存共用同一 store；x64 保持默认 store。`windows-job-qualified` 只合并原 `windows-job-candidate` 和两架构资格报告，辅助运行时绝不进入正式发布制品。
+`windows-job.yml` 在 Linux candidate job 中构建固定工具链候选及可复现报告，并另行构建 `process-runtime`、`plugin-core`、`agent-skill-eval` dist 和 `agent-subagent` 的命令运行时。后者通过独立 `windows-job-qualification-runtime` 制品交给两架构资格 runner；它们检出候选的精确源码 SHA、保留 `pnpm install --frozen-lockfile`、固定 Go 版本校验和 `go test ./...`，无需再执行全量 `pnpm build`。arm64 通过 `npm_config_store_dir` 将 pnpm store 固定在 Runner 临时目录、可卸载 VHD 之外，使 `setup-node` 缓存恢复、跨卷依赖安装与卸载后的缓存保存共用同一 store；x64 保持默认 store。
+
+`qualified` 按候选输出的精确 `source-sha` 检出源码，在工作树外的 Runner 临时目录中只合并 `windows-job-candidate` 和两架构的正式资格报告。上传前依次调用 `readCandidate` 和 `assertWindowsJobCandidateEvidence` 校验候选、可复现报告及两架构通过证据，全部通过后才打包上传 `windows-job-qualified`。辅助运行时不进入正式发布制品。
 
 正式发布候选的验证仍保留以下门禁：
 
@@ -184,7 +186,7 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 
 ### 5.3 CI 诊断目录与脱敏收集
 
-- Windows Job 的 x64/arm64 资格报告在资格步骤成功或失败后均上传，且上传先于 arm64 临时卷卸载。arm64 准备临时固定卷时复制工作树而不复制 `.git`；卸载与删除 VHDX 使用有界退避重试，最终未成功仍使资格作业失败。跨卷结果读取与导出使用独立错误码，日志只记录退出码、受限状态与错误码、正文匹配和消费结果，不保存原始 stdout/stderr、正文或路径。
+- Windows Job 的 x64/arm64 资格步骤成功时上传正式制品 `windows-job-qualification-<arch>`，失败时仅上传独立诊断制品 `windows-job-qualification-failure-<arch>-attempt-<attempt>`，避免重跑时误选旧失败报告。成功时缺失报告会使上传失败，失败时缺失报告只发出警告，保留原始错误。两类上传均先于 arm64 临时卷卸载。arm64 准备临时固定卷时复制工作树而不复制 `.git`；卸载与删除 VHDX 使用有界退避重试，最终未成功仍使资格作业失败。跨卷结果读取与导出使用独立错误码，日志只记录退出码、受限状态与错误码、正文匹配和消费结果，不保存原始 stdout/stderr、正文或路径。
 
 - CI 为 Publisher 与外部 npm 安装诊断提供 `AW_TEST_DIAGNOSTICS_DIR`。
 - 测试在删除临时现场前向该目录保存脱敏 JSON；失败 job 只上传 `publisher/` 和 `npm/` 下的 JSON，保留 7 天。诊断不包含完整环境变量或原始 npm debug 日志。

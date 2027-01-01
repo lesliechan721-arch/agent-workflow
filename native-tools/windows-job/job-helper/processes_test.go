@@ -278,6 +278,97 @@ func TestCollectProcessTableRecoversFromTransientSnapshotError(t *testing.T) {
 	}
 }
 
+func TestResolveProcessIdentity(t *testing.T) {
+	const pid, started = 200, "638396640001000000"
+	denied := errors.New("access denied")
+	failed := errors.New("observation failed")
+	limited := &processRow{PID: pid, PPID: 0, Started: started}
+	full := &processRow{PID: pid, PPID: 100, Started: started}
+	for _, tc := range []struct {
+		name        string
+		missing     bool
+		openErr     error
+		limitedErr  error
+		creationErr error
+		ownerErr    error
+		sidErr      error
+		waitErr     error
+		exited      bool
+		foreign     bool
+		retry       bool
+		want        *processRow
+		category    string
+	}{
+		{name: "missing or already exited", missing: true},
+		{name: "open failed", openErr: failed, category: "inspectFailed"},
+		{name: "limited live", openErr: denied, want: limited},
+		{name: "limited exited", openErr: denied, exited: true},
+		{name: "limited denied", openErr: denied, limitedErr: denied, category: "accessDenied"},
+		{name: "limited failed", openErr: denied, limitedErr: failed, category: "inspectFailed"},
+		{name: "exited during creation query", creationErr: failed, exited: true},
+		{name: "creation denied", creationErr: denied, category: "inspectFailed"},
+		{name: "creation and owner denied", creationErr: denied, ownerErr: denied, category: "inspectFailed"},
+		{name: "exited during owner query", ownerErr: denied, exited: true},
+		{name: "owner denied", ownerErr: denied, want: limited},
+		{name: "owner failed", ownerErr: failed, category: "inspectFailed"},
+		{name: "owner denied and exit unknown", ownerErr: denied, waitErr: failed, category: "inspectFailed"},
+		{name: "foreign owner", foreign: true},
+		{name: "current SID unavailable", sidErr: denied, category: "inspectFailed"},
+		{name: "same owner", want: full},
+		{name: "same owner after snapshot retry", retry: true, want: full},
+		{name: "exited during snapshot", exited: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := func(value string, err error) func() (string, error) {
+				if err != nil {
+					value = ""
+				}
+				return func() (string, error) { return value, err }
+			}
+			owner := "S-1-5-21-1001"
+			if tc.foreign {
+				owner = "S-1-5-21-1002"
+			}
+			retry := tc.retry
+			row, err := resolveProcessIdentity(pid, identityObserver{
+				open: func(uint32) (*identityHandle, error) {
+					if tc.missing || tc.openErr != nil {
+						return nil, tc.openErr
+					}
+					return &identityHandle{
+						close:    func() {},
+						creation: query(started, tc.creationErr),
+						owner:    query(owner, tc.ownerErr),
+						isExited: func() (bool, error) { return tc.exited, tc.waitErr },
+					}, nil
+				},
+				limited: func(uint32) (observedProcess, error) {
+					if tc.exited || tc.limitedErr != nil {
+						return observedProcess{State: processStateExited}, tc.limitedErr
+					}
+					return observedProcess{State: processStateLive, Started: started}, nil
+				},
+				currentSID: query("S-1-5-21-1001", tc.sidErr),
+				snapshot: func() ([]processRow, error) {
+					if retry {
+						retry = false
+						return []processRow{{PID: 100, PPID: 1}}, nil
+					}
+					return []processRow{{PID: pid, PPID: 100}}, nil
+				},
+				isDenied: func(err error) bool { return errors.Is(err, denied) },
+			})
+			category := ""
+			if err != nil {
+				category = operationErrorCategory(err)
+			}
+			if !reflect.DeepEqual(row, tc.want) || category != tc.category {
+				t.Fatalf("identity = (%#v, %q), want (%#v, %q)", row, category, tc.want, tc.category)
+			}
+		})
+	}
+}
+
 func TestFindLiveProcessRowRetriesTransientSnapshotMissAndDuplicatePID(t *testing.T) {
 	calls := 0
 	row, err := findLiveProcessRow(200, "638396640001000000", func() ([]processRow, error) {

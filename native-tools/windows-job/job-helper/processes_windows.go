@@ -163,27 +163,23 @@ func processStart(pid uint32) (any, error) {
 }
 
 func processIdentity(pid uint32) (*processRow, error) {
-	handle, err := openObservedProcess(pid, 0)
-	if err != nil || handle == 0 {
-		if err != nil {
-			return nil, classifyInspectError(err, isAccessDeniedError)
-		}
-		return nil, nil
-	}
-	defer syscall.CloseHandle(handle)
-	owner, err := processOwner(handle)
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyCurrentSID(owner); err != nil {
-		return nil, err
-	}
-	started, err := processCreation(handle, true)
-	if err != nil {
-		return nil, err
-	}
-	return findLiveProcessRow(pid, started, processSnapshot, func() (bool, error) {
-		return waitStatus(handle)
+	return resolveProcessIdentity(pid, identityObserver{
+		open: func(pid uint32) (*identityHandle, error) {
+			handle, err := openObservedProcess(pid, 0)
+			if err != nil || handle == 0 {
+				return nil, err
+			}
+			return &identityHandle{
+				close:    func() { syscall.CloseHandle(handle) },
+				creation: func() (string, error) { return processCreation(handle, true) },
+				owner:    func() (string, error) { return processOwner(handle) },
+				isExited: func() (bool, error) { return waitStatus(handle) },
+			}, nil
+		},
+		limited:    func(pid uint32) (observedProcess, error) { return inspectProcessLimited(pid, true) },
+		currentSID: currentUserSID,
+		snapshot:   processSnapshot,
+		isDenied:   isAccessDeniedError,
 	})
 }
 

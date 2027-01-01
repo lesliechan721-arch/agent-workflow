@@ -158,6 +158,72 @@ func collectProcessTable(requiredPIDs []uint32, observer processObserver) ([]pro
 	return nil, lastErr
 }
 
+type identityHandle struct {
+	close    func()
+	creation func() (string, error)
+	owner    func() (string, error)
+	isExited func() (bool, error)
+}
+
+type identityObserver struct {
+	open       func(uint32) (*identityHandle, error)
+	limited    func(uint32) (observedProcess, error)
+	currentSID func() (string, error)
+	snapshot   func() ([]processRow, error)
+	isDenied   func(error) bool
+}
+
+func resolveProcessIdentity(pid uint32, observer identityObserver) (*processRow, error) {
+	handle, err := observer.open(pid)
+	if err != nil {
+		if observer.isDenied == nil || !observer.isDenied(err) {
+			return nil, wrapOperationError("inspectFailed", err)
+		}
+		obs, err := observer.limited(pid)
+		if err != nil {
+			return nil, classifyInspectError(err, observer.isDenied)
+		}
+		if obs.State == processStateExited {
+			return nil, nil
+		}
+		// Without a verified owner, report liveness but never snapshot ancestry.
+		return &processRow{PID: pid, PPID: 0, Started: obs.Started}, nil
+	}
+	if handle == nil {
+		return nil, nil
+	}
+	defer handle.close()
+	started, err := handle.creation()
+	if err != nil {
+		if exited, waitErr := handle.isExited(); waitErr == nil && exited {
+			return nil, nil
+		}
+		return nil, wrapOperationError("inspectFailed", err)
+	}
+	owner, err := handle.owner()
+	if err != nil {
+		exited, waitErr := handle.isExited()
+		if waitErr != nil {
+			return nil, wrapOperationError("inspectFailed", waitErr)
+		}
+		if exited {
+			return nil, nil
+		}
+		if observer.isDenied != nil && observer.isDenied(err) {
+			return &processRow{PID: pid, PPID: 0, Started: started}, nil
+		}
+		return nil, wrapOperationError("inspectFailed", err)
+	}
+	current, err := observer.currentSID()
+	if err != nil {
+		return nil, wrapOperationError("inspectFailed", err)
+	}
+	if owner != current {
+		return nil, nil
+	}
+	return findLiveProcessRow(pid, started, observer.snapshot, handle.isExited)
+}
+
 func findLiveProcessRow(pid uint32, started string, snapshot func() ([]processRow, error), isExited func() (bool, error)) (*processRow, error) {
 	var lastErr error
 	for attempt := 0; attempt < processTableMaxAttempts; attempt++ {
