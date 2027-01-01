@@ -166,7 +166,7 @@ export function CollectionSection({
           </div>
         )}
 
-        {field.description ? <p className={styles.secDesc}>{field.description}</p> : null}
+        {!hideHeader && field.description ? <p className={styles.secDesc}>{field.description}</p> : null}
         {fieldErr ? <p className={styles.fieldError}>{fieldErr}</p> : null}
 
         {items.length === 0 ? (
@@ -319,7 +319,7 @@ export function CollectionSection({
         ) : null}
         <div className={styles.emptyState}>
           <p className={styles.emptyTitle}>{m.emptyObjectTitle}</p>
-          {field.description ? <p className={styles.emptyDesc}>{field.description}</p> : null}
+          {!hideHeader && field.description ? <p className={styles.emptyDesc}>{field.description}</p> : null}
           <div className={styles.emptyActions}>
             <button
               type="button"
@@ -409,7 +409,7 @@ export function CollectionSection({
         </div>
       ) : null}
 
-      {field.description ? <p className={styles.secDesc}>{field.description}</p> : null}
+      {!hideHeader && field.description ? <p className={styles.secDesc}>{field.description}</p> : null}
 
       {primaryArrayProp && nonArrayScalarKeys.length > 0 ? (
         <div className={styles.itemEditor}>

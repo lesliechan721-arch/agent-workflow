@@ -291,7 +291,7 @@ it.each(['ready', 'damaged'] as const)('reviews and streams a full sync, state %
   expect(client.executeLifecycle.mock.calls[0]?.[0]).toMatchObject({ action: 'sync', context: 'user' });
   expect(Boolean(client.executeLifecycle.mock.calls[0]?.[0].rebuild)).toBe(state === 'ready');
   expect(screen.getByRole('dialog')).toBe(dialog);
-  expect(await within(dialog).findByText(/正在更新 team\/root.*Codex/)).toBeTruthy();
+  expect(await within(dialog).findByText(/正在更新 Dev Workflow.*Codex/)).toBeTruthy();
   const before = client.getPlugins.mock.calls.length;
   await act(async () => finish());
   await waitFor(() => expect(client.getPlugins.mock.calls.length).toBeGreaterThan(before));
@@ -368,36 +368,35 @@ it('reloads the configuration after deleting personal settings during uninstall'
   await waitFor(() => expect((screen.getByLabelText('Endpoint') as HTMLInputElement).value).toBe(''));
 });
 
-it('uses known names and falls back to IDs without changing the blocked target action', () => {
-  const onResolve = vi.fn();
+it('uses known names and falls back to IDs inside grouped Agent handoff blockers', () => {
   const blocked = { scope: 'user', target: 'codex', blockerCode: 'configInvalid', recoveryHintKey: 'config' } as const;
-  render(<BlockedTargets locale="zh-CN" onResolve={onResolve} pluginDisplayNames={new Map([[root.pluginId, 'Dev Workflow']])}
+  render(<BlockedTargets locale="zh-CN" pluginDisplayNames={new Map([[root.pluginId, 'Dev Workflow']])}
     result={{ ...safe.result, data: { skippedBlockedTargets: [root.pluginId, 'gone/unknown'].map(pluginId => ({ ...blocked, pluginId })) } }} />);
-  expect(screen.queryByText(/^team\/root · /)).toBeNull();
-  expect(screen.getByText(/^Dev Workflow · /)).toBeTruthy();
-  expect(screen.getByText(/^gone\/unknown · /)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Dev Workflow · Codex · 全局 · 去处理' }));
-  expect(onResolve).toHaveBeenCalledWith({ pluginId: root.pluginId, target: 'codex', scope: 'user', code: 'configInvalid' });
+  const handoff = screen.getByRole('region', { name: '需要 Agent 协助' });
+  expect(handoff.textContent).toContain('设置无效');
+  expect(handoff.textContent).toContain('Dev Workflow');
+  expect(handoff.textContent).toContain('gone/unknown');
+  expect(handoff.textContent).toContain('影响 2 个插件');
 });
 
-it('can skip a blocked target or go directly to the affected plugin from sync', async () => {
+it('can skip a blocked target and copy Agent handoff guidance from startup and sync', async () => {
   const client = setup(status('damaged'));
   const partial = { ...safe, result: { ...safe.result, status: 'partial' as const, data: {
     ...safe.result.data, proceedable: true, skippedBlockedTargets: [{ pluginId: root.pluginId, scope: 'user' as const,
       target: 'codex' as const, blockerCode: 'configInvalid', recoveryHintKey: 'config' }],
   } } };
   client.previewLifecycle.mockResolvedValue(partial);
-  await screen.findByText(/^设置无效 · 请核对/);
-  expect.soft(screen.queryByText(/^Dev Workflow · .*Codex/)).toBeTruthy();
+  const startupHandoff = await screen.findByRole('region', { name: '需要 Agent 协助' });
+  expect(startupHandoff.textContent).toContain('设置无效');
+  expect(startupHandoff.textContent).toContain('Dev Workflow');
   await click('跳过受阻项并更新');
   await click('关闭');
   await click('一键同步');
   expect((await screen.findByRole('button', { name: '跳过受阻项并同步' })).matches(':enabled')).toBe(true);
-  expect(await screen.findByText(/^设置无效 · 请核对/)).toBeTruthy();
-  expect(screen.getByText(/^Dev Workflow · .*Codex/)).toBeTruthy();
-  await click('Dev Workflow · Codex · 全局 · 去处理');
-  expect(screen.queryByRole('dialog')).toBeNull();
-  expect(await screen.findByRole('heading', { name: 'Dev Workflow' })).toBeTruthy();
+  const syncHandoff = await screen.findByRole('region', { name: '需要 Agent 协助' });
+  expect(syncHandoff.textContent).toContain('设置无效');
+  expect(syncHandoff.textContent).toContain('Dev Workflow');
+  expect(within(syncHandoff).getByRole('button', { name: /复制提示词/ })).toBeTruthy();
   expect(client.executeLifecycle).toHaveBeenCalledOnce();
 });
 
@@ -627,8 +626,8 @@ it('keeps the update entry independent and filters only own updates alongside on
   expect(screen.getByText('Decision Kit')).toBeTruthy();
   fireEvent.click(bar);
   expect(screen.getByRole('button', { name: /Pi.*Recover settings/ })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: /Additional diagnostics.*1/, expanded: false }));
-  expect(screen.getByText('Cannot read Agent state')).toBeTruthy();
+  const handoff = screen.getByRole('region', { name: 'Get help from an Agent' });
+  expect(handoff.textContent).toContain('Cannot read Agent state');
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   expect(refresh).toHaveBeenCalledOnce();
 });

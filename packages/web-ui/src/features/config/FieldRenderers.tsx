@@ -642,6 +642,7 @@ export function SetFieldControl({
   value,
   error,
   locale,
+  hideDescription = false,
   onChange,
 }: {
   fieldPath: string;
@@ -650,6 +651,7 @@ export function SetFieldControl({
   value: unknown;
   error?: string;
   locale: UiLocale;
+  hideDescription?: boolean;
   onChange: (next: ConfigScalar[]) => void;
 }): ReactElement {
   const m = getConfigMessages(locale);
@@ -760,7 +762,7 @@ export function SetFieldControl({
         </div>
       ) : null}
 
-      {field.description ? <p className="field-hint">{field.description}</p> : null}
+      {!hideDescription && field.description ? <p className="field-hint">{field.description}</p> : null}
       {error ? <p className={styles.fieldError}>{error}</p> : null}
     </div>
   );

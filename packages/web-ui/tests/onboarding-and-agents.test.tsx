@@ -109,12 +109,15 @@ describe('onboarding and agents selection rules', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Codex' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     const dialog = within(screen.getByRole('dialog'));
-    const impact = await dialog.findByRole('alert');
-    const blocked = dialog.getByText(/ · Codex · Global$/);
-    for (const row of [impact, blocked]) {
-      expect.soft(row.textContent).toContain('Demo Plugin');
-      expect.soft(row.textContent).not.toContain(pluginId);
-    }
+    // Blocked target appears in AiHandoffCard with pure displayName; permissions stay inside View details -> Permissions
+    const handoff = await dialog.findByRole('region', { name: 'Get help from an Agent' });
+    expect(handoff.textContent).toContain('Demo Plugin');
+    expect(dialog.queryByRole('alert')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: /View details/, expanded: false }));
+    expect(dialog.getByRole('tab', { name: /Permissions/, selected: true })).toBeTruthy();
+    const panel = dialog.getByRole('tabpanel');
+    expect(panel.textContent).toContain('Demo Plugin');
+    expect(panel.textContent).not.toContain(pluginId);
   });
 
   it('requires secondary confirmation with --force only when newly enabling missing/unsupported/unknown targets in AgentsView', async () => {

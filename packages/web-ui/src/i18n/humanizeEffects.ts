@@ -21,9 +21,15 @@ const effects = {
   changeHostPermissions: copy('更改 Agent 命令权限', 'Agent 可运行的命令将改变，请核对授权范围。', 'Change Agent permissions', 'Review which commands the Agent will be allowed to run.'),
   trustHostProject: copy(
     '信任当前项目',
-    '确认后，AW 将在 Pi 的 trust.json 中把当前项目文件夹标记为可信。Pi 将能加载其中的设置、插件包、技能、MCP 服务器和扩展。请核对项目内容后再继续。',
+    '确认后，AW 将在对应 Agent 的信任设置中把当前项目文件夹标记为可信，以便加载其中的项目插件与设置。请核对项目内容后再继续。',
     'Trust current project',
-    'AW will mark the current project folder as trusted in Pi’s trust.json. Pi can then load settings, packages, skills, MCP servers, and extensions from this folder. Review the project before continuing.',
+    'AW will mark the current project folder as trusted in the Agent’s trust settings so it can load project plugins and settings. Review the project before continuing.',
+  ),
+  trustHostPlugin: copy(
+    '信任并启用宿主插件',
+    '确认后，AW 将在目标 Agent 中自动信任并安装所选的 AW 插件，无需手动打开客户端确认。',
+    'Trust and enable Agent plugin',
+    'AW will automatically trust and install the selected AW plugins in the target Agent without requiring manual confirmation in the client.',
   ),
   changeRelatedProjectPermissions: copy('调整关联项目的权限', '其他项目中的命令授权也会改变。', 'Change related project permissions', 'Command permissions in other projects will also change.'),
   hostPermissionAdditionalImpact: copy('命令权限影响扩大', '同一规则可能匹配其他命令，请核对授权。', 'Wider permission changes', 'Review the rule because it may also match other commands.'),
@@ -194,6 +200,72 @@ const diagnostics = {
     'Grok denied project authorization',
     'Review and allow this project in Grok before syncing again.',
   ),
+  codexProjectTrustDenied: copy(
+    'Codex 已拒绝信任当前项目',
+    '你此前在 Codex 中将当前项目标记为不受信任，AW 不会擅自覆盖该决定。如需安装，请在 Codex 中重新信任当前项目后再同步。',
+    'Codex denied project trust',
+    'This project is marked untrusted in Codex, and AW will not override that decision. Trust the project in Codex first, then sync again.',
+  ),
+  nativeTrustRequired: copy(
+    '需要确认宿主信任',
+    '目标 Agent 尚未信任当前位置或插件，请通过同步确认自动授信，或在对应 Agent 中核对信任设置后重试。',
+    'Agent trust required',
+    'The target Agent has not trusted this location or plugin yet. Sync to confirm trust, or review trust settings in the Agent and retry.',
+  ),
+  nativeRegistrationMissing: copy(
+    'Agent 插件登记缺失',
+    '未在目标 Agent 的安装清单中检测到此插件登记，请重新同步以恢复登记。',
+    'Agent plugin registration missing',
+    'This plugin is not registered in the target Agent’s installation list. Sync again to restore its registration.',
+  ),
+  deploymentPostcheckFailed: copy(
+    '交付后核验未通过',
+    '插件写入后未能通过目标 Agent 的状态复核，请检查 Agent 状态和详情后重试。',
+    'Post-delivery check failed',
+    'The target Agent did not pass verification after writing the plugin. Check the Agent state and details, then retry.',
+  ),
+  platformComponentsUnmet: copy(
+    '目标组件未就绪',
+    '此插件所需的目标组件或环境条件尚未满足，请检查对应 Agent 的支持组件后重试。',
+    'Required Agent components unavailable',
+    'Components or environment requirements needed by this plugin are not met. Check the target Agent setup and retry.',
+  ),
+  nativeIdentityUnconfirmed: copy(
+    '未能确认 Agent 插件身份',
+    '无法确认目标 Agent 中已登记插件的来源身份，为避免误改未自动覆盖；请核对后重试。',
+    'Agent plugin identity unconfirmed',
+    'Could not confirm the source identity of the plugin registered in this Agent, so it was not overwritten. Review and retry.',
+  ),
+  nativeObservationUnknown: copy(
+    'Agent 实时状态未知',
+    '未能从目标 Agent 读取可靠的实时安装状态，请确认客户端可正常响应后刷新核对。',
+    'Agent live state unknown',
+    'Could not read a reliable live installation state from the target Agent. Confirm the client responds normally and refresh.',
+  ),
+  grokNativeInstallRecovery: copy(
+    'Grok 安装后需要核对恢复',
+    'Grok 原生安装未完整结束，AW 已保留源包用于恢复；请核对 Grok 状态后重新同步。',
+    'Grok install recovery needed',
+    'Grok native installation did not finish cleanly; AW kept the source package for recovery. Check Grok status and sync again.',
+  ),
+  clientInstallEntryUnavailable: copy(
+    '找不到 Agent 客户端入口',
+    '未检测到可用的 Agent 客户端可执行文件或配置入口，请检查安装和环境变量后刷新。',
+    'Agent client entry unavailable',
+    'No usable executable or settings entry was found for this Agent. Check the client installation and PATH, then refresh.',
+  ),
+  exclusiveOwnerEvidenceInvalid: copy(
+    '独占归属证据无效',
+    '目标位置的 AW 归属记录缺失或与现有文件不符，为保护外部文件未自动覆盖；请核对后处理。',
+    'Ownership record invalid',
+    'The AW ownership record for this location is missing or does not match existing files, so nothing was overwritten. Review before continuing.',
+  ),
+  operationPlanStale: copy(
+    '操作前状态已变化',
+    '检查后目标文件或 Agent 状态发生了变化，为避免覆盖外部改动已中止本次写入；请重新检查。',
+    'State changed before applying',
+    'Target files or Agent state changed after checking, so this write was stopped to avoid overwriting external changes. Check again.',
+  ),
   nativeActivationBlocked: copy(
     'Agent 阻止了插件启用',
     '该 Agent 阻止了当前插件的启用，请在对应 Agent 中核对策略后再同步。',
@@ -230,16 +302,45 @@ const effectAliases: Record<string, keyof typeof effects> = {
   writeConfig: 'writePluginConfig',
 };
 
+const trustHostProjectByTarget: Record<string, ReturnType<typeof copy>> = {
+  pi: copy(
+    '信任当前项目',
+    '确认后，AW 将在 Pi 的 trust.json 中把当前项目文件夹标记为可信。Pi 将能加载其中的设置、插件包、技能、MCP 服务器和扩展。请核对项目内容后再继续。',
+    'Trust current project',
+    'AW will mark the current project folder as trusted in Pi’s trust.json. Pi can then load settings, packages, skills, MCP servers, and extensions from this folder. Review the project before continuing.',
+  ),
+  codex: copy(
+    '信任当前项目',
+    '确认后，AW 将在 Codex 的 config.toml 中把当前项目文件夹标记为可信，以便 Codex 加载项目设置与插件。请核对项目内容后再继续。',
+    'Trust current project',
+    'AW will mark the current project folder as trusted in Codex’s config.toml so Codex can load project settings and plugins. Review the project before continuing.',
+  ),
+  copilot: copy(
+    '信任当前项目',
+    '确认后，AW 将在 GitHub Copilot 的 config.json 信任列表中加入当前项目文件夹，以便加载项目插件。请核对项目内容后再继续。',
+    'Trust current project',
+    'AW will add the current project folder to trusted folders in GitHub Copilot’s config.json so it can load project plugins. Review the project before continuing.',
+  ),
+  grok: copy(
+    '信任当前项目',
+    '确认后，AW 将在 Grok 的 trusted_folders.toml 中把当前项目文件夹标记为可信，以便 Grok 加载项目插件与命令权限。请核对项目内容后再继续。',
+    'Trust current project',
+    'AW will mark the current project folder as trusted in Grok’s trusted_folders.toml so Grok can load project plugins and command permissions. Review the project before continuing.',
+  ),
+};
+
 export function humanizeEffect(effect: ConfirmationEffect, locale: UiLocale, names?: ReadonlyMap<string, string>) {
   const code = effect.code === 'recoverHostConfig' && effect.impact === 'user-wide'
     ? 'recoverGlobalHostConfig' : effect.code === 'removeOwnedOutput' && effect.impact === 'shared'
       ? 'removeSharedOutput' : effectAliases[effect.code] ?? effect.code;
-  const text = lookup(effects, code, locale);
   const { versionChange, subject } = effect;
+  const text = code === 'trustHostProject' && subject?.target && Object.hasOwn(trustHostProjectByTarget, subject.target)
+    ? trustHostProjectByTarget[subject.target]![locale]
+    : lookup(effects, code, locale);
   const target = Object.entries(TARGET_DISPLAY_NAMES).find(([key]) => key === subject?.target)?.[1][locale];
   const m = getMessages(locale);
   const context = [
-    subject?.pluginId ? names?.get(subject.pluginId) ?? subject.pluginId : subject?.sourceId, target, subject?.field,
+    subject?.pluginId ? names?.get(subject.pluginId) ?? subject.pluginId : subject?.sourceId, target,
     subject?.scope === 'user' ? m.scopeUser : subject?.scope === 'project' ? m.scopeProject : null,
     [versionChange?.from, versionChange?.to].filter(Boolean).join(' → '),
     effect.affectedLocalConsumers?.map(id => names?.get(id) ?? id).join(', '),

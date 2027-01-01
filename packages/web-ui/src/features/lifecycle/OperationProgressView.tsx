@@ -15,11 +15,12 @@ export function recordProgress(rows: Frame[], next: Frame): Frame[] {
   return [...rest, next];
 }
 
-function activity(row: Frame | undefined, locale: UiLocale) {
+function activity(row: Frame | undefined, locale: UiLocale, pluginDisplayNames?: ReadonlyMap<string, string>) {
   const m = getMessages(locale);
   if (!row) return m.confirmRunning;
   const agent = row.target && TARGET_DISPLAY_NAMES[row.target][locale];
-  const name = [row.pluginId, agent].filter(Boolean).join(' · ');
+  const pluginLabel = row.pluginId ? (pluginDisplayNames?.get(row.pluginId) ?? row.pluginId) : undefined;
+  const name = [pluginLabel, agent].filter(Boolean).join(' · ');
   if (row.status === 'verifying' || row.stage === 'verify')
     return name ? m.progressVerify.replace('{name}', name) : m.progressFinish;
   switch (row.stage) {
@@ -28,8 +29,8 @@ function activity(row: Frame | undefined, locale: UiLocale) {
     case 'install': return m.stageInstall;
     case 'preflight': return m.stagePreflight;
     case 'cleanup': return m.progressCleanup.replace('{name}', name);
-    case 'deliver': return agent && row.pluginId
-      ? m.progressUpdate.replace('{plugin}', row.pluginId).replace('{agent}', agent)
+    case 'deliver': return agent && pluginLabel
+      ? m.progressUpdate.replace('{plugin}', pluginLabel).replace('{agent}', agent)
       : m.progressUpdating.replace('{name}', name || m.packageLabel);
   }
 }
@@ -61,7 +62,15 @@ function ProgressGroup({ name, items, locale }: { name: string; items: Frame[]; 
   </section>;
 }
 
-export function OperationProgressView({ rows, locale }: { rows: Frame[]; locale: UiLocale }) {
+export function OperationProgressView({
+  rows,
+  locale,
+  pluginDisplayNames,
+}: {
+  rows: Frame[];
+  locale: UiLocale;
+  pluginDisplayNames?: ReadonlyMap<string, string>;
+}) {
   const m = getMessages(locale);
   const [expanded, setExpanded] = useState(false);
   const items = rows.filter(row => row.pluginId || row.target);
@@ -70,11 +79,12 @@ export function OperationProgressView({ rows, locale }: { rows: Frame[]; locale:
   const current = latest?.current ?? items.filter(r => ['done', 'failed', 'skipped', 'blocked'].includes(r.status)).length;
   const failed = items.filter(r => r.status === 'failed').length;
   const skipped = items.filter(r => r.status === 'skipped' || r.status === 'blocked').length;
-  const groups = new Map<string, Frame[]>();
+  const groups = new Map<string, { label: string; entries: Frame[] }>();
   for (const row of items) {
-    const key = row.pluginId ?? m.navPlugins;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(row);
+    const key = row.pluginId ?? '__default__';
+    const label = row.pluginId ? (pluginDisplayNames?.get(row.pluginId) ?? row.pluginId) : m.navPlugins;
+    if (!groups.has(key)) groups.set(key, { label, entries: [] });
+    groups.get(key)!.entries.push(row);
   }
   const active = latest?.operationKind === 'cli-update' ? latest
     : rows.filter(r => r.status === 'running' || r.status === 'verifying').at(-1);
@@ -82,7 +92,7 @@ export function OperationProgressView({ rows, locale }: { rows: Frame[]; locale:
     <div role="status">
       {total > 0 && <strong>{Math.round(current * 100 / total)}% · {m.progressCount.replace('{current}', String(current)).replace('{total}', String(total))}</strong>}
       <progress className={styles.track} aria-label={m.progressTotal} max={total || 1} value={total ? current : undefined} />
-      <div className={styles.activity}>{activity(active, locale)}</div>
+      <div className={styles.activity}>{activity(active, locale, pluginDisplayNames)}</div>
     </div>
     {(failed > 0 || skipped > 0) && <div className={styles.risk}>
       {[failed && m.progressFailed.replace('{n}', String(failed)), skipped && m.progressSkipped.replace('{n}', String(skipped))].filter(Boolean).join(' · ')}
@@ -92,8 +102,8 @@ export function OperationProgressView({ rows, locale }: { rows: Frame[]; locale:
       {m.progressDetails.replace('{n}', String(total))}<span aria-hidden>{expanded ? '▴' : '▾'}</span>
     </button>}
     {expanded && <div className={styles.groups} tabIndex={0}>
-      {Array.from(groups).sort(([a], [b]) => a.localeCompare(b)).map(([name, entries]) =>
-        <ProgressGroup key={name} name={name} items={entries} locale={locale} />)}
+      {Array.from(groups.values()).sort((a, b) => a.label.localeCompare(b.label)).map(({ label, entries }) =>
+        <ProgressGroup key={label} name={label} items={entries} locale={locale} />)}
     </div>}
   </div>;
 }

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from './test-utils.tsx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createApiClient, type ApiClient } from '../src/api/apiClient.ts';
@@ -8,6 +8,8 @@ import type { SourceStatusEntry } from '../src/types.ts';
 import { StartupAttentionModal } from '../src/features/lifecycle/StartupAttentionModal.tsx';
 import { SyncAllModal } from '../src/features/plugins/SyncAllModal.js';
 import { Diagnostics } from '../src/features/lifecycle/OperationFeedback.tsx';
+import { AgentDeliveries } from '../src/features/plugins/AgentDeliveries.tsx';
+import { GridAttentionBar } from '../src/features/lifecycle/OperationDisclosure.tsx';
 import { attentionSummary } from '../src/features/lifecycle/attention.ts';
 import { buildPluginSummaries } from '../src/utils/pluginStatus.ts';
 
@@ -82,10 +84,12 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     expect(screen.queryByText('Replace shared files')).toBeNull();
     expect(screen.getByText('Remove shared plugin files').closest('[role=alert]')?.textContent).toContain('other projects');
     expect(screen.queryByText('Refresh Agent files')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Routine changes.*2/, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /View details.*2/, expanded: false }));
     expect(screen.getByText('Replace shared files').closest('[role=alert]')).toBeNull();
     expect(screen.getByText('Refresh Agent files')).toBeTruthy();
-    expect(screen.getByText(/Updates shared output/).closest('details')?.open).toBe(false);
+    expect(screen.queryByText(/Updates shared output/)).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /Technical details/ }));
+    expect(screen.getByText(/Updates shared output/)).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & run' }));
 
@@ -93,7 +97,10 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
       expect(executeLifecycle).toHaveBeenCalledWith(expect.objectContaining({ yes: true }), expect.any(AbortSignal), expect.any(Function));
     });
     expect(await screen.findByText(/Partially completed/i)).toBeTruthy();
-    expect(screen.getByText(/Claude timed out/i).closest('details')?.open).toBe(false);
+    expect(screen.queryByText(/Claude timed out/i)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /View details/, expanded: false }));
+    fireEvent.click(screen.getByRole('tab', { name: /Technical details/ }));
+    expect(screen.getByText(/Claude timed out/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry failed targets' }));
     expect(onRetryTargets).toHaveBeenCalledWith(
@@ -266,7 +273,7 @@ it('keeps the sync action visible during checking and isolates retries across pl
   expect(await screen.findByText('2 failed')).toBeTruthy();
   expect(screen.queryByText(/^team\/a · Claude/)).toBeNull();
   expect(screen.getByText(/^team\/a · Codex/)).toBeTruthy();
-  const details = screen.getByRole('button', { name: /Execution details.*5/, expanded: false });
+  const details = screen.getByRole('button', { name: /View details.*5/, expanded: false });
   fireEvent.click(details);
   expect(screen.getByText(/^team\/a · Claude/)).toBeTruthy();
   expect(screen.getByText('Skipped')).toBeTruthy();
@@ -339,7 +346,7 @@ describe('Agent settings recovery', () => {
     fireEvent.click(recover);
     expect(onResolve).toHaveBeenCalledWith({ pluginId, target: 'pi', scope: 'user', path, code: issue.code });
     expect(screen.queryByText('Review the file in your editor.')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Next steps.*2/, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /View details.*2/, expanded: false }));
     expect(screen.getByText('Review the file in your editor.')).toBeTruthy();
     expect(screen.getByText('aw plugin status')).toBeTruthy();
     expect(screen.queryByText(/^aw target recover-config/)).toBeNull();
@@ -359,7 +366,7 @@ describe('Agent settings recovery', () => {
     expect(await screen.findAllByRole('button', { name: /Recover settings/ })).toHaveLength(1);
     expect(screen.getByText('Affected items: 2')).toBeTruthy();
     expect(screen.queryByText('Cannot read Agent state')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Additional diagnostics.*1/, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /View details.*1/, expanded: false }));
     expect(screen.getByText('Cannot read Agent state')).toBeTruthy();
     expect(screen.getAllByText(/Damaged Agent settings file/)).toHaveLength(1);
   });
@@ -421,13 +428,13 @@ describe('Agent settings recovery', () => {
       expect(screen.queryByRole('button', { name: /continue sync|retry|check again/i })).toBeNull();
     } else if (unknownRoots) {
       expect(screen.queryByRole('button', { name: /continue sync|retry|check again/i })).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: /Next steps.*1/, expanded: false }));
+      fireEvent.click(screen.getByRole('button', { name: /View details.*1/, expanded: false }));
       expect(screen.getByText('aw plugin status --context project')).toBeTruthy();
       expect(fetchImpl.mock.calls.slice(before).map(([url]) => url)).toEqual(['/api/targets/host-config/recover']);
     } else {
       expect(screen.queryByText(/^aw plugin sync team/)).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: /Continue sync/ }));
-      await screen.findByText('Trust current project');
+      await screen.findByText('Will run automatically');
       expect(screen.getByText(saved)).toBeTruthy();
       expect(fetchImpl.mock.calls.slice(before).map(([url]) => url)).toEqual([
         '/api/targets/host-config/recover', '/api/lifecycle/preview',
@@ -436,5 +443,264 @@ describe('Agent settings recovery', () => {
         action: 'sync', plugins: [pluginId], targets: ['pi'], context: 'project', projectRoot: '/repo',
       });
     }
+  });
+
+  it('uses a single collapsed 3-tab details drawer, hides permissions from L1, shows calm auto-trust, and renders pure displayName in OperationProgressView', async () => {
+    const previewLifecycle = vi.fn(async () => ({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2 as const,
+        command: 'plugin.sync',
+        status: 'success' as const,
+        data: {
+          dryRun: true,
+          confirmation: {
+            required: true,
+            provided: false,
+            effects: [
+              { code: 'trustHostProject', impact: 'selected-scope' as const, subject: { target: 'codex', scope: 'project' as const }, message: 'Trust Codex' },
+              {
+                code: 'changeHostPermissions', impact: 'selected-scope' as const,
+                subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'project' as const, field: 'permissions.web-feedback-read' },
+                message: 'Allow 3 read-only web-feedback rules.',
+              },
+              {
+                code: 'hostPermissionAdditionalImpact', impact: 'selected-scope' as const,
+                subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'project' as const, field: 'permissions.web-feedback-control' },
+                message: 'Prefix rule may match related commands.',
+              },
+              { code: 'refreshTarget', impact: 'selected-scope' as const, subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'project' as const }, message: 'Refresh Grok' },
+            ],
+          },
+        },
+        diagnostics: [],
+        nextActions: [],
+      },
+    }));
+    let finish!: () => void;
+    const gate = new Promise<void>(r => { finish = r; });
+    const executeLifecycle = vi.fn(async (_req: unknown, _signal?: AbortSignal, progress?: (f: unknown) => void) => {
+      progress?.({
+        protocol: 'aw.progress.v1', event: 'progress', operationId: 'op1', operationKind: 'lifecycle',
+        stage: 'deliver', status: 'running', pluginId: 'official/web-feedback', target: 'grok', current: 0, total: 1,
+      });
+      await gate;
+      return {
+        exitCode: 0,
+        result: {
+          schemaVersion: 2 as const,
+          command: 'plugin.sync',
+          status: 'success' as const,
+          data: {
+            nodeResults: [{ pluginId: 'official/web-feedback', target: 'grok' as const, scope: 'project' as const, execution: 'applied' as const }],
+          },
+          diagnostics: [{
+            code: 'hostPermissionAdditionalImpact',
+            severity: 'warning' as const,
+            message: 'Post-exec Grok prefix note.',
+            subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'project' as const },
+            detail: { reasonCode: 'grok-manual-restriction-preserved' },
+          }],
+          nextActions: [],
+        },
+      };
+    });
+
+    const displayNames = new Map([['official/web-feedback', '网页批注']]);
+    render(
+      <OperationProgressModal
+        pluginDisplayNames={displayNames}
+        operation={{
+          kind: 'lifecycle', level: 'L1', title: '确认同步', summary: '同步插件',
+          request: { action: 'sync', plugins: ['official/web-feedback'], context: 'project', projectRoot: '/repo' },
+        }}
+        locale="zh-CN"
+        activeContext={{ kind: 'project', projectRoot: '/repo' }}
+        apiClient={{ ...createApiClient({ getToken: () => null }), previewLifecycle, executeLifecycle } as ApiClient}
+        onClose={vi.fn()}
+        onCompleted={vi.fn(async () => {})}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    await screen.findByText('将自动完成');
+    // L1 MUST NOT leak internal field names, MUST NOT have high-risk alert for permissions/trust
+    expect(dialog.textContent).not.toContain('permissions.web-feedback-read');
+    expect(dialog.textContent).not.toContain('高危影响');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(dialog.textContent).toContain('Codex');
+    // Single collapsed details drawer with aria-expanded="false"
+    const drawerToggle = screen.getByRole('button', { name: /查看详情/, expanded: false });
+    fireEvent.click(drawerToggle);
+    expect(drawerToggle.getAttribute('aria-expanded')).toBe('true');
+    const permTab = screen.getByRole('tab', { name: /权限说明/ });
+    const changesTab = screen.getByRole('tab', { name: /变更明细/ });
+    const techTab = screen.getByRole('tab', { name: /技术详情/ });
+    expect(changesTab).toBeTruthy();
+    expect(techTab).toBeTruthy();
+    fireEvent.click(permTab);
+    expect(dialog.textContent).toContain('Allow 3 read-only web-feedback rules.');
+    expect(dialog.textContent).toContain('Prefix rule may match related commands.');
+    expect(dialog.textContent).not.toContain('permissions.web-feedback-read');
+
+    // Execute -> OperationProgressView uses pure displayName (网页批注), NOT raw official/web-feedback
+    fireEvent.click(screen.getByRole('button', { name: '确认执行' }));
+    expect(await screen.findByText(/正在更新 网页批注.*Grok/)).toBeTruthy();
+    expect(dialog.textContent).not.toContain('official/web-feedback');
+    await act(async () => finish());
+
+    // Post-execution: Permission tab still preserves post-execution permission diagnostics
+    const postDrawer = await screen.findByRole('button', { name: /查看详情/, expanded: false });
+    fireEvent.click(postDrawer);
+    fireEvent.click(screen.getByRole('tab', { name: /权限说明/ }));
+    expect(dialog.textContent).toContain('Post-exec Grok prefix note.');
+  });
+
+  it('provides a zero-side-effect "Ask an Agent to repair in place" collapsed entry inside hostConfigInvalid backup-and-reset modal', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const executeHostConfigRecovery = vi.fn();
+    const previewHostConfigRecovery = vi.fn(async () => ({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2 as const,
+        command: 'target.recover-config',
+        status: 'success' as const,
+        data: {
+          schemaVersion: 1 as const,
+          operationId: 'rec-1',
+          target: 'codex' as const,
+          scope: 'user' as const,
+          slotPath: '/home/u/.codex/config.toml',
+          format: 'toml' as const,
+          slotStatus: 'corrupted' as const,
+          parseError: { format: 'toml' as const, reasonCode: 'hostConfigSyntaxInvalid' as const, line: 4, column: 2 },
+          quarantineStatus: 'notStarted' as const,
+          action: 'none' as const,
+          backupPath: null,
+          retainedStagingPath: null,
+          dryRun: true,
+          applyRequested: true,
+          apply: null,
+          confirmation: {
+            required: true,
+            provided: false,
+            effects: [{ code: 'recoverHostConfig', impact: 'user-wide' as const, subject: { target: 'codex', scope: 'user' as const }, message: 'Reset global config' }],
+          },
+        },
+        diagnostics: [],
+        nextActions: [],
+      },
+    }));
+    render(
+      <OperationProgressModal
+        pluginDisplayNames={undefined}
+        operation={{
+          kind: 'host-config', level: 'L2', title: '备份并重置恢复', summary: 'Codex · 全局',
+          confirmLabel: '备份并重置恢复',
+          request: { target: 'codex', scope: 'user', context: 'user', expectedPath: '/home/u/.codex/config.toml', apply: true },
+        }}
+        locale="zh-CN"
+        apiClient={{ ...createApiClient({ getToken: () => null }), previewHostConfigRecovery, executeHostConfigRecovery } as unknown as ApiClient}
+        onClose={vi.fn()}
+        onCompleted={vi.fn(async () => {})}
+      />,
+    );
+    await screen.findByRole('button', { name: '备份并重置恢复' });
+    const altBtn = screen.getByRole('button', { name: /交给 Agent 处理/, expanded: false });
+    fireEvent.click(altBtn);
+    expect(altBtn.getAttribute('aria-expanded')).toBe('true');
+    const copyPrompt = screen.getByRole('button', { name: /复制提示词/ });
+    fireEvent.click(copyPrompt);
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copiedText = String(writeText.mock.calls[0]?.[0] ?? '');
+    expect(copiedText).toContain('/home/u/.codex/config.toml');
+    expect(copiedText).toMatch(/原地修复|保留/);
+    expect(copiedText).toMatch(/不要重置|不重置/);
+    // CRITICAL: copying in-place repair prompt MUST NEVER trigger backup/quarantine/reset
+    expect(executeHostConfigRecovery).not.toHaveBeenCalled();
+  });
+
+  it('wires AiHandoffCard across StartupAttentionModal, GridAttentionBar (multi-plugin), and AgentDeliveries with Agent switching and clipboard fallback', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const enabledTargets = [
+      { id: 'codex' as const, selected: false, availability: 'available' as const },
+      { id: 'pi' as const, selected: true, availability: 'available' as const },
+      { id: 'grok' as const, selected: true, availability: 'available' as const },
+    ];
+    const items = [
+      { pluginId: 'official/dev-workflow', sourceId: 'official', name: 'dev-workflow', version: '1.0', displayName: '研发工作流' },
+      { pluginId: 'official/web-feedback', sourceId: 'official', name: 'web-feedback', version: '1.0', displayName: '网页批注' },
+    ];
+    const statusData = {
+      requirements: { state: 'valid' as const, declarations: [{ scope: 'project' as const, state: 'valid' as const, roots: items.map(i => i.pluginId) }] },
+      inventory: items.map(item => ({
+        pluginId: item.pluginId, sourceId: 'official', sourceState: 'ready' as const, blockerCodes: [],
+        targetResults: [{
+          pluginId: item.pluginId, requirementScope: 'project' as const, target: 'grok' as const,
+          summary: 'blocked' as const, blockerCodes: ['grokProjectAuthorizationDenied'],
+          own: { physicalScope: 'project' as const },
+        }],
+      })),
+    };
+    const summaries = buildPluginSummaries(items, statusData, 'project');
+    const grokDiags = items.map(item => ({
+      code: 'grokProjectAuthorizationDenied', severity: 'error' as const, message: 'Denied in Grok',
+      subject: { pluginId: item.pluginId, target: 'grok', scope: 'project' as const },
+    }));
+
+    // 1. GridAttentionBar merges both plugins into 1 root cause with full plugin set & Agent switcher
+    const { unmount } = render(
+      <GridAttentionBar
+        summaries={summaries}
+        locale="zh-CN"
+        statusDiagnostics={grokDiags}
+        activeContext={{ kind: 'project', projectRoot: '/repo/app' }}
+        enabledTargets={enabledTargets}
+        apiClient={createApiClient({ getToken: () => null })}
+        onOperation={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /待处理异常.*1/, expanded: false }));
+    const gridHandoff = screen.getByRole('region', { name: '需要 Agent 协助' });
+    expect(gridHandoff.textContent).toContain('影响 2 个插件');
+    expect(gridHandoff.textContent).toContain('研发工作流、网页批注');
+    // Default agent is first enabled available Agent in canonical order (Grok)
+    expect(within(gridHandoff).getByRole('button', { name: 'Grok', pressed: true })).toBeTruthy();
+    // Switch to Codex -> prefix switches to $aw-help
+    fireEvent.click(within(gridHandoff).getByRole('button', { name: 'Codex' }));
+    fireEvent.click(within(gridHandoff).getByRole('button', { name: '复制提示词' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0]?.[0]).toMatch(/^\$aw-help\n/);
+    expect(writeText.mock.calls[0]?.[0]).toContain('official/dev-workflow');
+    expect(writeText.mock.calls[0]?.[0]).toContain('official/web-feedback');
+    expect(await within(gridHandoff).findByText('已复制')).toBeTruthy();
+    unmount();
+
+    // 2. AgentDeliveries shows compact "交给 Agent 处理" on non-hostConfigInvalid blocked row + clipboard fallback
+    vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) } });
+    render(
+      <AgentDeliveries
+        apiClient={createApiClient({ getToken: () => null })}
+        activeContext={{ kind: 'project', projectRoot: '/repo/app' }}
+        enabledTargets={enabledTargets}
+        locale="zh-CN"
+        summary={summaries[0]!}
+        diagnostics={grokDiags}
+        location="project"
+        onOperation={vi.fn()}
+      />,
+    );
+    const askBtn = screen.getByRole('button', { name: /Grok · 交给 Agent 处理/, expanded: false });
+    fireEvent.click(askBtn);
+    expect(askBtn.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Pi' }));
+    fireEvent.click(screen.getByRole('button', { name: '复制提示词' }));
+    // Clipboard unavailable/rejected -> renders selectable read-only textarea fallback
+    const fallbackBox = await screen.findByRole('textbox', { name: '脱敏求助提示词' }) as HTMLTextAreaElement;
+    expect(fallbackBox.readOnly).toBe(true);
+    expect(fallbackBox.value).toMatch(/^\/skill:aw-help\n/);
+    expect(fallbackBox.value).toContain('grokProjectAuthorizationDenied');
   });
 });

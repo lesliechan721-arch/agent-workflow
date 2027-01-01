@@ -1,18 +1,17 @@
 import { useState, type ReactNode } from 'react';
-import type { ApiClient } from '../../api/apiClient.js';
-import { Icon } from '../../components/Icons.js';
-import { CopyButton, TechnicalDetails } from '../../components/TechnicalDetails.js';
-import { humanizeDiagnostic } from '../../i18n/humanizeEffects.js';
-import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.js';
-import type { ActiveWorkContextRef, Diagnostic, HostConfigRevealFolderRequest, UiLocale } from '../../types.js';
-import { hostConfigFiles, hostConfigLocation } from '../../utils/hostConfig.js';
-import type { PluginSummaryView } from '../../utils/pluginStatus.js';
-import { HostConfigRecoveryCard } from './HostConfigRecoveryCard.js';
-import type { ResolveIssue } from './OperationFeedback.js';
-import type { PendingOperationSpec } from './OperationProgressModal.js';
+import type { ApiClient } from '../../api/apiClient.ts';
+import { Icon } from '../../components/Icons.tsx';
+import { CopyButton, TechnicalDetails } from '../../components/TechnicalDetails.tsx';
+import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
+import type { ActiveWorkContextRef, Diagnostic, HostConfigRevealFolderRequest, TargetAvailabilityEntry, UiLocale } from '../../types.ts';
+import { hostConfigFiles, hostConfigLocation } from '../../utils/hostConfig.ts';
+import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
+import { AiHandoffCard } from './AiHandoffCard.tsx';
+import { HostConfigRecoveryCard } from './HostConfigRecoveryCard.tsx';
+import type { PendingOperationSpec } from './OperationProgressModal.tsx';
 import {
-  selectGridAttentionDiagnostics, type OperationAttentionViewModel, type RootCauseBlocker,
-} from './operationAttentionModel.js';
+  collectGridAttentionBlockers, type OperationAttentionViewModel, type ResolveIssue, type RootCauseBlocker,
+} from './operationAttentionModel.ts';
 import styles from './OperationDisclosure.module.css';
 
 export function DisclosureSection({ title, count, children, expanded, onExpandedChange, defaultExpanded = false, warning }: {
@@ -119,10 +118,11 @@ function executionLabel({ node, root }: NodeRow, locale: UiLocale) {
   }
 }
 
-export function OperationNodeResults({ summary, locale, pluginDisplayNames }: {
+export function OperationNodeResults({ summary, locale, pluginDisplayNames, failuresOnly = false }: {
   summary?: NodeSummary;
   locale: UiLocale;
   pluginDisplayNames?: ReadonlyMap<string, string>;
+  failuresOnly?: boolean;
 }) {
   const m = getMessages(locale);
   if (!summary?.total) return null;
@@ -138,14 +138,16 @@ export function OperationNodeResults({ summary, locale, pluginDisplayNames }: {
   }
   return <>
     {!!summary.failed.length && <div className={styles.failures}>{summary.failed.map(row)}</div>}
-    <DisclosureSection title={m.executionDetails} count={summary.total}>
-      {[...summary.failed, ...summary.skipped, ...summary.succeeded].map(row)}
-    </DisclosureSection>
+    {!failuresOnly && (
+      <DisclosureSection title={m.executionDetails} count={summary.total}>
+        {[...summary.failed, ...summary.skipped, ...summary.succeeded].map(row)}
+      </DisclosureSection>
+    )}
   </>;
 }
 
 export function GridAttentionBar({
-  summaries, locale, statusDiagnostics = [], statusUnreadable, loadError, onRefreshStatus, onEnableAgents, apiClient, activeContext, onOperation,
+  summaries, locale, statusDiagnostics = [], statusUnreadable, loadError, onRefreshStatus, onEnableAgents, apiClient, activeContext, enabledTargets, onOperation,
 }: {
   summaries: readonly PluginSummaryView[];
   locale: UiLocale;
@@ -156,14 +158,18 @@ export function GridAttentionBar({
   onEnableAgents?: () => void;
   apiClient: ApiClient;
   activeContext: ActiveWorkContextRef;
+  enabledTargets?: readonly TargetAvailabilityEntry[];
   onOperation: (operation: PendingOperationSpec) => void;
 }) {
   const m = getMessages(locale);
   const files = hostConfigFiles(statusDiagnostics, summaries.flatMap(s => s.targetResults));
-  const diagnostics = selectGridAttentionDiagnostics(statusDiagnostics, summaries, statusUnreadable);
+  const blockers = collectGridAttentionBlockers(statusDiagnostics, summaries, locale, statusUnreadable);
   const notice = loadError ? loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed
     : statusUnreadable ? m.noticeStatusUnknown : undefined;
-  const count = files.length + Number(Boolean(notice || diagnostics.length || onEnableAgents));
+  const count = files.length + blockers.length + Number(Boolean(onEnableAgents)) + Number(Boolean(notice && !blockers.length));
+  const scope: 'user' | 'project' = activeContext !== 'user' ? 'project' : 'user';
+  const projectRoot = activeContext !== 'user' ? activeContext.projectRoot : null;
+
   return <DisclosureSection title={m.gridAttention} count={count} warning>
     {files.map(file => <HostConfigRecoveryCard key={file.key} file={file} locale={locale} activeContext={activeContext}
       apiClient={apiClient} onOperation={onOperation} compact />)}
@@ -171,16 +177,30 @@ export function GridAttentionBar({
       <span>{m.noticeNoTargets}</span>
       <button type="button" className="btn btn-soft" onClick={onEnableAgents}>{m.goAgents}</button>
     </div>}
-    {(notice || !!diagnostics.length) && <div className={styles.row}>
+    {(notice || !!blockers.length) && <div className={styles.row}>
       {notice && <span role="alert">{notice}</span>}
       {onRefreshStatus && <button type="button" className="btn btn-soft" onClick={onRefreshStatus}>{m.refresh}</button>}
     </div>}
-    <DisclosureSection title={m.secondaryDiagnostics} count={diagnostics.length}>
-      {diagnostics.map((diagnostic, i) => {
-        const text = humanizeDiagnostic(diagnostic, locale);
-        return <p key={i}><strong>{text.title}</strong> · {text.description}</p>;
-      })}
-    </DisclosureSection>
+    {blockers.length > 0 && (
+      <AiHandoffCard
+        locale={locale}
+        mode="unrecoverable"
+        scope={scope}
+        projectRoot={projectRoot}
+        enabledTargets={enabledTargets}
+        blockers={blockers.map((b) => ({
+          code: b.code,
+          reasonCode: b.reasonCode,
+          target: b.target,
+          scope: b.scope,
+          pluginIds: b.affectedPluginIds,
+          displayNames: b.affectedDisplayNames,
+          safePath: b.safePath,
+          title: b.title,
+        }))}
+        compact
+      />
+    )}
     {!!statusDiagnostics.length && <TechnicalDetails locale={locale} value={statusDiagnostics} />}
   </DisclosureSection>;
 }
