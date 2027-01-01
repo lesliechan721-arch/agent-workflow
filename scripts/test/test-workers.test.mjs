@@ -224,6 +224,21 @@ test('run-vitest supports leading --cwd with pnpm -- forwarding and rejects miss
   }
   assert.equal(peak, 1, events);
 
+  const filteredProbe = await fs.mkdtemp(path.join(root, 'probe-filter-'));
+  const filtered = spawnSync(process.execPath, [
+    path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
+    '--cwd', root, 'run', '--', '0.test.mjs',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, AW_TEST_WORKERS: '4', AW_TEST_METRICS_DIR: '', PROBE_ROOT: filteredProbe, EXPECT_PARALLEL: '1' },
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(filtered.error, undefined);
+  assert.equal(filtered.status, 0, filtered.stdout + filtered.stderr);
+  const started = (await fs.readdir(filteredProbe)).filter((name) => name.startsWith('started-')).sort();
+  assert.deepEqual(started, ['started-0']);
+
   const rejectedWorkers = spawnSync(process.execPath, [
     path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
     '--cwd', root, 'run', '--', '--maxWorkers=1',
@@ -322,4 +337,120 @@ test('real @lesliechan721/aw-web-ui vitest.config.ts honors default, AW_TEST_WOR
   await runProbe({ workers: '1', expected: 1, source: 'environment' });
   await runProbe({ workers: '4', expected: 4, source: 'environment' });
   await runProbe({ workers: '4', args: ['--maxWorkers=2', '--minWorkers=1'], expected: 2, source: 'explicit parameter' });
+});
+
+test('root test:eval entry filters selected files through run-vitest and preserves process-lifecycle serialization', async () => {
+  const rootPkg = JSON.parse(await fs.readFile(path.join(repoRoot, 'package.json'), 'utf8'));
+  const command = rootPkg.scripts?.['test:eval'];
+  assert.equal(typeof command, 'string', 'Expected root package.json to define scripts["test:eval"]');
+  assert.ok(!/[;&|]/u.test(command), `scripts["test:eval"] must be a single managed invocation, received: ${command}`);
+  const tokens = command.trim().split(/\s+/u);
+  assert.equal(tokens[0], 'node', `Expected scripts["test:eval"] to invoke node, received: ${command}`);
+  const entryArgs = tokens.slice(1);
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-eval-entry-'));
+  roots.push(root);
+  const evalConfigPath = path.join(repoRoot, 'packages/agent-skill-eval/vitest.config.ts');
+  const probeConfigPath = path.join(root, 'vitest.eval-probe.config.mts');
+  await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+  await fs.writeFile(probeConfigPath, [
+    `import base from ${JSON.stringify(evalConfigPath)};`,
+    'const projects = base.test.projects.map((project) => {',
+    "  if (project.test.name === 'pure') {",
+    `    return { ...project, test: { ...project.test, root: ${JSON.stringify(root)}, setupFiles: [], include: ['unselected.pure.test.mjs'] } };`,
+    '  }',
+    "  if (project.test.name === 'filesystem-isolated') {",
+    `    return { ...project, test: { ...project.test, root: ${JSON.stringify(root)}, include: ['unselected.fs.test.mjs'], exclude: [] } };`,
+    '  }',
+    "  if (project.test.name === 'process-lifecycle') {",
+    `    return { ...project, test: { ...project.test, root: ${JSON.stringify(root)}, include: ['a.lifecycle.test.mjs', 'b.lifecycle.test.mjs'] } };`,
+    '  }',
+    '  return project;',
+    '});',
+    'export default { ...base, test: { ...base.test, projects } };',
+  ].join('\n'));
+  for (const name of ['unselected.pure.test.mjs', 'unselected.fs.test.mjs']) {
+    await fs.writeFile(path.join(root, name), [
+      "import { test } from 'vitest';",
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      `test(${JSON.stringify(name)}, () => {`,
+      `  fs.writeFileSync(path.join(process.env.PROBE_ROOT, ${JSON.stringify(`ran-${name}`)}), '');`,
+      `  throw new Error(${JSON.stringify(`${name} should not run`)});`,
+      '});',
+    ].join('\n'));
+  }
+  for (const id of ['a', 'b']) {
+    await fs.writeFile(path.join(root, `${id}.lifecycle.test.mjs`), [
+      "import { test } from 'vitest';",
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      `test('lifecycle ${id}', async () => {`,
+      `  fs.appendFileSync(path.join(process.env.PROBE_ROOT, 'events'), 'start ${id}\\n');`,
+      '  await new Promise((resolve) => setTimeout(resolve, 120));',
+      `  fs.appendFileSync(path.join(process.env.PROBE_ROOT, 'events'), 'end ${id}\\n');`,
+      '});',
+    ].join('\n'));
+  }
+
+  const singleProbe = await fs.mkdtemp(path.join(root, 'probe-single-'));
+  const single = spawnSync(process.execPath, [
+    ...entryArgs, '--', '--config', probeConfigPath, 'a.lifecycle.test.mjs',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, AW_TEST_WORKERS: '4', AW_TEST_METRICS_DIR: '', PROBE_ROOT: singleProbe },
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.equal(single.error, undefined);
+  assert.equal(single.status, 0, single.stdout + single.stderr);
+  assert.match(single.stderr, /AW_TEST_WORKERS/u);
+  const singleEvents = (await fs.readFile(path.join(singleProbe, 'events'), 'utf8')).trim().split('\n');
+  assert.deepEqual(singleEvents, ['start a', 'end a']);
+  assert.deepEqual((await fs.readdir(singleProbe)).filter((name) => name.startsWith('ran-')), []);
+
+  const serialProbe = await fs.mkdtemp(path.join(root, 'probe-serial-'));
+  const serial = spawnSync(process.execPath, [
+    ...entryArgs, '--', '--config', probeConfigPath, 'a.lifecycle.test.mjs', 'b.lifecycle.test.mjs',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, AW_TEST_WORKERS: '4', AW_TEST_METRICS_DIR: '', PROBE_ROOT: serialProbe },
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.equal(serial.error, undefined);
+  assert.equal(serial.status, 0, serial.stdout + serial.stderr);
+  const serialEvents = (await fs.readFile(path.join(serialProbe, 'events'), 'utf8')).trim().split('\n');
+  let active = 0;
+  let peak = 0;
+  for (const line of serialEvents) {
+    active += line.startsWith('start') ? 1 : -1;
+    peak = Math.max(peak, active);
+  }
+  assert.equal(serialEvents.length, 4, serialEvents.join('\n'));
+  assert.equal(peak, 1, serialEvents.join('\n'));
+  assert.deepEqual((await fs.readdir(serialProbe)).filter((name) => name.startsWith('ran-')), []);
+
+  const rejected = spawnSync(process.execPath, [
+    ...entryArgs, '--', '--config', probeConfigPath, '--project', 'process-lifecycle', '--maxWorkers=2', 'a.lifecycle.test.mjs',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, AW_TEST_WORKERS: '', AW_TEST_METRICS_DIR: '', PROBE_ROOT: serialProbe },
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /requires 1 worker/u);
+
+  const realPkg = spawnSync(process.execPath, [
+    ...entryArgs, '--', 'tests/unit/pure.test.ts',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, AW_TEST_WORKERS: '', AW_TEST_METRICS_DIR: '' },
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.equal(realPkg.error, undefined);
+  assert.equal(realPkg.status, 0, realPkg.stdout + realPkg.stderr);
+  assert.match(realPkg.stdout, /tests\/unit\/pure\.test\.ts/u);
 });

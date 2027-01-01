@@ -7,6 +7,7 @@ import {
   computeTreeDigest,
   findRegisteredSymlink,
   validateRequiredOutputs,
+  withSharedBuildLock,
 } from './build-cache.mjs';
 import { isOsMetadataFileName } from './os-metadata.mjs';
 
@@ -385,16 +386,33 @@ async function runDefaultBuilder(repoRoot, target) {
   );
 }
 
+async function removeOutput(outputPath) {
+  // Recursive fs.rm can reject while sibling deletions are still running.
+  // Finish each child before starting the next so none can outlive the lock.
+  try {
+    const stats = await fs.lstat(outputPath);
+    if (!stats.isDirectory()) {
+      await fs.unlink(outputPath);
+      return;
+    }
+    for (const name of await fs.readdir(outputPath)) {
+      await removeOutput(path.join(outputPath, name));
+    }
+    await fs.rmdir(outputPath);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+}
+
 async function cleanTarget(repoRoot, target) {
-  await Promise.all([
-    ...target.outputRoots.map((root) => fs.rm(path.join(repoRoot, root), {
-      recursive: true,
-      force: true,
-    })),
-    target.tsBuildInfoPath
-      ? fs.rm(path.join(repoRoot, target.tsBuildInfoPath), { force: true })
-      : Promise.resolve(),
-  ]);
+  const removals = target.outputRoots.map((root) => removeOutput(path.join(repoRoot, root)));
+  if (target.tsBuildInfoPath) {
+    removals.push(fs.rm(path.join(repoRoot, target.tsBuildInfoPath), { force: true }));
+  }
+  // No deletion may outlive the build lock, even if another deletion fails.
+  const results = await Promise.allSettled(removals);
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
 }
 
 async function writeState(repoRoot, target, state) {
@@ -458,7 +476,7 @@ async function buildTarget(repoRoot, target, upstream, options) {
   };
 }
 
-export async function buildDevWithCache(repoRoot, options = {}) {
+async function buildDevTargets(repoRoot, options) {
   const results = [];
   const upstream = {};
   for (const target of TARGETS) {
@@ -476,6 +494,10 @@ export async function buildDevWithCache(repoRoot, options = {}) {
     upstream[target.id] = result.outputDigest;
   }
   return { targets: results };
+}
+
+export function buildDevWithCache(repoRoot, options = {}) {
+  return withSharedBuildLock(repoRoot, options, () => buildDevTargets(repoRoot, options));
 }
 
 export const devBuildCacheContract = {

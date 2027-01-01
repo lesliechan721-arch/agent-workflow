@@ -1172,6 +1172,11 @@ async function withStableBuildLock(repoRoot, settings, callback) {
   }
 }
 
+export function withSharedBuildLock(repoRoot, options, callback) {
+  const settings = buildSettings({ ...options, force: false });
+  return withStableBuildLock(repoRoot, settings, callback);
+}
+
 async function runBuildWithCache(repoRoot, settings) {
   return withStableBuildLock(repoRoot, settings, () => ensureUnderLock(repoRoot, settings));
 }

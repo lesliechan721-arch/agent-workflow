@@ -1,14 +1,25 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildDevWithCache,
   devBuildCacheContract,
 } from '../../../../scripts/build/dev-build-cache.mjs';
-import { computeTreeDigest } from '../../../../scripts/build/build-cache.mjs';
+import {
+  acquireBuildLock,
+  buildWithCache,
+  computeTreeDigest,
+  withSharedBuildLock,
+} from '../../../../scripts/build/build-cache.mjs';
+import {
+  createDeferred,
+  createRepo as createBuildRepo,
+  writeBuildOutputs,
+} from './build-cache.test-helper.js';
 
 const tempDirs: string[] = [];
 
@@ -114,6 +125,224 @@ function createBuilders(repoRoot: string, builds: string[], generations: Map<str
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+describe('development build lock', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each(['dev', 'ensure', 'force'] as const)('keeps a concurrent %s build out through plugin bundling', async (mode) => {
+    const repoRoot = mode === 'dev' ? await createRepo() : await createBuildRepo();
+    const lockPath = path.join(repoRoot, '.release/cache/build.lock');
+    const bundleScript = path.join(repoRoot, 'packages/cli/dist/scripts/bundle-plugins.js');
+    const compiled = createDeferred();
+    const resume = createDeferred();
+    const builders = createBuilders(repoRoot, [], new Map());
+    const compile = builders['cli-typescript'];
+    const bundle = builders['plugin-bundle'];
+    let owner: string;
+    builders['cli-typescript'] = async (context) => {
+      await compile(context);
+      compiled.resolve();
+      await resume.promise;
+    };
+    builders['plugin-bundle'] = async (context) => {
+      expect(await fs.readFile(path.join(lockPath, 'owner.json'), 'utf8')).toBe(owner);
+      expect(await fs.readFile(bundleScript, 'utf8')).toBe('export {}\n');
+      await bundle(context);
+    };
+    const first = buildDevWithCache(repoRoot, { builders });
+    await Promise.race([compiled.promise, first]);
+
+    const waiting = createDeferred<string>();
+    vi.spyOn(console, 'error').mockImplementation((message) => waiting.resolve(message));
+    const builds: string[] = [];
+    const second = mode === 'dev'
+      ? buildDevWithCache(repoRoot, { builders: createBuilders(repoRoot, builds, new Map()) })
+      : buildWithCache(repoRoot, {
+        force: mode === 'force',
+        pollIntervalMs: 5,
+        build: async () => {
+          builds.push(mode);
+          await writeBuildOutputs(repoRoot, 2);
+        },
+      });
+    try {
+      const report = await Promise.race([waiting.promise, second.then(() => 'finished')]);
+      expect(report).toContain(lockPath);
+      expect(report).not.toContain('NaN');
+      expect(builds).toEqual([]);
+      owner = await fs.readFile(path.join(lockPath, 'owner.json'), 'utf8');
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([first, second]);
+    }
+    await first;
+    if (mode === 'dev') {
+      await expect(second).resolves.toMatchObject({
+        targets: devBuildCacheContract.targets.map(({ id }) => ({ target: id, reused: true })),
+      });
+      expect(builds).toEqual([]);
+    } else {
+      await expect(second).resolves.toMatchObject({ reused: false });
+      expect(builds).toEqual([mode]);
+      expect(await fs.readFile(bundleScript, 'utf8')).toContain('generation = 2');
+    }
+  });
+
+  it('waits for the force intent even after the forced build releases the lock', async () => {
+    const repoRoot = await createBuildRepo();
+    const cache = path.join(repoRoot, '.release/cache');
+    const stamp = path.join(cache, 'build-stamp.json');
+    const releasing = createDeferred();
+    const finish = createDeferred();
+    let intent: string;
+    const remove = fs.rm;
+    vi.spyOn(fs, 'rm').mockImplementation(async (file, options) => {
+      if (file === intent) {
+        releasing.resolve();
+        await finish.promise;
+      }
+      await remove(file, options);
+    });
+    const forced = buildWithCache(repoRoot, {
+      force: true,
+      onForceIntentVisible: ({ intentPath }: { intentPath: string }) => { intent = intentPath; },
+      build: () => writeBuildOutputs(repoRoot),
+    });
+    await Promise.race([releasing.promise, forced]);
+    const builds: string[] = [];
+    const builders = createBuilders(repoRoot, builds, new Map());
+    const checked = createDeferred<boolean>();
+    let dev: ReturnType<typeof buildDevWithCache> | undefined;
+    let originalStamp: string;
+    try {
+      originalStamp = await fs.readFile(stamp, 'utf8');
+      await expect(buildDevWithCache(repoRoot, {
+        builders, force: true, lockTimeoutMs: 0,
+      })).rejects.toThrow('waiting for build force intent');
+      dev = buildDevWithCache(repoRoot, {
+        builders,
+        pollIntervalMs: 5,
+        __testAfterForceIntentCheck: ({ forceActive }: { forceActive: boolean }) => checked.resolve(forceActive),
+      });
+      expect(await Promise.race([checked.promise, dev.then(() => false)])).toBe(true);
+      expect(builds).toEqual([]);
+    } finally {
+      finish.resolve();
+      await Promise.allSettled([forced, dev]);
+    }
+    const { generationId } = await forced;
+    await dev;
+    expect(builds).toHaveLength(devBuildCacheContract.targets.length);
+    expect(JSON.parse(originalStamp).generationId).toBe(generationId);
+    expect(await fs.readFile(stamp, 'utf8')).toBe(originalStamp);
+  });
+
+  it('releases the lock on a builder error so an immediate retry can rebuild', async () => {
+    const repoRoot = await createRepo();
+    const builders = createBuilders(repoRoot, [], new Map());
+    await expect(buildDevWithCache(repoRoot, {
+      builders: {
+        'process-runtime': async () => {
+          await fs.stat(path.join(repoRoot, '.release/cache/build.lock/owner.json'));
+          throw new Error('builder failed');
+        },
+      },
+    })).rejects.toThrow('builder failed');
+    const retry = await buildDevWithCache(repoRoot, { builders, lockTimeoutMs: 0 });
+    expect(retry.targets).toHaveLength(devBuildCacheContract.targets.length);
+  });
+
+  it.each([
+    [999_999, 'owner PID 999999 is not running'],
+    [process.pid, 'waiting for build lock'],
+  ] as const)('leaves a conflicting lock owned by PID %i intact', async (pid, message) => {
+    const repoRoot = await createRepo();
+    const lockPath = path.join(repoRoot, '.release/cache/build.lock');
+    const owner = JSON.stringify({ pid, token: 'other' });
+    await fs.mkdir(lockPath, { recursive: true });
+    await fs.writeFile(path.join(lockPath, 'owner.json'), owner);
+    const builds: string[] = [];
+    await expect(buildDevWithCache(repoRoot, {
+      builders: createBuilders(repoRoot, builds, new Map()), lockTimeoutMs: 10, pollIntervalMs: 2,
+    })).rejects.toThrow(message);
+    expect(builds).toEqual([]);
+    expect(await fs.readFile(path.join(lockPath, 'owner.json'), 'utf8')).toBe(owner);
+  });
+
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)(
+    'keeps a failed recursive cleanup from deleting the next lock owner’s output',
+    async () => {
+      const repoRoot = await createRepo();
+      const dist = path.join(repoRoot, 'packages/process-runtime/dist');
+      const protectedDir = path.join(dist, 'a');
+      // A deep sibling keeps recursive deletion busy when unlinking a/keep fails.
+      const sibling = path.join(dist, 'b', 'd/'.repeat(80));
+      const output = path.join(sibling, 'module.js');
+      const ownerPath = path.join(repoRoot, '.release/cache/build.lock/owner.json');
+      await fs.mkdir(protectedDir, { recursive: true });
+      await fs.writeFile(path.join(protectedDir, 'keep'), 'protected');
+      await fs.mkdir(sibling, { recursive: true });
+      await fs.writeFile(output, 'old');
+      await fs.chmod(protectedDir, 0o500);
+      try {
+        await expect(buildDevWithCache(repoRoot, {
+          builders: createBuilders(repoRoot, [], new Map()),
+        })).rejects.toMatchObject({ code: 'EACCES' });
+        await withSharedBuildLock(repoRoot, { lockTimeoutMs: 0 }, async () => {
+          const owner = await fs.readFile(ownerPath, 'utf8');
+          await fs.mkdir(sibling, { recursive: true });
+          await fs.writeFile(output, 'next');
+          await delay(150);
+          expect(await fs.readFile(ownerPath, 'utf8')).toBe(owner);
+          await expect(fs.readFile(output, 'utf8')).resolves.toBe('next');
+        });
+      } finally {
+        await fs.chmod(protectedDir, 0o700);
+      }
+    },
+  );
+
+  it('holds the lock and defers a cleanup error until the other deletion finishes', async () => {
+    const repoRoot = await createRepo();
+    const cache = path.join(repoRoot, '.release/cache');
+    const dist = path.join(repoRoot, 'packages/process-runtime/dist');
+    await fs.mkdir(dist);
+    const pending = createDeferred();
+    const finish = createDeferred();
+    const removeDir = fs.rmdir;
+    const remove = fs.rm;
+    const failure = new Error('cannot remove tsbuildinfo');
+    vi.spyOn(fs, 'rmdir').mockImplementation(async (file, options) => {
+      if (file === dist) {
+        pending.resolve();
+        await finish.promise;
+      }
+      await removeDir(file, options);
+    });
+    vi.spyOn(fs, 'rm').mockImplementation(async (file, options) => {
+      if (file === path.join(cache, 'dev-build/process-runtime.tsbuildinfo')) throw failure;
+      await remove(file, options);
+    });
+    let settled = false;
+    const build = buildDevWithCache(repoRoot, {
+      builders: createBuilders(repoRoot, [], new Map()),
+    }).catch((error) => error).finally(() => { settled = true; });
+    try {
+      await Promise.race([pending.promise, build]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      await expect(acquireBuildLock(repoRoot, { lockTimeoutMs: 25, pollIntervalMs: 2 })
+        .then((lock) => lock.release())).rejects.toThrow('waiting for build lock');
+      expect(settled).toBe(false);
+    } finally {
+      finish.resolve();
+      await build;
+    }
+    expect(await build).toBe(failure);
+    await expect(fs.stat(dist)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.stat(path.join(cache, 'build.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });
 
 describe('development build cache', () => {

@@ -2,7 +2,7 @@
 
 本文件面向仓库维护者，负责测试书写、测试层级选择和验证命令。产品行为与架构边界见[维护者指南](README.md)与相关架构说明；单插件作者合同见[Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md)，Catalog 聚合与发布合同见[外部 Catalog 参考合同](../reference/catalog.md)。CI 矩阵与发布验证见 [CI 说明](ci.md) 与 [发布流程](release.md)。具体插件专属测试与平台运行边界（如 Agent Subagent 的 Windows 分片与超时细节）参见各插件维护文档（如 [Agent Subagent 运行时验证](../../plugins/agent-subagent/docs/runtime.md#插件专属测试与-windows-原生验证边界)）。
 
-`pnpm test` 使用默认 Vitest 多项目配置，只运行 unit 和 integration 测试，但混用源码与构建产物：`@lesliechan721/aw-process-runtime` 经 `./dist/index.js` 导出（不设源码 alias 以对齐 `import.meta.resolve`），CLI 子进程集成测试（如 `ui-http.test.ts`）、作者验证与发布测试亦直跑 `packages/cli/dist/` 与 Core 产物（仅构建 Core 不足）。全新 checkout/`git worktree`，或改动 `packages/cli/src/**` 及上游源码后运行 `pnpm test:cli`、完整 `pnpm test:unit` / `pnpm test:integration` 或发布测试前，须先刷新构建（本地迭代用 `pnpm build:dev`，正式交付或复用用 `pnpm build` / `pnpm build:ensure`；仅 `pnpm install` 不足）。Performance、dist contract 和 smoke 测试使用独立命令，不在 `pnpm test` 内。
+`pnpm test` 使用默认 Vitest 多项目配置，只运行 unit 和 integration 测试，但混用源码与构建产物：`@lesliechan721/aw-process-runtime` 经 `./dist/index.js` 导出（不设源码 alias 以对齐 `import.meta.resolve`），CLI 子进程集成测试（如 `ui-http.test.ts`）、作者验证与发布测试亦直跑 `packages/cli/dist/` 与 Core 产物（仅构建 Core 不足）。全新 checkout/`git worktree`，或改动 `packages/cli/src/**` 及上游源码后运行 `pnpm test:cli` / `pnpm test:eval`、完整 `pnpm test:unit` / `pnpm test:integration` 或发布测试前，须先刷新构建（本地迭代用 `pnpm build:dev`，正式交付或复用用 `pnpm build` / `pnpm build:ensure`；仅 `pnpm install` 不足）。Performance、dist contract 和 smoke 测试使用独立命令，不在 `pnpm test` 内。
 
 默认多项目按资源顺序运行：pure、filesystem-isolated 和 integration 默认使用最多 2 workers，process-lifecycle 使用 `forks`、1 worker 且关闭 file parallelism。Performance 和 smoke 各使用 1 worker；performance gate 先完成 process-lifecycle 自测，再运行业务性能预算。
 
@@ -15,7 +15,7 @@
 日常开发使用以下三个入口：
 
 - **快速反馈**：`pnpm test:unit:fast`，运行 command options、command receipt、hooks contract、platform support 和 template engine 五个稳定文件。
-- **修改范围验证**：优先在仓库根目录经统一受管短入口运行 CLI 定向测试，单文件直接传路径即可自动路由至所属项目（`pure` / `filesystem-isolated` / `integration` / `process-lifecycle`），例如 `pnpm test:cli -- tests/unit/<file>.test.ts`（等价于在 `packages/cli` 中运行 `node ../../scripts/test/run-vitest.mjs run ...`，保留隔离 `TMPDIR`、`AW_TEST_WORKERS` 校验与进程树清理，沙箱环境要求见 [Test Isolation](#test-isolation)；省略 `--project` 可避免猜错 `pure` / `filesystem-isolated` 报 `No test files found`，仅按整组运行某项目时传 `--project <name>`；构建前提见文首）。4 个 `tests/integration/authoring-tools*.test.ts` 由 `vitest.config.ts` 排除并归属 `vitest.dist.config.ts`；必要时用 `-t <name>` 缩小到用例。专用配置同样经该入口传入：dist 文件使用 `--config vitest.dist.config.ts`（例如 `pnpm test:cli -- --config vitest.dist.config.ts tests/integration/authoring-tools.test.ts`；已有新鲜正式构建时直接跑 `pnpm test:dist:contracts`）；perf 文件使用 `--config vitest.perf.config.ts`（例如 `pnpm test:cli -- --config vitest.perf.config.ts tests/perf/cross-scope-workload-budget.test.ts`，运行前确保 `pnpm build` 新鲜）；smoke 文件使用 `--config vitest.smoke.config.ts`（不存在 `--project smoke`）；build smoke 需要 `npm_execpath` 读取 build launcher，已有新鲜正式构建时可免重建运行 `pnpm --filter @lesliechan721/aw test:smoke:build`（根 `pnpm test:smoke:build` 会先触发 `pnpm build`），该 script 也使用同一 wrapper。不要向 package 的 `test` 脚本追加文件名，该脚本仍会先运行全量 unit。不使用 Vitest 直接入口（如 `pnpm --dir packages/cli exec vitest`）。
+- **修改范围验证**：优先在仓库根目录经统一受管短入口运行 CLI 或 Eval 定向测试，如 `pnpm test:cli -- tests/unit/<file>.test.ts`、`pnpm test:eval -- tests/unit/<file>.test.ts`（保留隔离 `TMPDIR`、`AW_TEST_WORKERS` 校验与进程树清理，沙箱要求见 [Test Isolation](#test-isolation)，构建前提见文首）。单文件直接传路径即可自动路由至所属项目并沿用 `process-lifecycle` 的 `singleFork` 文件串行；需按整组运行某项目，或要求 wrapper 日志标明串行并拒绝 `--maxWorkers>1` 时再显式传 `--project <name>`（如 `--project process-lifecycle`）。4 个 `tests/integration/authoring-tools*.test.ts` 归属 `vitest.dist.config.ts`；必要时用 `-t <name>` 缩小到用例。专用配置同经短入口传入：`--config vitest.dist.config.ts`（已有新鲜正式构建直接跑 `pnpm test:dist:contracts`）、`--config vitest.perf.config.ts`（需新鲜 `pnpm build`）、`--config vitest.smoke.config.ts`（无 `--project smoke`）；build smoke 需 `npm_execpath`，已有新鲜正式构建可免重建跑 `pnpm --filter @lesliechan721/aw test:smoke:build`（根 `pnpm test:smoke:build` 会触发 `pnpm build`）。不要向 package 的 `test`、`test:unit` 或 `test:integration`（`&&` 串联脚本）追加文件名，前半段仍会静默跑完全量用例；不使用 Vitest 直接入口（如 `pnpm --filter ... exec vitest`）。
 - **交付验证**：按下方 [Validation Matrix](#validation-matrix) 运行所需的完整命令；默认 unit 和 integration 全量入口是 `pnpm test`。Performance、smoke 和需要 single worker 的锁测试继续使用各自的专用 Vitest 配置。
 
 <a id="1-test-layers测试层级"></a>
@@ -173,7 +173,7 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 
 ## Build Reuse
 
-`scripts/build/ensure-build.mjs` 只在输入、输出和 package identity 都匹配 generation stamp 时复用 build。并发 build 使用 lock；测试必须覆盖输入变化、输出变化、symlink、并发 owner 和 snapshot 隔离。`pnpm build`、`pnpm test:dist` 与 `pnpm test:smoke:build` 会触发 `clean-dist`，不得与读取 `packages/cli/dist/` 的测试或探针（含 `pnpm test:qualification:harness`）并发执行。
+`scripts/build/ensure-build.mjs` 只在输入、输出和 package identity 都匹配 generation stamp 时复用 build。根构建入口（`pnpm build`、`pnpm build:ensure`、`pnpm build:dev`）共用 `.release/cache/build.lock` 写锁（`build:dev` 走非 force 路径并等待活跃 force-intent），但原地读取 `dist/` 的测试、探针与插件编译（含 `pnpm test:qualification:harness`、`pnpm plugin:test`）仍不得与触发清理或重建的构建并发执行；测试必须覆盖输入/输出变化、symlink、并发锁/清理时序与 snapshot 隔离。
 
 Pack smoke 通过 release snapshot 复用匹配的前置构建，同一文件内共享三产品 tarball；它不主动污染 `dist` 来强制重建。陈旧产物清理由 build cache unit 通过真实构建启动 helper 和隔离输出验证。外部安装继续在新 prefix 中真实执行 npm install；CI 只缓存下载数据，并保留 npm timing 和缓存命中诊断。
 
