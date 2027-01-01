@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.197",
+  "catalogVersion": "0.1.0-beta.198",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "336bb435ff6b41239b922760ddab0900947b3fe7"
+    "sourceHead": "727ccba2c165033e207f209bb2b3ce809a235084"
   },
   "entries": [
     {
@@ -661,7 +661,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.57",
+      "version": "0.4.0-beta.58",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit",
@@ -703,9 +703,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:aab7593247689999be63cb0acd1b6abf2cd961bee53ec0c4f654774ff52caaa6",
-      "manifestDigest": "sha256:e5f93d46b7a14c1670205da9555e7ef44ecc18dc38002ac0788db5b0f66fb48c",
-      "contentDigest": "sha256:e4a0f620635760aad3ae6a4f220f5983a48ff691c90b0b06a10393314745f770"
+      "artifactDigest": "sha256:7234817bcc226380330a1e7098b73205e6785d0b1e341242fdda6adcb780f445",
+      "manifestDigest": "sha256:fd71538c12fbaf0beab9eebc17d02b26e5d5d7973ac2f27c354910d685833092",
+      "contentDigest": "sha256:2ebdd49089c6697a1378ce31338f032712aaf006ad667d7226e283747550201e"
     },
     {
       "name": "frontend-design",
