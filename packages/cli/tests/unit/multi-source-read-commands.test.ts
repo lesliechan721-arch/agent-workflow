@@ -15,6 +15,7 @@ import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-
 import { resolveCatalogOperationContext } from '../../src/utils/catalog-operation-context.js';
 import { CatalogLeaseEscapeError, withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.js';
 import { setNativeCliRunnerOverrideForTests, type NativeCliRunner } from '../../src/utils/native-cli.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import {
   readCatalogSourcesConfigSnapshot,
   replaceCatalogSourcesConfig as replaceCatalogSourcesConfigWithoutActive,
@@ -336,7 +337,7 @@ describe('multi-source read commands', () => {
     await expect(fs.pathExists(skillRoot)).resolves.toBe(true);
     const ordinaryPayload = JSON.parse(ordinary.readStdout()).data;
     expect(ordinaryPayload.coverage.currentProject).toBe(true);
-    expect(JSON.stringify(ordinaryPayload.inventory)).not.toContain(isolation.layout.rootDir);
+    expectNoPathLeak(ordinaryPayload.inventory, isolation.layout.rootDir);
 
     const project = await readRecoveryStatus({
       cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0', context: 'project',
@@ -385,7 +386,7 @@ describe('multi-source read commands', () => {
       pluginId: 'team/demo',
       targetResults: [expect.objectContaining({ agent: 'codex', content: 'unknown' })],
     }));
-    expect(JSON.stringify(brokenPayload.inventory[0]!.targetResults)).not.toContain(isolation.layout.rootDir);
+    expectNoPathLeak(brokenPayload.inventory[0]!.targetResults, isolation.layout.rootDir);
 
     const collisionHuman = createCapturedCliIo();
     await runCli([
@@ -453,7 +454,7 @@ describe('multi-source read commands', () => {
     await expect(fs.pathExists(ownedRoot)).resolves.toBe(true);
     await expect(fs.readFile(path.join(skillsRoot, 'collision', 'foreign.txt'), 'utf8'))
       .resolves.toBe('keep\n');
-    expect(JSON.stringify(result.errors)).not.toContain(isolation.layout.rootDir);
+    expectNoPathLeak(result.errors, isolation.layout.rootDir);
   }));
 
   it('preserves available plugin data when another source is unavailable', async () => {
@@ -1088,7 +1089,7 @@ describe('multi-source read commands', () => {
     expect(result.inventory).toEqual([expect.objectContaining({
       pluginId: 'good/demo', targetResults: [expect.objectContaining({ agent: 'claude', scope: 'project' })],
     })]);
-    expect(JSON.stringify(result.errors)).not.toContain(unrelatedPath);
+    expectNoPathLeak(result.errors, unrelatedPath);
   });
 
   it('does not project another plugin Codex residue failure into a Claude project query', async () => {

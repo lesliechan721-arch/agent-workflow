@@ -5,6 +5,7 @@ import fs from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { runCliEntry } from '../helpers/cli-entry.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 
 const tempDirs: string[] = [];
 
@@ -40,12 +41,12 @@ describe('CLI JSON recovery and independent command harness', () => {
     ]);
 
     expect(result.exitCode).toBe(2);
-    expect(result.parseJsonStdout()).toMatchObject({
+    const parsed = result.parseJsonStdout();
+    expect(parsed).toMatchObject({
       schemaVersion: 2, command: 'dev.catalog.publish.apply', status: 'failed', data: {},
       diagnostics: [{ code: 'invalidArguments', message: expect.any(String) }],
     });
-    expect(result.stderr).not.toContain(sensitivePath);
-    expect(`${result.stdout}\n${result.stderr}`).not.toContain(sensitivePath);
+    expectNoPathLeak([parsed, result.stderr], sensitivePath);
   });
 
   it.each(['user', 'project'] as const)('emits one scoped recovery error for %s parse failures', async (scope) => {
@@ -265,7 +266,8 @@ describe('CLI JSON recovery and independent command harness', () => {
     ]);
 
     expect(result.exitCode).toBe(2);
-    expect(result.parseJsonStdout()).toMatchObject({
+    const parsed = result.parseJsonStdout();
+    expect(parsed).toMatchObject({
       schemaVersion: 2,
       status: 'failed',
       command: 'plugin.config.set',
@@ -273,8 +275,7 @@ describe('CLI JSON recovery and independent command harness', () => {
       data: {}
     });
     expect(`${result.stdout}\n${result.stderr}`).not.toContain(secret);
-    expect(`${result.stdout}\n${result.stderr}`).not.toContain(valueJson);
-    expect(`${result.stdout}\n${result.stderr}`).not.toContain(sensitivePath);
+    expectNoPathLeak([parsed, result.stderr], [sensitivePath, valueJson]);
   });
 
   it.each(['--json', '-j'] as const)(

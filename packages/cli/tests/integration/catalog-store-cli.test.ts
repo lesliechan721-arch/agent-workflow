@@ -10,6 +10,7 @@ import {
 import { resolveCatalogStoreLocation } from '../../src/utils/catalog-generation-store.js';
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 async function setTreeTime(root: string, date: Date): Promise<void> {
@@ -81,7 +82,7 @@ describe('Catalog cache CLI', () => {
     expect(statusPayload.data.entries).toContainEqual(expect.objectContaining({
       storeKey: fixture.storeKey, category: 'entry', status: 'reclaimable',
     }));
-    expect(status.stdout).not.toContain(fixture.env.AW_HOME!);
+    expectNoPathLeak(statusPayload, fixture.env.AW_HOME!);
 
     const human = await runCliEntry(['cache', 'status'], {
       cwd: fixture.cwd, env: fixture.env, interactive: false,
@@ -91,7 +92,7 @@ describe('Catalog cache CLI', () => {
     expect(human.stdout).toContain(shortKey);
     expect(human.stdout).not.toContain(fixture.storeKey);
     expect(human.stdout).toContain('Reclaimable');
-    expect(human.stdout).not.toContain(fixture.env.AW_HOME!);
+    expectNoPathLeak(human.stdout, fixture.env.AW_HOME!);
 
     const humanVerbose = await runCliEntry(['cache', 'status', '--verbose'], {
       cwd: fixture.cwd, env: fixture.env, interactive: false,
@@ -175,7 +176,8 @@ describe('Catalog cache CLI', () => {
       cwd: fixture.cwd, env: fixture.env, interactive: false,
     });
     expect(failed.exitCode).toBe(1);
-    expect(failed.parseJsonStdout()).toMatchObject({
+    const failedPayload = failed.parseJsonStdout();
+    expect(failedPayload).toMatchObject({
       schemaVersion: 2,
       status: 'failed',
       command: 'cache.prune',
@@ -184,8 +186,7 @@ describe('Catalog cache CLI', () => {
         deleted: []
       }
     });
-    expect(failed.stdout).not.toContain(fixture.env.AW_HOME!);
-    expect(failed.stderr).not.toContain(fixture.env.AW_HOME!);
+    expectNoPathLeak([failedPayload, failed.stderr], fixture.env.AW_HOME!);
     await expect(fs.pathExists(fixture.entryDir)).resolves.toBe(true);
   });
 
@@ -224,8 +225,7 @@ describe('Catalog cache CLI', () => {
           deleted: []
         }
       });
-      expect(status.stdout).not.toContain(fixture.env.AW_HOME!);
-      expect(prune.stdout).not.toContain(fixture.env.AW_HOME!);
+      expectNoPathLeak([status.parseJsonStdout(), prune.parseJsonStdout()], fixture.env.AW_HOME!);
       await expect(fs.pathExists(fixture.entryDir)).resolves.toBe(true);
     } finally {
       readdir.mockRestore();
@@ -254,7 +254,7 @@ describe('Catalog cache CLI', () => {
       expect.objectContaining({ storeKey: fixture.storeKey, status: 'reclaimable', generationReference: 'none' }),
       expect.objectContaining({ status: 'error', generationReference: 'none', reason: 'unsafeSymlink' }),
     ]));
-    expect(status.stdout).not.toContain(fixture.env.AW_HOME!);
+    expectNoPathLeak(status.parseJsonStdout(), fixture.env.AW_HOME!);
 
     const human = await runCliEntry(['cache', 'status'], {
       cwd: fixture.cwd, env: fixture.env, interactive: false,
@@ -293,7 +293,7 @@ describe('Catalog cache CLI', () => {
         reclaimableBytes: null
       }
     });
-    expect(pruned.stdout).not.toContain(fixture.env.AW_HOME!);
+    expectNoPathLeak(pruned.parseJsonStdout(), fixture.env.AW_HOME!);
     await expect(fs.pathExists(fixture.entryDir)).resolves.toBe(false);
     await expect(fs.pathExists(unsafePath)).resolves.toBe(true);
   });
@@ -322,7 +322,7 @@ describe('Catalog cache CLI', () => {
     expect(pruned.parseJsonStdout().data.deleted).toContainEqual(expect.objectContaining({
       storeKey: `${fixture.storeKey.split('/')[0]}/${claimName}`,
     }));
-    expect(pruned.stdout).not.toContain(fixture.env.AW_HOME!);
+    expectNoPathLeak(pruned.parseJsonStdout(), fixture.env.AW_HOME!);
     await expect(fs.pathExists(claimPath)).resolves.toBe(false);
   });
 });

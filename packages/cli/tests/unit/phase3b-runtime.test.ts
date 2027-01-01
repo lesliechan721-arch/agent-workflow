@@ -1,4 +1,5 @@
 import { writeIntentFixture, readIntentFixture } from '../helpers/plugin-intent-fixture.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import path from 'node:path';
 
 import fs from 'fs-extra';
@@ -1524,8 +1525,10 @@ describe('phase 3B namespaced runtime stores', () => {
         location: `[catalog-source]/.agents/skills/${name}/.agent-workflows-owner.json`,
       }));
     }
-    expect(JSON.stringify(inventory.errors.map(({ recoveryPath: _recoveryPath, ...error }) => error)))
-      .not.toContain(isolation.layout.fixtureCwd);
+    expectNoPathLeak(
+      inventory.errors.map(({ recoveryPath: _recoveryPath, ...error }) => error),
+      isolation.layout.fixtureCwd,
+    );
     expect(inventory.errors.every((error) => error.recoveryPath?.startsWith(isolation.layout.fixtureCwd))).toBe(true);
     const nativeProjectInventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,

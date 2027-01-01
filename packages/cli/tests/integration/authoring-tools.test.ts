@@ -11,6 +11,7 @@ import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';
 import { createCatalogRuntimeImportResolver } from '../../src/utils/catalog-runtime-projection.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import { nativeToolFixture } from '../helpers/native-tools.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import {
   authoringBatchConcurrency,
   authoringScriptPath,
@@ -1210,7 +1211,7 @@ describe('authoring tools', () => {
             ok: false,
             errors: [expect.stringContaining(defaultPluginRoot)],
           });
-          expect(JSON.stringify(result)).not.toContain(victimDefaultRoot);
+          expectNoPathLeak(result, victimDefaultRoot);
         }
       },
       async () => {

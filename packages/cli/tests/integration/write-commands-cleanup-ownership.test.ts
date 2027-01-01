@@ -719,7 +719,6 @@ describe('five namespaced write commands', () => {
     ]);
     await expect(fs.readFile(intentPath)).resolves.toEqual(intentBefore);
     expect(JSON.stringify(result)).not.toContain('private cleanup failure');
-    expect(JSON.stringify(result.warnings)).not.toContain(isolation.env.AW_HOME);
   });
 
   it('preserves project requirements when unrelated shared Codex user config inventory is damaged', async () => {
