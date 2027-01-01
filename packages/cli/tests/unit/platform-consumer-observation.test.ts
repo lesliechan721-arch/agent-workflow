@@ -148,48 +148,28 @@ describe('public native consumer observation', () => {
           { grokVersion: '1.0.77', projectRoot: scenario === 'detected-project' ? home : scenario === 'unknown-project' ? undefined : null, projectTrusted: true,
             plugins: [], skills: [], agents: [], mcpServers: [] }) };
       } }, item.binding);
-      expect(observed.grokScopeAuthorization).toBe(scenario === 'home' ? 'granted' : 'unknown');
+      expect(observed.grokScopeAuthorization).toBe(['detected-project', 'unknown-project'].includes(scenario) ? 'unknown' : 'granted');
       expect(cwds.has(workspace)).toBe(['home', 'detected-project', 'unknown-project'].includes(scenario));
     });
 
-  // The host can trust the caller and temporary directories independently of the User workspace.
-  it.each([true, false, undefined])('uses Grok native User trust=%s through preparation and execution', async (trusted) => {
+  // Grok global installs use --trust directly and fall back to a neutral cwd when the user workspace is absent.
+  it.each([true, false, undefined])('auto-trusts Grok user install and refresh with workspace trust=%s', async (trusted) => {
     const test = await grokRebuildFixture(trusted);
     try {
       const before = await test.observe();
       const repeat = await test.observe();
       expect(test.queryCwds.size).toBe(2);
       expect(repeat.prerequisites.nativeSources?.configurationEvidence).toBe(before.prerequisites.nativeSources?.configurationEvidence);
-      expect(before.grokScopeAuthorization).toBe('unknown');
       expect(await fs.pathExists(test.workspace)).toBe(false);
       const target = await test.prepare();
-      const result = await executeRebuildOperation({ command: 'sync', target, driver: test.integration.driver });
-      expect(result.status).toBe('failed');
-      const diagnostics = result.deploymentReceipts?.flatMap((receipt) => [
-        ...receipt.diagnostics, ...receipt.effects.flatMap((effect) => effect.diagnostics),
-      ]);
-      expect(diagnostics).toContainEqual(expect.objectContaining({ code: 'nativeTrustRequired' }));
-      expect(test.nativeWrites).toEqual([]);
-      await test.grant();
-      // Grok with only a Skill can report true even for a missing or denied folder decision.
-      test.state.trusted = true;
-      expect((await test.observe()).grokScopeAuthorization).toBe(trusted === true ? 'granted' : trusted === false ? 'denied' : 'unknown');
-      if (trusted) {
-        const synced = await executeRebuildOperation({ command: 'sync', target: await test.prepare(), driver: test.integration.driver });
-        expect(synced.status, JSON.stringify(synced)).toBe('succeeded');
-        expect((await test.observe()).registration).toBe('present');
-        const refresh = await test.prepare('reinstall');
-        const refreshed = await executeRebuildOperation({ command: 'reinstall', target: refresh, driver: test.integration.driver });
-        expect(refreshed.status, JSON.stringify(refreshed)).toBe('succeeded');
-        expect(test.nativeWrites.filter((args) => args[0] === 'plugin' && args[1] === 'install')).toHaveLength(2);
-      } else {
-        const refresh = await test.prepare('reinstall');
-        const result = await executeRebuildOperation({ command: 'reinstall', target: refresh, driver: test.integration.driver });
-        expect(result.deploymentReceipts?.flatMap((receipt) => receipt.effects.flatMap((effect) => effect.diagnostics))).toContainEqual(
-          expect.objectContaining({ detail: { reasonCode: 'grokNativeRefreshWorkspaceTrust', path: test.item.layout.packageRoot } }));
-        expect(test.nativeWrites).toEqual([['plugin', 'install', test.item.layout.packageRoot, '--trust']]);
-        expect((await test.observe()).registration).toBe('present');
-      }
+      const synced = await executeRebuildOperation({ command: 'sync', target, driver: test.integration.driver });
+      expect(synced.status, JSON.stringify(synced)).toBe('succeeded');
+      expect(test.nativeWrites).toContainEqual(['plugin', 'install', test.item.layout.packageRoot, '--trust']);
+      expect((await test.observe()).registration).toBe('present');
+      const refresh = await test.prepare('reinstall');
+      const refreshed = await executeRebuildOperation({ command: 'reinstall', target: refresh, driver: test.integration.driver });
+      expect(refreshed.status, JSON.stringify(refreshed)).toBe('succeeded');
+      expect(test.nativeWrites.filter((args) => args[0] === 'plugin' && args[1] === 'install')).toHaveLength(2);
     } finally { await test.context.platformRebuildSession?.dispose(); }
   });
 
@@ -199,7 +179,6 @@ describe('public native consumer observation', () => {
     const test = await grokRebuildFixture(true, true);
     try {
       await executeRebuildOperation({ command: 'sync', target: await test.prepare(), driver: test.integration.driver });
-      await test.grant();
       const target = await test.prepare('reinstall');
       expect(target.platformDeployment?.plans[0]?.binding.consumers).toHaveLength(2);
       const refreshed = await executeRebuildOperation({ command: 'reinstall', target, driver: test.integration.driver });
@@ -217,9 +196,8 @@ describe('public native consumer observation', () => {
     const test = await grokRebuildFixture(true);
     try {
       const installed = await executeRebuildOperation({ command: 'sync', target: await test.prepare(), driver: test.integration.driver });
-      expect(installed.status).toBe('failed');
-      await test.grant();
-      const target = await test.prepare();
+      expect(installed.status).toBe('succeeded');
+      const target = await test.prepare('reinstall');
       const before = await test.observe();
       const mutations = test.nativeWrites.length;
       if (change === 'enabled') test.state.enabled = false;
@@ -245,7 +223,7 @@ describe('public native consumer observation', () => {
     expect(native.registration).toBe('present');
     expect(native.consumers[0]).toMatchObject({ activation: 'unknown', load: 'not-observed' });
     expect(native.configuration).toMatchObject({ scope: project ? 'project' : 'user', activation: 'unknown' });
-    expect(native.piProjectTrust).toBe(project ? 'unknown' : undefined);
+    expect(native.hostProjectTrust).toBe(project ? 'unknown' : undefined);
     item.setPiList('User packages:\n  npm:another-package\n');
     expect((await inspectDeployment(item.ctx, item.binding)).registration).toBe(project ? 'unknown' : 'absent');
   });
@@ -292,26 +270,26 @@ describe('public native consumer observation', () => {
     const file = path.join(item.host, 'trust.json');
     const project = await fs.realpath(item.ctx.cwd);
     const undecided = await observe();
-    expect(undecided).toMatchObject({ piProjectTrust: 'required', registration: 'unknown' });
+    expect(undecided).toMatchObject({ hostProjectTrust: 'required', registration: 'unknown' });
     await fs.outputFile(file, '{}');
     expect((await observe()).prerequisites.agentConsumers.configurationEvidence)
       .not.toBe(undecided.prerequisites.agentConsumers.configurationEvidence);
     await fs.outputFile(file, `\uFEFF${JSON.stringify({ [project]: true })}`);
-    expect(await observe()).toMatchObject({ piProjectTrust: 'trusted', registration: 'unknown' });
+    expect(await observe()).toMatchObject({ hostProjectTrust: 'trusted', registration: 'unknown' });
     await fs.outputJson(file, { [path.dirname(project)]: false });
     const denied = await observe();
-    expect(denied.piProjectTrust).toBe('denied');
+    expect(denied.hostProjectTrust).toBe('denied');
     expect(denied.prerequisites.agentConsumers.reasonCodes).toContain('piProjectTrustRequired');
     await fs.outputJson(file, { unrelated: 'invalid' });
     const damaged = await observe();
-    expect(damaged.piProjectTrust).toBe('unknown');
+    expect(damaged.hostProjectTrust).toBe('unknown');
     expect(damaged.prerequisites.agentConsumers.reasonCodes).toContain('piConfigurationUnconfirmed');
   });
 
   it.each(['never', 'always', 'unsupported'])('observes Pi user trust policy %s for a project', async (defaultProjectTrust) => {
     const item = await fixture('pi', true);
     await fs.outputJson(path.join(item.host, 'settings.json'), { defaultProjectTrust });
-    expect((await inspectDeployment(item.ctx, item.binding)).piProjectTrust)
+    expect((await inspectDeployment(item.ctx, item.binding)).hostProjectTrust)
       .toBe(defaultProjectTrust === 'never' ? 'denied' : defaultProjectTrust === 'always' ? 'trusted' : 'unknown');
   });
 
@@ -322,7 +300,7 @@ describe('public native consumer observation', () => {
     await fs.ensureDir(item.host);
     await fs.symlink(outside, path.join(item.host, 'settings.json'), 'file');
     const observed = await inspectDeployment(item.ctx, item.binding);
-    expect(observed.piProjectTrust).toBe('unknown');
+    expect(observed.hostProjectTrust).toBe('unknown');
     expect(observed.prerequisites.agentConsumers.reasonCodes).toContain('piConfigurationUnconfirmed');
   });
 

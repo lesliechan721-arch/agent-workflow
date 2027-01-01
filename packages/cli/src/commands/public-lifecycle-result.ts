@@ -8,7 +8,7 @@ import { deriveReceiptRecoveryFrontier, nativeSourceRecovery, preferLocatedOwner
 import { evaluateStatus, projectProviderAssessment, projectRootTarget, type DependencyStatusEntry,
   type ProviderAssessment, type RootTargetStatus } from '../lifecycle/status-evaluator.js';
 
-import { recoverySummaryErrors, type RecoveryReceipt, type RecoveryTarget } from '../recovery/receipt.js';
+import { recoverySummaryErrors, type RecoveryDiagnostic, type RecoveryReceipt, type RecoveryTarget } from '../recovery/receipt.js';
 import type { NativeToolChange } from '../utils/native-tool-review.js';
 import type { CommandResult, Confirmation, Diagnostic } from '../output/public-result.js';
 import type { PublicResultCommandId } from '../output/public-command-ids.js';
@@ -228,6 +228,54 @@ export function projectLifecycleResults(receipt: RecoveryReceipt): Pick<Lifecycl
   return { nodeResults, rootResults };
 }
 
+export function filterUnexplainedReceiptSummaryErrors(receipt: RecoveryReceipt): RecoveryDiagnostic[] {
+  const targetResults = Array.isArray(receipt.targetResults) ? receipt.targetResults : [];
+  const normalized: RecoveryReceipt = {
+    ...receipt,
+    blockers: Array.isArray(receipt.blockers) ? receipt.blockers : [],
+    errors: Array.isArray(receipt.errors) ? receipt.errors : [],
+    targetResults,
+  };
+  const locatedBlockers = targetResults.flatMap((target) =>
+    (target.blockers ?? [])
+      .filter(({ code }) => !isDeliveryNoticeCode(code))
+      .map((blocker) => ({ target, blocker })),
+  );
+  return recoverySummaryErrors(normalized).filter((error) => {
+    const errorPluginId = error.subject?.pluginId ?? error.pluginId;
+    const errorTarget = error.subject?.target;
+    const errorScope = error.subject?.scope;
+    const errorSourceId = error.subject?.sourceId;
+    const errorPath = error.detail?.path;
+    return !locatedBlockers.some(({ target, blocker }) => {
+      if (blocker.code !== error.code) return false;
+      if (errorPluginId && errorPluginId !== (blocker.subject?.pluginId ?? blocker.pluginId ?? target.pluginId)) return false;
+      if (errorTarget && errorTarget !== (blocker.subject?.target ?? target.agent)) return false;
+      if (errorScope && errorScope !== (blocker.subject?.scope ?? target.scope)) return false;
+      if (errorSourceId && errorSourceId !== (blocker.subject?.sourceId ?? target.pluginId.split('/', 1)[0])) return false;
+      if (errorPath && errorPath !== blocker.detail?.path) return false;
+      return true;
+    });
+  });
+}
+
+export function collectLifecycleReceiptDiagnostics(receipt: RecoveryReceipt): Diagnostic[] {
+  const targetResults = Array.isArray(receipt.targetResults) ? receipt.targetResults : [];
+  const blockers = Array.isArray(receipt.blockers) ? receipt.blockers : [];
+  const diagnostics = [...blockers, ...filterUnexplainedReceiptSummaryErrors(receipt)].map((entry) => publicDiagnostic(entry));
+  for (const target of targetResults) {
+    const subject = { pluginId: target.pluginId, target: target.agent, scope: target.scope };
+    diagnostics.push(...(target.blockers ?? []).filter(({ code }) => !isDeliveryNoticeCode(code)).map((entry) =>
+      publicDiagnostic(entry, { ...subject, pluginId: entry.pluginId ?? target.pluginId, ...entry.subject })));
+    diagnostics.push(...(target.reasons ?? []).filter(({ code }) => code !== SKILL_INVOCATION_NOTICE && !isDeliveryNoticeCode(code))
+      .map((entry) => publicDiagnostic(entry, entry.subject ?? subject, entry.code === 'hostPermissionRestored' ? 'info' : 'warning')));
+  }
+  diagnostics.push(...projectDeploymentNotices(targetResults));
+  for (const result of receipt.commandResults ?? []) diagnostics.push(...result.errors.map((entry) => publicDiagnostic({ code: entry.code, message: entry.message },
+    { pluginId: result.selector, scope: 'user' })));
+  return uniqueLifecycleDiagnostics(preferLocatedOwnershipConflicts(diagnostics));
+}
+
 export function receiptResult(command: PublicResultCommandId, data: LifecycleData, receipt: RecoveryReceipt): CommandResult<LifecycleData> {
   data.requirements = { ...receipt.intent, roots: receipt.intent.roots ? [...receipt.intent.roots] : null };
   data.request.plugins = [...receipt.requestedRoots];
@@ -257,17 +305,6 @@ export function receiptResult(command: PublicResultCommandId, data: LifecycleDat
     ...(invocationSelectors === undefined ? {} : { invocationSelectors }),
     blockerCodes: errors.map((entry) => entry.code) }));
   if (receipt.nativeToolChanges) data.nativeToolChanges = receipt.nativeToolChanges.map(({ producer, before, after }) => ({ producer, before, after }));
-  const diagnostics = [...receipt.blockers, ...recoverySummaryErrors(receipt)].map((entry) => publicDiagnostic(entry));
-  for (const target of receipt.targetResults) {
-    const subject = { pluginId: target.pluginId, target: target.agent, scope: target.scope };
-    diagnostics.push(...target.blockers.filter(({ code }) => !isDeliveryNoticeCode(code)).map((entry) =>
-      publicDiagnostic(entry, { ...subject, pluginId: entry.pluginId ?? target.pluginId, ...entry.subject })));
-    diagnostics.push(...(target.reasons ?? []).filter(({ code }) => code !== SKILL_INVOCATION_NOTICE && !isDeliveryNoticeCode(code))
-      .map((entry) => publicDiagnostic(entry, entry.subject ?? subject, entry.code === 'hostPermissionRestored' ? 'info' : 'warning')));
-  }
-  diagnostics.push(...projectDeploymentNotices(receipt.targetResults));
-  for (const result of receipt.commandResults ?? []) diagnostics.push(...result.errors.map((entry) => publicDiagnostic({ code: entry.code, message: entry.message },
-    { pluginId: result.selector, scope: 'user' })));
   const changed = Object.values(data.changes).some((value) => value !== 'none');
   const completedOutput = receipt.targetResults.some((target) => ['applied', 'partial'].includes(target.execution)
     || (receipt.command === 'sync' || receipt.command === 'install') && target.execution === 'no-op'
@@ -275,9 +312,10 @@ export function receiptResult(command: PublicResultCommandId, data: LifecycleDat
     && target.satisfaction !== 'not-applicable');
   const status = receipt.ok ? 'success' : changed || completedOutput ? 'partial' : 'blocked';
   const result = commandResult(command, data, { status,
-    diagnostics: uniqueLifecycleDiagnostics(preferLocatedOwnershipConflicts(diagnostics)) });
+    diagnostics: collectLifecycleReceiptDiagnostics(receipt) });
   if (data.request.mode === 'outputs-only') result.diagnostics.push(publicDiagnostic('outputsRetainedRequirements', undefined, 'info'));
-  result.nextActions = projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt, { diagnostics: result.diagnostics,
+  const sanitizedReceipt: RecoveryReceipt = { ...receipt, errors: filterUnexplainedReceiptSummaryErrors(receipt) };
+  result.nextActions = projectPublicNextAction(deriveReceiptRecoveryFrontier(sanitizedReceipt, { diagnostics: result.diagnostics,
     includeDeploymentExclusions: data.request.mode === 'apply' && (command === 'plugin.install' || command === 'plugin.sync'),
   }));
   for (const { requirementState, pluginId, target, requirementScope } of data.rootResults) {

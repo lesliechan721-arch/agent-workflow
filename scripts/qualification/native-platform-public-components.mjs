@@ -464,20 +464,6 @@ async function grokUserRefresh(ctx, report, spec, observed, sync) {
   const originalFiles = await readCopy(1);
   report.grokUserRefresh = { oldNativeFiles: originalFiles };
   await trust(false);
-  const denied = await ctx.result(['plugin', 'sync', id, '--context', 'user', '--target', 'grok', '--yes']);
-  assert.equal(denied.exitCode, denied.value.status === 'partial' ? 4 : 3);
-  assert(['blocked', 'partial'].includes(denied.value.status));
-  const refused = targetOf(denied.value, ctx, id, true);
-  assert.deepEqual(refused.blockerCodes, ['nativeTrustRequired']);
-  assert(denied.value.diagnostics.some(item => item.subject?.pluginId === id
-    && item.detail?.reasonCode === 'grokNativeRefreshWorkspaceTrust'));
-  assert(denied.value.diagnostics.some(item => item.subject?.pluginId === id
-    && item.code === 'grokNativeInstallWorkspace' && path.relative(workspace, item.detail.path) === ''));
-  assert.deepEqual(await registration(), original, 'Denied refresh must preserve the native registration.');
-  assert.deepEqual(await readCopy(1), originalFiles, 'Denied refresh must preserve the installed revision.');
-  report.grokUserRefresh.denied = refused.blockerCodes;
-  await trust(true);
-  report.grokUserRefresh.explicitWorkspaceTrust = true;
   const changed = await sync();
   assert.deepEqual(changed.data.remainingTargets, []);
   assert.deepEqual(await registration(), original);

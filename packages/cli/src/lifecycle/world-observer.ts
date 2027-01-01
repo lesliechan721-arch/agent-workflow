@@ -802,9 +802,15 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             });
             const requiresScopeRegistration = binding.route === 'claude-marketplace' && !inheritsUserNative;
             const registration = requiresScopeRegistration ? live.scopeRegistration ?? 'unknown' : live.registration;
-            if (binding.route === 'pi-package' && binding.scope.kind === 'project') {
-              if (live.piProjectTrust === 'denied') block('piProjectTrustDenied');
-              if (live.piProjectTrust === 'required' && hasPackageExpectation && registration === 'unknown') warn('piProjectTrustRequired');
+            if (binding.scope.kind === 'project') {
+              if (binding.route === 'pi-package') {
+                if (live.hostProjectTrust === 'denied') block('piProjectTrustDenied');
+                if (live.hostProjectTrust === 'required' && hasPackageExpectation && registration === 'unknown') warn('piProjectTrustRequired');
+              } else if (binding.route === 'codex-marketplace' && live.hostProjectTrust === 'denied') {
+                block('codexProjectTrustDenied');
+              } else if (binding.route === 'grok-directory' && live.hostProjectTrust === 'denied') {
+                block('grokProjectAuthorizationDenied');
+              }
             }
             const ownershipConflict = live.ownership === 'foreign' || live.ownership === 'shared'
               || legacyAntigravityPackage?.state === 'unconfirmed';
@@ -1750,7 +1756,7 @@ export function projectSkillCopy(user: ScopedObservation, project: RecoveryTarge
   const hasUserPackage = userDeployments.some(({ after }) => after.package === 'present');
   let copy: ProjectSkillProvider['projectCopy'] = 'absent';
   for (const { after, products } of deployments) {
-    if (after.piProjectTrust === 'denied') return 'blocked';
+    if (after.hostProjectTrust === 'denied') return 'blocked';
     const ownership = projectCopyOwnership(after);
     if (ownership === 'blocked') return 'blocked';
     if (ownership === 'owned') copy = 'owned';
@@ -1798,7 +1804,7 @@ export function projectVisibilitySatisfied(user: ScopedObservation, project: Rec
   const userDeployments = user.deploymentObservations ?? [];
   const hasUserPackage = userDeployments.some(({ after }) => after.package === 'present');
   for (const { after, products } of deployments) {
-    if (after.piProjectTrust === 'denied') return false;
+    if (after.hostProjectTrust === 'denied') return false;
     if (!products.every((product) => userDeployments.some((deployment) => deployment.products.some((item) => item.id === product.id)))) return false;
     if (project.agent === 'pi' && hasUserPackage && !userDeployments.some((deployment) => deployment.after.nativeIdentity
       && piProjectListsUserSkills(after, deployment.after.nativeIdentity.sourceLocation))) return false;

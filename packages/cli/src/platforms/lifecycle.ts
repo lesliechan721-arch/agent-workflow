@@ -17,6 +17,21 @@ import { selectNativeProduct } from './discovery.js';
 import { permissionFailureNotice } from './permission-sidecar.js';
 import { relatedProjectPermissionNotices } from './permission-ownership.js';
 import { sharedMarketplaceRoute } from './retirement-native.js';
+import type { HostProjectTrustPlatform } from './host-trust.js';
+
+const HOST_PROJECT_TRUST_FILES: Record<HostProjectTrustPlatform, string> = {
+  pi: 'trust.json',
+  codex: 'config.toml',
+  copilot: 'config.json',
+  grok: 'trusted_folders.toml',
+};
+
+const HOST_PROJECT_TRUST_DENIED: Record<HostProjectTrustPlatform, { code: string; message: string }> = {
+  pi: { code: 'piProjectTrustDenied', message: 'Pi is configured not to trust this project. Open this project in Pi and review /trust before syncing.' },
+  codex: { code: 'codexProjectTrustDenied', message: 'Codex is configured not to trust this project. Open ~/.codex/config.toml and review trust_level for this project before syncing.' },
+  copilot: { code: 'nativeObservationUnknown', message: 'Copilot project trust could not be verified. Check ~/.copilot/config.json and retry.' },
+  grok: { code: 'grokProjectAuthorizationDenied', message: 'Grok denied authorization for this project. Review trusted_folders.toml or Grok before syncing.' },
+};
 
 interface PreparedContribution {
   effectId: string;
@@ -239,7 +254,10 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
   const piProject = binding.route === 'pi-package' && binding.scope.kind === 'project';
   const piProjectHidden = piProjectRegistrationHidden(binding, observation);
   const piUnregisteredProjectPackage = piProjectHidden && configured === 'absent';
-  const piTrustDeniedMessage = 'Pi is configured not to trust this project. Open this project in Pi and review /trust before syncing.';
+  const trustPlatform: HostProjectTrustPlatform | undefined = binding.scope.kind === 'project'
+    && (binding.platform === 'pi' || binding.platform === 'codex' || binding.platform === 'copilot' || binding.platform === 'grok')
+    ? binding.platform : undefined;
+  const piTrustDeniedMessage = HOST_PROJECT_TRUST_DENIED.pi.message;
   // Copilot can mask a configured activation while the project is untrusted.
   const revokeActivation = !claudeProject
     && (observation.consumers.some((consumer) => consumer.activation === 'enabled' || consumer.activation === 'unknown')
@@ -297,7 +315,7 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     }
   } else if (removing || empty) {
     if (piProject && observation.registration === 'unknown' && !piUnregisteredProjectPackage && observation.package !== 'absent') {
-      return observation.piProjectTrust === 'denied' ? blocked('piProjectTrustDenied', piTrustDeniedMessage)
+      return observation.hostProjectTrust === 'denied' ? blocked('piProjectTrustDenied', piTrustDeniedMessage)
         : blocked('nativeObservationUnknown', 'The native registration could not be observed. Check the client and retry.');
     }
     if (claudeProjectObservationUnknown) {
@@ -305,7 +323,10 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     }
     // Claude local uninstall also removes the activation override, even when the package stays shared.
     if (claudeLocalUnregister && identity) unregisterClaude('local');
-    else if (!piUnregisteredProjectPackage && nativeRoute(binding.route) && identity && observation.registration !== 'absent'
+    else if (binding.route === 'grok-directory' && binding.scope.kind === 'project' && identity
+      && observation.ownership === 'aw' && observation.configuration?.activation === 'enabled') {
+      add('deactivate', path.join(binding.scope.projectRoot, '.grok', 'config.toml'), [], true);
+    } else if (!piUnregisteredProjectPackage && nativeRoute(binding.route) && identity && observation.registration !== 'absent'
       && (observation.ownership === 'aw' || observation.ownership === 'shared') && revokeActivation) {
       add('deactivate', evidence.layout.activationPath, [], true);
     }
@@ -344,19 +365,26 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     const recoverablePiProject = (packageSlot?.state === 'present' || packageSlot?.state === 'partial')
       && recoverablePiProjectPackage(binding, observation);
     const registerHiddenPi = newPiSource || recoverablePiProject;
-    if (!retainPackage && state.bundle) {
-      if (piProject && observation.piProjectTrust === 'denied') return blocked('piProjectTrustDenied', piTrustDeniedMessage);
-      if (piProject && observation.piProjectTrust === 'unknown') {
-        return blocked('nativeObservationUnknown', 'Pi project trust could not be verified. Check ~/.pi/agent/trust.json and retry.');
+    const hasWorkRequiringProjectTrust = !retainPackage && (!!state.bundle
+      || binding.route === 'grok-directory' && allContributions.length > 0);
+    if (hasWorkRequiringProjectTrust && trustPlatform) {
+      if (observation.hostProjectTrust === 'denied') {
+        const denied = HOST_PROJECT_TRUST_DENIED[trustPlatform];
+        return blocked(denied.code, denied.message);
       }
+      if (observation.hostProjectTrust === 'unknown') {
+        return blocked('nativeObservationUnknown', `Project trust for ${trustPlatform} could not be verified. Check the host configuration and retry.`);
+      }
+    }
+    if (!retainPackage && state.bundle) {
       if (nativeRoute(binding.route) && observation.registration === 'unknown' && !registerHiddenPi) {
         return blocked('nativeObservationUnknown', 'The native registration could not be observed. Check the client and retry.');
       }
-      const needsPiProjectTrust = piProject && observation.piProjectTrust === 'required'
-        && (piProjectHidden || observation.registration === 'absent');
-      if (needsPiProjectTrust) {
+      const needsProjectTrust = trustPlatform !== undefined && observation.hostProjectTrust === 'required'
+        && (trustPlatform !== 'pi' || piProjectHidden || observation.registration === 'absent');
+      if (needsProjectTrust) {
         if (product?.entry?.kind !== 'cli') return blocked('clientInstallEntryUnavailable', 'The required native client entry is unavailable. Install or repair the client and retry.');
-        add('trust-project', path.join(product.entry.configRoot, 'trust.json'), ids);
+        add('trust-project', path.join(product.entry.configRoot, HOST_PROJECT_TRUST_FILES[trustPlatform]), ids);
       }
       if (packageChanged) {
         if (!packageSlot || !['present', 'partial', 'absent'].includes(packageSlot.state)) {
@@ -364,6 +392,21 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
         }
         add('publish-package', evidence.layout.packageRoot, ids);
       }
+      if (binding.route === 'grok-directory' && binding.scope.kind === 'project') {
+        if (observation.configuration?.reasonCodes.includes('configurationActivationConflict')) {
+          return blocked('configurationActivationConflict', 'Grok project configuration has conflicting enabled and disabled entries for this plugin. Resolve .grok/config.toml before syncing.');
+        }
+        if (observation.configuration?.activation === 'unknown') {
+          return blocked('grokConfigurationUnconfirmed', 'Grok project configuration could not be verified. Check .grok/config.toml before syncing.');
+        }
+        if (operation === 'reinstall' || packageChanged || observation.configuration && observation.configuration.activation !== 'enabled'
+          || consumer?.activation !== 'enabled') {
+          add('activate', path.join(binding.scope.projectRoot, '.grok', 'config.toml'), ids);
+        }
+      }
+    } else if (hasWorkRequiringProjectTrust && trustPlatform === 'grok' && observation.hostProjectTrust === 'required') {
+      if (product?.entry?.kind !== 'cli') return blocked('clientInstallEntryUnavailable', 'The required native client entry is unavailable. Install or repair the client and retry.');
+      add('trust-project', path.join(product.entry.configRoot, HOST_PROJECT_TRUST_FILES.grok), allContributions.flatMap((item) => item.componentIds));
     }
     if (!retainPackage && nativeRoute(binding.route) && state.bundle) {
       if (observation.registration === 'absent' || registerHiddenPi
@@ -472,6 +515,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
   let trustReady = true;
   let packageReady = true;
   let nativeReady = true;
+  let activationReady = true;
   const piUnregisteredProjectPackage = piProjectRegistrationHidden(binding, state.before) && state.before.configuration?.activation === 'absent';
   let nativeRemoved = !nativeRoute(binding.route) || state.before.registration === 'absent' || piUnregisteredProjectPackage;
   let activationRemoved = true;
@@ -488,7 +532,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       || (!trustReady || !packageReady) && ['register', 'refresh', 'activate'].includes(effect.kind)
       || !nativeReady && (effect.kind === 'activate' || binding.route === 'grok-cli'
         && contribution?.component.kind === 'shared-config' && contribution.component.locator.kind === 'host-permissions')
-      || (!trustReady || !packageReady) && contribution?.contribution.kind === 'config-entry'
+      || (!trustReady || !packageReady || !activationReady && binding.route === 'grok-directory') && contribution?.contribution.kind === 'config-entry'
       || removal && (plan.operation === 'ensure' || plan.operation === 'reinstall') && (!packageReady || !nativeReady)
       || packageRemoval && (!nativeRemoved || !activationRemoved);
     if (ctx.signal?.aborted || dependencyFailed) {
@@ -518,7 +562,12 @@ export async function executePlatformLifecycle(ctx: MutationContext,
         outcome = await executeNativeLifecycle(ctx, prepared, effect);
       }
       if (outcome.mutation !== 'none' && (effect.kind === 'trust-project' || effect.kind === 'publish-package' || contribution || removal
-        || effect.kind === 'remove-marketplace-entry')) ctx.onMutation?.('inspect');
+        || effect.kind === 'remove-marketplace-entry')) {
+        ctx.onMutation?.('inspect');
+        if (effect.kind === 'trust-project' && binding.platform === 'codex') {
+          ctx.codexObservationSession?.invalidate(plan.evidence.layout.marketplaceName ?? undefined);
+        }
+      }
       if (outcome.diagnostics) result.diagnostics.push(...outcome.diagnostics);
       result.mutation = outcome.mutation;
       result.status = outcome.mutation === 'possible' ? 'unknown' : outcome.changed ? 'applied' : 'unchanged';
@@ -574,9 +623,14 @@ export async function executePlatformLifecycle(ctx: MutationContext,
         return receipt;
       }
       const definite = code === 'clientInstallEntryUnavailable' || code === 'nativeIdentityUnconfirmed'
-        || code === 'nativeTrustRequired' || code === 'piProjectTrustDenied';
-      result.mutation = mutation === 'none' || definite ? 'none' : mutation === 'confirmed' ? 'confirmed' : started ? 'possible' : 'none';
-      result.status = definite ? 'blocked' : result.mutation === 'possible' ? 'unknown' : 'failed';
+        || code === 'nativeTrustRequired' || code === 'piProjectTrustDenied'
+        || code === 'codexProjectTrustDenied' || code === 'grokProjectAuthorizationDenied'
+        || code === 'configurationActivationConflict' || code === 'grokConfigurationUnconfirmed';
+      result.mutation = mutation === 'confirmed' ? 'confirmed'
+        : mutation === 'none' || definite ? 'none'
+          : started ? 'possible' : 'none';
+      result.status = definite && result.mutation === 'none' ? 'blocked'
+        : result.mutation === 'possible' ? 'unknown' : 'failed';
       const subject = { pluginId: binding.plugin.pluginId, target: binding.platform, scope: binding.scope.kind };
       const failurePath = error && typeof error === 'object' && 'path' in error && typeof error.path === 'string' ? error.path : effect.destination;
       const permissionNotice = permissionFailureNotice(code, failurePath, subject);
@@ -594,13 +648,10 @@ export async function executePlatformLifecycle(ctx: MutationContext,
         && (!definite || code === 'nativeTrustRequired')) {
         const subject = { target: 'grok', pluginId: binding.plugin.pluginId, scope: binding.scope.kind };
         const workspace = await grokUserWorkspace(ctx.env ?? process.env);
-        const needsFolderTrust = effect.kind === 'refresh' && code === 'nativeTrustRequired';
         result.diagnostics.push({ ...lifecycleDiagnostic(binding, 'grokNativeInstallRecovery',
-          needsFolderTrust ? 'The registered Grok copy was retained. Review the User workspace trust before retrying.'
-            : 'The owned AW source package is retained for interactive Grok installation.'), severity: 'warning',
+          'The owned AW source package is retained for interactive Grok installation.'), severity: 'warning',
           subject: { ...subject, field: 'nativeSource' },
-          detail: { reasonCode: needsFolderTrust ? 'grokNativeRefreshWorkspaceTrust' : 'grokNativeInstallSource',
-            path: plan.evidence.layout.packageRoot } });
+          detail: { reasonCode: 'grokNativeInstallSource', path: plan.evidence.layout.packageRoot } });
         if (workspace) result.diagnostics.push({ code: 'grokNativeInstallWorkspace', severity: 'info',
           message: 'Review Grok in this User workspace.', subject: { ...subject, field: 'workspace' },
           detail: { reasonCode: 'grokNativeInstallWorkspace', path: workspace } });
@@ -610,6 +661,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       }
       if (effect.kind === 'trust-project') trustReady = false;
       if (effect.kind === 'publish-package') packageReady = false;
+      if (effect.kind === 'activate') activationReady = false;
       if (retiring || ctx.stopAfterFailedDeactivation && effect.kind === 'deactivate') cannotContinue = true;
       if (effect.kind === 'register' || effect.kind === 'refresh') nativeReady = false;
       if (effect.kind === 'deactivate' || scopedClaudeLocalOnly) activationRemoved = false;

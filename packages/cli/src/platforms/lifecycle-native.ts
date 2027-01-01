@@ -30,7 +30,7 @@ export function piProjectRegistrationHidden(binding: DeploymentBinding, observat
 
 export function recoverablePiProjectPackage(binding: DeploymentBinding, before: DeploymentObservation): boolean {
   return piProjectRegistrationHidden(binding, before) && before.ownership === 'aw'
-    && (before.configuration?.activation === 'absent' || before.piProjectTrust === 'required' && before.configuration?.activation === 'enabled');
+    && (before.configuration?.activation === 'absent' || before.hostProjectTrust === 'required' && before.configuration?.activation === 'enabled');
 }
 
 export function piProjectEmptyDeliveryObserved(binding: DeploymentBinding, observation: DeploymentObservation): boolean {
@@ -87,8 +87,6 @@ async function executeNativeLifecycleEffect(ctx: MutationContext,
     const env = ctx.env ?? process.env;
     const workspace = await grokUserWorkspace(env, true);
     if (workspace) return dispatchNativeEffect({ ...ctx, cwd: workspace }, prepared, effect);
-    if (effect.kind !== 'unregister' && effect.kind !== 'deactivate') blocked('nativeTrustRequired');
-    // Removing an exact registration does not require folder trust.
     const neutral = await createSafeNeutralCwd(env, true);
     try {
       return await dispatchNativeEffect({ ...ctx, cwd: neutral.executionCwd }, prepared, effect);
@@ -102,7 +100,7 @@ async function executeNativeLifecycleEffect(ctx: MutationContext,
 async function dispatchNativeEffect(ctx: MutationContext,
   prepared: PreparedDeployment<PlatformDriverState>, effect: PlannedEffect): Promise<MutationOutcome> {
   const { binding, evidence } = prepared.plan;
-  const { identity, product, before } = prepared.driverState;
+  const { identity, product } = prepared.driverState;
   if (!identity) blocked('nativeIdentityUnconfirmed');
   if (effect.kind === 'remove-marketplace-entry') {
     if (prepared.plan.operation !== 'cleanup' || evidence.confirmedCatalogRetirement !== true) blocked('nativeIdentityUnconfirmed');
@@ -141,13 +139,10 @@ async function dispatchNativeEffect(ctx: MutationContext,
     }
   };
   const activation = async (enabled: boolean): Promise<MutationOutcome> => {
-    if (binding.route === 'codex-marketplace' || binding.route === 'copilot-marketplace') {
+    if (binding.route === 'codex-marketplace' || binding.route === 'copilot-marketplace' || binding.route === 'grok-directory') {
       return setActivation(enabled);
     }
     if (binding.route === 'pi-package') return { mutation: 'none', changed: false };
-    if (enabled && binding.route === 'grok-cli' && before.grokScopeAuthorization !== 'granted') {
-      blocked('nativeTrustRequired');
-    }
     if (binding.route === 'claude-marketplace') {
       // Install already enables this scope. Claude rejects a repeated enable,
       // so confirm the current owned registration before invoking the verb.
@@ -226,15 +221,9 @@ async function dispatchNativeEffect(ctx: MutationContext,
       }
       break;
     case 'grok-cli':
-      // projectTrusted reports folder/runtime trust, not consent to a new source.
-      // Only an existing exact, exclusive native registration can be refreshed
-      // with --trust. First install and recovery require explicit host consent.
-      if (effect.kind === 'register') blocked('nativeTrustRequired');
-      if (effect.kind !== 'unregister' && before.grokScopeAuthorization !== 'granted') blocked('nativeTrustRequired');
       if (effect.kind === 'unregister' || effect.kind === 'refresh') {
         const current = await (ctx.inspect ? ctx.inspect(binding) : inspectDeployment(ctx, binding));
         if (!grokRegistrationOwned(binding, evidence, current, identity)) blocked('nativeIdentityUnconfirmed');
-        if (effect.kind === 'refresh' && current.grokScopeAuthorization !== 'granted') blocked('nativeTrustRequired');
         await run(['plugin', 'uninstall', identity.packageId, '--confirm', ...(effect.kind === 'refresh' ? ['--keep-data'] : [])]);
       }
       // Local update can leave an old copy while claiming it is a live symlink.

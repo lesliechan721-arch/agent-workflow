@@ -519,30 +519,13 @@ async function qualifyPublicLifecycle(ctx, preparedEntry) {
       ...(nativeRefresh ? { nativeRefresh } : {}),
       ...(ctx.platform === 'opencode' ? { publication: await capturePublicOpenCodePublication(ctx, result, revision, publicFixtureVersion(revision)) } : {}) };
   };
-  if (ctx.platform === 'grok' && ctx.scope === 'user') {
-    await ctx.check('public-install-host-trust-boundary', async () => {
-      const result = await ctx.aw(['plugin', 'install', pluginId, '--scope', 'user', '--target', 'grok', '--yes'],
-        ctx.project, { expectedExitCode: 4, expectedStatus: 'partial' });
-      ctx.grokPublicSource = await grokBootstrapSource(ctx, result, pluginId);
-      return { command: result.command, status: result.status, requirements: result.data.requirements,
-        source: ctx.grokPublicSource, sourceRetained: true, nativeTrustRequired: true };
-    });
-    await ctx.check('public-install-before-native-consent', async () => ({
-      ...await status({ expected: { summary: 'action-required', package: 'present', registration: 'absent',
-        activation: 'unknown', load: 'not-observed' }, diagnostic: 'nativeRegistrationMissing' }),
-      native: await readPublicNativeState(ctx, ctx.project, 1, { active: false, absent: true }),
-    }));
-    await ctx.check('explicit-host-user-plugin-trust', async () => {
-      // This grants host trust only to the source just published for this fixture.
-      const native = await ctx.command(['plugin', 'install', ctx.grokPublicSource, '--trust'], grokUserWorkspace(ctx));
-      assert(!native.cancelled && native.terminationReason === 'complete', 'The explicit Grok trust install must complete normally.');
-      return { scope: 'user', source: ctx.grokPublicSource, trust: 'explicit-native-install-trust' };
-    });
-  }
   await ctx.check('public-install', async () => {
-    const result = ctx.platform === 'grok' && ctx.scope === 'user'
-      ? await ctx.aw(['plugin', 'sync', pluginId, '--context', 'user', '--target', 'grok', '--yes'])
-      : await ctx.aw(['plugin', 'install', pluginId, '--scope', ctx.scope, '--target', ctx.platform, '--yes']);
+    const result = await ctx.aw(['plugin', 'install', pluginId, '--scope', ctx.scope, '--target', ctx.platform, '--yes']);
+    if (ctx.platform === 'grok' && ctx.scope === 'user') {
+      const target = result.data.nodeResults.find(item => item.pluginId === pluginId && item.target === 'grok' && item.scope === 'user');
+      ctx.grokPublicSource = target?.deploymentReceipts?.[0]?.after?.nativeIdentity?.sourceLocation;
+      assert(ctx.grokPublicSource, 'Expected Grok user install receipt to report native source location.');
+    }
     return { command: result.command, status: result.status,
       ...(ctx.platform === 'opencode' ? { publication: await capturePublicOpenCodePublication(ctx, result, 1, publicFixtureVersion(1)) } : {}) };
   });
@@ -566,31 +549,6 @@ async function qualifyPublicLifecycle(ctx, preparedEntry) {
   await qualifyPublicPlatformCases(ctx, { pluginId, ready, status });
   await ctx.check('public-update', async () => {
     await publishRevision(2);
-    if (ctx.platform === 'grok' && ctx.scope === 'user') {
-      const workspace = await fs.realpath(grokUserWorkspace(ctx));
-      await writeGrokFixtureFolderDecisions(ctx.env, [[workspace, false], [ctx.project, true]]);
-      const inspection = JSON.parse((await ctx.command(['inspect', '--json'], workspace)).stdout);
-      assert.equal(path.relative(workspace, inspection.cwd), '');
-      assert.equal(inspection.projectRoot, null);
-      assert.equal(typeof inspection.projectTrusted, 'boolean');
-      const inventory = async () => JSON.parse((await ctx.command(['plugin', 'list', '--json'], workspace)).stdout)
-        .filter(row => row.name === ctx.pluginName);
-      const registered = await inventory();
-      assert.equal(registered.length, 1);
-      assert.equal(path.relative(registered[0].path, ctx.grokInstalledPackage), '');
-      const skill = path.join(ctx.grokInstalledPackage, 'skills', ctx.skillName, 'SKILL.md');
-      const oldSkill = await fs.readFile(skill);
-      const refused = await ctx.aw(['plugin', 'sync', pluginId, '--context', 'user', '--target', 'grok', '--yes'],
-        ctx.project, { expectedExitCode: 4, expectedStatus: 'partial' });
-      const target = refused.data.nodeResults.find(row => row.pluginId === pluginId && row.target === 'grok' && row.scope === 'user');
-      assert.deepEqual(target?.blockerCodes, ['nativeTrustRequired']);
-      assert(refused.diagnostics.some(item => item.subject?.pluginId === pluginId && item.detail?.reasonCode === 'grokNativeRefreshWorkspaceTrust'));
-      assert.deepEqual(await inventory(), registered);
-      assert.deepEqual(await fs.readFile(skill), oldSkill);
-      await writeGrokFixtureFolderDecisions(ctx.env, [[workspace, true], [ctx.project, false]]);
-      return { ...await syncedRevision(2), explicitFolderRefusal: { runtimeProjectTrusted: inspection.projectTrusted,
-        retainedRegistration: true, retainedSkillSha256: sha256(oldSkill) } };
-    }
     return syncedRevision(2);
   });
   await ctx.check('public-update-native-scope', () => nativeScope(2));

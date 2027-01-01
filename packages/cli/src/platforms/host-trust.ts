@@ -8,6 +8,7 @@ import { assertHostConfigSize, atomicReplaceConfigFile, readHostConfigText,
   type AtomicReplaceConfigFileOptions } from '../utils/plugin-config.js';
 import { applyGrokTrustedFolder, readGrokTrustedFolder } from './grok-permission-document.js';
 import { checkUniqueHostFields } from './host-config-slots.js';
+import type { DeploymentObservation } from './contracts.js';
 
 const trustFiles = { pi: 'trust.json', codex: 'config.toml', copilot: 'config.json', grok: 'trusted_folders.toml' };
 export type HostProjectTrustPlatform = keyof typeof trustFiles;
@@ -265,4 +266,34 @@ Promise<HostProjectTrustWrite & { readonly changed: boolean }> {
     },
   });
   return { ...base, currentRawText, changed: true, ...(decidedAtSeconds === undefined ? {} : { decidedAtSeconds }) };
+}
+
+const hostTrustEvidence = new WeakMap<DeploymentObservation, HostProjectTrustObservation>();
+
+export function recordHostProjectTrustEvidence(observation: DeploymentObservation, trust: HostProjectTrustObservation): void {
+  hostTrustEvidence.set(observation, trust);
+}
+
+export function readHostProjectTrustEvidence(observation: DeploymentObservation): HostProjectTrustObservation | undefined {
+  return hostTrustEvidence.get(observation);
+}
+
+export function hostProjectTrustTransitionMatches(
+  before: DeploymentObservation,
+  after: DeploymentObservation,
+  expectedTrust: HostProjectTrustWrite,
+): boolean {
+  const previous = hostTrustEvidence.get(before);
+  const current = hostTrustEvidence.get(after);
+  return before.hostProjectTrust === 'required'
+    && after.hostProjectTrust === 'trusted'
+    && previous !== undefined && current !== undefined
+    && previous.platform === expectedTrust.platform
+    && current.platform === expectedTrust.platform
+    && previous.trustFilePath === expectedTrust.trustFilePath
+    && current.trustFilePath === expectedTrust.trustFilePath
+    && previous.canonicalProjectRoot === expectedTrust.canonicalProjectRoot
+    && current.canonicalProjectRoot === expectedTrust.canonicalProjectRoot
+    && previous.rawTrustFileText === expectedTrust.previousRawText
+    && current.rawTrustFileText === expectedTrust.currentRawText;
 }

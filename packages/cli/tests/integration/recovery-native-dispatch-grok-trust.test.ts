@@ -68,25 +68,40 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
   await setTargets({ cwd, env, scope: 'user' }, failProject ? ['grok'] : platforms);
 
   const registered = new Map<string, { name: string; path: string; source: string }>();
-  // Only the simulated interactive Grok invocation below may grant new-source trust.
   const runner = async ({ command, args }: NativeCliInvocation) => {
     expect(command).toBe(process.execPath);
     const plugins = [...registered.values()];
-    let stdout: string;
+    let stdout = '';
     if (args.includes('--version')) stdout = 'grok 1.0.77';
     else if (args[0] === 'plugin' && args[1] === 'list') stdout = JSON.stringify(plugins.map((plugin) =>
       ({ ...plugin, repo_key: 'local-' + plugin.name, version: '1.0.0', status: 'installed' })));
-    else if (args[0] === 'inspect') {
+    else if (args[0] === 'plugin' && args[1] === 'install') {
+      expect(args[3]).toBe('--trust');
+      const approvedSource = args[2]!;
+      const manifest = await fs.readJson(path.join(approvedSource, '.grok-plugin/plugin.json')) as { name: string };
+      const installed = path.join(host, 'installed-plugins', 'local-' + manifest.name);
+      await fs.copy(approvedSource, installed);
+      registered.set(manifest.name, { name: manifest.name, path: installed, source: approvedSource });
+    } else if (args[0] === 'plugin' && args[1] === 'uninstall') {
+      const name = args[2]!;
+      const entry = registered.get(name);
+      if (entry) {
+        await fs.remove(entry.path);
+        registered.delete(name);
+      }
+    } else if (args[0] === 'plugin' && (args[1] === 'enable' || args[1] === 'disable')) {
+      stdout = '';
+    } else if (args[0] === 'inspect') {
       const configPath = path.join(host, 'config.toml');
       const config = permissionOnly && await fs.pathExists(configPath)
         ? getStaticTOMLValue(parseTOML(await fs.readFile(configPath, 'utf8'))) as { permission?: { rules: unknown[] } } : undefined;
       const loaded = config?.permission?.rules.length ?? 0;
-      stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true,
-      ...(permissionOnly ? { permissions: { sources: loaded ? [configPath + ' (config)'] : [], loaded },
-        configSources: { layers: config ? [{ role: 'user', path: configPath }] : [] } } : {}),
-      plugins: plugins.map(({ name, path: installed }) => ({ name, path: installed, scope: 'user', enabled: true })),
-      skills: [], agents: [], mcpServers: [] });
-    } else throw new Error('Unexpected automatic Grok mutation: ' + JSON.stringify(args));
+      stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: null, projectTrusted: true,
+        ...(permissionOnly ? { permissions: { sources: loaded ? [configPath + ' (config)'] : [], loaded },
+          configSources: { layers: config ? [{ role: 'user', path: configPath }] : [] } } : {}),
+        plugins: plugins.map(({ name, path: installed }) => ({ name, path: installed, scope: 'user', enabled: true })),
+        skills: [], agents: [], mcpServers: [] });
+    } else throw new Error('Unexpected Grok mutation: ' + JSON.stringify(args));
     return { exitCode: 0, stdout, stderr: '' };
   };
   const aw = async (argv: string[]) => {
@@ -166,9 +181,9 @@ describe('Grok native recovery and trust', () => {
 
   // Test Value Gate: the published AW package and Grok's installed copy can fail independently.
   it.each(['modified Grok copy', 'missing AW package', 'foreign registration'] as const)('checks the Grok copy with a %s', async (scenario) => {
-    const { cwd, env, aw, trustAndRetry, registered, runner } = await grokTrustFixture({ grokOnly: true });
+    const { cwd, env, aw, registered, runner } = await grokTrustFixture({ grokOnly: true });
     const installed = await aw(['aw', 'plugin', 'install', 'local/base', '--scope', 'user', '--target', 'grok']);
-    expect((await trustAndRetry(installed, 'base', 'base')).status).toBe('success');
+    expect(installed.status, JSON.stringify(installed.diagnostics)).toBe('success');
     const registration = registered.get('base')!;
     const { source, path: copy } = registration;
     const query = async () => {
@@ -275,28 +290,26 @@ describe('Grok native recovery and trust', () => {
     expect(unconfirmed.diagnostics).toContainEqual(expect.objectContaining({ code: 'permissionOwnershipDegraded' }));
     expect(await fs.readFile(record, 'utf8')).toBe('{');
     await fs.writeFile(record, saved);
-    const untrusted = await aw([...install, '--scope', 'project', '--context', 'project']);
-    const projectStatus = await runPublicPluginStatus(['local/base'], { cwd, env, context: 'project' }, { nativeCliRunner: runner });
-    expect(projectStatus.diagnostics).not.toContainEqual(expect.objectContaining({
-      detail: expect.objectContaining({ reasonCode: 'grok-project-trust-required' }), code: 'componentOutputUnconfirmed',
-    }));
-    expect(untrusted.diagnostics).toContainEqual(expect.objectContaining({ code: 'invocationPolicyNotApplied',
+    // An explicitly denied Grok project must remain untouched even with --yes.
+    const canonicalProject = await fs.realpath(cwd);
+    const refusal = `[folders.${JSON.stringify(canonicalProject)}]\ntrusted = false\ndecided_at = 1700000000\n`;
+    await fs.outputFile(path.join(host, 'trusted_folders.toml'), refusal);
+    const denied = await aw([...install, '--scope', 'project', '--context', 'project']);
+    expect(denied.diagnostics).toContainEqual(expect.objectContaining({ code: 'invocationPolicyNotApplied',
       detail: expect.objectContaining({ reasonCode: 'grok-project-trust-required' }) }));
     expect(await fs.readFile(project, 'utf8')).toBe(manual);
-    expect(await fs.pathExists(path.join(host, 'trusted_folders.toml'))).toBe(false);
+    expect(await fs.readFile(path.join(host, 'trusted_folders.toml'), 'utf8')).toBe(refusal);
   });
 
   it('delivers Grok native command rules with a per-action impact receipt and leaves project trust untouched', async () => {
-    const { cwd, env, aw, trustAndRetry } = await grokTrustFixture({ commandPermissions: true });
+    const { cwd, env, aw } = await grokTrustFixture({ commandPermissions: true });
     const host = resolvePlatformConfigRoot('grok', { cwd, env });
     const file = path.join(host, 'config.toml');
     const project = path.join(cwd, '.grok/config.toml');
     const manual = '# local rules\n[permission]\nrules = [{ action = "ask", tool = "read", pattern = "notes/**" }]\n';
     await fs.outputFile(file, manual);
     await fs.outputFile(project, '# project settings\n');
-    const install = await aw(['aw', 'plugin', 'install', 'local/base', '--scope', 'user', '--target', 'grok']);
-    expect(await fs.readFile(file, 'utf8')).toBe(manual);
-    const result = await trustAndRetry(install, 'base', 'base');
+    const result = await aw(['aw', 'plugin', 'install', 'local/base', '--scope', 'user', '--target', 'grok']);
     expect(result.status, JSON.stringify(result.diagnostics)).toBe('success');
     const written = await fs.readFile(file, 'utf8');
     expect(getStaticTOMLValue(parseTOML(written)).permission).toEqual({ rules: [
@@ -306,12 +319,12 @@ describe('Grok native recovery and trust', () => {
       { action: 'deny', tool: 'bash', pattern: 'fixture-report check' },
     ] });
     expect(written).toContain('# local rules');
-    expect([...install.diagnostics, ...result.diagnostics]).toEqual(expect.arrayContaining(['allow', 'ask', 'deny'].map(
+    expect(result.diagnostics).toEqual(expect.arrayContaining(['allow', 'ask', 'deny'].map(
       (permissionAction) => expect.objectContaining({ code: 'hostPermissionAdditionalImpact',
         subject: expect.objectContaining({ pluginId: 'local/base', target: 'grok', field: 'permissions.report' }),
         detail: expect.objectContaining({ reasonCode: 'grok-shell-text-matching', permissionAction }) }),
     )));
-    expect([...install.diagnostics, ...result.diagnostics]).toContainEqual(expect.objectContaining({
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
       code: 'hostPermissionAdditionalImpact', message: expect.stringContaining('Calling the inner command directly can also be allowed'),
     }));
     expect(await fs.readFile(project, 'utf8')).toBe('# project settings\n');
@@ -356,14 +369,14 @@ describe('Grok native recovery and trust', () => {
     expect(await fs.readFile(managed, 'utf8')).toBe(malformed);
   });
 
-  it('does not require confirmation for a Grok Skill-only install when the unrelated managed layer is unreadable', async () => {
+  it('requires only trustHostPlugin (not unrelated managed-layer permission warnings) for a Grok Skill-only install', async () => {
     const { cwd, env, runner } = await grokTrustFixture();
     const host = resolvePlatformConfigRoot('grok', { cwd, env });
     await fs.outputFile(path.join(host, 'managed_config.toml'), '[permission]\nrules = [\n');
     const result = await runCliEntry(['plugin', 'install', 'local/base', '--scope', 'user', '--context', 'user', '--target', 'grok', '--json'],
       { cwd, env, nativeCliRunner: runner, interactive: false });
     const receipt = result.parseJsonStdout<CommandResult<LifecycleData>>();
-    expect(receipt.diagnostics.map(({ code }) => code)).not.toContain('confirmationRequired');
+    expect(receipt.data.confirmation?.effects.map((effect) => effect.code)).toEqual(['trustHostPlugin']);
     expect(receipt.diagnostics.map(({ code }) => code)).not.toContain('hostPermissionAdditionalImpact');
   });
 
@@ -375,14 +388,13 @@ describe('Grok native recovery and trust', () => {
       // Keep the original deadline. Hosted slow runners need phase evidence
       // to distinguish fixture/trust setup from the guarded Project writes.
       const timing = createCommandTestTiming(test);
-      const { cwd, env, aw, trustAndRetry, runner, registered } = await timing.measure('fixture', 'grok-trust', () => grokTrustFixture({
+      const { cwd, env, aw, runner, registered } = await timing.measure('fixture', 'grok-trust', () => grokTrustFixture({
         // These commands only select Grok; the separate recovery test covers the Generic sibling.
         grokOnly: true,
         baseHook: ['owned hook', 'foreign hook', 'reordered hooks'].includes(change),
       }));
       const first = await timing.measure('command', 'user-install', () => aw(['aw', 'plugin', 'install', 'local/bundle', '--scope', 'user', '--target', 'grok']));
-      const second = await timing.measure('command', 'trust-base-and-retry', () => trustAndRetry(first, 'base', 'bundle'));
-      expect((await timing.measure('command', 'trust-bundle-and-retry', () => trustAndRetry(second, 'bundle', 'bundle'))).status).toBe('success');
+      expect(first.status, JSON.stringify(first.diagnostics)).toBe('success');
       const base = registered.get('base')!;
       const projectRoot = path.join(cwd, '.grok/plugins');
       const firstProject = path.join(projectRoot, 'aw-local-base');
@@ -440,37 +452,33 @@ describe('Grok native recovery and trust', () => {
       }
     });
 
-  // A dependency selector must reach the same trust gate as the declared root.
-  // Neither retry may change the completed generic location or the saved roots.
-  it('trusts the retained Grok dependency source and recovers through the declared root', async () => {
-    const { aw, env, trustAndRetry } = await grokTrustFixture();
-    const first = await aw(['aw', 'plugin', 'install', 'local/bundle', '--scope', 'user']);
-    expect(first.status, JSON.stringify(first.diagnostics)).toBe('partial');
-    expect(first.data).toMatchObject({ requirements: { roots: ['local/bundle'] }, nodeResults: expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'local/bundle', target: 'generic', execution: 'applied',
-        postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }),
-      expect.objectContaining({ pluginId: 'local/base', target: 'grok', blockerCodes: expect.arrayContaining(['nativeTrustRequired']) }),
-    ]) });
-    const sibling = path.join(env.HOME!, '.agents', 'skills', 'bundle', 'SKILL.md');
-    const before = await fs.readFile(sibling);
-    const stamp = (await fs.stat(sibling)).mtimeMs;
-    const dependency = await aw(['aw', 'plugin', 'sync', 'local/base', '--context', 'user', '--target', 'grok']);
-    expect(dependency.data).toMatchObject({ requirements: { roots: ['local/bundle'] },
-      nodeResults: [{ pluginId: 'local/base', target: 'grok', blockerCodes: expect.arrayContaining(['nativeTrustRequired']) }] });
-    const root = await trustAndRetry(first, 'base', 'bundle');
-    expect(root.status, JSON.stringify(root.diagnostics)).toBe('partial');
-    const completed = await trustAndRetry(root, 'bundle', 'bundle');
+  // Confirmed dual-plugin Grok user install auto-trusts both dependency and root in one batch,
+  // even when $AW_HOME contains a stray .agents directory that disables the default user workspace.
+  it('auto-trusts a Grok user dependency chain with --trust and neutral cwd fallback', async () => {
+    const { cwd, env, aw, runner } = await grokTrustFixture();
+    await fs.ensureDir(path.join(env.AW_HOME!, '.agents'));
+    const preview = (await runCliEntry(['plugin', 'install', 'local/bundle', '--scope', 'user', '--json'],
+      { cwd, env, nativeCliRunner: runner, interactive: false })).parseJsonStdout<CommandResult<LifecycleData>>();
+    expect(preview.status).toBe('blocked');
+    expect(preview.data.confirmation?.effects).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'trustHostPlugin', subject: { pluginId: 'local/base', target: 'grok', scope: 'user' } }),
+      expect.objectContaining({ code: 'trustHostPlugin', subject: { pluginId: 'local/bundle', target: 'grok', scope: 'user' } }),
+    ]));
+    const completed = await aw(['aw', 'plugin', 'install', 'local/bundle', '--scope', 'user']);
     expect(completed.status, JSON.stringify(completed.diagnostics)).toBe('success');
-    expect(completed.data).toMatchObject({ remainingTargets: [], nodeResults: expect.arrayContaining(['base', 'bundle'].map((name) =>
-      expect.objectContaining({ pluginId: 'local/' + name, target: 'grok',
-        postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }),
-      }))) });
-    expect(await fs.readFile(sibling)).toEqual(before);
-    expect((await fs.stat(sibling)).mtimeMs).toBe(stamp);
+    expect(completed.data).toMatchObject({ remainingTargets: [], requirements: { roots: ['local/bundle'] },
+      nodeResults: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'local/bundle', target: 'generic', execution: 'applied' }),
+        ...['base', 'bundle'].map((name) => expect.objectContaining({
+          pluginId: 'local/' + name, target: 'grok', execution: 'applied',
+          postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }),
+        })),
+      ]),
+    });
   });
 
-  it('keeps Grok User trust and one Project retry after the Project publication independently fails', async () => {
-    const { cwd, env, aw } = await grokTrustFixture({ failProject: true });
+  it('keeps Grok User install recovery and one Project retry when both fail independently', async () => {
+    const { cwd, env, runner } = await grokTrustFixture({ failProject: true });
     for (const scope of ['user', 'project'] as const) await writeIntentFixture({ cwd, env, scope },
       { roots: [{ pluginId: 'local/base' }], targets: ['grok'] });
     const projectPackageRoot = path.join(cwd, '.grok', 'plugins', 'aw-local-base');
@@ -483,9 +491,16 @@ describe('Grok native recovery and trust', () => {
       }
       return move(source, destination, options);
     });
-    let result;
+    const failingRunner = async (invocation: NativeCliInvocation) => {
+      if (invocation.args[0] === 'plugin' && invocation.args[1] === 'install') {
+        return { exitCode: 1, stdout: '', stderr: 'grok plugin install failed' };
+      }
+      return runner(invocation);
+    };
+    let result: CommandResult<LifecycleData>;
     try {
-      result = await aw(['aw', 'plugin', 'sync', 'local/base', '--context', 'project', '--target', 'grok']);
+      result = (await runCliEntry(['plugin', 'sync', 'local/base', '--context', 'project', '--target', 'grok', '--yes', '--json'],
+        { cwd, env, nativeCliRunner: failingRunner, interactive: false })).parseJsonStdout<CommandResult<LifecycleData>>();
     } finally { spy.mockRestore(); }
     expect(failed).toBe(true);
     expect(result.status, JSON.stringify(result.diagnostics)).toBe('partial');
@@ -553,12 +568,13 @@ describe('Grok native recovery and trust', () => {
       return result.parseJsonStdout<CommandResult<LifecycleData>>();
     };
 
-    // 1. Mixed User install (generic + grok): grok hits nativeTrustRequired (not operationPlanStale) and generic succeeds.
+    // 1. Mixed User install (generic + grok): both grok (--trust) and generic succeed cleanly without operationPlanStale.
     const userInstall = await cli(['plugin', 'install', 'local/base', '--scope', 'user', '--target', 'generic', '--target', 'grok']);
+    expect(userInstall.status, JSON.stringify(userInstall.diagnostics)).toBe('success');
     expect(userInstall.diagnostics.map((d) => d.code), JSON.stringify(userInstall.diagnostics)).not.toContain('operationPlanStale');
     expect(userInstall.data.nodeResults).toEqual(expect.arrayContaining([
       expect.objectContaining({ pluginId: 'local/base', target: 'generic', execution: 'applied', blockerCodes: [] }),
-      expect.objectContaining({ pluginId: 'local/base', target: 'grok', blockerCodes: expect.arrayContaining(['nativeTrustRequired']) }),
+      expect.objectContaining({ pluginId: 'local/base', target: 'grok', execution: 'applied', blockerCodes: [] }),
     ]));
 
     // 2. Mixed User remove (generic + grok): exact B-20261210-2 regression — both grok and generic remove cleanly.
@@ -608,7 +624,7 @@ describe('Grok native recovery and trust', () => {
 // Project Grok inspect exposes exactly one copy per name. Read back the visible
 // source after retiring the reviewed Project copy, before releasing its consumer.
 it.each([true, false])('verifies the newly visible User Skill after Grok Project retirement (trusted=%s)', async (trusted) => {
-  const { cwd, env, runner, registered, aw, trustAndRetry } = await grokTrustFixture({ grokOnly: true });
+  const { cwd, env, runner, registered, aw } = await grokTrustFixture({ grokOnly: true });
   const root = path.join(cwd, '.grok', 'plugins');
   const old = path.join(root, 'aw-local-base');
   let replacing = false;
@@ -639,8 +655,8 @@ it.each([true, false])('verifies the newly visible User Skill after Grok Project
   const initial = await runRecovery('install', ['local/bundle'], project, { nativeCliRunner });
   expect(initial.ok, JSON.stringify(initial.errors)).toBe(true);
   expect(await fs.pathExists(old)).toBe(true);
-  const awaitingTrust = await aw(['aw', 'plugin', 'install', 'local/base', '--scope', 'user', '--target', 'grok']);
-  await trustAndRetry(awaitingTrust, 'base', 'base');
+  const userInstalled = await aw(['aw', 'plugin', 'install', 'local/base', '--scope', 'user', '--target', 'grok']);
+  expect(userInstalled.status, JSON.stringify(userInstalled.diagnostics)).toBe('success');
   replacing = true;
   const refreshed = await runRecovery('reinstall', ['local/bundle'], project, { nativeCliRunner });
   expect(await fs.pathExists(old), JSON.stringify(refreshed.errors)).toBe(false);
