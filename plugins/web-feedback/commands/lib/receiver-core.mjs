@@ -7,6 +7,7 @@ import { batchCount, retryWinTransient, writeAtomic, writeBatch } from './store.
 
 export const IDLE_MS = 60 * 60 * 1000;
 export const HARD_LIMIT_MS = 4 * IDLE_MS;
+export const FORCE_CLOSE_MS = 2000;
 const EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
 const CORS_METHODS = 'GET, POST, OPTIONS';
 const CORS_HEADERS = 'Authorization, Content-Type';
@@ -154,7 +155,16 @@ export function isReceiverEndpoint(endpoint) {
 }
 
 /** Start a real loopback listener. The daemon owns the output-directory lease. */
-export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HARD_LIMIT_MS, serveFile = null }) {
+export async function openReceiver({
+  outDir,
+  idleMs = IDLE_MS,
+  hardLimitMs = HARD_LIMIT_MS,
+  forceCloseMs = FORCE_CLOSE_MS,
+  serveFile = null,
+}) {
+  if (!Number.isFinite(forceCloseMs) || forceCloseMs < 0 || forceCloseMs > 0x7fffffff) {
+    throw new FeedbackError('invalidArguments', 'forceCloseMs 必须是非负有限毫秒数。');
+  }
   const validatedServe = serveFile ? await validateServeFile(serveFile) : null;
   const servedPath = validatedServe?.path ?? null;
   const launchToken = servedPath ? randomBytes(32).toString('hex') : null;
@@ -229,7 +239,7 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
     // Stop accepting connections immediately, then finish already accepted work.
     const forceClose = setTimeout(() => {
       for (const socket of sockets) socket.destroy();
-    }, 2000);
+    }, forceCloseMs);
     server.close(() => {
       clearTimeout(forceClose);
       void (async () => {

@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
-import { openReceiver, readSession } from '../commands/lib/receiver-core.mjs';
+import { FORCE_CLOSE_MS, openReceiver, readSession } from '../commands/lib/receiver-core.mjs';
 import { acquireOutput, openUrlInBrowser, readOutputOwner, receiverStatus, removeOwnerFile, startReceiver, stopReceiver, waitForBatch } from '../commands/lib/receiver-daemon.mjs';
 import { scanBatchFiles, writeAtomic } from '../commands/lib/store.mjs';
 
@@ -577,8 +577,26 @@ test('idle expiry records terminal metadata without requiring any requests', asy
   assert.ok(!Object.hasOwn(final, 'token'));
 });
 
-test('stop closes a connection with an unfinished request and still records terminal metadata', { timeout: 5000 }, async (t) => {
-  const { session, closed } = await listen(t, { idleMs: 8000 });
+test('stop closes a connection with an unfinished request and still records terminal metadata', { timeout: 10000 }, async (t) => {
+  assert.equal(FORCE_CLOSE_MS, 2000);
+  const invalidOut = await mkdtemp(join(await realpath(tmpdir()), 'wf-invalid-force-close-'));
+  t.after(() => rm(invalidOut, { recursive: true, force: true }));
+  for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, 0x80000000, '200']) {
+    let leaked;
+    try {
+      await assert.rejects(
+        async () => {
+          leaked = await openReceiver({ outDir: invalidOut, forceCloseMs: invalid });
+        },
+        (error) => error?.code === 'invalidArguments',
+      );
+    } finally {
+      await leaked?.stop().catch(() => {});
+    }
+  }
+
+  const forceCloseMs = 200;
+  const { session, closed } = await listen(t, { idleMs: 8000, forceCloseMs });
   const stalled = request(session.endpoint + '/batches', {
     method: 'POST',
     agent: false,
@@ -588,9 +606,14 @@ test('stop closes a connection with an unfinished request and still records term
       'Content-Length': '100',
     },
   });
+  let closedAt = null;
+  let clientClosedAt = null;
   const clientClosed = new Promise((resolve) => {
     stalled.on('error', () => {});
-    stalled.once('close', resolve);
+    stalled.once('close', () => {
+      clientClosedAt = performance.now();
+      resolve();
+    });
   });
   t.after(() => stalled.destroy());
   await new Promise((resolve, reject) => {
@@ -600,9 +623,25 @@ test('stop closes a connection with an unfinished request and still records term
   // Confirm the listener is active while the other client has a pending body.
   assert.equal((await http(session)).status, 200);
   const start = performance.now();
+  const closedTracked = closed.then(() => {
+    closedAt = performance.now();
+  });
   assert.equal((await http(session, '/stop', { method: 'POST' })).status, 200);
-  await Promise.all([closed, clientClosed]);
-  assert.ok(performance.now() - start < 3000);
+  const stopResponseMs = performance.now() - start;
+  await Promise.all([closedTracked, clientClosed]);
+  const elapsed = performance.now() - start;
+  const closedMs = (closedAt ?? performance.now()) - start;
+  const clientClosedMs = (clientClosedAt ?? performance.now()) - start;
+  assert.ok(
+    closedMs >= forceCloseMs - 50,
+    `expected stop to honor forceCloseMs=${forceCloseMs} grace window, closed in ${closedMs.toFixed(1)}ms `
+      + `(stopResponse=${stopResponseMs.toFixed(1)}ms, clientClosed=${clientClosedMs.toFixed(1)}ms)`,
+  );
+  assert.ok(
+    elapsed < 4000,
+    `expected stop to force-close within 4000ms (forceCloseMs=${forceCloseMs}), took ${elapsed.toFixed(1)}ms `
+      + `(stopResponse=${stopResponseMs.toFixed(1)}ms, closed=${closedMs.toFixed(1)}ms, clientClosed=${clientClosedMs.toFixed(1)}ms)`,
+  );
   assert.equal(JSON.parse(await readFile(join(session.outDir, 'session.json'), 'utf8')).reason, 'user-stop');
   await assert.rejects(readdir(join(session.outDir, 'batches')), { code: 'ENOENT' });
 });
