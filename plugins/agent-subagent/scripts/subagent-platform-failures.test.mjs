@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { useWindowsNativeFixture, windowsNativeSpawn } from './fixtures/windows-native-host.mjs';
 import { createWindowsOperation } from './fixtures/windows-powershell.mjs';
+import * as qualification from './fixtures/windows-qualification.mjs';
 import { safeError } from '../commands/scripts/runtime/contracts.mjs';
 import { resolveProbeExecutable, runProbeProcess } from '../commands/scripts/introspection/process.mjs';
 
@@ -218,6 +219,11 @@ test('identity initialization recovers after a shared native failure', async (t)
     selectedDiagnostic = scenario;
     await assert.rejects(api.currentUserIdentity(), (error) => {
       assert.equal(error.code, 'platformOperationFailed');
+      const identity = { operation: 'identity', reason: scenario.reason };
+      assert.deepEqual(error.nativeFailure, { ...identity, exitCode: scenario.exitCode ?? null });
+      assert.deepEqual(qualification.qualificationFailureDetails(error), {
+        nativeFailure: { ...identity, ...(Number.isSafeInteger(scenario.exitCode) ? { exitCode: scenario.exitCode } : {}) },
+      });
       const exposed = safeError(error);
       assert.equal(JSON.stringify(exposed).includes(secret), false);
       const details = JSON.parse(exposed.message.slice(exposed.message.indexOf('{')));
@@ -922,6 +928,70 @@ test('required process identities remain mandatory through observation and expir
   await assert.rejects(stopOwnedTree(requiredPid, known, run.meta.token), { code: 'platformOperationFailed' });
   assert.ok(requests.slice(1).every((pids) => pids.includes(process.pid) && pids.includes(requiredPid)));
   assert.ok(await fs.stat(path.join(run.directory, 'owner.json')));
+});
+
+test('Windows qualification checks all worker and child identities in one process table, including reused PIDs', async () => {
+  const worker = { pid: 200, ppid: 100, pgid: null, started: '638396640001000000' };
+  const child = { pid: 300, ppid: 200, pgid: null, started: '638396640001000010' };
+  const reused = { ...worker, ppid: 0, started: '638396640009999990' };
+  const records = [
+    { localTreeStopped: true, worker, processes: [child] },
+    { localTreeStopped: true, worker: { ...child, started: '638396640002000000' }, processes: [] },
+  ];
+  const requests = [];
+  const observe = (...rows) => async (pids) => {
+    requests.push(pids);
+    return [{ pid: 100, ppid: 1, pgid: null, started: '638396640000000000' }, ...rows];
+  };
+  assert.equal(await qualification.confirmOwnedTreesStopped(records, observe()), true);
+  assert.deepEqual(requests, [[200, 300]]);
+  assert.equal(await qualification.confirmOwnedTreesStopped(records, observe(reused)), true);
+  assert.equal(await qualification.confirmOwnedTreesStopped(records, observe({ ...worker, ppid: 0 })), false);
+  assert.equal(await qualification.confirmOwnedTreesStopped(records, observe(reused, child)), false);
+  assert.equal(await qualification.confirmOwnedTreesStopped(records, observe(records[1].worker)), false);
+});
+
+test('Windows qualification cannot confirm cleanup from incomplete owner records', async () => {
+  const worker = { pid: 200, started: '10' };
+  const record = { localTreeStopped: true, worker, processes: [] };
+  const unobservable = () => assert.fail('Incomplete records must block cleanup before observation.');
+  assert.equal(await qualification.confirmOwnedTreesStopped([], unobservable), true);
+  assert.equal(await qualification.confirmOwnedTreesStopped(null, unobservable), false);
+  for (const invalid of [
+    null, { ...record, localTreeStopped: 1 }, { ...record, worker: undefined }, { ...record, processes: null },
+    { ...record, worker: { ...worker, pid: 0 } }, { ...record, worker: { ...worker, started: '' } },
+    { ...record, worker: { ...worker, started: ' ' } }, { ...record, worker: { ...worker, started: 'invalid' } },
+    { ...record, worker: { ...worker, started: '123456789012345678901' } },
+    { ...record, processes: [null] }, { ...record, processes: [{ ...worker, pid: 0x100000000 }] },
+    { ...record, processes: [{ ...worker, pid: 2.5 }] }, { ...record, processes: [{ ...worker, started: 10 }] },
+  ]) {
+    assert.equal(await qualification.confirmOwnedTreesStopped([record, invalid], unobservable), false);
+  }
+});
+
+test('Windows qualification preserves safe failure evidence and rejects raw diagnostics', async () => {
+  const details = { exitCode: 1, state: 'failed', runtimeCode: 'workerLost', textMatches: false };
+  const nativeFailure = { operation: 'processTable', reason: 'processExit', exitCode: 250, detail: 'accessDenied' };
+  const path = 'C:\\Users\\private\\owner.json';
+  const sid = 'S-1-5-21-123-456-789-1001';
+  const error = Object.assign(new Error(path), {
+    details: { ...details, message: path, sid, bytes: path, pass: true, nativeFailure: { message: path } },
+    nativeFailure: { ...nativeFailure, message: path, sid, token: 'private' },
+  });
+  await assert.rejects(qualification.confirmOwnedTreesStopped(
+    [{ localTreeStopped: true, worker: { pid: 200, started: '10' }, processes: [] }],
+    async () => { throw error; },
+  ), (failure) => {
+    assert.deepEqual(qualification.qualificationFailureDetails(failure), { ...details, nativeFailure });
+    return true;
+  });
+  assert.deepEqual(qualification.qualificationFailureDetails({
+    details: { state: path, fileCode: sid, runtimeCode: path, exported: path },
+    nativeFailure: { operation: path, reason: 'bad token', detail: sid, exitCode: Number.MAX_SAFE_INTEGER + 1 },
+  }), {});
+  assert.deepEqual(qualification.qualificationFailureDetails({
+    details: [path], nativeFailure: { operation: 'processTable', reason: 'X', detail: 'x'.repeat(33), exitCode: null },
+  }), { nativeFailure: { operation: 'processTable' } });
 });
 
 // Test Value Gate: Windows native operation failures must forward allowlisted

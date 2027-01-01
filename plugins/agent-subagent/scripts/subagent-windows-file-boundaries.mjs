@@ -8,7 +8,10 @@ import path from 'node:path';
 import { fixtureCommandHost, pluginBinding } from './fixtures/managed-adapter.mjs';
 import { pathToFileURL } from 'node:url';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
-import { qualificationAdapter, waitForCommunication, receipt, checkQualificationResult, checkQualificationExport } from './fixtures/windows-qualification.mjs';
+import {
+  qualificationAdapter, waitForCommunication, receipt, checkQualificationResult, checkQualificationExport,
+  confirmOwnedTreesStopped, qualificationFailureDetails,
+} from './fixtures/windows-qualification.mjs';
 import { windowsOperation } from './fixtures/windows-powershell.mjs';
 
 // Explicit fake-only qualification. Product source is copied unchanged.
@@ -119,7 +122,7 @@ async function main() {
   if (process.platform !== 'win32') { emit('native-windows', false, 'notApplicable'); return; }
   const platform = await import(pathToFileURL(path.join(source, 'runtime/platform.mjs')));
   const files = await import(pathToFileURL(path.join(source, 'runtime/files.mjs')));
-  const { ownsProcess } = await import(pathToFileURL(path.join(source, 'runtime/processes.mjs')));
+  const { processTable } = await import(pathToFileURL(path.join(source, 'runtime/processes.mjs')));
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-native-qualification-'));
   const installed = path.join(directory, 'installed');
   const temporary = path.join(directory, 'runtime');
@@ -248,7 +251,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
     const until = Date.now() + 60000;
     do {
       const records = await Promise.all([...runDirectories].map(async (location) => JSON.parse(await fs.readFile(path.join(location, 'owner.json'), 'utf8'))));
-      if (records.every((meta) => meta.localTreeStopped === true) && (await Promise.all(records.map((meta) => meta.worker ? ownsProcess(meta.worker, meta.token) : true))).every((alive) => !alive)) { safe = true; break; }
+      if (await confirmOwnedTreesStopped(records, processTable)) { safe = true; break; }
       await pause(500);
     } while (Date.now() < until);
     emit('cleanup.owned-trees', safe, safe ? 'ok' : 'treeStopUnconfirmed');
@@ -262,4 +265,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
   emit('qualification.complete', completed, completed ? 'ok' : 'qualificationFailed');
 }
 
-main().catch((error) => { emit('qualification.failed', false, safeCode(error), error.details); process.exitCode = 1; });
+main().catch((error) => {
+  emit('qualification.failed', false, safeCode(error), qualificationFailureDetails(error));
+  process.exitCode = 1;
+});

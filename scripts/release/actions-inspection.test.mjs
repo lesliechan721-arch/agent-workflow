@@ -889,6 +889,65 @@ function jobNames(id, job) {
   return entries.map((entry) => (job.name ?? id).replace(/\$\{\{ matrix\.(\w+) \}\}/gu, (_, key) => entry[key]));
 }
 
+test('Windows qualification keeps failed attempts out of the official reports before volume cleanup', async () => {
+  // Static contract exception: a failed report can shadow a successful rerun; behavior test is not suitable because GitHub evaluates step outcomes and stores artifacts across attempts.
+  const { jobs } = await readWorkflow('windows-job');
+  const { steps } = jobs.qualification;
+  const qualify = steps.findIndex((step) => step.id === 'qualify');
+  const detach = steps.findIndex((step) => step.name === 'Detach qualification volume');
+  const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(uploads.length, 2);
+  assert.ok(qualify >= 0);
+  for (const step of uploads) {
+    assert.ok(qualify < steps.indexOf(step) && steps.indexOf(step) < detach);
+    assert.equal(step.uses, 'actions/upload-artifact@v7');
+    assert.equal(step.with.path, '${{ steps.workspace.outputs.root }}/.native/windows-job/${{ needs.candidate.outputs.version }}/qualification-${{ matrix.arch }}.json');
+    assert.equal(step.with['retention-days'], 30);
+  }
+  const success = uploads.find((step) => step.if === "steps.qualify.outcome == 'success'");
+  const failure = uploads.find((step) => step.if === "always() && steps.qualify.outcome == 'failure'");
+  assert.equal(success?.with.name, 'windows-job-qualification-${{ matrix.arch }}');
+  assert.equal(success.with['if-no-files-found'], 'error');
+  assert.equal(failure?.with.name, 'windows-job-qualification-failure-${{ matrix.arch }}-attempt-${{ github.run_attempt }}');
+  assert.equal(failure.with['if-no-files-found'], 'warn');
+});
+
+test('Windows qualified verifies only the candidate and both official reports before upload', async () => {
+  // Static contract exception: unchecked evidence can reach release consumers; behavior test is not suitable because GitHub resolves job outputs and assembles artifacts on separate runners.
+  const { jobs: { qualified } } = await readWorkflow('windows-job');
+  assert.equal(qualified.name ?? 'qualified', 'qualified');
+  assert.deepEqual(qualified.needs, ['candidate', 'qualification']);
+  const { steps } = qualified;
+  assert.ok(!steps.some((step) => step.uses?.startsWith('actions/cache@')));
+  const checkout = steps.find((step) => step.uses === 'actions/checkout@v6');
+  assert.equal(checkout?.with.ref, '${{ needs.candidate.outputs.source-sha }}');
+  assert.equal(checkout.with['persist-credentials'], false);
+  const node = steps.find((step) => step.uses === 'actions/setup-node@v6');
+  assert.equal(node?.with['node-version'], '24');
+  const root = '${{ runner.temp }}/windows-job-candidate';
+  const downloads = steps.filter((step) => step.uses?.startsWith('actions/download-artifact@'));
+  assert.deepEqual(downloads.map((step) => step.with.name).sort(), [
+    'windows-job-candidate', 'windows-job-qualification-arm64', 'windows-job-qualification-x64',
+  ]);
+  const verify = steps.find((step) => step.run?.includes('await assertWindowsJobCandidateEvidence(await readCandidate(process.env.CANDIDATE_ROOT))'));
+  assert.equal(verify?.env.CANDIDATE_ROOT, root);
+  assert.equal(verify.if, undefined);
+  assert.equal(verify['continue-on-error'] ?? false, false);
+  for (const download of downloads) {
+    assert.equal(download.with.path, root);
+    assert.ok(steps.indexOf(checkout) < steps.indexOf(download) && steps.indexOf(node) < steps.indexOf(download));
+    assert.ok(steps.indexOf(download) < steps.indexOf(verify));
+  }
+  const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(uploads.length, 1);
+  const [upload] = uploads;
+  assert.ok(steps.indexOf(verify) < steps.indexOf(upload));
+  assert.equal(upload.if, undefined);
+  assert.deepEqual(upload.with, {
+    name: 'windows-job-qualified', path: `${root}/`, 'include-hidden-files': true, 'if-no-files-found': 'error', 'retention-days': 30,
+  });
+});
+
 test('main CI reuse requires exactly the workflow checks before beta', async () => {
   // Static contract exception: missing checks can allow unverified beta reuse; behavior test is not suitable because GitHub expands matrices and prefixes reusable workflow job names.
   const { jobs } = await readWorkflow('ci');

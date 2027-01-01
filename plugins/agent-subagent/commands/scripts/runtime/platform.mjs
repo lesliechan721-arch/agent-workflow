@@ -33,7 +33,9 @@ function nativeFailure(error, operation, started, timeoutMs) {
     signal: ['SIGTERM', 'SIGKILL', 'SIGINT', 'SIGABRT', 'SIGBREAK'].includes(error.signal) ? error.signal : null,
     killed: error.killed === true,
   };
-  fail('platformOperationFailed', `A native Windows identity, access-control, or process operation failed. ${JSON.stringify(diagnostic)}`);
+  const failure = new RuntimeError('platformOperationFailed', `A native Windows identity, access-control, or process operation failed. ${JSON.stringify(diagnostic)}`);
+  failure.nativeFailure = { operation, reason, exitCode: diagnostic.exitCode };
+  throw failure;
 }
 
 export async function currentUserIdentity() {

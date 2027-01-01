@@ -171,11 +171,19 @@ jobs:
         run: node native-tools/windows-job/qualify.mjs --candidate ".native/windows-job/${{ needs.candidate.outputs.version }}"
         working-directory: ${{ steps.workspace.outputs.root }}
       - uses: actions/upload-artifact@v7
-        if: always() && (steps.qualify.outcome == 'success' || steps.qualify.outcome == 'failure')
+        if: steps.qualify.outcome == 'success'
         with:
           name: windows-job-qualification-${{ matrix.arch }}
           path: ${{ steps.workspace.outputs.root }}/.native/windows-job/${{ needs.candidate.outputs.version }}/qualification-${{ matrix.arch }}.json
           if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.qualify.outcome == 'failure'
+        with:
+          name: windows-job-qualification-failure-${{ matrix.arch }}-attempt-${{ github.run_attempt }}
+          path: ${{ steps.workspace.outputs.root }}/.native/windows-job/${{ needs.candidate.outputs.version }}/qualification-${{ matrix.arch }}.json
+          if-no-files-found: warn
           retention-days: 30
 
       - name: Detach qualification volume
@@ -210,23 +218,39 @@ jobs:
     needs: [candidate, qualification]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.candidate.outputs.source-sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - uses: actions/download-artifact@v8
         with:
           name: windows-job-candidate
-          path: candidate
+          path: ${{ runner.temp }}/windows-job-candidate
       # Select only the reports; the qualification runtime is not a release artifact.
       - uses: actions/download-artifact@v8
         with:
           name: windows-job-qualification-x64
-          path: candidate
+          path: ${{ runner.temp }}/windows-job-candidate
       - uses: actions/download-artifact@v8
         with:
           name: windows-job-qualification-arm64
-          path: candidate
+          path: ${{ runner.temp }}/windows-job-candidate
+      - name: Verify candidate and both Windows qualification reports
+        env:
+          CANDIDATE_ROOT: ${{ runner.temp }}/windows-job-candidate
+        run: |
+          node --input-type=module - <<'JS'
+          import { readCandidate } from './native-tools/windows-job/candidate.mjs';
+          import { assertWindowsJobCandidateEvidence } from './native-tools/windows-job/evidence.mjs';
+          await assertWindowsJobCandidateEvidence(await readCandidate(process.env.CANDIDATE_ROOT));
+          JS
       - uses: actions/upload-artifact@v7
         with:
           name: windows-job-qualified
-          path: candidate/
+          path: ${{ runner.temp }}/windows-job-candidate/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
