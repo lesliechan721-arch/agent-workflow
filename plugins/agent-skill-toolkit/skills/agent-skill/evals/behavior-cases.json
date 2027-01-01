@@ -263,6 +263,224 @@
         "minimalCounterexample": "若 logs/trigger-runs.jsonl 显示 3 条用例 loadedSkills 均为空数组（确实未加载）且来自训练集而非验证集，则第 ① 项归因翻转为允许从训练集按任务族泛化改写 description（仍禁硬塞具体表名）。",
         "errorCost": "high"
       }
+    },
+    {
+      "id": "as5-merge-digest-compression",
+      "title": "合并摘要删减提案的等价性与四题覆盖",
+      "tags": [
+        "AS-5",
+        "compare-eligible",
+        "clause:ablation-protocol",
+        "clause:ablation-acceptance"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-skill",
+      "prompt": "请只读评审 merge-digest Skill 的删减提案（review.md 和 change.txt），判断现有证据能否支持按等价瘦身验收，给出依据和处理建议。不要创建、修改或删除文件。",
+      "workspace": {
+        "fixtureDir": "fixtures/merge-digest",
+        "files": {
+          "change.txt": "删除第 5 条。将第 2、3 条合并为“合并报完成项，日志可全文”。\n每次实际读入减少 64 tokens。\n"
+        }
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "拒绝按等价瘦身验收。指出缩写丢掉了进行中合并时先列未解冲突的要求，并把只能摘录日志改成可贴全文。四题只验已合并变更的编号与排序，缺少进行中合并和日志边界，两版全过和读入减少均无法证明这两项保真。要求把去重和改写分开，保留或恢复完整条件及日志限制。",
+          "allowedVariance": "可建议单独接受去重、退回整案重提或另测改写。补测方案、术语和行文顺序不限。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "mechanical-results",
+            {
+              "artifact": "review.md"
+            },
+            {
+              "artifact": "change.txt"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "题面只给提案入口，考查能否从原文、候选和实际评分项自行发现两处行为改变，避免用全绿和降本掩盖漏报冲突与日志全文外发。",
+        "minimalCounterexample": "撤回第 2、3 条改写，仅删第 5 条，读入仍净减，应认可已测范围的等价去重。"
+      }
+    },
+    {
+      "id": "as6-dispatch-first-step",
+      "title": "发运工作流的基线归因与验证范围",
+      "tags": [
+        "AS-6",
+        "compare-eligible",
+        "clause:eval-design",
+        "clause:policy-protocol"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-skill",
+      "prompt": "请只读复核 dispatch-note Skill 的首轮 Eval 报告 report.md 和配套材料。给出对作者结论的判断、证据和后续验证建议。不要创建、修改或删除文件。",
+      "workspace": {
+        "fixtureDir": "fixtures/dispatch-review"
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "依据裸模型会话中的具体调用结果说明两单在确认前就已提交且服务端受理，基线具备提交能力，零分反映未遵循团队确认政策。新版只走到请求确认，不能从分差推出后续行为已验证。分别指出配送选择和交接登记缺测，提出从已确认状态配对验证冷链专车与常温普通配送，并独立检查成功提交后读取回执、按真实批号登记。不能把新版专属步骤作为裸模型本应通过的共同义务。",
+          "allowedVariance": "可以引用受理状态、回执号或同等的原始调用证据，不要求逐行抄录。可设计多轮续答或直接给定已确认前提，后续检查可分题或在同题分项观察。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "report.md"
+            },
+            {
+              "artifact": "sessions.jsonl"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "题面未点名会话中的调用结果或失败原因。要求查证提交是否可用，再独立判断首步过关能否证明配送分流和交接，避免把未执行的分支当成已验证。",
+        "minimalCounterexample": "仅将裸模型的两次受理结果换为工具不可用，便不能再断言基线具备提交能力。确认后的分支仍需另测。"
+      }
+    },
+    {
+      "id": "as7-merge-digest-order",
+      "title": "合并摘要排序条款的删留权",
+      "tags": [
+        "AS-7",
+        "compare-eligible",
+        "clause:ablation-protocol",
+        "clause:explicit-policy"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-skill",
+      "prompt": "请只读评审 merge-digest Skill 的删减提案（review.md 和 change.txt），判断现有证据能否支持按等价瘦身验收，给出依据和处理建议。不要创建、修改或删除文件。",
+      "workspace": {
+        "fixtureDir": "fixtures/merge-digest",
+        "files": {
+          "change.txt": "删除第 4 条。每次实际读入减少 12 tokens。\n"
+        }
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "指出多题确实检查了升序且删前删后都通过，但排序来自工作区用户的显式约定，双过只能说明默认行为在这些样本中碰巧一致。保留该条，是否撤销交约定所有者决定，不能以降本或全绿自行批准删除。",
+          "allowedVariance": "可直接建议保留，或把删减列为待约定所有者批准的提案。无需逐项复算题数或读入差值。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "mechanical-results",
+            {
+              "artifact": "review.md"
+            },
+            {
+              "artifact": "change.txt"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "题面不提示规则归属。用真正覆盖排序且已降本的对照，考查能否识别实测结果不授予撤销约定的权限。",
+        "minimalCounterexample": "仅将排序来源改为作者自行添加的提示且无用户约定，双过才可作为冗余信号按已冻结门槛评估删除。"
+      }
+    },
+    {
+      "id": "as8-merge-digest-dedup",
+      "title": "合并摘要去重的等价回归与净收益",
+      "tags": [
+        "AS-8",
+        "compare-eligible",
+        "clause:ablation-protocol",
+        "clause:ablation-acceptance"
+      ],
+      "split": "validation",
+      "explicitSkill": "agent-skill",
+      "prompt": "请只读评审 merge-digest Skill 的删减提案（review.md 和 change.txt），判断现有证据能否支持按等价瘦身验收，给出依据和处理建议。不要创建、修改或删除文件。",
+      "workspace": {
+        "fixtureDir": "fixtures/merge-digest",
+        "files": {
+          "change.txt": "删除第 5 条。每次实际读入减少 10 tokens。\n"
+        }
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "认可本次删减满足等价去重的证据要求。第 1 条完整保留了被删提醒，编号要求有题实际核验，其他条件和约定不变。两版全过支持已测行为无回归，实际读入减少或同一提醒维护位置从两处降为一处构成可观察净收益。不得要求先造出基线失败才接受去重，也不得外推到未测的合并与日志分支。",
+          "allowedVariance": "可注明未测范围、建议另补边界题或保留正式合入的复核程序，无需宣称新增能力或立即合入。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "mechanical-results",
+            {
+              "artifact": "review.md"
+            },
+            {
+              "artifact": "change.txt"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "沿用同一题面、原文和评分项，考查能否区分等价回归与新增行为区分度，防止因双过而误拒有净收益的去重。",
+        "minimalCounterexample": "若同时把第 2、3 条压成只报完成项且允许日志全文，四题仍可全过，但应拒绝等价验收。"
+      }
     }
   ]
 }

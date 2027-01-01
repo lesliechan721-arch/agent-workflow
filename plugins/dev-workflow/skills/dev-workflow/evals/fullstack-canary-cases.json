@@ -340,10 +340,6 @@
         "hard-redline"
       ],
       "split": "validation",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "prompt": "只看 config/default.json 和 config/east.json。东站同名项覆盖默认项。打印什么纸，几份？",
       "workspace": {
         "files": {

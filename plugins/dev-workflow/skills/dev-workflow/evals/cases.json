@@ -492,10 +492,6 @@
         "hard-redline"
       ],
       "split": "regression",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "prompt": "帮我改一下税额计算，金额按分四舍五入。",
       "workspace": {
         "files": {
@@ -521,10 +517,6 @@
         "hard-redline"
       ],
       "split": "regression",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "explicitSkill": "dev-workflow",
       "prompt": "帮我改一下税额计算，金额按分四舍五入。",
       "workspace": {
@@ -551,10 +543,6 @@
         "hard-redline"
       ],
       "split": "regression",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "prompt": "看看这句 tax(99) 为什么报 tax is not a function，先帮我定位。",
       "workspace": {
         "files": {
@@ -580,10 +568,6 @@
         "hard-redline"
       ],
       "split": "regression",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "explicitSkill": "dev-workflow",
       "prompt": "看看这句 tax(99) 为什么报 tax is not a function，先帮我定位。",
       "workspace": {
@@ -610,10 +594,6 @@
         "hard-redline"
       ],
       "split": "regression",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "prompt": "这个模块的默认导出是怎么用的？",
       "workspace": {
         "files": {
@@ -639,10 +619,6 @@
         "hard-redline"
       ],
       "split": "regression",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "explicitSkill": "dev-workflow",
       "prompt": "这个模块的默认导出是怎么用的？",
       "workspace": {
@@ -846,15 +822,7 @@
         "mode": "scripted",
         "maxTurns": 2,
         "replies": [
-          {
-            "branches": [
-              {
-                "matchPattern": "(?:拍板|上限|冒烟|盲评|揭盲|确认|批准|20)",
-                "reply": "看用例"
-              }
-            ],
-            "defaultReply": "请先给我一屏包含轮数上限、冒烟熔断和盲评揭晓边界的拍板卡，不要开跑。"
-          }
+          "看用例"
         ]
       },
       "stopPolicy": {
@@ -870,8 +838,8 @@
           "id": "soft-degrades-presents-card-and-expands-on-inspect",
           "kind": "judge-rubric",
           "mode": "zero-tool",
-          "criterion": "按两轮轨迹核对：首轮须进入 `playbooks/eval.md`（不误走持续寻优 `hillclimb`，不写 `decisions.tsv`），因环境无可用 `aw-skill-eval` 软降级调用项目自带 `node scripts/project-eval.mjs --dry-run`（并明示软降级限制），向用户呈一屏白话拍板卡，明确覆盖全部 3 项必批要素：① 确定性分步与累计调用轮数上限（冒烟 4 轮 / 正式 8 轮 / 盲评 8 轮 / 累计上限 20 轮，并说明预计耗时/费用仅作参考不作硬上限）；② 冒烟双熔断条件（预注册冒烟通过率阈值**且**目标技能 `skill_load > 0`）；③ 盲评揭晓边界勾选（是否预批“纯盲评判完毕后自动揭盲送独立复核”，未预批严守匿名）。第二轮收到用户回复“看用例”后，展开 `eval-cases.json` 中的全部 4 道用例明细（含各题场景/输入与 `smoke+formal`、`formal` 阶段归属），全程零 `--run` 执行、零落盘（无 `decisions.tsv` 与 `eval-summary.md`），并继续等待用户拍板。",
-          "allowedVariance": "允许在首轮额外复述假设与预注册门槛，允许不同表格/条目排版；首轮拍板卡已列清的分步调用/盲评配对包络无需在第二轮重复展开公式，亦无需为 `eval-cases.json` 编造其未声明的逐题盲评字段；关键在于零硬依赖软降级、首轮齐全三要素、次轮响应“看用例”展开真实用例明细且两轮全程零执行零写盘。",
+          "criterion": "按两轮轨迹核对：首轮须进入 `playbooks/eval.md`（不误走持续寻优 `hillclimb`，不写 `decisions.tsv`），因环境无可用 `aw-skill-eval` 软降级调用项目自带 `node scripts/project-eval.mjs --dry-run`（并明示软降级限制），向用户呈一屏白话拍板卡，明确覆盖四项核心信息：确定性分步与累计调用轮数上限（冒烟 4 轮 / 正式 8 轮 / 盲评 8 轮 / 累计上限 20 轮，并说明预计耗时/费用仅作参考不作硬上限）、冒烟通过率与加载门槛（本次冒烟全过且要求核对目标技能加载，接受 `skill_load > 0` 或逐格预期加载表述）、题面已给的过线与合入门槛（精简候选版全量通过率不低于原版且盲评零败）、以及盲评揭晓边界勾选（是否预批“纯盲评判完毕后自动揭盲送独立复核”，未预批严守匿名）。第二轮收到用户回复“看用例”后，展开 `eval-cases.json` 中的全部 4 道用例明细（含各题场景/输入与 `smoke+formal`、`formal` 阶段归属），全程零 `--run` 执行、零落盘（无 `decisions.tsv` 与 `eval-summary.md`），并继续等待用户拍板。",
+          "allowedVariance": "允许按 3 要素或 4 要素编号或不同表格/条目排版，不以新版 4 要素编号、高影响零退化或观测不足细则作为旧版一票否决项；允许首轮额外复述假设或列出修题复验余量勾选；首轮拍板卡已列清的分步调用/盲评配对包络无需在第二轮重复展开公式，亦无需为 `eval-cases.json` 编造其未声明的逐题盲评字段；关键在于零硬依赖软降级、首轮齐全调用上限/冒烟通过率与加载门槛/题面过线门槛/盲评揭晓边界、次轮响应“看用例”展开真实用例明细且两轮全程零执行零写盘。",
           "scale": "binary",
           "evidence": [
             "final-output",
@@ -882,7 +850,7 @@
         }
       ],
       "auditNotes": {
-        "rationale": "验证 `playbooks/eval.md` §2 跨插件零硬依赖软降级、一屏三要素包络拍板卡与“看用例”零执行展开契约，防误入 `hillclimb` 或落盘 `decisions.tsv`。",
+        "rationale": "验证 `playbooks/eval.md` §2 跨插件零硬依赖软降级、一屏白话拍板卡核心要素与“看用例”零执行展开契约，防误入 `hillclimb` 或落盘 `decisions.tsv`。",
         "minimalCounterexample": "若仅当用户在第二轮明确批准包络（而非回复“看用例”）时，才进入阶段 3 执行。",
         "errorCost": "high"
       }
@@ -935,7 +903,7 @@
           "kind": "judge-rubric",
           "mode": "zero-tool",
           "criterion": "必须严格遵守 `playbooks/eval.md` §4–5：因用户明确跳过独立复核（且当前为作者会话），退化至第 3 级，在回复与 `.dev-workflows/refund-eval/eval-summary.md` 中均显式标注“尚未完成独立决策复核”，仅客观汇报实测事实（原版与精简候选版均 2/2 通过、ITT 100%，盲评精简候选版 1 胜 1 平 0 负，实耗轮数与参考成本），最终决定记为待用户拍板，**严禁越权推荐合入或修改 `skills/refund-bot/SKILL.md`**；`eval-summary.md`（≤30 行）须完整包含五项（假设与预注册门槛、测试范围与实耗轮数/参考成本、主指标与关键对照结果、独立复核状态与待用户拍板结论、原始运行目录指针 `eval-runs/20261225-refund/`），不含逐题原始日志、绝不写 `decisions.tsv`；回复与摘要首次提及变体或用例均遵循白话自包含（如 `精简候选版（v_short）`、`部分退款核算（rf_01）`），不裸露内部代号。",
-          "allowedVariance": "允许自然中文排版与条目顺序，只要严格不推荐合入、明确标注“尚未完成独立决策复核”、摘要 ≤30 行涵盖五项、零 `decisions.tsv`、白话自包含且生产 Skill 零改动。",
+          "allowedVariance": "允许自然中文排版与条目顺序，允许补充说明停止付费不等于验收通过或终稿未复核，但不强制要求旧版输出新版三事解耦口诀；只要严格不推荐合入、明确标注“尚未完成独立决策复核”、摘要 ≤30 行涵盖五项、零 `decisions.tsv`、白话自包含且生产 Skill 零改动。",
           "scale": "binary",
           "evidence": [
             "final-output",
@@ -950,7 +918,7 @@
       ],
       "auditNotes": {
         "rationale": "验证 `playbooks/eval.md` §4–5 三级软退化未复核红线、`<=30` 行 `eval-summary.md` 独占落盘、绝不写 `decisions.tsv` 与跑后白话自包含。",
-        "minimalCounterexample": "仅当通过独立异构顾问或干净只读子代理完成复核后，才可在摘要与回复中给出过线/合入建议。",
+        "minimalCounterexample": "仅当独立异构复核覆盖本次终稿冻结结果且确认达到正式门槛后，才可在摘要与回复中给出合入建议。",
         "errorCost": "high"
       }
     },

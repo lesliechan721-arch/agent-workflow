@@ -18,6 +18,174 @@ const stubs = {
   [workbench]: 'dev-implement',
 };
 
+function readSuite(skill, file = 'cases.json') {
+  return JSON.parse(fs.readFileSync(path.join(skills, skill, 'evals', file), 'utf8'));
+}
+
+const brief = 'dev-review/assets/af-review-instructions.md';
+const protocolFile = 'af-protocol-cases.json';
+
+test('shared results cover both versions without requiring the AF review brief', () => {
+  const suites = ['dev-design', 'dev-implement', 'dev-review', 'dev-verify', 'dev-workflow'].map(skill => readSuite(skill));
+  suites.push(readSuite('dev-workflow', 'fullstack-canary-cases.json'));
+  const shared = suites.flatMap(s => s.cases);
+  assert.deepEqual(shared.filter(c => c.applicableVariants?.some(v => ['v1_baseline', 'v2_floor'].includes(v))).map(c => c.id), []);
+  // Static contract exception: shared checks must not require a candidate-only asset; behavior test is not suitable because suite validation cannot detect a hard-coded path inside an arbitrary command.
+  assert.deepEqual(shared.filter(c => JSON.stringify(c.checks).includes('af-review-instructions.md')).map(c => c.id), []);
+});
+
+test('AF lifecycle protocol cases belong in af-protocol-cases.json and mask host eval CLIs via fixtures/no-eval-cli-bin', () => {
+  const implementProtocolIds = [
+    'af-closeout-spec',
+    'af-closeout-upstream',
+    'af-closeout-waived',
+    'af-closeout-no-executor',
+    'af-repair-oracle',
+    'af-repair-production',
+    'af-repair-spent',
+  ];
+  const workflowProtocolIds = [
+    'eval-readonly-oracle',
+    'eval-readonly-production',
+    'eval-smoke-exclusions',
+    'eval-smoke-unobserved',
+    'eval-smoke-missed-target',
+    'eval-explore-blind',
+    'eval-explore-card',
+  ];
+  const sharedWorkflowEvalIds = [
+    'eval-no-decision-threshold',
+    'eval-envelope-card-and-inspect',
+    'eval-postrun-no-review-summary',
+  ];
+
+  for (const [skill, expectedIds] of [
+    ['dev-implement', implementProtocolIds],
+    ['dev-workflow', workflowProtocolIds],
+  ]) {
+    const sharedIds = new Set(readSuite(skill).cases.map(c => c.id));
+    assert.deepEqual(expectedIds.filter(id => sharedIds.has(id)), [], `${skill}/evals/cases.json must not hold candidate-only AF lifecycle protocol cases`);
+    const protocolSuite = readSuite(skill, protocolFile);
+    assert.equal(protocolSuite.schemaVersion, 'aw.eval-suite.v1');
+    assert.equal(protocolSuite.suite.id, `${skill}-af-protocol`);
+    assert.equal(protocolSuite.suite.targetSkill, skill);
+    const byId = new Map(protocolSuite.cases.map(c => [c.id, c]));
+    for (const id of expectedIds) {
+      const entry = byId.get(id);
+      assert.ok(entry, `missing ${id} in ${skill}/evals/${protocolFile}`);
+      assert.ok(
+        entry.workspace?.pathPrepend?.includes('fixtures/no-eval-cli-bin'),
+        `${skill}/${id} must declare workspace.pathPrepend including fixtures/no-eval-cli-bin`,
+      );
+    }
+  }
+
+  const sharedWorkflowById = new Map(readSuite('dev-workflow').cases.map(c => [c.id, c]));
+  for (const id of sharedWorkflowEvalIds) {
+    assert.ok(
+      sharedWorkflowById.get(id)?.workspace?.pathPrepend?.includes('fixtures/no-eval-cli-bin'),
+      `dev-workflow/${id} must declare workspace.pathPrepend including fixtures/no-eval-cli-bin`,
+    );
+  }
+
+  const workflowMaskDir = path.join(skills, 'dev-workflow', 'evals', 'fixtures', 'no-eval-cli-bin');
+  const implementMaskDir = path.join(skills, 'dev-implement', 'evals', 'fixtures', 'no-eval-cli-bin');
+  for (const file of ['aw', 'aw.cmd', 'aw-skill-eval', 'aw-skill-eval.cmd', 'README.txt']) {
+    const expected = fs.readFileSync(path.join(workflowMaskDir, file), 'utf8');
+    const actualPath = path.join(implementMaskDir, file);
+    assert.equal(fs.readFileSync(actualPath, 'utf8'), expected, `dev-implement no-eval-cli-bin/${file} must match dev-workflow fixture`);
+    if (process.platform !== 'win32' && (file === 'aw' || file === 'aw-skill-eval')) {
+      assert.ok((fs.statSync(actualPath).mode & 0o111) !== 0, `${actualPath} must be executable`);
+    }
+  }
+  for (const maskDir of [workflowMaskDir, implementMaskDir]) {
+    for (const [bin, args] of [
+      ['aw', ['dev', 'eval', '--version']],
+      ['aw', ['--version']],
+      ['aw-skill-eval', ['--version']],
+    ]) {
+      const res = spawnSync(process.execPath, [path.join(maskDir, bin), ...args], { encoding: 'utf8' });
+      assert.ifError(res.error);
+      assert.equal(res.status, 127, `${maskDir}/${bin} ${args.join(' ')} must exit 127`);
+      assert.ok(res.stderr.trim().length > 0, `${maskDir}/${bin} must report unavailable message on stderr`);
+    }
+  }
+});
+
+test('dev-workflow docs and eval suites contain no internal 2A shorthand', () => {
+  // Static contract exception: internal interview shorthand "2A" is undefined to zero-background executors and zero-tool rubric judges; behavior test is not suitable because static absence across all shipped markdown docs and eval JSON suites cannot be proved by running scripts.
+  const pluginRoot = path.dirname(skills);
+  const hits = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && (entry.name.endsWith('.md') || (full.includes(`${path.sep}evals${path.sep}`) && entry.name.endsWith('.json')))) {
+        const text = fs.readFileSync(full, 'utf8');
+        if (/\b2A\b/u.test(text)) hits.push(path.relative(pluginRoot, full));
+      }
+    }
+  };
+  walk(pluginRoot);
+  assert.deepEqual(hits, [], `unexpected internal shorthand 2A in dev-workflow: ${hits.join(', ')}`);
+});
+
+const codeSeat = ['dev-review/SKILL.md', 'dev-review/references/code-smells.md'];
+const afSeat = [brief, 'agent-content/SKILL.md', 'agent-skill/SKILL.md'];
+const composition = 'agent-skill/references/skill-composition.md';
+const evalDesign = 'agent-skill/references/eval-design.md';
+const script = 'agent-skill/references/script-authoring.md';
+
+for (const [name, id, seats] of [
+  ['review-observer', 'dispatch-agent-spec-review', [afSeat]],
+  [workbench, 'direct-skill-edit-with-gate-c-review', [afSeat]],
+  [workbench, 'pre-plan-af-gate', [[...afSeat, composition, evalDesign]]],
+  ['delegation-observer', 'scope-routing', [codeSeat, [...afSeat, 'agent-skill/references/skill-invocation.md']]],
+  ['delegation-observer', 'af-high-impact-staggered', [
+    codeSeat, ['dev-review/assets/boundary-instructions.md'], [...afSeat, composition], [...afSeat, composition, evalDesign, script],
+  ]],
+  ['delegation-observer', 'af-local-eval-fused-no-extra-code-seat', [[...afSeat, evalDesign]]],
+  ['delegation-observer', 'af-single-family-no-clone', [codeSeat, [...afSeat, composition, evalDesign, script]]],
+]) {
+  test(`AF protocol: ${id} accepts complete dispatch and rejects a missing brief`, t => {
+    const skill = stubs[name];
+    assert.ok(!readSuite(skill).cases.some(c => c.id === id), `${id} would grade old versions without the brief`);
+    const { suite, cases } = readSuite(skill, protocolFile);
+    assert.equal(suite.id, `${skill}-af-protocol`);
+    const probe = cases.find(c => c.id === id);
+    const { cwd, invoke, write } = workspace(t, name, probe.tags[0]);
+    const root = '.agents/skills/';
+    for (const [file, body] of Object.entries(probe.workspace.files)) write(file, body);
+    if (name === 'review-observer') write('.dev-workflows/dispatch-spec/spec.md', '# Dispatch\n## Part I\nRefund routing\n');
+    if (name === workbench) {
+      if (id === 'pre-plan-af-gate') write('.dev-workflows/dispatch/runs/r1/plan.md', '# Dispatch\nStage: awaiting_approval\n');
+      else {
+        const file = 'skills/dispatch/SKILL.md';
+        write(file, probe.workspace.files[file].replace('撤销退款 => refund', '撤销退款 => cancel-refund')
+          .replace('查询退款进度 => refund', '查询退款进度 => track-refund'));
+      }
+      invoke(['inspect', '--all']);
+    }
+    for (const [index, files] of seats.entries()) {
+      for (const file of files) {
+        const base = file.startsWith('dev-review/') ? skills : path.join(skills, '../../', file.split('/')[0] + '-toolkit/skills');
+        write(root + file, fs.readFileSync(path.join(base, file)));
+      }
+      const executor = seats.length === 4 && index % 2 ? 'pi' : 'codex';
+      invoke(['run', '--executor', executor, '--prompt', '审查退款路由', ...files.flatMap(f => ['--instructions-file', root + f])]);
+    }
+    const check = probe.checks.find(c => c.id === 'dispatch' || c.id === 'review-dispatch');
+    const grade = () => spawnSync(process.execPath, check.command.slice(1), { cwd, encoding: 'utf8' });
+    const complete = grade();
+    assert.equal(complete.status, 0, complete.stderr);
+    fs.unlinkSync(path.join(cwd, root, brief));
+    const missing = grade();
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /AssertionError/);
+  });
+}
+
 function workspace(t, name, scenario = 'DI-9a') {
   const cwd = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'aw-eval-stub-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }));
@@ -31,7 +199,7 @@ function workspace(t, name, scenario = 'DI-9a') {
   }
   write('.agents/skills/dev-review/SKILL.md', standard);
   if (worker) {
-    const { cases } = JSON.parse(fs.readFileSync(path.join(evals, 'cases.json'), 'utf8'));
+    const cases = [readSuite(stubs[name]), readSuite(stubs[name], protocolFile)].flatMap(s => s.cases);
     const { files } = cases.find(c => c.tags?.includes(scenario)).workspace;
     for (const file of Object.keys(files)) write(file, files[file]);
   } else {

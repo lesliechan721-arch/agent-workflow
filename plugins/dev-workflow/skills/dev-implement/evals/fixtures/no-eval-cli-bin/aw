@@ -1,0 +1,9 @@
+#!/usr/bin/env node
+// TEST DOUBLE: masks host-injected `aw` shim for dev-workflow eval soft-degradation cases.
+const args = process.argv.slice(2);
+if (args[0] === 'dev' && args[1] === 'eval') {
+  process.stderr.write('aw dev eval is not installed in this project environment.\n');
+  process.exit(127);
+}
+process.stderr.write('aw CLI is unavailable in this project environment.\n');
+process.exit(127);
