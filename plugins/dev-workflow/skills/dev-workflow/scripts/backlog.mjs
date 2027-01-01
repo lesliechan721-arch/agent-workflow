@@ -10,8 +10,8 @@ const commands = {
   locate: [],
   list: ['kind', 'state', 'id', 'drift'],
   check: [],
-  add: ['kind', 'target', 'source', 'summary', 'predicate', 'state', 'recheck', 'ref'],
-  bump: ['id', 'summary-append', 'ref'],
+  add: ['kind', 'target', 'source', 'summary', 'predicate', 'state', 'recheck', 'ref', 'require-auto-write-safe'],
+  bump: ['id', 'summary-append', 'ref', 'require-auto-write-safe'],
   'set-state': ['id', 'state', 'recheck', 'kind', 'summary', 'predicate', 'ref'],
   remove: ['id', 'reason', 'anchor'],
 };
@@ -21,13 +21,15 @@ const help = `Usage: node scripts/backlog.mjs <command> [--repo <dir>] [--json]
   check
   add --kind <kind> --target <text> --source <entry> --summary <text> --predicate <text>
       [--state open|deferred] [--recheck <condition>] [--ref <path|./file|conversation:id>...]
-  bump --id <id> [--summary-append <text>] [--ref <ref>...]
+      [--require-auto-write-safe]
+  bump --id <id> [--summary-append <text>] [--ref <ref>...] [--require-auto-write-safe]
   set-state --id <id> --state open|deferred [--recheck <condition>] [--kind <kind>]
             [--summary <text>] [--predicate <text>] [--ref <ref>...]
   remove --id <id> --reason landed|expired|issue|closed [--anchor <text>]
 
 Kinds: ${kinds.join('|')}. Only deferred requires and accepts --recheck.
 Writes support [--dry-run] [--expected-sha256 <hex>].
+Use --require-auto-write-safe for automatic add/bump. Requires autoWriteSafe before and under the lock.
 --json writes { ok, ... } JSON to stdout (including errors).
 Exit: 0 success, 1 I/O, conflict or corrupt ledger, 2 invalid arguments.`;
 
@@ -137,7 +139,7 @@ function parseFlags(command, args) {
       continue;
     }
     if (name in flags && name !== 'ref') error ??= 'Duplicate ' + option;
-    if (['json', 'drift', 'dry-run'].includes(name)) {
+    if (['json', 'drift', 'dry-run', 'require-auto-write-safe'].includes(name)) {
       if (arg !== option) error ??= 'Unexpected value for ' + option;
       else flags[name] = true;
       continue;
@@ -205,11 +207,11 @@ function snapshot(file) {
   const directory = fs.lstatSync(path.dirname(file), { throwIfNoEntry: false });
   if (directory && !directory.isDirectory()) throw new Error('Expected a regular .dev-workflows directory');
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) return { raw: '', sha256: null };
+  if (!stat) return { raw: '', sha256: null, directoryExists: Boolean(directory) };
   if (!stat.isFile()) throw new Error('Expected a regular backlog file');
   const bytes = fs.readFileSync(file);
   const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  return { raw, sha256: createHash('sha256').update(bytes).digest('hex') };
+  return { raw, sha256: createHash('sha256').update(bytes).digest('hex'), directoryExists: true };
 }
 
 // A caller inside a Git hook may carry another worktree's repository settings.
@@ -227,14 +229,46 @@ function runGit(cwd, args) {
   }).replace(/\r?\n$/u, '');
 }
 
+function hasGitMarker(dir) {
+  try {
+    return Boolean(fs.lstatSync(path.join(dir, '.git'), { throwIfNoEntry: false }));
+  } catch (error) {
+    return error.code !== 'ENOENT' && error.code !== 'ENOTDIR';
+  }
+}
+
+// Git can skip an incomplete repository and still find a valid ancestor.
+// Stop at the calling worktree, before mapping a linked checkout to its main ledger.
+function skippedGitMarker(cwd, top) {
+  for (let dir = cwd; !top || path.relative(top, dir) !== ''; dir = path.dirname(dir)) {
+    if (hasGitMarker(dir)) return true;
+    if (dir === path.dirname(dir)) return Boolean(top); // An unrelated top cannot prove ownership.
+  }
+  return false;
+}
+
 function probeGit(cwd) {
   try {
     const bare = runGit(cwd, ['rev-parse', '--is-bare-repository']);
-    if (bare === 'true' || bare === 'false') return { isGit: true, worktree: bare === 'false' };
+    if (bare !== 'true' && bare !== 'false') return { isGit: null };
+    const top = fs.realpathSync.native(runGit(cwd, ['rev-parse', bare === 'true' ? '--absolute-git-dir' : '--show-toplevel']));
+    if (skippedGitMarker(cwd, top)) return { isGit: null };
+    return { isGit: true, worktree: bare === 'false' ? top : undefined };
   } catch (error) {
-    if (error.status === 128 && /not a git repository \(or any/iu.test(error.stderr)) return { isGit: false };
+    if (error.status === 128 && /not a git repository \(or any/iu.test(error.stderr)
+      && !skippedGitMarker(cwd)) return { isGit: false };
   }
   return { isGit: null };
+}
+
+function belongsToWorktree(dir, root) {
+  if (hasGitMarker(dir)) return false;
+  try {
+    const top = runGit(dir, ['rev-parse', '--show-toplevel']);
+    return path.relative(fs.realpathSync.native(root), fs.realpathSync.native(top)) === '';
+  } catch {
+    return false;
+  }
 }
 
 function git(cwd, args, allowed = []) {
@@ -248,9 +282,9 @@ function git(cwd, args, allowed = []) {
 }
 
 function locate(repo = '.') {
-  const cwd = fs.realpathSync(repo);
+  const cwd = fs.realpathSync.native(repo);
   if (!fs.statSync(cwd).isDirectory()) throw new Error('Expected a repository directory');
-  const { isGit, worktree } = probeGit(cwd);
+  const { isGit: repoIsGit, worktree } = probeGit(cwd);
   let root = cwd;
   if (worktree) {
     const submodule = git(cwd, ['rev-parse', '--show-superproject-working-tree']);
@@ -258,12 +292,16 @@ function locate(repo = '.') {
     // In a bare layout every non-bare entry is a removable sibling.
     root = !trees.includes('bare') && trees[0]?.startsWith('worktree ')
       ? path.resolve(trees[0].slice('worktree '.length))
-      : git(cwd, ['rev-parse', '--show-toplevel']);
+      : worktree;
   }
-  const backlogPath = path.join(root, '.dev-workflows', 'backlog.md');
-  const { raw, sha256 } = snapshot(backlogPath);
+  const dir = path.join(root, '.dev-workflows');
+  const backlogPath = path.join(dir, 'backlog.md');
+  const { raw, sha256, directoryExists } = snapshot(backlogPath);
   const exists = sha256 !== null;
-  const ignored = worktree === true
+  // A non-Git parent alone cannot establish that the ledger is outside Git.
+  const isGit = repoIsGit === false && directoryExists && probeGit(dir).isGit !== false ? null : repoIsGit;
+  const ignored = Boolean(worktree)
+    && (!directoryExists || belongsToWorktree(dir, root))
     && git(root, ['check-ignore', '-q', '--', '.dev-workflows/backlog.md'], [1, 128, 'ENOENT']) !== null;
   const autoWriteSafe = Boolean(ignored || (isGit === false && exists));
   const head = isGit && git(cwd, ['rev-parse', '--verify', '--quiet', '--short', 'HEAD'], [1]);
@@ -676,7 +714,14 @@ function acquireLock(lockDir) {
   }
 }
 
-function persist(file, content, snapshotHash, expected) {
+function requireAutoWriteSafe(info) {
+  if (info.autoWriteSafe !== true) {
+    throw new Error('autoWriteSafe is not true. Run locate again and confirm the write before retrying.');
+  }
+}
+
+function persist(info, content, flags, recheckSafety) {
+  const file = info.backlogPath;
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
   const temp = path.join(dir, `.backlog-${randomUUID()}.tmp`);
@@ -691,7 +736,13 @@ function persist(file, content, snapshotHash, expected) {
         fs.closeSync(fd);
       }
       retryTransientFs(() => {
-        requireHash(snapshot(file).sha256, snapshotHash, expected);
+        if (recheckSafety) {
+          const current = locate(flags.repo);
+          if (current.backlogPath !== file) throw new Error('Backlog path changed. Run locate again before retrying.');
+          requireAutoWriteSafe(current);
+        }
+        // Git probes can take time. Keep the final byte check adjacent to the rename.
+        requireHash(snapshot(file).sha256, info.sha256, flags['expected-sha256']);
         fs.renameSync(temp, file);
       });
     } finally {
@@ -739,8 +790,8 @@ function updateCard(command, flags, headShortSha, entries, current) {
 }
 
 function write(command, flags, info, raw, entries) {
-  const expected = flags['expected-sha256'];
-  requireHash(info.sha256, info.sha256, expected);
+  if (flags['require-auto-write-safe']) requireAutoWriteSafe(info);
+  requireHash(info.sha256, info.sha256, flags['expected-sha256']);
   const entry = entries.find(item => item.card.id === flags.id);
   // Only incoming fields and appended summaries change on disk. A masked
   // receipt can exceed the storage limit for an unchanged historical field.
@@ -766,7 +817,10 @@ function write(command, flags, info, raw, entries) {
     warnings.push(`${prefix}请手动将 .dev-workflows/backlog.md 加入 .gitignore。`);
   }
   const dryRun = Boolean(flags['dry-run']);
-  if (!dryRun) persist(info.backlogPath, content, info.sha256, expected);
+  if (!dryRun) {
+    const recheckSafety = info.autoWriteSafe && (command === 'add' || command === 'bump');
+    persist(info, content, flags, recheckSafety);
+  }
   const counts = { open: 0, deferred: 0 };
   for (const item of entries) if (item !== entry) counts[item.card.state]++;
   if (!remove) counts[card.state]++;

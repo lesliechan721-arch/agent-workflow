@@ -5,7 +5,7 @@
 ## 1. 权限、不可信数据与退化不变量
 
 - **单写者与写权二分**：仅交互式**主会话**可写；**独立子代理严禁创建或修改**（仅写报告或授权 `evidence/`）。
-  - **写入型开发收口免确认直记**：仅限显式授权的开发交付收口，线索为实证跨范围或延后项且**不涉目标仓必过门禁失败**；`locate --json` 须 `autoWriteSafe === true`（`ignored || (isGit === false && exists)`），Git 状态不明一律不直记。已有账本先 `list --state all --json` 去重再 `add`/`bump`。
+  - **写入型开发收口免确认直记**：仅限显式授权的开发交付收口，线索为实证跨范围或延后项且**不涉目标仓必过门禁失败**；`locate --json` 须 `autoWriteSafe === true`（`ignored || (isGit === false && exists)`），Git 状态不明一律不直记。已有账本先 `list --state all --json` 去重。`add`/`bump` 直记须带 `--require-auto-write-safe`（用户明确确认后不传）。
   - **收口回执与点名处置（仅免确认直记入口适用）**：直记后末尾附 1–4 行回执，列活跃计数并分 **`⚡ 容易顺手修`**（跨范围低风险单文件代码/测试小修）与 **`📦 建议延后`**，附“不急着处理可直接结束；`⚡` 项想现在修掉、或哪张不想记直接告诉我编号就行”；不满足直记条件时零写入、末尾 1 句询问确认。
     - 下轮点名 `⚡` 按委派规则修绿后 `remove --reason landed`；点名删卡调 `remove --reason closed`。
     - 点名 `📦` 按职责分流且停在写代码前：未携获批方案/交接或规格的高风险 `retro` 卡指 `dev-retro`，行为型 `skill` 卡指 `reflect-agent-skill`（或 `dev-workflow` 整理 backlog），其余专用手动入口卡仅复述切换提示。
@@ -42,6 +42,7 @@
 
 经 `node scripts/backlog.mjs <subcommand>` 执行（`locate`/`list`/`check`/`add`/`bump`/`set-state`/`remove`）：
 
-- 支持 `--repo <dir>` 与 `--json`（`stdout` 输出 `{ ok, ... }`）；退出码 `0` 成功 / `1` I/O、SHA-256 冲突或损坏 / `2` 参数无效。
+- 支持 `--repo <dir>` 与 `--json`（`stdout` 输出 `{ ok, ... }`）；退出码 `0` 成功 / `1` I/O、SHA-256 冲突、损坏或自动写权失效 / `2` 参数无效。
+- 免确认直记 `add`/`bump` 须带 `--require-auto-write-safe`，锁前与锁内均校验 `autoWriteSafe`，失效则拒写（退出码 `1`）并退回确认。
 - `--ref` 接受仓内相对路径（根级无扩展名写 `./Makefile`，禁 `#anchor`）或 `conversation:<id>`；原位收窄不增样本用 `set-state --state open --summary ... --predicate ...`。
 - 已有账本（`sha256` 非 `null`）写操作须带 `--expected-sha256`（连写串联最新哈希，首建省略）；遇并发冲突重跑 `locate` 与 `list --state all` 去重后最多重试 1 次，仍冲突则去该参数改 `--dry-run` 预览并明示未落盘；首建若提示未忽略仅提醒用户手动改 `.gitignore`。
