@@ -1,10 +1,10 @@
 import type { ComponentKind, PluginComponent, PlatformId, PlatformCapabilitiesV3, ResolvedInvocationPolicy, ExpectedComponentSet, ComponentGap, FeatureRequirement } from '@lesliechan721/aw-plugin-core/manifest';
 import type { Diagnostic, ProductInstallation, DiscoveryResult, ReadContext } from './discovery.js';
-import type { PiProjectTrustState } from './pi-trust.js';
+import type { HostProjectTrustState } from './host-trust.js';
 import type { VerifiedResourceClosure } from '../utils/component-resources.js';
 export type { PlatformId, ComponentKind, ExpectedComponentSet, ComponentGap, ResolvedInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
 export type { Diagnostic, ProductInstallation, HostEntry, DiscoveryResult, ReadContext, Availability } from './discovery.js';
-export type { PiProjectTrustState } from './pi-trust.js';
+export type { HostProjectTrustState } from './host-trust.js';
 export type { VerifiedResourceClosure } from '../utils/component-resources.js';
 
 
@@ -99,6 +99,8 @@ export interface CapabilityInput {
 export interface ProjectionInput {
   /** A native Grok observation can withhold access even when the project has a saved trust entry. */
   grokScopeAuthorization?: DeploymentObservation['grokScopeAuthorization'];
+  /** Planned Grok project trust grant in the same operation; permits deterministic permission preview. */
+  grokPlannedProjectTrust?: boolean;
   binding: DeploymentBinding;
   renderUnit: RenderUnit;
   capabilities: PlatformCapabilitiesV3;
@@ -229,7 +231,7 @@ export interface DeploymentObservation {
   scopeActivation?: Activation;
   ownership: 'aw' | 'foreign' | 'shared' | 'unknown' | 'absent';
   configuration?: DeploymentConfigurationObservation;
-  piProjectTrust?: PiProjectTrustState;
+  hostProjectTrust?: HostProjectTrustState;
   /** Grok inspect.projectTrusted for this binding's selected product and scope. */
   grokScopeAuthorization?: 'granted' | 'denied' | 'unknown';
   consumers: Array<{
@@ -252,6 +254,7 @@ export interface GrokOrderEntry {
 /** Operation-local facts for rechecking confirmed Grok writes within one host scope. */
 interface GrokScopeEvidence {
   scopeDigest: string;
+  projectTrusted?: unknown;
   permissionConfigs: Array<{ path: string; digest: string | null }>;
   permissionInventoryDigest: string;
   /** Exact, exclusive User registration (installed copy and source) for the Project target's name. */

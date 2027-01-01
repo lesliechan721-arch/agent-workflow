@@ -1,25 +1,76 @@
 import { describe, expect, it } from 'vitest';
-import { deploymentConfirmationEffects, reviewConfirmationMatches } from '../../src/lifecycle/confirmation.js';
+import { deploymentConfirmationEffects, deriveConfirmation, reviewConfirmationMatches } from '../../src/lifecycle/confirmation.js';
 import { buildConfirmationRetryAction, verifiedConfirmationRetrySpec } from '../../src/output/confirmation-retry.js';
+import type { FrozenDeploymentPlan } from '../../src/platforms/contracts.js';
+import type { RecoveryPlan } from '../../src/lifecycle/operation.js';
 
 describe('confirmation retries', () => {
-  it('binds Pi approval to both the reviewed project and agent trust file', () => {
-    const review = (projectRoot: string, destination: string) => ({
+  it('binds host project trust approval across Pi, Codex, Copilot and Grok to both project and trust file', () => {
+    const review = (platform: 'pi' | 'codex' | 'copilot' | 'grok', projectRoot: string, destination: string) => ({
       required: true, provided: true, effects: deploymentConfirmationEffects({
-        binding: { id: 'pi', platform: 'pi', scope: { kind: 'project', projectRoot }, route: 'pi-package',
+        binding: { id: platform, platform, scope: { kind: 'project', projectRoot },
+          route: platform === 'pi' ? 'pi-package' : platform === 'grok' ? 'grok-directory' : `${platform}-marketplace`,
           plugin: { sourceId: 'local', sourceIdentity: 'fixture', pluginId: 'local/demo', version: '1.0.0' },
-          consumers: [], physicalKey: 'pkg', activationKey: 'pi', renderUnitIds: [] },
+          consumers: [], physicalKey: 'pkg', activationKey: platform, renderUnitIds: [] },
         operation: 'ensure', projections: [], expected: { components: [], unmet: [], omitted: [], sources: {} },
         evidence: { fingerprint: 'fixture', ownership: [], sharedReferences: 'none', nativeIdentity: null, contentMatches: false,
           layout: { packageRoot: 'pkg', activationPath: 'settings.json', supplementRoot: null, marketplaceName: null, marketplaceRoot: null } },
         effects: [{ id: 'trust', kind: 'trust-project', destination, destructive: false, physicalKey: 'pkg', componentIds: [] }],
       }),
     });
-    const approved = review('/one', '/agent/trust.json');
+    const approved = review('pi', '/one', '/agent/trust.json');
     expect(approved.effects).toEqual([{ code: 'trustHostProject', impact: 'selected-scope', subject: { target: 'pi', scope: 'project' },
       message: 'Trust project /one in Pi (/agent/trust.json). Pi will load project-local settings, packages, skills, MCP servers, and extensions from this folder.' }]);
-    expect(reviewConfirmationMatches(approved, review('/two', '/agent/trust.json'))).toBe(false);
-    expect(reviewConfirmationMatches(approved, review('/one', '/other/trust.json'))).toBe(false);
+    expect(reviewConfirmationMatches(approved, review('pi', '/two', '/agent/trust.json'))).toBe(false);
+    expect(reviewConfirmationMatches(approved, review('pi', '/one', '/other/trust.json'))).toBe(false);
+
+    for (const [platform, label, file] of [
+      ['codex', 'Codex', '/codex/config.toml'],
+      ['copilot', 'Copilot', '/copilot/config.json'],
+      ['grok', 'Grok', '/grok/trusted_folders.toml'],
+    ] as const) {
+      const plan = review(platform, '/proj', file);
+      expect(plan.effects).toEqual([{
+        code: 'trustHostProject', impact: 'selected-scope', subject: { target: platform, scope: 'project' },
+        message: expect.stringContaining(`Trust project /proj in ${label} (${file})`),
+      }]);
+      expect(reviewConfirmationMatches(plan, review(platform, '/other-proj', file))).toBe(false);
+      expect(reviewConfirmationMatches(plan, review(platform, '/proj', '/other-file'))).toBe(false);
+    }
+  });
+
+  it('plans trustHostPlugin for Grok user register/refresh including config-apply filtering', () => {
+    const deployment = (kind: 'register' | 'refresh'): FrozenDeploymentPlan => ({
+      binding: { id: 'grok-user', platform: 'grok', scope: { kind: 'user' }, route: 'grok-cli',
+        plugin: { sourceId: 'local', sourceIdentity: 'fixture', pluginId: 'local/demo', version: '1.0.0' },
+        consumers: [], physicalKey: 'pkg', activationKey: 'grok', renderUnitIds: [] },
+      operation: 'ensure', projections: [], expected: { components: [], unmet: [], omitted: [], sources: {} },
+      evidence: { fingerprint: 'fixture', ownership: [], sharedReferences: 'none', nativeIdentity: null, contentMatches: false,
+        layout: { packageRoot: '/aw/packages/demo', activationPath: '/grok', supplementRoot: null, marketplaceName: null, marketplaceRoot: null } },
+      effects: [{ id: kind, kind, destination: '/aw/packages/demo', destructive: kind === 'refresh', physicalKey: 'pkg', componentIds: ['skill:demo'] }],
+    });
+    for (const kind of ['register', 'refresh'] as const) {
+      const effects = deploymentConfirmationEffects(deployment(kind));
+      expect(effects).toContainEqual({
+        code: 'trustHostPlugin', impact: 'selected-scope',
+        subject: { pluginId: 'local/demo', target: 'grok', scope: 'user' },
+        message: expect.stringContaining('/aw/packages/demo'),
+      });
+      const fakePlan = {
+        command: 'sync', options: { scope: 'user', existingOnly: true },
+        receipt: { targetResults: [], requestedTargets: [], requestedRoots: [], nativeToolChanges: [] },
+        nativeGroups: [{ preview: { operationPlan: { deploymentPlans: [deployment(kind)], actions: [] } } }],
+        portableGroups: [],
+      } as unknown as RecoveryPlan;
+      const configApply = deriveConfirmation({
+        kind: 'config-apply', plan: fakePlan, commandPackageEvidence: [], sharedTargets: [],
+      });
+      expect(configApply.required).toBe(true);
+      expect(configApply.effects).toContainEqual(expect.objectContaining({
+        code: 'trustHostPlugin', impact: 'selected-scope',
+        subject: { pluginId: 'local/demo', target: 'grok', scope: 'user' },
+      }));
+    }
   });
 
   it('never adds approval and uses only the explicitly requested JSON format', () => {

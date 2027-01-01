@@ -157,6 +157,19 @@ export function recordPreparedGrokOfflineRuleRemoval(results: PreparedArtifactRe
   }
 }
 
+export async function recordPreparedGrokOfflineConfigWrite(
+  results: PreparedArtifactRenderResults,
+  configPath: string,
+  beforeText: string | null,
+  afterText: string,
+  previousSidecarRaw?: string | null,
+  currentSidecarRaw?: string | null,
+): Promise<void> {
+  for (const session of platformRebuildSessions.get(results)?.values() ?? []) {
+    await session.recordGrokConfigTextWrite(configPath, beforeText, afterText, previousSidecarRaw, currentSidecarRaw);
+  }
+}
+
 export function recordPreparedPermissionWrite(results: PreparedArtifactRenderResults,
   ...args: Parameters<PlatformRebuildSession['recordPermissionWrite']>): void {
   for (const session of platformRebuildSessions.get(results)?.values() ?? []) {

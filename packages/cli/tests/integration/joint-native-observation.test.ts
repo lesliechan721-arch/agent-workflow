@@ -1075,10 +1075,20 @@ it('invalidates Grok status inventory reuse when Generic mutates in the same bat
       return { exitCode: 0, stdout: JSON.stringify(plugins.map((plugin) =>
         ({ ...plugin, repo_key: `team-${plugin.name}`, version: '1.0.0', status: 'installed' }))), stderr: '' };
     }
+    if (args[0] === 'plugin' && args[1] === 'install') {
+      const sourcePath = args[2]!;
+      const manifest = await fs.readJson(path.join(sourcePath, '.grok-plugin', 'plugin.json')) as { name: string };
+      const grokInstalled = path.join(grokHost, 'installed-plugins', `team-${manifest.name}`);
+      await fs.copy(sourcePath, grokInstalled);
+      registered.set(manifest.name, { name: manifest.name, path: grokInstalled, source: sourcePath });
+      return { exitCode: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === 'plugin' && args[1] === 'enable') return { exitCode: 0, stdout: '', stderr: '' };
     if (args[0] === 'inspect') {
       if (inFinalStatus) finalGrokInspectOrListCalls += 1;
       return { exitCode: 0, stdout: JSON.stringify({
         grokVersion: '1.0.77',
+        projectRoot: null,
         projectTrusted: true,
         plugins: plugins.map(({ name, path: installed }) => ({ name, path: installed, scope: 'user', enabled: true })),
         skills: [], agents: [], mcpServers: [],
@@ -1087,18 +1097,9 @@ it('invalidates Grok status inventory reuse when Generic mutates in the same bat
     throw new Error(`Unexpected Grok args: ${JSON.stringify(args)}`);
   };
 
-  // Install Grok only first (completing the manual trust handoff) so Grok is healthy & unchanged.
+  // Install Grok only first so Grok is healthy & unchanged.
   await setTargets({ cwd, env, scope: 'user' }, ['grok']);
-  const firstAttempt = await runCliEntry(['plugin', 'install', 'team/first', '--scope', 'user', '--context', 'user', '--yes', '--json'], {
-    cwd, env, nativeCliRunner: grokRunner,
-  });
-  const firstJson = firstAttempt.parseJsonStdout<{ diagnostics: Array<{ code: string; detail?: { path?: string } }> }>();
-  const trustSource = firstJson.diagnostics.find((entry) => entry.code === 'grokNativeInstallRecovery')?.detail?.path;
-  expect(trustSource, firstAttempt.stdout).toBeTruthy();
-  const grokInstalled = path.join(grokHost, 'installed-plugins', 'team-first');
-  await fs.copy(trustSource!, grokInstalled);
-  registered.set('first', { name: 'first', path: grokInstalled, source: trustSource! });
-  const settledGrok = await runCliEntry(['plugin', 'sync', 'team/first', '--context', 'user', '--target', 'grok', '--yes', '--json'], {
+  const settledGrok = await runCliEntry(['plugin', 'install', 'team/first', '--scope', 'user', '--context', 'user', '--yes', '--json'], {
     cwd, env, nativeCliRunner: grokRunner,
   });
   expect(settledGrok.exitCode, settledGrok.stdout).toBe(0);

@@ -324,11 +324,21 @@ describe('Grok native recovery batch evidence', () => {
     await setTargets({ cwd, env, scope: 'user' }, ['grok']);
     let firstCompleted = false;
     let edited = false;
+    const registered = new Map<string, { name: string; repo_key: string; path: string; source: string; version: string }>();
     const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
-      let stdout: string;
+      let stdout = '';
       if (args.includes('--version')) stdout = 'grok 1.0.77';
-      else if (args[0] === 'plugin' && args[1] === 'list') stdout = '[]';
-      else if (args[0] === 'inspect') {
+      else if (args[0] === 'plugin' && args[1] === 'list') {
+        stdout = JSON.stringify([...registered.values()].map((entry) => ({ ...entry, status: 'installed' })));
+      } else if (args[0] === 'plugin' && args[1] === 'install') {
+        const sourcePath = args[2]!;
+        const manifest = await fs.readJson(path.join(sourcePath, '.grok-plugin/plugin.json')) as { name: string; version: string };
+        const installed = path.join(host, 'installed-plugins', 'local-' + manifest.name);
+        await fs.copy(sourcePath, installed);
+        registered.set(manifest.name, { name: manifest.name, repo_key: 'local-' + manifest.name, path: installed, source: sourcePath, version: manifest.version });
+      } else if (args[0] === 'plugin' && args[1] === 'enable') {
+        stdout = '';
+      } else if (args[0] === 'inspect') {
         if (scenario === 'external edit' && firstCompleted && !edited) {
           const content = await fs.readFile(firstRule, 'utf8');
           await fs.writeFile(firstRule, content.replace('Use advisor.', 'Use altered.'));
@@ -340,9 +350,13 @@ describe('Grok native recovery batch evidence', () => {
           const sizeBytes = (await fs.stat(rule)).size;
           return { path: rule, scope: 'global', fileType: 'rules', sizeBytes, approxTokens: Math.floor(sizeBytes / 4) };
         }));
-        stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true, plugins: [], skills: [],
+        const plugins = [...registered.values()].map(({ name, path: installed }) => ({ name, scope: 'user', path: installed, enabled: true }));
+        const skills = plugins.map(({ name, path: installed }) => ({
+          name, source: { type: 'plugin', plugin_name: name, path: path.join(installed, 'skills', name, 'SKILL.md') },
+        }));
+        stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: null, projectTrusted: true, plugins, skills,
           agents: [], hooks: [], mcpServers: [], projectInstructions });
-      } else throw new Error('Unexpected automatic Grok mutation: ' + JSON.stringify(args));
+      } else throw new Error('Unexpected Grok command: ' + JSON.stringify(args));
       return { exitCode: 0, stdout, stderr: '' };
     };
     const result = await runRecovery('install', names.map((name) => 'local/' + name),
@@ -350,8 +364,7 @@ describe('Grok native recovery batch evidence', () => {
       { nativeCliRunner, onInstallProgress: ({ completed }) => { if (completed === 1) firstCompleted = true; } });
     const advisor = result.targetResults.find(({ pluginId }) => pluginId === 'local/advisor');
     const explore = result.targetResults.find(({ pluginId }) => pluginId === 'local/explore');
-    expect(advisor?.execution).toBe('partial');
-    expect(advisor?.blockers.map(({ code }) => code)).toContain('nativeTrustRequired');
+    expect(advisor?.execution).toBe('applied');
     if (scenario === 'external edit') {
       expect(edited).toBe(true);
       expect(explore?.blockers.map(({ code }) => code)).toContain('operationPlanStale');
@@ -359,8 +372,8 @@ describe('Grok native recovery batch evidence', () => {
       expect(await fs.pathExists(secondRule)).toBe(false);
     } else {
       expect(await fs.readFile(firstRule, 'utf8')).toContain('Use advisor.');
-      expect(explore?.execution).toBe('partial');
-      expect(explore?.blockers.map(({ code }) => code)).toContain('nativeTrustRequired');
+      expect(explore?.execution).toBe('applied');
+      expect(explore?.blockers).toEqual([]);
       expect(await fs.readFile(secondRule, 'utf8')).toContain('Use explore.');
     }
   });
@@ -406,7 +419,8 @@ describe('Grok native recovery batch evidence', () => {
         registered.set(name, { name, repo_key: key, path: installed, source, status: 'installed', version });
       };
       const mutations: string[][] = [];
-      let authorized = true;
+      let refreshing = false;
+      let failNextInstall = false;
       let editAfterRefresh = false;
       let edited = false;
       const mixedCopy = path.join(host, 'installed-plugins/local-mixed/agents/aw-local-mixed-reviewer.md');
@@ -420,7 +434,7 @@ describe('Grok native recovery batch evidence', () => {
         let stdout = '';
         if (args[0] === 'plugin' && args[1] === 'list') stdout = JSON.stringify(list);
         else if (args[0] === 'inspect') stdout = JSON.stringify({
-          grokVersion: '1.0.77', projectTrusted: authorized, projectRoot: null,
+          grokVersion: '1.0.77', projectTrusted: true, projectRoot: null,
           plugins: list.map(({ name, path: installed }) => ({ name, path: installed, enabled: true, scope: 'user' })),
           agents: list.map(({ name, version, path: installed }) => ({ name: `aw-local-${name}-reviewer`, description: name === 'mixed' ? version : 'Review.',
             source: { type: 'plugin', plugin_name: name, path: path.join(installed, `agents/aw-local-${name}-reviewer.md`) } })),
@@ -434,28 +448,26 @@ describe('Grok native recovery batch evidence', () => {
         else if (args.includes('--version')) stdout = 'grok 1.0.77';
         else {
           mutations.push([...args]);
-          expect(authorized).toBe(true);
           if (args[1] === 'uninstall') {
             expect(args).toEqual(['plugin', 'uninstall', 'mixed', '--confirm', '--keep-data']);
             await fs.remove(registered.get('mixed')!.path);
             registered.delete('mixed');
           } else if (args[1] === 'install') {
+            if (failNextInstall) {
+              failNextInstall = false;
+              return { exitCode: 1, stdout: '', stderr: 'transient grok install failure' };
+            }
             await installCopy(args[2]!);
-            if (scenario === 'foreign registration') registered.get('manual')!.version = '2.0.0';
-          } else expect(args).toEqual(['plugin', 'enable', 'mixed']);
+            if (refreshing && scenario === 'foreign registration') registered.get('manual')!.version = '2.0.0';
+          } else expect(['mixed', 'other']).toContain(args[2]);
         }
         return { exitCode: 0, stdout, stderr: '' };
       };
       const options = { cwd, env, cliVersion: '1.0.0', scope: 'user' as const, context: 'user' as const, targets: ['grok'], yes: true };
-      const workspace = path.join(await fs.realpath(env.AW_HOME!), 'runtime', 'user');
-      await fs.outputFile(path.join(host, 'trusted_folders.toml'),
-        `[folders.${JSON.stringify(workspace)}]\ntrusted = true\ndecided_at = 1\n`);
-      for (const name of names) {
-        const result = await runPublicLifecycle('install', ['local/' + name], options, { nativeCliRunner });
-        const source = result.diagnostics.find(({ code }) => code === 'grokNativeInstallRecovery')?.detail?.path;
-        expect(source, JSON.stringify(result.diagnostics)).toBeTruthy();
-        await installCopy(source!);
-      }
+      const initialInstall = await runPublicLifecycle('install', names.map((name) => 'local/' + name), options, { nativeCliRunner });
+      expect(initialInstall.status, JSON.stringify(initialInstall.diagnostics)).toBe('success');
+      mutations.length = 0;
+      refreshing = true;
       const sync = () => runPublicLifecycle('sync', [], options, { nativeCliRunner });
       expect((await sync()).status).toBe('success');
       await writeCatalog(2);
@@ -463,19 +475,11 @@ describe('Grok native recovery batch evidence', () => {
       const otherRole = path.join(registered.get('other')!.path, 'agents/aw-local-other-reviewer.md');
       const otherMtime = (await fs.stat(otherRole)).mtimeMs;
       if (scenario === 'retry after refusal') {
-        authorized = false;
-        const refusal = await runPublicLifecycle('sync', ['local/mixed'], options, { nativeCliRunner });
-        expect(refusal.diagnostics.map(({ code }) => code)).toContain('nativeTrustRequired');
-        expect(await fs.readFile(mixedCopy, 'utf8')).toContain('revision 1.');
-        expect(mutations).toEqual([]);
-        authorized = true;
-        const status = await runPublicPluginStatus(['local/mixed'], options, { nativeCliRunner });
-        expect(status.data).toMatchObject({ inventory: [{ pluginId: 'local/mixed', targetResults: [{
-          summary: 'update-available', own: {
-            alignment: { inputMatch: 'outdated', outputHealth: 'intact' },
-            deployments: [{ installedVersion: '1.0.2', integrity: 'intact', nativeCopy: { presence: 'present', integrity: 'intact' } }],
-          },
-        }] }] });
+        failNextInstall = true;
+        const failed = await runPublicLifecycle('sync', ['local/mixed'], options, { nativeCliRunner });
+        expect(failed.diagnostics.map(({ code }) => code)).toContain('grokNativeInstallRecovery');
+        expect(await fs.pathExists(mixedCopy)).toBe(false);
+        mutations.length = 0;
       }
       if (scenario === 'edited native copy') {
         const update = await runRecovery('sync', [], options, { nativeCliRunner, onInstallProgress: ({ completed }) => {
@@ -493,7 +497,8 @@ describe('Grok native recovery batch evidence', () => {
         expect(await fs.readFile(mixedCopy, 'utf8')).toContain('revision 2.');
       }
       expect((await fs.stat(otherRole)).mtimeMs).toBe(otherMtime);
-      expect(mutations.map((args) => args[1])).toEqual(['uninstall', 'install', 'enable']);
+      expect(mutations.map((args) => args[1])).toEqual(scenario === 'retry after refusal'
+        ? ['install', 'enable'] : ['uninstall', 'install', 'enable']);
     });
 
   // Read role-only text from both native package routes, and verify the same

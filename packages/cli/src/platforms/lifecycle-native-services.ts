@@ -4,13 +4,25 @@ import fs from 'fs-extra';
 import { isCanonicalCodexMarketplaceRegistration } from '../utils/codex-shared-native.js';
 import { applyCodexConfigTransaction, applyCodexConfigTransactionFile, readCodexConfigFile } from '../utils/codex-config.js';
 import { atomicReplaceSafeFile, assertSafeFileMutationPath } from '../utils/safe-fs.js';
+import { assertHostConfigSize, atomicReplaceConfigFile, readHostConfigText } from '../utils/plugin-config.js';
 import { runNativeCliChecked } from '../utils/native-cli.js';
 import { installationInvocation, resolvePlatformConfigRoot, selectNativeProduct } from './discovery.js';
-import { grantPiProjectTrust, type PiProjectTrustWrite } from './pi-trust.js';
+import { applyGrokProjectPluginActivation } from './grok-permission-document.js';
+import { canonicalizeHostTrustPath, grantHostProjectTrust, type HostProjectTrustPlatform, type HostProjectTrustWrite } from './host-trust.js';
+import { refreshPermissionSidecarHostDigest } from './permission-sidecar.js';
 import { getDeploymentLayout } from './layout.js';
 import { inspectClaudeMarketplaceSource, inspectCopilotMarketplaceSource } from './inspection-native.js';
 import { inspectRetirementMarketplace } from './retirement-native.js';
 import type { DeploymentBinding, MutationContext, NativeIdentity, PreparationEvidence, ReadContext } from './contracts.js';
+
+export interface HostConfigWriteRecord {
+  readonly platform: 'codex' | 'grok';
+  readonly filePath: string;
+  readonly previousRawText: string | null;
+  readonly currentRawText: string;
+  readonly previousSidecarRaw?: string | null;
+  readonly currentSidecarRaw?: string | null;
+}
 
 async function readObject(file: string): Promise<Record<string, unknown>> {
   try {
@@ -24,7 +36,8 @@ function fail(code: string): never { throw Object.assign(new Error(code), { code
 /** Fixed host operations for the existing lock-owning execution pipeline. */
 export function createNativeLifecycleServices(ctx: ReadContext, evidence: PreparationEvidence,
   beforeCodexMarketplaceAdd?: () => Promise<void>, onMarketplaceWrite?: () => void,
-  onPiProjectTrustWrite?: (write: PiProjectTrustWrite) => void):
+  onHostProjectTrustWrite?: (write: HostProjectTrustWrite) => void,
+  onHostConfigWrite?: (write: HostConfigWriteRecord) => void | Promise<void>):
   Pick<MutationContext['services'], 'registerMarketplace' | 'setActivation' | 'trustProject'> {
   const run = async (binding: DeploymentBinding, args: string[]): Promise<void> => {
     const product = selectNativeProduct(binding.consumers);
@@ -35,13 +48,48 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
   };
   return {
     async trustProject(binding) {
-      if (binding.route !== 'pi-package' || binding.scope.kind !== 'project') fail('nativeRouteUnsupported');
-      const entry = selectNativeProduct(binding.consumers)?.entry;
-      const agentRoot = entry?.kind === 'cli' ? entry.configRoot : resolvePlatformConfigRoot('pi', ctx);
-      const result = await grantPiProjectTrust({ agentRoot, projectRoot: binding.scope.projectRoot, platform: ctx.platform });
+      if (binding.scope.kind !== 'project'
+        || !['pi-package', 'codex-marketplace', 'copilot-marketplace', 'grok-directory'].includes(binding.route)) {
+        fail('nativeRouteUnsupported');
+      }
+      const platform = binding.platform as HostProjectTrustPlatform;
+      const product = selectNativeProduct(binding.consumers);
+      const entry = product?.entry;
+      const hostConfigRoot = entry?.kind === 'cli' ? entry.configRoot : resolvePlatformConfigRoot(platform, ctx);
+      const result = await grantHostProjectTrust({
+        platform,
+        hostConfigRoot,
+        projectRoot: binding.scope.projectRoot,
+        osPlatform: ctx.platform,
+      });
       if (result.changed) {
-        const { trustFilePath, previousRawText, currentRawText } = result;
-        onPiProjectTrustWrite?.({ trustFilePath, previousRawText, currentRawText });
+        const { trustFilePath, canonicalProjectRoot, previousRawText, currentRawText, decidedAtSeconds } = result;
+        onHostProjectTrustWrite?.({
+          platform, trustFilePath, canonicalProjectRoot, previousRawText, currentRawText,
+          ...(decidedAtSeconds === undefined ? {} : { decidedAtSeconds }),
+        });
+      }
+      if (binding.route === 'grok-directory') {
+        if (!product) fail('clientInstallEntryUnavailable');
+        const invocation = await installationInvocation(product, { ...ctx, cwd: binding.scope.projectRoot }, ['inspect', '--json']);
+        let projectTrusted: unknown;
+        try {
+          const output = await runNativeCliChecked({ ...invocation, signal: ctx.signal, timeoutMs: 60_000 }, ctx.runner);
+          const parsed: unknown = JSON.parse(output.stdout);
+          projectTrusted = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>).projectTrusted : undefined;
+        } catch (error) {
+          throw Object.assign(
+            error instanceof Error ? error : new Error('grokProjectAuthorizationDenied'),
+            { code: 'grokProjectAuthorizationDenied', mutation: result.changed ? 'confirmed' : 'none' },
+          );
+        }
+        if (projectTrusted !== true) {
+          throw Object.assign(
+            new Error('Grok did not confirm project authorization after updating trusted_folders.toml.'),
+            { code: 'grokProjectAuthorizationDenied', mutation: result.changed ? 'confirmed' : 'none' },
+          );
+        }
       }
       return { mutation: result.changed ? 'confirmed' : 'none', changed: result.changed };
     },
@@ -64,7 +112,12 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
           await beforeCodexMarketplaceAdd();
           if (await registered()) return { changed: false, mutation: 'none' };
         }
+        const previousRawText = await readHostConfigText(configFile);
         await run(binding, ['plugin', 'marketplace', 'add', layout.marketplaceRoot]);
+        const currentRawText = await readHostConfigText(configFile);
+        if (currentRawText !== null && currentRawText !== previousRawText) {
+          await onHostConfigWrite?.({ platform: 'codex', filePath: configFile, previousRawText, currentRawText });
+        }
       } else if (binding.route === 'claude-marketplace' || binding.route === 'copilot-marketplace') {
         // The common preflight has frozen marketplace ownership. Recheck that
         // evidence before entering the host's own precise registration command.
@@ -84,11 +137,30 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
       return { changed: true, mutation: 'confirmed' };
     },
     async setActivation(binding: DeploymentBinding, identity: NativeIdentity, enabled: boolean) {
-      if (identity.route !== binding.route || !identity.registrationId) fail('nativeIdentityUnconfirmed');
+      if (identity.route !== binding.route || binding.route !== 'grok-directory' && !identity.registrationId) fail('nativeIdentityUnconfirmed');
+      if (binding.route === 'grok-directory') {
+        if (binding.scope.kind !== 'project') fail('nativeRouteUnsupported');
+        const configPath = path.join(binding.scope.projectRoot, '.grok', 'config.toml');
+        await assertSafeFileMutationPath({ allowedRoot: binding.scope.projectRoot, filePath: configPath, label: 'Grok project activation' });
+        const previousRawText = await readHostConfigText(configPath);
+        const updated = applyGrokProjectPluginActivation(previousRawText ?? '', identity.packageId, enabled);
+        if (!updated.changed) return { changed: false, mutation: 'none' };
+        assertHostConfigSize(Buffer.byteLength(updated.content));
+        await atomicReplaceConfigFile({
+          filePath: configPath, allowedRoot: binding.scope.projectRoot, content: updated.content,
+          beforeRename: async () => { if (await readHostConfigText(configPath) !== previousRawText) fail('operationPlanStale'); },
+        });
+        const sidecarUpdate = await refreshPermissionSidecarHostDigest(ctx.env, 'grok', configPath, previousRawText, updated.content);
+        await onHostConfigWrite?.({
+          platform: 'grok', filePath: configPath, previousRawText, currentRawText: updated.content,
+          previousSidecarRaw: sidecarUpdate.previousSidecarRaw, currentSidecarRaw: sidecarUpdate.currentSidecarRaw,
+        });
+        return { changed: true, mutation: 'confirmed' };
+      }
       const product = binding.consumers.find((item) => item.entry?.kind === 'cli'
         || !enabled && binding.route === 'codex-marketplace' && item.entry?.kind === 'directory');
       if (!product?.entry || product.entry.kind === 'generic') fail('clientInstallEntryUnavailable');
-      const id = identity.registrationId;
+      const id = identity.registrationId!;
       const retiring = !enabled && evidence.confirmedCatalogRetirement === true && !!evidence.nativeRetirement;
       if (retiring) {
         const layout = await getDeploymentLayout(ctx, binding);
@@ -143,20 +215,35 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
       }
       if (binding.route === 'codex-marketplace') {
         let changed = false;
+        const userConfigPath = path.join(product.entry.configRoot, 'config.toml');
         if (binding.scope.kind === 'project') {
           if (enabled) {
             if (typeof evidence.userActivationEnabled !== 'boolean') fail('nativeActivationEvidenceUnknown');
-            // add enables user by default; activation restores the frozen user intent.
-            changed = (await applyCodexConfigTransactionFile(path.join(product.entry.configRoot, 'config.toml'), {
+            const canonicalProjectRoot = await canonicalizeHostTrustPath(binding.scope.projectRoot, { osPlatform: ctx.platform });
+            // add enables user by default; re-read latest disk config with refusal guard before restoring frozen user intent.
+            const userResult = await applyCodexConfigTransactionFile(userConfigPath, {
               upsertPluginActivations: { [id]: evidence.userActivationEnabled },
-            })).wrote;
+            }, { guardProjectRoot: canonicalProjectRoot, osPlatform: ctx.platform });
+            if (userResult.wrote) {
+              await onHostConfigWrite?.({ platform: 'codex', filePath: userConfigPath, previousRawText: userResult.baselineContent, currentRawText: userResult.content });
+            }
+            changed = userResult.wrote;
           }
-          changed = (await applyCodexConfigTransactionFile(path.join(binding.scope.projectRoot, '.codex', 'config.toml'), enabled
-            ? { upsertPluginActivations: { [id]: true } } : { removePluginActivations: [id] })).wrote || changed;
+          const projectConfigPath = path.join(binding.scope.projectRoot, '.codex', 'config.toml');
+          const projectResult = await applyCodexConfigTransactionFile(projectConfigPath, enabled
+            ? { upsertPluginActivations: { [id]: true } } : { removePluginActivations: [id] });
+          if (projectResult.wrote) {
+            await onHostConfigWrite?.({ platform: 'codex', filePath: projectConfigPath, previousRawText: projectResult.baselineContent, currentRawText: projectResult.content });
+          }
+          changed = projectResult.wrote || changed;
         } else {
-          changed = (await applyCodexConfigTransactionFile(path.join(product.entry.configRoot, 'config.toml'), {
+          const userResult = await applyCodexConfigTransactionFile(userConfigPath, {
             upsertPluginActivations: { [id]: enabled },
-          })).wrote;
+          });
+          if (userResult.wrote) {
+            await onHostConfigWrite?.({ platform: 'codex', filePath: userConfigPath, previousRawText: userResult.baselineContent, currentRawText: userResult.content });
+          }
+          changed = userResult.wrote;
         }
         return { changed, mutation: changed ? 'confirmed' : 'none' };
       }

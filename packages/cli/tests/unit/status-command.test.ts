@@ -895,7 +895,7 @@ describe('public status through platform adapters', () => {
     });
     const status = JSON.parse(io.readStdout());
     const result = status.data.inventory[0].targetResults[0];
-    expect(result.own.deployments[0].platformObservation.after.piProjectTrust).toBe(trust);
+    expect(result.own.deployments[0].platformObservation.after.hostProjectTrust).toBe(trust);
     expect(JSON.stringify(status.nextActions)).not.toContain('Restore access to the host output');
     if (trust === 'denied') {
       expect(result).toMatchObject({ summary: 'blocked', own: { alignment: { activationHealth: 'blocked' } } });

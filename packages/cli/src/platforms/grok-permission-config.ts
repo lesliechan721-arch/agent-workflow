@@ -59,13 +59,24 @@ function shellRules(source: string) {
   return [...document.permissions, ...document.compactRules].flatMap(readGrokShellRule);
 }
 
-async function projectTrust(hostConfigRoot: string, projectRoot: string): Promise<string | null> {
+export type GrokProjectTrustLayerEvidence =
+  | { state: 'granted'; canonical: string; decidedAt: number }
+  | { state: 'planned-grant'; canonical: string };
+
+async function projectTrust(hostConfigRoot: string, projectRoot: string,
+  options?: { plannedGrant?: boolean }): Promise<GrokProjectTrustLayerEvidence | null> {
   const source = await readTomlText(path.join(hostConfigRoot, 'trusted_folders.toml'));
-  if (source === undefined) return null;
-  const folders = record(record(getStaticTOMLValue(parseTOML(source)))?.folders);
   const canonical = await fs.realpath(projectRoot);
+  if (source === undefined) {
+    return options?.plannedGrant ? { state: 'planned-grant', canonical } : null;
+  }
+  const folders = record(record(getStaticTOMLValue(parseTOML(source)))?.folders);
   const decision = folders && Object.hasOwn(folders, canonical) ? record(folders[canonical]) : undefined;
-  return decision?.trusted === true && Number.isSafeInteger(decision.decided_at) ? JSON.stringify([canonical, decision.decided_at]) : null;
+  if (decision?.trusted === false) return null;
+  if (decision?.trusted === true && Number.isSafeInteger(decision.decided_at)) {
+    return { state: 'granted', canonical, decidedAt: decision.decided_at as number };
+  }
+  return decision === undefined && options?.plannedGrant ? { state: 'planned-grant', canonical } : null;
 }
 
 export async function grokProjectPermissionsAuthorized(ctx: ReadContext, hostConfigRoot: string, projectRoot: string): Promise<boolean> {
@@ -80,9 +91,9 @@ export async function grokProjectPermissionsAuthorized(ctx: ReadContext, hostCon
 }
 
 export async function assertGrokPermissionPath(ctx: ReadContext, destination: string, hostConfigRoot: string,
-  projectRoot?: string): Promise<string | null> {
+  projectRoot?: string, options?: { plannedGrant?: boolean }): Promise<GrokProjectTrustLayerEvidence | null> {
   ctx.signal?.throwIfAborted();
-  let trust: string | null = null;
+  let trust: GrokProjectTrustLayerEvidence | null = null;
   try {
     const userRoot = await canonicalizePathThroughExistingAncestor(resolvePlatformConfigRoot('grok', ctx));
     if (!path.isAbsolute(hostConfigRoot) || userRoot !== await canonicalizePathThroughExistingAncestor(hostConfigRoot)) throw permissionConflict();
@@ -90,7 +101,7 @@ export async function assertGrokPermissionPath(ctx: ReadContext, destination: st
     if (projectRoot) {
       root = await fs.realpath(projectRoot);
       if (root !== projectRoot) throw permissionConflict();
-      trust = await projectTrust(userRoot, root);
+      trust = await projectTrust(userRoot, root, options);
       if (!trust) {
         const code = 'grokProjectAuthorizationDenied';
         throw attachSafeOperationError(Object.assign(new Error('Grok project authorization is required to change project permissions.'), { code }),
@@ -109,8 +120,9 @@ export async function assertGrokPermissionPath(ctx: ReadContext, destination: st
 }
 
 export async function readGrokPermissionLayers(ctx: ReadContext, destination: string, hostConfigRoot: string,
-  projectRoot: string | undefined, document: { compactRules: unknown[] }): Promise<OpenCodeLayerRule[]> {
-  const trust = await assertGrokPermissionPath(ctx, destination, hostConfigRoot, projectRoot);
+  projectRoot: string | undefined, document: { compactRules: unknown[] },
+  options?: { plannedGrant?: boolean }): Promise<OpenCodeLayerRule[]> {
+  const trust = await assertGrokPermissionPath(ctx, destination, hostConfigRoot, projectRoot, options);
   const rules: OpenCodeLayerRule[] = document.compactRules.map((rule) => ({ layer: 'higher', path: destination, rule }));
   if (trust) rules.push({ layer: 'higher', path: path.join(hostConfigRoot, 'trusted_folders.toml'), rule: { trust } });
   const sources = [path.join(hostConfigRoot, MANAGED_CONFIG), ...(projectRoot ? [path.join(hostConfigRoot, 'config.toml')] : [])];

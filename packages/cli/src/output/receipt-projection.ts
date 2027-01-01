@@ -14,8 +14,10 @@ import type { CommandManagementResult } from '../commands/managed-commands.js';
 import type { PluginCapabilitiesResult } from '../commands/plugin-capabilities.js';
 import type { PortableMaterializeReceipt } from '../portable/commands.js';
 import type { RecoveryReceipt } from '../recovery/receipt.js';
-import { emptyLifecycleChanges, projectDeploymentNotices, projectLifecycleResults } from '../commands/public-lifecycle-result.js';
-import { deriveConfigRecoveryFrontier, deriveRecoveryFrontier, projectPublicNextAction, safeRecoveryDetail } from '../lifecycle/recovery-advisor.js';
+import { collectLifecycleReceiptDiagnostics, emptyLifecycleChanges, filterUnexplainedReceiptSummaryErrors,
+  projectDeploymentNotices, projectLifecycleResults } from '../commands/public-lifecycle-result.js';
+import { deriveConfigRecoveryFrontier, deriveReceiptRecoveryFrontier, deriveRecoveryFrontier, projectPublicNextAction, safeRecoveryDetail } from '../lifecycle/recovery-advisor.js';
+import { uniqueLifecycleDiagnostics } from './lifecycle-diagnostics.js';
 import { isDeliveryNoticeCode } from './component-delivery.js';
 import { projectSkillInvocationDiagnostics } from './skill-invocation-notices.js';
 import { SKILL_INVOCATION_NOTICE } from '../utils/skill-invocation-warning.js';
@@ -257,7 +259,8 @@ const writeCommands = new Set(['config.profile.copy', 'config.profile.update', '
   'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.catalog.publish.apply', 'dev.review.prepare', 'dev.plugin.requirements']);
 export function isPublicWrite(command: string): boolean { return writeCommands.has(command); }
 
-function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'>, r: RecordValue, diagnostics: Diagnostic[]): RecordValue {
+function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'>, r: RecordValue, diagnostics: Diagnostic[],
+  options: { skipLifecycleDiagnostics?: boolean } = {}): RecordValue {
   switch (command) {
     case 'config.profile.list': return pick(r, ['activeProfileId', 'profiles']);
     case 'config.profile.show': return pick(r, ['id', 'name', 'description', 'status', 'active', 'isDefault', 'isImplicitDefault',
@@ -342,18 +345,20 @@ function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'
       if (r.intent) data.requirements = pick(record(r.intent), ['state', 'digest', 'roots']);
       if (recovery.targetResults) {
         Object.assign(data, { schemaVersion: 3 }, projectLifecycleResults(recovery));
-        for (const entry of recovery.targetResults) {
-          diagnostics.push(...entry.blockers.filter(({ code }) => !isDeliveryNoticeCode(code))
-            .map((error) => diagnostic(error, 'error', { pluginId: entry.pluginId, target: entry.agent, scope: entry.scope })));
+        if (!options.skipLifecycleDiagnostics) {
+          for (const entry of recovery.targetResults) {
+            diagnostics.push(...entry.blockers.filter(({ code }) => !isDeliveryNoticeCode(code))
+              .map((error) => diagnostic(error, 'error', { pluginId: entry.pluginId, target: entry.agent, scope: entry.scope })));
+          }
+          diagnostics.push(...projectDeploymentNotices(recovery.targetResults));
         }
-        diagnostics.push(...projectDeploymentNotices(recovery.targetResults));
       }
       if (recovery.remainingTargets) data.remainingTargets = recovery.remainingTargets.map((entry) => ({ pluginId: entry.pluginId, target: entry.agent, scope: entry.scope }));
       if (recovery.requestedTargets) data.requestedTargets = recovery.requestedTargets.map((entry) => ({ pluginId: entry.pluginId, target: entry.agent, scope: entry.scope, delivery: entry.delivery }));
       if (recovery.coverage) data.coverage = { scopes: recovery.coverage.scopes, currentProject: recovery.coverage.scopes.includes('project'), otherProjects: 'unobserved' };
-      if (recovery.commandResults) data.commandResults = commandResults(recovery.commandResults, diagnostics);
+      if (recovery.commandResults) data.commandResults = commandResults(recovery.commandResults, options.skipLifecycleDiagnostics ? [] : diagnostics);
       if (recovery.nativeToolChanges) data.nativeToolChanges = recovery.nativeToolChanges.map((entry) => nativeChange(record(entry)));
-      if (r.apply) data.apply = projectData(command, record(r.apply), diagnostics);
+      if (r.apply) data.apply = projectData(command, record(r.apply), options.skipLifecycleDiagnostics ? [] : diagnostics, options);
       return data;
     }
     case 'plugin.config.schema': case 'plugin.config.get': case 'plugin.config.set': case 'plugin.config.patch': case 'plugin.config.unset': case 'plugin.config.reset': case 'plugin.config.apply': {
@@ -584,10 +589,23 @@ export function projectReceipt(command: string, input: unknown, options: {
     ...(typeof r.pluginId === 'string' ? { pluginId: r.pluginId } : typeof record(r.plugin).id === 'string' ? { pluginId: String(record(r.plugin).id) } : {}),
     ...(r.scope === 'user' || r.scope === 'project' ? { scope: r.scope } : {}),
   };
-  const diagnostics = [...(Array.isArray(r.errors) ? r.errors : []), ...(command !== 'config.profile.show' && Array.isArray(r.issues) ? r.issues : []), ...(Array.isArray(r.blockers) ? r.blockers : [])].map((entry) => diagnostic(entry, 'error', subject, authorRoots));
-  if (r.error || r.ok === false && r.message) diagnostics.push(diagnostic({ code: r.code, message: r.error ?? r.message }, 'error', subject, authorRoots));
-  if (Array.isArray(r.warnings)) diagnostics.push(...r.warnings.map((entry) => diagnostic(entry, 'warning', subject, authorRoots)));
-  const data = projectData(command, r, diagnostics);
+  const isTargetMutation = command === 'target.set' || command === 'target.exclude' || command === 'target.include';
+  const targetLifecycleReceipt: RecoveryReceipt | undefined = isTargetMutation
+    ? (r.apply && typeof r.apply === 'object' && !Array.isArray(r.apply) && Array.isArray(record(r.apply).targetResults)
+      ? r.apply as unknown as RecoveryReceipt
+      : Array.isArray(r.targetResults) ? r as unknown as RecoveryReceipt : undefined)
+    : undefined;
+  const diagnostics = targetLifecycleReceipt
+    ? [
+        ...collectLifecycleReceiptDiagnostics(targetLifecycleReceipt),
+        ...(Array.isArray(r.warnings) ? r.warnings.map((entry) => diagnostic(entry, 'warning', subject, authorRoots)) : []),
+      ]
+    : [...(Array.isArray(r.errors) ? r.errors : []), ...(command !== 'config.profile.show' && Array.isArray(r.issues) ? r.issues : []), ...(Array.isArray(r.blockers) ? r.blockers : [])].map((entry) => diagnostic(entry, 'error', subject, authorRoots));
+  if (!targetLifecycleReceipt) {
+    if (r.error || r.ok === false && r.message) diagnostics.push(diagnostic({ code: r.code, message: r.error ?? r.message }, 'error', subject, authorRoots));
+    if (Array.isArray(r.warnings)) diagnostics.push(...r.warnings.map((entry) => diagnostic(entry, 'warning', subject, authorRoots)));
+  }
+  const data = projectData(command, r, diagnostics, { skipLifecycleDiagnostics: Boolean(targetLifecycleReceipt) });
   if (r.dryRun === true && (command.startsWith('target.') || command === 'plugin.config.patch')) {
     data.dryRun = true;
     data.changes = emptyLifecycleChanges();
@@ -610,7 +628,10 @@ export function projectReceipt(command: string, input: unknown, options: {
       if (status !== 'partial') status = 'blocked';
     }
   }
-  const result = commandResult(command, data, { status, diagnostics: [...new Map(diagnostics.map((entry) => [JSON.stringify(entry), entry])).values()] });
+  const result = commandResult(command, data, { status,
+    diagnostics: targetLifecycleReceipt
+      ? uniqueLifecycleDiagnostics(diagnostics)
+      : [...new Map(diagnostics.map((entry) => [JSON.stringify(entry), entry])).values()] });
   if (command === 'target.set' && Array.isArray(r.forceRetry)) result.nextActions.push({ kind: 'command',
     argv: r.forceRetry as string[], reason: 'Save the requested unavailable targets explicitly. Installation requirements still apply.', requiresConfirmation: false });
   if (status === 'success' && command === 'dev.catalog.publish.plan' && r.state === 'prepared') {
@@ -642,9 +663,20 @@ export function projectReceipt(command: string, input: unknown, options: {
       if (action) result.nextActions.push(action);
       else result.nextActions.push({ kind: 'manual', message: `Use the original workspace and remote selection to reconcile publication plan ${r.planDigest}. Review its current state before confirming apply.` });
     }
-    const recovery = command.startsWith('plugin.config.')
-      ? deriveConfigRecoveryFrontier(r.apply as ConfigApplyResult | undefined, diagnostics)
-      : deriveRecoveryFrontier({ diagnostics });
+    const recovery = targetLifecycleReceipt
+      ? deriveReceiptRecoveryFrontier(
+        {
+          ...targetLifecycleReceipt,
+          blockers: Array.isArray(targetLifecycleReceipt.blockers) ? targetLifecycleReceipt.blockers : [],
+          errors: filterUnexplainedReceiptSummaryErrors(targetLifecycleReceipt),
+          targetResults: Array.isArray(targetLifecycleReceipt.targetResults) ? targetLifecycleReceipt.targetResults : [],
+          remainingTargets: Array.isArray(targetLifecycleReceipt.remainingTargets) ? targetLifecycleReceipt.remainingTargets : [],
+        },
+        { diagnostics: result.diagnostics, confirmationPreview: r.dryRun === true || !r.apply },
+      )
+      : command.startsWith('plugin.config.')
+        ? deriveConfigRecoveryFrontier(r.apply as ConfigApplyResult | undefined, diagnostics)
+        : deriveRecoveryFrontier({ diagnostics });
     result.nextActions.push(...projectPublicNextAction(recovery));
     if (command === 'source.status' || command === 'source.sync') for (const entry of diagnostics) if (entry.subject?.sourceId) result.nextActions.push({ kind: 'command', argv: ['aw', 'source', 'status', entry.subject.sourceId], reason: 'Inspect the selected source before retrying a source change.', requiresConfirmation: false });
     if (!result.nextActions.length) result.nextActions.push({ kind: 'manual', message: confirmationOnly && reviewAllowsRetry

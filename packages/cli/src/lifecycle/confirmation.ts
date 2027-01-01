@@ -97,8 +97,23 @@ export function deploymentConfirmationEffects(deployment: FrozenDeploymentPlan):
     ...additionalPermissionEffects(deploymentAdditionalPermissionImpacts(deployment))];
   const trustEffect = deployment.effects.find((effect) => effect.kind === 'trust-project');
   if (trustEffect && binding.scope.kind === 'project') {
+    const trustMessage = binding.platform === 'pi'
+      ? `Trust project ${binding.scope.projectRoot} in Pi (${trustEffect.destination}). Pi will load project-local settings, packages, skills, MCP servers, and extensions from this folder.`
+      : binding.platform === 'codex'
+        ? `Trust project ${binding.scope.projectRoot} in Codex (${trustEffect.destination}). Codex will load project-local configuration, plugins, skills, and MCP servers from this folder.`
+        : binding.platform === 'copilot'
+          ? `Trust project ${binding.scope.projectRoot} in Copilot (${trustEffect.destination}). Copilot will load project-local configuration, plugins, skills, and MCP servers from this folder.`
+          : `Trust project ${binding.scope.projectRoot} in Grok (${trustEffect.destination}). Grok will load project-local configuration, plugins, skills, hooks, and permissions from this folder.`;
     permissions.push({ code: 'trustHostProject', impact: 'selected-scope', subject: { target: binding.platform, scope: binding.scope.kind },
-      message: `Trust project ${binding.scope.projectRoot} in Pi (${trustEffect.destination}). Pi will load project-local settings, packages, skills, MCP servers, and extensions from this folder.` });
+      message: trustMessage });
+  }
+  if (binding.route === 'grok-cli') {
+    const grokInstallEffect = deployment.effects.find((effect) => effect.kind === 'register' || effect.kind === 'refresh');
+    if (grokInstallEffect) {
+      permissions.push({ code: 'trustHostPlugin', impact: 'selected-scope',
+        subject: { pluginId: binding.plugin.pluginId, target: 'grok', scope: 'user' },
+        message: `Install and trust Grok plugin ${binding.plugin.pluginId} from ${grokInstallEffect.destination} with --trust.` });
+    }
   }
   const writesSupplement = deployment.effects.some((effect) => effect.kind === 'write-supplement');
   if (isPermissionHost(binding.platform) && writesSupplement) {
@@ -148,7 +163,7 @@ function frozenOutputEffects(plan: RecoveryPlan, purpose: 'lifecycle' | 'config-
         if (purpose === 'config-apply' && configApplyDeploymentUnavailable(plan, deployment)) continue;
         const deploymentEffects = deploymentConfirmationEffects(deployment);
         effects.push(...(purpose === 'lifecycle' ? deploymentEffects : deploymentEffects.filter((effect) =>
-          effect.code === 'removeOwnedOutput' || effect.code === 'trustHostProject')),
+          effect.code === 'removeOwnedOutput' || effect.code === 'trustHostProject' || effect.code === 'trustHostPlugin')),
           ...inactiveCommandPermissionEffects(deployment));
       }
       for (const action of preview.operationPlan?.actions ?? []) {
@@ -214,7 +229,7 @@ function recoveryEffects(plan: RecoveryPlan): Confirmation['effects'] {
   }
   return [...new Map(effects.map((effect) => [JSON.stringify([effect.code, effect.subject, effect.impact,
     ...(['changeCommandRoutes', 'changeCommandRuntimeConfig', 'retainInactiveCommandRestriction', 'changeHostPermissions', 'changeRelatedProjectPermissions',
-      'invocationPolicyNotApplied', 'trustHostProject', HOST_PERMISSION_ADDITIONAL_IMPACT].includes(effect.code) ? [effect.message] : []),
+      'invocationPolicyNotApplied', 'trustHostProject', 'trustHostPlugin', HOST_PERMISSION_ADDITIONAL_IMPACT].includes(effect.code) ? [effect.message] : []),
   ]), effect])).values()];
 }
 

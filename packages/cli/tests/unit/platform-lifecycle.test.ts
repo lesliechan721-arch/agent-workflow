@@ -51,7 +51,7 @@ function hiddenPiProject(existing = false): LifecyclePrepareInput {
   input.evidence.ownership[0]!.state = existing ? 'present' : 'absent';
   input.evidence.contentMatches = existing;
   input.observation = { ...input.observation, package: existing ? 'present' : 'absent', ownership: existing ? 'aw' : 'absent',
-    registration: 'unknown', piProjectTrust: 'required', configuration: { scope: 'project', activation: 'absent', reasonCodes: [] },
+    registration: 'unknown', hostProjectTrust: 'required', configuration: { scope: 'project', activation: 'absent', reasonCodes: [] },
     consumers: input.observation.consumers.map((consumer) => ({ ...consumer, activation: 'unknown' })),
     diagnostics: [{ code: 'piProjectRegistrationNotVisible', severity: 'warning', message: 'Project scope not visible.' }] };
   return input;
@@ -120,7 +120,7 @@ describe('native platform lifecycle', () => {
 
   // Test Value Gate: refresh authority belongs to the exact frozen CLI path;
   // another CLI's unknown state is neither permission nor a shared conflict.
-  it.each([true, false])('uses the frozen Grok refresh trust evidence (selected trusted=%s)', async (trusted) => {
+  it.each([true, false])('refreshes Grok through the frozen CLI path regardless of folder trust (selected trusted=%s)', async (trusted) => {
     const input = grokRefreshFixture();
     input.observation.grokScopeAuthorization = trusted ? 'granted' : 'denied';
     input.binding.consumers.push({ ...input.binding.consumers[0]!, id: 'other-cli' });
@@ -129,15 +129,9 @@ describe('native platform lifecycle', () => {
     after.consumers[1]!.activation = 'unknown';
     const ctx = context(after);
     const receipt = await executePlatformLifecycle(ctx, prepared(input));
-    if (trusted) {
-      expect(receipt.effects.every((effect) => effect.status === 'applied')).toBe(true);
-      expect(receipt.unmet).toEqual([]);
-      expect(vi.mocked(ctx.runner!).mock.calls.map(([call]) => call.args)).toContainEqual(['plugin', 'install', path.join(root, 'demo'), '--trust']);
-    } else {
-      expect(ctx.runner).not.toHaveBeenCalled();
-      expect(receipt.effects.find((effect) => effect.id.includes(':refresh:'))).toMatchObject({ status: 'blocked', mutation: 'none' });
-      expect(receipt.unmet).toContainEqual(expect.objectContaining({ reasonCode: 'nativeTrustRequired' }));
-    }
+    expect(receipt.effects.every((effect) => effect.status === 'applied')).toBe(true);
+    expect(receipt.unmet).toEqual([]);
+    expect(vi.mocked(ctx.runner!).mock.calls.map(([call]) => call.args)).toContainEqual(['plugin', 'install', path.join(root, 'demo'), '--trust']);
   });
 
   // Test Value Gate: an unqualified App entry cannot replace the selected CLI
@@ -331,16 +325,16 @@ describe('native platform lifecycle', () => {
     expect(receipt.unmet).toEqual([]);
   });
 
-  // Folder trust is not consent to install a new plugin source.
-  it('requires native source consent for a first Grok install even in a trusted neutral folder', async () => {
+  // Confirmed Grok global registration installs directly with --trust.
+  it('installs a new Grok user plugin directly with --trust after confirmation', async () => {
     const input = fixture('grok-cli');
     input.binding.consumers[0]!.version = '1.0.77';
-    const ctx = context(input.observation);
+    const after = currentNativeObservation(input);
+    const ctx = context(after);
     const receipt = await executePlatformLifecycle(ctx, prepared(input));
     expect(ctx.services.publishPackage).toHaveBeenCalledTimes(1);
-    expect(ctx.runner).not.toHaveBeenCalled();
-    expect(receipt.effects.find((effect) => effect.id.includes(':register:'))).toMatchObject({ status: 'blocked', mutation: 'none',
-      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'nativeTrustRequired' }), expect.objectContaining({ code: 'grokNativeInstallRecovery' })]) });
+    expect(vi.mocked(ctx.runner!).mock.calls.map(([call]) => call.args)).toContainEqual(['plugin', 'install', path.join(root, 'demo'), '--trust']);
+    expect(receipt.effects.every((effect) => effect.status === 'applied')).toBe(true);
     expect(receipt.after.grokScopeAuthorization).toBe('granted');
   });
 
@@ -394,11 +388,10 @@ describe('native platform lifecycle', () => {
     expect(ctx.services.removeOwned).not.toHaveBeenCalled();
     input.evidence.contentMatches = true;
     input.observation = absent;
-    const retry = context(absent);
+    const retry = context(currentNativeObservation(input));
     const retried = await executePlatformLifecycle(retry, prepared(input));
-    expect(retry.runner).not.toHaveBeenCalled();
-    expect(retried.effects[0]).toMatchObject({ status: 'blocked', mutation: 'none' });
-    expect(retried.effects[0]!.diagnostics).toContainEqual(expect.objectContaining({ code: 'nativeTrustRequired' }));
+    expect(vi.mocked(retry.runner!).mock.calls.map(([call]) => call.args)).toContainEqual(['plugin', 'install', path.join(root, 'demo'), '--trust']);
+    expect(retried.effects[0]).toMatchObject({ status: 'applied', mutation: 'confirmed' });
   });
 
   it.each(['old-copy', 'unconfirmed'] as const)('does not activate or confirm a Grok %s after zero exit', async (state) => {
@@ -425,7 +418,7 @@ describe('native platform lifecycle', () => {
     expect(plan.plan.effects[0]).toMatchObject({ destination: file, destructive: false });
     expect(nativeInstallResources([plan.plan])).toContainEqual({ kind: 'path', value: file });
     expect(await fs.pathExists(file)).toBe(false);
-    const ctx = context({ ...currentNativeObservation(input), piProjectTrust: 'trusted' });
+    const ctx = context({ ...currentNativeObservation(input), hostProjectTrust: 'trusted' });
     const onWrite = vi.fn();
     ctx.services.trustProject = createNativeLifecycleServices(ctx, input.evidence, undefined, undefined, onWrite).trustProject;
     ctx.onMutation = vi.fn();
@@ -439,7 +432,10 @@ describe('native platform lifecycle', () => {
     expect(receipt.effects.map(({ status }) => status)).toEqual(['applied', 'applied', 'applied']);
     expect(ctx.runner).toHaveBeenCalledWith(expect.objectContaining({ args: ['install', '--local', input.evidence.layout.packageRoot] }));
     expect(await ctx.services.trustProject(input.binding)).toEqual({ changed: false, mutation: 'none' });
-    expect(onWrite.mock.calls).toEqual([[{ trustFilePath: file, previousRawText: null, currentRawText: await fs.readFile(file, 'utf8') }]]);
+    expect(onWrite.mock.calls).toEqual([[{
+      platform: 'pi', canonicalProjectRoot: await fs.realpath(projectRoot),
+      trustFilePath: file, previousRawText: null, currentRawText: await fs.readFile(file, 'utf8'),
+    }]]);
   });
 
   it('blocks Pi publication and registration on a failed package list query', () => {
@@ -451,7 +447,7 @@ describe('native platform lifecycle', () => {
   it('skips publication and Pi installation if the trust decision becomes denied', async () => {
     const input = hiddenPiProject();
     const plan = prepared(input);
-    const ctx = context({ ...input.observation, piProjectTrust: 'denied' });
+    const ctx = context({ ...input.observation, hostProjectTrust: 'denied' });
     const project = getCurrentSourceTestIsolation().layout.fixtureCwd;
     await fs.outputJson(path.join(project, 'agent', 'trust.json'), { [await fs.realpath(project)]: false });
     ctx.services.trustProject = createNativeLifecycleServices(ctx, input.evidence).trustProject;
@@ -466,7 +462,7 @@ describe('native platform lifecycle', () => {
 
   it.each(['denied', 'unknown'] as const)('blocks Pi project trust %s before any write', async (trust) => {
     const input = hiddenPiProject();
-    input.observation.piProjectTrust = trust;
+    input.observation.hostProjectTrust = trust;
     expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked',
       diagnostics: [{ code: trust === 'denied' ? 'piProjectTrustDenied' : 'nativeObservationUnknown' }] });
     expect(await fs.pathExists(path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, 'agent'))).toBe(false);
@@ -482,7 +478,7 @@ describe('native platform lifecycle', () => {
     const plan = prepared(input);
     expect(plan.plan.effects.map(({ kind }) => kind)).toEqual(operation === 'ensure'
       ? ['trust-project', 'register'] : ['trust-project', 'publish-package', 'register']);
-    const ctx = context({ ...currentNativeObservation(input), piProjectTrust: 'trusted' });
+    const ctx = context({ ...currentNativeObservation(input), hostProjectTrust: 'trusted' });
     ctx.services.trustProject = async () => confirmed;
     const receipt = await executePlatformLifecycle(ctx, plan);
     expect(receipt.effects.at(-1)).toMatchObject({ status: 'applied', mutation: 'confirmed' });
@@ -492,7 +488,7 @@ describe('native platform lifecycle', () => {
 
   it('requires a visible Pi registration after granting trust and installing', async () => {
     const input = hiddenPiProject(true);
-    const ctx = context({ ...input.observation, piProjectTrust: 'trusted' });
+    const ctx = context({ ...input.observation, hostProjectTrust: 'trusted' });
     ctx.services.trustProject = async () => confirmed;
     const receipt = await executePlatformLifecycle(ctx, prepared(input));
     expect(receipt.effects.at(-1)).toMatchObject({ status: 'unknown', diagnostics: [{ code: 'nativeMutationPostcheckFailed' }] });
@@ -500,7 +496,7 @@ describe('native platform lifecycle', () => {
 
   it('refuses to re-register a trusted configured package or infer absence from a failed Pi query', () => {
     const input = hiddenPiProject(true);
-    input.observation.piProjectTrust = 'trusted';
+    input.observation.hostProjectTrust = 'trusted';
     expect(prepared(input).plan.effects.map(({ kind }) => kind)).toEqual(['register']);
     input.observation.configuration!.activation = 'enabled';
     expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'nativeObservationUnknown' }] });
@@ -523,13 +519,13 @@ describe('native platform lifecycle', () => {
     expect(ctx.runner).not.toHaveBeenCalled();
     input.observation.configuration!.activation = 'enabled';
     expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'nativeObservationUnknown' }] });
-    input.observation.piProjectTrust = 'denied';
+    input.observation.hostProjectTrust = 'denied';
     expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'piProjectTrustDenied' }] });
   });
 
   it('classifies Pi project trust stderr as a definite native refusal', async () => {
     const input = hiddenPiProject();
-    input.observation.piProjectTrust = 'trusted';
+    input.observation.hostProjectTrust = 'trusted';
     const ctx = context(input.observation);
     vi.mocked(ctx.runner!).mockResolvedValue({ exitCode: 1, stdout: '', stderr: 'Error: Project is not trusted. Use /trust.' });
     const receipt = await executePlatformLifecycle(ctx, prepared(input));
@@ -1159,5 +1155,160 @@ describe('platform inspection and native activation', () => {
     expect(observation.consumers[0]?.activation).toBe('enabled');
     expect(runner.mock.calls).toHaveLength(1);
     expect(runner.mock.calls[0]![0].cwd).not.toBe(project);
+  });
+
+  // Wave 2 RED: Grok global auto-trust (--trust) and neutral cwd fallback when AW_HOME has .agents.
+  it('registers grok-cli with --trust and falls back to a neutral cwd when AW_HOME has .agents', async () => {
+    const ctx = await environment();
+    await fs.ensureDir(path.join(ctx.env.AW_HOME!, '.agents'));
+    const input = fixture('grok-cli');
+    input.binding.consumers[0]!.version = '1.0.77';
+    input.binding.consumers[0]!.entry = { kind: 'cli', executable: '/fake/grok', configRoot: path.join(ctx.cwd, '.grok') };
+    const layout = await getDeploymentLayout(ctx, input.binding);
+    input.binding.physicalKey = layout.renderUnits[0]!.physicalKey;
+    input.observation.physicalKey = input.binding.physicalKey;
+    input.evidence.layout = layout;
+    input.evidence.nativeIdentity = layout.nativeIdentity;
+    input.evidence.ownership = [{ state: 'absent', component: deploymentPackageComponent(input.binding, layout) }];
+    input.observation.grokScopeAuthorization = 'unknown';
+    const plan = prepared(input);
+    expect(plan.plan.effects.map((effect) => effect.kind)).toContain('register');
+    const calls: NativeCliInvocation[] = [];
+    const after = currentNativeObservation(input);
+    const runner = vi.fn(async (call: NativeCliInvocation) => {
+      calls.push(call);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const services = { ...createNativeLifecycleServices({ ...ctx, runner }, input.evidence),
+      verifyEvidence: vi.fn(async () => true), publishPackage: vi.fn(async () => confirmed) };
+    const receipt = await executePlatformLifecycle({ ...ctx, runner, inspect: vi.fn(async () => after), services }, plan);
+    expect(receipt.diagnostics.filter((entry) => entry.severity === 'error')).toEqual([]);
+    const installCall = calls.find((call) => call.args[0] === 'plugin' && call.args[1] === 'install');
+    expect(installCall?.args).toEqual(['plugin', 'install', layout.packageRoot, '--trust']);
+    expect(installCall?.cwd).not.toBe(path.join(ctx.env.AW_HOME!, 'runtime', 'user'));
+  });
+
+  // Wave 2 RED: Grok project trust-project -> publish-package -> activate, lossless [plugins] activation, and live inspect refusal.
+  it('plans and executes grok-directory trust-project, lossless [plugins] activation, conflict detection, and live inspect refusal', async () => {
+    const ctx = await environment();
+    const projectRoot = path.join(ctx.cwd, 'grok-project');
+    await fs.ensureDir(projectRoot);
+    const grokHome = path.join(ctx.cwd, '.grok');
+    const input = fixture('grok-directory');
+    input.binding.scope = { kind: 'project', projectRoot };
+    input.binding.consumers[0]!.version = '1.0.77';
+    input.binding.consumers[0]!.entry = { kind: 'cli', executable: '/fake/grok', configRoot: grokHome };
+    const layout = await getDeploymentLayout(ctx, input.binding);
+    input.binding.physicalKey = layout.renderUnits[0]!.physicalKey;
+    input.evidence.layout = layout;
+    input.evidence.nativeIdentity = layout.nativeIdentity;
+    input.evidence.ownership = [{ state: 'absent', component: deploymentPackageComponent(input.binding, layout) }];
+    input.observation = {
+      ...input.observation,
+      physicalKey: input.binding.physicalKey,
+      grokScopeAuthorization: 'denied',
+      ...({ hostProjectTrust: 'required' } as object),
+    };
+    const plan = prepared(input);
+    expect(plan.plan.effects.map((effect) => effect.kind)).toEqual(['trust-project', 'publish-package', 'activate']);
+
+    // Live grok inspect refusing after trusted_folders.toml write must block publish-package and activate.
+    const refusingRunner = vi.fn(async (call: NativeCliInvocation) => {
+      if (call.args[0] === 'inspect') {
+        return { exitCode: 0, stdout: JSON.stringify({ projectRoot, projectTrusted: false, plugins: { installed: [] } }), stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const refusingServices = { ...createNativeLifecycleServices({ ...ctx, runner: refusingRunner }, input.evidence),
+      verifyEvidence: vi.fn(async () => true), publishPackage: vi.fn(async () => confirmed) };
+    const refusingReceipt = await executePlatformLifecycle({
+      ...ctx, runner: refusingRunner, inspect: vi.fn(async () => input.observation), services: refusingServices,
+    }, plan);
+    expect(refusingReceipt.effects[0]).toMatchObject({ status: 'failed', mutation: 'confirmed' });
+    expect(refusingReceipt.effects[0]?.diagnostics.map((d) => d.code)).toContain('grokProjectAuthorizationDenied');
+    expect(refusingReceipt.effects[1]?.status).toBe('skipped');
+    expect(refusingReceipt.effects[2]?.status).toBe('skipped');
+
+    // Lossless [plugins] activation, conflict detection, and deactivation preserving comments & foreign entries.
+    const projectConfig = path.join(projectRoot, '.grok', 'config.toml');
+    await fs.outputFile(projectConfig, '# keep comment\n[plugins]\nenabled = ["foreign-plugin"]\n');
+    const services = createNativeLifecycleServices(ctx, input.evidence);
+    const activateOutcome = await services.setActivation(input.binding, layout.nativeIdentity, true);
+    expect(activateOutcome).toMatchObject({ changed: true, mutation: 'confirmed' });
+    const afterActivate = await fs.readFile(projectConfig, 'utf8');
+    expect(afterActivate).toContain('# keep comment');
+    expect(afterActivate).toContain('foreign-plugin');
+    expect(afterActivate).toContain(layout.nativeIdentity.packageId);
+
+    const deactivateOutcome = await services.setActivation(input.binding, layout.nativeIdentity, false);
+    expect(deactivateOutcome).toMatchObject({ changed: true, mutation: 'confirmed' });
+    const afterDeactivate = await fs.readFile(projectConfig, 'utf8');
+    expect(afterDeactivate).toContain('# keep comment');
+    expect(afterDeactivate).toContain('foreign-plugin');
+    expect(afterDeactivate).not.toContain(layout.nativeIdentity.packageId);
+
+    await fs.outputFile(projectConfig, `[plugins]\nenabled = [${JSON.stringify(layout.nativeIdentity.packageId)}]\ndisabled = [${JSON.stringify(layout.nativeIdentity.packageId)}]\n`);
+    await expect(services.setActivation(input.binding, layout.nativeIdentity, true))
+      .rejects.toMatchObject({ code: 'configurationActivationConflict', mutation: 'none' });
+  });
+
+  // Wave 2 RED (B1 anti-example): Codex plans trust-project and refuses to overwrite external untrusted flip before User activation restore.
+  it('plans Codex trust-project and aborts setActivation with codexProjectTrustDenied if project becomes untrusted externally', async () => {
+    const ctx = await environment();
+    const projectRoot = path.join(ctx.cwd, 'codex-project');
+    await fs.ensureDir(projectRoot);
+    const codexHome = path.join(ctx.cwd, 'codex');
+    const input = fixture('codex-marketplace');
+    input.binding.scope = { kind: 'project', projectRoot };
+    input.binding.consumers[0]!.entry = { kind: 'cli', executable: '/fake/codex', configRoot: codexHome };
+    input.evidence.userActivationEnabled = false;
+    input.observation = {
+      ...input.observation,
+      ...({ hostProjectTrust: 'required' } as object),
+    };
+    const plan = prepared(input);
+    expect(plan.plan.effects[0]?.kind).toBe('trust-project');
+
+    const canonicalProjectRoot = await fs.realpath(projectRoot);
+    const userConfigPath = path.join(codexHome, 'config.toml');
+    const refusedContent = `[projects.${JSON.stringify(canonicalProjectRoot)}]\ntrust_level = "untrusted"\n`;
+    await fs.outputFile(userConfigPath, refusedContent);
+    const identity = { route: 'codex-marketplace' as const, packageId: 'demo', registrationId: 'demo@aw-test', sourceLocation: path.join(ctx.cwd, 'source') };
+    const services = createNativeLifecycleServices(ctx, input.evidence);
+    await expect(services.setActivation(input.binding, identity, true))
+      .rejects.toMatchObject({ code: 'codexProjectTrustDenied', mutation: 'none' });
+    expect(await fs.readFile(userConfigPath, 'utf8')).toBe(refusedContent);
+  });
+
+  // Wave 2 RED: Copilot plans trust-project, preserves JSONC comments, and blocks on unknown trust state.
+  it('plans Copilot trust-project preserving JSONC comments and blocks when trust state is unknown', async () => {
+    const ctx = await environment();
+    const projectRoot = path.join(ctx.cwd, 'copilot-project');
+    await fs.ensureDir(projectRoot);
+    const copilotHome = path.join(ctx.cwd, '.copilot');
+    const configPath = path.join(copilotHome, 'config.json');
+    await fs.outputFile(configPath, '{\n  // keep user comment\n  "trusted_folders": []\n}\n');
+    const input = fixture('copilot-marketplace');
+    input.binding.scope = { kind: 'project', projectRoot };
+    input.binding.consumers[0]!.entry = { kind: 'cli', executable: '/fake/copilot', configRoot: copilotHome };
+    input.evidence.userActivationEnabled = false;
+    input.observation = {
+      ...input.observation,
+      ...({ hostProjectTrust: 'required' } as object),
+    };
+    const plan = prepared(input);
+    expect(plan.plan.effects[0]?.kind).toBe('trust-project');
+    const services = createNativeLifecycleServices(ctx, input.evidence);
+    const outcome = await services.trustProject(input.binding);
+    expect(outcome).toMatchObject({ changed: true, mutation: 'confirmed' });
+    const raw = await fs.readFile(configPath, 'utf8');
+    expect(raw).toContain('// keep user comment');
+    expect(raw).toContain(await fs.realpath(projectRoot));
+
+    const blocked = preparePlatformLifecycle({
+      ...input,
+      observation: { ...input.observation, ...({ hostProjectTrust: 'unknown' } as object) },
+    });
+    expect(blocked.status).toBe('blocked');
   });
 });

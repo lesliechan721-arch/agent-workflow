@@ -3,13 +3,13 @@ import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import {
-  canonicalizePiTrustPath, findNearestPiTrustEntry, grantPiProjectTrust, inspectPiProjectTrust, parsePiTrustStore,
-} from '../../src/platforms/pi-trust.js';
+  canonicalizeHostTrustPath, findNearestPiTrustEntry, grantHostProjectTrust, inspectHostProjectTrust, parsePiTrustStore,
+} from '../../src/platforms/host-trust.js';
 
 function fixture() {
   const projectRoot = getCurrentSourceTestIsolation().layout.fixtureCwd;
-  const agentRoot = path.join(projectRoot, 'agent');
-  return { agentRoot, projectRoot, trustFilePath: path.join(agentRoot, 'trust.json'), userSettings: {} };
+  const hostConfigRoot = path.join(projectRoot, 'agent');
+  return { platform: 'pi' as const, hostConfigRoot, projectRoot, trustFilePath: path.join(hostConfigRoot, 'trust.json'), piUserSettings: {} };
 }
 
 describe('Pi project trust', () => {
@@ -25,18 +25,18 @@ describe('Pi project trust', () => {
   it.each([
     ['linux', '/alias', '/real', path.posix],
     ['win32', 'C:\\Alias', 'D:\\Real', path.win32],
-  ] as const)('resolves the nearest existing ancestor and missing suffix on %s', async (platform, alias, real, api) => {
+  ] as const)('resolves the nearest existing ancestor and missing suffix on %s', async (osPlatform, alias, real, api) => {
     const realpath = async (file: string) => {
       if (file === alias) return real;
       throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     };
-    expect(await canonicalizePiTrustPath(api.join(alias, 'a', 'b'), { platform, realpath })).toBe(api.join(real, 'a', 'b'));
-    expect(await canonicalizePiTrustPath(alias, { platform, realpath })).toBe(real);
+    expect(await canonicalizeHostTrustPath(api.join(alias, 'a', 'b'), { osPlatform, realpath })).toBe(api.join(real, 'a', 'b'));
+    expect(await canonicalizeHostTrustPath(alias, { osPlatform, realpath })).toBe(real);
   });
 
   it('does not infer trust through an inaccessible project', async () => {
     const realpath = async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
-    await expect(canonicalizePiTrustPath('/private/a', { platform: 'linux', realpath })).rejects.toMatchObject({ code: 'EACCES' });
+    await expect(canonicalizeHostTrustPath('/private/a', { osPlatform: 'linux', realpath })).rejects.toMatchObject({ code: 'EACCES' });
   });
 
   it('matches whole path segments, skips null and folds case only on Windows', () => {
@@ -54,16 +54,16 @@ describe('Pi project trust', () => {
     ['always', 'trusted', 'always'], ['sometimes', 'unknown', 'unknown'], [null, 'unknown', 'unknown'],
   ])('uses defaultProjectTrust=%j only in the absence of a decision', async (value, state, defaultProjectTrust) => {
     const input = fixture();
-    const observed = await inspectPiProjectTrust({ ...input, userSettings: { defaultProjectTrust: value } });
-    expect(observed).toEqual({ state, defaultProjectTrust, savedDecision: null, trustFilePath: input.trustFilePath,
+    const observed = await inspectHostProjectTrust({ ...input, piUserSettings: { defaultProjectTrust: value } });
+    expect(observed).toEqual({ platform: 'pi', state, detail: { defaultProjectTrust, savedDecision: null }, trustFilePath: input.trustFilePath,
       rawTrustFileText: null, canonicalProjectRoot: await fs.realpath(input.projectRoot) });
-    expect(await fs.pathExists(input.agentRoot)).toBe(false);
+    expect(await fs.pathExists(input.hostConfigRoot)).toBe(false);
   });
 
   it.each(['invalid', 'oversized', 'directory', 'symlink'])('never replaces an unsafe %s store', async (kind) => {
     const input = fixture();
-    const { agentRoot, projectRoot, trustFilePath } = input;
-    await fs.ensureDir(agentRoot);
+    const { hostConfigRoot, projectRoot, trustFilePath } = input;
+    await fs.ensureDir(hostConfigRoot);
     if (kind === 'directory') await fs.ensureDir(trustFilePath);
     else if (kind === 'symlink') {
       const outside = path.join(projectRoot, 'outside.json');
@@ -71,8 +71,8 @@ describe('Pi project trust', () => {
       await fs.symlink(outside, trustFilePath, 'file');
     } else await fs.outputFile(trustFilePath, kind === 'oversized' ? '{}'.padEnd(1024 * 1024 + 1) : '{"a":1}');
     const before = await fs.lstat(trustFilePath);
-    await expect(inspectPiProjectTrust(input)).rejects.toThrow();
-    await expect(grantPiProjectTrust(input)).rejects.toThrow();
+    await expect(inspectHostProjectTrust(input)).resolves.toMatchObject({ state: 'unknown' });
+    await expect(grantHostProjectTrust(input)).rejects.toThrow();
     expect((await fs.lstat(trustFilePath)).ino).toBe(before.ino);
   });
 
@@ -81,9 +81,9 @@ describe('Pi project trust', () => {
     const canonical = await fs.realpath(input.projectRoot);
     const raw = JSON.stringify({ [path.dirname(canonical)]: false, [canonical]: exact ? false : null });
     await fs.outputFile(input.trustFilePath, raw);
-    expect(await inspectPiProjectTrust({ ...input, userSettings: { defaultProjectTrust: 'always' } }))
-      .toMatchObject({ state: 'denied', savedDecision: false, rawTrustFileText: raw });
-    await expect(grantPiProjectTrust(input)).rejects.toMatchObject({ code: 'piProjectTrustDenied', mutation: 'none' });
+    expect(await inspectHostProjectTrust({ ...input, piUserSettings: { defaultProjectTrust: 'always' } }))
+      .toMatchObject({ state: 'denied', detail: { savedDecision: false }, rawTrustFileText: raw });
+    await expect(grantHostProjectTrust(input)).rejects.toMatchObject({ code: 'piProjectTrustDenied', mutation: 'none' });
     expect(await fs.readFile(input.trustFilePath, 'utf8')).toBe(raw);
   });
 
@@ -94,7 +94,7 @@ describe('Pi project trust', () => {
     ['before grant', 'directory'], ['before grant', 'symlink'],
   ])('rejects user settings changed %s to %s without replacing trust', async (phase, policy) => {
     const input = fixture();
-    const settings = path.join(input.agentRoot, 'settings.json');
+    const settings = path.join(input.hostConfigRoot, 'settings.json');
     const raw = '{"other":true}';
     await fs.outputFile(input.trustFilePath, raw);
     const change = async () => {
@@ -105,11 +105,11 @@ describe('Pi project trust', () => {
     };
     if (phase === 'before grant') await change();
     const beforeRename = phase === 'before rename' ? change : () => { throw new Error('unexpected replacement'); };
-    await expect(grantPiProjectTrust({ ...input, expectedRawText: raw, beforeRename })).rejects.toMatchObject({
+    await expect(grantHostProjectTrust({ ...input, expectedRawText: raw, beforeRename })).rejects.toMatchObject({
       code: policy === 'never' ? 'piProjectTrustDenied' : 'operationPlanStale', mutation: 'none',
     });
     expect(await fs.readFile(input.trustFilePath, 'utf8')).toBe(raw);
-    expect((await fs.readdir(input.agentRoot)).sort()).toEqual(['settings.json', 'trust.json']);
+    expect((await fs.readdir(input.hostConfigRoot)).sort()).toEqual(['settings.json', 'trust.json']);
   });
 
   it('atomically grants the canonical project, preserving other decisions and skipping a second write', async () => {
@@ -120,29 +120,29 @@ describe('Pi project trust', () => {
     await fs.outputFile(trustFilePath, raw);
     const sorted = { '!': null, [canonicalProjectRoot]: true, z: false };
     const expected = `${JSON.stringify(sorted, null, 2)}\n`;
-    const result = await grantPiProjectTrust({ ...input, expectedRawText: raw, beforeRename: async (target, temporary) => {
+    const result = await grantHostProjectTrust({ ...input, expectedRawText: raw, beforeRename: async (target, temporary) => {
       expect(await fs.readFile(target, 'utf8')).toBe(raw);
       expect(await fs.readFile(temporary, 'utf8')).toBe(expected);
     } });
-    expect(result).toEqual({ changed: true, canonicalProjectRoot, trustFilePath, previousRawText: raw, currentRawText: expected });
+    expect(result).toEqual({ platform: 'pi', changed: true, canonicalProjectRoot, trustFilePath, previousRawText: raw, currentRawText: expected });
     expect(await fs.readFile(trustFilePath, 'utf8')).toBe(expected);
-    expect(await inspectPiProjectTrust({ ...input, userSettings: { defaultProjectTrust: 'never' } }))
-      .toMatchObject({ state: 'trusted', savedDecision: true });
-    await fs.outputJson(path.join(input.agentRoot, 'settings.json'), { defaultProjectTrust: 'never' });
-    expect(await grantPiProjectTrust({ ...input, beforeRename: () => { throw new Error('unexpected rewrite'); } }))
-      .toEqual({ changed: false, canonicalProjectRoot, trustFilePath, previousRawText: expected, currentRawText: expected });
+    expect(await inspectHostProjectTrust({ ...input, piUserSettings: { defaultProjectTrust: 'never' } }))
+      .toMatchObject({ state: 'trusted', detail: { savedDecision: true } });
+    await fs.outputJson(path.join(input.hostConfigRoot, 'settings.json'), { defaultProjectTrust: 'never' });
+    expect(await grantHostProjectTrust({ ...input, beforeRename: () => { throw new Error('unexpected rewrite'); } }))
+      .toEqual({ platform: 'pi', changed: false, canonicalProjectRoot, trustFilePath, previousRawText: expected, currentRawText: expected });
   });
 
   it('rejects a stale snapshot and a denial arriving during atomic replacement without leaving temporary files', async () => {
     const input = fixture();
     const stale = { code: 'operationPlanStale', mutation: 'none' };
-    await expect(grantPiProjectTrust({ ...input, expectedRawText: '{}' })).rejects.toMatchObject(stale);
-    expect(await fs.pathExists(input.agentRoot)).toBe(false);
+    await expect(grantHostProjectTrust({ ...input, expectedRawText: '{}' })).rejects.toMatchObject(stale);
+    expect(await fs.pathExists(input.hostConfigRoot)).toBe(false);
     const denial = JSON.stringify({ [await fs.realpath(input.projectRoot)]: false });
-    await expect(grantPiProjectTrust({ ...input, expectedRawText: null,
+    await expect(grantHostProjectTrust({ ...input, expectedRawText: null,
       beforeRename: async () => fs.writeFile(input.trustFilePath, denial) }))
       .rejects.toMatchObject({ code: 'piProjectTrustDenied', mutation: 'none' });
     expect(await fs.readFile(input.trustFilePath, 'utf8')).toBe(denial);
-    expect(await fs.readdir(input.agentRoot)).toEqual(['trust.json']);
+    expect(await fs.readdir(input.hostConfigRoot)).toEqual(['trust.json']);
   });
 });

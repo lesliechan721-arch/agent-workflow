@@ -315,24 +315,22 @@ it.each(['ready', 'missing User copy', 'hidden hook after retirement', 'rule onl
           hooks: hook ? [{ event: '(plugin)', hookType: 'file', matcher: null, target: path.join(leaf.path, 'hooks/hooks.json'),
             source: { type: 'plugin', plugin_name: 'leaf', path: leaf.path } }] : [],
         });
+      } else if (args[0] === 'plugin' && args[1] === 'install') {
+        const source = args[2]!;
+        const { name } = await fs.readJson(path.join(source, '.grok-plugin/plugin.json')) as { name: string };
+        const location = path.join(host, 'installed-plugins', 'local-' + name);
+        await fs.copy(source, location);
+        registrations.set(name, { name, source, path: location });
+        stdout = '';
+      } else if (args[0] === 'plugin' && args[1] === 'enable') {
+        stdout = '';
       } else throw new Error('Unexpected Grok command ' + JSON.stringify(args));
       return { exitCode: 0, stderr: '', stdout };
     };
     const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner });
     const initial = await run('install', 'local/root', '--scope', 'project', '--context', 'project', '--yes');
     expect(initial.exitCode, initial.stdout).toBe(0);
-    for (const name of ['leaf', 'provider']) {
-      const awaiting = name === 'leaf' ? await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')
-        : await run('sync', 'local/provider', '--context', 'user', '--yes');
-      const diagnostic = awaiting.parseJsonStdout<CommandResult<LifecycleData>>().diagnostics.find((issue) =>
-        issue.code === 'grokNativeInstallRecovery' && issue.subject?.pluginId === 'local/' + name);
-      const source = diagnostic?.detail?.path;
-      if (typeof source !== 'string') throw new Error('Missing trust request for ' + name);
-      const location = path.join(host, 'installed-plugins', 'local-' + name);
-      await fs.copy(source, location);
-      registrations.set(name, { name, source, path: location });
-    }
-    const personal = await run('sync', 'local/provider', '--context', 'user', '--yes');
+    const personal = await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes');
     expect(personal.exitCode, personal.stdout).toBe(0);
     if (scenario === 'missing User copy') await fs.remove(registrations.get('leaf')!.path);
     const rule = path.join(cwd, '.grok/rules/aw-local-leaf-leaf-rule.md');
@@ -446,24 +444,21 @@ it.each(['visible', 'hidden'] as const)('verifies Grok Project visibility after 
         hooks: hook ? [{ event: '(plugin)', hookType: 'file', matcher: null, target: path.join(leaf.path, 'hooks/hooks.json'),
           source: { type: 'plugin', plugin_name: 'leaf', path: leaf.path } }] : [],
       });
+    } else if (args[0] === 'plugin' && args[1] === 'install') {
+      const source = args[2]!;
+      const { name } = await fs.readJson(path.join(source, '.grok-plugin/plugin.json')) as { name: string };
+      const location = path.join(host, 'installed-plugins', 'local-' + name);
+      await fs.copy(source, location);
+      registrations.set(name, { name, source, path: location });
+      stdout = '';
+    } else if (args[0] === 'plugin' && args[1] === 'enable') {
+      stdout = '';
     } else throw new Error('Unexpected Grok command ' + JSON.stringify(args));
     return { exitCode: 0, stderr: '', stdout };
   };
   const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner });
   expect((await run('install', 'local/root', 'local/provider', '--scope', 'project', '--context', 'project', '--yes')).exitCode).toBe(0);
-  for (const name of ['leaf', 'provider']) {
-    const awaiting = name === 'leaf'
-      ? await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')
-      : await run('sync', 'local/provider', '--context', 'user', '--yes');
-    const diagnostic = awaiting.parseJsonStdout<CommandResult<LifecycleData>>().diagnostics.find((issue) =>
-      issue.code === 'grokNativeInstallRecovery' && issue.subject?.pluginId === 'local/' + name);
-    const source = diagnostic?.detail?.path;
-    if (typeof source !== 'string') throw new Error('Missing trust request for ' + name);
-    const location = path.join(host, 'installed-plugins', 'local-' + name);
-    await fs.copy(source, location);
-    registrations.set(name, { name, source, path: location });
-  }
-  expect((await run('sync', 'local/provider', '--context', 'user', '--yes')).exitCode).toBe(0);
+  expect((await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')).exitCode).toBe(0);
 
   const moved = await run('remove', 'local/provider', '--scope', 'project', '--context', 'project', '--yes');
   const result = moved.parseJsonStdout<CommandResult<LifecycleData>>();
@@ -561,18 +556,21 @@ it('switches Grok Project->User with a rules-only transitive dependency', async 
       stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true, plugins, agents: [], mcpServers: [],
         skills: plugins.map(({ name, path: root }) => ({ name: name + '-skill', source: { type: 'plugin', plugin_name: name,
           path: path.join(root, 'skills', name + '-skill', 'SKILL.md') } })), hooks: [] });
+    } else if (args[0] === 'plugin' && args[1] === 'install') {
+      const source = args[2]!;
+      const { name } = await fs.readJson(path.join(source, '.grok-plugin/plugin.json')) as { name: string };
+      const location = path.join(host, 'installed-plugins', 'local-' + name);
+      await fs.copy(source, location);
+      registrations.set(name, { name, source, path: location });
+      stdout = '';
+    } else if (args[0] === 'plugin' && args[1] === 'enable') {
+      stdout = '';
     } else throw new Error('Unexpected Grok command ' + JSON.stringify(args));
     return { exitCode: 0, stderr: '', stdout };
   };
   const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner });
   expect((await run('install', 'local/root', 'local/provider', '--scope', 'project', '--context', 'project', '--yes')).exitCode).toBe(0);
-  const awaiting = await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes');
-  const source = awaiting.parseJsonStdout<CommandResult<LifecycleData>>().diagnostics.find((issue) =>
-    issue.code === 'grokNativeInstallRecovery' && issue.subject?.pluginId === 'local/provider')?.detail?.path as string;
-  const location = path.join(host, 'installed-plugins', 'local-provider');
-  await fs.copy(source, location);
-  registrations.set('provider', { name: 'provider', source, path: location });
-  expect((await run('sync', 'local/provider', '--context', 'user', '--yes')).exitCode).toBe(0);
+  expect((await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')).exitCode).toBe(0);
 
   const moved = await run('remove', 'local/provider', '--scope', 'project', '--context', 'project', '--yes');
   const result = moved.parseJsonStdout<CommandResult<LifecycleData>>();
@@ -609,22 +607,21 @@ it.each(['grok-untrusted', 'grok-hidden-hook'] as const)('protects retained unde
           path: path.join(root, 'skills', name + '-skill', 'SKILL.md') } })),
         hooks: hook ? [{ event: '(plugin)', hookType: 'file', matcher: null, target: path.join(leaf.path, 'hooks/hooks.json'),
           source: { type: 'plugin', plugin_name: 'leaf', path: leaf.path } }] : [] });
+    } else if (args[0] === 'plugin' && args[1] === 'install') {
+      const source = args[2]!;
+      const { name } = await fs.readJson(path.join(source, '.grok-plugin/plugin.json')) as { name: string };
+      const location = path.join(host, 'installed-plugins', 'local-' + name);
+      await fs.copy(source, location);
+      registrations.set(name, { name, source, path: location });
+      stdout = '';
+    } else if (args[0] === 'plugin' && args[1] === 'enable') {
+      stdout = '';
     } else throw new Error('Unexpected Grok command ' + JSON.stringify(args));
     return { exitCode: 0, stderr: '', stdout };
   };
   const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner });
   expect((await run('install', 'local/middle', 'local/provider', '--scope', 'project', '--context', 'project', '--yes')).exitCode).toBe(0);
-  for (const name of ['leaf', 'provider']) {
-    const awaiting = name === 'leaf'
-      ? await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')
-      : await run('sync', 'local/provider', '--context', 'user', '--yes');
-    const source = awaiting.parseJsonStdout<CommandResult<LifecycleData>>().diagnostics.find((issue) =>
-      issue.code === 'grokNativeInstallRecovery' && issue.subject?.pluginId === 'local/' + name)?.detail?.path as string;
-    const location = path.join(host, 'installed-plugins', 'local-' + name);
-    await fs.copy(source, location);
-    registrations.set(name, { name, source, path: location });
-  }
-  expect((await run('sync', 'local/provider', '--context', 'user', '--yes')).exitCode).toBe(0);
+  expect((await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')).exitCode).toBe(0);
   expect((await run('remove', 'local/middle', '--scope', 'project', '--only', 'requirements', '--yes')).exitCode).toBe(0);
   if (mode === 'grok-untrusted') projectTrusted = false;
 

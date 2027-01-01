@@ -11,7 +11,7 @@ import { hostConfigDiagnostic } from '../utils/inventory-recovery-diagnostic.js'
 import { getPhysicalKey } from './identity.js';
 import type { DeploymentLayout } from './layout.js';
 import { queryNativeDeployment } from './inspection-query.js';
-import { inspectPiProjectTrust, type PiProjectTrustWrite } from './pi-trust.js';
+import { inspectHostProjectTrust, recordHostProjectTrustEvidence, type HostProjectTrustWrite } from './host-trust.js';
 import { rethrowFatalError } from '../utils/codex-executable-discovery.js';
 import { readSkillOwnerMarker } from '../utils/ownership.js';
 import { resolveUserHome } from '../utils/state-paths.js';
@@ -64,10 +64,10 @@ const projectTrustEvidence = new WeakMap<DeploymentObservation, {
 
 /** Only the exact trust write from this batch may refresh consumer evidence. */
 export function piProjectTrustTransitionMatches(before: DeploymentObservation, after: DeploymentObservation,
-  expectedTrust: PiProjectTrustWrite): boolean {
+  expectedTrust: HostProjectTrustWrite): boolean {
   const previous = projectTrustEvidence.get(before);
   const current = projectTrustEvidence.get(after);
-  return before.piProjectTrust === 'required' && after.piProjectTrust === 'trusted'
+  return before.hostProjectTrust === 'required' && after.hostProjectTrust === 'trusted'
     && previous?.trustFilePath === expectedTrust.trustFilePath && current?.trustFilePath === expectedTrust.trustFilePath
     && previous.rawTrustFileText === expectedTrust.previousRawText && current.rawTrustFileText === expectedTrust.currentRawText
     && previous.nonTrustEvidenceDigest === current.nonTrustEvidenceDigest;
@@ -159,7 +159,7 @@ export async function inspectPiDeployment(ctx: ReadContext, binding: DeploymentB
   try { await inspectPiConfiguration(ctx, binding, layout, result, agentRoot, listed); }
   catch (error) {
     rethrowFatalError(error); ctx.signal?.throwIfAborted();
-    if (binding.scope.kind === 'project') result.piProjectTrust = 'unknown';
+    if (binding.scope.kind === 'project') result.hostProjectTrust = 'unknown';
     const issues = await Promise.all([
       hostConfigDiagnostic(ctx, 'pi', 'user', path.join(agentRoot, 'settings.json')),
       ...(binding.scope.kind === 'project' ? [hostConfigDiagnostic(ctx, 'pi', 'project', layout.activationPath)] : []),
@@ -369,9 +369,15 @@ async function inspectPiConfiguration(ctx: ReadContext, binding: DeploymentBindi
   result.configuration = { scope: binding.scope.kind, activation: installedSources.length ? 'enabled' : 'absent', reasonCodes: [] };
 
   let projectTrust: AgentConsumerObservation['trust'] = 'unknown';
-  const trust = projectRoot ? await inspectPiProjectTrust({ agentRoot, projectRoot, userSettings: user, platform: ctx.platform }) : undefined;
+  const trust = projectRoot
+    ? await inspectHostProjectTrust({ platform: 'pi', hostConfigRoot: agentRoot, projectRoot, piUserSettings: user, osPlatform: ctx.platform })
+    : undefined;
   if (trust) {
-    result.piProjectTrust = trust.state;
+    if (trust.detail?.defaultProjectTrust === undefined || trust.detail.savedDecision === undefined) {
+      throw new Error('piTrustStoreInvalid');
+    }
+    result.hostProjectTrust = trust.state;
+    recordHostProjectTrustEvidence(result, trust);
     projectTrust = trust.state === 'denied' ? 'blocked' : trust.state;
   }
   const candidates: AgentConsumerObservation[] = [];

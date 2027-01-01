@@ -1,4 +1,5 @@
 import { applyGrokProjectPluginActivation, applyGrokTrustedFolder } from '../../src/platforms/grok-permission-document.js';
+import { grantHostProjectTrust } from '../../src/platforms/host-trust.js';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { expect, it, vi } from 'vitest';
@@ -466,3 +467,65 @@ it.each([true, false])('rejects ambiguous Grok activation before changing enable
     .toThrow(expect.objectContaining({ code: 'configurationActivationConflict', mutation: 'none' }));
   expect(() => applyGrokProjectPluginActivation('[plugins]\ndisabled = [1]', 'aw', enabled)).toThrow();
 });
+
+it.each(['absent-config', 'manual-rules', 'decided-at-drift', 'explicit-denial', 'malformed-existing'] as const)(
+  'advances planned-grant Grok project reviewDigest safely under %s', async (scenario) => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const projectRoot = await fs.realpath(layout.fixtureCwd);
+    const host = path.join(layout.homeDir, 'grok-planned');
+    const ctx = { cwd: projectRoot, env: { ...env, GROK_HOME: host } };
+    const binding = grokBinding(host, 'reports', { kind: 'project', projectRoot });
+    const destination = (await getInvocationPolicyPath(ctx, binding))!;
+    const locator = permissionComponent(binding, destination, await getInvocationPolicyPhysicalKey(ctx, binding)).locator;
+    const permissions = [claim('allow', 'sample-report')];
+    const manual = '# manual comment\n[permission]\nrules = [{ action = "deny", tool = "bash", pattern = "manual-rule" }]\n';
+
+    if (scenario === 'manual-rules') await fs.outputFile(destination, manual);
+    if (scenario === 'malformed-existing') await fs.outputFile(destination, '[permission]\nrules = [\n');
+    if (scenario === 'explicit-denial') {
+      await fs.outputFile(path.join(host, 'trusted_folders.toml'),
+        `[folders.${JSON.stringify(projectRoot)}]\ntrusted = false\ndecided_at = 1700000000\n`);
+    }
+
+    if (scenario === 'explicit-denial') {
+      await expect(previewHostPermissions(ctx, binding, destination, permissions, { plannedGrant: true }))
+        .rejects.toMatchObject({ code: 'grokProjectAuthorizationDenied' });
+      return;
+    }
+    if (scenario === 'malformed-existing') {
+      await expect(previewHostPermissions(ctx, binding, destination, permissions, { plannedGrant: true }))
+        .rejects.toMatchObject({ code: 'permissionConfigurationConflict' });
+      return;
+    }
+
+    const preview = await previewHostPermissions(ctx, binding, destination, permissions, { plannedGrant: true });
+    expect(preview.effective).toEqual([{ action: 'shell', effect: 'allow', resource: 'sample-report' }]);
+    const grant = await grantHostProjectTrust({ platform: 'grok', hostConfigRoot: host, projectRoot, nowSeconds: () => 1740000100 });
+    expect(grant.decidedAtSeconds).toBe(1740000100);
+
+    if (scenario === 'decided-at-drift') {
+      // Simulate external decided_at change after trust grant before permission write.
+      await fs.writeFile(grant.trustFilePath, grant.currentRawText.replace('1740000100', '1740000999'));
+      await expect(updateHostPermissions(ctx, locator, { ...preview, kind: 'grok-permissions', permissions },
+        undefined, undefined, undefined, undefined, undefined,
+        { canonicalProjectRoot: grant.canonicalProjectRoot, decidedAtSeconds: grant.decidedAtSeconds! }))
+        .rejects.toMatchObject({ code: 'permissionConfigurationConflict' });
+      return;
+    }
+
+    // Without grantedGrokTrust proof, a planned-grant digest cannot commit.
+    await expect(updateHostPermissions(ctx, locator, { ...preview, kind: 'grok-permissions', permissions }))
+      .rejects.toMatchObject({ code: 'permissionConfigurationConflict' });
+
+    expect(await updateHostPermissions(ctx, locator, { ...preview, kind: 'grok-permissions', permissions },
+      undefined, undefined, undefined, undefined, undefined,
+      { canonicalProjectRoot: grant.canonicalProjectRoot, decidedAtSeconds: grant.decidedAtSeconds! })).toBe(true);
+    const written = await fs.readFile(destination, 'utf8');
+    expect(nativeRules(written)).toEqual({
+      rules: [
+        ...(scenario === 'manual-rules' ? [native('deny', 'manual-rule')] : []),
+        native('allow', 'sample-report'),
+      ],
+    });
+    if (scenario === 'manual-rules') expect(written).toContain('# manual comment');
+  });
