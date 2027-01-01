@@ -140,7 +140,8 @@ describe('Pi project trust', () => {
     expect(await fs.pathExists(input.agentRoot)).toBe(false);
     const denial = JSON.stringify({ [await fs.realpath(input.projectRoot)]: false });
     await expect(grantPiProjectTrust({ ...input, expectedRawText: null,
-      beforeRename: async () => fs.writeFile(input.trustFilePath, denial) })).rejects.toMatchObject(stale);
+      beforeRename: async () => fs.writeFile(input.trustFilePath, denial) }))
+      .rejects.toMatchObject({ code: 'piProjectTrustDenied', mutation: 'none' });
     expect(await fs.readFile(input.trustFilePath, 'utf8')).toBe(denial);
     expect(await fs.readdir(input.agentRoot)).toEqual(['trust.json']);
   });

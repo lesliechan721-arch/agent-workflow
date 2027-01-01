@@ -1,3 +1,4 @@
+import { applyGrokProjectPluginActivation, applyGrokTrustedFolder } from '../../src/platforms/grok-permission-document.js';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { expect, it, vi } from 'vitest';
@@ -425,4 +426,43 @@ it('retains safe positions for invalid Grok TOML', () => {
   expect(() => parseGrokPermissionDocument('\naw[plugins."private-value"]')).toThrow(expect.objectContaining({
     line: 2, column: 3, reasonCode: 'hostConfigSyntaxInvalid', message: expect.not.stringContaining('private-value'),
   }));
+});
+
+it('adds a Grok decision once, preserving foreign decisions and refusing a denial', () => {
+  const source = '# keep\r\n[folders."/other"]\r\ntrusted = false # reason\r\n';
+  const result = applyGrokTrustedFolder(source, '/project', 1234);
+  expect(result.content.startsWith(source)).toBe(true);
+  expect(getStaticTOMLValue(parseTOML(result.content)).folders).toEqual({
+    '/other': { trusted: false }, '/project': { trusted: true, decided_at: 1234 },
+  });
+  expect(applyGrokTrustedFolder(result.content, '/project', 555)).toEqual({ ...result, changed: false });
+  expect(() => applyGrokTrustedFolder(source, '/other', 1234))
+    .toThrow(expect.objectContaining({ code: 'grokProjectAuthorizationDenied', mutation: 'none' }));
+  expect(() => applyGrokTrustedFolder(null, '/project', 0.5)).toThrow();
+});
+
+it.each([
+  ['', [], {}], ['[plugins]\n', [], {}],
+  ['plugins = { disabled = ["aw"] }\n', [], { disabled: [] }],
+  ['plugins.disabled = ["aw"]\n', [], { disabled: [] }],
+  ['[plugins]\nenabled = ["foreign", # old\n]\ndisabled = [ "aw", # keep\n "other" ]\n',
+    ['foreign'], { disabled: ['other'] }],
+] as const)('moves only the selected Grok plugin and retains all comments in %j', (raw, foreign, retained) => {
+  const source = raw + '[unrelated]\nx = 1 # preserved\n';
+  const read = (content: string) => getStaticTOMLValue(parseTOML(content)).plugins;
+  const activated = applyGrokProjectPluginActivation(source, 'aw', true);
+  expect(activated.changed).toBe(true);
+  expect(read(activated.content)).toEqual({ ...retained, enabled: [...foreign, 'aw'] });
+  expect(applyGrokProjectPluginActivation(activated.content, 'aw', true)).toEqual({ ...activated, changed: false });
+  const removed = applyGrokProjectPluginActivation(activated.content, 'aw', false);
+  expect(read(removed.content)).toEqual({ ...retained, enabled: foreign });
+  expect(removed.content).toContain('[unrelated]\nx = 1 # preserved\n');
+  expect(removed.content.match(/#.*/gu)).toEqual(source.match(/#.*/gu));
+  expect(applyGrokProjectPluginActivation(source, 'aw', false)).toEqual({ content: source, changed: false });
+});
+
+it.each([true, false])('rejects ambiguous Grok activation before changing enabled=%s', (enabled) => {
+  expect(() => applyGrokProjectPluginActivation('[plugins]\nenabled=["aw"]\ndisabled=["aw"]', 'aw', enabled))
+    .toThrow(expect.objectContaining({ code: 'configurationActivationConflict', mutation: 'none' }));
+  expect(() => applyGrokProjectPluginActivation('[plugins]\ndisabled = [1]', 'aw', enabled)).toThrow();
 });

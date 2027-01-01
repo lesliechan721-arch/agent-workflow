@@ -417,13 +417,36 @@ export async function withConfigFileMutation<T>(options: {
   return options.action();
 }
 
-export async function atomicReplaceConfigFile(options: {
+export function assertHostConfigSize(bytes: number): void {
+  if (bytes > 1024 * 1024) throw new Error('Host configuration exceeds the 1 MiB limit.');
+}
+
+/** Keep the BOM and distinguish an absent file from an empty one for byte-exact comparisons. */
+export async function readHostConfigText(filePath: string): Promise<string | null> {
+  await assertSafeFileMutationPath({ filePath, allowedRoot: path.dirname(filePath), label: 'Host configuration' });
+  const stat = await lstatIfExists(filePath);
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error('Host configuration must be a regular file.');
+  assertHostConfigSize(stat.size);
+  const bytes = await nodeFs.readFile(filePath);
+  assertHostConfigSize(bytes.length);
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch {
+    throw Object.assign(new Error('Check the host configuration file encoding. UTF-8 is required.'),
+      { reasonCode: 'hostConfigEncodingInvalid' });
+  }
+}
+
+export interface AtomicReplaceConfigFileOptions {
   filePath: string;
   allowedRoot: string;
   content: string;
   mode?: number;
   flush?: boolean;
-}): Promise<void> {
+  beforeRename?: (targetPath: string, temporaryPath: string) => Promise<void> | void;
+}
+
+export async function atomicReplaceConfigFile(options: AtomicReplaceConfigFileOptions): Promise<void> {
   await atomicReplaceSafeFile({
     ...options,
     label: 'Config path',
@@ -433,6 +456,7 @@ export async function atomicReplaceConfigFile(options: {
         const handle = await nodeFs.open(temporary, 'r+');
         try { await handle.sync(); } finally { await handle.close(); }
       }
+      await options.beforeRename?.(target, temporary);
       await atomicConfigBeforeRenameHookForTests?.(target, temporary);
     },
     afterRename: async (targetPath) => {

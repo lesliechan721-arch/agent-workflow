@@ -2,10 +2,13 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 import type { AST } from 'toml-eslint-parser';
-import { decodeHostConfig, parseHostToml } from '../platforms/host-config-slots.js';
+import { hostConfigError, parseHostToml } from '../platforms/host-config-slots.js';
 
 import {
+  assertHostConfigSize,
   atomicReplaceConfigFile,
+  readHostConfigText,
+  type AtomicReplaceConfigFileOptions,
   withConfigFileMutation,
 } from './plugin-config.js';
 
@@ -131,6 +134,7 @@ export interface CodexConfigSnapshot {
 }
 
 export interface CodexConfigTransaction {
+  upsertProjectTrust?: Record<string, 'trusted'>;
   upsertPluginActivations?: Record<string, boolean>;
   removePluginActivations?: string[];
   /** Confirmed retirement removes the entire exact plugin table. */
@@ -159,7 +163,8 @@ function detectNewline(content: string): string {
 }
 
 export function parseTomlDocument(content: string): CodexTomlDocument {
-  const ast = parseHostToml(content, 'Unable to parse Codex config TOML. Check the file syntax.');
+  // Preserve offsets into the original text, including an optional UTF-8 BOM.
+  const ast = parseHostToml(content.replace(/^\uFEFF/u, ' '), 'Unable to parse Codex config TOML. Check the file syntax.');
   return { content, ast, topLevel: ast.body[0], newline: detectNewline(content) };
 }
 
@@ -645,18 +650,11 @@ function upsertSectionEntries(
   }
 
   if (missingEntries.size > 0) {
-    const text = [
-      '',
-      ...[...missingEntries.entries()].map(
-        ([key, value]) => `${key} = ${renderTomlLiteral(value, document.newline)}`,
-      ),
-    ].join(document.newline);
-
-    patches.push({
-      start: table.range[1],
-      end: table.range[1],
-      text,
-    });
+    // The AST ends before a trailing line comment. Insert after that line.
+    const offset = lineEndExclusive(content, table.range[1]);
+    const lines = [...missingEntries].map(([key, value]) => `${key} = ${renderTomlLiteral(value, document.newline)}`);
+    const prefix = content[offset - 1] === '\n' ? '' : document.newline;
+    patches.push({ start: offset, end: offset, text: prefix + lines.join(document.newline) + document.newline });
   }
 
   return patches.length > 0 ? applyPatches(document.content, patches) : ensureTerminalNewline(content);
@@ -1447,18 +1445,10 @@ export function removeManagedDeveloperInstructions(
   return applyPatches(document.content, [{ start, end, text: '' }]);
 }
 
-async function readCodexText(configPath: string): Promise<string | null> {
-  try { return decodeHostConfig(await fs.readFile(configPath)); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
-}
-
 export async function readCodexConfigFile(
   configPath: string,
 ): Promise<{ content: string; snapshot: CodexConfigSnapshot }> {
-  const content = await readCodexText(configPath) ?? '';
+  const content = await readHostConfigText(configPath) ?? '';
   return {
     content,
     snapshot: parseCodexConfig(content),
@@ -1472,11 +1462,61 @@ export async function readRenderedCodexMcpServersFile(
   return parseRenderedCodexMcpFileContent(content, mcpPath);
 }
 
+function stale(): never {
+  throw Object.assign(new Error('Codex configuration changed. Review the current file and retry.'),
+    { code: 'operationPlanStale', mutation: 'none' });
+}
+
+function invalidProject(): never {
+  throw Object.assign(hostConfigError(new Error('Check the Codex projects table and trust_level values.'),
+    'hostConfigSchemaInvalid'), { code: 'hostConfigInvalid', mutation: 'none' });
+}
+
+/** Only standard project tables can be extended by the section editor. Never infer absence from an unsupported shape. */
+export function readCodexProjectTrust(content: string, projectRoot: string,
+  osPlatform: NodeJS.Platform = process.platform): 'trusted' | 'untrusted' | undefined {
+  let decision: 'trusted' | 'untrusted' | undefined;
+  for (const entry of parseTomlDocument(content).topLevel.body) {
+    const [group, root, field] = keySegments(entry.key);
+    if (group !== 'projects') continue;
+    if (entry.type !== 'TOMLTable' || entry.kind !== 'standard') invalidProject();
+    if (root === undefined) {
+      if (entry.body.length) invalidProject();
+      continue;
+    }
+    if (field === 'trust_level') invalidProject();
+    if (field !== undefined) continue;
+    for (const item of entry.body) {
+      const segments = keySegments(item.key);
+      if (segments[0] !== 'trust_level') continue;
+      const value = readScalarValue(item.value);
+      if (segments.length !== 1 || (value !== 'trusted' && value !== 'untrusted')) invalidProject();
+      if (root === projectRoot || (osPlatform === 'win32' && path.win32.relative(root, projectRoot) === '')) {
+        if (decision !== 'untrusted') decision = value;
+      }
+    }
+  }
+  return decision;
+}
+
+function checkProjectTrust(content: string, projectRoot: string, osPlatform?: NodeJS.Platform): 'trusted' | undefined {
+  const trust = readCodexProjectTrust(content, projectRoot, osPlatform);
+  if (trust === 'untrusted') {
+    throw Object.assign(new Error('Project trust was denied. Review the project in Codex before retrying.'),
+      { code: 'codexProjectTrustDenied', mutation: 'none' });
+  }
+  return trust;
+}
+
 export function applyCodexConfigTransaction(
   content: string,
   transaction: CodexConfigTransaction,
 ): string {
   let next = content;
+
+  for (const root of Object.keys(transaction.upsertProjectTrust ?? {})) {
+    if (!checkProjectTrust(next, root)) next = upsertSectionEntries(next, 'projects', root, [['trust_level', 'trusted']]);
+  }
 
   for (const pluginId of [...new Set(transaction.removePluginEntries ?? [])]) {
     next = removeSection(next, 'plugins', pluginId);
@@ -1523,14 +1563,36 @@ export function applyCodexConfigTransaction(
   return next;
 }
 
-async function replaceCodexConfigFile(
-  configPath: string,
-  content: string,
-): Promise<void> {
+interface CodexWriteOptions {
+  expectedRawText?: string | null;
+  guardProjectRoot?: string;
+  osPlatform?: NodeJS.Platform;
+  beforeRename?: AtomicReplaceConfigFileOptions['beforeRename'];
+}
+
+function assertCodexBaseline(current: string | null, expected: string | null | undefined, options: CodexWriteOptions): void {
+  const changed = expected !== undefined && current !== expected;
+  if (options.guardProjectRoot) {
+    // A new refusal is more specific than drift. A malformed replacement is still a stale plan.
+    try { checkProjectTrust(current ?? '', options.guardProjectRoot, options.osPlatform); }
+    catch (error) {
+      if (changed && error instanceof Error && 'reasonCode' in error) stale();
+      throw error;
+    }
+  }
+  if (changed) stale();
+}
+
+async function replaceCodexConfigFile(configPath: string, baseline: string | null, content: string,
+  options: CodexWriteOptions = {}): Promise<void> {
+  assertHostConfigSize(Buffer.byteLength(content));
   await atomicReplaceConfigFile({
-    filePath: configPath,
-    allowedRoot: path.dirname(configPath),
-    content,
+    filePath: configPath, allowedRoot: path.dirname(configPath), content,
+    beforeRename: async (file, temporary) => {
+      await options.beforeRename?.(file, temporary);
+      const current = await readHostConfigText(file).catch(stale);
+      assertCodexBaseline(current, baseline, options);
+    },
   });
 }
 
@@ -1542,10 +1604,11 @@ async function updateCodexConfigFile(
     filePath: configPath,
     allowedRoot: path.dirname(configPath),
     action: async () => {
-      const current = await readCodexText(configPath) ?? '';
-      const next = update(current);
-      await replaceCodexConfigFile(configPath, next);
-      return parseCodexConfig(next);
+      const current = await readHostConfigText(configPath);
+      const next = update(current ?? '');
+      const snapshot = parseCodexConfig(next);
+      await replaceCodexConfigFile(configPath, current, next);
+      return snapshot;
     },
   });
 }
@@ -1553,29 +1616,10 @@ async function updateCodexConfigFile(
 export async function applyCodexConfigTransactionFile(
   configPath: string,
   transaction: CodexConfigTransaction,
+  options?: CodexWriteOptions,
 ): Promise<CodexConfigTransactionResult> {
-  return withConfigFileMutation({
-    filePath: configPath,
-    allowedRoot: path.dirname(configPath),
-    action: async () => {
-      const baselineContent = await readCodexText(configPath);
-      const baselineText = baselineContent ?? '';
-      const nextContent = applyCodexConfigTransaction(baselineText, transaction);
-      const baselineWithTerminalNewline = ensureTerminalNewline(baselineText);
-      const wrote = nextContent !== baselineWithTerminalNewline;
-
-      if (wrote) {
-        await replaceCodexConfigFile(configPath, nextContent);
-      }
-
-      return {
-        baselineContent,
-        content: nextContent,
-        snapshot: parseCodexConfig(nextContent),
-        wrote,
-      };
-    },
-  });
+  const { applied: _applied, ...result } = await applyConditionalCodexConfigTransactionFile(configPath, () => transaction, options);
+  return result;
 }
 
 export async function applyConditionalCodexConfigTransactionFile(
@@ -1584,35 +1628,22 @@ export async function applyConditionalCodexConfigTransactionFile(
     snapshot: CodexConfigSnapshot,
     content: string,
   ) => CodexConfigTransaction | null | Promise<CodexConfigTransaction | null>,
+  options: CodexWriteOptions = {},
 ): Promise<ConditionalCodexConfigTransactionResult> {
   return withConfigFileMutation({
     filePath: configPath,
     allowedRoot: path.dirname(configPath),
     action: async () => {
-      const baselineContent = await readCodexText(configPath);
+      const baselineContent = await readHostConfigText(configPath);
       const baselineText = baselineContent ?? '';
+      assertCodexBaseline(baselineContent, options.expectedRawText, options);
       const baselineSnapshot = parseCodexConfig(baselineText);
       const transaction = await resolveTransaction(baselineSnapshot, baselineText);
-      if (!transaction) {
-        return {
-          baselineContent,
-          content: baselineText,
-          snapshot: baselineSnapshot,
-          wrote: false,
-          applied: false,
-        };
-      }
-
-      const nextContent = applyCodexConfigTransaction(baselineText, transaction);
-      const wrote = nextContent !== ensureTerminalNewline(baselineText);
-      if (wrote) await replaceCodexConfigFile(configPath, nextContent);
-      return {
-        baselineContent,
-        content: nextContent,
-        snapshot: parseCodexConfig(nextContent),
-        wrote,
-        applied: true,
-      };
+      const next = transaction ? applyCodexConfigTransaction(baselineText, transaction) : baselineText;
+      const wrote = next !== baselineText && next !== ensureTerminalNewline(baselineText);
+      const snapshot = wrote ? parseCodexConfig(next) : baselineSnapshot;
+      if (wrote) await replaceCodexConfigFile(configPath, baselineContent, next, options);
+      return { baselineContent, content: wrote ? next : baselineText, snapshot, wrote, applied: transaction !== null };
     },
   });
 }

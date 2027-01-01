@@ -1,3 +1,4 @@
+import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { fileURLToPath } from 'node:url';
 
 import fs from 'fs-extra';
@@ -7,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   applyCodexConfigTransactionFile,
+  applyConditionalCodexConfigTransactionFile,
   composeManagedDeveloperInstructionsBlock,
   parseRenderedCodexMcpFileContent,
   getAwManagedSentinelPrefix,
@@ -447,4 +449,51 @@ it('reports safe TOML coordinates and refuses to rewrite invalid UTF-8', async (
   await fs.writeFile(file, bytes);
   await expect(applyCodexConfigTransactionFile(file, {})).rejects.toMatchObject({ reasonCode: 'hostConfigEncodingInvalid' });
   expect(await fs.readFile(file)).toEqual(bytes);
+});
+
+describe('Codex project trust transactions', () => {
+  const config = () => path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, 'config.toml');
+  const trust = { upsertProjectTrust: { '/proj': 'trusted' } } as const;
+  it('inserts a decision without changing existing project comments or sections', async () => {
+    const file = config();
+    const source = '[projects."/proj"]\r\nname = "mine" # preserve\r\n[other]\r\nkey = 1\r\n';
+    await fs.writeFile(file, source);
+    const result = await applyCodexConfigTransactionFile(file, trust);
+    expect(result.snapshot.projects['/proj']?.trustLevel).toBe('trusted');
+    expect(await fs.readFile(file, 'utf8')).toBe(source.replace('[other]', 'trust_level = "trusted"\r\n[other]'));
+    expect((await applyCodexConfigTransactionFile(file, trust)).wrote).toBe(false);
+  });
+
+  it.each(['"untrusted"', '"maybe"', 'false', '1'])('never overwrites trust_level = %s', async (value) => {
+    const raw = `[projects."/proj"]\ntrust_level = ${value}`;
+    await fs.writeFile(config(), raw);
+    await expect(applyCodexConfigTransactionFile(config(), trust)).rejects.toMatchObject({
+      code: value === '"untrusted"' ? 'codexProjectTrustDenied' : 'hostConfigInvalid', mutation: 'none',
+    });
+    expect(await fs.readFile(config(), 'utf8')).toBe(raw);
+  });
+
+  it.each(['direct', 'conditional'])('guards %s activation against concurrent refusal and byte-only drift', async (kind) => {
+    const file = config();
+    const baseline = '[projects."/proj"]\ntrust_level = "trusted"\n';
+    const transaction = { upsertPluginActivations: { 'foo@aw': true } };
+    for (const external of [baseline.replace('"trusted"', '"untrusted"'), '\uFEFF' + baseline]) {
+      await fs.writeFile(file, baseline);
+      const options = { beforeRename: () => fs.writeFile(file, external) };
+      await expect(kind === 'direct' ? applyCodexConfigTransactionFile(file, transaction, options)
+        : applyConditionalCodexConfigTransactionFile(file, () => transaction, options))
+        .rejects.toMatchObject({ code: 'operationPlanStale', mutation: 'none' });
+      expect(await fs.readFile(file, 'utf8')).toBe(external);
+    }
+  });
+
+  it('refuses activation when the latest post-command baseline already denies the project', async () => {
+    const file = config();
+    await applyCodexConfigTransactionFile(file, trust);
+    const external = '[projects."/proj"]\ntrust_level = "untrusted"\n';
+    await fs.writeFile(file, external);
+    await expect(applyConditionalCodexConfigTransactionFile(file, () => ({ upsertPluginActivations: { 'foo@aw': true } }),
+      { guardProjectRoot: '/proj' })).rejects.toMatchObject({ code: 'codexProjectTrustDenied', mutation: 'none' });
+    expect(await fs.readFile(file, 'utf8')).toBe(external);
+  });
 });
