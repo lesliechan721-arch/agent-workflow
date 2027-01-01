@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { atomicJson, atomicJsonFiles, atomicFiles, readJson, safePath } from './files.mjs';
+import { atomicJson, atomicJsonFiles, atomicFiles, readJson, safePath, unlinkFile } from './files.mjs';
 import { fail, RuntimeError, LIMITS, STATES, TURN_STATUSES, runId, validateInitialization, validateDiagnostics, absolutePath, identifier,
   epochMs, label, fields, text, code, validateBinding, validateRecovery, redact } from './contracts.mjs';
 import { currentUserIdentity, protectPrivatePath, protectPrivatePaths, verifyPrivatePath, verifyPrivatePaths, assertNoReparseTree } from './platform.mjs';
@@ -420,7 +420,7 @@ export async function readRecord(run, part, name) {
 export async function saveGap(run, name, input, status, code, message) {
   const gap = { id: input.id, text: input.text, status, code, ...(message ? { message } : {}) };
   await atomicJson(path.join(run.directory, 'gaps', name), gap);
-  await fs.unlink(path.join(run.directory, 'outbox', name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+  await unlinkFile(path.join(run.directory, 'outbox', name));
   return gap;
 }
 

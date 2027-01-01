@@ -777,6 +777,7 @@ if (process.argv[3] === 'show') {
   assert.equal(midTurnObserved.followUp, 'Second MCP reply.');
   const noWake = await f.command(['wait', '--run', started.run, '--wait-ms', '0'], { env });
   assert.equal(field(noWake.stdout, 'status'), 'timeout');
+  assert.equal(field(noWake.stdout, 'state'), 'running');
   assert.equal(field(noWake.stdout, 'awaiting_parent'), undefined);
   // Send a second parent message while Turn 1 is still active (no receive_parent waiting).
   // Worker must hold it until the adapter emits idle!

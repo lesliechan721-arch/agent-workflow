@@ -1,6 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'fs-extra';
+import { parse as parseJsonc } from 'jsonc-parser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { preparePlatformLifecycle, executePlatformLifecycle } from '../../src/platforms/lifecycle.js';
@@ -1303,7 +1304,7 @@ describe('platform inspection and native activation', () => {
     expect(outcome).toMatchObject({ changed: true, mutation: 'confirmed' });
     const raw = await fs.readFile(configPath, 'utf8');
     expect(raw).toContain('// keep user comment');
-    expect(raw).toContain(await fs.realpath(projectRoot));
+    expect(parseJsonc(raw)).toMatchObject({ trusted_folders: [await fs.realpath(projectRoot)] });
 
     const blocked = preparePlatformLifecycle({
       ...input,

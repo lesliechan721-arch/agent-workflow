@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'fs-extra';
+import { parse as parseJsonc } from 'jsonc-parser';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { describe, expect, it } from 'vitest';
 
@@ -279,7 +280,7 @@ describe('unified host project auto-trust dispatch', () => {
     expect(applied.status, JSON.stringify(applied.diagnostics)).toBe('success');
     const afterConfig = await fs.readFile(configPath, 'utf8');
     expect(afterConfig).toContain('// keep personal comment');
-    expect(afterConfig).toContain(cwd);
+    expect(parseJsonc(afterConfig)).toMatchObject({ trusted_folders: [cwd] });
 
     // Duplicate trusted_folders must fail closed without rewriting config.json.
     const duplicate = '{\n  "trusted_folders": [],\n  "trusted_folders": []\n}\n';

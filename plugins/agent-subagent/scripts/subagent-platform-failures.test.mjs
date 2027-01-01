@@ -762,6 +762,58 @@ test('atomic JSON replacement bounds Windows retries and preserves permanent fai
   }
 });
 
+// Test Value Gate: transient Windows sharing denials when removing delivered
+// outbox records or temp files must retry boundedly and treat ENOENT as already
+// removed, while permanent/non-Windows failures fail without blind retries.
+test('unlinkFile recovers from transient Windows sharing failures and ignores ENOENT', async (t) => {
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-unlink-retry-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  windowsHostFixture(t, async () => ({ result: true }));
+  const { unlinkFile } = await import('../commands/scripts/runtime/files.mjs');
+  const unlink = fs.unlink;
+  t.after(() => { fs.unlink = unlink; });
+  for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+    const target = path.join(directory, `record-${code}.json`);
+    await fs.writeFile(target, '{"ok":true}\n');
+    let conflicts = 0;
+    fs.unlink = async (filePath) => {
+      assert.equal(filePath, target);
+      if (++conflicts <= 2) throw Object.assign(new Error('File is occupied.'), { code, syscall: 'unlink', path: filePath });
+      return unlink(filePath);
+    };
+    await unlinkFile(target);
+    assert.equal(conflicts, 3);
+    await assert.rejects(fs.lstat(target), { code: 'ENOENT' });
+  }
+  fs.unlink = unlink;
+  await unlinkFile(path.join(directory, 'already-missing.json'));
+});
+
+test('unlinkFile bounds Windows retries and does not retry permanent or POSIX errors', async (t) => {
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-unlink-failure-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const { unlinkFile } = await import('../commands/scripts/runtime/files.mjs');
+  const unlink = fs.unlink;
+  t.after(() => { fs.unlink = unlink; });
+  if (!hostIsWindows) {
+    const posixTarget = path.join(directory, 'posix.json');
+    const posixError = Object.assign(new Error('Denied.'), { code: 'EPERM', syscall: 'unlink', path: posixTarget });
+    let posixAttempts = 0;
+    fs.unlink = async () => { posixAttempts++; throw posixError; };
+    await assert.rejects(unlinkFile(posixTarget), (actual) => actual === posixError);
+    assert.equal(posixAttempts, 1);
+  }
+  windowsHostFixture(t, async () => ({ result: true }));
+  for (const code of ['EPERM', 'EISDIR', 'EINVAL']) {
+    const target = path.join(directory, `fail-${code}.json`);
+    const error = Object.assign(new Error('Cannot unlink.'), { code, syscall: 'unlink', path: target });
+    let attempts = 0;
+    fs.unlink = async () => { attempts++; throw error; };
+    await assert.rejects(unlinkFile(target), (actual) => actual === error);
+    assert.equal(attempts, code === 'EPERM' ? 6 : 1);
+  }
+});
+
 // Test Value Gate: file diagnostics identify an operation and runtime resource
 // without publishing host paths, arbitrary filenames, messages, or stacks.
 test('file failure diagnostics expose only allowlisted operations and resource categories', async () => {
