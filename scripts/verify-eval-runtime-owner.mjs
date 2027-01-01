@@ -65,6 +65,7 @@ const EXPECTED_AW_SKILL_EVAL_RUNNER_CAPABILITIES = [
   'aw.skill-eval.v8',
   'aw.skill-eval.v9',
   'aw.skill-eval.v10',
+  'aw.skill-eval.v11',
 ]
 const EXPECTED_AW_SKILL_EVAL_CLI_CAPABILITIES = [
   'aw.skill-eval.v4',

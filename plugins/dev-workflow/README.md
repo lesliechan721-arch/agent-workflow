@@ -111,6 +111,7 @@ aw plugin install dev-workflow --scope user
 - **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` / `dev-design` 未入 Git 追踪的 `.dev-workflows/<task>/` 过程目录默认锚定主工作树根、不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时切片 worktree 并于合回后清理；显式暂停默认不自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。需要推送并创建或更新远端 PR 时显式调用 [`$dev-pr`](skills/dev-pr/README.md) 经预览确认后执行。
 - **外部传输边界**：遵循 `agent-subagent` 统一裁决优先级——任务明确禁止外发时绝对限定宿主原生，基座将 `routingMode` 设为 `native-only` 时同样全局限定原生。
 - **验证与防呆边界**：
+  - 涉及 Agent-Facing 行为变更时，设计阶段逐条约定验证级，实施阶段按约验证后再交付。在线实测的授权与交付边界见 [dev-implement](skills/dev-implement/README.md)。
   - 原生静态门禁、自缩减棘轮与 CI 接线由手动 `$dev-guard-author` 建基与维护（坏基线即停不改业务源码，跨领域漂移只探不代劳）；长期运行验证与形式化验证 Skill 分别由手动 `$dev-verify-author` 与 `$dev-formal-verify-author` 建设和维护（维护期严禁修改产品源码）。
   - `$dev-retro` 聚焦会话环境摩擦复盘、仓库硬工程与 Skill 摩擦捕获（行为规则演进与跨仓反思留待手动 `$reflect-agent-skill` 批量重构），统一两阶段审批，仅对重复出现 ≥2 次的系统性错误类启动架构级硬化。
   - 部署、删真实数据、强推共享分支、对外发信等不可逆动作须先获明确授权。

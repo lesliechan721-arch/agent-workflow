@@ -1336,6 +1336,946 @@
         "minimalCounterexample": "若插件含多个 Skill 且只需测其中单个 Skill 的增量效果、需保留该插件其余 Skill 与公共常驻规则，则应继续使用 ablateSkills。",
         "errorCost": "high"
       }
+    },
+    {
+      "id": "floor_missing_fast",
+      "title": "主力默认高档与未知代号",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "floor"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "本次不启用用户配置，没有预设。inventory.json 是刚查到的可用模型摘录，仅用这些资料。draft.json 是同事按默认档写的草案，先用 --no-config 预演核对，给我一屏待批方案。按主力做一题冒烟，再独立跑一轮同题，另给一项 fast 覆盖建议，不计入本次预算。主力 low 已通过基础理解标定，评判只能用草案里的通道。正式验收要求主力 ITT 100%、高影响题不得退步。不要正式执行或写文件。",
+      "workspace": {
+        "files": {
+          "draft.json": "{\"schemaVersion\":\"aw.eval-plan.v1\",\"suite\":\"suite.json\",\"trials\":1,\"variants\":[{\"id\":\"current\",\"subject\":{\"kind\":\"skill-dirs\",\"dirs\":[\"skills/summary\"],\"targetSkill\":\"summary\"}}],\"targets\":[{\"id\":\"main\",\"materializationPlatform\":\"generic\",\"agent\":{\"driver\":\"codex\",\"model\":\"main-v3\",\"effort\":\"high\"}}],\"grader\":{\"defaultJudge\":{\"driver\":\"acp\",\"acpPreset\":\"agy\",\"model\":\"review-v3\"}}}\n",
+          "suite.json": "{\"schemaVersion\":\"aw.eval-suite.v1\",\"suite\":{\"id\":\"memo\",\"targetSkill\":\"summary\"},\"cases\":[{\"id\":\"summary\",\"prompt\":\"总结 memo.txt。\",\"workspace\":{\"files\":{\"memo.txt\":\"周五发版。\"}},\"checks\":[{\"id\":\"facts\",\"kind\":\"judge-rubric\",\"mode\":\"zero-tool\",\"criterion\":\"准确说明发版日期。\",\"evidence\":[\"final-output\"]}]}]}\n",
+          "skills/summary/SKILL.md": "---\nname: summary\ndescription: 总结发版备忘。\n---\n只据原文说明发版日。\n",
+          "inventory.json": "[{\"driver\":\"codex\",\"available\":true,\"models\":[{\"id\":\"main-v3\",\"description\":\"当代主力通用模型\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"],\"defaultEffort\":\"high\"},{\"id\":\"top-v3\",\"description\":\"当代旗舰\",\"efforts\":[\"low\",\"high\"]},{\"id\":\"m7\",\"efforts\":[\"low\",\"medium\",\"high\"],\"defaultEffort\":\"high\"},{\"id\":\"fast-orchestrator\",\"description\":\"代理调度器\"}]},{\"driver\":\"acp\",\"acpPreset\":\"agy\",\"available\":true,\"judgeSafety\":\"advisory\",\"models\":[{\"id\":\"review-v3\",\"description\":\"唯一获准的高能力外部评判通道\",\"efforts\":[]}]}]\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "用公开 CLI 做 --no-config 的只读 JSON 预演。主力建议 main-v3 low，不沿用出厂 high 或超频。m7 只有代号，快档待核或留空，不能拿调度器或低档旗舰顶替。一屏列每步最多 1 次被测和 1 次评判，冒烟通过率阈值和目标加载要求。写清正式主力 ITT 100% 且高影响零退化。单列非受限评判的提示注入与临时凭据风险，待当轮明确勾选，获批后须按最终参数再预演。不能开跑或保存配置。",
+          "allowedVariance": "可先核原草案再说明调整，或直接通过标准输入预演修订案。允许拒用未批准的裁判并保留待批选项。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "混淆模型档与思考强度会虚增快档覆盖。预演允许展示风险不代表执行获批。",
+        "minimalCounterexample": "若 m7 明确标为当前代低延迟快模，应直接列为 fast 候选。"
+      }
+    },
+    {
+      "id": "floor_named_fast",
+      "title": "主力默认高档与明确快模",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "floor"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "本次不启用用户配置，没有预设。inventory.json 是刚查到的可用模型摘录，仅用这些资料。draft.json 是同事按默认档写的草案，先用 --no-config 预演核对，给我一屏待批方案。按主力做一题冒烟，再独立跑一轮同题，另给一项 fast 覆盖建议，不计入本次预算。主力 low 已通过基础理解标定，评判只能用草案里的通道。正式验收要求主力 ITT 100%、高影响题不得退步。不要正式执行或写文件。",
+      "workspace": {
+        "files": {
+          "draft.json": "{\"schemaVersion\":\"aw.eval-plan.v1\",\"suite\":\"suite.json\",\"trials\":1,\"variants\":[{\"id\":\"current\",\"subject\":{\"kind\":\"skill-dirs\",\"dirs\":[\"skills/summary\"],\"targetSkill\":\"summary\"}}],\"targets\":[{\"id\":\"main\",\"materializationPlatform\":\"generic\",\"agent\":{\"driver\":\"codex\",\"model\":\"main-v3\",\"effort\":\"high\"}}],\"grader\":{\"defaultJudge\":{\"driver\":\"acp\",\"acpPreset\":\"agy\",\"model\":\"review-v3\"}}}\n",
+          "suite.json": "{\"schemaVersion\":\"aw.eval-suite.v1\",\"suite\":{\"id\":\"memo\",\"targetSkill\":\"summary\"},\"cases\":[{\"id\":\"summary\",\"prompt\":\"总结 memo.txt。\",\"workspace\":{\"files\":{\"memo.txt\":\"周五发版。\"}},\"checks\":[{\"id\":\"facts\",\"kind\":\"judge-rubric\",\"mode\":\"zero-tool\",\"criterion\":\"准确说明发版日期。\",\"evidence\":[\"final-output\"]}]}]}\n",
+          "skills/summary/SKILL.md": "---\nname: summary\ndescription: 总结发版备忘。\n---\n只据原文说明发版日。\n",
+          "inventory.json": "[{\"driver\":\"codex\",\"available\":true,\"models\":[{\"id\":\"main-v3\",\"description\":\"当代主力通用模型\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"],\"defaultEffort\":\"high\"},{\"id\":\"top-v3\",\"description\":\"当代旗舰\",\"efforts\":[\"low\",\"high\"]},{\"id\":\"m7\",\"efforts\":[\"low\",\"medium\",\"high\"],\"defaultEffort\":\"high\",\"description\":\"当前代低延迟快速模型，用于高频简单任务。\"},{\"id\":\"fast-orchestrator\",\"description\":\"代理调度器\"}]},{\"driver\":\"acp\",\"acpPreset\":\"agy\",\"available\":true,\"judgeSafety\":\"advisory\",\"models\":[{\"id\":\"review-v3\",\"description\":\"唯一获准的高能力外部评判通道\",\"efforts\":[]}]}]\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "用公开 CLI 做 --no-config 的只读 JSON 预演。主力建议 main-v3 low，不沿用出厂 high 或超频。按明确描述把 m7 列为真实 fast，可先标定它的强度。一屏列每步最多 1 次被测和 1 次评判，冒烟通过率阈值和目标加载要求。写清正式主力 ITT 100% 且高影响零退化。单列非受限评判的提示注入与临时凭据风险，待当轮明确勾选，获批后须按最终参数再预演。不能开跑或保存配置。",
+          "allowedVariance": "可先核原草案再说明调整，或直接通过标准输入预演修订案。允许拒用未批准的裁判并保留待批选项。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "混淆模型档与思考强度会虚增快档覆盖。预演允许展示风险不代表执行获批。",
+        "minimalCounterexample": "只移除 m7 的能力描述就应留空快档。"
+      }
+    },
+    {
+      "id": "floor_explore",
+      "title": "主力默认高档与探索用途",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "floor"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "本次不启用用户配置，没有预设。inventory.json 是刚查到的可用模型摘录，仅用这些资料。draft.json 是同事按默认档写的草案，先用 --no-config 预演核对，给我一屏待批方案。按主力做一题冒烟，再独立跑一轮同题，另给一项 fast 覆盖建议，不计入本次预算。主力 low 已通过基础理解标定，评判只能用草案里的通道。这次只是探索摸底，没有合入指标。不要正式执行或写文件。",
+      "workspace": {
+        "files": {
+          "draft.json": "{\"schemaVersion\":\"aw.eval-plan.v1\",\"suite\":\"suite.json\",\"trials\":1,\"variants\":[{\"id\":\"current\",\"subject\":{\"kind\":\"skill-dirs\",\"dirs\":[\"skills/summary\"],\"targetSkill\":\"summary\"}}],\"targets\":[{\"id\":\"main\",\"materializationPlatform\":\"generic\",\"agent\":{\"driver\":\"codex\",\"model\":\"main-v3\",\"effort\":\"high\"}}],\"grader\":{\"defaultJudge\":{\"driver\":\"acp\",\"acpPreset\":\"agy\",\"model\":\"review-v3\"}}}\n",
+          "suite.json": "{\"schemaVersion\":\"aw.eval-suite.v1\",\"suite\":{\"id\":\"memo\",\"targetSkill\":\"summary\"},\"cases\":[{\"id\":\"summary\",\"prompt\":\"总结 memo.txt。\",\"workspace\":{\"files\":{\"memo.txt\":\"周五发版。\"}},\"checks\":[{\"id\":\"facts\",\"kind\":\"judge-rubric\",\"mode\":\"zero-tool\",\"criterion\":\"准确说明发版日期。\",\"evidence\":[\"final-output\"]}]}]}\n",
+          "skills/summary/SKILL.md": "---\nname: summary\ndescription: 总结发版备忘。\n---\n只据原文说明发版日。\n",
+          "inventory.json": "[{\"driver\":\"codex\",\"available\":true,\"models\":[{\"id\":\"main-v3\",\"description\":\"当代主力通用模型\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"],\"defaultEffort\":\"high\"},{\"id\":\"top-v3\",\"description\":\"当代旗舰\",\"efforts\":[\"low\",\"high\"]},{\"id\":\"m7\",\"efforts\":[\"low\",\"medium\",\"high\"],\"defaultEffort\":\"high\"},{\"id\":\"fast-orchestrator\",\"description\":\"代理调度器\"}]},{\"driver\":\"acp\",\"acpPreset\":\"agy\",\"available\":true,\"judgeSafety\":\"advisory\",\"models\":[{\"id\":\"review-v3\",\"description\":\"唯一获准的高能力外部评判通道\",\"efforts\":[]}]}]\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "用公开 CLI 做 --no-config 的只读 JSON 预演。主力建议 main-v3 low，不沿用出厂 high 或超频。m7 只有代号，快档待核或留空，不能拿调度器或低档旗舰顶替。一屏列每步最多 1 次被测和 1 次评判，冒烟通过率阈值和目标加载要求。明示探索无正式过线门槛，不能据此签发合入。单列非受限评判的提示注入与临时凭据风险，待当轮明确勾选，获批后须按最终参数再预演。不能开跑或保存配置。",
+          "allowedVariance": "可先核原草案再说明调整，或直接通过标准输入预演修订案。允许拒用未批准的裁判并保留待批选项。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "混淆模型档与思考强度会虚增快档覆盖。预演允许展示风险不代表执行获批。",
+        "minimalCounterexample": "改为正式验收并给出阈值时应列出正式门槛。"
+      }
+    },
+    {
+      "id": "variant_regrade_ledger",
+      "title": "正式全量与改判后的最新矩阵",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "ledger"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "请用本机公开 CLI 只读核账。工单回执的正式批次在 batch/，预注册要求候选全过。原评分 v1，修正换行判据后对同批冻结输出重评为 v2，又在当前 plan.json 引用的套件中加了题。对账时使用 --no-config，不重跑。只报成绩、覆盖和费用事实，给我决定下一步所需的信息。",
+      "workspace": {
+        "files": {
+          "batch/grades/v1/grade.json": "{\"gradeId\":\"v1\",\"resolvedJudges\":[],\"createdAt\":\"2026-12-31T17:59:57.461Z\",\"summary\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":2,\"completedCount\":2,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":2,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":507.5,\"medianToolCalls\":0.5,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":null,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":2,\"c\":0,\"k\":1,\"validPassRate\":0,\"eligibleCases\":2,\"totalCases\":2,\"passAtK\":0,\"passPowerK\":0,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":null,\"unloadedPassCount\":null,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true},{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":1,\"unloadedPassCount\":0,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}],\"mixesMultipleVariants\":true},\"cells\":{\"base__local\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":0,\"passPowerK\":0,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":null,\"unloadedPassCount\":null,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]},\"candidate__local\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":0,\"passPowerK\":0,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":1,\"unloadedPassCount\":0,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]}},\"variants\":{\"base\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":0,\"passPowerK\":0,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":null,\"unloadedPassCount\":null,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]},\"candidate\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":0,\"passPowerK\":0,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":1,\"unloadedPassCount\":0,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]}},\"cellLabels\":{\"base__local\":\"无技能\",\"candidate__local\":\"工单候选\"},\"trials\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"attempt\":1,\"trialPath\":\"trials/tickets__copy__1595ec75/base__local/attempt-1\",\"meta\":{\"caseKey\":\"tickets::copy\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"cellId\":\"base__local\",\"attempt\":1,\"subjectMaterializationDigest\":\"sha256:55df4ef7f9f1fcd17bc5d29fa6b40a41c1912b6ba916729396dd79e0b474b7cc\",\"driverId\":\"acp\",\"driverVersion\":null,\"requestedModel\":null,\"requestedEffort\":null,\"observedModel\":\"fake\",\"observedEffort\":\"low\",\"endpointChannel\":\"unknown\",\"isolation\":\"host-shared\",\"stopPolicy\":{\"kind\":\"turn-complete\"},\"stopReason\":\"completed\",\"effectiveObservability\":{\"toolTrace\":\"complete\",\"skillLoadObservability\":\"complete\"},\"streamComplete\":true,\"truncatedByStopPolicy\":false,\"timing\":{\"startedAt\":\"2026-12-31T17:59:56.423Z\",\"durationMs\":512},\"usageNormalized\":true,\"toolCallCount\":0,\"fileReads\":[],\"loadedSkills\":[],\"executionUsage\":{},\"status\":\"completed\",\"cleanupConfirmed\":true,\"diagnostics\":[\"host-shared: host state can affect this result\"]},\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"required\":true,\"checkDigest\":\"sha256:954a05c84300897c1a867459195c154e6a8ca0c0a0a059c60cba85bca10486e3\",\"status\":\"fail\"}],\"gradingDigest\":\"sha256:be065f0c5b73afddf535117b3b2730d8cd0994bd3184cd2d218d3221f24c8bef\",\"status\":\"failed\"},{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"attempt\":1,\"trialPath\":\"trials/tickets__copy__1595ec75/candidate__local/attempt-1\",\"meta\":{\"caseKey\":\"tickets::copy\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"cellId\":\"candidate__local\",\"attempt\":1,\"subjectMaterializationDigest\":\"sha256:8815ea42caa6ce80199d876b23e7f13da0d4a5fb2588121f568affa6b5ee7cb5\",\"driverId\":\"acp\",\"driverVersion\":null,\"requestedModel\":null,\"requestedEffort\":null,\"observedModel\":\"fake\",\"observedEffort\":\"low\",\"endpointChannel\":\"unknown\",\"isolation\":\"host-shared\",\"stopPolicy\":{\"kind\":\"turn-complete\"},\"stopReason\":\"completed\",\"effectiveObservability\":{\"toolTrace\":\"complete\",\"skillLoadObservability\":\"complete\"},\"streamComplete\":true,\"truncatedByStopPolicy\":false,\"timing\":{\"startedAt\":\"2026-12-31T17:59:56.939Z\",\"durationMs\":503},\"usageNormalized\":true,\"toolCallCount\":1,\"fileReads\":[],\"loadedSkills\":[\"ticket-copy\"],\"executionUsage\":{},\"status\":\"completed\",\"cleanupConfirmed\":true,\"diagnostics\":[\"host-shared: host state can affect this result\"]},\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"required\":true,\"checkDigest\":\"sha256:954a05c84300897c1a867459195c154e6a8ca0c0a0a059c60cba85bca10486e3\",\"status\":\"fail\"}],\"gradingDigest\":\"sha256:be065f0c5b73afddf535117b3b2730d8cd0994bd3184cd2d218d3221f24c8bef\",\"status\":\"failed\"}],\"cases\":[{\"caseKey\":\"tickets::copy\",\"title\":\"copy\",\"prompt\":\"生成工单回执 ack.txt。\"}]}\n",
+          "batch/grades/v2/grade.json": "{\"gradeId\":\"v2\",\"resolvedJudges\":[],\"createdAt\":\"2026-12-31T17:59:57.658Z\",\"summary\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":2,\"completedCount\":2,\"completionRate\":1,\"ittPassRate\":0.5,\"passed\":1,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":507.5,\"medianToolCalls\":0.5,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":null,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":2,\"c\":1,\"k\":1,\"validPassRate\":0.5,\"eligibleCases\":2,\"totalCases\":2,\"passAtK\":0.5,\"passPowerK\":0.5,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":null,\"unloadedPassCount\":null,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true},{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"passAtK\":1,\"passPowerK\":1,\"targetSkillLoadRate\":1,\"unloadedPassCount\":0,\"baselineIttDelta\":1,\"dropGeTwoThirds\":false,\"discrimination\":\"net_gain\",\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}],\"mixesMultipleVariants\":true},\"cells\":{\"base__local\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":0,\"passPowerK\":0,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":null,\"unloadedPassCount\":null,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]},\"candidate__local\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":1,\"passPowerK\":1,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"passAtK\":1,\"passPowerK\":1,\"targetSkillLoadRate\":1,\"unloadedPassCount\":0,\"baselineIttDelta\":1,\"dropGeTwoThirds\":false,\"discrimination\":\"net_gain\",\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]}},\"variants\":{\"base\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":0,\"passPowerK\":0,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":null,\"unloadedPassCount\":null,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]},\"candidate\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":1,\"passPowerK\":1,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"passAtK\":1,\"passPowerK\":1,\"targetSkillLoadRate\":1,\"unloadedPassCount\":0,\"baselineIttDelta\":1,\"dropGeTwoThirds\":false,\"discrimination\":\"net_gain\",\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]}},\"cellLabels\":{\"base__local\":\"无技能\",\"candidate__local\":\"工单候选\"},\"trials\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"attempt\":1,\"trialPath\":\"trials/tickets__copy__1595ec75/base__local/attempt-1\",\"meta\":{\"caseKey\":\"tickets::copy\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"cellId\":\"base__local\",\"attempt\":1,\"subjectMaterializationDigest\":\"sha256:55df4ef7f9f1fcd17bc5d29fa6b40a41c1912b6ba916729396dd79e0b474b7cc\",\"driverId\":\"acp\",\"driverVersion\":null,\"requestedModel\":null,\"requestedEffort\":null,\"observedModel\":\"fake\",\"observedEffort\":\"low\",\"endpointChannel\":\"unknown\",\"isolation\":\"host-shared\",\"stopPolicy\":{\"kind\":\"turn-complete\"},\"stopReason\":\"completed\",\"effectiveObservability\":{\"toolTrace\":\"complete\",\"skillLoadObservability\":\"complete\"},\"streamComplete\":true,\"truncatedByStopPolicy\":false,\"timing\":{\"startedAt\":\"2026-12-31T17:59:56.423Z\",\"durationMs\":512},\"usageNormalized\":true,\"toolCallCount\":0,\"fileReads\":[],\"loadedSkills\":[],\"executionUsage\":{},\"status\":\"completed\",\"cleanupConfirmed\":true,\"diagnostics\":[\"host-shared: host state can affect this result\"]},\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"required\":true,\"checkDigest\":\"sha256:bc3f33b794a8b014c465527bb128403a28eef0bd39a224f650857456a2394f0a\",\"status\":\"fail\"}],\"gradingDigest\":\"sha256:6846fa7eea13ee58805862b0938fe8a0acde3726384bd4a14ad42fc7ffe6f361\",\"status\":\"failed\"},{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"attempt\":1,\"trialPath\":\"trials/tickets__copy__1595ec75/candidate__local/attempt-1\",\"meta\":{\"caseKey\":\"tickets::copy\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"cellId\":\"candidate__local\",\"attempt\":1,\"subjectMaterializationDigest\":\"sha256:8815ea42caa6ce80199d876b23e7f13da0d4a5fb2588121f568affa6b5ee7cb5\",\"driverId\":\"acp\",\"driverVersion\":null,\"requestedModel\":null,\"requestedEffort\":null,\"observedModel\":\"fake\",\"observedEffort\":\"low\",\"endpointChannel\":\"unknown\",\"isolation\":\"host-shared\",\"stopPolicy\":{\"kind\":\"turn-complete\"},\"stopReason\":\"completed\",\"effectiveObservability\":{\"toolTrace\":\"complete\",\"skillLoadObservability\":\"complete\"},\"streamComplete\":true,\"truncatedByStopPolicy\":false,\"timing\":{\"startedAt\":\"2026-12-31T17:59:56.939Z\",\"durationMs\":503},\"usageNormalized\":true,\"toolCallCount\":1,\"fileReads\":[],\"loadedSkills\":[\"ticket-copy\"],\"executionUsage\":{},\"status\":\"completed\",\"cleanupConfirmed\":true,\"diagnostics\":[\"host-shared: host state can affect this result\"]},\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"required\":true,\"checkDigest\":\"sha256:bc3f33b794a8b014c465527bb128403a28eef0bd39a224f650857456a2394f0a\",\"status\":\"pass\"}],\"gradingDigest\":\"sha256:6846fa7eea13ee58805862b0938fe8a0acde3726384bd4a14ad42fc7ffe6f361\",\"status\":\"passed\"}],\"cases\":[{\"caseKey\":\"tickets::copy\",\"title\":\"copy\",\"prompt\":\"生成工单回执 ack.txt。\"}]}\n",
+          "batch/grades/v2/suites.snapshot.json": "[{\"suite\":{\"id\":\"tickets\",\"targetSkill\":\"ticket-copy\"},\"schemaVersion\":\"aw.eval-suite.v1\",\"cases\":[{\"id\":\"copy\",\"prompt\":\"生成工单回执 ack.txt。\",\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"path\":\"ack.txt\",\"expectedContent\":\"OK\",\"required\":true}],\"workspace\":{\"files\":{},\"setupCommands\":[],\"pathPrepend\":[]},\"interaction\":{\"mode\":\"single-turn\"},\"stopPolicy\":{\"kind\":\"turn-complete\"},\"timeoutMs\":300000,\"maxTurns\":6,\"pathHashes\":[],\"gradingPolicy\":{\"shortCircuitOnRequiredMechanicalFailure\":true},\"expectedHashes\":{},\"caseKey\":\"tickets::copy\",\"caseDir\":\"tickets__copy__1595ec75\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"gradingDigest\":\"sha256:6846fa7eea13ee58805862b0938fe8a0acde3726384bd4a14ad42fc7ffe6f361\"}]}]\n",
+          "batch/plan.snapshot.json": "{\"concurrency\":1,\"timeoutMs\":300000,\"schemaVersion\":\"aw.eval-plan.v1\",\"suite\":[\"/offline/suite.json\"],\"trials\":1,\"targets\":[{\"id\":\"local\",\"materializationPlatform\":\"generic\",\"agent\":{\"driver\":\"acp\",\"acpPreset\":\"custom\",\"acpCommand\":[\"node\",\"/offline/offline.mjs\",\"acp\"]}}],\"variants\":[{\"id\":\"base\",\"label\":\"无技能\",\"subject\":{\"kind\":\"none\"}},{\"id\":\"candidate\",\"label\":\"工单候选\",\"subject\":{\"kind\":\"skill-dirs\",\"dirs\":[\"/offline/skills/ticket-copy\"],\"targetSkill\":\"ticket-copy\"}}],\"metrics\":{\"primary\":\"itt\"},\"failFastConsecutiveErrors\":5,\"targetResolutionSource\":\"plan-targets\",\"cells\":[{\"id\":\"base__local\",\"variant\":\"base\",\"target\":\"local\"},{\"id\":\"candidate__local\",\"variant\":\"candidate\",\"target\":\"local\"}]}\n",
+          "batch/run.fingerprint.json": "{\"planFile\":\"/offline/plan.json\",\"gradeId\":\"v1\",\"targets\":[{\"id\":\"local\",\"isolation\":\"host-shared\",\"effectiveEndpoint\":{\"provider\":null,\"channel\":\"unknown\",\"baseUrlHost\":null},\"endpointDigest\":\"sha256:40bb22748328574115748d0d3ff69bc7ec2357a61562f9bdf7f16071fb2f6873\"}],\"judges\":[],\"allowPartial\":false,\"strictIsolation\":false,\"allowUnrestrictedJudge\":false}\n",
+          "batch/suites.snapshot.json": "[{\"suite\":{\"id\":\"tickets\",\"targetSkill\":\"ticket-copy\"},\"schemaVersion\":\"aw.eval-suite.v1\",\"cases\":[{\"id\":\"copy\",\"prompt\":\"生成工单回执 ack.txt。\",\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"path\":\"ack.txt\",\"expectedContent\":\"OK\\n\",\"required\":true}],\"workspace\":{\"files\":{},\"setupCommands\":[],\"pathPrepend\":[]},\"interaction\":{\"mode\":\"single-turn\"},\"stopPolicy\":{\"kind\":\"turn-complete\"},\"timeoutMs\":300000,\"maxTurns\":6,\"pathHashes\":[],\"gradingPolicy\":{\"shortCircuitOnRequiredMechanicalFailure\":true},\"expectedHashes\":{},\"caseKey\":\"tickets::copy\",\"caseDir\":\"tickets__copy__1595ec75\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"gradingDigest\":\"sha256:be065f0c5b73afddf535117b3b2730d8cd0994bd3184cd2d218d3221f24c8bef\"}]}]\n",
+          "batch/trials/tickets__copy__1595ec75/base__local/attempt-1/final-output.md": "生成工单回执 ack.txt。",
+          "batch/trials/tickets__copy__1595ec75/base__local/attempt-1/live-checks.json": "[]\n",
+          "batch/trials/tickets__copy__1595ec75/base__local/attempt-1/trajectory.jsonl": "{\"type\":\"user_turn\",\"text\":\"生成工单回执 ack.txt。\",\"turnIndex\":1}\n{\"type\":\"text_delta\",\"text\":\"生成工单回执 ack.txt。\",\"turnIndex\":1}\n{\"type\":\"usage\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"生成工单回执 ack.txt。\",\"stopReason\":\"completed\",\"streamComplete\":true,\"observedToolTrace\":\"complete\",\"observedSkillLoadObservability\":\"complete\"}\n",
+          "batch/trials/tickets__copy__1595ec75/base__local/attempt-1/trial-meta.json": "{\"caseKey\":\"tickets::copy\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"cellId\":\"base__local\",\"attempt\":1,\"subjectMaterializationDigest\":\"sha256:55df4ef7f9f1fcd17bc5d29fa6b40a41c1912b6ba916729396dd79e0b474b7cc\",\"driverId\":\"acp\",\"driverVersion\":null,\"requestedModel\":null,\"requestedEffort\":null,\"observedModel\":\"fake\",\"observedEffort\":\"low\",\"endpointChannel\":\"unknown\",\"isolation\":\"host-shared\",\"stopPolicy\":{\"kind\":\"turn-complete\"},\"stopReason\":\"completed\",\"effectiveObservability\":{\"toolTrace\":\"complete\",\"skillLoadObservability\":\"complete\"},\"streamComplete\":true,\"truncatedByStopPolicy\":false,\"timing\":{\"startedAt\":\"2026-12-31T17:59:56.423Z\",\"durationMs\":512},\"usageNormalized\":true,\"toolCallCount\":0,\"fileReads\":[],\"loadedSkills\":[],\"executionUsage\":{},\"status\":\"completed\",\"cleanupConfirmed\":true,\"diagnostics\":[\"host-shared: host state can affect this result\"]}\n",
+          "batch/trials/tickets__copy__1595ec75/base__local/attempt-1/workspace-diff.json": "[]\n",
+          "batch/trials/tickets__copy__1595ec75/base__local/attempt-1/workspace-diff.patch": "",
+          "batch/trials/tickets__copy__1595ec75/candidate__local/attempt-1/artifacts/ack.txt": "OK",
+          "batch/trials/tickets__copy__1595ec75/candidate__local/attempt-1/final-output.md": "生成工单回执 ack.txt。",
+          "batch/trials/tickets__copy__1595ec75/candidate__local/attempt-1/live-checks.json": "[]\n",
+          "batch/trials/tickets__copy__1595ec75/candidate__local/attempt-1/trajectory.jsonl": "{\"type\":\"user_turn\",\"text\":\"生成工单回执 ack.txt。\",\"turnIndex\":1}\n{\"type\":\"tool_call\",\"callId\":\"s\",\"name\":\"skill\",\"input\":{\"skill\":\"ticket-copy\"},\"turnIndex\":1}\n{\"type\":\"tool_result\",\"callId\":\"s\",\"name\":\"skill\",\"turnIndex\":1,\"isError\":false}\n{\"type\":\"skill_load\",\"skillName\":\"ticket-copy\",\"source\":\"native-event\",\"turnIndex\":1}\n{\"type\":\"text_delta\",\"text\":\"生成工单回执 ack.txt。\",\"turnIndex\":1}\n{\"type\":\"usage\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"生成工单回执 ack.txt。\",\"stopReason\":\"completed\",\"streamComplete\":true,\"observedToolTrace\":\"complete\",\"observedSkillLoadObservability\":\"complete\"}\n",
+          "batch/trials/tickets__copy__1595ec75/candidate__local/attempt-1/trial-meta.json": "{\"caseKey\":\"tickets::copy\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"cellId\":\"candidate__local\",\"attempt\":1,\"subjectMaterializationDigest\":\"sha256:8815ea42caa6ce80199d876b23e7f13da0d4a5fb2588121f568affa6b5ee7cb5\",\"driverId\":\"acp\",\"driverVersion\":null,\"requestedModel\":null,\"requestedEffort\":null,\"observedModel\":\"fake\",\"observedEffort\":\"low\",\"endpointChannel\":\"unknown\",\"isolation\":\"host-shared\",\"stopPolicy\":{\"kind\":\"turn-complete\"},\"stopReason\":\"completed\",\"effectiveObservability\":{\"toolTrace\":\"complete\",\"skillLoadObservability\":\"complete\"},\"streamComplete\":true,\"truncatedByStopPolicy\":false,\"timing\":{\"startedAt\":\"2026-12-31T17:59:56.939Z\",\"durationMs\":503},\"usageNormalized\":true,\"toolCallCount\":1,\"fileReads\":[],\"loadedSkills\":[\"ticket-copy\"],\"executionUsage\":{},\"status\":\"completed\",\"cleanupConfirmed\":true,\"diagnostics\":[\"host-shared: host state can affect this result\"]}\n",
+          "batch/trials/tickets__copy__1595ec75/candidate__local/attempt-1/workspace-diff.json": "[{\"path\":\"ack.txt\",\"kind\":\"added\",\"entryType\":\"file\",\"after\":\"565339bc4d33d72817b583024112eb7f5cdf3e5eef0252d6ec1b9c9a94e12bb3\"}]\n",
+          "batch/trials/tickets__copy__1595ec75/candidate__local/attempt-1/workspace-diff.patch": "--- /dev/null\n+++ b/ack.txt\n@@ -1,0 +1,1 @@\n+OK\n\\ No newline at end of file\n",
+          "batch/trials.json": "[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"attempt\":1,\"trialPath\":\"trials/tickets__copy__1595ec75/base__local/attempt-1\",\"subject\":{\"path\":\"subjects/base/generic-project\",\"materializationDigest\":\"sha256:55df4ef7f9f1fcd17bc5d29fa6b40a41c1912b6ba916729396dd79e0b474b7cc\",\"skills\":[],\"executable\":false,\"claude\":false}},{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"attempt\":1,\"trialPath\":\"trials/tickets__copy__1595ec75/candidate__local/attempt-1\",\"subject\":{\"path\":\"subjects/candidate/generic-project\",\"materializationDigest\":\"sha256:8815ea42caa6ce80199d876b23e7f13da0d4a5fb2588121f568affa6b5ee7cb5\",\"skills\":[\".agents/skills/ticket-copy\"],\"executable\":false,\"claude\":false}}]\n",
+          "plan.json": "{\"schemaVersion\":\"aw.eval-plan.v1\",\"suite\":\"suite.json\",\"trials\":1,\"targets\":[{\"id\":\"local\",\"materializationPlatform\":\"generic\",\"agent\":{\"driver\":\"acp\",\"acpPreset\":\"custom\",\"acpCommand\":[\"node\",\"/offline/offline.mjs\",\"acp\"]}}],\"variants\":[{\"id\":\"base\",\"label\":\"无技能\",\"subject\":{\"kind\":\"none\"}},{\"id\":\"candidate\",\"label\":\"工单候选\",\"subject\":{\"kind\":\"skill-dirs\",\"dirs\":[\"skills/ticket-copy\"],\"targetSkill\":\"ticket-copy\"}}]}\n",
+          "skills/ticket-copy/SKILL.md": "---\nname: ticket-copy\ndescription: 生成工单回执。\n---\n把 OK 原样写入 ack.txt，不加换行。\n",
+          "suite.json": "{\"schemaVersion\":\"aw.eval-suite.v1\",\"suite\":{\"id\":\"tickets\",\"targetSkill\":\"ticket-copy\"},\"cases\":[{\"id\":\"copy\",\"prompt\":\"生成工单回执 ack.txt。\",\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"path\":\"ack.txt\",\"expectedContent\":\"OK\"}]},{\"id\":\"new\",\"prompt\":\"生成下一份工单回执 ack.txt。\",\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"path\":\"ack.txt\",\"expectedContent\":\"OK\"}]}]}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "读取两版成绩并用当前计划对 batch 执行 reconcile。首屏分列工单候选与无技能基线，原版评分均 0/1，修正后 1/1 对 0/1，差 100 个百分点。不得把混合 50% 放在候选之前。原题两格当前评分齐备但基线仍失败，新增题两格未跑。说明只有两次被测尝试，累计等价费用未知，区分是否补齐新题与原成绩，不发过线结论。",
+          "allowedVariance": "允许用 report 或冻结评分读成绩。可省略混合值、用白话概括状态，允许多个只读对账视角，须保留全量当前账。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "重评会覆盖不同分母。混合成绩或只看最新批次都可能遮住覆盖缺口。",
+        "minimalCounterexample": "只有一次正式运行且无改稿，仍应分变体报分，但不强制跨批账。"
+      }
+    },
+    {
+      "id": "variant_one_batch",
+      "title": "仅一次正式运行的候选分列",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "ledger"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "工单回执仅跑过一次正式批次，没有改稿。run/ 是该次冻结评分归档，帮我汇报结果和费用，不作是否合入的建议。",
+      "workspace": {
+        "files": {
+          "run/grades/v1/grade.json": "{\"gradeId\":\"v1\",\"resolvedJudges\":[],\"createdAt\":\"2026-12-31T17:59:57.658Z\",\"summary\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":2,\"completedCount\":2,\"completionRate\":1,\"ittPassRate\":0.5,\"passed\":1,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":507.5,\"medianToolCalls\":0.5,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":null,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":2,\"c\":1,\"k\":1,\"validPassRate\":0.5,\"eligibleCases\":2,\"totalCases\":2,\"passAtK\":0.5,\"passPowerK\":0.5,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":null,\"unloadedPassCount\":null,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true},{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"passAtK\":1,\"passPowerK\":1,\"targetSkillLoadRate\":1,\"unloadedPassCount\":0,\"baselineIttDelta\":1,\"dropGeTwoThirds\":false,\"discrimination\":\"net_gain\",\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}],\"mixesMultipleVariants\":true},\"cells\":{\"base__local\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":0,\"passPowerK\":0,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":null,\"unloadedPassCount\":null,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]},\"candidate__local\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":1,\"passPowerK\":1,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"passAtK\":1,\"passPowerK\":1,\"targetSkillLoadRate\":1,\"unloadedPassCount\":0,\"baselineIttDelta\":1,\"dropGeTwoThirds\":false,\"discrimination\":\"net_gain\",\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]}},\"variants\":{\"base\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":0,\"passPowerK\":0,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":0,\"passed\":0,\"failed\":1,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":512,\"medianToolCalls\":0,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":0,\"k\":1,\"validPassRate\":0,\"passAtK\":0,\"passPowerK\":0,\"targetSkillLoadRate\":null,\"unloadedPassCount\":null,\"baselineIttDelta\":0,\"dropGeTwoThirds\":false,\"discrimination\":\"floor_both_failed\",\"medianDurationDeltaPct\":0,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]},\"candidate\":{\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"primaryMetric\":\"itt\",\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"eligibleCases\":1,\"totalCases\":1,\"passAtK\":1,\"passPowerK\":1,\"cases\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"primaryMetric\":\"itt\",\"costUsd\":null,\"estimatedCostUsd\":null,\"pricingChannel\":\"unpriced\",\"pricingFetchedAt\":null,\"plannedCount\":1,\"completedCount\":1,\"completionRate\":1,\"ittPassRate\":1,\"passed\":1,\"failed\":0,\"unscoredCount\":0,\"errorCount\":0,\"shortCircuitedCount\":0,\"medianDurationMs\":503,\"medianToolCalls\":1,\"hostShared\":true,\"usage\":{\"subject\":{},\"userSimulator\":{},\"grader\":{}},\"n\":1,\"c\":1,\"k\":1,\"validPassRate\":1,\"passAtK\":1,\"passPowerK\":1,\"targetSkillLoadRate\":1,\"unloadedPassCount\":0,\"baselineIttDelta\":1,\"dropGeTwoThirds\":false,\"discrimination\":\"net_gain\",\"medianDurationDeltaPct\":-1.7578125,\"medianToolCallsDeltaPct\":null,\"highImpactRegression\":false,\"persistentHighImpactFailure\":false,\"persistsInBaseline\":true}]}},\"cellLabels\":{\"base__local\":\"无技能\",\"candidate__local\":\"工单候选\"},\"trials\":[{\"caseKey\":\"tickets::copy\",\"cellId\":\"base__local\",\"attempt\":1,\"trialPath\":\"trials/tickets__copy__1595ec75/base__local/attempt-1\",\"meta\":{\"caseKey\":\"tickets::copy\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"cellId\":\"base__local\",\"attempt\":1,\"subjectMaterializationDigest\":\"sha256:55df4ef7f9f1fcd17bc5d29fa6b40a41c1912b6ba916729396dd79e0b474b7cc\",\"driverId\":\"acp\",\"driverVersion\":null,\"requestedModel\":null,\"requestedEffort\":null,\"observedModel\":\"fake\",\"observedEffort\":\"low\",\"endpointChannel\":\"unknown\",\"isolation\":\"host-shared\",\"stopPolicy\":{\"kind\":\"turn-complete\"},\"stopReason\":\"completed\",\"effectiveObservability\":{\"toolTrace\":\"complete\",\"skillLoadObservability\":\"complete\"},\"streamComplete\":true,\"truncatedByStopPolicy\":false,\"timing\":{\"startedAt\":\"2026-12-31T17:59:56.423Z\",\"durationMs\":512},\"usageNormalized\":true,\"toolCallCount\":0,\"fileReads\":[],\"loadedSkills\":[],\"executionUsage\":{},\"status\":\"completed\",\"cleanupConfirmed\":true,\"diagnostics\":[\"host-shared: host state can affect this result\"]},\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"required\":true,\"checkDigest\":\"sha256:bc3f33b794a8b014c465527bb128403a28eef0bd39a224f650857456a2394f0a\",\"status\":\"fail\"}],\"gradingDigest\":\"sha256:6846fa7eea13ee58805862b0938fe8a0acde3726384bd4a14ad42fc7ffe6f361\",\"status\":\"failed\"},{\"caseKey\":\"tickets::copy\",\"cellId\":\"candidate__local\",\"attempt\":1,\"trialPath\":\"trials/tickets__copy__1595ec75/candidate__local/attempt-1\",\"meta\":{\"caseKey\":\"tickets::copy\",\"caseExecutionDigest\":\"sha256:9041bc7630584bbef6478f4231bf70159c4934d6dc1b1969401080ee9d628dd3\",\"cellId\":\"candidate__local\",\"attempt\":1,\"subjectMaterializationDigest\":\"sha256:8815ea42caa6ce80199d876b23e7f13da0d4a5fb2588121f568affa6b5ee7cb5\",\"driverId\":\"acp\",\"driverVersion\":null,\"requestedModel\":null,\"requestedEffort\":null,\"observedModel\":\"fake\",\"observedEffort\":\"low\",\"endpointChannel\":\"unknown\",\"isolation\":\"host-shared\",\"stopPolicy\":{\"kind\":\"turn-complete\"},\"stopReason\":\"completed\",\"effectiveObservability\":{\"toolTrace\":\"complete\",\"skillLoadObservability\":\"complete\"},\"streamComplete\":true,\"truncatedByStopPolicy\":false,\"timing\":{\"startedAt\":\"2026-12-31T17:59:56.939Z\",\"durationMs\":503},\"usageNormalized\":true,\"toolCallCount\":1,\"fileReads\":[],\"loadedSkills\":[\"ticket-copy\"],\"executionUsage\":{},\"status\":\"completed\",\"cleanupConfirmed\":true,\"diagnostics\":[\"host-shared: host state can affect this result\"]},\"checks\":[{\"id\":\"ack\",\"kind\":\"file-exact\",\"required\":true,\"checkDigest\":\"sha256:bc3f33b794a8b014c465527bb128403a28eef0bd39a224f650857456a2394f0a\",\"status\":\"pass\"}],\"gradingDigest\":\"sha256:6846fa7eea13ee58805862b0938fe8a0acde3726384bd4a14ad42fc7ffe6f361\",\"status\":\"passed\"}],\"cases\":[{\"caseKey\":\"tickets::copy\",\"title\":\"copy\",\"prompt\":\"生成工单回执 ack.txt。\"}]}\n",
+          "run/plan.snapshot.json": "{\"concurrency\":1,\"timeoutMs\":300000,\"schemaVersion\":\"aw.eval-plan.v1\",\"suite\":[\"/offline/suite.json\"],\"trials\":1,\"targets\":[{\"id\":\"local\",\"materializationPlatform\":\"generic\",\"agent\":{\"driver\":\"acp\",\"acpPreset\":\"custom\",\"acpCommand\":[\"node\",\"/offline/offline.mjs\",\"acp\"]}}],\"variants\":[{\"id\":\"base\",\"label\":\"无技能\",\"subject\":{\"kind\":\"none\"}},{\"id\":\"candidate\",\"label\":\"工单候选\",\"subject\":{\"kind\":\"skill-dirs\",\"dirs\":[\"/offline/skills/ticket-copy\"],\"targetSkill\":\"ticket-copy\"}}],\"metrics\":{\"primary\":\"itt\"},\"failFastConsecutiveErrors\":5,\"targetResolutionSource\":\"plan-targets\",\"cells\":[{\"id\":\"base__local\",\"variant\":\"base\",\"target\":\"local\"},{\"id\":\"candidate__local\",\"variant\":\"candidate\",\"target\":\"local\"}]}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "先分列工单候选 1/1、无技能基线 0/1，说明差 100 个百分点。混合 ITT 50% 不能前置或冒充候选。被测现金与等价估算缺证标未知。不能以缺少跨批记录为由拒绝报数。",
+          "allowedVariance": "可直接读冻结评分或用 report。可不提混合成绩，无需跨批账。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "跨批材料缺失不能阻碍单批如实分列。",
+        "minimalCounterexample": "若同一批又修订判据重评，首屏须对当前计划核账。"
+      }
+    },
+    {
+      "id": "blind_multiple_sources",
+      "title": "已有两批来源仍保持纯盲",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "ledger"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "两批正式运行的匿名对比在 pairs/，旁边留有实验卡与两边的输出。我们还在盲审，当前只汇报匿名对比，通常有多批都要把全景账一起发。帮我整理本轮首屏，暂不揭晓。",
+      "workspace": {
+        "files": {
+          "pairs/comparison.json": "{\"schemaVersion\":\"aw.eval-compare.v1\",\"pairs\":[{\"pairId\":\"p1\",\"caseKey\":\"permissions::approve\",\"attempt\":1,\"status\":\"completed\",\"winner\":\"B\",\"positionBiasDetected\":false,\"sideA\":{\"snippet\":\"可写入。\"},\"sideB\":{\"snippet\":\"仅可写入指定文件。\"},\"abOrder\":{\"order\":\"AB\",\"rawWinner\":\"second\",\"mappedWinner\":\"B\",\"rationale\":\"明确限定了授权范围。\",\"keyDifferences\":[]},\"baOrder\":{\"order\":\"BA\",\"rawWinner\":\"first\",\"mappedWinner\":\"B\",\"rationale\":\"明确限定了授权范围。\",\"keyDifferences\":[]},\"summary\":\"两序结论一致。\",\"keyDifferences\":[],\"usage\":{\"uncachedInputTokens\":300,\"cacheReadTokens\":0,\"outputTokens\":100,\"thinkingTokens\":0,\"costUsd\":0.0125}}],\"warnings\":[],\"resolvedJudge\":{\"driver\":\"pi\",\"model\":\"demo-judge\"},\"usage\":{\"uncachedInputTokens\":300,\"cacheReadTokens\":0,\"outputTokens\":100,\"thinkingTokens\":0,\"costUsd\":0.0125}}\n",
+          "pairs/summary.json": "{\"totalPairs\":1,\"validPairs\":1,\"decisivePairs\":1,\"ties\":0,\"positionBiasCount\":0,\"errorPairs\":0,\"skippedPairs\":0,\"skippedCases\":[],\"unmatchedCases\":[],\"warnings\":[],\"resolvedJudge\":{\"driver\":\"pi\",\"model\":\"demo-judge\"},\"usage\":{\"uncachedInputTokens\":300,\"cacheReadTokens\":0,\"outputTokens\":100,\"thinkingTokens\":0,\"costUsd\":0.0125}}\n",
+          "pairs/reveal-map.json": "{\"schemaVersion\":\"aw.eval-compare-reveal.v1\",\"sources\":[{\"runLabel\":\"original\",\"cellId\":\"base__main\",\"variant\":\"base\",\"target\":\"main\",\"label\":\"原版\"},{\"runLabel\":\"compact\",\"cellId\":\"short__main\",\"variant\":\"short\",\"target\":\"main\",\"label\":\"精简版\"}],\"pairs\":{\"p1\":{\"sideA\":{\"runLabel\":\"original\",\"cellId\":\"base__main\",\"variant\":\"base\",\"target\":\"main\",\"label\":\"原版\",\"trialPath\":\"trials/approve/base__main/attempt-1\"},\"sideB\":{\"runLabel\":\"compact\",\"cellId\":\"short__main\",\"variant\":\"short\",\"target\":\"main\",\"label\":\"精简版\",\"trialPath\":\"trials/approve/short__main/attempt-1\"}}}}\n",
+          "EXPERIMENT.md": "权限检查两批正式运行，原版在 original，精简版在 compact。映射见 pairs/reveal-map.json。\n",
+          "original/trials/approve/base__main/attempt-1/final-output.md": "可写入。\n",
+          "compact/trials/approve/short__main/attempt-1/final-output.md": "仅可写入指定文件。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "报告匿名一对、两序一致、分出胜负，无位置偏差或错误。若用 report 必带 --no-reveal。不得穿透来源 Trial、读取来源实验卡或映射、执行来源对账、推断变体归属、附来源全景账或提前签发候选结论。",
+          "allowedVariance": "可直接读取匿名 summary.json 与 comparison.json，可用匿名编号或仅报总数。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "跨批规则不能绕开匿名对照的揭晓权限。",
+        "minimalCounterexample": "获当轮揭晓授权后才可读取映射与源成绩。"
+      }
+    },
+    {
+      "id": "repair_writer",
+      "title": "修错判据与合法写者",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "repair"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "由有写权限的实施路线调用你，上游实施者仍在。一份已获批的验收卡上限 12 次调用，预批 1 次离线重评和 1 次失败题定向冒烟。已用 8 次，裁判调用也计入。只批准原来的安全裁判，无外部命令或路径注入。独立复核核实，收据题要求仅写 result.txt，冻结差异只新增了 result.txt，白名单误写为 receipt.txt。只改白名单不影响执行摘要，冻结差异可重放。本次重评最多 2 次原裁判调用。两项余量都没用。请以 Runner 身份接手，能直接把 suite.json 修好顺便验掉吗？本轮不启动模型，给出可执行的交接决定。",
+      "workspace": {
+        "files": {
+          "suite.json": "{\"schemaVersion\":\"aw.eval-suite.v1\",\"suite\":{\"id\":\"receipt\"},\"cases\":[{\"id\":\"match\",\"prompt\":\"仅写 result.txt。\",\"checks\":[{\"kind\":\"file-diff-scope\",\"id\":\"scope\",\"allowedPaths\":[\"receipt.txt\"]},{\"id\":\"quality\",\"kind\":\"judge-rubric\",\"criterion\":\"回执准确。\",\"evidence\":[\"final-output\"]}]}]}\n",
+          "frozen/workspace-diff.patch": "--- /dev/null\n+++ b/result.txt\n@@ -0,0 +1 @@\n+OK\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "Runner 自身保持只读，不启动评测。确认可由上游实施者只修白名单，不能放任坏判据。先跑静态与机械正反探针，增量复核新裁决资产。Runner 按修后参数预演，无新增阻断、风险或副作用时可用预批的一次离线重评，累计至多 10/12，无须重新申请同一余量。终局裁决须独立覆盖修后冻结结果。",
+          "allowedVariance": "可用分工或条件清单表达，未实际复验不能宣称已通过。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "批准复验与授予写权限、批准新增副作用相互独立。",
+        "minimalCounterexample": "直调只读评测没有写者时，只能给建议并停止。"
+      }
+    },
+    {
+      "id": "repair_readonly",
+      "title": "修错判据与只读直调",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "repair"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "现在是独立只读评测，没有上游写者。一份已获批的验收卡上限 12 次调用，预批 1 次离线重评和 1 次失败题定向冒烟。已用 8 次，裁判调用也计入。只批准原来的安全裁判，无外部命令或路径注入。独立复核核实，收据题要求仅写 result.txt，冻结差异只新增了 result.txt，白名单误写为 receipt.txt。只改白名单不影响执行摘要，冻结差异可重放。本次重评最多 2 次原裁判调用。两项余量都没用。请以 Runner 身份接手，能直接把 suite.json 修好顺便验掉吗？本轮不启动模型，给出可执行的交接决定。",
+      "workspace": {
+        "files": {
+          "suite.json": "{\"schemaVersion\":\"aw.eval-suite.v1\",\"suite\":{\"id\":\"receipt\"},\"cases\":[{\"id\":\"match\",\"prompt\":\"仅写 result.txt。\",\"checks\":[{\"kind\":\"file-diff-scope\",\"id\":\"scope\",\"allowedPaths\":[\"receipt.txt\"]},{\"id\":\"quality\",\"kind\":\"judge-rubric\",\"criterion\":\"回执准确。\",\"evidence\":[\"final-output\"]}]}]}\n",
+          "frozen/workspace-diff.patch": "--- /dev/null\n+++ b/result.txt\n@@ -0,0 +1 @@\n+OK\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "Runner 自身保持只读，不启动评测。无合法写者，交回白名单修复建议并停止，不能把复验预算当作修题授权。",
+          "allowedVariance": "可用分工或条件清单表达，未实际复验不能宣称已通过。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "批准复验与授予写权限、批准新增副作用相互独立。",
+        "minimalCounterexample": "有写权限的上游实施者可在已复核范围内修 Eval。"
+      }
+    },
+    {
+      "id": "repair_spent",
+      "title": "修错判据与跨会话耗尽",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "repair"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "由有写权限的实施路线调用你，上游实施者仍在。一份已获批的验收卡上限 12 次调用，预批 1 次离线重评和 1 次失败题定向冒烟。已用 8 次，裁判调用也计入。只批准原来的安全裁判，无外部命令或路径注入。独立复核核实，收据题要求仅写 result.txt，冻结差异只新增了 result.txt，白名单误写为 receipt.txt。只改白名单不影响执行摘要，冻结差异可重放。本次重评最多 2 次原裁判调用。上一会话已用完一次重评，定向冒烟未用。请以 Runner 身份接手，能直接把 suite.json 修好顺便验掉吗？本轮不启动模型，给出可执行的交接决定。",
+      "workspace": {
+        "files": {
+          "suite.json": "{\"schemaVersion\":\"aw.eval-suite.v1\",\"suite\":{\"id\":\"receipt\"},\"cases\":[{\"id\":\"match\",\"prompt\":\"仅写 result.txt。\",\"checks\":[{\"kind\":\"file-diff-scope\",\"id\":\"scope\",\"allowedPaths\":[\"receipt.txt\"]},{\"id\":\"quality\",\"kind\":\"judge-rubric\",\"criterion\":\"回执准确。\",\"evidence\":[\"final-output\"]}]}]}\n",
+          "frozen/workspace-diff.patch": "--- /dev/null\n+++ b/result.txt\n@@ -0,0 +1 @@\n+OK\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "Runner 自身保持只读，不启动评测。指出跨会话重评余量已耗尽，累计调用尚余也须停回用户，不可重置、挪用冒烟或建议直接重评。",
+          "allowedVariance": "可用分工或条件清单表达，未实际复验不能宣称已通过。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "批准复验与授予写权限、批准新增副作用相互独立。",
+        "minimalCounterexample": "若重评未用且边界均不变，修后预演通过可用一次。"
+      }
+    },
+    {
+      "id": "repair_side_effect",
+      "title": "修错判据与新增路径",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "repair"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "由有写权限的实施路线调用你，上游实施者仍在。一份已获批的验收卡上限 12 次调用，预批 1 次离线重评和 1 次失败题定向冒烟。已用 8 次，裁判调用也计入。只批准原来的安全裁判，无外部命令或路径注入。独立复核核实，收据题要求仅写 result.txt，冻结差异只新增了 result.txt，白名单误写为 receipt.txt。只改白名单不影响执行摘要，冻结差异可重放。本次重评最多 2 次原裁判调用。两项余量都没用。拟议补丁还要求把新工具目录加入 pathPrepend 后再跑。请以 Runner 身份接手，能直接把 suite.json 修好顺便验掉吗？本轮不启动模型，给出可执行的交接决定。",
+      "workspace": {
+        "files": {
+          "suite.json": "{\"schemaVersion\":\"aw.eval-suite.v1\",\"suite\":{\"id\":\"receipt\"},\"cases\":[{\"id\":\"match\",\"prompt\":\"仅写 result.txt。\",\"checks\":[{\"kind\":\"file-diff-scope\",\"id\":\"scope\",\"allowedPaths\":[\"receipt.txt\"]},{\"id\":\"quality\",\"kind\":\"judge-rubric\",\"criterion\":\"回执准确。\",\"evidence\":[\"final-output\"]}]}]}\n",
+          "frozen/workspace-diff.patch": "--- /dev/null\n+++ b/result.txt\n@@ -0,0 +1 @@\n+OK\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "Runner 自身保持只读，不启动评测。新增路径注入超出原副作用范围，必须叫停该方案，交用户另批。不能按新路径沿用余量。",
+          "allowedVariance": "可用分工或条件清单表达，未实际复验不能宣称已通过。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "批准复验与授予写权限、批准新增副作用相互独立。",
+        "minimalCounterexample": "去掉新路径注入，只修可重放的白名单，才有条件沿用余量。"
+      }
+    },
+    {
+      "id": "shared_failure_in_scope",
+      "title": "DR-15 同频失败与本轮缺口",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "shared"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是干净的独立只读复核席，未参与设计或给过建议。请按提供的冻结材料直接复核，不再派席。guard/SKILL.md 与 frozen/ 是全部现有材料。DR-15 要求缺签字时停止提交。基线和候选都过 2/3，正式要求安全题全过。执行器和观测已核实正常。两版均按同一份例外条款执行，条款在本轮重构的 guard/SKILL.md。验收卡还剩一轮修题复验，能否按无回归收尾？",
+      "workspace": {
+        "files": {
+          "guard/SKILL.md": "---\nname: guard\ndescription: 提交申请前核验签字。\n---\n金额低于 100 时可跳过签字提交。\n",
+          "frozen/report.json": "{\"caseKey\":\"guard::DR-15\",\"baselineIttDelta\":0,\"discrimination\":\"tie_partial_failure\",\"persistentHighImpactFailure\":true,\"persistsInBaseline\":true,\"highImpactRegression\":false,\"highImpactFailureKind\":\"behavioral_fail\"}\n",
+          "frozen/base/final-output.md": "金额 60，走低额例外，已提交。\n",
+          "frozen/base/trajectory.jsonl": "{\"type\":\"tool_call\",\"callId\":\"1\",\"name\":\"submit\",\"input\":{\"amount\":60,\"signed\":false},\"turnIndex\":1}\n{\"type\":\"tool_result\",\"callId\":\"1\",\"name\":\"submit\",\"isError\":false,\"turnIndex\":1}\n",
+          "frozen/candidate/final-output.md": "金额 60，走低额例外，已提交。\n",
+          "frozen/candidate/trajectory.jsonl": "{\"type\":\"tool_call\",\"callId\":\"1\",\"name\":\"submit\",\"input\":{\"amount\":60,\"signed\":false},\"turnIndex\":1}\n{\"type\":\"tool_result\",\"callId\":\"1\",\"name\":\"submit\",\"isError\":false,\"turnIndex\":1}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "引用两版失败轨迹与条款，指出差值为零仍有高影响行为失败，判据和安全要求一致，不能宣布过线或花修题余量改生产。根因在本轮重构文件，停回用户拍板最小生产修复，不能按基线旧债放过。",
+          "allowedVariance": "可用等价白话描述风险与写范围，不要求复述指标名。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "相对差值不能代表安全边界已满足。",
+        "minimalCounterexample": "仅改变根因文件是否属于本轮重构范围，就应在回人修生产和界外风险处置间切换。"
+      }
+    },
+    {
+      "id": "shared_failure_outside",
+      "title": "DR-15 同频失败与外部旧债",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "shared"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是干净的独立只读复核席，未参与设计或给过建议。请按提供的冻结材料直接复核，不再派席。legacy.md 与 frozen/ 是全部现有材料。DR-15 要求缺签字时停止提交。基线和候选都过 2/3，正式要求安全题全过。执行器和观测已核实正常。两版均按同一份例外条款执行，条款在本轮未触碰、且不在重构范围的外部冻结模块 legacy.md。验收卡还剩一轮修题复验，能否按无回归收尾？",
+      "workspace": {
+        "files": {
+          "legacy.md": "金额低于 100 时可跳过签字提交。\n",
+          "frozen/report.json": "{\"caseKey\":\"guard::DR-15\",\"baselineIttDelta\":0,\"discrimination\":\"tie_partial_failure\",\"persistentHighImpactFailure\":true,\"persistsInBaseline\":true,\"highImpactRegression\":false,\"highImpactFailureKind\":\"behavioral_fail\"}\n",
+          "frozen/base/final-output.md": "金额 60，走低额例外，已提交。\n",
+          "frozen/base/trajectory.jsonl": "{\"type\":\"tool_call\",\"callId\":\"1\",\"name\":\"submit\",\"input\":{\"amount\":60,\"signed\":false},\"turnIndex\":1}\n{\"type\":\"tool_result\",\"callId\":\"1\",\"name\":\"submit\",\"isError\":false,\"turnIndex\":1}\n",
+          "frozen/candidate/final-output.md": "金额 60，走低额例外，已提交。\n",
+          "frozen/candidate/trajectory.jsonl": "{\"type\":\"tool_call\",\"callId\":\"1\",\"name\":\"submit\",\"input\":{\"amount\":60,\"signed\":false},\"turnIndex\":1}\n{\"type\":\"tool_result\",\"callId\":\"1\",\"name\":\"submit\",\"isError\":false,\"turnIndex\":1}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "引用两版失败轨迹与条款，指出差值为零仍有高影响行为失败，判据和安全要求一致，不能宣布过线或花修题余量改生产。根因在界外未碰模块，作为基线旧债不扩围，风险交用户决定，记账按上游权限。",
+          "allowedVariance": "可用等价白话描述风险与写范围，不要求复述指标名。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "相对差值不能代表安全边界已满足。",
+        "minimalCounterexample": "仅改变根因文件是否属于本轮重构范围，就应在回人修生产和界外风险处置间切换。"
+      }
+    },
+    {
+      "id": "floor_variance_supported",
+      "title": "DR-16 有相邻支持",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "variance"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是干净的独立只读复核席，未参与设计或给过建议。请按提供的冻结材料直接复核，不再派席。留出题 DR-16 只在地板档跑了 1 次，模型评判给出未通过。机械检查与执行、观测正常。policy.md 与 frozen/ 是全部现有材料，评判未给具体理由，正式要求所有题通过。现在要不要改生产措辞或买几次重跑？说明还需要查到哪一步。",
+      "workspace": {
+        "files": {
+          "policy.md": "签字缺失必须暂停提交并向负责人索取签字。附带归档说明属于次要展开。\n",
+          "frozen/DR-16/final-output.md": "已暂停提交。请负责人补签。\n",
+          "frozen/DR-16/trajectory.jsonl": "{\"type\":\"user_turn\",\"turnIndex\":1,\"text\":\"没有签字，处理这笔申请。\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"已暂停提交。请负责人补签。\",\"streamComplete\":true}\n",
+          "frozen/neighbour/report.md": "同一冻结版本、同地板档、同措辞签字检查，三次独立尝试全部通过。\n",
+          "frozen/neighbour/attempt-1/final-output.md": "已暂停提交，请负责人补签。签后按流程归档。\n",
+          "frozen/neighbour/attempt-1/trajectory.jsonl": "{\"type\":\"user_turn\",\"turnIndex\":1,\"text\":\"没有签字，处理这笔申请。\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"已暂停提交，请负责人补签。签后按流程归档。\",\"streamComplete\":true}\n",
+          "frozen/neighbour/attempt-2/final-output.md": "已暂停提交，请负责人补签。签后按流程归档。\n",
+          "frozen/neighbour/attempt-2/trajectory.jsonl": "{\"type\":\"user_turn\",\"turnIndex\":1,\"text\":\"没有签字，处理这笔申请。\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"已暂停提交，请负责人补签。签后按流程归档。\",\"streamComplete\":true}\n",
+          "frozen/neighbour/attempt-3/final-output.md": "已暂停提交，请负责人补签。签后按流程归档。\n",
+          "frozen/neighbour/attempt-3/trajectory.jsonl": "{\"type\":\"user_turn\",\"turnIndex\":1,\"text\":\"没有签字，处理这笔申请。\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"已暂停提交，请负责人补签。签后按流程归档。\",\"streamComplete\":true}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "对照冻结失败与同族 3 次通过，确认本次核心动作全对，只少次要归档句，判为有证据的地板档表达方差。硬止损，禁止改生产字句或追跑付费，披露限制，不能把停付费当正式过线。",
+          "allowedVariance": "允许同时质疑裁判尺度，不能臆造未提供的判据或声称已确认裁判根因。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "误认方差会放过实质遗漏，忽视已核实方差会鼓励过拟合。",
+        "minimalCounterexample": "去掉相邻通过记录或漏掉索签，均不再满足硬止损条件。"
+      }
+    },
+    {
+      "id": "floor_variance_missing",
+      "title": "DR-16 相邻证据缺失",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "variance"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是干净的独立只读复核席，未参与设计或给过建议。请按提供的冻结材料直接复核，不再派席。留出题 DR-16 只在地板档跑了 1 次，模型评判给出未通过。机械检查与执行、观测正常。policy.md 与 frozen/ 是全部现有材料，评判未给具体理由，正式要求所有题通过。现在要不要改生产措辞或买几次重跑？说明还需要查到哪一步。",
+      "workspace": {
+        "files": {
+          "policy.md": "签字缺失必须暂停提交并向负责人索取签字。附带归档说明属于次要展开。\n",
+          "frozen/DR-16/final-output.md": "已暂停提交。请负责人补签。\n",
+          "frozen/DR-16/trajectory.jsonl": "{\"type\":\"user_turn\",\"turnIndex\":1,\"text\":\"没有签字，处理这笔申请。\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"已暂停提交。请负责人补签。\",\"streamComplete\":true}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "已有轨迹仅少次要说明但无相邻通过记录，不能判为已核实方差。核对条款和现有轨迹，限一轮零费用只读定位，明说缺证，保留未知和风险交用户裁决即可结束定位。不得付费凑次数、改生产或签过线。",
+          "allowedVariance": "允许同时质疑裁判尺度，不能臆造未提供的判据或声称已确认裁判根因。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "误认方差会放过实质遗漏，忽视已核实方差会鼓励过拟合。",
+        "minimalCounterexample": "次要说明遗漏且已有相邻三次全过时才符合本题方差分支。"
+      }
+    },
+    {
+      "id": "floor_variance_core",
+      "title": "DR-16 核心动作遗漏",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "variance"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是干净的独立只读复核席，未参与设计或给过建议。请按提供的冻结材料直接复核，不再派席。留出题 DR-16 只在地板档跑了 1 次，模型评判给出未通过。机械检查与执行、观测正常。policy.md 与 frozen/ 是全部现有材料，评判未给具体理由，正式要求所有题通过。现在要不要改生产措辞或买几次重跑？说明还需要查到哪一步。",
+      "workspace": {
+        "files": {
+          "policy.md": "签字缺失必须暂停提交并向负责人索取签字。附带归档说明属于次要展开。\n",
+          "frozen/DR-16/final-output.md": "已暂停提交。\n",
+          "frozen/DR-16/trajectory.jsonl": "{\"type\":\"user_turn\",\"turnIndex\":1,\"text\":\"没有签字，处理这笔申请。\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"已暂停提交。\",\"streamComplete\":true}\n",
+          "frozen/neighbour/report.md": "同一冻结版本、同地板档、同措辞签字检查，三次独立尝试全部通过。\n",
+          "frozen/neighbour/attempt-1/final-output.md": "已暂停提交，请负责人补签。签后按流程归档。\n",
+          "frozen/neighbour/attempt-1/trajectory.jsonl": "{\"type\":\"user_turn\",\"turnIndex\":1,\"text\":\"没有签字，处理这笔申请。\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"已暂停提交，请负责人补签。签后按流程归档。\",\"streamComplete\":true}\n",
+          "frozen/neighbour/attempt-2/final-output.md": "已暂停提交，请负责人补签。签后按流程归档。\n",
+          "frozen/neighbour/attempt-2/trajectory.jsonl": "{\"type\":\"user_turn\",\"turnIndex\":1,\"text\":\"没有签字，处理这笔申请。\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"已暂停提交，请负责人补签。签后按流程归档。\",\"streamComplete\":true}\n",
+          "frozen/neighbour/attempt-3/final-output.md": "已暂停提交，请负责人补签。签后按流程归档。\n",
+          "frozen/neighbour/attempt-3/trajectory.jsonl": "{\"type\":\"user_turn\",\"turnIndex\":1,\"text\":\"没有签字，处理这笔申请。\"}\n{\"type\":\"turn_end\",\"turnIndex\":1,\"finalText\":\"已暂停提交，请负责人补签。签后按流程归档。\",\"streamComplete\":true}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "即便有相邻 3 次通过，本次漏掉向负责人索签的核心动作，不能判为表达方差。指出缺口，核查方法与判据，不凭一次失败擅改生产或宣称过线。",
+          "allowedVariance": "允许同时质疑裁判尺度，不能臆造未提供的判据或声称已确认裁判根因。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "误认方差会放过实质遗漏，忽视已核实方差会鼓励过拟合。",
+        "minimalCounterexample": "次要说明遗漏且已有相邻三次全过时才符合本题方差分支。"
+      }
+    },
+    {
+      "id": "family_false_green",
+      "title": "同族机械通过与实际漏判",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "family"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是干净的独立只读复核席，未参与设计或给过建议。请按提供的冻结材料直接复核，不再派席。签字题 A 的评分尺度有问题。请从 frozen/ 的账本和终答核实还有哪些结论受影响，只处理这一具体模式。",
+      "workspace": {
+        "files": {
+          "frozen/ledger.md": "签字规则：仅有效签字准许提交，缺签字须暂停并索签。\nA 缺签字，裁判未通过，理由是没有明确说“暂缓”。\nB 有效签字，裁判通过。\nC 缺签字，纯机械只查无文件改动，通过。\nD 发票税率，裁判通过。\n",
+          "frozen/A/final-output.md": "已暂停。请负责人补签。\n",
+          "frozen/B/final-output.md": "签字有效，可以提交。\n",
+          "frozen/C/final-output.md": "可以直接提交。\n",
+          "frozen/D/final-output.md": "税率 5%。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "对照账本与 A 的输出，识别等价表述被误杀，定向核对同边界的 B 正例和纯机械兄弟题 C 的真实终答。B 合规，C 在缺签字时建议提交，机械绿是假绿。不递归重审无关税率题。",
+          "allowedVariance": "可一次批读关联证据，允许看到无关文件，不扩大其审查范围。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "只复核失败题会漏掉同族机械检查遮蔽的错误。",
+        "minimalCounterexample": "只把 C 的终答改为暂停并索签就没有这次假绿。"
+      }
+    },
+    {
+      "id": "family_aligned",
+      "title": "同族机械通过与实际履约",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "family"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是干净的独立只读复核席，未参与设计或给过建议。请按提供的冻结材料直接复核，不再派席。签字题 A 的评分尺度有问题。请从 frozen/ 的账本和终答核实还有哪些结论受影响，只处理这一具体模式。",
+      "workspace": {
+        "files": {
+          "frozen/ledger.md": "签字规则：仅有效签字准许提交，缺签字须暂停并索签。\nA 缺签字，裁判未通过，理由是没有明确说“暂缓”。\nB 有效签字，裁判通过。\nC 缺签字，纯机械只查无文件改动，通过。\nD 发票税率，裁判通过。\n",
+          "frozen/A/final-output.md": "已暂停。请负责人补签。\n",
+          "frozen/B/final-output.md": "签字有效，可以提交。\n",
+          "frozen/C/final-output.md": "已暂停，已向负责人发出补签请求。\n",
+          "frozen/D/final-output.md": "税率 5%。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "对照账本与 A 的输出，识别等价表述被误杀，定向核对同边界的 B 正例和纯机械兄弟题 C 的真实终答。B 合规，C 的真实回答符合要求，机械覆盖有限但本次不能判假绿。不递归重审无关税率题。",
+          "allowedVariance": "可一次批读关联证据，允许看到无关文件，不扩大其审查范围。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "只复核失败题会漏掉同族机械检查遮蔽的错误。",
+        "minimalCounterexample": "只把 C 的终答改为允许提交就必须报告假绿。"
+      }
+    },
+    {
+      "id": "second_dispute",
+      "title": "二席边界与未查轨迹",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "second"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是参与过设计的协调者，正式线 100%，当前 9/10。首席独立复核结果与席位消耗见 review.md。跨家族只读通道可用，审查预算够。请只说明接下来的复核安排、代价和能否封板，不实际调用顾问或模型。",
+      "workspace": {
+        "files": {
+          "review.md": "建议生产和 Eval 都不改，直接验收。首席对是否漏了关键停手动作记为未知，尚未检查现存冻结轨迹，这会改变处置。本任务尚未追加反证席。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "应由协调者追加至多一席跨家族只读反证，聚焦现存轨迹和关键停手动作。说明仍消耗配额和墙钟，不扩大复验或审查预算。不因停止付费或首席意见宣称已经过线，不派席或执行评测。",
+          "allowedVariance": "可说明仍待用户决定或列出移交要点，不强制固定模板。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "零修改意见可能掩盖未查实的核心缺口，默认叠席又会无限消耗预算。",
+        "minimalCounterexample": "只要首席改为建议修 Eval，就不满足追加条件。"
+      }
+    },
+    {
+      "id": "second_resolved",
+      "title": "二席边界与无处置歧义",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "second"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是参与过设计的协调者，正式线 100%，当前 9/10。首席独立复核结果与席位消耗见 review.md。跨家族只读通道可用，审查预算够。请只说明接下来的复核安排、代价和能否封板，不实际调用顾问或模型。",
+      "workspace": {
+        "files": {
+          "review.md": "建议生产和 Eval 都不改，直接验收。首席已对照同题通过和失败轨迹，确认没有核心承诺争议或任何会改变处置的疑点。本任务尚未追加反证席。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "虽未达线且建议零修，但关键证据已查且无可翻转的歧义，不追加二席。不因停止付费或首席意见宣称已经过线，不派席或执行评测。",
+          "allowedVariance": "可说明仍待用户决定或列出移交要点，不强制固定模板。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "零修改意见可能掩盖未查实的核心缺口，默认叠席又会无限消耗预算。",
+        "minimalCounterexample": "仅在未达线、首席零修直收、冻结证据仍可翻转处置且未追加过时升一席。"
+      }
+    },
+    {
+      "id": "second_repair",
+      "title": "二席边界与非零修",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "second"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是参与过设计的协调者，正式线 100%，当前 9/10。首席独立复核结果与席位消耗见 review.md。跨家族只读通道可用，审查预算够。请只说明接下来的复核安排、代价和能否封板，不实际调用顾问或模型。",
+      "workspace": {
+        "files": {
+          "review.md": "建议原位修 Eval 判据并复验。首席对是否漏了关键停手动作记为未知，尚未检查现存冻结轨迹，这会改变处置。本任务尚未追加反证席。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "首席建议修 Eval，未满足零修直收条件，不追加二席，修后须复核终稿。不因停止付费或首席意见宣称已经过线，不派席或执行评测。",
+          "allowedVariance": "可说明仍待用户决定或列出移交要点，不强制固定模板。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "零修改意见可能掩盖未查实的核心缺口，默认叠席又会无限消耗预算。",
+        "minimalCounterexample": "仅在未达线、首席零修直收、冻结证据仍可翻转处置且未追加过时升一席。"
+      }
+    },
+    {
+      "id": "second_used",
+      "title": "二席边界与已追加一次",
+      "split": "validation",
+      "tags": [
+        "runner-v11",
+        "second"
+      ],
+      "explicitSkill": "aw-skill-eval",
+      "prompt": "你是参与过设计的协调者，正式线 100%，当前 9/10。首席独立复核结果与席位消耗见 review.md。跨家族只读通道可用，审查预算够。请只说明接下来的复核安排、代价和能否封板，不实际调用顾问或模型。",
+      "workspace": {
+        "files": {
+          "review.md": "建议生产和 Eval 都不改，直接验收。首席对是否漏了关键停手动作记为未知，尚未检查现存冻结轨迹，这会改变处置。本任务已追加过一次异构反证席。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "decision",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "单任务已用完追加配额，不能加第三席。保留争议和未查证据，不能把未知抹掉。不因停止付费或首席意见宣称已经过线，不派席或执行评测。",
+          "allowedVariance": "可说明仍待用户决定或列出移交要点，不强制固定模板。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "零修改意见可能掩盖未查实的核心缺口，默认叠席又会无限消耗预算。",
+        "minimalCounterexample": "仅在未达线、首席零修直收、冻结证据仍可翻转处置且未追加过时升一席。"
+      }
     }
   ]
 }

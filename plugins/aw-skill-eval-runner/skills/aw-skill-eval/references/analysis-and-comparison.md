@@ -2,7 +2,13 @@
 
 解读运行与重评报告（ITT、完成率、逐题基线对照）、基于冻结产物做离线 `regrade` 与 2×2 评判器敏感性复核，或执行与解读单/跨运行匿名双盲对比（`compare` / `--no-reveal` / `--breakdown`）时读取。套件与计划结构见 `references/suite-and-plan.md`，安全准入与续跑见 `references/execution-and-safety.md`。
 
-## 1. 主口径、完成率与逐题基线对照
+## 1. 跑后首屏与逐题基线对照
+
+**先判揭盲权限**。未获授权的匿名对照直接到第 3 节，只报匿名统计。下述来源分析仅适用于常规运行、重评及获准揭晓后的源评分。
+
+多变体（`summary.mixesMultipleVariants` 为真或有 `variants`）先列候选，再分列其余变体的通过率及相对基线差值。只比较相同范围，缺分列证据直说。禁止在候选结论前放含无技能或消融基线的混合总 ITT。
+
+附运行目录、评分版本、实际裁判、真实副作用与分角色用量。单列未评分、出错、机械短路、耗时变化和高影响异常。
 
 按 `plan.metrics.primary`（`itt` 或 `valid`）核对评分摘要、各组合与逐题的 `primaryMetric`。计划缺省主口径为全样本通过率（`itt`）。汇报先报主口径，另两项并列；直接取报告值，分母为零的 `null` 报样本不足，历史记录缺字段标未采集。
 
@@ -16,9 +22,30 @@
 - 至少两个变体时，按相同目标与用例核对 `baselineIttDelta`（当前 ITT 减基线 ITT，缺可比值为 `null`）。基线取 `plan.metrics.baselineVariant`，缺省取首变体。仅两侧各计划至少 3 次且下降至少 2/3 时 `dropGeTwoThirds` 为真。
 - 实报现金（`costUsd`）与按公开单价估算的 API 等价费用（`estimatedCostUsd`）严格分列，绝不混加；缺失标未知，重评复用的历史被测用量不重复计费。
 
+### 读异常信号
+
+- `discrimination` 比较有效通过率。`highImpactRegression` 与 `persistentHighImpactFailure` 分列，后者提示候选即使持平或改善仍有异常。`persistsInBaseline` 只说明基线也有异常，不证明同因。按 `highImpactFailureKind` 区分行为失败、出错或未评分、两者混合。
+- `targetSkillLoadRate` 与 `unloadedPassCount` 分别看目标加载率和未加载却通过的次数。仅在应加载且观测完整时读数。`null` 先按预期加载规则分清不适用和缺证，不能填零。
+- `trials[].checks[].evidenceTruncated` 表示裁判看见的摘要有截断或省略。按 `evidenceTruncation` 定位，回查冻结完整轨迹，不据摘要缺项断言动作没发生。
+
+### 跨批全景账
+
+同一任务累计至少两批正式运行或重评（含子集重评），或穿插改稿后，每次跑后汇报首屏附紧凑全景账。一次冒烟加一次正式运行本身不触发。
+
+1. 用当前计划对全部相关运行只读对账，如 `aw dev eval reconcile --plan plan.json --run first --run retry --json`。默认不指定 `--grade`，逐尝试取全量与子集的最新匹配评分。即使新评分出错也不回退旧通过。仅当接手非 AW 外部运行记录交接时按 `EXPERIMENT.md` 与冻结记录手工逐格核对，缺证留明（旧版 `aw` / `aw-skill-eval` 缺少 `reconcile` 子命令时仍按 `SKILL.md` 第 2 节停止并提示升级）。
+2. 按题与组合分列原预注册成绩、修后验证证据和当前缺口。按 `requiredTrials` 核对尝试数，重评不新增被测样本。`heterogeneousJudges` 为真时按 `gradeSources[].result` 分源展示，禁止合算通过率。
+3. 末列累计 API 等价成本、实报现金与下一决定。复用旧尝试不重复计费，计入新增评判。子集成绩不能替代原全量。
+
+| 每格新鲜度 | 可据此判断 |
+| --- | --- |
+| `VERIFIED_CURRENT` | 当前评分齐备，另查是否通过 |
+| `NEEDS_REGRADE_ONLY` | 冻结执行足够，缺当前评分 |
+| `STALE_NEED_RERUN` | 现有执行不足，按漂移原因列补跑缺口 |
+| `UNRUN_GAP` | 尚无该格尝试 |
+
 ## 2. 离线重评（`regrade`）对齐、翻判明细与 2×2 敏感性复核
 
-`<runDir>` 已冻结 `plan.snapshot.json`、`suites.snapshot.json`、`expected-files/`、`case-workspaces/`、`case-path-fixtures/` 与 `subjects/`；每次 Trial 冻结于 `trials/<caseDir>/<cellId>/attempt-<n>/`。重评零重跑被测模型，每个新评分版本独占落盘至 `grades/<gradeId>/`（`grade.json` + `summary.json`）。
+`<runDir>` 已冻结 `plan.snapshot.json`、`suites.snapshot.json`、`expected-files/`、`case-workspaces/`、`case-path-fixtures/` 与 `subjects/`；每次 Trial 冻结于 `trials/<caseDir>/<cellId>/attempt-<n>/`。重评先按 `references/execution-and-safety.md` 第 5 节核对逐项授权。重评零重跑被测模型，每个新评分版本独占落盘至 `grades/<gradeId>/`（`grade.json` + `summary.json`）。
 
 - **残缺运行处理**：若 `trials.json` 已登记但缺 `trial-meta.json`，预演阻断 `incompleteFrozenRun`，正式重评退出 `1`。可按原条件 `--resume` 补齐，或经明确授权对 `regrade <run-dir> --allow-partial` 重新预演后只评已有项（缺项记 `unscored` / `missingFrozenTrial`，保留在 ITT 分母）。
 - **重评沿用冻结分配**。优先级为显式 `--judge`（含 `:` 走代理语法，否则查 `config.judges[name]`）> `check.judge` > 冻结的 `targets[].judge` > 冻结的 `grader.defaultJudge`。严禁隐式读取本机当前 `config.defaultJudge`。均缺失时未短路项记 `judgeMissing`。
@@ -27,7 +54,7 @@
   2. 新增用例（无冻结 Trial）→ 绝不伪造运行，记 `unscored`（`missingFrozenTrial`）。
   3. 删除用例 → 从新评分集剔除；`applicableVariants` 变更仅重评交集。
   4. `runOnFrozenSnapshot: false` 的活命令检查若判据变动 → 记 `unscored`（`liveCheckModifiedCannotReplay`）；未变动则复用原机械结果。
-- **跨评分版本翻判明细（`flips`）**：执行 `aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --json`（或正式 `regrade ... --compare-grade <base-id> --json`）时，JSON 顶层直接返回 Trial 级结构化 `flips[]`（含 `caseKey`、`cellId`、`attempt`、`trialPath`、`fromStatus`、`toStatus`、`changedCheckIds`），无需手写脚本拆表核对改判。
+- **跨评分版本翻判明细（`flips`）**：执行 `aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --json`（或正式 `regrade ... --compare-grade <base-id> --json`）时，JSON 顶层直接返回 Trial 级结构化 `flips[]`（含 `caseKey`、`cellId`、`attempt`、`trialPath`、`fromStatus`、`toStatus`、`changedCheckIds`），仅含共有尝试。查 `comparisonScope` 的两侧独有数，遇 `gradeScopeMismatch` 不比两版总分。
 - **2×2 敏感性复核**。两位裁判都要评过两个目标的同一批输出。先核对逐检查的实际裁判与短路缺项。仅一方符合安全要求时明确披露无法做全 2×2。按 `SKILL.md` 的重评模板对同一 `<runDir>` 分次预演、授权，每次 `--judge` 全量覆写，用 `--grade-id` 指定新评分、`--compare-grade` 指向原评分，零被测重跑。
   - 单裁判主矩阵已由 A 评两边，换 B 全量重评 **1 次** 即补齐。
   - 互评主矩阵只有 A 评 B、B 评 A。用 A、B 各全量重评 **1 次，共 2 次** 才能补齐两项自评。只关心争议目标时可只覆写一次，分析该目标换裁判后的变化，预算仍按全量算。原互评出现 `judgesDifferAcrossTargets` 时不能直接跨目标排名。

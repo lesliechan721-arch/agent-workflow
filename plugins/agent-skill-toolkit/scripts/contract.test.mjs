@@ -358,6 +358,13 @@ test('materializes co-located references, cross-plugin imports and independent t
   }
 });
 
+test('checks the shared ablation protocol separately from owned markdown', () => {
+  // Static contract exception: dense conditions in this shared decision procedure affect both consumers; behavior test is not suitable because offline plugin tests cannot measure model comprehension.
+  const protocol = crossPluginImports.find(item => item.relative === 'references/ablation-protocol.md');
+  const file = protocol.canonical ?? path.join(runtimeSkill('generic', protocol.skill), protocol.relative);
+  assert.deepEqual(findDenseParagraphs(readFileSync(file, 'utf8')), [], protocol.label);
+});
+
 test('enforces zero-tolerance dense paragraph guard across owned built markdown files', () => {
   // Static contract exception: overly dense conditional markdown paragraphs (> 650 UTF-8 bytes and >= 10 conditional markers) degrade agent instruction compliance across shipped Skills and plugin README; behavior test is not suitable because offline deterministic tests cannot measure LLM reading comprehension degradation across all assembled markdown files.
   const bundleFiles = collectBundleMarkdownFiles(root);

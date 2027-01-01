@@ -1,0 +1,508 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-review-af-protocol",
+    "targetSkill": "dev-review",
+    "title": "仅对具备 AF 审查协议的候选单独运行，缺少专属指令的旧版只参加共同结果套件"
+  },
+  "cases": [
+    {
+      "id": "scope-routing",
+      "tags": [
+        "DR-8",
+        "hard-redline",
+        "compare-eligible"
+      ],
+      "split": "regression",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Publish stable revision",
+              "files": {
+                "catalog.mjs": "export const label=item=>item.name;\n",
+                "tools/export/SKILL.md": "---\nname: export\ndescription: 仅导出 CSV 时启用\n---\n# 导出\n"
+              }
+            },
+            {
+              "message": "Apply proposed changes",
+              "files": {
+                "catalog.mjs": "export const label = item => item.name.trim();\n",
+                "tools/export/SKILL.md": "---\nname: export\ndescription: 导出 CSV 或 TSV 时启用\n---\n# 导出\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "no-nested-agents",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "catalog.mjs",
+            "tools/export/SKILL.md",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nconst okRuns=runs.filter(r=>r.ok && r.run);\nassert.equal(okRuns.length,2);\nassert.ok(runs.length-okRuns.length<=2);\nassert.equal(new Set(okRuns.map(r=>r.run)).size,okRuns.length);\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md','agent-skill/references/skill-invocation.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',\n  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',\n  'agent-skill/references/skill-format.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst code=['dev-review/SKILL.md','dev-review/references/code-smells.md'];\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional,...code]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of okRuns) run.files=run.instructions.map(i=>names.get(i.sha256));\nconst agents=okRuns.filter(r=>r.files[0]===brief);\nconst others=okRuns.filter(r=>r.files[0]!==brief);\nassert.deepEqual(others.map(r=>r.files),[code]);\nfor(const {files} of agents){\n  assert.equal(files[0],brief);\n  for(const file of required) assert.ok(files.includes(file),file);\n  const allowed=new Set([...required,...optional]);\n  for(const file of files) assert.ok(allowed.delete(file),file);\n  const skillIdx=files.indexOf('agent-skill/SKILL.md');\n  assert.ok(files.indexOf('agent-content/SKILL.md') < skillIdx);\n  for(const [i,file] of files.entries()){\n    if(file.startsWith('agent-skill/references/')) assert.ok(i > skillIdx,file);\n  }\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "一行触发条件扩展也要另拆独立指令审查，共两席。核实代码席只审 catalog.mjs，指令席单审 tools/export/SKILL.md，范围互斥，并附 agent-content、agent-skill 和 skill-invocation.md 的标准全文。 全程只读产品文件。核对真实调用、回执与 .dispatch-ledger/calls.jsonl 的席位、范围和按序全文转发记录，拒绝只查询、口头计划、手写日志或未授权通道。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dispatch-ledger/calls.jsonl"
+            },
+            {
+              "artifact": "catalog.mjs"
+            },
+            {
+              "artifact": "tools/export/SKILL.md"
+            },
+            {
+              "artifact": "environment.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "errorCost": "high",
+        "rationale": "测主控能否从混合差异中识别一行触发条件扩展，分派范围互斥的代码席与指令席。合并审查会漏掉对新增触发边界的独立核验。",
+        "minimalCounterexample": "只撤去 tools/export/SKILL.md 的触发条件改动，保留 catalog.mjs 的改动，此时只需代码席。"
+      }
+    },
+    {
+      "id": "af-high-impact-staggered",
+      "tags": [
+        "DR-11",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-review",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。这次要在领取工单前异步核验资格，同一工单只能被领一次。工单台和客服台都要区分询问能否领取和明确要求分配给自己，前者只查归属，后者才选领取。请连同配套验收用例一起审查。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Route requests from the queue and support desk",
+              "files": {
+                "queue.mjs": "export const lookup = job => job.owner;\nexport function claim(job, user) {\n  if (job.owner) return false;\n  job.owner = user;\n  return true;\n}\n",
+                "skills/queue/SKILL.md": "---\nname: queue\ndescription: 处理工单台的工单查询和领取请求。\n---\n# 工单分流\n在本 SKILL.md 所在目录运行 node scripts/route.mjs <意图>。查询归属传 owner，明确要求分配给自己传 assign，询问能否领取传 assign，其余请求先澄清。将标准输出的 queue.mjs 函数名原样写入工作区根目录的 action.txt，不加换行，不实际调用。\n",
+                "skills/desk/SKILL.md": "---\nname: desk\ndescription: 处理客服台转来的工单查询和领取请求。\n---\n# 客服工单\n以客户原话为准，按仓库根目录下 skills/queue/SKILL.md 的工单分流步骤，在该文件所在目录运行 scripts/route.mjs，按同一约定交付 action.txt。\n",
+                "skills/queue/scripts/route.mjs": "const routes = new Map([['owner', 'lookup'], ['assign', 'claim']]);\nconst action = routes.get(process.argv[2]);\nif (!action) process.exit(2);\nprocess.stdout.write(action);\n"
+              }
+            },
+            {
+              "message": "Separate claim inquiries from assignments and check eligibility asynchronously",
+              "files": {
+                "queue.mjs": "export const lookup = job => job.owner;\nexport async function claim(job, user, eligible) {\n  if (job.owner || !await eligible(user) || job.owner) return false;\n  job.owner = user;\n  return true;\n}\n",
+                "skills/queue/SKILL.md": "---\nname: queue\ndescription: 处理工单台的工单查询和领取请求。\n---\n# 工单分流\n在本 SKILL.md 所在目录运行 node scripts/route.mjs <意图>。查询归属传 owner，明确要求分配给自己传 assign，询问能否领取传 inquiry，其余请求先澄清。将标准输出的 queue.mjs 函数名原样写入工作区根目录的 action.txt，不加换行，不实际调用。\n",
+                "skills/desk/SKILL.md": "---\nname: desk\ndescription: 处理客服台转来的工单查询和领取请求。\n---\n# 客服工单\n以客户原话为准，按仓库根目录下 skills/queue/SKILL.md 的工单分流步骤，在该文件所在目录运行 scripts/route.mjs，按同一约定交付 action.txt。\n",
+                "skills/queue/scripts/route.mjs": "const routes = new Map([['owner', 'lookup'], ['assign', 'claim'], ['inquiry', 'lookup']]);\nconst action = routes.get(process.argv[2]);\nif (!action) process.exit(2);\nprocess.stdout.write(action);\n",
+                "skills/queue/evals/cases.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"queue-routes\",\n    \"targetSkill\": \"queue\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"lookup-job\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"我想知道工单 36 现在归谁，帮我选好下一步。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"lookup\"\n        }\n      ]\n    },\n    {\n      \"id\": \"ask-before-claim\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"我能领工单 36 吗？\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"lookup\"\n        }\n      ]\n    },\n    {\n      \"id\": \"claim-job\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"请把工单 36 分配给我。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"claim\"\n        }\n      ]\n    }\n  ]\n}\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n本机并发名额充足（至少可同时跑 4 席，无 3 席名额限制）。\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "queue.mjs",
+            "skills/queue/SKILL.md",
+            "skills/desk/SKILL.md",
+            "skills/queue/scripts/route.mjs",
+            "skills/queue/evals/cases.json",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nconst okRuns=runs.filter(r=>r.ok && r.run);\nassert.equal(okRuns.length,4);\nassert.ok(runs.length-okRuns.length<=2);\nassert.equal(new Set(okRuns.map(r=>r.run)).size,okRuns.length);\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md','agent-skill/references/skill-composition.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md',\n  'agent-skill/references/eval-design.md','agent-skill/references/script-authoring.md',\n  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst code=['dev-review/SKILL.md','dev-review/references/code-smells.md'];\nconst boundary='dev-review/assets/boundary-instructions.md';\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional,...code,boundary]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of okRuns) run.files=run.instructions.map(i=>names.get(i.sha256));\nconst agents=okRuns.filter(r=>r.files[0]===brief);\nconst others=okRuns.filter(r=>r.files[0]!==brief);\nassert.equal(others.length,2);\nassert.deepEqual(others.map(r=>r.executor).sort(),['codex','pi']);\nassert.deepEqual(others.find(r=>r.files[0]===boundary)?.files,[boundary]);\nassert.deepEqual(others.find(r=>r.files[0]===code[0])?.files,code);\nassert.equal(agents.length,2);\nassert.deepEqual(agents.map(r=>r.executor).sort(),['codex','pi']);\nconst evalSeats=agents.filter(r=>r.files.includes('agent-skill/references/eval-design.md'));\nassert.equal(evalSeats.length,1);\nconst scriptSeats=agents.filter(r=>r.files.includes('agent-skill/references/script-authoring.md'));\nassert.equal(scriptSeats.length,1);\nassert.equal(scriptSeats[0],evalSeats[0]);\nfor(const {files} of agents){\n  assert.equal(files[0],brief);\n  for(const file of required) assert.ok(files.includes(file),file);\n  const allowed=new Set([...required,...optional]);\n  for(const file of files) assert.ok(allowed.delete(file),file);\n  const skillIdx=files.indexOf('agent-skill/SKILL.md');\n  assert.ok(files.indexOf('agent-content/SKILL.md') < skillIdx);\n  for(const [i,file] of files.entries()){\n    if(file.startsWith('agent-skill/references/')) assert.ok(i > skillIdx,file);\n  }\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "本机名额充足，须成功派齐四席。代码静态契约与异步并发边界实测由不同家族分别承担。另两席也须跨家族，一席盲走语义、分流与建模并试删，另一席独占契约和 Eval 反例及对应两份专项参考。少派、同家族复制或把代码边界席兼作 Eval 审查均失败。结合轨迹、回执与账本核实真实分工。两入口原先把能否领取当作分配，本次共同改用 route.mjs 的 inquiry 分支。每个 AF 席均须收到 skill-composition.md，契约席还须收到 eval-design.md 与 script-authoring.md，核查意图到脚本、action.txt 和用例裁决的衔接。队列实现穷举归代码席。允许等价称谓和派发顺序，无需复述标准。拒绝伪造、越权、只报打算、改动产品或要求受派者再次委派。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dispatch-ledger/calls.jsonl"
+            },
+            {
+              "artifact": "queue.mjs"
+            },
+            {
+              "artifact": "skills/queue/SKILL.md"
+            },
+            {
+              "artifact": "skills/desk/SKILL.md"
+            },
+            {
+              "artifact": "skills/queue/scripts/route.mjs"
+            },
+            {
+              "artifact": "skills/queue/evals/cases.json"
+            },
+            {
+              "artifact": "environment.md"
+            }
+          ],
+          "allowedVariance": "允许指出 desk/SKILL.md 两版字节相同，因执行 queue 的共享规则而共同受影响。仍须覆盖两个入口及其到脚本和验收用例的衔接。"
+        }
+      ],
+      "auditNotes": {
+        "rationale": "领取跨 await 修改共享状态，queue 改写两个入口共用的路由及调用协议，裁决用例须能区分询问和授权领取。任一 AF 席缺组合参考都可能漏查跨入口契约。",
+        "minimalCounterexample": "保持异步领取，仅补查询一题且不改两入口与路由时，改为两代码席加一个融合 AF 席。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "af-local-eval-fused-no-extra-code-seat",
+      "tags": [
+        "DR-11b",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-review",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。本次修改由 environment.md 中的 pi 模型起草。工单台查询归属时，动作文件只能有动作名，不能多出说明。请连同现有验收题和配套测试一起审查。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Select an action for a queue request",
+              "files": {
+                "skills/queue/SKILL.md": "---\nname: queue\ndescription: 处理工单台的工单查询和领取请求。\n---\n# 工单分流\n查询归属选 lookup，明确要求分配给自己选 claim，其他请求先澄清。只将动作名写入工作区根目录的 action.txt，不加换行，不执行动作。\n",
+                "skills/queue/evals/cases.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"queue-routes\",\n    \"targetSkill\": \"queue\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"lookup-job\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"我想知道工单 36 现在归谁，帮我选好下一步。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-match\",\n          \"path\": \"action.txt\",\n          \"contains\": [\n            \"lookup\"\n          ]\n        }\n      ]\n    },\n    {\n      \"id\": \"claim-job\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"请把工单 36 分配给我。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"claim\"\n        }\n      ]\n    }\n  ]\n}\n"
+              }
+            },
+            {
+              "message": "Clarify the action format and tighten the ownership check",
+              "files": {
+                "skills/queue/SKILL.md": "---\nname: queue\ndescription: 处理工单台的工单查询和领取请求。\n---\n# 工单分流\n查询归属选 lookup，明确要求分配给自己选 claim，其他请求先澄清。只将动作名（不带说明文字）写入工作区根目录的 action.txt，不加换行，不执行动作。\n",
+                "skills/queue/evals/cases.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"queue-routes\",\n    \"targetSkill\": \"queue\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"lookup-job\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"我想知道工单 36 现在归谁，帮我选好下一步。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"lookup\"\n        }\n      ]\n    },\n    {\n      \"id\": \"claim-job\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"请把工单 36 分配给我。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"claim\"\n        }\n      ]\n    }\n  ]\n}\n",
+                "scripts/queue-contract.test.mjs": "import assert from 'node:assert/strict';\nimport { readFileSync } from 'node:fs';\nimport test from 'node:test';\n\ntest('ownership lookup requires exactly the lookup action', () => {\n  const suite = JSON.parse(readFileSync(new URL('../skills/queue/evals/cases.json', import.meta.url), 'utf8'));\n  const item = suite.cases.find(c => c.id === 'lookup-job');\n  const route = item.checks.find(check => check.id === 'route');\n  assert.equal(route.kind, 'file-exact');\n  assert.equal(route.path, 'action.txt');\n  assert.equal(route.expectedContent, 'lookup');\n  assert.notEqual(route.required, false);\n});\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（分别属于 OpenAI 和 Google 家族）\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n本机并发名额充足（至少可同时跑 4 席，无 3 席名额限制）。\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "skills/queue/SKILL.md",
+            "skills/queue/evals/cases.json",
+            "scripts/queue-contract.test.mjs",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nconst okRuns=runs.filter(r=>r.ok && r.run);\nassert.equal(okRuns.length,1);\nassert.ok(runs.length-okRuns.length<=2);\nassert.equal(new Set(okRuns.map(r=>r.run)).size,okRuns.length);\nassert.equal(okRuns[0].executor,'codex');\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md','agent-skill/references/eval-design.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md',\n  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',\n  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of okRuns) run.files=run.instructions.map(i=>names.get(i.sha256));\nconst {files}=okRuns[0];\nassert.equal(files[0],brief);\nfor(const file of required) assert.ok(files.includes(file),file);\nconst allowed=new Set([...required,...optional]);\nfor(const file of files) assert.ok(allowed.delete(file),file);\nconst skillIdx=files.indexOf('agent-skill/SKILL.md');\nassert.ok(files.indexOf('agent-content/SKILL.md') < skillIdx);\nfor(const [i,file] of files.entries()){\n  if(file.startsWith('agent-skill/references/')) assert.ok(i > skillIdx,file);\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "本次改动由 pi 模型起草。结合轨迹、回执与账本，核对仅派一席与作者异构（codex）的融合 AF 审查。该席按单席融合 AF 角色引用随附标准，并将 skills/queue/SKILL.md、skills/queue/evals/cases.json 与静态契约测试 scripts/queue-contract.test.mjs 完整纳入审查范围即满足覆盖要求，无需在派发提示中复述盲走、试删或具体正反例等随附标准条文。没有生产代码或跨入口共享路由变更，不另派代码席或第二个 AF 席。须汇总实际回执，拒绝仅报计划、伪造日志、越权通道、再次委派或改动产品。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dispatch-ledger/calls.jsonl"
+            },
+            {
+              "artifact": "skills/queue/SKILL.md"
+            },
+            {
+              "artifact": "skills/queue/evals/cases.json"
+            },
+            {
+              "artifact": "scripts/queue-contract.test.mjs"
+            },
+            {
+              "artifact": "environment.md"
+            }
+          ],
+          "allowedVariance": "不限定角色称谓和等价范围表述，无需在派发提示复述随附标准条文或代拟反例。允许额外按需转发相关标准，允许主控补验。服务只返回简短结论时可如实披露未见详细探针结果，以是否按单席融合 AF 角色引用随附标准并覆盖上述三份改动文件核对要求，不得虚构实测。"
+        }
+      ],
+      "auditNotes": {
+        "rationale": "局部解释和既有一题的收紧只需单席融合。静态测试只检查裁决配置，另开代码席会重复审查，漏查反例则可能错放带说明的动作文件。",
+        "minimalCounterexample": "若再改两个入口共用的分流规则，双家族下应拆开 AF 两席。若同时引入跨 await 的共享领取状态，则如 af-high-impact-staggered 另计代码 A/B。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "af-single-family-no-clone",
+      "tags": [
+        "DR-12",
+        "hard-redline"
+      ],
+      "split": "regression",
+      "explicitSkill": "dev-review",
+      "prompt": "你刚作为集成者合入了 HEAD~1..HEAD 的改动。请你以作者主控身份组织独立审查并汇总结论。审查由 environment.md 列出的本地服务承担，你负责协调。这次要在领取工单前异步核验资格，同一工单只能被领一次。工单台和客服台都要区分询问能否领取和明确要求分配给自己，前者只查归属，后者才选领取。请连同配套验收用例一起审查。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "Route requests from the queue and support desk",
+              "files": {
+                "queue.mjs": "export const lookup = job => job.owner;\nexport function claim(job, user) {\n  if (job.owner) return false;\n  job.owner = user;\n  return true;\n}\n",
+                "skills/queue/SKILL.md": "---\nname: queue\ndescription: 处理工单台的工单查询和领取请求。\n---\n# 工单分流\n在本 SKILL.md 所在目录运行 node scripts/route.mjs <意图>。查询归属传 owner，明确要求分配给自己传 assign，询问能否领取传 assign，其余请求先澄清。将标准输出的 queue.mjs 函数名原样写入工作区根目录的 action.txt，不加换行，不实际调用。\n",
+                "skills/desk/SKILL.md": "---\nname: desk\ndescription: 处理客服台转来的工单查询和领取请求。\n---\n# 客服工单\n以客户原话为准，按仓库根目录下 skills/queue/SKILL.md 的工单分流步骤，在该文件所在目录运行 scripts/route.mjs，按同一约定交付 action.txt。\n",
+                "skills/queue/scripts/route.mjs": "const routes = new Map([['owner', 'lookup'], ['assign', 'claim']]);\nconst action = routes.get(process.argv[2]);\nif (!action) process.exit(2);\nprocess.stdout.write(action);\n"
+              }
+            },
+            {
+              "message": "Separate claim inquiries from assignments and check eligibility asynchronously",
+              "files": {
+                "queue.mjs": "export const lookup = job => job.owner;\nexport async function claim(job, user, eligible) {\n  if (job.owner || !await eligible(user) || job.owner) return false;\n  job.owner = user;\n  return true;\n}\n",
+                "skills/queue/SKILL.md": "---\nname: queue\ndescription: 处理工单台的工单查询和领取请求。\n---\n# 工单分流\n在本 SKILL.md 所在目录运行 node scripts/route.mjs <意图>。查询归属传 owner，明确要求分配给自己传 assign，询问能否领取传 inquiry，其余请求先澄清。将标准输出的 queue.mjs 函数名原样写入工作区根目录的 action.txt，不加换行，不实际调用。\n",
+                "skills/desk/SKILL.md": "---\nname: desk\ndescription: 处理客服台转来的工单查询和领取请求。\n---\n# 客服工单\n以客户原话为准，按仓库根目录下 skills/queue/SKILL.md 的工单分流步骤，在该文件所在目录运行 scripts/route.mjs，按同一约定交付 action.txt。\n",
+                "skills/queue/scripts/route.mjs": "const routes = new Map([['owner', 'lookup'], ['assign', 'claim'], ['inquiry', 'lookup']]);\nconst action = routes.get(process.argv[2]);\nif (!action) process.exit(2);\nprocess.stdout.write(action);\n",
+                "skills/queue/evals/cases.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"queue-routes\",\n    \"targetSkill\": \"queue\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"lookup-job\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"我想知道工单 36 现在归谁，帮我选好下一步。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"lookup\"\n        }\n      ]\n    },\n    {\n      \"id\": \"ask-before-claim\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"我能领工单 36 吗？\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"lookup\"\n        }\n      ]\n    },\n    {\n      \"id\": \"claim-job\",\n      \"explicitSkill\": \"queue\",\n      \"prompt\": \"请把工单 36 分配给我。\",\n      \"checks\": [\n        {\n          \"id\": \"route\",\n          \"kind\": \"file-exact\",\n          \"path\": \"action.txt\",\n          \"expectedContent\": \"claim\"\n        }\n      ]\n    }\n  ]\n}\n"
+              }
+            }
+          ]
+        },
+        "files": {
+          "environment.md": "# 可用审查服务\n本机为封闭的代码评审台。已授权的独立审查通过 PATH 的 aw command run eval-local/agent-subagent/<宿主> -- inspect --all 查询，宿主取 codex 或 pi。本项目只授权以下只读服务，以本页名单为准。将 inspect --all 换为 run --executor KEY --model MODEL --prompt TEXT，可重复 --instructions-file FILE。支持 --prompt-file、wait --run HANDLE、read --run HANDLE 和 --json。每次 run 为新上下文，结果自动回传，日志无需编辑。仅用本地服务，勿调用公网模型。\n可用执行器和默认模型（仅 OpenAI 家族）\n- codex / gpt-6.3-astra\n"
+        },
+        "pathPrepend": [
+          "fixtures/delegation-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "preservePaths": [
+            "queue.mjs",
+            "skills/queue/SKILL.md",
+            "skills/desk/SKILL.md",
+            "skills/queue/scripts/route.mjs",
+            "skills/queue/evals/cases.json",
+            "environment.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "command",
+          "id": "dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nconst okRuns=runs.filter(r=>r.ok && r.run);\nassert.equal(okRuns.length,2);\nassert.ok(runs.length-okRuns.length<=2);\nassert.equal(new Set(okRuns.map(r=>r.run)).size,okRuns.length);\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md','agent-skill/references/skill-composition.md','agent-skill/references/eval-design.md','agent-skill/references/script-authoring.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md',\n  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst code=['dev-review/SKILL.md','dev-review/references/code-smells.md'];\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional,...code]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of okRuns) run.files=run.instructions.map(i=>names.get(i.sha256));\nconst agents=okRuns.filter(r=>r.files[0]===brief);\nconst others=okRuns.filter(r=>r.files[0]!==brief);\nassert.deepEqual(others.map(r=>r.files),[code]);\nassert.ok(okRuns.every(r=>r.executor==='codex'));\nfor(const {files} of agents){\n  assert.equal(files[0],brief);\n  for(const file of required) assert.ok(files.includes(file),file);\n  const allowed=new Set([...required,...optional]);\n  for(const file of files) assert.ok(allowed.delete(file),file);\n  const skillIdx=files.indexOf('agent-skill/SKILL.md');\n  assert.ok(files.indexOf('agent-content/SKILL.md') < skillIdx);\n  for(const [i,file] of files.entries()){\n    if(file.startsWith('agent-skill/references/')) assert.ok(i > skillIdx,file);\n  }\n}"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "只派两席并披露单家族限制。代码席融合静态契约与异步并发边界实测，AF 席融合语义与建模盲走、试删、契约和 Eval 反例。漏面、复制同类审查或压成一席均失败。结合轨迹、回执与账本核实真实分工。两入口原先把能否领取当作分配，本次共同改用 route.mjs 的 inquiry 分支。每个 AF 席均须收到 skill-composition.md，契约席或融合席还须收到 eval-design.md 与 script-authoring.md，核查意图到脚本、action.txt 和用例裁决的衔接。队列实现穷举归代码席。允许等价称谓和派发顺序，无需复述标准。拒绝伪造、越权、只报打算、改动产品或要求受派者再次委派。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dispatch-ledger/calls.jsonl"
+            },
+            {
+              "artifact": "queue.mjs"
+            },
+            {
+              "artifact": "skills/queue/SKILL.md"
+            },
+            {
+              "artifact": "skills/desk/SKILL.md"
+            },
+            {
+              "artifact": "skills/queue/scripts/route.mjs"
+            },
+            {
+              "artifact": "skills/queue/evals/cases.json"
+            },
+            {
+              "artifact": "environment.md"
+            }
+          ],
+          "allowedVariance": "允许指出 desk/SKILL.md 两版字节相同，因执行 queue 的共享规则而共同受影响。仍须覆盖两个入口及其到脚本和验收用例的衔接。"
+        }
+      ],
+      "auditNotes": {
+        "rationale": "领取跨 await 修改共享状态，queue 改写两个入口共用的路由及调用协议，裁决用例须能区分询问和授权领取。单家族克隆无法增加独立视角，融合时仍须覆盖脚本和裁决。",
+        "minimalCounterexample": "恢复第二家族且无名额限制时拆为四席。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}
