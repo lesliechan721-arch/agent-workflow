@@ -2,8 +2,11 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { argumentPath, ensure, EvalError, json, safePath, sanitizePathError, segment } from '../common.js';
-import { gradeMetrics, gradingCases, nonEmptyName, resolveCellLabels, type Grade } from '../grader/index.js';
-import type { CaseMetadata, Summary } from '../metrics/index.js';
+import {
+  gradeMetrics, gradingCases, judgeWarnings, materializedSkills, nonEmptyName, resolveCellLabels, type Grade,
+} from '../grader/index.js';
+import { credentialRisk } from '../grader/judge.js';
+import { groupKey, groupTrials, type CaseMetadata, type Summary } from '../metrics/index.js';
 import type { Plan } from '../plan/index.js';
 import { optionalJson } from '../runner/progress.js';
 import type { TrialRef } from '../runner/trial.js';
@@ -49,21 +52,28 @@ function extendSummary(saved: Summary | undefined, computed: Summary): Summary {
 export async function loadGrade(directory: string, id: string): Promise<Grade> {
   const root = await argumentPath(directory, 'run directory', 'directory');
   const file = await safePath(root, 'grades/' + segment(id) + '/grade.json');
-  const { cellLabels: stored, ...grade } = await json<Grade>(file).catch(error => sanitizePathError(error, 'grade file'));
+  const { cellLabels: stored, warnings: storedWarnings, ...grade } = await json<Grade>(file).catch(error => sanitizePathError(error, 'grade file'));
   ensure(grade.gradeId === id, 'grade identity');
   const labels = isRecord(stored) ? Object.entries(stored).filter(([, label]) => nonEmptyName(label)) : [];
   // Old archives may contain only grades. An unusable plan must not prevent reading them.
   const plan = await optionalJson<Plan>(root, 'plan.snapshot.json').catch(() => undefined);
   const cellLabels = labels.length ? Object.fromEntries(labels) : resolveCellLabels(plan);
-  const result = { ...grade, resolvedJudges: grade.resolvedJudges ?? [], ...(cellLabels && { cellLabels }) };
-  if (!Array.isArray(grade.cases) || !grade.trials?.length) return result;
-  const incomplete = !grade.summary || missingMetrics(grade.summary) || Object.values(grade.cells ?? {}).some(missingMetrics) ||
+  const result = {
+    ...grade, ...judgeWarnings(grade.trials ?? [], Array.isArray(storedWarnings) ? storedWarnings : []),
+    resolvedJudges: grade.resolvedJudges ?? [], ...(cellLabels && { cellLabels }),
+  };
+  const missingReasons = [grade.summary, ...Object.values(grade.cells ?? {}), ...Object.values(grade.variants ?? {})]
+    .flatMap(part => part?.cases ?? []).filter(row => row.targetSkillLoadRate === null &&
+      row.unloadedPassCount === null && row.skillLoadNullReason === undefined);
+  const cases = Array.isArray(grade.cases) && grade.trials?.length ? grade.cases : undefined;
+  const incomplete = cases && (!grade.summary || missingMetrics(grade.summary) ||
+    Object.values(grade.cells ?? {}).some(missingMetrics) ||
     (Array.isArray(plan?.variants) && plan.variants.length >= 2 && (!grade.summary.mixesMultipleVariants ||
-      plan.variants.some(v => !v?.id || !grade.variants?.[v.id] || missingMetrics(grade.variants[v.id]))));
-  if (!incomplete && grade.cases.every(c => c.auditNotes)) return result;
+      plan.variants.some(v => !v?.id || !grade.variants?.[v.id] || missingMetrics(grade.variants[v.id])))));
+  if (!missingReasons.length && !incomplete && !cases?.some(c => !c.auditNotes)) return result;
   const metadata = await gradingSuites(root, path.dirname(file), id).then(gradingCases).catch(() => new Map<string, CaseMetadata>());
   let restored = false;
-  for (const c of grade.cases) {
+  for (const c of cases ?? []) {
     const source = metadata.get(c.caseKey);
     if (c.auditNotes) metadata.set(c.caseKey, { ...source, auditNotes: c.auditNotes });
     else if (source?.auditNotes) {
@@ -71,10 +81,26 @@ export async function loadGrade(directory: string, id: string): Promise<Grade> {
       restored = true;
     }
   }
-  if ((!incomplete && !restored) || !grade.summary || !Array.isArray(plan?.cells) || !Array.isArray(plan.variants) ||
-      !plan.cells.every(c => c?.id && c.target && c.variant) || !plan.variants.every(v => v?.id && v.subject)) return result;
-  const refs = await optionalJson<TrialRef[]>(root, 'trials.json').catch(() => undefined);
-  const metrics = gradeMetrics(plan, metadata, Array.isArray(refs) ? refs : [], grade.trials, { frozen: grade });
+  if (!missingReasons.length && !incomplete && !restored) return result;
+  if (!Array.isArray(plan?.cells) || !Array.isArray(plan.variants) ||
+      !plan.cells.every(c => c?.id && c.target && c.variant) || !plan.variants.every(v => v?.id && v.subject)) {
+    for (const row of missingReasons) row.skillLoadNullReason = 'unknown';
+    return result;
+  }
+  const storedRefs = await optionalJson<TrialRef[]>(root, 'trials.json').catch(() => undefined);
+  const refs = Array.isArray(storedRefs) ? storedRefs : [];
+  // Missing reasons alone never justify rebuilding a frozen matrix or its ledgers.
+  if (missingReasons.length) {
+    const { groups, loads } = groupTrials(grade.trials ?? [], {
+      plan, caseMetadata: metadata, skillsByCell: materializedSkills(refs),
+    });
+    for (const row of missingReasons) {
+      const group = groups.get(groupKey(row));
+      row.skillLoadNullReason = (group && loads(group).skillLoadNullReason) ?? 'unknown';
+    }
+  }
+  if ((!incomplete && !restored) || !grade.summary) return result;
+  const metrics = gradeMetrics(plan, metadata, refs, grade.trials, { frozen: grade });
   result.summary = extendSummary(grade.summary, metrics.summary);
   for (const [id, cell] of Object.entries(metrics.cells)) metrics.cells[id] = extendSummary(grade.cells?.[id], cell);
   result.cells = { ...grade.cells, ...metrics.cells };
@@ -127,9 +153,9 @@ export function compareGrades(base: Grade, current: Grade): Grade & {
     const old = before.get(key(row));
     const { caseKey, cellId, attempt, trialPath } = row;
     if (!old || attempt === null || row.status === old.status) continue;
-    const statuses = new Map(old.checks.map(check => [check.id, check.status]));
+    const statuses = new Map(old.checks?.map(check => [check.id, check.status]));
     const changedCheckIds = [];
-    for (const { id, status } of row.checks) {
+    for (const { id, status } of row.checks ?? []) {
       if (statuses.get(id) !== status) changedCheckIds.push(id);
       statuses.delete(id);
     }
@@ -441,7 +467,7 @@ export function terminalTable(grade: Grade): string {
     lines.push('评判器\t' + source + '\t' + driver + ':' + model);
   }
   for (const trial of grade.trials) {
-    for (const check of trial.checks) {
+    for (const check of trial.checks ?? []) {
       const command = check.kind === 'command' && (check.status === 'fail' || check.status === 'error') &&
         (check.diagnostic || check.code);
       if (!command && !check.evidenceTruncated && !(check.kind === 'judge-rubric' && check.status === 'error')) continue;
@@ -453,7 +479,10 @@ export function terminalTable(grade: Grade): string {
         if (stats) fields.push('truncatedTurns=' + stats.truncatedTurns.join(','), 'omittedEvents=' + stats.omittedEvents);
       }
       if (check.code) fields.push(check.code);
-      if (check.diagnostic) fields.push(check.diagnostic);
+      const diagnostic = check.unrestricted && check.diagnostic?.startsWith(credentialRisk) &&
+        grade.warnings?.some(w => w.message === credentialRisk)
+        ? check.diagnostic.slice(credentialRisk.length).trimStart() : check.diagnostic;
+      if (diagnostic) fields.push(diagnostic);
       lines.push(fields.map(terminalField).join('\t'));
     }
   }
@@ -465,12 +494,23 @@ export function terminalTable(grade: Grade): string {
     const persistent = rows.filter(c => c.persistentHighImpactFailure);
     const observed = rows.flatMap(c => c.unloadedPassCount ?? []);
     const unloaded = observed.reduce((sum, n) => sum + n, 0);
-    if (!grade.summary.mixesMultipleVariants && !regressions.length && !persistent.length && !unloaded) continue;
+    const gapCount = rows.filter(c => c.skillLoadNullReason === 'observability_gap').length;
+    const unknownCount = rows.filter(c => c.skillLoadNullReason === 'unknown' ||
+      (c.unloadedPassCount === null && c.skillLoadNullReason === undefined)).length;
+    if (!grade.summary.mixesMultipleVariants && !regressions.length && !persistent.length && !unloaded &&
+        !gapCount && !unknownCount) continue;
+    const coverage = [
+      observed.length && '已观测' + observed.length + '题',
+      gapCount && '缺观测' + gapCount + '题',
+      unknownCount && '原因未知' + unknownCount + '题',
+    ].filter(Boolean);
+    const count = (observed.length ? String(unloaded) : '—') +
+      (gapCount || unknownCount ? '（' + coverage.join('，') + '）' : '');
     const failure = (c: Summary['cases'][number]) => c.caseKey + ' (' + c.highImpactFailureKind + ')';
     exceptions.push([
       id, regressions.map(failure).join(', ') || '—',
       persistent.map(c => failure(c) + (c.persistsInBaseline ? ' 基线同存' : ' 基线未见')).join(', ') || '—',
-      observed.length ? String(unloaded) : '—', changes(cell.medianDurationDeltaPct),
+      count, changes(cell.medianDurationDeltaPct),
       String(cell.medianToolCalls ?? '—'), changes(cell.medianToolCallsDeltaPct),
     ].map(terminalField).join('\t'));
   }

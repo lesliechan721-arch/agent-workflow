@@ -20,7 +20,7 @@ import { agentBindings, clearCheckpoints, matching, verifySnapshot } from '../ru
 import { errorCategory, optionalJson, trackProgress } from '../runner/progress.js';
 import { usageBatch, type UsageRecorder } from '../metrics/usage-cache.js';
 import { judgeJobs } from './workers.js';
-import { judge } from './judge.js';
+import { credentialRisk, judge } from './judge.js';
 import {
   trialStatus,
   type CheckResult,
@@ -62,14 +62,19 @@ export function gradingCases(suites: ResolvedSuite[]): Map<string, CaseMetadata>
   }] as const)));
 }
 
-export function gradeMetrics(plan: Plan, caseMetadata: Map<string, CaseMetadata>, refs: TrialRef[], rows: GradedTrial[],
-  options: { pricing?: SummaryOptions['pricing']; frozen?: Grade } = {}) {
-  const { frozen, pricing } = options;
+export function materializedSkills(refs: TrialRef[]) {
   const skillsByCell = new Map<string, Set<string>>();
   for (const { cellId, subject } of refs) {
     if (skillsByCell.has(cellId) || !Array.isArray(subject?.skills)) continue;
     skillsByCell.set(cellId, new Set(subject.skills.map(dir => path.win32.basename(dir))));
   }
+  return skillsByCell;
+}
+
+export function gradeMetrics(plan: Plan, caseMetadata: Map<string, CaseMetadata>, refs: TrialRef[], rows: GradedTrial[],
+  options: { pricing?: SummaryOptions['pricing']; frozen?: Grade } = {}) {
+  const { frozen, pricing } = options;
+  const skillsByCell = materializedSkills(refs);
   return summarizeMatrix(rows, frozen?.summary.k ?? plan.trials, { plan, pricing, caseMetadata, skillsByCell }, frozen?.summary);
 }
 
@@ -115,6 +120,16 @@ export const differentJudgesWarning: EvalWarning = {
   scope: 'judge', severity: 'warn', code: 'judgesDifferAcrossTargets',
   message: 'Different judges assess the same rubric across targets. Compare scores with caution.',
 };
+
+export function judgeWarnings(rows: GradedTrial[], warnings: EvalWarning[] = []): Pick<Grade, 'warnings'> {
+  if (!warnings.some(w => w.code === 'unrestrictedJudgeCredentialRisk') &&
+      rows.some(row => row.checks?.some(check => check.unrestricted === true))) {
+    return { warnings: [...warnings, {
+      scope: 'judge', severity: 'warn', code: 'unrestrictedJudgeCredentialRisk', message: credentialRisk,
+    }] };
+  }
+  return warnings.length ? { warnings } : {};
+}
 
 export function strictJudging(plan: Plan, cells: Plan['cells'], options: GradeOptions): boolean {
   return (
@@ -396,7 +411,7 @@ export async function alignFrozenTrials(runDir: string, opts: GradeOptions) {
       coveredRunCaseCount, totalRunCaseCount, addedCaseCount,
     };
   }
-  return { root, gradeId, dir, plan, suites, cases, modified, aligned, jobs, scope, old };
+  return { root, gradeId, dir, plan, suites, cases, modified, aligned, jobs, index, scope, old };
 }
 
 type Aligned = Awaited<ReturnType<typeof alignFrozenTrials>>;
@@ -608,11 +623,11 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
     }
     const grading = {
       ...(work.scope && { scope: work.scope }),
-      ...(differ && { warnings: [differentJudgesWarning] }),
+      ...judgeWarnings(rows, differ ? [differentJudgesWarning] : []),
       ...(opts.judge ? { judgeOverride: judgeIdentity(opts.judge, redact) } : {}),
       resolvedJudges: [...judges.values()],
     };
-    const metrics = gradeMetrics(plan, gradingCases(suites), jobs.flatMap(job => job.ref ?? []), rows, {
+    const metrics = gradeMetrics(plan, gradingCases(suites), work.index, rows, {
       pricing: { cache, overrides: opts.userConfig?.pricingOverrides },
     });
     const cellLabels = resolveCellLabels(plan);
