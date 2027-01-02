@@ -141,7 +141,8 @@ export function resolvePlatformConfigRoot(platform: PlatformTarget, ctx: ReadCon
   if (platform === 'claude') return getClaudeHome(env, ctx.platform);
   if (platform === 'grok') {
     const root = readEnvironmentValue(env, 'GROK_HOME', ctx.platform) ?? path.join(home, '.grok');
-    if (!path.isAbsolute(root) || root.includes('\0')) throw new Error('clientConfigRootInvalid');
+    // A lexical join can erase a symlink before the OS resolves its parent.
+    if (!path.isAbsolute(root) || root.includes('\0') || root.split(/[\\/]+/u).includes('..')) throw new Error('clientConfigRootInvalid');
     return root;
   }
   if (platform === 'copilot') {
@@ -330,16 +331,11 @@ async function isPinnedPiEntry(ctx: ReadContext, invocation: NativeCliInvocation
   return false;
 }
 
-function grokManagementInterfaceConfirmed(help: string, listHelp: string): boolean {
-  // Grok's formatted help lists commands and flags on their own rows. A
-  // reference to --json in an option description does not declare that flag.
-  const commandNames = /^Commands:[ \t]*\r?$/mu.test(help)
-    ? Array.from(help.matchAll(/^[ \t]+([a-z][\w-]*)(?=[ \t]|\r?$)/gmu), (match) => match[1])
-    : help.split(/[\s,[\]|]+/u);
-  const hasJson = /^Options:[ \t]*\r?$/mu.test(listHelp)
-    ? /^[ \t]+(?:-\w,[ \t]+)?--json(?=[ \t]|\r?$)/mu.test(listHelp)
-    : listHelp.split(/[\s,[\]|]+/u).includes('--json');
-  return hasJson && ['install', 'uninstall', 'enable', 'disable'].every((name) => commandNames.includes(name));
+function grokManagementInterfaceConfirmed(help: string): boolean {
+  // A mention in an option description does not declare the JSON flag.
+  return /^Options:[ \t]*\r?$/mu.test(help)
+    ? /^[ \t]+(?:-\w,[ \t]+)?--json(?=[ \t]|\r?$)/mu.test(help)
+    : help.split(/[\s,[\]|]+/u).includes('--json');
 }
 
 /** Preserve input order and wait for every launched probe, including failure cleanup. */
@@ -418,9 +414,8 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
       if (platform === 'grok') {
         // Grok has an interface gate instead of an invented numeric minimum.
         const baseArgs = invocation.args.slice(0, -1);
-        const help = await probe(ctx, invocation.command, [...baseArgs, 'plugin', '--help'], undefined, 'always', platform);
-        const list = await probe(ctx, invocation.command, [...baseArgs, 'plugin', 'list', '--help'], undefined, 'always', platform);
-        if (!grokManagementInterfaceConfirmed(help, list)) {
+        const help = await probe(ctx, invocation.command, [...baseArgs, 'inspect', '--help'], undefined, 'always', platform);
+        if (!grokManagementInterfaceConfirmed(help)) {
           product.availability = 'unsupported'; product.reasonCodes = ['clientInstallInterfaceUnsupported'];
           return { product };
         }

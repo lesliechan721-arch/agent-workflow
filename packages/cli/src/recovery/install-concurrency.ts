@@ -16,7 +16,6 @@ const EXTERNAL_CLI_NATIVE_ROUTES = new Set([
   'copilot-marketplace',
   'pi-package',
   'antigravity-cli',
-  'grok-cli',
 ]);
 
 /** Routes that invoke an external host CLI use the decoupled native-host write lane; directory-only routes stay on the local file write lane. */

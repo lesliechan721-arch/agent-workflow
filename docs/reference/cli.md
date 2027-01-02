@@ -212,7 +212,7 @@ effects 只描述本次请求拟执行的重要影响，不表示已经发生。
 
 退役的共享影响从冻结的部署动作投影，撤销共享原生登记、删除共享包或市场条目的对应 effects 使用 `impact: 'shared'`，英文 message 说明其他项目可能失去使用能力，而其需求声明继续保留。
 
-重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote`、`trustHostProject`（Pi / Codex / Copilot / Grok 项目授信，同一项目与信任文件只提示一次）与 `trustHostPlugin`（Grok 全局自动授信安装/刷新，同纳入 `config-apply` 确认过滤）。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。插件生命周期和配置应用从同一份冻结计划推导确认。如果新配置使 renderer 撤回已有的受管输出，带 `--apply` 的配置写命令会在保存配置前列出 `removeOwnedOutput` 并要求确认。`config reset --apply` 在同一份确认中列出配置删除和候选刷新影响。准备候选可运行隔离的 renderer，带 `--yes` 的调用在写锁内重新准备和核验。跨范围恢复或共享依赖包更新的 effect 用 `actionLevel` 说明升级、启用、修复或首次安装的动作，适用时给出 `versionChange` 与已知的 `affectedLocalConsumers`。其他项目未观察。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
+重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote` 与 `trustHostProject`（Pi / Codex / Copilot / Grok 项目授信，同一项目与信任文件只提示一次，同纳入 `config-apply` 确认过滤）。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。插件生命周期和配置应用从同一份冻结计划推导确认。如果新配置使 renderer 撤回已有的受管输出，带 `--apply` 的配置写命令会在保存配置前列出 `removeOwnedOutput` 并要求确认。`config reset --apply` 在同一份确认中列出配置删除和候选刷新影响。准备候选可运行隔离的 renderer，带 `--yes` 的调用在写锁内重新准备和核验。跨范围恢复或共享依赖包更新的 effect 用 `actionLevel` 说明升级、启用、修复或首次安装的动作，适用时给出 `versionChange` 与已知的 `affectedLocalConsumers`。其他项目未观察。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
 
 缺少确认时返回 `status: blocked`、`confirmationRequired`，并给出非空 effects；生命周期 `changes` 各项均为 none。传入 `--yes` 后重新按当前证据计算和校验，不能把上次 JSON 当作执行许可。成功或 partial 的 `changes` 继续报告实际结果，不能从 effects 推断已完成的变化。
 
@@ -350,8 +350,8 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 | `permissionConfigurationConflict` | 宿主配置位置或内容无法安全更新，或 Review 后的规则证据发生变化。 |
 | `permissionOwnershipWriteFailed` | 宿主配置已变化，归属记录未保存成功。 |
 | `codexProjectTrustDenied` | Codex 配置中当前项目已显式标记为 `trust_level = "untrusted"`，AW 严格拦截且绝不覆盖。 |
-| `configurationActivationConflict` | 宿主配置中同一插件存在冲突的启用与禁用条目（如 Grok `.grok/config.toml` 同时出现在 `[plugins].enabled` 与 `disabled`），需人工消歧后再同步。 |
-| `grokConfigurationUnconfirmed` | 无法验证 Grok 项目配置（`.grok/config.toml`），同步中止并保留原文件。 |
+| `configurationActivationConflict` | 宿主配置中同一插件存在冲突的启用与禁用条目（如 Grok `config.toml` 同时出现在 `[plugins].enabled` 与 `disabled`），需人工消歧后再同步。 |
+| `grokConfigurationUnconfirmed` | 无法验证 Grok 配置（`config.toml`），同步中止并保留原文件。 |
 | `permissionRelatedProjectUpdated` | OpenCode Project 配置中已写入的变更。`detail.path` 指向配置，`detail.permissionChanges` 记录实际增删的动作、规则效果和公开匹配范围。归属记录未保存时，同一路径也会报告待恢复。 |
 | `permissionRelatedProjectUpdateIncomplete` | OpenCode 权限更新未完成。`detail.path` 指向一个未完成的项目配置。因中断暂停时，`detail.reasonCode` 为 `operationInterrupted`。 |
 | `hostPermissionRestored` | 卸载后另一 owner 的有效规则得以恢复，回执保留受影响的插件和范围。 |

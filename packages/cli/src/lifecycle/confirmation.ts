@@ -107,14 +107,6 @@ export function deploymentConfirmationEffects(deployment: FrozenDeploymentPlan):
     permissions.push({ code: 'trustHostProject', impact: 'selected-scope', subject: { target: binding.platform, scope: binding.scope.kind },
       message: trustMessage });
   }
-  if (binding.route === 'grok-cli') {
-    const grokInstallEffect = deployment.effects.find((effect) => effect.kind === 'register' || effect.kind === 'refresh');
-    if (grokInstallEffect) {
-      permissions.push({ code: 'trustHostPlugin', impact: 'selected-scope',
-        subject: { pluginId: binding.plugin.pluginId, target: 'grok', scope: 'user' },
-        message: `Install and trust Grok plugin ${binding.plugin.pluginId} from ${grokInstallEffect.destination} with --trust.` });
-    }
-  }
   const writesSupplement = deployment.effects.some((effect) => effect.kind === 'write-supplement');
   if (isPermissionHost(binding.platform) && writesSupplement) {
     for (const item of evidence.managedCommandReview?.permissions ?? []) {
@@ -163,7 +155,7 @@ function frozenOutputEffects(plan: RecoveryPlan, purpose: 'lifecycle' | 'config-
         if (purpose === 'config-apply' && configApplyDeploymentUnavailable(plan, deployment)) continue;
         const deploymentEffects = deploymentConfirmationEffects(deployment);
         effects.push(...(purpose === 'lifecycle' ? deploymentEffects : deploymentEffects.filter((effect) =>
-          effect.code === 'removeOwnedOutput' || effect.code === 'trustHostProject' || effect.code === 'trustHostPlugin')),
+          effect.code === 'removeOwnedOutput' || effect.code === 'trustHostProject')),
           ...inactiveCommandPermissionEffects(deployment));
       }
       for (const action of preview.operationPlan?.actions ?? []) {
@@ -229,7 +221,7 @@ function recoveryEffects(plan: RecoveryPlan): Confirmation['effects'] {
   }
   return [...new Map(effects.map((effect) => [JSON.stringify([effect.code, effect.subject, effect.impact,
     ...(['changeCommandRoutes', 'changeCommandRuntimeConfig', 'retainInactiveCommandRestriction', 'changeHostPermissions', 'changeRelatedProjectPermissions',
-      'invocationPolicyNotApplied', 'trustHostProject', 'trustHostPlugin', HOST_PERMISSION_ADDITIONAL_IMPACT].includes(effect.code) ? [effect.message] : []),
+      'invocationPolicyNotApplied', 'trustHostProject', HOST_PERMISSION_ADDITIONAL_IMPACT].includes(effect.code) ? [effect.message] : []),
   ]), effect])).values()];
 }
 

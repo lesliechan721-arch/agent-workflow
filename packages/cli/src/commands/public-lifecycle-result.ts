@@ -3,8 +3,7 @@ export type { SkippedBlockedTargetDto } from '../ui/ui-contract.js';
 import type { Scope } from '../types.js';
 import { providerKey, type ProviderKey } from '../lifecycle/bound-graph.js';
 import type { CrossScopeActionLevel } from '../lifecycle/action-planner.js';
-import { deriveReceiptRecoveryFrontier, nativeSourceRecovery, preferLocatedOwnershipConflicts, projectPublicNextAction,
-  type DeploymentRecoveryContext } from '../lifecycle/recovery-advisor.js';
+import { deriveReceiptRecoveryFrontier, preferLocatedOwnershipConflicts, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
 import { evaluateStatus, projectProviderAssessment, projectRootTarget, type DependencyStatusEntry,
   type ProviderAssessment, type RootTargetStatus } from '../lifecycle/status-evaluator.js';
 
@@ -139,14 +138,8 @@ export function projectDeploymentPlan(value: FrozenDeploymentPlan): PublicDeploy
     sharedReferences: value.evidence.sharedReferences };
 }
 
-export function projectDeploymentReceipt(value: NonNullable<RecoveryTarget['deploymentReceipts']>[number], context?: DeploymentRecoveryContext): PublicDeploymentResult {
-  const all = [...value.diagnostics, ...value.effects.flatMap((effect) => effect.diagnostics)]
-    .map((entry) => publicDiagnostic(entry, entry.subject, entry.severity));
-  const project = (entry: Diagnostic): Diagnostic => {
-    const diagnostic = publicDiagnostic(entry, entry.subject, entry.severity);
-    const native = nativeSourceRecovery(diagnostic, all, context);
-    return native ? { ...diagnostic, message: `${diagnostic.message} ${native.message}` } : diagnostic;
-  };
+export function projectDeploymentReceipt(value: NonNullable<RecoveryTarget['deploymentReceipts']>[number]): PublicDeploymentResult {
+  const project = (entry: Diagnostic): Diagnostic => publicDiagnostic(entry, entry.subject, entry.severity);
   return {
     ...projectDeploymentObservation(value),
     effects: value.effects.map((effect) => ({ id: effect.id, status: effect.status, mutation: effect.mutation,
@@ -193,8 +186,7 @@ export function projectLifecycleNode(target: RecoveryTarget, receipt?: RecoveryR
     ...(target.deploymentPlans ? { deploymentPlans: target.deploymentPlans.map(projectDeploymentPlan) } : {}),
     ...(target.deploymentObservations ? { deploymentObservations: target.deploymentObservations.map(projectDeploymentObservation) } : {}),
     ...(target.deploymentExclusions ? { deploymentExclusions: target.deploymentExclusions.map(projectDeploymentExclusion) } : {}),
-    ...(target.deploymentReceipts ? { deploymentReceipts: target.deploymentReceipts.map((entry) => projectDeploymentReceipt(entry,
-      receipt ? { receipt, target } : undefined)) } : {}),
+    ...(target.deploymentReceipts ? { deploymentReceipts: target.deploymentReceipts.map(projectDeploymentReceipt) } : {}),
   };
 }
 

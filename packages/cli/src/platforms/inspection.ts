@@ -26,7 +26,7 @@ export function selectedNativeConsumer(binding: DeploymentBinding,
 /** Only these routes need a native effective activation fact for installation. */
 export function requiredDeploymentActivation(binding: DeploymentBinding, observation: DeploymentObservation, requireIndependentProject = true):
 DeploymentObservation['consumers'][number]['activation'] {
-  if (binding.route === 'grok-directory' && observation.grokScopeAuthorization === 'denied'
+  if (binding.route === 'grok-directory' && binding.scope.kind === 'project' && observation.grokScopeAuthorization === 'denied'
     && observation.hostProjectTrust !== 'required') return 'blocked';
   if (['generic-skills', 'pi-package', 'antigravity-directory', 'opencode-directory'].includes(binding.route)) {
     return 'not-applicable';
@@ -37,7 +37,7 @@ DeploymentObservation['consumers'][number]['activation'] {
 
 export function unknownDeployment(binding: DeploymentBinding, code = 'deploymentObservationUnknown'): DeploymentObservation {
   const generic = binding.route === 'generic-skills';
-  return { physicalKey: binding.physicalKey, package: 'unknown', registration: generic ? 'not-applicable' : 'unknown', ownership: 'unknown',
+  return { physicalKey: binding.physicalKey, package: 'unknown', registration: generic || binding.route === 'grok-directory' ? 'not-applicable' : 'unknown', ownership: 'unknown',
     consumers: binding.consumers.map((product) => ({ productId: product.id, activationKey: binding.activationKey,
       activation: generic ? 'not-applicable' : 'unknown', load: generic ? 'not-applicable' : 'unknown' })),
     components: [], nativeIdentity: null,

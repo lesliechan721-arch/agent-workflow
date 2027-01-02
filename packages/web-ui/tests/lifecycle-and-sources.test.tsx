@@ -829,12 +829,6 @@ describe('Agent settings recovery', () => {
                 message: 'Trust project /repo/app in Codex (/home/u/.codex/config.toml).',
               },
               {
-                code: 'trustHostPlugin',
-                impact: 'selected-scope' as const,
-                subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'user' as const, field: 'internal.pluginField' },
-                message: 'Install and trust Grok plugin official/web-feedback from /aw/pkg/web-feedback with --trust.',
-              },
-              {
                 code: 'changeHostPermissions',
                 impact: 'selected-scope' as const,
                 subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'project' as const, field: 'permissions.web-feedback-read' },
@@ -900,9 +894,7 @@ describe('Agent settings recovery', () => {
     // Changes tab (default active) must show concrete trust target paths and never leak subject.field
     expect(dialog.textContent).toContain('/repo/app');
     expect(dialog.textContent).toContain('/home/u/.codex/config.toml');
-    expect(dialog.textContent).toContain('/aw/pkg/web-feedback');
     expect(dialog.textContent).not.toContain('internal.secretField');
-    expect(dialog.textContent).not.toContain('internal.pluginField');
 
     // Execute -> L1 must NOT re-show "将自动完成", while L2 Permissions tab retains applied changeHostPermissions even with diagnostics: []
     fireEvent.click(screen.getByRole('button', { name: '确认执行' }));
@@ -912,5 +904,51 @@ describe('Agent settings recovery', () => {
     fireEvent.click(screen.getByRole('tab', { name: /权限说明/ }));
     expect(dialog.textContent).toContain('Configure permissions in /repo/app/.grok/config.toml');
     expect(dialog.textContent).toContain('allow shell aw-wf');
+  });
+
+  it('does not render removed trustHostPlugin as an auto-trust summary on Grok global preview', async () => {
+    const previewLifecycle = vi.fn(async () => ({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2 as const,
+        command: 'plugin.sync',
+        status: 'success' as const,
+        data: {
+          dryRun: true,
+          confirmation: {
+            required: true,
+            provided: false,
+            effects: [
+              {
+                code: 'trustHostPlugin',
+                impact: 'selected-scope' as const,
+                subject: { pluginId: 'official/web-feedback', target: 'grok', scope: 'user' as const },
+                message: 'Legacy trustHostPlugin effect',
+              },
+            ],
+          },
+        },
+        diagnostics: [],
+        nextActions: [],
+      },
+    }));
+    render(
+      <OperationProgressModal
+        pluginDisplayNames={new Map([['official/web-feedback', '网页批注']])}
+        operation={{
+          kind: 'lifecycle', level: 'L1', title: '确认同步', summary: '同步插件',
+          request: { action: 'sync', plugins: ['official/web-feedback'], context: 'user' },
+        }}
+        locale="zh-CN"
+        activeContext="user"
+        apiClient={{ ...createApiClient({ getToken: () => null }), previewLifecycle } as ApiClient}
+        onClose={vi.fn()}
+        onCompleted={vi.fn(async () => {})}
+      />,
+    );
+    const dialog = screen.getByRole('dialog');
+    await screen.findByText('还有其他变更');
+    expect(within(dialog).queryByText('将自动完成')).toBeNull();
+    expect(dialog.textContent).not.toContain('授信并安装所选插件');
   });
 });

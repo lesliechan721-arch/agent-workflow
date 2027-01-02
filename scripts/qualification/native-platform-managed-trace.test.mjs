@@ -312,10 +312,9 @@ test('projects Windows Grok probes and Darwin Claude removal cleanup from the or
     ] },
     { client: 'grok', platform: 'win32', mode: 'grok-component-discovery', calls: [
       [process.execPath, [entry, '--version'], timeout, 'grok-version'],
-      [process.execPath, [entry, 'plugin', '--help'], success, 'grok-plugin-help'],
-      [process.execPath, [entry, 'plugin', 'list', '--help'], success, 'grok-plugin-list-help'],
+      [process.execPath, [entry, 'inspect', '--help'], success, 'grok-inspect-help'],
       [entry, ['--version'], success, 'grok-version'],
-      [process.execPath, [entry, 'plugin', 'list', '--json'], success],
+      [process.execPath, [entry, 'inspect', '--json'], success],
       [other, [entry, '--version'], success],
       [other, ['--version'], success],
     ] },

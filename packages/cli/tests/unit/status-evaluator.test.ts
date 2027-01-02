@@ -164,16 +164,16 @@ describe('evaluateStatus', () => {
 
   // Test Value Gate: an intact native copy of an earlier publication needs an update. Modified copy bytes need repair.
   it('distinguishes an intact older native copy from a damaged copy at the same plugin version', () => {
-    const grok = statusProvider(statusRoot('team/demo', 'grok'));
+    const antigravity = statusProvider(statusRoot('team/demo', 'antigravity'));
     const drift: Partial<ScopedObservation> = { expectedVersion: '1.0.0', observation: 'unknown', content: 'drifted',
       reasons: [{ code: 'nativePackageContentDrift', message: 'The native copy bytes differ from the package.' }],
     };
     const copy: Partial<DeploymentObservation> = { nativePackage: 'present', nativePackageIntegrity: 'intact',
       packageContentDigest: 'new-package', nativePackageContentDigest: 'old-copy' };
-    expect(projectProviderAssessment(observation(grok, drift, copy))).toMatchObject({
+    expect(projectProviderAssessment(observation(antigravity, drift, copy))).toMatchObject({
       alignment: { inputMatch: 'outdated', outputHealth: 'intact' },
     });
-    expect(projectProviderAssessment(observation(grok, drift, {
+    expect(projectProviderAssessment(observation(antigravity, drift, {
       ...copy, nativePackageIntegrity: 'corrupted', nativePackageContentDigest: 'modified-copy',
     }))).toMatchObject({ alignment: { inputMatch: 'current', outputHealth: 'damaged' } });
   });
@@ -198,9 +198,14 @@ describe('evaluateStatus', () => {
     });
   });
 
-  // Test Value Gate: Grok folder-trust denial blocks project directory loading (grok-directory)
-  // but must not mark an already registered, enabled User package (grok-cli) blocked.
-  it('blocks only grok-directory deployments when grokScopeAuthorization is denied', () => {
+  it('requires no activation for an aligned Grok permission-only delivery', () => {
+    const provider = statusProvider(statusRoot('team/demo', 'grok'));
+    const target = observation(provider, {}, { registration: 'not-applicable', scopeActivation: undefined,
+      package: 'absent', ownership: 'absent', packageVersion: undefined, packageIntegrity: 'not-applicable', permissionsVerified: true });
+    expect(projectProviderAssessment(target).alignment).toMatchObject({ permissionHealth: 'aligned', activationHealth: 'not-applicable' });
+  });
+
+  it('blocks only project Grok deployments when folder trust is denied', () => {
     const userRoot = statusRoot('matrix/single-hook', 'grok', 'user');
     const projectRoot = statusRoot('matrix/single-hook', 'grok', 'project');
     const userNode = statusProvider(userRoot);
@@ -212,7 +217,8 @@ describe('evaluateStatus', () => {
         scopeActivation: undefined,
         grokScopeAuthorization: 'denied',
         consumers: [consumer],
-        nativeIdentity: { route: 'grok-cli', packageId: 'single-hook', registrationId: 'single-hook-1', sourceLocation: '/aw/single-hook' },
+        registration: 'not-applicable', hostProjectTrust: 'denied',
+        nativeIdentity: { route: 'grok-directory', packageId: 'single-hook', sourceLocation: '/home/.grok/plugins/aw-matrix-single-hook' },
       }),
     ] });
     expect(userReport).toMatchObject({

@@ -46,11 +46,11 @@ function authoredSkillMarker(skill, label) {
 
 async function readGrokPersonalCopies(ctx, providers) {
   const workspace = await fs.realpath(path.join(ctx.env.AW_HOME, 'runtime', 'user'));
-  const rows = JSON.parse(await runGrokCommand(ctx.env, workspace, ['plugin', 'list', '--json']));
-  const installedRoot = await fs.realpath(path.join(ctx.env.GROK_HOME, 'installed-plugins'));
+  const inspection = JSON.parse(await runGrokCommand(ctx.env, workspace, ['inspect', '--json']));
+  const installedRoot = await fs.realpath(path.join(ctx.env.GROK_HOME, 'plugins'));
   const copies = [];
   for (const { id, source, skills, files } of providers) {
-    const registration = grokUserRegistration(rows, ctx.env, id.split('/')[1], source);
+    const registration = grokUserRegistration(inspection, ctx.env, id.split('/')[1], source);
     const directory = await fs.realpath(registration.path);
     assert.equal(path.relative(installedRoot, directory), registration.key);
     const actual = await Promise.all(skills.map(name => readInstalled(ctx, nativePath(ctx, { id }, 'skill', directory, name), name)));
@@ -430,7 +430,7 @@ async function readShippedSkills(ctx, catalog, entry, id, receipt) {
 
 export async function qualifyRemainingPlugins(ctx, report, catalog, catalogId, entries) {
   const pluginId = entry => catalogId + '/' + entry.name;
-  const batches = ctx.platform === 'grok' && ctx.scope === 'user' ? entries.map(entry => [entry]) : [entries];
+  const batches = [entries];
   const failures = [];
   let batchFailed = false;
   for (const batch of batches) {

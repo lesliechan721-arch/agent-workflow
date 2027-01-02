@@ -81,7 +81,7 @@ async function client(platform: PlatformTarget, env: NodeJS.ProcessEnv, version?
   env.PATH = binRoot;
   const runner = vi.fn<NativeCliRunner>(async (invocation) => ({ exitCode: 0, stderr: '',
     stdout: invocation.args.includes('--version') ? version ?? profile[2]
-      : invocation.args.includes('--help') && platform === 'grok' ? 'plugin install list enable disable uninstall update --json' : platform === 'codex' ? JSON.stringify({ installed: [], available: [] }) : '[]' }));
+      : invocation.args.includes('--help') && platform === 'grok' ? 'Usage: grok inspect --json' : platform === 'codex' ? JSON.stringify({ installed: [], available: [] }) : '[]' }));
   return runner;
 }
 async function fixture(platform: PlatformTarget = 'opencode', options: { dynamic?: boolean; artifactScopes?: Array<'user' | 'project'>; mixed?: boolean; version?: string; empty?: boolean; scope?: 'user' | 'project'; available?: boolean; requiredConfig?: boolean; platforms?: PlatformTarget[]; sharedStatic?: boolean } = {}) {
@@ -336,16 +336,15 @@ describe('public status through platform adapters', () => {
     else expect(result.reasons ?? []).not.toContainEqual(expect.objectContaining({ code: 'nativePackageContentDrift' }));
   });
 
-  // Test Value Gate: a current AW source is insufficient when Grok still has
-  // an old or unreadable installation; only matching native bytes are current.
-  it.each(['current', 'old', 'missing', 'inspect failed'] as const)('checks Grok native copy bytes with a %s installation', async (state) => {
+  // Directory bytes and inspect activation are independent evidence.
+  it.each(['current', 'old', 'missing', 'inspect failed'] as const)('checks Grok directory bytes with a %s installation', async (state) => {
     const value = await fixture('grok', { available: true });
     const { binding, layout, renderUnits, component } = await placement(value, 'grok');
     if (component.kind !== 'owned-directory') throw new Error('Expected native package.');
     const entry = binding.consumers[0]!.entry;
     if (entry?.kind !== 'cli') throw new Error('Expected CLI entry.');
     const name = layout.nativeIdentity.packageId;
-    const nativeRoot = path.join(entry.configRoot, 'installed-plugins', 'native-demo');
+    const nativeRoot = layout.packageRoot;
     const config = path.join(entry.configRoot, 'config.toml');
     const skill = 'skills/example/SKILL.md';
     await fs.outputJson(path.join(layout.packageRoot, '.grok-plugin/plugin.json'), { name, version: '1.0.0' });
@@ -353,23 +352,17 @@ describe('public status through platform adapters', () => {
     await fs.outputFile(path.join(layout.packageRoot, skill), skillBody + (state === 'old' ? 'Old installed content.\n' : 'Latest.\n'));
     await fs.outputFile(config, `[plugins]\nenabled=[${JSON.stringify(name)}]\n`);
     const probe = value.runner.getMockImplementation()!;
-    value.runner.mockImplementation(async (invocation) => invocation.args[0] === 'inspect'
+    value.runner.mockImplementation(async (invocation) => invocation.args[0] === 'inspect' && invocation.args.includes('--json')
       ? { exitCode: 0, stderr: '', stdout: JSON.stringify({ grokVersion: '1.0.77', cwd: invocation.cwd,
-        projectRoot: invocation.cwd, projectTrusted: true, configSources: { layers: [{ role: 'user', path: config }] },
-        plugins: [{ name, scope: 'user', path: nativeRoot, enabled: true }],
-        skills: [{ name: 'example', source: { type: 'plugin', plugin_name: name, path: path.join(nativeRoot, skill) } }],
+        projectRoot: null, projectTrusted: false, configSources: { layers: [{ role: 'user', path: config }] },
+        plugins: state === 'missing' ? [] : [{ name, scope: 'user', path: nativeRoot, enabled: true }],
+        skills: state === 'missing' ? [] : [{ name: 'example', source: { type: 'plugin', plugin_name: name, path: path.join(nativeRoot, skill) } }],
         agents: [], mcpServers: [], hooks: [] }) }
-      : invocation.args[0] === 'plugin' && invocation.args.includes('list') && invocation.args.includes('--json')
-        ? { exitCode: 0, stderr: '', stdout: JSON.stringify([{ name, status: 'installed', repo_key: 'native-demo',
-          version: '1.0.0', path: nativeRoot, source: layout.packageRoot }]) } : probe(invocation));
+      : probe(invocation));
     const contentDigest = (await readPlatformPackageContentDigest(layout.packageRoot))!;
     const projection = { physicalIdentity: layout.physicalIdentity, preparation: 'complete' as const,
       components: [{ id: 'skill:example', nativeName: 'example', relativeOutputs: [skill] }],
       inputDigest: `sha256:${'0'.repeat(64)}`, contentDigest };
-    await writeSkillOwnerMarker({ skillRoot: component.path, allowedRoot: component.allowedRoot, identity: component.identity,
-      nativeProjection: projection });
-    await fs.copy(layout.packageRoot, nativeRoot);
-    if (state === 'old') await fs.outputFile(path.join(layout.packageRoot, skill), skillBody + 'Latest.\n');
     const adapter = getAgentPluginAdapter('grok');
     const demand = await readDemand({ scope: value.scope, cwd: value.cwd, env: value.env });
     const plugin = demand.roots![0]!.plugin!;
@@ -383,21 +376,22 @@ describe('public status through platform adapters', () => {
     await writeSkillOwnerMarker({ skillRoot: component.path, allowedRoot: component.allowedRoot, identity: component.identity,
       nativeProjection: { ...projection, inputDigest: platformPackageInputDigest(input),
         contentDigest: (await readPlatformPackageContentDigest(layout.packageRoot))! } });
+    if (state === 'old') await fs.outputFile(path.join(layout.packageRoot, skill), skillBody + 'Latest.\n');
     if (state === 'missing') await fs.remove(nativeRoot);
     if (state === 'inspect failed') {
       const installedProbe = value.runner.getMockImplementation()!;
-      value.runner.mockImplementation(async (invocation) => invocation.args[0] === 'inspect'
+      value.runner.mockImplementation(async (invocation) => invocation.args[0] === 'inspect' && invocation.args.includes('--json')
         ? { exitCode: 1, stderr: 'Grok inspect failed.', stdout: '' } : installedProbe(invocation));
     }
     const result = target(await value.read());
     expect(result.content).toBe(state === 'current' ? 'satisfied' : state === 'old' ? 'drifted' : state === 'missing' ? 'absent' : 'unknown');
     if (state === 'old' || state === 'missing') expect(result.reasons).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: state === 'old' ? 'nativePackageContentDrift' : 'nativePackageMissing' }),
+      expect.objectContaining({ code: state === 'old' ? 'platformContentDrift' : 'platformPackageMissing' }),
     ]));
     if (state === 'inspect failed') expect(result).toMatchObject({
       blockers: expect.arrayContaining([expect.objectContaining({ code: 'nativeObservationFailed' })]),
-      deploymentObservations: [{ after: { package: 'present', registration: 'present', nativePackage: 'present',
-        nativeIdentity: { registrationId: 'native-demo' }, consumers: [{ activation: 'unknown' }] } }],
+      deploymentObservations: [{ after: { package: 'present', registration: 'not-applicable',
+        nativeIdentity: { route: 'grok-directory', sourceLocation: nativeRoot }, consumers: [{ activation: 'unknown' }] } }],
     });
   });
 

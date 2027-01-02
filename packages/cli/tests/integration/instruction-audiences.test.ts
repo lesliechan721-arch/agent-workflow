@@ -72,23 +72,18 @@ it.each([
   let marketplaceName: string | undefined;
   let registered = false;
   let nativeWrites = 0;
-  let grokInventory: 'empty' | 'unreadable' | 'foreign' = 'empty';
-  const grokPackage = path.join(cwd, '.grok/plugins/aw-local-demo');
-  const foreignSource = path.join(cwd, 'foreign-plugin-source');
-  const foreignRoot = path.join(host, 'installed-plugins/foreign-root');
+  let grokUnreadable = false;
+  const grokPackage = path.join(scope === 'user' ? host : path.join(cwd, '.grok'), 'plugins', 'aw-local-demo');
   const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
     let stdout = '';
     if (target === 'grok') {
-      if (args.join(' ') === 'plugin list --json') {
-        stdout = grokInventory === 'unreadable' ? '{broken' : JSON.stringify(grokInventory === 'foreign' ? [{
-          name: 'demo', status: 'installed', repo_key: 'foreign-root', version: '1.0.0', path: foreignRoot, source: foreignSource,
-        }] : []);
-      } else if (args[0] === 'inspect') {
-        const reportedPath = process.platform === 'win32' ? grokPackage.replace('\\plugins\\', '/plugins\\') : grokPackage;
-        const activeRoot = grokInventory === 'foreign' ? foreignRoot : await fs.pathExists(grokPackage) ? reportedPath : undefined;
-        stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: scope === 'project' ? cwd : null, projectTrusted: true, skills: [], agents: [], mcpServers: [],
-          plugins: activeRoot ? [{ name: 'demo', scope, path: activeRoot, enabled: true }] : [] });
-      } else throw new Error(`Unexpected Grok request ${args.join(' ')}`);
+      if (args.join(' ') !== 'inspect --json') throw new Error(`Unexpected Grok request ${args.join(' ')}`);
+      const reportedPath = process.platform === 'win32' ? grokPackage.replace('\\plugins\\', '/plugins\\') : grokPackage;
+      const present = await fs.pathExists(path.join(grokPackage, '.grok-plugin', 'plugin.json'));
+      stdout = grokUnreadable ? '{broken' : JSON.stringify({
+        grokVersion: '1.0.77', projectRoot: scope === 'project' ? cwd : null, projectTrusted: scope === 'project',
+        skills: [], agents: [], mcpServers: [], plugins: present ? [{ name: 'demo', scope, path: reportedPath, enabled: true }] : [],
+      });
     } else if (args.join(' ') === 'plugin marketplace list --json') {
       stdout = JSON.stringify(marketplaceRoot ? [{ name: marketplaceName, source: marketplaceRoot }] : []);
     } else if (args.join(' ') === 'plugin list --json') {
@@ -193,25 +188,26 @@ it.each([
       expect(await fs.readFile(record)).toEqual(evidence);
       expect((await aw('status')).data).toMatchObject({ inSync: true, allSatisfied: true });
       expect(nativeWrites).toBe(writes);
-      grokInventory = 'unreadable';
+      grokUnreadable = true;
       const unreadable = (await invoke('status')).parseJsonStdout<CommandResult>();
       expect(unreadable.data).toMatchObject({ inSync: null, allSatisfied: null, inventory: [{ targetResults: [{
-        own: { deployments: [{ registration: 'unknown' }], alignment: { issues: expect.arrayContaining([
+        own: { deployments: [{ registration: 'not-applicable' }], alignment: { issues: expect.arrayContaining([
           expect.objectContaining({ code: 'nativeObservationFailed' }),
         ]) } },
       }] }] });
-      grokInventory = 'foreign';
-      const foreignFile = path.join(foreignRoot, 'foreign.txt');
+      grokUnreadable = false;
+      const foreignFile = path.join(grokPackage, 'foreign.txt');
       await fs.outputFile(foreignFile, 'Foreign installation.\n');
       const foreign = (await invoke('status')).parseJsonStdout<CommandResult>();
       expect(foreign.data).toMatchObject({ inSync: false, allSatisfied: false, inventory: [{ targetResults: [{
         summary: 'blocked', blockerCodes: ['deploymentOwnershipConflict'],
-        own: { deployments: [{ package: 'absent', ownership: 'absent', registration: 'present',
+        own: { deployments: [{ package: 'present', ownership: 'foreign', registration: 'not-applicable',
           platformObservation: { after: { ownership: 'foreign' } } }], alignment: { outputHealth: 'conflict' } },
       }] }] });
       expect(await fs.readFile(foreignFile, 'utf8')).toBe('Foreign installation.\n');
       expect(await readFiles()).toEqual(projected);
-      grokInventory = 'empty';
+      await fs.unlink(foreignFile);
+      await fs.rmdir(grokPackage);
     } else {
       await fs.writeFile(record, evidence);
       supplementRecord = path.join(env.AW_HOME!, 'platforms', target, 'supplements', recordName!);

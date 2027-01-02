@@ -20,7 +20,7 @@ interface PlatformSupplementOutput {
 const SHA256 = /^sha256:[a-f0-9]{64}$/u;
 
 function statePath(binding: DeploymentBinding, env?: NodeJS.ProcessEnv) {
-  if (!['codex-marketplace', 'grok-cli', 'grok-directory'].includes(binding.route)
+  if (!['codex-marketplace', 'grok-directory'].includes(binding.route)
     || !SHA256.test(binding.id)) throw new Error('platformSupplementStateIdentityInvalid');
   const root = resolveAbsoluteAwHome(env);
   return { root, filePath: path.join(root, 'platforms', binding.platform, 'supplements', `${binding.id.slice(7)}.json`) };

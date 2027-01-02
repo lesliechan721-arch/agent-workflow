@@ -211,7 +211,7 @@ it('classifies known effects into 5 tiers and keeps unknown impacts and new code
   const tiers = {
     danger: ['deletePluginConfig', 'configPurge', 'recoverHostConfig', 'removeCommandPackage',
       'deletePluginSource', 'deleteConfigProfile', 'publishRemote', 'overwriteCiWorkflow'],
-    trust: ['trustHostProject', 'trustHostPlugin'],
+    trust: ['trustHostProject'],
     permission: ['changeHostPermissions', 'changeRelatedProjectPermissions',
       'hostPermissionAdditionalImpact', 'retainInactiveCommandRestriction',
       'invocationPolicyNotApplied', 'hostPermissionRestored'],
@@ -435,6 +435,8 @@ it('ignores non-blocking advisories, update drift and card-surfaced repair warni
     { code: 'piAgentConsumerUnavailable', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'pi', scope: 'user' } },
     { code: 'opencodeNativeObservationRequired', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'opencode', scope: 'user' } },
     { code: 'nativeObservationSideEffects', severity: 'warning', message: '', subject: { target: 'opencode', scope: 'user' } },
+    { code: 'nativeCompatibilitySourcePresent', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'grok', scope: 'user' } },
+    { code: 'nativeCompatibilityOverlap', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'grok', scope: 'user' } },
     { code: 'permissionRelatedProjectUpdated', severity: 'info', message: '', subject: { pluginId: consumer, target: 'opencode', scope: 'project' } },
     { code: 'platformInputDrift', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'codex', scope: 'user' } },
     {
@@ -512,6 +514,8 @@ it('ignores non-blocking advisories, update drift and card-surfaced repair warni
     { code: 'permissionOwnershipDegraded', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'opencode', scope: 'user' } },
     { code: 'piProjectTrustRequired', severity: 'warning', message: '', subject: { pluginId: consumer, target: 'pi', scope: 'project' } },
     { code: 'invocationPolicyNotApplied', severity: 'error', message: '', subject: { pluginId: consumer, target: 'pi', scope: 'user' } },
+    { code: 'nativeCompatibilitySourcePresent', severity: 'error', message: '', subject: { pluginId: consumer, target: 'grok', scope: 'user' } },
+    { code: 'nativeCompatibilityOverlap', severity: 'error', message: '', subject: { pluginId: consumer, target: 'grok', scope: 'user' } },
   ] satisfies Diagnostic[]) {
     view.rerender(createElement(GridAttentionBar, { ...props, statusDiagnostics: [realIssue] }));
     expect(screen.getByRole('button', { name: /待处理异常.*1/ }), realIssue.code).toBeTruthy();
@@ -520,7 +524,7 @@ it('ignores non-blocking advisories, update drift and card-surfaced repair warni
 
 it('classifies confirmation effects into 5 tiers without mislabeling permissions/trust/unknown as high-risk', () => {
   expect(classifyConfirmationEffect({ code: 'trustHostProject', impact: 'selected-scope', message: '' })).toBe('trust');
-  expect(classifyConfirmationEffect({ code: 'trustHostPlugin', impact: 'selected-scope', message: '' })).toBe('trust');
+  expect(classifyConfirmationEffect({ code: 'trustHostPlugin', impact: 'selected-scope', message: '' })).toBe('notice');
   for (const code of [
     'changeHostPermissions',
     'hostPermissionAdditionalImpact',

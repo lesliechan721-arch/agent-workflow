@@ -365,7 +365,7 @@ export function isVerifiedHealthyNoopTarget(
       if (after.permissionsVerified !== true) return false;
     }
     if ((after.supplements?.length ?? 0) > 0) {
-      if (!['codex-marketplace', 'grok-cli', 'grok-directory'].includes(binding.route)) return false;
+      if (!['codex-marketplace', 'grok-directory'].includes(binding.route)) return false;
       if (after.supplements!.some((supplement) => !isHealthySupplement(supplement))) {
         return false;
       }
@@ -627,6 +627,22 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     item.scope === scope && requested.includes(item.pluginId) && (!options.exactTargets
       || options.exactTargets.some((exact) => exact.pluginId === item.pluginId && exact.agent === item.agent
         && (!exact.scope || exact.scope === item.scope)));
+  // Unsafe paths are excluded before ownership is observed. Treating those
+  // exclusions as absent outputs would silently drop the declaration.
+  if (!commandOnly && targets.includes('grok') && observedStatus.errors.some((error) =>
+    error.subject?.target === 'grok' && error.detail?.reasonCode === 'platformConfigRootInvalid')) {
+    errors.push({ ...diagnostic('deploymentLayoutUnconfirmed'), subject: { target: 'grok', scope },
+      message: 'Set GROK_HOME to an absolute directory without parent (..) segments and retry.' });
+  } else if (command === 'uninstall' && targets.includes('grok')) {
+    for (const target of observedStatus.scopedObservations ?? []) {
+      if (target.agent !== 'grok' || !explicitlyRemoves(target)) continue;
+      if (target.deploymentExclusions?.some(({ reasonCode }) => reasonCode === 'deploymentLayoutUnconfirmed')
+        || target.blockers.some(({ detail }) => detail?.reasonCode === 'nativeNamespaceUnsafe')) {
+        errors.push({ ...diagnostic('deploymentLayoutUnconfirmed', '无法安全核验 Grok 输出路径。请检查插件和配置目录中的符号链接后重试。'),
+          subject: { pluginId: target.pluginId, target: 'grok', scope } });
+      }
+    }
+  }
   if (command === 'uninstall' && !options.force) {
     for (const pluginId of requested) {
       const consumers = demand.placements.filter((placement) => placement.pluginId === pluginId
@@ -787,7 +803,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     plannedImpact: { declaration: Boolean(declaration), preferences: false, config: false, outputs: false },
     changes: declaration ? [`保存 ${scope} 插件需求。`] : [], warnings: [], nativeGroups: [],
     portableGroups: [], portableProtectionGroups: [],
-    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired', 'targetsNotConfigured', 'operationReviewStale'].includes(error.code))
+    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired', 'deploymentLayoutUnconfirmed', 'targetsNotConfigured', 'operationReviewStale'].includes(error.code))
       || !snapshot.preferences || snapshot.user.roots === null || snapshot.project?.roots === null, joint };
   const dispose = context.dispose;
   context.dispose = async () => {
@@ -1779,17 +1795,18 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         if (item.agent && !usesSharedProvider(item.agent)) joint.providerRetirements.add(targetKey(item));
       }
     }
+    const automaticRetirement = (entry: { pluginId: string; agent: string | null; scope: Scope }) =>
+      automaticRetirements.find((candidate) => candidate.pluginId === entry.pluginId
+        && candidate.target === entry.agent && candidate.scope === entry.scope);
     // A removed declaration is still present in the observed snapshot, so include its exact old outputs.
     if (command === 'uninstall') for (const item of [
       ...(currentStatus.observedTargets ?? []), ...currentStatus.extraObserved,
     ]) {
-      const automatic = automaticRetirements.some((candidate) => candidate.pluginId === item.pluginId
-        && candidate.target === item.agent && candidate.scope === item.scope);
       const unknownClaudeProject = item.agent === 'claude' && item.scope === 'project'
         && ('deploymentObservations' in item && item.deploymentObservations?.some(({ after }) =>
           after.scopeRegistration === 'unknown' || after.registration === 'unknown') === true
           || 'blockers' in item && item.blockers?.some(({ code }) => code === 'nativeObservationFailed') === true);
-      if (!automatic && !explicitlyRemoves(item)
+      if (!automaticRetirement(item) && !explicitlyRemoves(item)
         || !ownsOutput(item) && !unknownClaudeProject || !targets.includes(item.agent!)
         || !options.force && requiredNativeActivation(item)
         || !options.force && demand.placements.some((placement) => placement.pluginId === item.pluginId
@@ -1893,28 +1910,26 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         if (ready < 0) throw new Error('dependencyGraphInvalid');
         orderedRetirements.push(...pendingRetirements.splice(ready, 1));
       }
-      // Grok compares the full host inventory while retiring a package. Group
-      // independent User removals before any member can mutate that inventory.
-      const grokBatches = new Map<string, typeof orderedRetirements>();
+      // Each Grok scope shares one inventory and permission file. Seal ordinary
+      // removals per scope in consumer-before-provider order, with Project before User.
+      const grokBatches: Record<Scope, typeof orderedRetirements> = { project: [], user: [] };
       const cleanupBatches: Array<typeof orderedRetirements> = [];
+      let grokUserAnchor = -1;
       for (const item of orderedRetirements) {
-        if (command !== 'uninstall' || item.agent !== 'grok' || item.scope !== 'user'
-          || !explicitlyRemoves(item) || joint.providerRetirements.has(targetKey({ ...item, agent: 'grok' }))
-          || dependencies(item.pluginId)?.length !== 0
-          || orderedRetirements.some((consumer) => consumer !== item && consumer.agent === 'grok'
-            && dependencies(consumer.pluginId)?.includes(item.pluginId))) {
+        if (command === 'uninstall' && item.agent === 'grok'
+          && !joint.providerRetirements.has(targetKey({ ...item, agent: item.agent }))) {
+          const scopeBatch = grokBatches[item.scope];
+          if (item.scope === 'project' && !scopeBatch.length) {
+            cleanupBatches.push(scopeBatch);
+            if (grokUserAnchor >= 0) grokUserAnchor = cleanupBatches.length;
+          } else if (item.scope === 'user' && grokUserAnchor < 0) grokUserAnchor = cleanupBatches.length;
+          scopeBatch.push(item);
+        } else {
           cleanupBatches.push([item]);
-          continue;
-        }
-        const source = parsePluginId(item.pluginId).sourceId!;
-        const existing = grokBatches.get(source);
-        if (existing) existing.push(item);
-        else {
-          const batch = [item];
-          grokBatches.set(source, batch);
-          cleanupBatches.push(batch);
+          if (item.scope === 'project' && grokUserAnchor >= 0) grokUserAnchor = cleanupBatches.length;
         }
       }
+      if (grokBatches.user.length) cleanupBatches.splice(grokUserAnchor, 0, grokBatches.user);
       for (const selectedCleanup of cleanupBatches) {
         const item = selectedCleanup[0]!;
         if (!item.agent) continue;
@@ -1923,18 +1938,19 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
             demand.placements.filter((placement) => placement.scope === 'user' && placement.target === target)
               .map((placement) => placement.pluginId)])),
         } : snapshot.user;
-        const automatic = automaticRetirements.some((candidate) => candidate.pluginId === item.pluginId
-          && candidate.target === item.agent && candidate.scope === item.scope);
-        // The scoped child must remain cleanup: its declaration and dependency ordering
-        // are owned by the joint remove. Only its exact, current Active native target
-        // may use normal removal rather than outputs-only package preservation.
-        const activePlugin = original.plugins.find((plugin) => plugin.pluginId === item.pluginId);
-        const ordinaryNativeRemoval = command === 'uninstall' && item.agent !== 'generic'
-          && hasSharedUserPackage(item.agent) && targets.includes(item.agent) && ownsOutput(item)
-          && (explicitlyRemoves(item) || automatic) && !joint.providerRetirements.has(targetKey({ ...item, agent: item.agent }))
-          && activePlugin && original.catalogOperationContext
-          ? { target: { pluginId: item.pluginId, platform: item.agent, scope: item.scope },
-              catalog: selectCatalogOperationContext(original.catalogOperationContext, [activePlugin.sourceId!]) }
+        // The joint plan owns intent and ordering. Authorize the native remove
+        // operation only for exact Active owners within this cleanup child.
+        const authorized = command === 'uninstall' ? selectedCleanup.flatMap((entry) => {
+          const { pluginId, agent, scope } = entry;
+          if (!agent || agent === 'generic' || !(agent === 'grok' || hasSharedUserPackage(agent))
+            || !targets.includes(agent) || !ownsOutput(entry) || !(explicitlyRemoves(entry) || automaticRetirement(entry))
+            || joint.providerRetirements.has(targetKey({ pluginId, agent, scope }))) return [];
+          const active = original.plugins.find((plugin) => plugin.pluginId === pluginId);
+          return active?.sourceId ? [{ target: { pluginId, platform: agent, scope }, sourceId: active.sourceId }] : [];
+        }) : [];
+        const ordinaryNativeRemoval = authorized.length && original.catalogOperationContext
+          ? { targets: authorized.map(({ target }) => target),
+              catalog: selectCatalogOperationContext(original.catalogOperationContext, [...new Set(authorized.map(({ sourceId }) => sourceId))]) }
           : undefined;
         const cleanup = await prepareChild('cleanup', selectedCleanup.map(({ pluginId }) => pluginId), { ...options,
           ordinaryNativeRemoval, sharedReferenceView,
@@ -1942,12 +1958,11 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           // Refresh preserves legacy outputs, but a reviewed retirement must check the complete owned copy.
           // Ordinary remove's force bypasses dependencies, never ownership checks.
           existingOnly: false, force: false, exactTargets: undefined, demandOverride: cleanupDemand }, runtime, { catalogReadScope, nativeObservationBatch });
-        if (automatic) {
-          for (const target of cleanup.receipt.targetResults) {
-            target.relation = 'dependency';
-            target.requiredBy = previousDemand.placements.find((candidate) => candidate.pluginId === item.pluginId
-              && candidate.target === item.agent && candidate.scope === item.scope)?.contributions.map((entry) => entry.root) ?? [];
-          }
+        for (const target of cleanup.receipt.targetResults) {
+          const dependency = automaticRetirement(target);
+          if (!dependency) continue;
+          target.relation = 'dependency';
+          target.requiredBy = dependency.contributions.map((entry) => entry.root);
         }
         cleanups.push(cleanup);
       }

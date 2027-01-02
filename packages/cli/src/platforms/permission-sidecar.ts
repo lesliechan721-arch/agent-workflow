@@ -41,7 +41,8 @@ function digest(text: string | null): string | null {
   return text === null ? null : createHash('sha256').update(text).digest('hex');
 }
 export function permissionFileFingerprint(host: string | null, sidecar: string | null): string {
-  return identityDigest([digest(host), digest(sidecar)]);
+  // Activation edits preserve the BOM, while decodeHostConfig consumes it.
+  return identityDigest([digest(host === null ? null : host.replace(/^\uFEFF/u, '')), digest(sidecar)]);
 }
 export type PermissionWriteReceipt = (previous: string, current: string, target?: string,
   host?: { previous: string | null; current: string | null }) => void;

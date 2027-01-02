@@ -42,7 +42,7 @@ const destructiveCodes = new Set([
   'deletePluginSource', 'deleteConfigProfile', 'publishRemote', 'overwriteCiWorkflow',
 ]);
 const trustCodes = new Set([
-  'trustHostProject', 'trustHostPlugin',
+  'trustHostProject',
 ]);
 const permissionCodes = new Set([
   'changeHostPermissions',
@@ -146,6 +146,8 @@ const NON_BLOCKING_STATUS_ADVISORY_CODES = new Set([
   'piAgentConsumerUnavailable',
   'opencodeNativeObservationRequired',
   'nativeObservationSideEffects',
+  'nativeCompatibilitySourcePresent',
+  'nativeCompatibilityOverlap',
 ]);
 
 const CARD_SURFACED_REPAIR_WARNING_CODES = new Set([

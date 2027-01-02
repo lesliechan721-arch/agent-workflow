@@ -159,7 +159,7 @@ function routeFor(target: ScopedObservation, after?: DeploymentObservation): Ins
     case 'opencode': return 'opencode-directory';
     case 'pi': return 'pi-package';
     case 'antigravity': return after?.nativePackage !== undefined ? 'antigravity-cli' : 'antigravity-directory';
-    case 'grok': return target.scope === 'project' ? 'grok-directory' : 'grok-cli';
+    case 'grok': return 'grok-directory';
     case 'generic': return 'generic-skills';
   }
 }
@@ -351,14 +351,14 @@ export function projectProviderAssessment(target: ScopedObservation, node?: Boun
   const grokPermissionOnly = target.agent === 'grok' && materializedContent === 'satisfied' && permissionHealth !== 'not-applicable';
   const hasNoActivation = deployments.length > 0 && deployments.every((unit) =>
     ['generic-skills', 'pi-package', 'antigravity-directory', 'opencode-directory'].includes(unit.route)
-    || grokPermissionOnly && unit.package === 'absent' && unit.registration === 'absent'
+    || grokPermissionOnly && unit.package === 'absent' && ['absent', 'not-applicable'].includes(unit.registration)
     || target.content !== 'unknown' && unit.package === 'absent' && unit.supplements?.some(({ presence }) => presence === 'present') && !hasMissingPackage);
   const activationHealth: TargetAlignment['activationHealth'] =
-    codes.has('nativeActivationBlocked') || codes.has('grokProjectAuthorizationDenied')
+    codes.has('nativeActivationBlocked') || target.scope === 'project' && codes.has('grokProjectAuthorizationDenied')
       || codes.has('piProjectTrustDenied') || codes.has('codexProjectTrustDenied')
-      || deployments.some((unit) => unit.platformObservation.after.hostProjectTrust === 'denied')
+      || target.scope === 'project' && deployments.some((unit) => unit.platformObservation.after.hostProjectTrust === 'denied')
       || activationDeployments.some((unit) => unit.scopeActivation === 'blocked')
-      || deployments.some((unit) => unit.route === 'grok-directory'
+      || target.scope === 'project' && deployments.some((unit) => unit.route === 'grok-directory'
         && unit.platformObservation.after.grokScopeAuthorization === 'denied'
         && unit.platformObservation.after.hostProjectTrust !== 'required') ? 'blocked'
       : codes.has('nativeActivationDisabled') || activationDeployments.some((unit) => unit.scopeActivation === 'disabled')

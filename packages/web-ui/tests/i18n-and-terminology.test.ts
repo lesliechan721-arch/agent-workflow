@@ -989,15 +989,18 @@ it('never leaks subject.field in humanized effects, explains cross-host trustHos
       auditStringEntry(`trustHostProject.${entry.context}`, locale, entry.title + ' ' + entry.description, violations);
     }
 
-    // trustHostPlugin effect
-    const pluginTrust = humanizeEffect({
+    // Removed global plugin trust / Grok native install recovery symbols must fall back cleanly
+    expect(Object.hasOwn(HUMANIZE_COPY_TABLES.effects, 'trustHostPlugin')).toBe(false);
+    expect(humanizeEffect({
       code: 'trustHostPlugin', impact: 'selected-scope', message: 'RAW',
       subject: { pluginId: 'official/dev-workflow', target: 'grok', scope: 'user' },
-    }, locale, new Map([['official/dev-workflow', locale === 'zh-CN' ? '研发工作流' : 'Dev Workflow']]));
-    expect(pluginTrust.title).not.toBe(HUMANIZE_COPY_TABLES.effects.unknown[locale].title);
-    auditStringEntry('trustHostPlugin', locale, pluginTrust.title + ' ' + pluginTrust.description, violations);
+    }, locale).title).toBe(HUMANIZE_COPY_TABLES.effects.unknown[locale].title);
+    expect(Object.hasOwn(getMessages(locale), 'autoTrustPluginSummary')).toBe(false);
+    expect(Object.hasOwn(HUMANIZE_COPY_TABLES.diagnostics, 'grokNativeInstallRecovery')).toBe(false);
+    expect(humanizeDiagnostic({ code: 'grokNativeInstallRecovery' }, locale).title)
+      .toBe(HUMANIZE_COPY_TABLES.diagnostics.unknown[locale].title);
 
-    // 11 new diagnostics
+    // 10 remaining diagnostics
     const unknownTitle = HUMANIZE_COPY_TABLES.diagnostics.unknown[locale].title;
     for (const code of [
       'codexProjectTrustDenied',
@@ -1007,7 +1010,6 @@ it('never leaks subject.field in humanized effects, explains cross-host trustHos
       'platformComponentsUnmet',
       'nativeIdentityUnconfirmed',
       'nativeObservationUnknown',
-      'grokNativeInstallRecovery',
       'clientInstallEntryUnavailable',
       'exclusiveOwnerEvidenceInvalid',
       'operationPlanStale',
@@ -1016,6 +1018,150 @@ it('never leaks subject.field in humanized effects, explains cross-host trustHos
       expect(text.title, `${code}:${locale}`).not.toBe(unknownTitle);
       auditStringEntry(code, locale, text.title + ' ' + text.description, violations);
     }
+  }
+  expect(violations).toEqual([]);
+});
+
+it('maps all spec §5.4 diagnostic entries and semantic aliases in both languages without fallback or jargon', () => {
+  const violations: string[] = [];
+  const independentCodes = [
+    'grokConfigurationUnconfirmed',
+    'grokProjectAuthorizationUnconfirmed',
+    'configurationActivationConflict',
+    'nativeActivationDisabled',
+    'nativeCompatibilitySourcePresent',
+    'nativeCompatibilityOverlap',
+    'sourceMissing',
+    'deploymentDependencyFailed',
+    'dependencyStillRequired',
+    'operationInterrupted',
+    'processCleanupUnconfirmed',
+    'permissionRelatedProjectUpdateIncomplete',
+    'commandPluginUserScopeOnly',
+    'nativeToolAuthorizationRequired',
+  ] as const;
+
+  const aliasTargets: ReadonlyArray<readonly [string, string]> = [
+    ['operationCancelled', 'operationInterrupted'],
+    ['nativeMutationPostcheckFailed', 'deploymentPostcheckFailed'],
+    ['nativeInstallContentPostcheckFailed', 'deploymentPostcheckFailed'],
+    ['nativeUnregisterPostcheckFailed', 'deploymentPostcheckFailed'],
+    ['nativeRetirementPostcheckFailed', 'deploymentPostcheckFailed'],
+    ['providerSwitchVerificationFailed', 'deploymentPostcheckFailed'],
+    ['providerPostcheckFailed', 'deploymentPostcheckFailed'],
+    ['nativeRecoveryFailed', 'targetFailed'],
+    ['platformExecutionFailed', 'targetFailed'],
+    ['platformProjectionFailed', 'targetFailed'],
+    ['platformProjectionEvidenceFailed', 'targetFailed'],
+    ['codexNativeRemoveFailed', 'targetFailed'],
+    ['nativeRetireFailed', 'targetFailed'],
+    ['nativeRetirePartial', 'operationIncomplete'],
+    ['dependencyNotReady', 'dependencyApplyFailed'],
+    ['userSkillProviderNotReady', 'dependencyApplyFailed'],
+    ['commandPackageProviderNotSatisfied', 'commandPackageApplyFailed'],
+    ['managedCommandRecoveryFailed', 'commandPackageApplyFailed'],
+    ['marketplaceRegistrationForeign', 'deploymentOwnershipConflict'],
+    ['deploymentOwnershipUnconfirmed', 'deploymentOwnershipConflict'],
+    ['deploymentOwnerIdentityMismatch', 'deploymentOwnershipConflict'],
+    ['sharedOwnershipConflict', 'deploymentOwnershipConflict'],
+    ['foreignOutput', 'deploymentOwnershipConflict'],
+    ['projectSkillProviderConflict', 'deploymentOwnershipConflict'],
+    ['antigravityProjectPackageConflict', 'deploymentOwnershipConflict'],
+    ['crossScopeSkillCollision', 'portableOutputConflict'],
+    ['artifactCollision', 'portableOutputConflict'],
+    ['supplementOwnershipUnconfirmed', 'supplementOwnershipConflict'],
+    ['supplementPhysicalIdentityUnconfirmed', 'supplementOwnershipConflict'],
+    ['nativeIdentityMismatch', 'nativeIdentityUnconfirmed'],
+    ['nativeManagedRegistration', 'nativeIdentityUnconfirmed'],
+    ['deploymentEvidenceMismatch', 'nativeIdentityUnconfirmed'],
+    ['packageRetentionEvidenceInvalid', 'nativeIdentityUnconfirmed'],
+    ['nativeEntryUnavailable', 'clientInstallEntryUnavailable'],
+    ['nativeObservationUnavailable', 'nativeObservationUnknown'],
+    ['nativeMarketplaceUnconfirmed', 'nativeObservationUnknown'],
+    ['piNativeObservationUnconfirmed', 'nativeObservationUnknown'],
+    ['providerUnobserved', 'nativeObservationUnknown'],
+    ['nativeActivationEvidenceUnknown', 'deliveryStateUnconfirmed'],
+    ['antigravityLegacyPackageUnconfirmed', 'deliveryStateUnconfirmed'],
+    ['piProjectRegistrationNotVisible', 'deliveryStateUnconfirmed'],
+    ['deploymentLayoutUnconfirmed', 'deliveryStateUnconfirmed'],
+    ['permissionConfigurationPathUnconfirmed', 'permissionOwnershipDegraded'],
+    ['portableComponentsUnmet', 'platformComponentsUnmet'],
+    ['portableObservationFailed', 'stateInventoryFailed'],
+    ['pluginIntentStateUnavailable', 'pluginIntentStateInvalid'],
+    ['pluginIntentRootMissing', 'pluginIntentStateInvalid'],
+    ['sourceConfigInvalid', 'catalogSourceUnavailable'],
+    ['catalogReadFailed', 'catalogSourceUnavailable'],
+    ['catalogSnapshotInvalid', 'catalogSourceUnavailable'],
+    ['sourceRefreshConfirmationRequired', 'confirmationRequired'],
+    ['pluginUnavailable', 'invalidRequest'],
+    ['pluginSelectorAmbiguous', 'invalidRequest'],
+    ['targetSelectionInvalid', 'invalidRequest'],
+    ['selectedTargetUnavailable', 'invalidRequest'],
+    ['invalidExactTargets', 'invalidRequest'],
+    ['syncSelectorConflict', 'invalidRequest'],
+    ['syncPluginNotDesired', 'invalidRequest'],
+    ['nativeRouteUnsupported', 'invalidRequest'],
+  ];
+
+  for (const locale of LOCALES) {
+    const unknownTitle = HUMANIZE_COPY_TABLES.diagnostics.unknown[locale].title;
+    for (const code of independentCodes) {
+      const text = humanizeDiagnostic({ code }, locale);
+      expect(text.title, `${code}:${locale}`).not.toBe(unknownTitle);
+      auditStringEntry(`${code}.title`, locale, text.title, violations);
+      auditStringEntry(`${code}.description`, locale, text.description, violations);
+    }
+
+    // Specific contract checks (non-hardcoded scope, distinct sourceMissing & deploymentDependencyFailed, recovery guidance)
+    const grokCfg = humanizeDiagnostic({ code: 'grokConfigurationUnconfirmed' }, locale);
+    expect(grokCfg.description).not.toMatch(/项目授权|project permissions/i);
+
+    const grokAuthUnknown = humanizeDiagnostic({ code: 'grokProjectAuthorizationUnconfirmed' }, locale);
+    const grokAuthDenied = humanizeDiagnostic({ code: 'grokProjectAuthorizationDenied' }, locale);
+    expect(grokAuthUnknown.title).not.toBe(grokAuthDenied.title);
+    expect(grokAuthUnknown.description).toMatch(locale === 'zh-CN' ? /信任.*刷新/ : /trust.*refresh/i);
+
+    const sourceMissing = humanizeDiagnostic({ code: 'sourceMissing' }, locale);
+    const sourceUnavailable = humanizeDiagnostic({ code: 'catalogSourceUnavailable' }, locale);
+    expect(sourceMissing.title).not.toBe(sourceUnavailable.title);
+    expect(sourceMissing.description).not.toMatch(/检查网络|check the connection/i);
+    expect(sourceMissing.description).toMatch(locale === 'zh-CN' ? /添加|恢复/ : /add|restore/i);
+
+    const depStep = humanizeDiagnostic({ code: 'deploymentDependencyFailed' }, locale);
+    const depPlugin = humanizeDiagnostic({ code: 'dependencyApplyFailed' }, locale);
+    expect(depStep.title).not.toBe(depPlugin.title);
+    expect(depStep.description).toMatch(locale === 'zh-CN' ? /同一插件|前置交付步骤/ : /earlier delivery step/i);
+
+    expect(humanizeDiagnostic({ code: 'configurationActivationConflict' }, locale).description)
+      .toMatch(locale === 'zh-CN' ? /启用.*停用.*冲突/ : /enabled.*disabled/i);
+    expect(humanizeDiagnostic({ code: 'nativeActivationDisabled' }, locale).description)
+      .toMatch(locale === 'zh-CN' ? /重新同步/ : /sync again/i);
+    expect(humanizeDiagnostic({ code: 'dependencyStillRequired' }, locale).description)
+      .toMatch(locale === 'zh-CN' ? /依赖方/ : /depend on/i);
+    expect(humanizeDiagnostic({ code: 'operationInterrupted' }, locale).description)
+      .toMatch(locale === 'zh-CN' ? /刷新.*重试/ : /refresh.*retry/i);
+    expect(humanizeDiagnostic({ code: 'processCleanupUnconfirmed' }, locale).description)
+      .toMatch(locale === 'zh-CN' ? /残留进程|后台/ : /background process/i);
+    expect(humanizeDiagnostic({ code: 'permissionRelatedProjectUpdateIncomplete' }, locale).description)
+      .toMatch(locale === 'zh-CN' ? /关联项目.*重新同步/ : /related projects.*sync again/i);
+    expect(humanizeDiagnostic({ code: 'commandPluginUserScopeOnly' }, locale).description)
+      .toMatch(locale === 'zh-CN' ? /全局/ : /globally/i);
+    expect(humanizeDiagnostic({ code: 'nativeToolAuthorizationRequired' }, locale).description)
+      .toMatch(locale === 'zh-CN' ? /外部工具授权/ : /external tool/i);
+
+    for (const [alias, target] of aliasTargets) {
+      const actual = humanizeDiagnostic({ code: alias }, locale);
+      const expected = humanizeDiagnostic({ code: target }, locale);
+      expect(actual, `${alias}->${target}:${locale}`).toEqual(expected);
+      expect(actual.title, `${alias}:${locale}`).not.toBe(unknownTitle);
+    }
+  }
+
+  for (const code of independentCodes) {
+    const zh = humanizeDiagnostic({ code }, 'zh-CN');
+    const en = humanizeDiagnostic({ code }, 'en');
+    auditLocalePair(`${code}.title`, zh.title, en.title, violations);
+    auditLocalePair(`${code}.description`, zh.description, en.description, violations);
   }
   expect(violations).toEqual([]);
 });

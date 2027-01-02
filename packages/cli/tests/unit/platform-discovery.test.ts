@@ -31,6 +31,14 @@ async function fixture(): Promise<ReadContext> {
       return { exitCode: 1, stdout: '', stderr: 'must not be exposed' };
     } };
 }
+it.each(['/', '\\'])('rejects parent segments in raw GROK_HOME with separator %s', async (separator) => {
+  const ctx = await fixture();
+  const root = [ctx.cwd, 'link', '..', '.grok'].join(separator);
+  expect(() => resolvePlatformConfigRoot('grok', { ...ctx, env: { ...ctx.env, GROK_HOME: root } })).toThrow('clientConfigRootInvalid');
+  const valid = path.join(ctx.cwd, 'grok..local');
+  expect(resolvePlatformConfigRoot('grok', { ...ctx, env: { ...ctx.env, GROK_HOME: valid } })).toBe(valid);
+});
+
 async function executable(ctx: ReadContext, name: string): Promise<void> {
   const file = path.join(ctx.env!.PATH!, name);
   await fs.writeFile(file, 'controlled probe boundary'); await fs.chmod(file, 0o755);
@@ -994,21 +1002,19 @@ describe('read-only target discovery and production selection', () => {
   // Test Value Gate: a slow Grok version must still prove its management interface
   // before target selection can save the user's preference.
   it.each([
-    { name: 'slow start', arch: 'x64', versionMs: 7_000, helpCount: 2, listHelp: '--json', availability: 'available' },
-    { name: 'recovered version timeout', arch: 'x64', versionMs: 10_001, retryMs: 244, helpCount: 2, listHelp: '--json', availability: 'available' },
-    { name: 'repeated version timeout', arch: 'x64', versionMs: 10_001, retryMs: 10_001, helpCount: 0, listHelp: '--json', availability: 'unknown' },
-    { name: 'JSONL and JSON output options only', arch: 'x64', versionMs: 7_000, helpCount: 2,
-      listHelp: '--jsonl --json-output', availability: 'unsupported' },
-    { name: 'documented JSON flag without an option', arch: 'x64', versionMs: 7_000, helpCount: 2,
-      listHelp: 'Options:\n  --verbose  Earlier versions required --json', availability: 'unsupported' },
-    { name: 'management flags without commands', arch: 'x64', versionMs: 7_000, helpCount: 2, listHelp: '--json',
-      managerHelp: '--install --uninstall --enable --disable', availability: 'unsupported' },
-    { name: 'failed management help', arch: 'x64', versionMs: 7_000, helpCount: 1, listHelp: '--json',
-      failedHelp: 'manager', availability: 'unknown' },
-    { name: 'list help timeout', arch: 'x64', versionMs: 7_000, helpCount: 2, listHelp: '--json',
-      failedHelp: 'list', availability: 'unknown' },
-    { name: 'Windows ARM64 with a slow version', arch: 'arm64', versionMs: 7_000, helpCount: 2, listHelp: '--json', availability: 'available' },
-    { name: 'Windows ARM64 repeated version timeout', arch: 'arm64', versionMs: 10_001, retryMs: 10_001, helpCount: 0, listHelp: '--json', availability: 'unknown' },
+    { name: 'slow start', arch: 'x64', versionMs: 7_000, helpCount: 1, inspectHelp: '--json', availability: 'available' },
+    { name: 'recovered version timeout', arch: 'x64', versionMs: 10_001, retryMs: 244, helpCount: 1, inspectHelp: '--json', availability: 'available' },
+    { name: 'repeated version timeout', arch: 'x64', versionMs: 10_001, retryMs: 10_001, helpCount: 0, inspectHelp: '--json', availability: 'unknown' },
+    { name: 'JSONL and JSON output options only', arch: 'x64', versionMs: 7_000, helpCount: 1,
+      inspectHelp: '--jsonl --json-output', availability: 'unsupported' },
+    { name: 'documented JSON flag without an option', arch: 'x64', versionMs: 7_000, helpCount: 1,
+      inspectHelp: 'Options:\n  --verbose  Earlier versions required --json', availability: 'unsupported' },
+    { name: 'failed inspect help', arch: 'x64', versionMs: 7_000, helpCount: 1, inspectHelp: '--json',
+      failedHelp: 'exit', availability: 'unknown' },
+    { name: 'inspect help timeout', arch: 'x64', versionMs: 7_000, helpCount: 1, inspectHelp: '--json',
+      failedHelp: 'timeout', availability: 'unknown' },
+    { name: 'Windows ARM64 with a slow version', arch: 'arm64', versionMs: 7_000, helpCount: 1, inspectHelp: '--json', availability: 'available' },
+    { name: 'Windows ARM64 repeated version timeout', arch: 'arm64', versionMs: 10_001, retryMs: 10_001, helpCount: 0, inspectHelp: '--json', availability: 'unknown' },
   ] as const)('bounds Windows Grok discovery and target selection for $name', async (scenario) => {
     vi.useFakeTimers({ toFake: ['performance'] });
     onTestFinished(() => { vi.useRealTimers(); });
@@ -1025,13 +1031,11 @@ describe('read-only target discovery and production selection', () => {
         const elapsed = probes.length === 2 && 'retryMs' in scenario ? scenario.retryMs : scenario.versionMs;
         return timedVersion(invocation, elapsed, 'grok 1.0.77');
       }
-      const isList = invocation.args.includes('list');
       if ('failedHelp' in scenario) {
-        if (!isList && scenario.failedHelp === 'manager') return { exitCode: 1, stdout: '', stderr: '' };
-        if (isList && scenario.failedHelp === 'list') return timedVersion(invocation, 5_001, '');
+        if (scenario.failedHelp === 'exit') return { exitCode: 1, stdout: '', stderr: '' };
+        return timedVersion(invocation, 5_001, '');
       }
-      const managerHelp = 'managerHelp' in scenario ? scenario.managerHelp : 'Commands:\n  install    Install a plugin\n  uninstall  Remove a plugin\n  enable     Enable a plugin\n  disable    Disable a plugin';
-      return { exitCode: 0, stderr: '', stdout: isList ? scenario.listHelp : managerHelp };
+      return { exitCode: 0, stderr: '', stdout: scenario.inspectHelp };
     };
     const selection = projectReceipt('target.set', await targetsSet({ ...ctx, discovery: ctx, targets: ['grok'] }));
     const selected = scenario.availability === 'available';
@@ -1044,7 +1048,7 @@ describe('read-only target discovery and production selection', () => {
     expect(probes).toEqual([
       { args: ['--version'], timeoutMs: 10_000 },
       ...('retryMs' in scenario ? [{ args: ['--version'], timeoutMs: 10_000 }] : []),
-      ...[{ args: ['plugin', '--help'], timeoutMs: 5_000 }, { args: ['plugin', 'list', '--help'], timeoutMs: 5_000 }]
+      ...[{ args: ['inspect', '--help'], timeoutMs: 5_000 }]
         .slice(0, scenario.helpCount),
     ]);
   });
@@ -1067,8 +1071,7 @@ describe('read-only target discovery and production selection', () => {
       probes += 1;
       expect(command).toBe(process.execPath); expect(args[0]).toBe(entry);
       return { exitCode: 0, stderr: '', stdout: args.at(-1) === '--version' ? 'grok 1.0.77\n'
-        : args.includes('list') ? 'Usage: grok plugin list --json'
-        : 'Usage: grok plugin install uninstall enable disable' };
+        : args.includes('inspect') ? 'Usage: grok inspect --json' : '' };
     } });
     expect(found.availability).toBe('available');
     expect(found.installations[0]?.version).toBe('1.0.77'); expect(probes).toBeGreaterThan(0);
@@ -1088,7 +1091,7 @@ describe('read-only target discovery and production selection', () => {
     const ctx = await fixture(); await executable(ctx, 'grok');
     const root = path.join(ctx.cwd, 'grok-home');
     const result = await discoverPlatform('grok', { ...ctx, env: { ...ctx.env, GROK_HOME: root }, runner: async ({ args }) => ({ exitCode: 0, stderr: '',
-      stdout: args.includes('--version') ? 'grok build' : args.includes('list') ? 'Usage: grok plugin list --json' : 'Usage: grok plugin install uninstall enable disable' }) });
+      stdout: args.includes('--version') ? 'grok build' : args.includes('inspect') ? 'Usage: grok inspect --json' : '' }) });
     expect(result.availability).toBe('available');
     expect(result.installations[0]).toMatchObject({ version: null, reasonCodes: ['clientVersionUnknown'], entry: { configRoot: root } });
   });
