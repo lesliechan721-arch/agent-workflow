@@ -118,7 +118,7 @@ for (const failure of ['ENOENT', 'broken gitfile', ...(process.platform === 'win
     assert.deepEqual({ isGit, ignored, exists, autoWriteSafe, headShortSha },
       { isGit: null, ignored: false, exists: true, autoWriteSafe: false, headShortSha: 'no-git' });
     assert.deepEqual(first.warnings, ['无法确认 Git 状态；若属 Git 仓请手动将 .dev-workflows/backlog.md 加入 .gitignore。']);
-    assert.deepEqual(cli(['list']).cards, [first.card]);
+    assert.deepEqual(cli(['list', '--view', 'full']).cards, [first.card]);
     assert.equal(cli(['check']).count, 1);
     assert.deepEqual(cli(addArgs).warnings, []);
   });
@@ -340,7 +340,7 @@ test('backlog: locate shares the main ledger across linked worktrees and uses th
   assert.ok(!(await readdir(directory)).includes('.dev-workflows'));
   const added = cli([...addArgs, '--repo', linked, '--require-auto-write-safe']);
   assert.equal(added.card.baseSha, head);
-  assert.deepEqual(cli(['list']).cards, [added.card]);
+  assert.deepEqual(cli(['list', '--view', 'full']).cards, [added.card]);
   const other = await backlogFixture(t);
   const sibling = path.join(other.directory, 'sibling');
   git(['worktree', 'add', '-q', '--detach', sibling]);
@@ -367,12 +367,12 @@ test('backlog: bare repository worktrees keep their own ledger across removed an
   await mkdir(path.join(b, 'sub'));
   const first = cli([...addArgs, '--repo', path.join(b, 'sub')]);
   worktree('remove', a);
-  assert.deepEqual(cli(['list', '--repo', b]).cards, [first.card]);
+  assert.deepEqual(cli(['list', '--view', 'full', '--repo', b]).cards, [first.card]);
   await rm(b, { recursive: true });
   assert.equal(cli(['locate', '--repo', c]).backlogPath, path.join(c, '.dev-workflows', 'backlog.md'));
   assert.equal(cli(['check', '--repo', c]).count, 0);
   const second = cli([...addArgs, '--repo', c]);
-  assert.deepEqual(cli(['list', '--repo', c]).cards, [second.card]);
+  assert.deepEqual(cli(['list', '--view', 'full', '--repo', c]).cards, [second.card]);
 });
 
 test('backlog: Git locate reports a redirected directory before probing ignore rules', async (t) => {
@@ -484,7 +484,7 @@ test('backlog: check and list preserve the complete ledger snapshot and filter b
   assert.equal(digest, '0ab7a6eda8cf366b6d9d82010609a137fd4febeb6810a374a51137a03c986398');
   assert.deepEqual(cli(['check']).errors, []);
   assert.equal(cli(['locate']).sha256, digest);
-  const { cards } = cli(['list', '--state', 'all']);
+  const { cards } = cli(['list', '--view', 'full', '--max-bytes', '0', '--state', 'all']);
   assert.doesNotMatch(JSON.stringify(cards), /<REDACTED>/u);
   assert.deepEqual(cards.map(card => card.id), [...ledgerSnapshot.matchAll(/^### (B-\S+)/gmu)].map(match => match[1]));
   assert.equal(cards.filter(card => card.refs.some(ref => ref.startsWith('conversation:'))).length, 5);
@@ -500,6 +500,292 @@ test('backlog: check and list preserve the complete ledger snapshot and filter b
 
 const addArgs = ['add', '--kind', 'verify', '--target', 'other.md', '--source', 'test',
   '--summary', 'observed', '--predicate', 'check'];
+
+function queryCard(n, { kind = 'skill', base = 'no-git', refs = ['src/a.js'], target = '页面', recheck } = {}) {
+  return [
+    '### B-20270101-' + n + ' · `' + (recheck ? 'deferred' : 'open') + '` · `' + kind + '` · ' + target,
+    ...(recheck ? ['- **重看条件**：' + recheck] : []),
+    '- **观察基线**：`' + base + '` · `2027-01-01` · 来源 `source-only` · 样本 `1`',
+    '- **事实摘要**：有 `Foo`Bar ' + n,
+    '- **复核谓词**：检查 [item.' + n + ']',
+    '- **参考指针（可选）**：非权威；`' + refs.join('`; `') + '`',
+  ].join('\n');
+}
+
+test('list: kind unions and named reads keep ledger order', async (t) => {
+  const { cli } = await seededBacklog(t, [
+    queryCard(1),
+    queryCard(2, { kind: 'retro', recheck: '下周' }), queryCard(3, { kind: 'debt' }), queryCard(4, { kind: 'verify' }),
+  ].join('\n\n'));
+  const ids = [1, 2, 3, 4].map(n => 'B-20270101-' + n);
+  const index = cli(['list']);
+  assert.equal(index.view, 'index');
+  assert.equal(index.total, 4);
+  assert.deepEqual(index.cards[1], {
+    id: ids[1], state: 'deferred', kind: 'retro', samples: 1, date: '2027-01-01',
+    baseSha: 'no-git', target: '页面', recheckCondition: '下周',
+  });
+  const byId = ['list', '--id', ids[2] + ',' + ids[0], '--id', ids[2]];
+  const full = cli(byId);
+  assert.equal(full.view, 'full');
+  assert.equal(full.total, 2);
+  assert.deepEqual(full.cards.map(c => c.id), [ids[0], ids[2]]);
+  assert.equal(full.cards[0].summary, '有 `Foo`Bar 1');
+  assert.deepEqual(cli([...byId, '--view', 'index']).cards, [index.cards[0], index.cards[2]]);
+  const filtered = ['list', '--kind', 'skill,retro', '--kind', 'debt'];
+  assert.deepEqual(cli(filtered).cards, index.cards.slice(0, 3));
+  assert.deepEqual(cli(['list', '--state', 'open']).cards, [index.cards[0], ...index.cards.slice(2)]);
+});
+
+test('list: rejects the removed --match option', async (t) => {
+  const { cli } = await backlogFixture(t);
+  assert.match(cli(['list', '--match', 'foo'], 2).error, /Unknown option --match/u);
+});
+
+test('list: validates expected SHA-256 before locating the repo', async (t) => {
+  const { cli, directory } = await backlogFixture(t);
+  for (const value of ['not-hex', 'a'.repeat(63), 'g'.repeat(64), 'a'.repeat(65)]) {
+    const args = ['list', '--repo', path.join(directory, 'absent'), '--expected-sha256', value];
+    assert.equal(cli(args, 2).error, 'Invalid --expected-sha256');
+  }
+});
+
+test('list: expected SHA-256 pins index and batch reads without changing the cursor query', async (t) => {
+  const { cli } = await seededBacklog(t, [queryCard(1), queryCard(2)].join('\n\n'));
+  const index = cli(['list']);
+  assert.deepEqual(cli(['list', '--expected-sha256', index.sha256]), index);
+  const batch = ['list', '--id', index.cards.map(card => card.id).join(',')];
+  const expected = ['--expected-sha256', index.sha256.toUpperCase()];
+  const first = cli([...batch, ...expected, '--max-bytes', '1']);
+  assert.equal(first.view, 'full');
+  assert.equal(first.cards[0].id, index.cards[0].id);
+  const resume = [...batch, '--cursor', first.nextCursor];
+  const last = cli(resume);
+  assert.deepEqual(last.cards.map(card => card.id), [index.cards[1].id]);
+  assert.deepEqual(cli([...resume, ...expected]), last);
+});
+
+test('list: expected SHA-256 rejects changed and missing ledgers', async (t) => {
+  const { cli, file } = await seededBacklog(t, queryCard(1));
+  const args = ['list', '--id', 'B-20270101-1', '--expected-sha256', cli(['list']).sha256];
+  const conflict = 'SHA-256 conflict. Re-read the backlog before retrying.';
+  await writeFile(file, queryCard(1) + '\n');
+  assert.equal(cli(args, 1).error, conflict);
+  await rm(file);
+  assert.equal(cli(args, 1).error, conflict);
+});
+
+test('list: invalid filter segments and budgets fail before reading, writes still reject repeated scalars', async (t) => {
+  const { cli, directory } = await backlogFixture(t);
+  for (const args of [
+    ['--kind', 'retro,,skill'], ['--kind', 'skill', '--kind', 'other'], ['--id', 'B-20270101-1,'],
+    ['--id', 'B-20270101-1,B-20270101-0'], ['--view', 'short'],
+    ...['-1', '0.5', '1e3', '9007199254740992'].map(n => ['--max-bytes', n]),
+  ]) assert.ok(cli(['list', ...args, '--repo', path.join(directory, 'absent')], 2).error.includes(args[0]));
+  const id = 'B-20270101-1';
+  for (const args of [
+    [...addArgs, '--kind', 'retro'], ['bump', '--id', id, '--id', id],
+    ['set-state', '--id', id, '--state', 'open', '--kind', 'retro', '--kind', 'skill'],
+    ['remove', '--id', id, '--id', id, '--reason', 'closed'],
+  ]) assert.match(cli(args, 2).error, /Duplicate/u);
+});
+
+test('list: named reads ignore foreign corruption and reject all copies of a conflicting ID', async (t) => {
+  const id = 'B-20270101-1';
+  const foreign = [queryCard(10), queryCard(10), '### ' + id + '0· broken',
+    id + '0 · open · skill · X', id + '-extra · open', id + '_copy · open',
+    queryCard(10) + '\n- 参考指针（可选）：`src/b.js`', queryCard(10) + '\n* **上次核对**：today',
+    '- **上次核对**：today', '- **事实摘要**：orphan', '## B-20270101-2', queryCard(3) + '\n- **bad**：x',
+    '## Notes\n' + id + ' mentioned in user notes\n- **Note**: not a card field'];
+  const { cli, file } = await seededBacklog(t, [queryCard(1), ...foreign].join('\n\n'));
+  const read = () => cli(['list', '--id', id]);
+  const clean = read();
+  assert.deepEqual(clean.warnings, []);
+  assert.equal(clean.total, 1);
+  assert.deepEqual(clean.cards.map(card => card.id), [id]);
+  for (const result of [clean, cli(['locate'])]) assert.ok(!('counts' in result) && !('kinds' in result));
+  assert.ok(!('total' in cli(['locate'])));
+  for (const broken of [
+    '### ' + id + '· broken', '## ' + id, '### ' + id, id + ' · `open`',
+    id + '· broken', id + ' · open · skill · X\n- **事实摘要**：重复',
+    id + '\n- **观察基线**：`no-git` · `2027-01-01` · 来源 `t` · 样本 `1`',
+    id + ' broken\n- 事实摘要：missing stars', id + '\n* **上次核对**：today',
+    queryCard(1),
+  ]) {
+    await writeFile(file, [queryCard(1), broken, ...foreign].join('\n\n'));
+    const result = read();
+    assert.match(result.warnings.join(), /duplicate ID/iu, broken);
+    assert.deepEqual(result.cards, [], broken);
+    assert.equal(result.total, 0, broken);
+  }
+  for (const standalone of [
+    '### ' + id + '· broken', id + '· broken', id + ' · open · skill · X\n- **事实摘要**：x',
+    id + '\n- **事实摘要**：x',
+  ]) {
+    await writeFile(file, standalone + '\n\n' + queryCard(10));
+    const result = read();
+    assert.match(result.warnings.join(), /heading/iu, standalone);
+    assert.deepEqual(result.cards, [], standalone);
+  }
+  for (const [tail, pattern] of [
+    ['- 参考指针（可选）：`src/b.js`', /invalid field/iu],
+    ['* **上次核对**：today', /forbidden 上次核对/iu],
+  ]) {
+    await writeFile(file, [queryCard(1) + '\n' + tail, ...foreign].join('\n\n'));
+    const result = read();
+    assert.match(result.warnings.join(), pattern, tail);
+    assert.deepEqual(result.cards, [], tail);
+    assert.equal(result.total, 0, tail);
+  }
+  // R2-1: fieldless no-hash damaged headings must be rejected consistently by named list, unscoped list, check, and all writes.
+  for (const bareBroken of [id + '· broken', id + ' · open · skill · X']) {
+    const withGood = [queryCard(1), bareBroken].join('\n\n');
+    await writeFile(file, withGood);
+    const named = read();
+    assert.equal(named.total, 0, bareBroken);
+    assert.match(named.warnings.join(), /duplicate ID/iu, bareBroken);
+    const unscoped = cli(['list']);
+    assert.match(unscoped.warnings.join(), /invalid card heading\/ID/iu, bareBroken);
+    assert.match(cli(['check'], 1).errors.join(), /invalid card heading\/ID/iu, bareBroken);
+    const sha = cli(['locate']).sha256;
+    for (const writeCmd of [
+      [...addArgs, '--expected-sha256', sha],
+      ['bump', '--id', id, '--expected-sha256', sha],
+      ['set-state', '--id', id, '--state', 'open', '--expected-sha256', sha],
+      ['remove', '--id', id, '--reason', 'closed', '--expected-sha256', sha],
+    ]) {
+      assert.ok(cli(writeCmd, 1).error, bareBroken + ' -> ' + writeCmd[0]);
+      assert.equal(await readFile(file, 'utf8'), withGood);
+    }
+    const headerOnlyBroken = '## Active\n\n' + bareBroken + '\n';
+    await writeFile(file, headerOnlyBroken);
+    assert.match(cli(['check'], 1).errors.join(), /invalid card heading\/ID/iu, bareBroken);
+    assert.ok(cli(addArgs, 1).error, bareBroken + ' header-only add');
+    assert.equal(await readFile(file, 'utf8'), headerOnlyBroken);
+  }
+  // Positive control: Notes prose mentioning an ID without '#' / '·' / card field stays valid for check and list.
+  const notesClean = [queryCard(1), '## Notes\n' + id + ' mentioned in user notes\n- **Note**: not a card field'].join('\n\n');
+  await writeFile(file, notesClean);
+  assert.deepEqual(cli(['check']).errors, []);
+  assert.equal(cli(['list']).warnings.length, 0);
+  assert.equal(read().total, 1);
+});
+
+test('list: exact last-page UTF-8 budget wins over a cursor and text hints stay on stderr', async (t) => {
+  const { invoke } = await seededBacklog(t, [queryCard(1, { recheck: '下周' }), queryCard(2)].join('\n\n'));
+  for (const flags of [[], ['--drift']]) {
+    const args = ['list', '--json', ...flags];
+    const all = invoke([...args, '--max-bytes', '0']).stdout;
+    const bytes = Buffer.byteLength(all);
+    const exact = invoke([...args, '--max-bytes', String(bytes)]).stdout;
+    assert.equal(exact, all);
+    const page = JSON.parse(exact);
+    assert.equal(page.returned, 2);
+    assert.equal(page.hasMore, false);
+    assert.equal(page.nextCursor, null);
+    assert.ok(!('oversized' in page));
+    const shorter = invoke([...args, '--max-bytes', String(bytes - 1)]).stdout;
+    assert.equal(JSON.parse(shorter).returned, 1);
+    assert.equal(Boolean(JSON.parse(shorter).oversized), Buffer.byteLength(shorter) > bytes - 1);
+  }
+  for (const view of ['index', 'full']) {
+    const args = ['list', '--view', view, '--drift'];
+    const [first, second] = invoke(args).stdout.split('\n');
+    if (view === 'index') assert.equal(first, 'B-20270101-1\tdeferred\tskill\t1\t2027-01-01\t页面\t[下周]\t[no-git]');
+    else assert.equal(JSON.parse(first).summary, '有 `Foo`Bar 1');
+    const run = invoke([...args, '--max-bytes', String(Buffer.byteLength(first + '\n'))]);
+    assert.equal(run.stdout, first + '\n');
+    assert.match(run.stderr, /1\/2.*--cursor (\S+)/u);
+    const last = invoke([...args, '--cursor', run.stderr.match(/--cursor (\S+)/u)[1]]);
+    assert.equal(last.stdout, second + '\n');
+    assert.equal(last.stderr, '');
+    assert.equal(invoke([...args, '--kind', 'retro']).stdout, '');
+  }
+});
+
+test('list: 150 cards page as individual JSON lines with no loss, duplication or byte overflow', async (t) => {
+  const raw = Array.from({ length: 150 }, (_, i) => queryCard(i + 1, { target: '复杂 "页面" 🧭' })).join('\n\n');
+  const { invoke, cli } = await seededBacklog(t, raw);
+  const all = cli(['list', '--max-bytes', '0']);
+  assert.equal(all.returned, 150);
+  const cards = [];
+  let cursor;
+  do {
+    const { stdout } = invoke(['list', '--json', ...(cursor ? ['--cursor', cursor] : [])]);
+    assert.ok(Buffer.byteLength(stdout) <= 8192);
+    const page = JSON.parse(stdout);
+    assert.equal(page.total, 150);
+    assert.equal(page.sha256, createHash('sha256').update(raw).digest('hex'));
+    assert.equal(page.returned, page.cards.length);
+    assert.ok(page.returned > 0 && page.returned < 150 && !('oversized' in page));
+    const lines = stdout.split('\n').filter(line => line.includes('"id"'));
+    assert.deepEqual(lines.map(line => JSON.parse(line.replace(/,$/u, ''))), page.cards);
+    cards.push(...page.cards);
+    assert.ok(cards.length <= 150);
+    cursor = page.nextCursor;
+    assert.equal(page.hasMore, cursor !== null);
+  } while (cursor);
+  assert.deepEqual(cards, all.cards);
+  assert.deepEqual(cards.map(c => c.id), Array.from({ length: 150 }, (_, i) => 'B-20270101-' + (i + 1)));
+});
+
+test('list: minimum pages progress without cutting oversized cards, only unscoped list bounds diagnostics', async (t) => {
+  const { cli, invoke, file } = await backlogFixture(t);
+  const empty = cli(['list', '--max-bytes', '1']);
+  assert.equal(empty.oversized, true);
+  assert.equal(empty.sha256, null);
+  assert.equal(empty.nextCursor, null);
+  await mkdir(path.dirname(file));
+  const long = queryCard(1, { target: '长'.repeat(2000) }).replace('有 `Foo`Bar 1', '文'.repeat(2000))
+    .replace('检查 [item.1]', '查'.repeat(2000));
+  await writeFile(file, long + '\n\n' + queryCard(2));
+  const args = ['list', '--view', 'full'];
+  const first = cli(args);
+  assert.equal(first.oversized, true);
+  assert.equal(first.returned, 1);
+  assert.equal(first.cards[0].predicate, '查'.repeat(2000));
+  assert.equal(cli([...args, '--cursor', first.nextCursor]).cards[0].id, 'B-20270101-2');
+  const broken = '### B-20270101-2· broken\n'.repeat(200) + queryCard(1);
+  await writeFile(file, broken);
+  const { errors } = cli(['check'], 1);
+  assert.equal(errors.length, 200);
+  assert.deepEqual(cli(addArgs, 1).errors, errors);
+  assert.deepEqual(cli(['list', '--max-bytes', '0']).warnings, errors);
+  const { stdout } = invoke(['list', '--json', '--max-bytes', '800']);
+  assert.ok(Buffer.byteLength(stdout) <= 800);
+  const { warnings, returned } = JSON.parse(stdout);
+  assert.equal(returned, 1);
+  assert.equal(warnings.at(-1), '... (' + (201 - warnings.length) + " more warnings; run 'node scripts/backlog.mjs check' for full diagnostics)");
+  assert.deepEqual(warnings.slice(0, -1), errors.slice(0, warnings.length - 1));
+  await writeFile(file, '### B-20270101-2· broken\n');
+  const tinyJson = cli(['list', '--max-bytes', '215']);
+  assert.deepEqual(tinyJson.warnings, ['Line 1: invalid card heading/ID']);
+  assert.equal(tinyJson.oversized, true);
+  assert.equal(invoke(['list', '--max-bytes', '20']).stderr.trim(), 'Line 1: invalid card heading/ID');
+});
+
+test('list: cursors bind normalized filters, ledger bytes and only drift-enabled HEAD', async (t) => {
+  const raw = [queryCard(1), queryCard(2)].join('\n\n');
+  const { options, cli, file } = await seededBacklog(t, raw);
+  const { revision } = gitFixture(options);
+  revision('first', 'src/a.js');
+  const args = ['list', '--kind', 'skill,retro', '--max-bytes', '1'];
+  const { nextCursor } = cli(args);
+  const drift = cli([...args, '--drift']).nextCursor;
+  const resume = ['list', '--kind', 'retro', '--kind', 'skill', '--state', 'all', '--cursor', nextCursor];
+  assert.equal(cli(resume).cards[0].id, 'B-20270101-2');
+  for (const extra of [['--view', 'full'], ['--drift'], ['--kind', 'debt'], ['--id', 'B-20270101-1']]) {
+    assert.match(cli([...resume, ...extra], 2).error, /cursor/iu);
+  }
+  for (const token of ['!', nextCursor + '!', nextCursor.slice(1)]) {
+    assert.match(cli([...args, '--cursor', token], 2).error, /cursor/iu);
+  }
+  revision('second', 'src/a.js');
+  assert.equal(cli(resume).returned, 1);
+  assert.match(cli([...args, '--drift', '--cursor', drift], 1).error, /without --cursor/u);
+  await writeFile(file, raw + '\n');
+  assert.match(cli(resume, 1).error, /without --cursor/u);
+});
 
 test('backlog: --require-auto-write-safe rejects unsafe first creation before making a directory', async (t) => {
   const { cli, directory } = await backlogFixture(t);
@@ -731,7 +1017,7 @@ test('backlog: add emits a pasteable preview, allocates the next live ID, hashes
   assert.ok(written.includes('`dev-guard-author`') && written.includes('`reflect-agent-skill`'));
   assert.match(written, /`open`｜`deferred`/u);
   assert.ok(written.includes('## Active\n\n' + first.cardText));
-  assert.deepEqual(cli(['list']).cards, [first.card]);
+  assert.deepEqual(cli(['list', '--view', 'full']).cards, [first.card]);
   const found = cli(['locate']);
   assert.equal(found.sha256, createHash('sha256').update(written).digest('hex'));
   assert.equal(found.isGit, true);
@@ -920,7 +1206,7 @@ test('backlog: dead or damaged stale locks recover and every acknowledged concur
   assert.deepEqual(await readdir(dir), ['backlog.md']);
   await agedLock(lock);
   const results = await Promise.all(Array.from({ length: 6 }, (_, i) => concurrentAdd(options, 'writer ' + i)));
-  const cards = cli(['list']).cards;
+  const cards = cli(['list', '--view', 'full']).cards;
   assert.ok(results.some(result => result.code === 0));
   for (const { code, stdout, summary } of results) {
     const result = JSON.parse(stdout);
@@ -1005,7 +1291,7 @@ test('backlog: Windows transient EPERM/EBUSY lock contention recovers while pers
   const addWithSummary = (summary) => [...addArgs.slice(0, -3), summary, '--predicate', 'check'];
   const recovered = cli(addWithSummary('recovered transient'), 0, ['--import', 'data:text/javascript,' + encodeURIComponent(windowsTransientRecovery)]);
   assert.equal(recovered.card.summary, 'recovered transient');
-  assert.deepEqual(cli(['list']).cards.map(card => card.summary), ['recovered transient']);
+  assert.deepEqual(cli(['list', '--view', 'full']).cards.map(card => card.summary), ['recovered transient']);
   assert.deepEqual(await readdir(dir), ['backlog.md']);
 
   const windowsTransientReleaseAndRename = `
@@ -1067,7 +1353,7 @@ test('backlog: Windows transient EPERM/EBUSY lock contention recovers while pers
     });`;
   const committed = cli(addWithSummary('released transient'), 0, ['--import', 'data:text/javascript,' + encodeURIComponent(windowsTransientReleaseAndRename)]);
   assert.equal(committed.card.summary, 'released transient');
-  assert.deepEqual(cli(['list']).cards.map(card => card.summary), ['recovered transient', 'released transient']);
+  assert.deepEqual(cli(['list', '--view', 'full']).cards.map(card => card.summary), ['recovered transient', 'released transient']);
   assert.deepEqual(await readdir(dir), ['backlog.md']);
 
   // A1: an external edit during renameSync retry backoff must abort with SHA-256 conflict.
@@ -1117,7 +1403,7 @@ test('backlog: Windows transient EPERM/EBUSY lock contention recovers while pers
     };`;
   const commitDespiteCleanupError = cli(addWithSummary('commit survives cleanup error'), 0, ['--import', 'data:text/javascript,' + encodeURIComponent(postUnlinkAndTempCleanupFailure)]);
   assert.equal(commitDespiteCleanupError.card.summary, 'commit survives cleanup error');
-  assert.ok(cli(['list']).cards.some(card => card.summary === 'commit survives cleanup error'));
+  assert.ok(cli(['list', '--view', 'full']).cards.some(card => card.summary === 'commit survives cleanup error'));
   await rm(lock, { recursive: true, force: true });
 
   const conflictDespiteCleanupError = cli(
@@ -1277,7 +1563,7 @@ test('backlog: delayed recovery cannot remove a new live owner or overwrite its 
   assert.match(JSON.parse(a.stdout).error, /SHA-256/u);
   const { card } = JSON.parse(b.stdout);
   assert.equal(card.summary, 'B');
-  assert.deepEqual(cli(['list']).cards, [card]);
+  assert.deepEqual(cli(['list', '--view', 'full']).cards, [card]);
   assert.deepEqual(await readdir(path.dirname(file)), ['backlog.md']);
 });
 
@@ -1327,7 +1613,7 @@ test('backlog: interrupted staging, ownership and recovery leave the next writer
     };`);
   assert.deepEqual(await readdir(lock), []);
   const next = cli(addArgs).card;
-  assert.deepEqual(cli(['list']).cards, [first, next]);
+  assert.deepEqual(cli(['list', '--view', 'full']).cards, [first, next]);
   assert.deepEqual((await readdir(dir)).sort(), [stage, 'backlog.md']);
 });
 
@@ -1557,13 +1843,64 @@ test('backlog: remove and add collapse pre-existing blank-line runs around the e
   );
 });
 
+test('list: drift resolves exact commits, reuses path sets and stops at the overflow boundary', async (t) => {
+  const { options, cli, file, directory } = await seededBacklog(t);
+  const { git, revision } = gitFixture(options);
+  const base = revision('initial', 'src/a.js');
+  const full = git(['rev-parse', 'HEAD']);
+  const head = revision('second', 'src/a.js');
+  const trace = path.join(directory, 'trace.jsonl');
+  options.env.GIT_TRACE2_EVENT = trace;
+  async function logCalls() {
+    const events = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    return events.filter(event => event.event === 'cmd_name' && event.name === 'log').length;
+  }
+  await writeFile(file, [
+    queryCard(1, { refs: ['conversation:only'] }), queryCard(2, { base: head, refs: ['conversation:only'] }),
+    queryCard(3, { base: head }), queryCard(4, { base, refs: ['src/a.js', 'src/b.js', './src/a.js'] }),
+    queryCard(5, { base: full, refs: ['src/b.js', './src/a.js'] }), queryCard(6, { base: 'deadbeef' }),
+  ].join('\n\n'));
+  const drift = cli(['list', '--drift']).cards.map(c => c.drift);
+  assert.deepEqual(drift, ['no-git', 'no-paths', 'unchanged', 'changed:1', 'changed:1', 'unresolved-base']);
+  assert.equal(await logCalls(), 1);
+  await writeFile(file, Array.from({ length: 10 }, (_, i) =>
+    queryCard(i + 1, { base, refs: ['src/' + i + '.js'], kind: i === 0 ? 'debt' : 'skill' })).join('\n\n'));
+  const args = ['list', '--kind', 'skill', '--drift', '--max-bytes', '1'];
+  const page = cli(args);
+  assert.deepEqual(page.cards.map(c => c.id), ['B-20270101-2']);
+  assert.equal(await logCalls(), 2);
+  assert.equal(cli([...args, '--cursor', page.nextCursor]).cards[0].id, 'B-20270101-3');
+  assert.equal(await logCalls(), 3);
+});
+
+test('list: an ambiguous HEAD prefix is unresolved even when the spelling matches HEAD', async (t) => {
+  const { options, cli, file } = await seededBacklog(t);
+  const { revision } = gitFixture(options);
+  const prefix = revision('initial', 'src/a.js').slice(0, 4);
+  await writeFile(file, queryCard(1, { base: prefix }));
+  // Simulate Git's quiet ambiguous-revision exit for this one prefix, keeping all other Git calls real.
+  const hook = `
+    import child from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const run = child.execFileSync;
+    child.execFileSync = (file, args, options) => {
+      if (file === 'git' && args.includes('rev-parse') && args.includes('${prefix}^{commit}')) {
+        throw Object.assign(new Error('ambiguous'), { status: 1, stderr: '' });
+      }
+      return run(file, args, options);
+    };
+    syncBuiltinESMExports();`;
+  const page = cli(['list', '--drift'], 0, ['--import', 'data:text/javascript,' + encodeURIComponent(hook)]);
+  assert.equal(page.cards[0].drift, 'unresolved-base');
+});
+
 test('backlog: drift isolates missing history and handles an unborn HEAD', async (t) => {
   const { options, cli, file } = await backlogFixture(t);
   const { revision } = gitFixture(options);
   const args = [...addArgs, '--ref', 'README.md'];
   cli(args);
   await writeFile(file, (await readFile(file, 'utf8')).replace('`no-git`', '`deadbeef`'));
-  const list = ['list', '--drift'];
+  const list = ['list', '--view', 'full', '--drift'];
   assert.deepEqual(cli(list).cards.map(card => card.drift), ['no-git']);
   cli(args);
   revision('initial', 'README.md');
@@ -1585,7 +1922,7 @@ test('backlog: drift uses literal repository refs, never the target or conversat
   const changed = revision('relevant', 'AGENTS.md');
   const raw = await readFile(file, 'utf8');
   await mkdir(path.join(directory, 'sub'));
-  const result = cli(['list', '--repo', path.join(directory, 'sub'), '--drift']);
+  const result = cli(['list', '--view', 'full', '--repo', path.join(directory, 'sub'), '--drift']);
   assert.deepEqual(result.cards.map(c => c.drift), ['no-git', 'no-paths', [changed + ' relevant']]);
   assert.equal(result.cards[2].samples, 1);
   assert.equal(await readFile(file, 'utf8'), raw);
@@ -1609,6 +1946,7 @@ test('backlog: drift bounds long commit histories and invalid enum or unknown fl
   assert.equal(listed.drift.length, 21);
   assert.equal(listed.drift[0], `${latest} change-22`);
   assert.match(listed.drift.at(-1), /truncated to latest 20 commits/u);
+  assert.equal(cli(['list', '--drift']).cards[0].drift, 'changed:20+');
 
   assert.match(cli(['add', '--kind', 'bogus', '--target', 't', '--source', 's', '--summary', 'm', '--predicate', 'p'], 2).error, /retro\|skill\|verify\|formal\|debt/u);
   assert.match(cli(['remove', '--id', card.id, '--reason', 'bogus'], 2).error, /landed\|expired\|issue\|closed/u);
@@ -1660,7 +1998,7 @@ test('backlog: preserve engineering text and issue links while masking credentia
   assert.deepEqual([card.target, card.summary, card.predicate], [target, summary, predicate]);
   const raw = await readFile(file, 'utf8');
   for (const text of [target, summary, predicate]) assert.ok(raw.includes(text));
-  assert.deepEqual(cli(['list']).cards, [card]);
+  assert.deepEqual(cli(['list', '--view', 'full']).cards, [card]);
   const remove = ['remove', '--id', card.id, '--reason', 'issue', '--anchor'];
   for (const anchor of ['https://user:pass@host/path', 'https://hooks.example.org/abc',
     'https://example.org/api/webhooks/abc']) {
@@ -1688,7 +2026,7 @@ test('backlog: code, prose, paths and package versions survive credential filter
   ].join(' | ');
   const { card } = cli([...addArgs.slice(0, -3), summary, '--predicate', 'check']);
   assert.equal(card.summary, summary);
-  assert.equal(cli(['list']).cards[0].summary, summary);
+  assert.equal(cli(['list', '--view', 'full']).cards[0].summary, summary);
 });
 
 test('backlog: structured credentials and opaque tokens are masked on disk and in receipts', async (t) => {
@@ -1716,7 +2054,7 @@ test('backlog: structured credentials and opaque tokens are masked on disk and i
   ].join(' | ');
   const { card } = cli([...addArgs.slice(0, -3), credentials.join(' | '), '--predicate', 'check']);
   assert.equal(card.summary, expected);
-  assert.equal(cli(['list']).cards[0].summary, expected);
+  assert.equal(cli(['list', '--view', 'full']).cards[0].summary, expected);
   assert.ok((await readFile(file, 'utf8')).includes('- **事实摘要**：' + expected + '\n'));
 });
 

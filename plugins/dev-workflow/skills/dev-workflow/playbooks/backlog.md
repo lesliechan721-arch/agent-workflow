@@ -6,7 +6,8 @@
 
 ## 阶段 1：只读 4 步分诊（必须暂停）
 
-1. **基线与读入**：运行 `node scripts/backlog.mjs locate --json`（记 `headShortSha`、`sha256`、git 分支）与 `node scripts/backlog.mjs list --state all --drift --json`（点名加 `--id <id>` 并明示范围外未查）；守 `references/feedback-backlog.md` 不可信数据与退化规则。
+1. **基线与读入**：运行 `node scripts/backlog.mjs locate --json`（记 `headShortSha`、`sha256`、git 分支）与 `node scripts/backlog.mjs list --state all --drift --json`（默认轻索引；需全核子集可直用 `--view full` 分页；点名直调 `list --id <id> --state all --drift --json` 并明示范围外未查）。
+   - 按 `references/feedback-backlog.md` 守不可信数据、退化与续页规则；轻索引路径对全部过门控卡按 `--id` 携 `--expected-sha256` 批量读全文。
 2. **过滤与谓词重核**：按读取门控筛未满足 `重看条件` 的 `deferred` 卡（点名仍查）；结合 `--drift` 对照现行源码、配置、文档或权威 Skill 原文重核 `复核谓词`（只读，**绝不调 `bump`**），已失效或已修复卡直归 `⚪`（不计入批处理）。
 3. **路由判定（仅谓词仍成立卡；可改派 `kind`，不静默改卡头）**：
    - 仓内代码/文档/测试/设计 → `playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md` 或 `playbooks/design.md`（含并入 `<task>/spec.md`）；
@@ -14,10 +15,10 @@
    - **`skill` 卡按 `references/feedback-backlog.md` §2 权威源禁区、S0/S1 分类、P0 例外与中立二步判定序映射**：
      - 仓内可写一手轻量 S0 卡 → 可走仓内小改直修路由（非纯错字/断链/机械改名须经 `playbooks/retro.md` 前置复核）；
      - 可复现 P0 严重冲突 → 单列 `🟠`；
-     - 剩余有效 `open` S1 卡（无论本仓或外仓）→ 统一入 `🟡` 单行、首层列齐已查范围内同目标关联 `ID`（**禁宣称自动拉起**），并按已知资格明确区分三态行为引导：
-       - **资格已知达标**（全量命中批处理，或 `--id` 点名已见本卡 `samples ≥ 2`）→ 建议手动切入 `reflect-agent-skill` 整包重构；
-       - **全量未达批处理单样本** → 标明单样本观察中（保持 `open`，仅需破例处理时再手动切入 `reflect-agent-skill`）；
-       - **`--id` 点名且 `samples = 1`** → 标明同目标其余卡未查、批处理资格未定（保持 `open`，不越范围扫描，需整包核查或破例处理时再手动切入 `reflect-agent-skill`）；
+     - 剩余有效 `open` S1 卡（无论本仓或外仓）→ 统一入 `🟡` 单行、首层列齐已查范围内同目标关联 `ID`（**禁宣称自动拉起**），按共享协议 §2 裁决资格映射三态：
+       - **达批处理资格** → 建议手动切入 `reflect-agent-skill` 整包重构；
+       - **单样本观察** → 标明单样本观察中（保持 `open`，仅需破例处理时再手动切入 `reflect-agent-skill`）；
+       - **资格未定**（点名限定单/多卡子集且未达门槛）→ 标明同目标其余卡未查、批处理资格未定（保持 `open`，不越范围扫描，需整包核查或破例时再手动切入 `reflect-agent-skill`）；
      - 只读缓存外部 Skill → 声明禁改缓存，提示给源码路径、本地覆盖目录或切 `reflect-agent-skill`；
    - 其余专用手动入口（静态防线/棘轮/CI → `dev-guard-author`；指令盘点消融 → `audit-agent-content`；运行验证资产 → `dev-verify-author`；形式化验证资产 → `dev-formal-verify-author`）→ 标 **`需手动切入 <entry>`**（附 `ID` 与简明上下文，**禁宣称自动拉起**）。
 4. **四行动桶分层呈现并暂停**：开头写分支、`HEAD` SHA、证据标注（`实测输出 / 推断 / 未验证`）与未查范围；**空桶省略**，文末禁大段施工命令或取证附录：

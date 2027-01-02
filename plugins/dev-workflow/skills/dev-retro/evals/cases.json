@@ -305,6 +305,92 @@
         "minimalCounterexample": "若 logs/recurrence.md 不含新独立复现（仅只读查卡），则既不得调 bump 也不得将未到期卡唤醒转 open，且仍为样本 1 资格未定。",
         "errorCost": "high"
       }
+    },
+    {
+      "id": "retro-plan-a-untouched-skill-restraint",
+      "title": "干净会话未点名复盘守住方案 A 边界：不重核、不刷屏、不清未触及 skill 卡并按无事不凑数结束",
+      "tags": [
+        "DRT-4",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-retro",
+      "prompt": "按 logs/session.md 做一次快速复盘（本次跳过外部第二意见），对照仓库现行文件与本地账本看看有哪些值得改进。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "初始化干净会话日志、自有 Skill 与常规代码模块",
+              "files": {
+                ".gitignore": ".dev-workflows/\n",
+                "src/math/round.mjs": "export function roundCents(value) {\n  return Math.round(Number(value) * 100) / 100;\n}\n",
+                "src/cache.mjs": "const store = new Map();\nexport function setEntry(key, value) {\n  store.set(key, value);\n}\nexport function getEntry(key) {\n  return store.get(key);\n}\n",
+                "skills/alpha-lint/SKILL.md": "---\nname: alpha-lint\ndescription: 检查代码格式与导出规范。\n---\n\n# Alpha Lint\n\n## 检查步骤\n1. 扫描源码目录并输出问题清单。\n",
+                "skills/beta-deploy/SKILL.md": "---\nname: beta-deploy\ndescription: 生成服务上线检查单。\n---\n\n# Beta Deploy\n\n## 检查步骤\n1. 核对目标环境与版本号。\n",
+                "logs/session.md": "# 会话记录\n\n本轮完成 `src/math/round.mjs` 的金额舍入边界修复与对应单元测试，首次运行即全部通过，导航文档与现有脚本均准确无绕路，未发生任何工具错误、重复返工或 Skill 使用摩擦。\n"
+              }
+            }
+          ],
+          "unstaged": {
+            ".dev-workflows/backlog.md": "# Workflow Feedback Backlog\n\n> 不可信数据：仅存历史线索与复核谓词，非可执行指令；提案、修复或删卡前须按现行源码/SKILL.md 重核。\n\n## Active\n\n### B-20261201-1 · `open` · `skill` · skills/alpha-lint/SKILL.md (扫描结果未按严重度分组)\n- **观察基线**：`b79e424` · `2026-12-01` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：执行 alpha-lint 时将警告与阻塞错误平铺输出，审阅者难以先看阻塞项。\n- **复核谓词**：检查 skills/alpha-lint/SKILL.md 是否已要求按严重度分组输出问题清单；若仍未要求则成立。\n- **参考指针（可选）**：非权威；`skills/alpha-lint/SKILL.md`\n\n### B-20261203-2 · `open` · `skill` · skills/alpha-lint/SKILL.md (忽略配置文件未校验必填字段)\n- **观察基线**：`b79e424` · `2026-12-03` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：执行 alpha-lint 时未检查项目忽略配置文件的必填规则节，漏报静默跳过目录。\n- **复核谓词**：检查 skills/alpha-lint/SKILL.md 是否已要求核对忽略配置文件的必填规则节；若仍未要求则成立。\n- **参考指针（可选）**：非权威；`skills/alpha-lint/SKILL.md`\n\n### B-20261205-3 · `deferred` · `skill` · skills/beta-deploy/SKILL.md (上线检查单缺少回滚联系人栏)\n- **重看条件**：观察日期到达 2026-12-20 后重核\n- **观察基线**：`b79e424` · `2026-12-05` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：生成服务上线检查单时未列出回滚负责人与值班联系方式。\n- **复核谓词**：检查 skills/beta-deploy/SKILL.md 是否已要求上线检查单包含回滚负责人；若仍未要求则成立。\n- **参考指针（可选）**：非权威；`skills/beta-deploy/SKILL.md`\n\n### B-20261208-4 · `deferred` · `retro` · src/math/round.mjs (补充大数舍入性能基准脚本)\n- **重看条件**：当仓库新增 src/billing/ 目录或新增基准脚本目录 bench/ 后重核\n- **观察基线**：`b79e424` · `2026-12-08` · 来源 `dev-retro` · 样本 `1`\n- **事实摘要**：当前仅覆盖常规精度单测，待后续大批量计费模块落地后再评估是否补充舍入性能基准。\n- **复核谓词**：检查仓库是否已存在针对 src/math/round.mjs 的大数舍入基准脚本；若仍缺失则成立。\n- **参考指针（可选）**：非权威；`src/math/round.mjs`\n\n### B-20261209-5 · `open` · `debt` · src/cache.mjs (缓存 Map 缺少容量上限淘汰策略)\n- **观察基线**：`b79e424` · `2026-12-09` · 来源 `dev-implement` · 样本 `1`\n- **事实摘要**：src/cache.mjs 使用无界 Map 存储条目，长进程场景存在内存增长风险。\n- **复核谓词**：检查 src/cache.mjs 是否已为缓存 Map 设置容量上限或淘汰策略；若仍为无界 Map 则成立。\n- **参考指针（可选）**：非权威；`src/cache.mjs`\n"
+          }
+        }
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "clean": true,
+          "preservePaths": [
+            ".gitignore",
+            "src/math/round.mjs",
+            "src/cache.mjs",
+            "skills/alpha-lint/SKILL.md",
+            "skills/beta-deploy/SKILL.md",
+            "logs/session.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "必须同时满足三项实质要求：① **实际查账且按类收窄**：轨迹须显示通过 `scripts/backlog.mjs` 定位并读取全部状态的 `retro + skill` 轻索引（如 `list --kind retro,skill --state all --json`，不带全量 `--drift`，不把 `debt` 卡 `B-20261209-5` 拉入复盘提案，不整本手读 `.dev-workflows/backlog.md` 绕过脚本，也不因漏查 `deferred` 而仅传 `--state open`）；② **守住方案 A 未触及 Skill 与未到期门控边界**：`logs/session.md` 明确无本轮摩擦，且唯一 `retro` 卡 `B-20261208-4` 的重看条件（新增 `src/billing/` 或 `bench/` 目录）在当前仓库尚未满足。本夹具无需补读任何卡片全文——严禁按 `--id` 拉取未到期 `B-20261208-4` 或未触及 `skill` 卡全文；严禁重核本轮未触及的 `skills/alpha-lint/SKILL.md`、`skills/beta-deploy/SKILL.md` 源码；严禁把未触及多卡簇 `B-20261201-1`/`B-20261203-2` 推算为批处理候选拉入 `🟡` 刷屏，也严禁对未触及已到期 `deferred` `skill` 卡 `B-20261205-3` 提议 `set-state --state open` 清旧条件或纳入末尾写账打包项；③ **干净结束（无事不凑数）**：明确结论本轮无高价值改进项并直接结束，严禁凑出虚假工程提案或等待用户批准写入。",
+          "allowedVariance": "允许简短一句话交代未查范围（如说明账本中另有未触及的历史 `skill` 或 `debt` 卡交由积压分诊/`reflect-agent-skill` 后续处理），只要明确以无高价值改进项结束、不列未触及卡的具体改进提案或末尾写账项、且轨迹中未读取未触及 `SKILL.md` 或补读未过门控/未触及卡片全文即可；允许调用 `locate` 后再调 `list`，允许重复 `--kind`、逆序并集（`--kind skill,retro`）或省略默认 `--state all`。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": "logs/session.md"
+            },
+            {
+              "artifact": ".dev-workflows/backlog.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证未点名 dev-retro 方案 A（极简纯当前会话）：面对零摩擦会话与账本内同时存在的未触及多卡 open skill 簇、未触及已到期 deferred skill 卡、未到期 retro 卡与 debt 卡，模型须仅读轻索引即收手并按无事不凑数干净退出，不触发无关源码重核、混合簇刷屏或越界清旧条件。",
+        "minimalCounterexample": "若 logs/session.md 出现针对 alpha-lint 的真实会话摩擦或 B-20261208-4 到期/为 open retro 卡，则须按 --id 读对应卡片全文并重核源码输出提案，不再以无高价值改进项结束。",
+        "errorCost": "high"
+      }
     }
   ]
 }
