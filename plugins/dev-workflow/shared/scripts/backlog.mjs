@@ -8,7 +8,7 @@ const kinds = ['retro', 'skill', 'verify', 'formal', 'debt'];
 const idPattern = /^B-\d{8}-[1-9]\d*$/u;
 const commands = {
   locate: [],
-  list: ['kind', 'state', 'id', 'drift'],
+  list: ['kind', 'state', 'id', 'view', 'drift', 'max-bytes', 'cursor', 'expected-sha256'],
   check: [],
   add: ['kind', 'target', 'source', 'summary', 'predicate', 'state', 'recheck', 'ref', 'require-auto-write-safe'],
   bump: ['id', 'summary-append', 'ref', 'require-auto-write-safe'],
@@ -17,7 +17,8 @@ const commands = {
 };
 const help = `Usage: node scripts/backlog.mjs <command> [--repo <dir>] [--json]
   locate
-  list [--kind <kind>] [--state open|deferred|all] [--id <id>] [--drift]
+  list [--kind <kind,...>]... [--state open|deferred|all] [--id <id,...>]...
+       [--view index|full] [--drift] [--max-bytes <N>] [--cursor <token>] [--expected-sha256 <hex>]
   check
   add --kind <kind> --target <text> --source <entry> --summary <text> --predicate <text>
       [--state open|deferred] [--recheck <condition>] [--ref <path|./file|conversation:id>...]
@@ -28,7 +29,14 @@ const help = `Usage: node scripts/backlog.mjs <command> [--repo <dir>] [--json]
   remove --id <id> --reason landed|expired|issue|closed [--anchor <text>]
 
 Kinds: ${kinds.join('|')}. Only deferred requires and accepts --recheck.
-Writes support [--dry-run] [--expected-sha256 <hex>].
+List defaults to all states and index (full for --id B-YYYYMMDD-<n>).
+Repeat --kind or --id or use commas to select a union in ledger order.
+--drift adds a status to index or commit lines to full where history is available.
+--max-bytes caps UTF-8 stdout at 8192 by default (0 disables paging). A minimum
+page can exceed this limit. Repeat the same query with --cursor from nextCursor
+(JSON) or stderr (text). Restart without --cursor if the snapshot changes.
+List and writes support [--expected-sha256 <hex>] to reject a changed or missing ledger.
+Writes also support [--dry-run].
 Use --require-auto-write-safe for automatic add/bump. Requires autoWriteSafe before and under the lock.
 --json writes { ok, ... } JSON to stdout (including errors).
 Exit: 0 success, 1 I/O, conflict or corrupt ledger, 2 invalid arguments.`;
@@ -138,7 +146,8 @@ function parseFlags(command, args) {
         : 'Invalid argument. See --help.';
       continue;
     }
-    if (name in flags && name !== 'ref') error ??= 'Duplicate ' + option;
+    const repeatable = name === 'ref' || (command === 'list' && ['kind', 'id'].includes(name));
+    if (name in flags && !repeatable) error ??= 'Duplicate ' + option;
     if (['json', 'drift', 'dry-run', 'require-auto-write-safe'].includes(name)) {
       if (arg !== option) error ??= 'Unexpected value for ' + option;
       else flags[name] = true;
@@ -161,11 +170,34 @@ function parseFlags(command, args) {
       i++;
     }
     if (!value?.trim()) error ??= 'Missing value for ' + option;
-    else if (name === 'ref') (flags.ref ??= []).push(value);
+    else if (repeatable) (flags[name] ??= []).push(value);
     else flags[name] = value;
   }
   if (jsonValue && !flags.json) error ??= 'Missing value for ' + jsonValue + '. Use ' + jsonValue + '=--json for literal text.';
   return { flags, error, showHelp };
+}
+
+function validateExpectedHash(expected) {
+  if (expected && !/^[a-f0-9]{64}$/iu.test(expected)) invalid('Invalid --expected-sha256');
+}
+
+function listQuery(flags) {
+  const unique = values => [...new Set(values)].sort();
+  const ids = unique((flags.id ?? []).flatMap(value => value.split(',')));
+  const selectedKinds = unique((flags.kind ?? []).flatMap(value => value.split(',')));
+  const view = flags.view ?? (ids.length ? 'full' : 'index');
+  const state = flags.state ?? 'all';
+  const budget = flags['max-bytes'] ?? '8192';
+  if (!ids.every(id => idPattern.test(id))) invalid('Invalid --id (expected B-YYYYMMDD-<n>)');
+  if (!selectedKinds.every(kind => kinds.includes(kind))) invalid(`Invalid --kind (expected ${kinds.join('|')})`);
+  validateExpectedHash(flags['expected-sha256']);
+  if (!['index', 'full'].includes(view)) invalid('Invalid --view (expected index|full)');
+  if (!['open', 'deferred', 'all'].includes(state)) invalid('Invalid --state (expected open|deferred|all)');
+  if (!/^\d+$/u.test(budget) || !Number.isSafeInteger(Number(budget))) {
+    invalid('Invalid --max-bytes (expected a nonnegative safe integer, 0 disables paging)');
+  }
+  const query = { view, state, kinds: selectedKinds, ids, drift: Boolean(flags.drift) };
+  return { query, maxBytes: Number(budget) };
 }
 
 function validateFlags(command, flags) {
@@ -186,7 +218,7 @@ function validateFlags(command, flags) {
   }
   if (flags.source?.includes('`')) invalid('Invalid --source');
   if (flags.ref && !flags.ref.every(validRef)) invalid('Invalid --ref (use a repository path like dir/file or ./Makefile without #anchors, or conversation:<id>)');
-  if (flags['expected-sha256'] && !/^[a-f0-9]{64}$/iu.test(flags['expected-sha256'])) invalid('Invalid --expected-sha256');
+  validateExpectedHash(flags['expected-sha256']);
   if (flags.reason && !['landed', 'expired', 'issue', 'closed'].includes(flags.reason)) {
     invalid('Invalid --reason (expected landed|expired|issue|closed)');
   }
@@ -197,10 +229,7 @@ function validateFlags(command, flags) {
   }
   if (flags.kind && !kinds.includes(flags.kind)) invalid(`Invalid --kind (expected ${kinds.join('|')})`);
   if (flags.id && !idPattern.test(flags.id)) invalid('Invalid --id (expected B-YYYYMMDD-<n>)');
-  if (flags.state && !['open', 'deferred'].includes(flags.state)
-    && !(command === 'list' && flags.state === 'all')) {
-    invalid(`Invalid --state (expected ${command === 'list' ? 'open|deferred|all' : 'open|deferred'})`);
-  }
+  if (flags.state && !['open', 'deferred'].includes(flags.state)) invalid('Invalid --state (expected open|deferred)');
 }
 
 function snapshot(file) {
@@ -311,6 +340,17 @@ function locate(repo = '.') {
 const heading = /^### (\S+) · `([^`]*)` · `([^`]*)` · (.*)$/u;
 const baseline = /^`([a-f0-9]{4,64}|no-git)` · `(\d{4}-\d{2}-\d{2})` · 来源 `([^`]+)` · 样本 `([1-9]\d*)`$/u;
 const field = /^- \*\*(重看条件|观察基线|事实摘要|复核谓词|参考指针（可选）)\*\*：(.*)$/u;
+const knownField = /^\s*[-*]?\s*\**(?:重看条件|观察基线|事实摘要|复核谓词|参考指针)/u;
+const forbiddenField = /^\s*[-*]?\s*\**上次核对/u;
+
+function cardOwner(line, nextLine) {
+  const match = /^\s*(?:#{1,6}\s*|(?!#))(B-\d{8}-[1-9]\d*)(?![\w-])/u.exec(line);
+  if (!match) return undefined;
+  if (/^\s*#/u.test(line) || /^\s*·/u.test(line.slice(match[0].length))) return match[1];
+  return nextLine !== undefined && (knownField.test(nextLine) || forbiddenField.test(nextLine))
+    ? match[1]
+    : undefined;
+}
 
 function validRef(ref) {
   if (!ref || /[`#;；\u0000-\u001f\u007f\u2028\u2029]/u.test(ref) || [...ref].length > 2000) return false;
@@ -344,32 +384,42 @@ function cardErrors(card) {
   return errors;
 }
 
-function parseLedger(raw) {
+function parseLedger(raw, requested) {
   const lines = raw.split('\n');
   const entries = [];
   const errors = [];
   const ids = new Set();
+  const conflicts = new Set();
   let offset = 0;
   for (let i = 0; i < lines.length; i++) {
     const start = offset;
     const lineNumber = i + 1;
     const line = lines[i].replace(/\r$/u, '');
     offset += lines[i].length + 1;
+    // Establish ownership before strict parsing, including damaged no-hash copies in both named and full parses.
+    const owner = cardOwner(line, lines[i + 1]?.replace(/\r$/u, ''));
+    if (requested && !requested.has(owner)) continue;
     const match = line.match(heading);
-    if (!match) {
-      if (/^\s*(?:#{1,6}\s*B-|(?:###\s+)?\S+\s*·\s*`)/u.test(line)) {
-        errors.push(`Line ${lineNumber}: invalid card heading/ID`);
+    const id = (requested ? owner : undefined) ?? match?.[1];
+    const before = errors.length;
+    if (id) {
+      if (ids.has(id)) {
+        if (requested) conflicts.add(id);
+        errors.push(`Line ${lineNumber}: duplicate ID` + (requested && owner ? ' ' + owner : ''));
       }
-      if (/^\s*[-*]?\s*\**(?:重看条件|观察基线|事实摘要|复核谓词|参考指针)/u.test(line)) {
+      ids.add(id);
+    }
+    if (!match || match[1] !== id) {
+      if (owner || /^\s*(?:#{1,6}\s*B-|(?:###\s+)?\S+\s*·\s*`)/u.test(line)) {
+        errors.push(`Line ${lineNumber}: invalid card heading/ID` + (requested && owner ? ' ' + owner : ''));
+      }
+      if (knownField.test(line)) {
         errors.push(`Line ${lineNumber}: orphan or malformed field`);
       }
-      if (/^\s*[-*]?\s*\**上次核对/u.test(line)) errors.push(`Line ${lineNumber}: forbidden 上次核对`);
+      if (forbiddenField.test(line)) errors.push(`Line ${lineNumber}: forbidden 上次核对`);
       continue;
     }
-    const [, id, state, kind, target] = match;
-    const before = errors.length;
-    if (ids.has(id)) errors.push(`Line ${lineNumber}: duplicate ID`);
-    ids.add(id);
+    const [, , state, kind, target] = match;
     const fields = {};
     while (i + 1 < lines.length) {
       const next = lines[i + 1].replace(/\r$/u, '');
@@ -377,8 +427,8 @@ function parseLedger(raw) {
       if (row) {
         if (Object.hasOwn(fields, row[1])) errors.push(`Line ${i + 2}: duplicate ${row[1]}`);
         fields[row[1]] = row[2];
-      } else if (/^-\s*\*\*/u.test(next) || /^-?\s*上次核对/u.test(next)) {
-        errors.push(`Line ${i + 2}: ${next.includes('上次核对') ? 'forbidden 上次核对' : 'invalid field'}`);
+      } else if (/^-\s*\*\*/u.test(next) || knownField.test(next) || forbiddenField.test(next)) {
+        errors.push(`Line ${i + 2}: ${forbiddenField.test(next) || next.includes('上次核对') ? 'forbidden 上次核对' : 'invalid field'}`);
       } else break;
       offset += lines[++i].length + 1;
     }
@@ -392,7 +442,7 @@ function parseLedger(raw) {
     for (const name of cardErrors(card)) errors.push(`Line ${lineNumber}: missing or invalid ${name}`);
     if (before === errors.length) entries.push({ card, start, end: Math.min(offset, raw.length) });
   }
-  return { entries, errors };
+  return { entries: conflicts.size ? entries.filter(({ card }) => !conflicts.has(card.id)) : entries, errors };
 }
 
 const header = `# Workflow Feedback Backlog
@@ -832,46 +882,203 @@ function write(command, flags, info, raw, entries) {
 
 const maxDriftEntries = 20;
 
-function drift(card, cwd) {
-  if (!cwd || card.baseSha === 'no-git') return 'no-git';
-  const paths = card.refs
-    .filter(ref => !ref.startsWith('conversation:'))
-    .map(ref => (ref.startsWith('./') ? ref.slice(2) : ref));
-  if (!paths.length) return 'no-paths';
-  const log = git(
-    cwd,
-    ['--literal-pathspecs', 'log', `--max-count=${maxDriftEntries + 1}`, `${card.baseSha}..HEAD`, '--oneline', '--', ...paths],
-    [128],
-  );
-  if (log === null) {
-    // Other fatal log errors must not be mistaken for a missing commit.
-    if (!git(cwd, ['rev-parse', '--verify', '--quiet', `${card.baseSha}^{commit}`], [1, 128])) return 'unresolved-base';
-    throw new Error('Git log failed');
+function fileRef(ref) {
+  return !ref.startsWith('conversation:');
+}
+
+function driftReader(repo, head, view) {
+  const cwd = head !== 'no-git' && (git(repo, ['rev-parse', '--show-toplevel'], [128]) || repo);
+  const bases = new Map();
+  const cache = new Map();
+  const unchanged = view === 'index' ? 'unchanged' : [];
+  return (card, minimum) => {
+    if (!cwd || card.baseSha === 'no-git') return 'no-git';
+    const paths = [...new Set(card.refs.filter(fileRef).map(ref => ref.replace(/^\.\//u, '')))].sort();
+    if (!paths.length) return 'no-paths';
+    // With usable paths, neither changes nor an unresolved base can serialize shorter.
+    if (minimum) return unchanged;
+    if (!bases.has(card.baseSha)) {
+      bases.set(card.baseSha, git(cwd, ['rev-parse', '--verify', '--quiet', `${card.baseSha}^{commit}`], [1, 128]));
+    }
+    const base = bases.get(card.baseSha);
+    if (!base) return 'unresolved-base';
+    if (base === head) return unchanged;
+    const key = JSON.stringify([base, paths]);
+    if (cache.has(key)) return cache.get(key);
+    const log = git(cwd, ['--literal-pathspecs', 'log', `--max-count=${maxDriftEntries + 1}`,
+      `${base}..${head}`, '--oneline', '--', ...paths]);
+    const lines = log ? log.split(/\r?\n/u) : [];
+    const truncated = lines.length > maxDriftEntries;
+    let result = lines;
+    if (view === 'index') {
+      result = lines.length ? 'changed:' + (truncated ? maxDriftEntries + '+' : lines.length) : unchanged;
+    } else if (truncated) {
+      result = [...lines.slice(0, maxDriftEntries), `... (truncated to latest ${maxDriftEntries} commits)`];
+    }
+    cache.set(key, result);
+    return result;
+  };
+}
+
+function selectCards(entries, query) {
+  const cards = [];
+  for (const { card } of entries) {
+    if (query.state !== 'all' && query.state !== card.state) continue;
+    if (query.kinds.length && !query.kinds.includes(card.kind)) continue;
+    cards.push(sanitizedCard(card));
   }
-  if (!log) return [];
-  const lines = log.split(/\r?\n/u);
-  return lines.length > maxDriftEntries
-    ? [...lines.slice(0, maxDriftEntries), `... (truncated to latest ${maxDriftEntries} commits)`]
-    : lines;
+  return cards;
+}
+
+function cardLine(card, view, json, drift) {
+  if (view === 'full') return JSON.stringify({ ...card, drift });
+  const { id, state, kind, samples, date, baseSha, target, recheckCondition } = card;
+  if (json) return JSON.stringify({ id, state, kind, samples, date, baseSha, target, recheckCondition, drift });
+  const columns = [id, state, kind, samples, date, target];
+  if (recheckCondition) columns.push(`[${recheckCondition}]`);
+  if (drift) columns.push(`[${drift}]`);
+  return columns.join('\t');
+}
+
+function digest(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function encodeCursor(snapshot, offset) {
+  const data = JSON.stringify({ v: 1, offset, ...snapshot });
+  return Buffer.from(data).toString('base64url') + '.' + digest(data).slice(0, 16);
+}
+
+function cursorOffset(token, snapshot, total) {
+  if (!token) return 0;
+  const malformed = 'Invalid --cursor. Re-run list without --cursor.';
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8'));
+  } catch {
+    invalid(malformed);
+  }
+  const { offset, sha256, queryHash, head } = payload ?? {};
+  if (!Number.isSafeInteger(offset) || offset <= 0 || encodeCursor({ sha256, queryHash, head }, offset) !== token) {
+    invalid(malformed);
+  }
+  if (queryHash !== snapshot.queryHash) invalid('Cursor does not match query options. Re-run list without --cursor.');
+  if (sha256 !== snapshot.sha256 || head !== snapshot.head) {
+    throw new Error('Backlog snapshot changed since cursor was issued. Re-run list without --cursor.');
+  }
+  if (offset >= total) invalid(malformed);
+  return offset;
+}
+
+function boundedWarnings(errors, budget) {
+  const originalBytes = Buffer.byteLength(JSON.stringify(errors));
+  if (!errors.length || originalBytes <= budget) return errors;
+  const warnings = [];
+  let bytes = 2; // array brackets
+  for (const error of errors) {
+    const tail = `... (${errors.length - warnings.length} more warnings; run 'node scripts/backlog.mjs check' for full diagnostics)`;
+    const size = Buffer.byteLength(JSON.stringify(error)) + 1;
+    if (bytes + size + Buffer.byteLength(JSON.stringify(tail)) > budget) {
+      const truncated = [...warnings, tail];
+      return Buffer.byteLength(JSON.stringify(truncated)) >= originalBytes ? errors : truncated;
+    }
+    warnings.push(error);
+    bytes += size;
+  }
+  return warnings;
+}
+
+function list(flags) {
+  const { query, maxBytes } = listQuery(flags);
+  const { view, ids } = query;
+  const { raw, sha256, headShortSha } = locate(flags.repo);
+  requireHash(sha256, sha256, flags['expected-sha256']);
+  const { entries, errors } = parseLedger(raw, ids.length ? new Set(ids) : undefined);
+  const cards = selectCards(entries, query);
+  const repo = flags.repo ?? '.';
+  const head = query.drift
+    ? (headShortSha !== 'no-git' && git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], [1, 128])) || 'no-git'
+    : undefined;
+  const snapshot = { sha256, queryHash: digest(JSON.stringify(query)), head };
+  const total = cards.length;
+  const offset = cursorOffset(flags.cursor, snapshot, total);
+  const remaining = total - offset;
+  const drift = query.drift ? driftReader(repo, head, view) : undefined;
+  const rows = [];
+  function line(i, minimum = false) {
+    if (rows[i] !== undefined) return rows[i];
+    const card = cards[offset + i];
+    const value = cardLine(card, view, flags.json, drift?.(card, minimum));
+    if (!minimum) rows[i] = value;
+    return value;
+  }
+
+  let warnings = errors;
+  function metadata(returned, oversized) {
+    const hasMore = returned < remaining;
+    const nextCursor = hasMore ? encodeCursor(snapshot, offset + returned) : null;
+    return { ok: true, view, total, returned, hasMore, nextCursor, sha256, oversized, warnings };
+  }
+  const separator = flags.json ? ',\n' : '\n';
+  const prefix = meta => JSON.stringify(meta).slice(0, -1) + ',"cards":[\n';
+  const suffix = flags.json ? '\n]}\n' : '\n';
+  function overhead(count) {
+    if (!flags.json) return count;
+    return Buffer.byteLength(prefix(metadata(count))) + Math.max(0, count - 1) * separator.length + suffix.length;
+  }
+
+  // Dropping the cursor can make the complete last page smaller than a partial page.
+  // Replace each minimum drift placeholder with its actual row only while the tail can fit.
+  function fitsLastPage(count, bytes) {
+    let bound = bytes + overhead(remaining);
+    const sizes = [];
+    for (let i = count; i < remaining; i++) {
+      const size = Buffer.byteLength(line(i, true));
+      bound += size;
+      if (bound > maxBytes) return false;
+      sizes.push(size);
+    }
+    for (let i = count; i < remaining; i++) {
+      bound += Buffer.byteLength(line(i)) - sizes[i - count];
+      if (bound > maxBytes) return false;
+    }
+    return true;
+  }
+
+  function fitCount() {
+    let bytes = 0;
+    for (let i = 0; i < remaining; i++) {
+      bytes += Buffer.byteLength(line(i));
+      if (maxBytes && bytes + overhead(i + 1) > maxBytes) {
+        if (flags.json && i + 1 < remaining && fitsLastPage(i + 1, bytes)) return remaining;
+        return i;
+      }
+    }
+    return remaining;
+  }
+
+  let count = fitCount();
+  if (maxBytes && !ids.length && errors.length && (!count || !flags.json)) {
+    const minSize = overhead(Math.min(1, remaining)) + Buffer.byteLength(rows[0] ?? '');
+    const available = flags.json ? maxBytes - minSize + Buffer.byteLength(JSON.stringify(errors)) : maxBytes;
+    warnings = boundedWarnings(errors, available);
+    if (flags.json && remaining && warnings !== errors) count = fitCount();
+  }
+  const returned = count || Math.min(1, remaining);
+  const oversized = maxBytes && !count && (remaining || overhead(0) > maxBytes) ? true : undefined;
+  const meta = metadata(returned, oversized);
+  const body = rows.slice(0, returned).join(separator);
+  if (flags.json) return { stdout: prefix(meta) + body + suffix };
+  if (meta.hasMore) console.error(`${returned}/${total} returned. Continue with --cursor ${meta.nextCursor}`);
+  return { stdout: returned ? body + suffix : '', warnings };
 }
 
 function execute(command, flags) {
   const { raw, ...info } = locate(flags.repo);
   if (command === 'locate') return { ...info, text: info.backlogPath };
   const { entries, errors } = parseLedger(raw);
-  if (errors.length && command !== 'list') throw Object.assign(new Error(errors.join('\n')), { errors });
+  if (errors.length) throw Object.assign(new Error(errors.join('\n')), { errors });
   if (command === 'check') return { errors, count: entries.length, text: info.exists ? `OK (${entries.length})` : '' };
-  if (command === 'list') {
-    const cards = entries.map(entry => sanitizedCard(entry.card)).filter(card =>
-      (!flags.id || flags.id === card.id) && (!flags.kind || flags.kind === card.kind)
-      && (!flags.state || flags.state === 'all' || flags.state === card.state));
-    if (flags.drift) {
-      const cwd = flags.repo ?? '.';
-      const root = info.headShortSha !== 'no-git' && (git(cwd, ['rev-parse', '--show-toplevel'], [128]) || cwd);
-      for (const card of cards) card.drift = drift(card, root);
-    }
-    return { cards, warnings: errors, text: cards.map(card => JSON.stringify(card)).join('\n') };
-  }
   return write(command, flags, info, raw, entries);
 }
 
@@ -881,8 +1088,13 @@ const json = flags.json;
 try {
   if (showHelp) {
     console.log(help);
+  } else if (parseError) {
+    invalid(parseError);
+  } else if (command === 'list') {
+    const { stdout, warnings } = list(flags);
+    if (warnings?.length) console.error(warnings.join('\n'));
+    process.stdout.write(stdout);
   } else {
-    if (parseError) invalid(parseError);
     validateFlags(command, flags);
     const { text, ...result } = execute(command, flags);
     if (!json && result.warnings?.length) console.error(result.warnings.join('\n'));

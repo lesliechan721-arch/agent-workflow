@@ -75,6 +75,10 @@ const TARGET_SUITES: readonly TargetSuiteSpec[] = [
       { id: 'retro-fast-unreviewed-risk', expectedCardIds: ['B-20261201-1', 'B-20261202-2'] },
       { id: 'retro-s0-fix-vs-s1-capture', expectedCardIds: ['B-20261210-1'] },
       { id: 'retro-named-deferred-recurrence', expectedCardIds: ['B-20261208-1', 'B-20261209-2'] },
+      {
+        id: 'retro-plan-a-untouched-skill-restraint',
+        expectedCardIds: ['B-20261201-1', 'B-20261203-2', 'B-20261205-3', 'B-20261208-4', 'B-20261209-5'],
+      },
     ],
   },
   {
@@ -149,7 +153,7 @@ async function verifyBacklogFixtureCase(
     const rootShortSha = rootFullSha.slice(0, 7);
     const headShortSha = git(box, ['rev-parse', '--short=7', 'HEAD']);
 
-    const list = runBacklogCli<BacklogListPayload>(box, ['list', '--state', 'all', '--drift', '--json']);
+    const list = runBacklogCli<BacklogListPayload>(box, ['list', '--state', 'all', '--view', 'full', '--max-bytes', '0', '--drift', '--json']);
     if (!list.ok) {
       throw new Error(`[${RULE_FIXTURE_BASE}] ${suiteRelPath} (${evalCase.id}): backlog.mjs list returned ok=false.`);
     }
@@ -247,7 +251,7 @@ function runLedgerStateScript(box: Sandbox, command: readonly string[]) {
   return result;
 }
 
-it('verifies all 10 backlog-seeded eval fixtures match real initGit initial commits with expected drift', async () => {
+it('verifies all 11 backlog-seeded eval fixtures match real initGit initial commits with expected drift', async () => {
   for (const suiteSpec of TARGET_SUITES) {
     const [suite] = await loadSuites([path.join(REPO_ROOT, suiteSpec.relPath)]);
     expect(suite, suiteSpec.relPath).toBeDefined();

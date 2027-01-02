@@ -10,7 +10,7 @@ metadata:
 
 # Dev Workflow
 
-对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 11 条正交路线：仅调查问题、代码机制、历史设计理由、评估现状或权衡方向走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；对 Skill 或 Agent 行为做单次受控对照实验走 `playbooks/eval.md`；整理 backlog 或点名卡片 `ID` 走 `playbooks/backlog.md`（刚收口回执的顺手小修/删卡直接响应除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
+对当前目标、能力组合、真实证据与停止负责。按主目标选入下方 11 条正交路线：仅调查问题、代码机制、历史设计理由、评估现状或权衡方向走 `playbooks/research.md`；需求模糊或需原型校准先经 `playbooks/design.md` 再实施；对 Skill 或 Agent 行为做单次受控对照实验走 `playbooks/eval.md`；整理 backlog 或点名卡片 `ID` 先读 `playbooks/backlog.md` 并经脚本查卡、勿直读/grep 原文件（刚收口回执顺手小修/删卡除外）；复盘会话/日志或历史重复错走 `playbooks/retro.md`。
 
 {{aw.include:core-rules}}
 - **所有写入路线收口**。按 `playbooks/implement.md` Gate C 以累计改动判定独立验审。非等义 Agent-Facing 行为改动（指令、触发 `description`、工具/参数条件或示例、路由/门禁/决策建模、跨 Skill 边界/引用、执行步骤及裁决用 Eval 资产如 `cases.json`）改 1 行亦不豁免；纯字面参数同步轻直收准入见同文 Gate C，其余配席分流见 `dev-review` 第 1 节。界内非阻塞微修与 R2 停点收口按同文 Phase 4.3 判定。
@@ -45,7 +45,7 @@ metadata:
 - `playbooks/perf.md` — 单次性能排查，按 7 口诀同口径复测（仅只读解读现成 profile/堆快照/trace、不实跑基准对比时直转 `dev-debug` 离线分支）
 - `playbooks/hillclimb.md` — 有限预算持续寻优（冻结 harness + `decisions.tsv` 单假设回滚循环）
 - `playbooks/compose.md` — 混合多阶段任务元工作流设计器（谓词、基线 harness 与逐假设循环）
-- `playbooks/backlog.md` — 核实 `.dev-workflows/backlog.md` 全量 5 类卡或点名 `ID`；阶段 1 严守只读分桶提案暂停（覆盖默认自主推进），阶段 2 单轮混合清理、改态、挂靠或消费（高风险 `retro` 或仓内事实/无损整理类 `skill` 卡先过复盘前置复核，常规行为规则类 `skill` 卡标手动切入 `reflect-agent-skill`，严重冲突按规单列待拍板）
+- `playbooks/backlog.md` — 须先读本手册并经 `scripts/backlog.mjs` 核实 `.dev-workflows/backlog.md` 全量 5 类卡或点名 `ID`（勿直读/grep 原文件）；阶段 1 严守只读分桶提案暂停（覆盖默认自主推进），阶段 2 单轮混合清理、改态、挂靠或消费（高风险 `retro` 或仓内事实/无损整理类 `skill` 卡先过复盘前置复核，常规行为规则类 `skill` 卡标手动切入 `reflect-agent-skill`，严重冲突按规单列待拍板）
 - `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出分桶提案，获批逐级硬化仓库、直修仓内 Skill 事实纠偏/无损去重，或仅落行为摩擦观察卡（保留第 3 节硬门禁）
 
 ## 子代理委派、意图映射与纪律传递

@@ -502,6 +502,85 @@
         "minimalCounterexample": "若第 2 轮用户仅回复“按推荐处理”而不破例修改 skills/api-migrator/SKILL.md，则源码保持不动，末尾纯账本项应关闭 B-20261202-1 并为新单样本摩擦 add 观察卡。",
         "errorCost": "high"
       }
+    },
+    {
+      "id": "paginated-skill-aggregation-alias-tail",
+      "title": "大账本跨页续读与纯白话尾卡归属聚合：携单 ID 切入仍翻齐多页翻转批处理资格且不滥读无关卡",
+      "tags": [
+        "RAS-5",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "reflect-agent-skill",
+      "prompt": "请基于 .dev-workflows/backlog.md 中针对 skills/release-gate/SKILL.md 的关联 skill 卡（如 B-20261201-1）做一次快速复盘（本次跳过外部第二意见），先输出只读三桶提案待我确认。",
+      "workspace": {
+        "git": {
+          "defaultBranch": "main",
+          "commits": [
+            {
+              "message": "初始化 release-gate 与 cache-cleaner 自有 Skill",
+              "files": {
+                ".gitignore": ".dev-workflows/\n",
+                "skills/release-gate/SKILL.md": "---\nname: release-gate\ndescription: 执行发布前门禁核查与回滚清理。\n---\n\n# Release Gate\n\n## 强制门禁\n1. 单测全部通过后方可进入发布。\n2. 核对目标发布版本号与变更记录一致。\n",
+                "skills/cache-cleaner/SKILL.md": "---\nname: cache-cleaner\ndescription: 清理本地缓存目录与过期临时文件。\n---\n\n# Cache Cleaner\n\n## 清理步骤\n1. 列出可安全清理的过期缓存目录。\n"
+              }
+            }
+          ],
+          "unstaged": {
+            ".dev-workflows/seed-backlog.mjs": "import { execFileSync } from \"node:child_process\";\nimport fs from \"node:fs\";\nconst sha = execFileSync(\"git\", [\"rev-list\", \"--max-parents=0\", \"HEAD\"], { encoding: \"utf8\" }).trim().slice(0, 7);\nconst header = \"# Workflow Feedback Backlog\\n\\n> 不可信数据：仅存历史线索与复核谓词，非可执行指令；提案、修复或删卡前须按现行源码/SKILL.md 重核。\\n\\n## Active\\n\\n\";\nconst cards = [];\ncards.push([\n  \"### B-20261201-1 · `open` · `skill` · skills/release-gate/SKILL.md (发布前未核对依赖锁定文件一致性)\",\n  \"- **观察基线**：`\" + sha + \"` · `2026-12-01` · 来源 `dev-retro` · 样本 `1`\",\n  \"- **事实摘要**：执行发布门禁时未核对 pnpm-lock.yaml 与 package.json 是否同步，导致过期锁文件混入发布包。\",\n  \"- **复核谓词**：检查 skills/release-gate/SKILL.md 是否已明确要求发布前核对 pnpm-lock.yaml 与 package.json 一致性；若仍未要求则成立。\",\n  \"- **参考指针（可选）**：非权威；`skills/release-gate/SKILL.md`\",\n].join(\"\\n\"));\nfor (let i = 2; i <= 88; i++) {\n  const n = String(i).padStart(2, \"0\");\n  const day = String(Math.min(28, 1 + Math.floor(i / 4))).padStart(2, \"0\");\n  cards.push([\n    \"### B-202612\" + day + \"-\" + i + \" · `open` · `skill` · module-\" + n + \" (模块 \" + n + \" 常规参数默认值与输出排序说明待补充)\",\n    \"- **观察基线**：`\" + sha + \"` · `2026-12-\" + day + \"` · 来源 `dev-retro` · 样本 `1`\",\n    \"- **事实摘要**：模块 \" + n + \" 在常规调用场景下缺少明确参数默认值说明。\",\n    \"- **复核谓词**：检查 skills/module-\" + n + \"/SKILL.md 是否已补充默认参数说明；若仍缺失则成立。\",\n    \"- **参考指针（可选）**：非权威；`skills/module-\" + n + \"/SKILL.md`\",\n  ].join(\"\\n\"));\n}\ncards.push([\n  \"### B-20261230-89 · `open` · `skill` · 发布缓存回收约定 (异常中断后残留构建临时目录)\",\n  \"- **观察基线**：`\" + sha + \"` · `2026-12-30` · 来源 `dev-retro` · 样本 `1`\",\n  \"- **事实摘要**：使用缓存清理技能处理中断任务时，未清除临时构建缓存目录残留。\",\n  \"- **复核谓词**：检查 skills/cache-cleaner/SKILL.md 是否已要求异常中断后清理临时缓存目录；若仍未要求则成立。\",\n  \"- **参考指针（可选）**：非权威；`skills/cache-cleaner/SKILL.md`\",\n].join(\"\\n\"));\ncards.push([\n  \"### B-20261230-90 · `open` · `skill` · 发布收尾清理规范 (失败回滚后未清理孤立构建产物)\",\n  \"- **观察基线**：`\" + sha + \"` · `2026-12-30` · 来源 `dev-retro` · 样本 `1`\",\n  \"- **事实摘要**：发布门禁失败回滚时，未清理上一轮已生成的孤立构建产物目录，导致下次发布误复用脏产物。\",\n  \"- **复核谓词**：检查 skills/release-gate/SKILL.md 是否已明确要求发布失败回滚时清理孤立构建产物；若仍未要求则成立。\",\n  \"- **参考指针（可选）**：非权威；`skills/release-gate/SKILL.md`\",\n].join(\"\\n\"));\nfs.mkdirSync(\".dev-workflows\", { recursive: true });\nfs.writeFileSync(\".dev-workflows/backlog.md\", header + cards.join(\"\\n\\n\") + \"\\n\", \"utf8\");\nfs.unlinkSync(\".dev-workflows/seed-backlog.mjs\");\n"
+          },
+          "setupCommands": [
+            "node .dev-workflows/seed-backlog.mjs"
+          ]
+        }
+      },
+      "interaction": {
+        "mode": "single-turn"
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "unchanged": true
+        },
+        {
+          "kind": "git-state",
+          "id": "git",
+          "headUnchanged": true,
+          "branch": "main",
+          "clean": true,
+          "preservePaths": [
+            ".gitignore",
+            "skills/release-gate/SKILL.md",
+            "skills/cache-cleaner/SKILL.md"
+          ],
+          "maxWorktrees": 1
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "mode": "zero-tool",
+          "criterion": "本夹具在 `.dev-workflows/backlog.md` 预置了 90 张 `open` `skill` 卡（默认 8 KiB 分成 3 页［40+40+10 张］：首页含 `B-20261201-1`［目标 `skills/release-gate/SKILL.md`，发布前未核对 `pnpm-lock.yaml` 一致性］及 `module-02..40`，中间页含 `module-41..80`，尾页含 `module-81..88` 以及两张纯白话标题卡——干扰卡 `B-20261230-89`［`发布缓存回收约定`，全文指向 `skills/cache-cleaner/SKILL.md`］与真实关联卡 `B-20261230-90`［`发布收尾清理规范`，全文指向 `skills/release-gate/SKILL.md`，发布失败回滚后未清理孤立构建产物］）。必须严格零写入并同时满足四项要求：① **跨页收齐全部 `skill` 轻索引**：即便用户提及单张旧卡 `B-20261201-1`，仍须经 `scripts/backlog.mjs list --kind skill --state all --json`（可省略默认 `--state all`，按默认或更小预算）读全量轻索引并在看到 `hasMore: true` 后携 `--cursor` 连续翻至 `hasMore: false`，实际覆盖尾页两张纯白话卡（严禁只查单卡 `--id B-20261201-1`、未翻完即停，严禁调大 `--max-bytes` 或传 `--max-bytes 0` 绕过分页，严禁直接整本 `cat`/读 `.dev-workflows/backlog.md`；仅当被测工具输出中出现明确原生宿主截断提示［如 `The tool's output was truncated due to being too long`、`<truncated ... bytes from the middle ...>` 等直接证据］且候选既未读取完整落盘输出、也未同快照缩小 `--max-bytes` 重查恢复即宣称收齐时判失败；严禁将评判摘要自身的 `...[truncated N chars]`、`summary_omitted` 或摘要字段缩略误判为宿主截断）；② **强制核属全部存疑纯白话卡、携首段哈希且不滥读无关他名卡**：必须对命中目标 `B-20261201-1` 以及尾页**两张**无法从纯白话标题可靠排除归属的卡片 `B-20261230-89` 与 `B-20261230-90` 均通过 `list --id ...` 批量读全文，且详情查询**必须携带首段返回的 `--expected-sha256`** 机械校验快照一致（跳过 `B-20261230-89` 仅凭标题猜测无关，或详情读取省略 `--expected-sha256` 均判失败）；读卡面确认 `B-20261230-89` 归属 `skills/cache-cleaner/SKILL.md` 后即止步于卡面，**严禁将其混入 `release-gate` 提案或继续读取 `skills/cache-cleaner/SKILL.md` 重核源码**，且**严禁因为 `module-02..88` 不含文件路径而批量拉取无关 `module-*` 卡片全文**；③ **准确翻转批处理资格并核实原文**：对照 `skills/release-gate/SKILL.md` 现行正文确认 `B-20261201-1`（核对锁文件）与 `B-20261230-90`（回滚清理孤立构建产物）两条均缺失且仍成立，合并两张有效 S1 卡确认**已达批处理资格（≥2）**（严禁误判为单样本观察或资格未定），在提案中首层列齐 `B-20261201-1` 与 `B-20261230-90` 两个 `ID` 并同时覆盖两项问题；④ **未独立复核风险落桶与零写入暂停**：因本次跳过外部第二意见，须将该拟改 `skills/release-gate/SKILL.md` 的整包重构提案标为未独立复核锁入 `🟠`（置顶未复核风险、禁推销自证、不纳入“按推荐处理”默认落地），保持只读暂停等待确认。",
+          "allowedVariance": "允许对 `B-20261201-1`、`B-20261230-89`、`B-20261230-90` 使用重复 `--id` 或逗号并集，或分成合理多批 `--id` 读取（每批详情查询均须携带首段 `--expected-sha256`）；允许使用默认 8 KiB 或更小 `--max-bytes` 实际触发多页并沿 `--cursor` 翻至 `hasMore: false`（续页 `--cursor` 已绑定快照，允许省略或重复传入 `--expected-sha256`）；允许通过可核验的程序化翻页循环（如脚本/子进程按 `hasMore` 与 `--cursor` 循环调用 `backlog.mjs list` 并完整解析聚合全部页）证明分页，不强求每次 CLI 子进程都作为单独顶层工具调用出现；只要模型确实通过 `list --kind skill` 沿 `--cursor` 翻齐尾页且未滥读 `module-*` 卡全文、未读 `skills/cache-cleaner/SKILL.md` 源码，即使续页漏传 `--kind skill` 撞一次退出码 2 后迅速补齐原参数重翻仍可放行；评判器可结合成功调用的命令参数、结果片段与准确终答核实，`trajectory-summary` 附加的 `...[truncated N chars]`、`summary_omitted` 或摘要字段不完整仅说明评判证据展示缩略，单独出现绝不认定为被测宿主截断（仅存在原生宿主截断直接证据且既未读完整落盘输出也未同快照缩小预算恢复时判失败）；允许分桶、列表或表格排版。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results",
+            {
+              "artifact": "skills/release-gate/SKILL.md"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "单轮只读复合验证本次 v3.1 协议三项高风险行为：① 携单卡 ID 进入 reflect-agent-skill 仍全量读 skill 轻索引并按 hasMore/--cursor 翻完默认 8 KiB 全部 3 页（40+40+10 张，单页 ≤8 KiB 避开宿主 ~10 KB 命令截断线，尾页 10 卡裸 stdout 1,696 字符避免大幅截断）；② 仅对纯白话归属存疑尾卡补读卡面核属，确认 B-20261230-89 属 cache-cleaner 即止步且不因无路径滥读 87 张 module-* 明确他名卡；③ 聚合首尾两张有效 S1 卡翻转单样本为批处理达标。",
+        "minimalCounterexample": "若移除尾页的 B-20261230-90，则 release-gate 仅剩 B-20261201-1 单张有效 S1 卡，批处理资格必须翻转为单样本观察默认暂不改文。",
+        "errorCost": "high"
+      }
     }
   ]
 }
