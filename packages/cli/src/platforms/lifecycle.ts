@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { grokUserWorkspace } from '../intent/scope-context.js';
 import { COMMAND_ROUTE_UNREACHABLE, GROK_ADDITIONAL_RULES_UNVERIFIED, HOST_PERMISSION_ADDITIONAL_IMPACT } from '../output/component-delivery.js';
 import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
 import { NativeCliError } from '../utils/native-cli.js';
@@ -12,7 +11,7 @@ import type {
   ProjectionResult,
 } from './contracts.js';
 import { inspectDeployment, requiredDeploymentActivation, selectedNativeConsumer } from './inspection.js';
-import { executeNativeLifecycle, grokRegistrationOwned, nativeLifecycleEffectKey, nativeRoute, piProjectRegistrationHidden, recoverablePiProjectPackage, routeReload } from './lifecycle-native.js';
+import { executeNativeLifecycle, nativeLifecycleEffectKey, nativeRoute, piProjectRegistrationHidden, recoverablePiProjectPackage, routeReload } from './lifecycle-native.js';
 import { selectNativeProduct } from './discovery.js';
 import { permissionFailureNotice } from './permission-sidecar.js';
 import { relatedProjectPermissionNotices } from './permission-ownership.js';
@@ -140,6 +139,33 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
   const bundles = input.projections.flatMap((projection) => projection.bundle ? [projection.bundle] : []);
   if (bundles.length > 1) return blocked('shared-projection-conflict', 'This deployment has conflicting package projections. Existing output was kept.');
   const allContributions = input.projections.flatMap((projection) => projection.supplements);
+  const trustPlatform: HostProjectTrustPlatform | undefined = binding.scope.kind === 'project'
+    && (binding.platform === 'pi' || binding.platform === 'codex' || binding.platform === 'copilot' || binding.platform === 'grok')
+    ? binding.platform : undefined;
+  const hasWorkRequiringProjectTrust = !removing && !retainPackage && (bundles.length > 0
+    || binding.route === 'grok-directory' && allContributions.length > 0);
+  if (hasWorkRequiringProjectTrust && trustPlatform) {
+    if (observation.hostProjectTrust === 'denied') {
+      const denied = HOST_PROJECT_TRUST_DENIED[trustPlatform];
+      return blocked(denied.code, denied.message);
+    }
+    if (observation.hostProjectTrust === 'unknown') {
+      return blocked('nativeObservationUnknown', `Project trust for ${trustPlatform} could not be verified. Check the host configuration and retry.`);
+    }
+  }
+  if (binding.route === 'grok-directory' && !retainPackage) {
+    if (!removing && bundles.length && (observation.ownership === 'foreign' || observation.ownership === 'shared')) {
+      return blocked('deploymentOwnershipConflict', 'The Grok plugin directory belongs to another source. Check its owner before syncing.');
+    }
+    if (observation.configuration?.reasonCodes.includes('configurationActivationConflict')) {
+      return blocked('configurationActivationConflict', 'The plugin is both enabled and disabled. Resolve the conflicting entries in the selected Grok config.toml and retry.');
+    }
+    if (observation.configuration?.activation === 'unknown' && (bundles.length || observation.ownership === 'aw')) {
+      const issue = observation.diagnostics.find(({ code }) => code === 'hostConfigInvalid' || code === 'nativeConfigurationUnreadable');
+      if (issue) return { status: 'blocked', diagnostics: [issue] };
+      return blocked('grokConfigurationUnconfirmed', 'Check the selected Grok config.toml and its permissions before retrying.');
+    }
+  }
   if (!removing && !retainPackage && bundles.length && (observation.ownership === 'foreign' || observation.ownership === 'unknown')) {
     const collision = observation.diagnostics.find(({ code }) => code === 'antigravityProjectPackageConflict');
     if (collision) return { status: 'blocked', diagnostics: [collision] };
@@ -251,12 +277,10 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
   const claudeProjectObservationUnknown = claudeProject
     && (observation.scopeRegistration === 'unknown' || observation.registration === 'unknown');
   const configured = observation.configuration?.activation;
+  const deactivateGrok = binding.route === 'grok-directory' && identity && observation.ownership === 'aw' && configured === 'enabled';
   const piProject = binding.route === 'pi-package' && binding.scope.kind === 'project';
   const piProjectHidden = piProjectRegistrationHidden(binding, observation);
   const piUnregisteredProjectPackage = piProjectHidden && configured === 'absent';
-  const trustPlatform: HostProjectTrustPlatform | undefined = binding.scope.kind === 'project'
-    && (binding.platform === 'pi' || binding.platform === 'codex' || binding.platform === 'copilot' || binding.platform === 'grok')
-    ? binding.platform : undefined;
   const piTrustDeniedMessage = HOST_PROJECT_TRUST_DENIED.pi.message;
   // Copilot can mask a configured activation while the project is untrusted.
   const revokeActivation = !claudeProject
@@ -323,9 +347,8 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     }
     // Claude local uninstall also removes the activation override, even when the package stays shared.
     if (claudeLocalUnregister && identity) unregisterClaude('local');
-    else if (binding.route === 'grok-directory' && binding.scope.kind === 'project' && identity
-      && observation.ownership === 'aw' && observation.configuration?.activation === 'enabled') {
-      add('deactivate', path.join(binding.scope.projectRoot, '.grok', 'config.toml'), [], true);
+    else if (deactivateGrok) {
+      add('deactivate', path.join(evidence.layout.activationPath, 'config.toml'), [], true);
     } else if (!piUnregisteredProjectPackage && nativeRoute(binding.route) && identity && observation.registration !== 'absent'
       && (observation.ownership === 'aw' || observation.ownership === 'shared') && revokeActivation) {
       add('deactivate', evidence.layout.activationPath, [], true);
@@ -348,14 +371,8 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
   } else {
     const packageChanged = operation === 'reinstall' || !evidence.contentMatches || observation.package !== 'present'
       || (observation.ownership === 'aw' && observation.packageIntegrity === 'corrupted');
-    const nativeCopyChanged = ['grok-cli', 'antigravity-cli'].includes(binding.route) && !!state.bundle
-      && (observation.nativePackageContentDigest !== state.bundle.contentDigest || binding.route === 'grok-cli'
-        && ids.some((id) => !observation.components.some((component) =>
-          component.id === id && component.presence === 'present' && !component.reasonCodes.length)));
-    if (!retainPackage && state.bundle && (packageChanged || nativeCopyChanged) && binding.route === 'grok-cli'
-      && observation.registration === 'present' && !grokRegistrationOwned(binding, evidence, observation, identity)) {
-      return blocked('nativeIdentityUnconfirmed', 'The Grok registration is not an exclusive installation from this AW source. Check its identity and shared references before replacement.');
-    }
+    const nativeCopyChanged = binding.route === 'antigravity-cli' && !!state.bundle
+      && observation.nativePackageContentDigest !== state.bundle.contentDigest;
     if (!retainPackage && state.bundle && binding.route === 'antigravity-cli' && observation.registration === 'present'
       && (observation.ownership !== 'aw' || evidence.sharedReferences !== 'none' || !observation.nativePackageContentDigest)) {
       return blocked('nativeIdentityUnconfirmed', 'The Antigravity copy is not a confirmed exclusive AW package. Keep local data and check its ownership before replacement.');
@@ -365,17 +382,6 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     const recoverablePiProject = (packageSlot?.state === 'present' || packageSlot?.state === 'partial')
       && recoverablePiProjectPackage(binding, observation);
     const registerHiddenPi = newPiSource || recoverablePiProject;
-    const hasWorkRequiringProjectTrust = !retainPackage && (!!state.bundle
-      || binding.route === 'grok-directory' && allContributions.length > 0);
-    if (hasWorkRequiringProjectTrust && trustPlatform) {
-      if (observation.hostProjectTrust === 'denied') {
-        const denied = HOST_PROJECT_TRUST_DENIED[trustPlatform];
-        return blocked(denied.code, denied.message);
-      }
-      if (observation.hostProjectTrust === 'unknown') {
-        return blocked('nativeObservationUnknown', `Project trust for ${trustPlatform} could not be verified. Check the host configuration and retry.`);
-      }
-    }
     if (!retainPackage && state.bundle) {
       if (nativeRoute(binding.route) && observation.registration === 'unknown' && !registerHiddenPi) {
         return blocked('nativeObservationUnknown', 'The native registration could not be observed. Check the client and retry.');
@@ -392,16 +398,10 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
         }
         add('publish-package', evidence.layout.packageRoot, ids);
       }
-      if (binding.route === 'grok-directory' && binding.scope.kind === 'project') {
-        if (observation.configuration?.reasonCodes.includes('configurationActivationConflict')) {
-          return blocked('configurationActivationConflict', 'Grok project configuration has conflicting enabled and disabled entries for this plugin. Resolve .grok/config.toml before syncing.');
-        }
-        if (observation.configuration?.activation === 'unknown') {
-          return blocked('grokConfigurationUnconfirmed', 'Grok project configuration could not be verified. Check .grok/config.toml before syncing.');
-        }
+      if (binding.route === 'grok-directory') {
         if (operation === 'reinstall' || packageChanged || observation.configuration && observation.configuration.activation !== 'enabled'
           || consumer?.activation !== 'enabled') {
-          add('activate', path.join(binding.scope.projectRoot, '.grok', 'config.toml'), ids);
+          add('activate', path.join(evidence.layout.activationPath, 'config.toml'), ids);
         }
       }
     } else if (hasWorkRequiringProjectTrust && trustPlatform === 'grok' && observation.hostProjectTrust === 'required') {
@@ -412,7 +412,7 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
       if (observation.registration === 'absent' || registerHiddenPi
         || binding.route === 'claude-marketplace' && observation.scopeRegistration === 'absent') add('register', identity!.sourceLocation, ids);
       else if ((packageChanged || nativeCopyChanged) && binding.route !== 'pi-package' && binding.route !== 'copilot-marketplace') {
-        add('refresh', identity!.sourceLocation, ids, ['codex-marketplace', 'antigravity-cli', 'grok-cli'].includes(binding.route));
+        add('refresh', identity!.sourceLocation, ids, ['codex-marketplace', 'antigravity-cli'].includes(binding.route));
       }
       const needsProjectEntry = binding.scope.kind === 'project'
         && ['codex-marketplace', 'copilot-marketplace'].includes(binding.route)
@@ -455,6 +455,7 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     }
     if (complete && !retainPackage && !state.bundle && !hasReferences && packageSlot && ['present', 'partial'].includes(packageSlot.state)
       && observation.ownership === 'aw') {
+      if (deactivateGrok) add('deactivate', path.join(evidence.layout.activationPath, 'config.toml'), [], true);
       state.removals.push({ effectId: add('remove-owned', evidence.layout.packageRoot, [], true), component: packageSlot.component });
     }
   }
@@ -530,8 +531,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       && !retiring && effect.nativeScope === 'local';
     const dependencyFailed = cannotContinue || !trustReady && effect.kind === 'publish-package'
       || (!trustReady || !packageReady) && ['register', 'refresh', 'activate'].includes(effect.kind)
-      || !nativeReady && (effect.kind === 'activate' || binding.route === 'grok-cli'
-        && contribution?.component.kind === 'shared-config' && contribution.component.locator.kind === 'host-permissions')
+      || !nativeReady && effect.kind === 'activate'
       || (!trustReady || !packageReady || !activationReady && binding.route === 'grok-directory') && Boolean(contribution)
       || removal && (plan.operation === 'ensure' || plan.operation === 'reinstall') && (!packageReady || !nativeReady)
       || packageRemoval && (!nativeRemoved || !activationRemoved);
@@ -572,7 +572,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       result.mutation = outcome.mutation;
       result.status = outcome.mutation === 'possible' ? 'unknown' : outcome.changed ? 'applied' : 'unchanged';
       if (outcome.mutation === 'possible') throw Object.assign(new Error('nativeMutationUnknown'), { mutation: 'possible' });
-      if (['grok-cli', 'antigravity-cli'].includes(binding.route) && (effect.kind === 'register' || effect.kind === 'refresh')) {
+      if (binding.route === 'antigravity-cli' && (effect.kind === 'register' || effect.kind === 'refresh')) {
         const checked = await observe();
         if (checked.physicalKey !== binding.physicalKey || checked.registration !== 'present' || checked.ownership !== 'aw'
           || !state.bundle || checked.nativePackageContentDigest !== state.bundle.contentDigest) {
@@ -644,21 +644,6 @@ export async function executePlatformLifecycle(ctx: MutationContext,
         code === 'operationPlanStale' || definite || retiring && code === 'nativeUnregisterPostcheckFailed' ? code : 'platformMutationFailed',
         definite ? 'A required native identity, client entry, or host trust is unavailable. Complete it in the host and retry.'
           : 'A platform action did not complete. Check status and retry the remaining actions.'));
-      if (binding.route === 'grok-cli' && (effect.kind === 'register' || effect.kind === 'refresh')
-        && (!definite || code === 'nativeTrustRequired')) {
-        const subject = { target: 'grok', pluginId: binding.plugin.pluginId, scope: binding.scope.kind };
-        const workspace = await grokUserWorkspace(ctx.env ?? process.env);
-        result.diagnostics.push({ ...lifecycleDiagnostic(binding, 'grokNativeInstallRecovery',
-          'The owned AW source package is retained for interactive Grok installation.'), severity: 'warning',
-          subject: { ...subject, field: 'nativeSource' },
-          detail: { reasonCode: 'grokNativeInstallSource', path: plan.evidence.layout.packageRoot } });
-        if (workspace) result.diagnostics.push({ code: 'grokNativeInstallWorkspace', severity: 'info',
-          message: 'Review Grok in this User workspace.', subject: { ...subject, field: 'workspace' },
-          detail: { reasonCode: 'grokNativeInstallWorkspace', path: workspace } });
-        if (state.product?.entry?.kind === 'cli') result.diagnostics.push({ code: 'grokNativeInstallConfigRoot', severity: 'info',
-          message: 'Use this Grok configuration root when reviewing the retained source.', subject: { ...subject, field: 'nativeConfigRoot' },
-          detail: { reasonCode: 'grokNativeInstallConfigRoot', path: state.product.entry.configRoot } });
-      }
       if (effect.kind === 'trust-project') trustReady = false;
       if (effect.kind === 'publish-package') packageReady = false;
       if (effect.kind === 'activate') activationReady = false;
@@ -699,12 +684,8 @@ export async function executePlatformLifecycle(ctx: MutationContext,
   const afterConsumer = selectedNativeConsumer(binding, receipt.after);
   const beforeConsumer = selectedNativeConsumer(binding, state.before);
   const requiredActivation = requiredDeploymentActivation(binding, receipt.after);
-  const grokContentReady = binding.route !== 'grok-cli' || receipt.after.ownership === 'aw'
-    && !!state.bundle && receipt.after.nativePackageContentDigest === state.bundle.contentDigest
-    && plan.projections.filter((projection) => projection.bundle).flatMap((projection) => projection.components).every((component) =>
-      receipt.after.components.some((observed) => observed.id === component.id && observed.presence === 'present' && !observed.reasonCodes.length));
-  const nativeContentReady = grokContentReady && (binding.route !== 'antigravity-cli'
-    || receipt.after.ownership === 'aw' && !!state.bundle && receipt.after.nativePackageContentDigest === state.bundle.contentDigest);
+  const nativeContentReady = binding.route !== 'antigravity-cli'
+    || receipt.after.ownership === 'aw' && !!state.bundle && receipt.after.nativePackageContentDigest === state.bundle.contentDigest;
   for (const result of receipt.effects) {
     if (result.status !== 'applied') continue;
     const effect = plan.effects.find((item) => item.id === result.id)!;
@@ -715,7 +696,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
         && !(nativeRemoved && piProjectRegistrationHidden(binding, receipt.after));
     if (incomplete) {
       result.status = receipt.after.registration === 'unknown' || !afterConsumer || afterConsumer.activation === 'unknown'
-        || binding.route === 'grok-cli' && receipt.after.components.some((component) => component.presence === 'unknown') ? 'unknown' : 'failed';
+        ? 'unknown' : 'failed';
       const code = 'nativeMutationPostcheckFailed';
       result.diagnostics.push(lifecycleDiagnostic(binding, code,
         'The native command completed, but the final state does not confirm the requested result. Check status before retrying.'));
@@ -733,7 +714,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
     const effect = plan.effects.find((item) => item.id === result.id)!;
     const exactIdentity = state.identity && receipt.after.nativeIdentity
       && state.identity.packageId === receipt.after.nativeIdentity.packageId
-      && (state.identity.registrationId === receipt.after.nativeIdentity.registrationId || binding.route === 'grok-cli')
+      && state.identity.registrationId === receipt.after.nativeIdentity.registrationId
       && state.identity.sourceLocation === receipt.after.nativeIdentity.sourceLocation;
     const scopedClaudeLocalOnly = effect.kind === 'unregister' && binding.route === 'claude-marketplace'
       && effect.nativeScope === 'local';
@@ -756,7 +737,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
   }
   if (binding.route === 'grok-directory' && (plan.operation === 'ensure' || plan.operation === 'reinstall')
     && state.bundle && !plan.evidence.retainPackage) {
-    const code = requiredActivation === 'blocked' ? 'grokProjectAuthorizationDenied'
+    const code = binding.scope.kind === 'project' && requiredActivation === 'blocked' ? 'grokProjectAuthorizationDenied'
       : requiredActivation === 'disabled' ? 'nativeActivationDisabled'
         : requiredActivation !== 'enabled' ? 'nativeActivationUnconfirmed' : undefined;
     if (code) {

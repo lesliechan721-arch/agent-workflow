@@ -288,22 +288,6 @@ function assertGrokSkill(ctx, observation, revision) {
   return { level: 'skill-discovery', name: skill.name, description: skill.description, scope: ctx.scope }
 }
 
-async function grokInventory(ctx, revision) {
-  const list = array(await jsonCommand(ctx, ['plugin', 'list', '--json']), 'Grok plugin list')
-  const item = one(list, entry => entry.name === ctx.pluginName, 'Grok installed fixture')
-  assert.equal(item.status, 'installed')
-  assert.equal(item.version, version(revision))
-  samePath(item.source, ctx.bundle, 'Grok local source')
-  assert.equal(typeof item.repo_key, 'string', 'Grok must identify the installed repository.')
-  assert(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(item.repo_key), 'Grok must identify one repository directory.')
-  samePath(item.path, path.join(ctx.env.GROK_HOME, 'installed-plugins', item.repo_key), 'Grok installed copy')
-  for (const relative of ['.grok-plugin/plugin.json', `skills/${ctx.skillName}/SKILL.md`]) {
-    assert.equal(await readFile(path.join(item.path, relative), 'utf8'), await readFile(path.join(ctx.bundle, relative), 'utf8'),
-      'Grok must install the current source bytes.')
-  }
-  return { level: 'plugin-inventory', name: item.name, version: item.version }
-}
-
 async function grokScope(ctx, cwd) {
   const observation = await grokInspect(ctx, cwd)
   const plugin = one(observation.plugins, item => item.scope === ctx.scope, 'Grok scope plugin')
@@ -312,105 +296,74 @@ async function grokScope(ctx, cwd) {
 }
 
 async function qualifyGrok(ctx) {
-  if (ctx.scope === 'project') {
-    const directory = fixturePath(ctx, path.join(ctx.project, '.grok', 'plugins', ctx.pluginName))
-    const projectInventory = async revision => {
-      const result = await grokInspect(ctx, ctx.project)
-      assert.equal(result.projectTrusted, true, 'Grok must report this isolated project trusted.')
-      assert.equal(result.plugins.length, 1, 'Grok must identify only the fixture plugin with this name.')
-      const plugin = one(result.plugins, item => item.scope === 'project', 'Grok project fixture')
-      assert.equal(plugin.enabled, true, 'Grok must report the project fixture enabled.')
-      samePath(plugin.path, directory, 'Grok project plugin path')
-      for (const relative of ['.grok-plugin/plugin.json', `skills/${ctx.skillName}/SKILL.md`]) {
-        assert.equal(await readFile(path.join(plugin.path, relative), 'utf8'), await readFile(path.join(ctx.bundle, relative), 'utf8'),
-          'Grok project discovery must point to the current installed source bytes.')
-      }
-      const manifest = JSON.parse(await readFile(path.join(plugin.path, '.grok-plugin', 'plugin.json'), 'utf8'))
-      assert.equal(manifest.version, version(revision))
-      return { level: 'activation-inventory', scope: plugin.scope, enabled: plugin.enabled,
-        projectTrusted: result.projectTrusted, version: manifest.version, installedContent: 'matches-current-bundle' }
+  const isProject = ctx.scope === 'project'
+  const scopeRoot = isProject ? path.join(ctx.project, '.grok') : ctx.env.GROK_HOME
+  const directory = fixturePath(ctx, path.join(scopeRoot, 'plugins', ctx.pluginName))
+  const configPath = fixturePath(ctx, path.join(scopeRoot, 'config.toml'))
+  const inventory = async revision => {
+    const result = await grokInspect(ctx, ctx.project)
+    if (isProject) assert.equal(result.projectTrusted, true, 'Grok must report this isolated project trusted.')
+    assert.equal(result.plugins.length, 1, 'Grok must identify only the fixture plugin with this name.')
+    const plugin = one(result.plugins, item => item.scope === ctx.scope, `Grok ${ctx.scope} fixture`)
+    assert.equal(plugin.enabled, true, `Grok must report the ${ctx.scope} fixture enabled.`)
+    samePath(plugin.path, directory, `Grok ${ctx.scope} plugin path`)
+    for (const relative of ['.grok-plugin/plugin.json', `skills/${ctx.skillName}/SKILL.md`]) {
+      assert.equal(await readFile(path.join(plugin.path, relative), 'utf8'), await readFile(path.join(ctx.bundle, relative), 'utf8'),
+        `Grok ${ctx.scope} discovery must point to the current installed source bytes.`)
     }
-    const neutralInventory = async () => {
-      const result = await grokInspect(ctx, ctx.neutral)
+    const manifest = JSON.parse(await readFile(path.join(plugin.path, '.grok-plugin', 'plugin.json'), 'utf8'))
+    assert.equal(manifest.version, version(revision))
+    return { level: 'activation-inventory', scope: plugin.scope, enabled: plugin.enabled,
+      ...(isProject ? { projectTrusted: result.projectTrusted } : {}), version: manifest.version, installedContent: 'matches-current-bundle' }
+  }
+  const neutralInventory = async () => {
+    const result = await grokInspect(ctx, ctx.neutral)
+    if (isProject) {
       assert.equal(result.plugins.length, 0, 'The project fixture must not be active in neutral cwd.')
       return { level: 'activation-inventory', present: false }
     }
-    await ctx.check('fixture-project-trust', async () => {
-      const canonical = fixturePath(ctx, await realpath(ctx.project))
-      const home = fixturePath(ctx, await realpath(ctx.env.GROK_HOME))
-      // Empirical 1.0.77 state from an isolated probe, not a public trust command
-      // or permission for production code to trust user projects automatically.
-      await writeFixture(ctx, path.join(home, 'trusted_folders.toml'),
-        `[folders.${JSON.stringify(canonical)}]\ntrusted = true\ndecided_at = ${Math.floor(Date.now() / 1000)}\n`)
-      return { level: 'fixture-config', interface: 'empirical-isolated-folder-trust-state',
-        exactVersion: '1.0.77', project: 'exact-canonical-fixture-project', productionAutomaticTrust: false }
-    })
-    await ctx.check('install', async () => {
-      await mkdir(path.dirname(directory), { recursive: true })
-      await cp(ctx.bundle, directory, { recursive: true, errorOnExist: true, force: false })
-      return projectInventory(1)
-    })
-    await ctx.check('neutral-scope', neutralInventory)
-    await ctx.observe('skill-discovery', async () => assertGrokSkill(ctx, await grokInspect(ctx), 1))
-    await ctx.render(2)
-    await ctx.check('refresh', async () => {
-      // This directory was created exclusively by this fixture's install above.
-      await cp(ctx.bundle, directory, { recursive: true })
-      const inventory = await projectInventory(2)
-      await neutralInventory()
-      return inventory
-    })
-    await ctx.observe('skill-refresh', async () => assertGrokSkill(ctx, await grokInspect(ctx), 2))
-    await ctx.check('remove', async () => {
-      await rm(directory, { recursive: true })
-      for (const cwd of [ctx.project, ctx.neutral]) {
-        const result = await grokInspect(ctx, cwd)
-        assert.equal(result.plugins.length, 0, 'Grok must no longer list the removed project fixture.')
-      }
-      return { level: 'plugin-inventory', installed: false, present: false }
-    })
-    await ctx.observe('skill-removal', async () => {
-      for (const cwd of [ctx.project, ctx.neutral]) {
-        const result = await grokInspect(ctx, cwd)
-        assert(!array(result.skills, 'Grok skills').some(item => item.name === ctx.skillName && item.source?.plugin_name === ctx.pluginName))
-      }
-      return { level: 'skill-discovery', present: false }
-    })
-    return
+    const plugin = one(result.plugins, item => item.scope === 'user', 'Grok user fixture')
+    assert.equal(plugin.enabled, true, 'Grok must report the user fixture enabled in neutral cwd.')
+    samePath(plugin.path, directory, 'Grok user plugin path')
+    return { level: 'activation-inventory', name: plugin.name, scope: plugin.scope, enabled: plugin.enabled }
   }
-  await ctx.check('install', async () => {
-    await ctx.command(['plugin', 'install', ctx.bundle, '--trust'])
-    return grokInventory(ctx, 1)
+  if (isProject) await ctx.check('fixture-project-trust', async () => {
+    const canonical = fixturePath(ctx, await realpath(ctx.project))
+    const home = fixturePath(ctx, await realpath(ctx.env.GROK_HOME))
+    // Empirical 1.0.77 state from an isolated probe, not a public trust command
+    // or permission for production code to trust user projects automatically.
+    await writeFixture(ctx, path.join(home, 'trusted_folders.toml'),
+      `[folders.${JSON.stringify(canonical)}]\ntrusted = true\ndecided_at = ${Math.floor(Date.now() / 1000)}\n`)
+    return { level: 'fixture-config', interface: 'empirical-isolated-folder-trust-state',
+      exactVersion: '1.0.77', project: 'exact-canonical-fixture-project', productionAutomaticTrust: false }
   })
+  await ctx.check('install', async () => {
+    await mkdir(path.dirname(directory), { recursive: true })
+    await cp(ctx.bundle, directory, { recursive: true, errorOnExist: true, force: false })
+    await writeFixture(ctx, configPath, `[plugins]\nenabled = [${JSON.stringify(ctx.pluginName)}]\n`)
+    return inventory(1)
+  })
+  if (!isProject) await ctx.check('target-scope', async () => grokScope(ctx, ctx.project))
+  await ctx.check('neutral-scope', neutralInventory)
   await ctx.observe('skill-discovery', async () => assertGrokSkill(ctx, await grokInspect(ctx), 1))
-  await ctx.check('target-scope', async () => grokScope(ctx, ctx.project))
-  await ctx.check('neutral-scope', async () => grokScope(ctx, ctx.neutral))
   await ctx.render(2)
   await ctx.check('refresh', async () => {
-    const before = array(await jsonCommand(ctx, ['plugin', 'list', '--json']), 'Grok plugin list')
-    const previous = one(before, entry => entry.name === ctx.pluginName, 'Grok installed fixture')
-    samePath(previous.source, ctx.bundle, 'Grok replacement source')
-    assert(!before.some(item => item !== previous && (item.repo_key === previous.repo_key || item.path === previous.path || item.source === previous.source)),
-      'Grok replacement must not uninstall a shared repository.')
-    await ctx.command(['plugin', 'uninstall', ctx.pluginName, '--confirm', '--keep-data'])
-    const removed = array(await jsonCommand(ctx, ['plugin', 'list', '--json']), 'Grok plugin list')
-    assert(!removed.some(item => item.name === ctx.pluginName), 'Grok uninstall must clear the old registration before reinstall.')
-    await ctx.command(['plugin', 'install', ctx.bundle, '--trust'])
-    const inventory = await grokInventory(ctx, 2)
-    await grokScope(ctx, ctx.project)
-    await grokScope(ctx, ctx.neutral)
-    return { ...inventory, strategy: 'native-uninstall-install' }
+    // This directory was created exclusively by this fixture's install above.
+    await cp(ctx.bundle, directory, { recursive: true })
+    const result = await inventory(2)
+    if (!isProject) await grokScope(ctx, ctx.project)
+    await neutralInventory()
+    return result
   })
   await ctx.observe('skill-refresh', async () => assertGrokSkill(ctx, await grokInspect(ctx), 2))
   await ctx.check('remove', async () => {
-    await ctx.command(['plugin', 'uninstall', ctx.pluginName, '--confirm'])
-    const list = array(await jsonCommand(ctx, ['plugin', 'list', '--json']), 'Grok plugin list')
-    assert(!list.some(item => item.name === ctx.pluginName))
+    await rm(configPath, { force: true })
+    await rm(directory, { recursive: true })
     for (const cwd of [ctx.project, ctx.neutral]) {
       const result = await grokInspect(ctx, cwd)
-      assert.equal(result.plugins.length, 0)
+      assert.equal(result.plugins.length, 0, `Grok must no longer list the removed ${ctx.scope} fixture.`)
     }
-    return { level: 'plugin-inventory', installed: false }
+    return { level: 'plugin-inventory', installed: false, present: false }
   })
   await ctx.observe('skill-removal', async () => {
     for (const cwd of [ctx.project, ctx.neutral]) {

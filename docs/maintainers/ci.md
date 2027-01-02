@@ -290,9 +290,9 @@ POSIX RPC helper 在直接客户端关闭后、输出 JSON 前，等待初始进
 
 macOS ARM64 Hosted runner 明确报告容量不足、从未取得 runner 或执行步骤时，可按已取得的本次授权用真实本机 macOS ARM64 补验。保留原 cancelled/无报告，不改写 Actions 结论；另记录原资源诊断、候选与客户端摘要、实际本机 OS/CPU/Node、scope 断言和清理。运行过但资格失败的 macOS 单元不能借不同架构本机结果替代。
 
-Copilot Project 仅在无凭据 Hosted 临时环境使用 `COPILOT_ALLOW_ALL=true`，该开关同时批准工具，场景不发起工具或模型请求。Grok User 首装必须保留 AW 源包，在原生同意前返回精确的 partial，公开状态随后确认登记缺失。通过宿主显式同意后再同步，核对真实刷新及不同来源无法替换。Grok Project 使用临时目录及独立登记不适用语义，验证目标范围授权和拒绝。Pi 以真实 `list` 核对包登记，Project 被隐藏时公开状态保持未确认。没有可用 Agent 消费者时保留具体缺口。
+Copilot Project 仅在无凭据 Hosted 临时环境使用 `COPILOT_ALLOW_ALL=true`，该开关同时批准工具，场景不发起工具或模型请求。Grok 全局与项目统一走 `grok-directory` 目录交付与同范围 `config.toml` 启用，以 `grok inspect --json` 核验原生来源、启用与组件内容；项目级另核验目录授信与拒绝。Pi 以真实 `list` 核对包登记，Project 被隐藏时公开状态保持未确认。没有可用 Agent 消费者时保留具体缺口。
 
-Grok User 升级资格在隔离 HOME 中给个人工作目录和调用方项目设置相反的授权。纯 Skill 用例覆盖宿主仍可能报告已信任的情况，用户拒绝时需保持原生登记和 Skill 字节不变。混合包在两个目录各自运行真实 `grok inspect --json`，检查拒绝回执中的目录，并读回旧副本的四类文件。明确授权个人目录后，普通 `sync` 应更新同一登记下的原生副本，以及该范围的独立规则。Windows 的人工宿主步骤使用经校验的原生可执行入口或 npm 包入口。
+Grok 全局升级资格直接核验 `<GROK_HOME>/plugins/<resourceKey>` 原生副本及规则的更新与 `config.toml` 启用状态；Windows 的人工宿主步骤使用经校验的原生可执行入口或 npm 包入口。
 
 Grok Project 组件资格在独立的可信临时项目中批量安装两个包，分别检查前置包交付 Hook、前置包交付主会话规则，以及已有同名个人 Hook 时的项目安装。第二个插件依赖前置包并交付角色。每次安装须一次完成，独立状态能读回两包的文件，再同步时输出零改动。已有个人 Hook 时，资格通过 `grok inspect --json` 读回安装前后的生效路径，并核对个人与项目两份 Hook 文件的内容。七包升级场景只修改混合包，核对其余六包的回执、文件内容和修改时间。组件资格只做安装和清单查询。
 

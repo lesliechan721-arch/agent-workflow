@@ -51,7 +51,6 @@ function formatTrustSummaryLines(
   const m = getMessages(locale);
   const sep = locale === 'zh-CN' ? '、' : ', ';
   const projectTargets: string[] = [];
-  const pluginTargets: string[] = [];
   for (const { effect } of trustEffects) {
     const rawTarget = effect.subject?.target as PlatformTarget | undefined;
     const label = rawTarget && Object.hasOwn(TARGET_DISPLAY_NAMES, rawTarget)
@@ -59,16 +58,11 @@ function formatTrustSummaryLines(
       : undefined;
     if (effect.code === 'trustHostProject') {
       if (label && !projectTargets.includes(label)) projectTargets.push(label);
-    } else if (effect.code === 'trustHostPlugin') {
-      if (label && !pluginTargets.includes(label)) pluginTargets.push(label);
     }
   }
   const lines: string[] = [];
   if (projectTargets.length > 0) {
     lines.push(m.autoTrustProjectSummary.replace('{targets}', projectTargets.join(sep)));
-  }
-  if (pluginTargets.length > 0) {
-    lines.push(m.autoTrustPluginSummary.replace('{targets}', pluginTargets.join(sep)));
   }
   if (!lines.length) {
     for (const { effect } of trustEffects) {

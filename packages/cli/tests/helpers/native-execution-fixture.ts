@@ -6,6 +6,7 @@ import { createScopeContext } from '../../src/intent/scope-context.js';
 import type { PlatformName, Scope } from '../../src/types.js';
 import path from 'node:path';
 import fs from 'fs-extra';
+import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { onTestFinished, vi } from 'vitest';
 import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 import * as registry from '../../src/platforms/registry.js';
@@ -67,6 +68,7 @@ export function installNativeTestDiscovery(options: {
   appPlatforms?: readonly PlatformName[];
   executable?: string;
   onDiscover?: () => void;
+  grokVersion?: string;
 } = {}): { restore(): void } {
   const platforms = new Set(options.platforms ?? NATIVE_PLATFORM_TARGETS);
   const adapters = vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((platform) => {
@@ -76,7 +78,7 @@ export function installNativeTestDiscovery(options: {
       async discover(ctx: ReadContext) {
         options.onDiscover?.();
         const versions: Record<PlatformName, string> = { codex: '0.167.0', claude: '2.1.292',
-          antigravity: '1.3.4', opencode: '2.2.6', pi: '1.5.0', copilot: '1.0.95', grok: '1.0.77' };
+          antigravity: '1.3.4', opencode: '2.2.6', pi: '1.5.0', copilot: '1.0.95', grok: options.grokVersion ?? '1.0.77' };
         const nativePlatform = adapter.platform as PlatformName;
         return { platform, availability: 'available' as const, diagnostics: [], installations: [{
           ...testInstallation(nativePlatform, ctx, { app: options.appPlatforms?.includes(nativePlatform), executable: options.executable }),
@@ -134,5 +136,88 @@ export async function createNativeTestExecution(options: {
       preserveOtherObservedTargets: true,
     },
     dispose: context.dispose,
+  };
+}
+
+/** Simulate inspect from the directories and TOML actually published by AW.
+ * Earlier layers win by manifest name. No registry or CLI mutations. */
+export function grokDirectoryRunner(host: string, cwd: string, options: {
+  grokVersion?: string;
+  compatibility?: string[];
+  hideUserHookInProject?: boolean;
+  projectTrusted?: () => boolean;
+} = {}) {
+  const grokVersion = options.grokVersion ?? '1.0.77';
+  const entries = async (dir: string) => await fs.pathExists(dir) ? (await fs.readdir(dir)).sort() : [];
+  return async ({ args, cwd: workspace }: NativeCliInvocation) => {
+    if (args.includes('--version')) return { exitCode: 0, stdout: 'grok ' + grokVersion, stderr: '' };
+    if (args.join(' ') !== 'inspect --json') throw new Error('Unexpected Grok operation ' + JSON.stringify(args));
+    const project = workspace === cwd;
+    const visible = new Map<string, { name: string; path: string; scope: string; enabled: boolean; trusted: boolean }>();
+    const projectInstructions = [];
+    const layers = [];
+    const sources = [];
+    let loaded = 0;
+    for (const role of project ? ['project', 'user'] : ['user']) {
+      const root = role === 'user' ? host : path.join(cwd, '.grok');
+      const file = path.join(root, 'config.toml');
+      const config = await fs.pathExists(file) ? getStaticTOMLValue(parseTOML(await fs.readFile(file, 'utf8'))) as {
+        plugins?: { enabled?: string[] }; permission?: { rules?: unknown[] };
+      } : undefined;
+      if (config) layers.unshift({ role, path: file });
+      if (config?.permission?.rules?.length) {
+        sources.unshift(file + ' (config)');
+        loaded += config.permission.rules.length;
+      }
+      for (const entry of await entries(path.join(root, 'rules'))) {
+        const rule = path.join(root, 'rules', entry);
+        const sizeBytes = (await fs.stat(rule)).size;
+        projectInstructions.push({ path: rule, scope: role === 'user' ? 'global' : 'project', fileType: 'rules',
+          sizeBytes, approxTokens: Math.floor(sizeBytes / 4) });
+      }
+      const dirs = (await entries(path.join(root, 'plugins'))).map((entry) => path.join(root, 'plugins', entry));
+      if (role === 'user') {
+        dirs.push(...options.compatibility ?? []);
+        for (const entry of await entries(path.join(root, 'installed-plugins'))) dirs.push(path.join(root, 'installed-plugins', entry));
+      }
+      for (const directory of dirs) {
+        const compat = options.compatibility?.includes(directory);
+        const descriptor = path.join(directory, compat ? '.claude-plugin' : '.grok-plugin', 'plugin.json');
+        if (!await fs.pathExists(descriptor)) continue;
+        const { name } = await fs.readJson(descriptor);
+        const enabled = !!compat || path.dirname(directory) === path.join(root, 'installed-plugins')
+          || config?.plugins?.enabled?.includes(name) === true;
+        if (!visible.has(name)) visible.set(name, { name, scope: role, path: directory, enabled, trusted: true });
+      }
+    }
+    const plugins = [...visible.values()].sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    const skills = [];
+    const agents = [];
+    const hooks = [];
+    const mcpServers = [];
+    for (const plugin of plugins) {
+      if (!plugin.enabled) continue;
+      const root = plugin.path;
+      const source = { type: 'plugin', plugin_name: plugin.name, path: root };
+      for (const name of await entries(path.join(root, 'skills'))) {
+        skills.push({ name, source: { ...source, path: path.join(root, 'skills', name, 'SKILL.md') } });
+      }
+      for (const file of await entries(path.join(root, 'agents'))) {
+        agents.push({ name: path.basename(file, '.md'), source: { ...source, path: path.join(root, 'agents', file) } });
+      }
+      const mcp = path.join(root, '.mcp.json');
+      if (await fs.pathExists(mcp)) {
+        for (const name of Object.keys((await fs.readJson(mcp)).mcpServers)) mcpServers.push({ name, source: { ...source, path: mcp } });
+      }
+      const target = path.join(root, 'hooks', 'hooks.json');
+      if (await fs.pathExists(target) && !(project && options.hideUserHookInProject && plugin.scope === 'user')) {
+        hooks.push({ event: '(plugin)', hookType: 'file', target, source, matcher: null });
+      }
+    }
+    return { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      grokVersion, projectRoot: project ? cwd : null, projectTrusted: project && (options.projectTrusted?.() ?? true),
+      plugins, skills, agents, hooks, mcpServers, projectInstructions,
+      permissions: { sources, loaded }, configSources: { layers },
+    }) };
   };
 }

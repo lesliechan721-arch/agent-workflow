@@ -49,7 +49,8 @@ describe('read-only-retry-policy', () => {
   it('strictly whitelists read-only JSON inventories and excludes opencode standalone, pi list, and writes', () => {
     expect(isReadOnlyInventoryQuery('claude-marketplace', ['plugin', 'list', '--json'])).toBe(true);
     expect(isReadOnlyInventoryQuery('copilot-marketplace', ['plugin', 'marketplace', 'list', '--json'])).toBe(true);
-    expect(isReadOnlyInventoryQuery('grok-cli', ['inspect', '--json'])).toBe(true);
+    expect(isReadOnlyInventoryQuery('grok-directory', ['inspect', '--json'])).toBe(true);
+    expect(isReadOnlyInventoryQuery('grok-directory', ['plugin', 'list', '--json'])).toBe(false);
     expect(isReadOnlyInventoryQuery('antigravity-cli', ['plugin', 'list', '--json'])).toBe(true);
     expect(isReadOnlyInventoryQuery('codex-marketplace', ['plugin', 'list'])).toBe(true);
 

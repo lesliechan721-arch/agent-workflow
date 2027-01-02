@@ -30,7 +30,7 @@ async function fixture(platform: PlatformId, components: PluginComponent[], outp
       id: 'binding', platform, plugin: { sourceId: 'source', sourceIdentity: `sha256:${'a'.repeat(64)}`, pluginId: 'source/example', version: '1.2.3' },
       scope: { kind: 'user' }, route: ({ codex: 'codex-marketplace', claude: 'claude-marketplace',
         antigravity: 'antigravity-directory', opencode: 'opencode-directory', pi: 'pi-package',
-        copilot: 'copilot-marketplace', grok: 'grok-cli', generic: 'generic-skills' } as const)[platform],
+        copilot: 'copilot-marketplace', grok: 'grok-directory', generic: 'generic-skills' } as const)[platform],
       consumers: [{ id: 'consumer', product: platform === 'generic' ? 'generic' : 'cli', version: '1.2.3', availability: platform === 'generic' ? 'notApplicable' : 'available', reasonCodes: [],
         entry: platform === 'generic' ? { kind: 'generic', root: path.join(root, 'home/.agents/skills') } : { kind: 'cli', executable: path.join(root, 'client'), configRoot: path.join(root, 'client-home') } }],
       physicalKey: 'physical', activationKey: 'activation', renderUnitIds: ['unit'],

@@ -8,7 +8,7 @@ import { getPlatformCapabilities, getQualifiedPlatformProfile } from '../../src/
 import { deploymentPackageComponent, inspectDeployment } from '../../src/platforms/inspection.js';
 import { getPhysicalKey } from '../../src/platforms/identity.js';
 import { piAgentConsumerDiagnostic } from '../../src/platforms/inspection-pi.js';
-import { SKILL_OWNER_MARKER, writeSkillOwnerMarker } from '../../src/utils/ownership.js';
+import { writeSkillOwnerMarker } from '../../src/utils/ownership.js';
 import { readPlatformPackageContentDigest } from '../../src/utils/platform-empty-state.js';
 import type { ReadContext, ScopeRef } from '../../src/platforms/contracts.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
@@ -68,8 +68,7 @@ async function grokRebuildFixture(trusted: boolean | undefined, multipleCli = fa
   await fs.outputFile(path.join(root, 'skills/demo/SKILL.md'), '---\nname: demo\ndescription: Grok lifecycle fixture.\n---\nGrok fixture.\n');
   const plugin = await readPluginManifest(root, { mode: 'bundle' });
   Object.assign(plugin, { sourceId: 'team', pluginId: 'team/example', sourceIdentity: item.binding.plugin.sourceIdentity });
-  const installed = path.join(item.host, 'installed-plugins/local-123');
-  const state = { trusted, enabled: true, source: '', registered: false };
+  const state = { trusted, enabled: true, source: item.layout.packageRoot };
   await fs.ensureDir(env.AW_HOME!);
   const workspace = path.join(await fs.realpath(env.AW_HOME!), 'runtime', 'user');
   const queryCwds = new Set<string>();
@@ -77,53 +76,32 @@ async function grokRebuildFixture(trusted: boolean | undefined, multipleCli = fa
   const runner: NonNullable<RebuildExecutionContext['nativeCliRunner']> = async ({ args, cwd }) => {
     let stdout = '';
     if (args.includes('--version')) stdout = 'grok 1.0.77';
-    else if (args.includes('--help')) stdout = 'Grok Build plugin install uninstall update enable disable --json';
-    else if (args[0] === 'plugin' && args[1] === 'list') stdout = JSON.stringify(state.registered ? [{ status: 'installed',
-      name: 'example', repo_key: 'local-123', version: '1.0.0', path: installed, source: state.source }] : []);
-    else if (args[0] === 'inspect') {
+    else if (args.includes('--help')) stdout = 'Usage: grok inspect --json';
+    else if (args.join(' ') === 'inspect --json') {
       queryCwds.add(cwd);
-      stdout = JSON.stringify({ grokVersion: '1.0.77', cwd, projectRoot: null, projectTrusted: cwd === workspace ? state.trusted : true,
+      stdout = JSON.stringify({ grokVersion: '1.0.77', cwd, projectRoot: null, projectTrusted: state.trusted,
         configSources: { layers: [{ role: 'user', path: path.join(item.host, 'config.toml') }] },
-        plugins: state.registered ? [{ name: 'example', scope: 'user', path: installed, enabled: state.enabled }] : [],
+        plugins: await fs.pathExists(item.layout.packageRoot) ? [{ name: 'example', scope: 'user', path: state.source, enabled: state.enabled }] : [],
         skills: [], agents: [], mcpServers: [] });
     } else {
-      expect(cwd).toBe(workspace);
       nativeWrites.push([...args]);
-      if (args[0] === 'plugin' && args[1] === 'install') {
-        state.source = args[2]!; state.registered = true; state.enabled = true;
-        await fs.copy(state.source, installed, { overwrite: true });
-      } else if (args[0] === 'plugin' && args[1] === 'uninstall') {
-        state.registered = false; await fs.remove(installed);
-      } else if (args[0] === 'plugin' && args[1] === 'enable') state.enabled = true;
-      else if (args[0] === 'plugin' && args[1] === 'disable') state.enabled = false;
-      else throw new Error('Unexpected Grok fixture mutation.');
+      throw new Error('Unexpected Grok command.');
     }
     return { exitCode: 0, stdout, stderr: '' };
   };
   const context: RebuildExecutionContext = { env, nativeCliRunner: runner,
     reporter: createNoopReporter(), debugLogger: createNoopDebugLogger(), preparedArtifactRenderResults: new Map() };
-  let integration = createRebuildIntegration({ context });
+  const integration = createRebuildIntegration({ context });
   const prepare = (command: 'sync' | 'reinstall' = 'sync') => integration.buildTarget({ plugin, platform: 'grok', scope: 'user', cwd: item.ctx.cwd, command,
     catalog: { rootDir: root, source: 'local', catalogVersion: '1.0.0' } });
   const observe = () => inspectDeployment({ ...item.ctx, env, runner }, item.binding);
-  const grant = async () => {
-    await runner({ command: path.join(bin, 'grok'), cwd: workspace, env,
-      args: ['plugin', 'install', item.layout.packageRoot, '--trust'] });
-    if (trusted !== undefined) await fs.outputFile(path.join(item.host, 'trusted_folders.toml'),
-      `[folders.${JSON.stringify(workspace)}]\ntrusted = ${trusted}\ndecided_at = 1\n`);
-    // Explicit native consent happens between AW commands, with a new Review.
-    await context.platformRebuildSession?.dispose();
-    delete context.platformRebuildSession;
-    context.preparedArtifactRenderResults = new Map();
-    integration = createRebuildIntegration({ context });
-  };
-  return { item, state, workspace, queryCwds, nativeWrites, context, get integration() { return integration; }, prepare, observe, grant };
+  return { item, state, workspace, queryCwds, nativeWrites, context, integration, prepare, observe };
 }
 
 describe('public native consumer observation', () => {
   // A trusted caller, linked runtime or nested project configuration cannot authorize User maintenance.
   it.each(['home', 'nested-config', 'workspace-mcp', 'home-repo', 'linked-runtime', 'detected-project', 'unknown-project'] as const)(
-    'reports Grok folder trust only for a neutral User workspace with %s', async (scenario) => {
+    'isolates Grok user queries from project trust with %s', async (scenario) => {
       const item = await fixture('grok');
       const env: NodeJS.ProcessEnv = { ...item.ctx.env, AW_HOME: undefined };
       const home = env.HOME!;
@@ -141,19 +119,22 @@ describe('public native consumer observation', () => {
       if (scenario === 'nested-config') await fs.ensureDir(path.join(runtime, '.grok'));
       if (scenario === 'workspace-mcp') await fs.outputJson(path.join(runtime, 'user', '.mcp.json'), { mcpServers: {} });
       if (scenario === 'home-repo') await fs.ensureDir(path.join(home, '.git'));
+      const calls: string[][] = [];
       const cwds = new Set<string>();
       const observed = await inspectDeployment({ ...item.ctx, env, runner: async ({ args, cwd }) => {
+        calls.push([...args]);
         cwds.add(cwd);
-        return { exitCode: 0, stderr: '', stdout: JSON.stringify(args[0] === 'plugin' ? [] :
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify(
           { grokVersion: '1.0.77', projectRoot: scenario === 'detected-project' ? home : scenario === 'unknown-project' ? undefined : null, projectTrusted: true,
             plugins: [], skills: [], agents: [], mcpServers: [] }) };
       } }, item.binding);
-      expect(observed.grokScopeAuthorization).toBe(['detected-project', 'unknown-project'].includes(scenario) ? 'unknown' : 'granted');
+      expect(calls).toEqual([['inspect', '--json']]);
+      expect(observed.grokScopeAuthorization).toBeUndefined();
+      expect(observed.hostProjectTrust).toBeUndefined();
       expect(cwds.has(workspace)).toBe(['home', 'detected-project', 'unknown-project'].includes(scenario));
     });
 
-  // Grok global installs use --trust directly and fall back to a neutral cwd when the user workspace is absent.
-  it.each([true, false, undefined])('auto-trusts Grok user install and refresh with workspace trust=%s', async (trusted) => {
+  it.each([true, false, undefined])('installs and refreshes the Grok user directory with neutral trust=%s', async (trusted) => {
     const test = await grokRebuildFixture(trusted);
     try {
       const before = await test.observe();
@@ -164,18 +145,18 @@ describe('public native consumer observation', () => {
       const target = await test.prepare();
       const synced = await executeRebuildOperation({ command: 'sync', target, driver: test.integration.driver });
       expect(synced.status, JSON.stringify(synced)).toBe('succeeded');
-      expect(test.nativeWrites).toContainEqual(['plugin', 'install', test.item.layout.packageRoot, '--trust']);
-      expect((await test.observe()).registration).toBe('present');
+      expect(await test.observe()).toMatchObject({ registration: 'not-applicable', ownership: 'aw',
+        configuration: { activation: 'enabled' }, consumers: [{ activation: 'enabled' }] });
+      expect(await fs.pathExists(path.join(test.item.host, 'trusted_folders.toml'))).toBe(false);
       const refresh = await test.prepare('reinstall');
       const refreshed = await executeRebuildOperation({ command: 'reinstall', target: refresh, driver: test.integration.driver });
       expect(refreshed.status, JSON.stringify(refreshed)).toBe('succeeded');
-      expect(test.nativeWrites.filter((args) => args[0] === 'plugin' && args[1] === 'install')).toHaveLength(2);
+      expect(test.nativeWrites).toEqual([]);
     } finally { await test.context.platformRebuildSession?.dispose(); }
   });
 
-  // Test Value Gate: the grouped rebuild postcheck must use the same complete
-  // CLI path as native mutation without rewriting the other CLI's unknown facts.
-  it('refreshes through one Grok CLI while retaining another CLI as unobserved', async () => {
+  // Only the selected Grok observer can confirm the directory activation.
+  it('checks a Grok reinstall with one CLI while retaining another CLI as unobserved', async () => {
     const test = await grokRebuildFixture(true, true);
     try {
       await executeRebuildOperation({ command: 'sync', target: await test.prepare(), driver: test.integration.driver });
@@ -408,7 +389,7 @@ describe('public native consumer observation', () => {
   it.each(['known', 'invalid-version', 'different-version', 'missing-plugins'] as const)('checks newer Grok response identity: %s', async (boundary) => {
     const item = await fixture('grok', true);
     item.binding.consumers[0]!.version = '1.0.82';
-    item.ctx.runner = async ({ args }) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify(args[0] === 'plugin' ? [] : {
+    item.ctx.runner = async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
       grokVersion: boundary === 'invalid-version' ? 'invalid' : boundary === 'different-version' ? '1.0.83' : '1.0.82',
       projectTrusted: true, plugins: boundary === 'missing-plugins' ? undefined : [{
         name: item.layout.nativeIdentity.packageId, scope: 'project', path: item.layout.packageRoot, enabled: true,
@@ -635,7 +616,7 @@ describe('public native consumer observation', () => {
     const item = await fixture('grok');
     const name = item.layout.nativeIdentity.packageId;
     await fs.ensureDir(path.join(item.ctx.env!.AW_HOME!, 'runtime', 'user'));
-    const installed = path.join(item.host, 'installed-plugins', 'local-123');
+    const installed = item.layout.packageRoot;
     const compatible = path.join(item.ctx.env!.HOME!, '.claude', 'plugins', 'cache', name);
     await fs.outputJson(path.join(compatible, '.claude-plugin/plugin.json'), { name, version: '2.0.0' });
     const extraNative = path.join(item.ctx.cwd, 'extra-native');
@@ -643,10 +624,9 @@ describe('public native consumer observation', () => {
     const config = path.join(item.host, 'config.toml');
     await fs.outputFile(config, `[plugins]\nenabled=[]\ndisabled=["${name}"]\n`);
     let active = false;
-    const list = [{ status: 'installed', name, repo_key: 'local-123', version: '1.0.0', path: installed, source: item.layout.packageRoot }];
-    item.ctx.runner = async ({ args }) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify(args[0] === 'plugin' ? list : {
+    item.ctx.runner = async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
       grokVersion: '1.0.77', projectRoot: null, projectTrusted: false, configSources: { layers: [{ role: 'user', path: config }] },
-      plugins: [{ name, scope: 'user', path: installed, enabled: true }, { name, scope: 'user', path: compatible, enabled: true },
+      plugins: [{ name, version: '1.0.0', scope: 'user', path: installed, enabled: true }, { name, scope: 'user', path: compatible, enabled: true },
         { name: 'extra-native', scope: 'user', path: extraNative, enabled: true },
         { name: 'unknown-extra', scope: 'user', path: path.join(item.ctx.cwd, 'unknown-extra'), enabled: true }],
       skills: [{ name: 'compat-skill', source: { type: 'plugin', plugin_name: name, path: path.join(compatible, 'skills/x/SKILL.md') } },
@@ -654,7 +634,8 @@ describe('public native consumer observation', () => {
       agents: [], mcpServers: [], hooks: [{ source: { path: installed } }],
     }) });
     const disabled = await inspectDeployment(item.ctx, item.binding);
-    expect(disabled).toMatchObject({ registration: 'present', grokScopeAuthorization: 'denied' });
+    expect(disabled.registration).toBe('not-applicable');
+    expect(disabled.grokScopeAuthorization).toBeUndefined();
     expect(disabled.ownership).toBe('absent');
     expect(disabled.consumers[0]).toMatchObject({ activation: 'enabled', load: 'not-observed' });
     expect(disabled.configuration).toMatchObject({ scope: 'user', activation: 'disabled' });
@@ -675,7 +656,7 @@ describe('public native consumer observation', () => {
     const item = await fixture('grok', true);
     await fs.ensureDir(item.layout.packageRoot);
     const config = path.join(item.host, 'config.toml'); await fs.outputFile(config, '[plugins]\nenabled=[]');
-    item.ctx.runner = async ({ args }) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify(args[0] === 'plugin' ? [] : {
+    item.ctx.runner = async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
       grokVersion: '1.0.77', projectRoot: item.ctx.cwd, projectTrusted: false, configSources: { layers: [{ role: 'user', path: config }] },
       plugins: [{ name: item.layout.nativeIdentity.packageId, scope: 'project', path: item.layout.packageRoot, enabled: false }], skills: [], agents: [], mcpServers: [],
     }) });
@@ -692,7 +673,7 @@ describe('public native consumer observation', () => {
     const compatibility = path.join(item.ctx.cwd, 'compatibility');
     await fs.outputFile(path.join(compatibility, '.claude-plugin/plugin.json'), '{');
     await fs.outputFile(path.join(item.ctx.cwd, '.grok', 'config.toml'), '[plugins');
-    item.ctx.runner = async ({ args }) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify(args[0] === 'plugin' ? [] : {
+    item.ctx.runner = async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
       grokVersion: '1.0.77', projectRoot: item.ctx.cwd, projectTrusted: true, configSources: { layers: [] },
       plugins: [{ name, scope: 'project', path: item.layout.packageRoot, enabled: true },
         { name, scope: 'project', path: compatibility, enabled: true }],
@@ -716,53 +697,77 @@ describe('public native consumer observation', () => {
     ] });
   });
 
-  // Test Value Gate: a same-version configuration update can change the AW
-  // source while Grok's copied marker and discovery still claim current content.
-  it('checks Grok copy bytes against its marker even when the host reports the current version', async () => {
+  it.each(['syntax', 'size'] as const)('reports a Grok user config %s error even when inspect fails', async (problem) => {
+    const item = await fixture('grok');
+    const config = path.join(item.host, 'config.toml');
+    const text = problem === 'syntax' ? '[plugins' : '#'.repeat(1024 * 1024 + 1);
+    await fs.outputFile(config, text);
+    item.ctx.runner = async () => ({ exitCode: 1, stderr: 'Configuration unavailable', stdout: '' });
+    const observed = await inspectDeployment(item.ctx, item.binding);
+    const expected = problem === 'syntax' ? 'hostConfigInvalid' : 'nativeConfigurationUnreadable';
+    expect(observed.diagnostics.map(({ code }) => code)).toEqual(expect.arrayContaining([expected, 'nativeObservationFailed']));
+    expect(observed.configuration).toMatchObject({ activation: 'unknown', reasonCodes: [expected] });
+    expect(await fs.readFile(config, 'utf8')).toBe(text);
+  });
+
+  it('keeps Grok project activation unknown when inspect cannot authorize reading the config', async () => {
+    const item = await fixture('grok', true);
+    await fs.outputFile(path.join(item.layout.activationPath, 'config.toml'), '[plugins]\nenabled=["example"]\n');
+    item.ctx.runner = async () => ({ exitCode: 1, stderr: 'Inspection unavailable', stdout: '' });
+    const observed = await inspectDeployment(item.ctx, item.binding);
+    expect(observed.diagnostics.map(({ code }) => code)).toContain('nativeObservationFailed');
+    expect(observed.configuration).toMatchObject({ scope: 'project', activation: 'unknown' });
+  });
+
+  it('binds visible user rules by exact directory when observed from a Grok project', async () => {
+    const item = await fixture('grok', true);
+    const rule = path.join(item.host, 'rules', 'aw-team-example.md');
+    item.ctx.runner = async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      grokVersion: '1.0.77', projectRoot: item.ctx.cwd, projectTrusted: true, configSources: { layers: [] },
+      plugins: [], hooks: [], agents: [], skills: [], mcpServers: [],
+      projectInstructions: [rule, path.join(item.ctx.cwd, 'foreign.md')].map((file) => ({
+        path: file, scope: 'global', fileType: 'rules', sizeBytes: 10, approxTokens: 2,
+      })),
+    }) });
+    const observed = await inspectDeployment(item.ctx, item.binding);
+    expect(observed.prerequisites.nativeSources?.grokScopeEvidence?.instructions.map(({ rulePath }) => rulePath))
+      .toEqual([rule, null]);
+  });
+
+  it('binds user directory and compatibility hooks identically across scopes', async () => {
+    const user = await fixture('grok');
+    const project = await fixture('grok', true);
+    await grokPackage(user, 'managed body');
+    const name = user.layout.nativeIdentity.packageId;
+    const compatible = path.join(user.ctx.cwd, 'claude', 'example');
+    await fs.outputJson(path.join(compatible, '.claude-plugin/plugin.json'), { name, version: '1.0.0' });
+    const roots = [user.layout.packageRoot, compatible];
+    const observe = (item: typeof user) => inspectDeployment({ ...item.ctx, runner: async () => ({
+      exitCode: 0, stderr: '', stdout: JSON.stringify({ grokVersion: '1.0.77', projectTrusted: false,
+        projectRoot: item.binding.scope.kind === 'project' ? item.ctx.cwd : null, configSources: { layers: [] },
+        plugins: roots.map((root) => ({ name, scope: 'user', path: root, enabled: true })),
+        hooks: roots.map((root) => ({ event: '(plugin)', hookType: 'file', matcher: null, target: path.join(root, 'hooks/hooks.json'),
+          source: { type: 'plugin', plugin_name: name, path: root } })), skills: [], agents: [], mcpServers: [] }),
+    }) }, item.binding);
+    const personal = (await observe(user)).prerequisites.nativeSources!.grokScopeEvidence!;
+    const scoped = (await observe(project)).prerequisites.nativeSources!.grokScopeEvidence!;
+    expect(scoped.userPackagePath).toBe(user.layout.packageRoot);
+    expect(personal.userPackagePath).toBeUndefined();
+    expect(scoped.hookOrder.map(({ sourceRoot }) => sourceRoot)).toEqual(roots);
+    expect(scoped.sourceDigests).toEqual(personal.sourceDigests);
+  });
+
+  it('does not grant directory ownership or activation to an old installed copy', async () => {
     const item = await fixture('grok');
     const name = item.layout.nativeIdentity.packageId;
     const installed = path.join(item.host, 'installed-plugins/local-123');
-    const oldDigest = await grokPackage(item, 'old body');
-    await fs.copy(item.layout.packageRoot, installed);
-    const currentDigest = await grokPackage(item, 'new body from configuration');
-    await fs.copyFile(path.join(item.layout.packageRoot, SKILL_OWNER_MARKER), path.join(installed, SKILL_OWNER_MARKER));
-    const config = path.join(item.host, 'config.toml');
-    await fs.outputFile(config, `[plugins]\nenabled=["${name}"]\ndisabled=[]\n`);
-    item.ctx.runner = async ({ args }) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify(args[0] === 'plugin'
-      ? [{ status: 'installed', name, repo_key: 'local-123', version: '1.0.0', path: installed, source: item.layout.packageRoot }]
-      : { grokVersion: '1.0.77', projectTrusted: true, configSources: { layers: [{ role: 'user', path: config }] },
-        plugins: [{ name, scope: 'user', path: installed, enabled: true }],
-        skills: [{ name: 'demo', description: 'new body from configuration', source: { type: 'plugin', plugin_name: name, path: path.join(installed, 'skills/demo/SKILL.md') } }],
-        agents: [], mcpServers: [] }) });
-    const stale = await inspectDeployment(item.ctx, item.binding);
-    expect(stale).toMatchObject({ ownership: 'aw', registration: 'present', nativePackageContentDigest: oldDigest, nativePackageIntegrity: 'corrupted',
-      nativeIdentity: { packageId: name, registrationId: 'local-123', sourceLocation: item.layout.packageRoot },
-      components: [{ id: 'skill', presence: 'unknown', reasonCodes: ['nativePackageContentDrift'] }] });
-    expect(stale.diagnostics).toContainEqual(expect.objectContaining({ code: 'nativePackageContentDrift' }));
-    await fs.copy(item.layout.packageRoot, installed);
-    const restored = await inspectDeployment(item.ctx, item.binding);
-    expect(restored.nativePackageContentDigest).toBe(currentDigest);
-    expect(restored.nativePackageIntegrity).toBe('intact');
-    expect(restored.components).toEqual([{ id: 'skill', presence: 'present', reasonCodes: [] }]);
-    expect(restored.diagnostics).not.toContainEqual(expect.objectContaining({ code: 'nativePackageContentDrift' }));
-  });
-
-  it.each(['foreign-source', 'shared-repository', 'outside-store'] as const)('does not claim an exact Grok installation for %s', async (boundary) => {
-    const item = await fixture('grok');
-    const name = item.layout.nativeIdentity.packageId;
-    await grokPackage(item, 'managed body');
-    const installed = path.join(item.host, boundary === 'outside-store' ? 'outside/local-123' : 'installed-plugins/local-123');
-    await fs.copy(item.layout.packageRoot, installed);
-    const row = { status: 'installed', name, repo_key: 'local-123', version: '1.0.0', path: installed,
-      source: boundary === 'foreign-source' ? path.join(item.ctx.cwd, 'foreign-source') : item.layout.packageRoot };
-    item.ctx.runner = async ({ args }) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify(args[0] === 'plugin'
-      ? [row, ...(boundary === 'shared-repository' ? [{ ...row, name: 'other-plugin' }] : [])]
-      : { grokVersion: '1.0.77', projectTrusted: true, configSources: { layers: [] },
-        plugins: [{ name, scope: 'user', path: installed, enabled: true }], skills: [], agents: [], mcpServers: [] }) });
-    const observed = await inspectDeployment(item.ctx, item.binding);
-    expect(observed.nativePackageContentDigest).toBeUndefined();
-    if (boundary === 'outside-store') expect(observed).toMatchObject({ registration: 'present', ownership: 'unknown' });
-    else expect(observed).toMatchObject({ registration: 'present', ownership: boundary === 'foreign-source' ? 'foreign' : 'shared' });
+    await fs.outputJson(path.join(installed, '.grok-plugin/plugin.json'), { name, version: '1.0.0' });
+    item.ctx.runner = async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      grokVersion: '1.0.77', projectRoot: null, projectTrusted: false, configSources: { layers: [] },
+      plugins: [{ name, scope: 'user', path: installed, enabled: true }], skills: [], agents: [], mcpServers: [] }) });
+    expect(await inspectDeployment(item.ctx, item.binding)).toMatchObject({ registration: 'not-applicable', ownership: 'absent',
+      package: 'absent', consumers: [{ activation: 'unknown' }], prerequisites: { nativeSources: {
+        sources: [{ name, path: installed, origin: 'native' }] } } });
   });
 
   // Test Value Gate: consumer settings changed after preparation must invalidate
@@ -808,8 +813,7 @@ describe('public native consumer observation', () => {
     const runner: NonNullable<RebuildExecutionContext['nativeCliRunner']> = async ({ args }) => {
       let stdout: string;
       if (args.includes('--version')) stdout = 'grok 1.0.77';
-      else if (args.includes('--help')) stdout = 'Grok Build plugin install uninstall update enable disable --json';
-      else if (args[0] === 'plugin' && args[1] === 'list') stdout = '[]';
+      else if (args.includes('--help')) stdout = 'Usage: grok inspect --json';
       else if (args[0] === 'inspect') stdout = JSON.stringify({ grokVersion: '1.0.77', configSources: { layers: [] },
         plugins: [], skills: [], agents: [], mcpServers: [], permissions: { mcpManagedServersOnly: policy } });
       else { nativeWrites.push([...args]); stdout = ''; }

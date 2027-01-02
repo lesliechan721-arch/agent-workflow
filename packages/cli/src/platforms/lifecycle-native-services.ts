@@ -12,7 +12,7 @@ import { atomicReplaceSafeFile, assertSafeFileMutationPath } from '../utils/safe
 import { assertHostConfigSize, atomicReplaceConfigFile, readHostConfigText } from '../utils/plugin-config.js';
 import { runNativeCliChecked } from '../utils/native-cli.js';
 import { installationInvocation, resolvePlatformConfigRoot, selectNativeProduct } from './discovery.js';
-import { applyGrokProjectPluginActivation } from './grok-permission-document.js';
+import { applyGrokPluginActivation } from './grok-permission-document.js';
 import {
   canonicalizeHostTrustPath,
   grantHostProjectTrust,
@@ -181,15 +181,19 @@ export function createNativeLifecycleServices(ctx: ReadContext, evidence: Prepar
     async setActivation(binding: DeploymentBinding, identity: NativeIdentity, enabled: boolean) {
       if (identity.route !== binding.route || binding.route !== 'grok-directory' && !identity.registrationId) fail('nativeIdentityUnconfirmed');
       if (binding.route === 'grok-directory') {
-        if (binding.scope.kind !== 'project') fail('nativeRouteUnsupported');
-        const configPath = path.join(binding.scope.projectRoot, '.grok', 'config.toml');
-        await assertSafeFileMutationPath({ allowedRoot: binding.scope.projectRoot, filePath: configPath, label: 'Grok project activation' });
+        // Recheck the declared paths even when no package needs publication.
+        const layout = await getDeploymentLayout(ctx, binding);
+        if (layout.activationPath !== evidence.layout.activationPath || layout.packageRoot !== identity.sourceLocation
+          || layout.nativeIdentity.packageId !== identity.packageId) fail('operationPlanStale');
+        const allowedRoot = binding.scope.kind === 'project' ? path.dirname(layout.activationPath) : layout.activationPath;
+        const configPath = path.join(layout.activationPath, 'config.toml');
+        await assertSafeFileMutationPath({ allowedRoot, filePath: configPath, label: 'Grok activation' });
         const previousRawText = await readHostConfigText(configPath);
-        const updated = applyGrokProjectPluginActivation(previousRawText ?? '', identity.packageId, enabled);
+        const updated = applyGrokPluginActivation(previousRawText ?? '', identity.packageId, enabled);
         if (!updated.changed) return { changed: false, mutation: 'none' };
         assertHostConfigSize(Buffer.byteLength(updated.content));
         await atomicReplaceConfigFile({
-          filePath: configPath, allowedRoot: binding.scope.projectRoot, content: updated.content,
+          filePath: configPath, allowedRoot, content: updated.content,
           beforeRename: async () => { if (await readHostConfigText(configPath) !== previousRawText) fail('operationPlanStale'); },
         });
         try {

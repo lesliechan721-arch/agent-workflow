@@ -31,18 +31,19 @@ export async function runGrokCommand(env, cwd, args) {
   return result.stdout;
 }
 
-export function grokUserRegistration(rows, env, name, awPackage) {
+export function grokUserRegistration(inspection, env, name, awPackage) {
+  const rows = Array.isArray(inspection?.plugins) ? inspection.plugins : [];
   const matches = rows.filter(row => row.name === name);
   assert.equal(matches.length, 1);
   const [row] = matches;
-  assert.equal(row.status, 'installed');
-  assert.equal(path.relative(awPackage, row.source), '');
-  assert.match(row.repo_key, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u);
-  assert.equal(path.relative(path.join(env.GROK_HOME, 'installed-plugins', row.repo_key), row.path), '');
-  return { key: row.repo_key, path: row.path, source: row.source };
+  assert.equal(row.scope, 'user');
+  assert.equal(row.enabled, true);
+  assert.equal(path.relative(awPackage, row.path), '');
+  assert.equal(path.relative(path.join(env.GROK_HOME, 'plugins'), path.dirname(row.path)), '');
+  return { key: path.basename(row.path), path: row.path, source: awPackage };
 }
 
-const directoryRegistration = ctx => ctx.platform === 'opencode' || ctx.platform === 'grok' && ctx.scope === 'project';
+const directoryRegistration = ctx => ctx.platform === 'opencode' || ctx.platform === 'grok';
 
 export function expectedOpenCodeObservation(result, ctx, pluginId) {
   const optionalOutcomes = {
@@ -213,8 +214,6 @@ export async function readPublicNativeState(ctx, cwd, revision, { active, absent
     const result = await jsonCommand(ctx, ['inspect', '--json'], cwd);
     assert.equal(path.resolve(result.cwd), path.resolve(cwd), 'native-management-state-unverified');
     matches = array(result.plugins).filter(item => item.name === ctx.pluginName);
-    const registered = array(await jsonCommand(ctx, ['plugin', 'list', '--json'], cwd)).filter(item => item.name === ctx.pluginName);
-    assert.equal(registered.length, !absent && active && ctx.scope === 'user' ? 1 : 0, 'Grok User list must match the expected registration.');
     if (!absent && matches.length) {
       const plugin = single(matches);
       assert.equal(plugin.scope, ctx.scope);
@@ -222,16 +221,14 @@ export async function readPublicNativeState(ctx, cwd, revision, { active, absent
       const manifest = await isolatedFile(ctx, path.join(plugin.path, '.grok-plugin', 'plugin.json'));
       const metadata = JSON.parse(manifest.content.toString('utf8'));
       assert.equal(metadata.name, ctx.pluginName);
+      const installed = path.dirname(path.dirname(manifest.path));
+      const scopeRoot = ctx.scope === 'user' ? ctx.env.GROK_HOME : path.join(ctx.project, '.grok');
+      assert.equal(path.relative(path.join(scopeRoot, 'plugins'), path.dirname(installed)), '');
       if (ctx.scope === 'user') {
-        assert.equal(registered[0].status, 'installed');
-        assert.equal(registered[0].version, metadata.version);
-        assert.equal(path.relative(registered[0].source, ctx.grokPublicSource), '');
-        assert.equal(path.relative(registered[0].path, plugin.path), '');
-        ctx.grokInstalledPackage = path.dirname(path.dirname(manifest.path));
+        if (ctx.grokPublicSource) assert.equal(path.relative(ctx.grokPublicSource, installed), '');
+        ctx.grokInstalledPackage = installed;
       } else {
         assert.equal(result.projectTrusted, true);
-        const installed = path.dirname(path.dirname(manifest.path));
-        assert.equal(path.relative(path.join(ctx.project, '.grok', 'plugins'), path.dirname(installed)), '');
       }
       matches = [{ ...plugin, version: metadata.version }];
     }

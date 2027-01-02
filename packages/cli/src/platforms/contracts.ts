@@ -41,7 +41,7 @@ export type InstallRoute =
   | 'codex-marketplace' | 'claude-marketplace'
   | 'antigravity-cli' | 'antigravity-directory' | 'opencode-directory'
   | 'pi-package' | 'copilot-marketplace'
-  | 'grok-cli' | 'grok-directory' | 'generic-skills';
+  | 'grok-directory' | 'generic-skills';
 
 export interface PhysicalIdentity {
   sourceIdentity: string;
@@ -232,7 +232,7 @@ export interface DeploymentObservation {
   ownership: 'aw' | 'foreign' | 'shared' | 'unknown' | 'absent';
   configuration?: DeploymentConfigurationObservation;
   hostProjectTrust?: HostProjectTrustState;
-  /** Grok inspect.projectTrusted for this binding's selected product and scope. */
+  /** Grok inspect.projectTrusted for this binding's project. */
   grokScopeAuthorization?: 'granted' | 'denied' | 'unknown';
   consumers: Array<{
     productId: string;
@@ -252,15 +252,14 @@ export interface GrokOrderEntry {
   key: string;
 }
 /** Operation-local facts for rechecking confirmed Grok writes within one host scope. */
-interface GrokScopeEvidence {
+export interface GrokScopeEvidence {
   scopeDigest: string;
   projectTrusted?: unknown;
   permissionConfigs: Array<{ path: string; digest: string | null }>;
   permissionInventoryDigest: string;
-  /** Exact, exclusive User registration (installed copy and source) for the Project target's name. */
-  userRegistrationDigest?: string;
+  /** Same-name user directory visible from the project. Ownership is verified separately. */
+  userPackagePath?: string;
   sourceDigests: string[];
-  listOrder: GrokOrderEntry[];
   hookOrder: GrokOrderEntry[];
   resourceOrder: GrokOrderEntry[][];
   instructions: Array<{ rulePath: string | null; digest: string }>;

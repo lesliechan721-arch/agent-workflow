@@ -1755,7 +1755,7 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
   for (const platform of nativePlatforms) {
     const hostRoot = resolveInventoryPlatformRoot(platform, ctx, errors, cache);
     if (!hostRoot) continue;
-    if (platform === 'opencode' || platform === 'antigravity') add(path.join(hostRoot, 'plugins'), platform, 'user', `${platform}-directory`, hostRoot);
+    if (platform === 'opencode' || platform === 'antigravity' || platform === 'grok') add(path.join(hostRoot, 'plugins'), platform, 'user', `${platform}-directory`, hostRoot);
     if (platform === 'pi') add(path.join(hostRoot, 'aw-packages'), platform, 'user', 'pi-package', hostRoot);
     if (options.scope !== 'user') {
       if (platform === 'opencode') add(path.join(projectRoot, '.opencode/plugins'), platform, 'project', 'opencode-directory', hostRoot);
@@ -1768,11 +1768,11 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
   const managed = path.join(awRoot, 'platforms');
   if (await inventoryCanonicalDirectory({ errors, location: managed, kind: 'marketplaceDirectoryRead', env: options.env, cwd: options.cwd })) {
     for (const platform of nativePlatforms) {
+      const route: Partial<Record<PlatformName, InstallRoute>> = { codex: 'codex-marketplace', claude: 'claude-marketplace',
+        copilot: 'copilot-marketplace', antigravity: 'antigravity-cli' };
+      if (!route[platform]) continue;
       const namespaces = await inventoryCanonicalDirectoryEntries({ location: path.join(managed, platform),
         kind: 'nativeNamespaceRead', errors, env: options.env, cwd: options.cwd });
-      const route: Partial<Record<PlatformName, InstallRoute>> = { codex: 'codex-marketplace', claude: 'claude-marketplace',
-        copilot: 'copilot-marketplace', antigravity: 'antigravity-cli', grok: 'grok-cli' };
-      if (!route[platform]) continue;
       const hostRoot = resolveInventoryPlatformRoot(platform, ctx, errors, cache);
       if (!hostRoot) continue;
       for (const namespace of namespaces) {
@@ -1895,6 +1895,13 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
     const entries = await inventoryCanonicalDirectoryEntries({
       location: root, kind: 'nativePackageRead', errors, env: options.env, cwd: options.cwd, relevance,
     });
+    if (descriptor.route === 'grok-directory') {
+      for (const entry of entries) {
+        if (!entry.isSymbolicLink() || !entry.name.startsWith('aw-')) continue;
+        errors.push(inventoryError(new Error('The Grok package slot is a symbolic link. Check the link before cleanup.'),
+          path.join(root, entry.name), 'nativeNamespaceUnsafe', options.env, options.cwd, relevance));
+      }
+    }
     const directories = entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink());
     for (let start = 0; start < directories.length; start += 8) {
       const batch = await Promise.all(

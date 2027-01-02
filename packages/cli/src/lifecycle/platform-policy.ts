@@ -46,8 +46,7 @@ export const PLATFORM_PLACEMENT_POLICIES: Readonly<Record<AgentId, PlatformPlace
     nativeInstallCopyRoute: 'antigravity-cli', permissionHost: 'antigravity-cli-global' },
   opencode: { ...scoped, target: 'opencode', permissionHost: 'opencode' },
   pi: { ...scoped, target: 'pi' },
-  grok: { ...scoped, target: 'grok', hasScopedSupplements: 'grok-rules', hasNativeInstallCopy: true,
-    nativeInstallCopyRoute: 'grok-cli', permissionHost: 'grok', projectCopyShadowsUser: true },
+  grok: { ...scoped, target: 'grok', hasScopedSupplements: 'grok-rules', permissionHost: 'grok', projectCopyShadowsUser: true },
 };
 
 export function platformPlacementPolicy(target: AgentId): PlatformPlacementPolicy {

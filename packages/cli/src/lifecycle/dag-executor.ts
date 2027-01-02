@@ -852,7 +852,7 @@ function reviewedGrokRetirement(cleanup: RecoveryPlan, before: RecoveryStatus, c
   if (!projectRoot || !results) return;
   const deployment = (scope: Position['scope']) => before.scopedObservations?.find((target) =>
     target.pluginId === check.pluginId && target.agent === 'grok' && target.scope === scope)?.deploymentObservations
-    ?.find(({ after }) => after.nativeIdentity?.route === (scope === 'project' ? 'grok-directory' : 'grok-cli'))?.after;
+    ?.find(({ after }) => after.nativeIdentity?.route === 'grok-directory')?.after;
   const project = deployment('project');
   const user = deployment('user');
   const reviewedRemoval = cleanup.nativeGroups.some(({ preview }) => preview.operationPlan?.actions.some((action) =>

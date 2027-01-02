@@ -27,7 +27,7 @@ function fixture(route: DeploymentBinding['route'] = 'antigravity-cli'): Lifecyc
   const binding: DeploymentBinding = { id: 'binding', plugin: { sourceId: 'test', sourceIdentity: `sha256:${'a'.repeat(64)}`, pluginId: 'test/demo', version: '1.0.0' },
     platform, scope: { kind: 'user' }, route, physicalKey: 'physical', activationKey: 'activation', renderUnitIds: ['package'],
     consumers: [{ id: 'client', product: 'cli', version: '1.3.4', availability: 'available', reasonCodes: [], entry: { kind: 'cli', executable: '/fake/client', configRoot: root } }] };
-  const observation: DeploymentObservation = { physicalKey: 'physical', package: 'absent', registration: 'absent', ownership: 'absent', ...(route.startsWith('grok-') ? { grokScopeAuthorization: 'granted' as const } : {}), consumers: [{
+  const observation: DeploymentObservation = { physicalKey: 'physical', package: 'absent', registration: platform === 'grok' ? 'not-applicable' : 'absent', ownership: 'absent', consumers: [{
     productId: 'client', activationKey: 'activation', activation: 'disabled', load: 'not-observed' }], components: [], nativeIdentity: null,
     prerequisites: { agentConsumers: { observation: 'complete', candidates: [], reasonCodes: [] } }, diagnostics: [] };
   return { operation: 'ensure', binding, observation,
@@ -58,16 +58,18 @@ function hiddenPiProject(existing = false): LifecyclePrepareInput {
   return input;
 }
 function grokRefreshFixture(): LifecyclePrepareInput {
-  const input = fixture('grok-cli');
+  const input = fixture('grok-directory');
   input.binding.consumers[0]!.version = '1.0.77';
-  input.evidence.nativeIdentity!.registrationId = 'local-123';
-  input.observation = { ...input.observation, package: 'present', registration: 'present', ownership: 'aw',
-    nativeIdentity: { ...input.evidence.nativeIdentity! }, components: [{ id: 'skill', presence: 'present', reasonCodes: [] }] };
+  input.evidence.layout.activationPath = root;
+  input.observation = { ...input.observation, package: 'present', registration: 'not-applicable', ownership: 'aw',
+    configuration: { scope: 'user', activation: 'enabled', reasonCodes: [] }, nativeIdentity: { ...input.evidence.nativeIdentity! }, components: [{ id: 'skill', presence: 'present', reasonCodes: [] }] };
   input.evidence.ownership[0]!.state = 'present';
   return input;
 }
 function currentNativeObservation(input: LifecyclePrepareInput): DeploymentObservation {
-  return { ...input.observation, package: 'present', registration: 'present', ownership: 'aw', nativePackageContentDigest: 'bundle',
+  return { ...input.observation, package: 'present', ownership: 'aw',
+    ...input.binding.platform === 'grok' ? { registration: 'not-applicable' as const }
+      : { registration: 'present' as const, nativePackageContentDigest: 'bundle' },
     nativeIdentity: input.evidence.nativeIdentity ?? input.observation.nativeIdentity,
     components: [{ id: 'skill', presence: 'present', reasonCodes: [] }],
     consumers: input.observation.consumers.map((consumer) => ({ ...consumer, activation: 'enabled' })) };
@@ -105,7 +107,6 @@ describe('native platform lifecycle', () => {
   it.each(['unknown', 'observed'] as const)('keeps a complete Grok path unchanged with another CLI load=%s', async (load) => {
     const input = grokRefreshFixture();
     input.evidence.contentMatches = true;
-    input.observation.nativePackageContentDigest = 'bundle';
     input.observation.consumers[0]!.activation = 'enabled';
     input.binding.consumers.push({ ...input.binding.consumers[0]!, id: 'other-cli' });
     input.observation.consumers.push({ ...input.observation.consumers[0]!, productId: 'other-cli', activation: 'unknown', load });
@@ -119,9 +120,8 @@ describe('native platform lifecycle', () => {
     expect(receipt.after.consumers[1]).toMatchObject({ productId: 'other-cli', activation: 'unknown', load });
   });
 
-  // Test Value Gate: refresh authority belongs to the exact frozen CLI path;
-  // another CLI's unknown state is neither permission nor a shared conflict.
-  it.each([true, false])('refreshes Grok through the frozen CLI path regardless of folder trust (selected trusted=%s)', async (trusted) => {
+  // Project trust and an unobserved CLI cannot block user directory activation.
+  it.each([true, false])('refreshes the Grok user directory regardless of folder trust (selected trusted=%s)', async (trusted) => {
     const input = grokRefreshFixture();
     input.observation.grokScopeAuthorization = trusted ? 'granted' : 'denied';
     input.binding.consumers.push({ ...input.binding.consumers[0]!, id: 'other-cli' });
@@ -132,7 +132,8 @@ describe('native platform lifecycle', () => {
     const receipt = await executePlatformLifecycle(ctx, prepared(input));
     expect(receipt.effects.every((effect) => effect.status === 'applied')).toBe(true);
     expect(receipt.unmet).toEqual([]);
-    expect(vi.mocked(ctx.runner!).mock.calls.map(([call]) => call.args)).toContainEqual(['plugin', 'install', path.join(root, 'demo'), '--trust']);
+    expect(ctx.runner).not.toHaveBeenCalled();
+    expect(ctx.services.setActivation).toHaveBeenCalledWith(input.binding, input.evidence.nativeIdentity, true);
   });
 
   // Test Value Gate: an unqualified App entry cannot replace the selected CLI
@@ -311,103 +312,66 @@ describe('native platform lifecycle', () => {
     expect(preparePlatformLifecycle(input).status).toBe('ready');
   });
 
-  // Test Value Gate: Grok's update exits zero with an old copy. The reviewed
-  // replacement must preserve persistent data and confirm this attempt's bytes.
-  it('replaces an exclusive Grok registration while preserving native plugin data', async () => {
+  it.each(['ensure', 'reinstall'] as const)('restores disabled Grok user packages on %s without native commands', (operation) => {
     const input = grokRefreshFixture();
-    const plan = prepared(input);
-    expect(plan.plan.effects).toMatchObject([{ kind: 'publish-package' }, { kind: 'refresh', destructive: true }, { kind: 'activate' }]);
-    const ctx = context(currentNativeObservation(input));
-    const receipt = await executePlatformLifecycle(ctx, plan);
-    expect(vi.mocked(ctx.runner!).mock.calls.map(([call]) => call.args)).toEqual([
-      ['plugin', 'uninstall', 'demo', '--confirm', '--keep-data'], ['plugin', 'install', path.join(root, 'demo'), '--trust'], ['plugin', 'enable', 'demo'],
+    input.operation = operation;
+    input.evidence.contentMatches = true;
+    input.observation.configuration!.activation = 'disabled';
+    const effects = prepared(input).plan.effects;
+    expect(effects.map(({ kind }) => kind)).toEqual(operation === 'ensure' ? ['activate'] : ['publish-package', 'activate']);
+    expect(effects.at(-1)?.destination).toBe(path.join(root, 'config.toml'));
+  });
+
+  it.each(['ensure', 'remove'] as const)('blocks Grok user %s on conflicting activation settings', (operation) => {
+    const input = grokRefreshFixture();
+    input.operation = operation;
+    input.observation.configuration = { scope: 'user', activation: 'unknown', reasonCodes: ['configurationActivationConflict'] };
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'configurationActivationConflict' }] });
+  });
+
+  it('preserves Grok project denial when authorization prevents reading activation', () => {
+    const input = fixture('grok-directory');
+    input.binding.scope = { kind: 'project', projectRoot: root };
+    input.observation.hostProjectTrust = 'denied';
+    input.observation.grokScopeAuthorization = 'denied';
+    input.observation.configuration = { scope: 'project', activation: 'unknown', reasonCodes: ['grokConfigurationUnconfirmed'] };
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'grokProjectAuthorizationDenied' }] });
+  });
+
+  it('deactivates an owned Grok directory before removal', () => {
+    const input = grokRefreshFixture();
+    input.operation = 'remove';
+    expect(prepared(input).plan.effects.map(({ kind, destination }) => [kind, destination])).toEqual([
+      ['deactivate', path.join(root, 'config.toml')], ['remove-owned', input.evidence.layout.packageRoot],
     ]);
-    expect(receipt.effects.every((effect) => effect.status === 'applied')).toBe(true);
-    expect(receipt.unmet).toEqual([]);
   });
 
-  // Confirmed Grok global registration installs directly with --trust.
-  it('installs a new Grok user plugin directly with --trust after confirmation', async () => {
-    const input = fixture('grok-cli');
-    input.binding.consumers[0]!.version = '1.0.77';
-    const after = currentNativeObservation(input);
-    const ctx = context(after);
-    const receipt = await executePlatformLifecycle(ctx, prepared(input));
-    expect(ctx.services.publishPackage).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(ctx.runner!).mock.calls.map(([call]) => call.args)).toContainEqual(['plugin', 'install', path.join(root, 'demo'), '--trust']);
-    expect(receipt.effects.every((effect) => effect.status === 'applied')).toBe(true);
-    expect(receipt.after.grokScopeAuthorization).toBe('granted');
-  });
-
-  it('retries a stale Grok copy when the AW source already has the current bytes', async () => {
+  it('deactivates the old Grok package before deleting it when only rules remain', async () => {
     const input = grokRefreshFixture();
-    input.evidence.contentMatches = true;
-    input.observation.components[0] = { id: 'skill', presence: 'unknown', reasonCodes: ['nativePackageContentDrift'] };
-    const plan = prepared(input);
-    expect(plan.plan.effects.map((effect) => effect.kind)).toEqual(['refresh', 'activate']);
-    const ctx = context(currentNativeObservation(input));
-    const receipt = await executePlatformLifecycle(ctx, plan);
-    expect(ctx.services.publishPackage).not.toHaveBeenCalled();
-    expect(ctx.services.removeOwned).not.toHaveBeenCalled();
-    expect(receipt.effects.every((effect) => effect.status === 'applied')).toBe(true);
-  });
-
-  it.each(['foreign', 'shared', 'shared-reference', 'other-registration'] as const)('protects Grok %s content from native replacement', (boundary) => {
-    const input = grokRefreshFixture();
-    if (boundary === 'foreign' || boundary === 'shared') input.observation.ownership = boundary;
-    if (boundary === 'shared-reference') input.evidence.sharedReferences = 'present';
-    if (boundary === 'other-registration') input.observation.nativeIdentity!.registrationId = 'other-local-source';
-    expect(preparePlatformLifecycle(input).status).toBe('blocked');
-  });
-
-  it('rechecks the exact Grok registration before native uninstall', async () => {
-    const input = grokRefreshFixture();
-    const ctx = context({ ...currentNativeObservation(input), ownership: 'foreign' });
-    const receipt = await executePlatformLifecycle(ctx, prepared(input));
-    expect(ctx.runner).not.toHaveBeenCalled();
-    expect(receipt.effects[0]).toMatchObject({ status: 'applied', mutation: 'confirmed' });
-    expect(receipt.effects[1]).toMatchObject({ status: 'blocked', mutation: 'none' });
-    expect(receipt.effects[1]!.diagnostics).not.toContainEqual(expect.objectContaining({ code: 'grokNativeInstallRecovery' }));
-    expect(receipt.effects[2]?.status).toBe('skipped');
+    input.observation.consumers[0]!.activation = 'enabled';
+    const destination = path.join(root, 'rules/demo.md');
+    input.expected = { components: [{ id: 'rule', kind: 'instruction', name: 'demo',
+      content: { title: 'Demo', content: 'Keep me', coverage: ['main'] } }], omitted: [], unmet: [], sources: { rule: 'static' } };
+    input.projections = [{ renderUnitId: 'package', bundle: null, components: [], diagnostics: [],
+      supplements: [{ id: 'rules', componentIds: ['rule'], kind: 'owned-file', destination,
+        stagingPath: path.join(root, 'staging/demo.md'), contentDigest: 'rules' }] }];
+    input.evidence.ownership.push({ state: 'absent', component: { kind: 'owned-text-file', path: destination,
+      allowedRoot: path.dirname(destination), identity: { ...input.evidence.ownership[0]!.component.identity, artifactKey: 'demo.md' } } });
+    const deployment = prepared(input);
+    expect(deployment.plan.effects.filter(({ destructive }) => destructive).map(({ kind, destination }) => [kind, destination])).toEqual([
+      ['deactivate', path.join(root, 'config.toml')], ['remove-owned', input.evidence.layout.packageRoot],
+    ]);
+    const ctx = context(input.observation);
+    vi.mocked(ctx.services.setActivation).mockRejectedValue(new Error('configurationActivationConflict'));
+    await executePlatformLifecycle(ctx, deployment);
+    expect(ctx.services.setActivation).toHaveBeenCalledWith(input.binding, input.evidence.nativeIdentity, false);
     expect(ctx.services.removeOwned).not.toHaveBeenCalled();
   });
 
-  it('keeps the new Grok source and explicit host recovery when install fails after uninstall', async () => {
+  it.each(['foreign', 'shared'] as const)('protects %s Grok packages from replacement', (ownership) => {
     const input = grokRefreshFixture();
-    const absent: DeploymentObservation = { ...input.observation, registration: 'absent',
-      nativeIdentity: { ...input.evidence.nativeIdentity!, registrationId: undefined },
-      consumers: input.observation.consumers.map((consumer) => ({ ...consumer, activation: 'disabled' })) };
-    const ctx = context(absent);
-    vi.mocked(ctx.inspect!).mockResolvedValueOnce(input.observation);
-    vi.mocked(ctx.runner!).mockImplementation(async (call) => ({ exitCode: call.args[1] === 'install' ? 1 : 0, stdout: '', stderr: '' }));
-    const receipt = await executePlatformLifecycle(ctx, prepared(input));
-    expect(receipt.effects).toMatchObject([{ status: 'applied', mutation: 'confirmed' }, { status: 'unknown', mutation: 'possible' }, { status: 'skipped' }]);
-    expect(receipt.after.registration).toBe('absent');
-    expect(receipt.unmet).toContainEqual(expect.objectContaining({ componentId: 'skill', reasonCode: 'platformMutationUnknown' }));
-    expect(receipt.effects[1]!.diagnostics).toContainEqual(expect.objectContaining({ code: 'grokNativeInstallRecovery',
-      detail: { reasonCode: 'grokNativeInstallSource', path: path.join(root, 'demo') } }));
-    expect(ctx.services.removeOwned).not.toHaveBeenCalled();
-    input.evidence.contentMatches = true;
-    input.observation = absent;
-    const retry = context(currentNativeObservation(input));
-    const retried = await executePlatformLifecycle(retry, prepared(input));
-    expect(vi.mocked(retry.runner!).mock.calls.map(([call]) => call.args)).toContainEqual(['plugin', 'install', path.join(root, 'demo'), '--trust']);
-    expect(retried.effects[0]).toMatchObject({ status: 'applied', mutation: 'confirmed' });
-  });
-
-  it.each(['old-copy', 'unconfirmed'] as const)('does not activate or confirm a Grok %s after zero exit', async (state) => {
-    const input = grokRefreshFixture();
-    const after = currentNativeObservation(input);
-    after.nativePackageContentDigest = state === 'old-copy' ? 'old-bytes' : undefined;
-    after.components[0] = { id: 'skill', presence: 'unknown', reasonCodes: [state === 'old-copy' ? 'nativePackageContentDrift' : 'nativePackageContentUnconfirmed'] };
-    const ctx = context(after);
-    vi.mocked(ctx.inspect!).mockResolvedValueOnce(input.observation);
-    const receipt = await executePlatformLifecycle(ctx, prepared(input));
-    expect(vi.mocked(ctx.runner!).mock.calls.map(([call]) => call.args[1])).toEqual(['uninstall', 'install']);
-    expect(receipt.effects[1]).toMatchObject({ status: 'unknown', mutation: 'possible' });
-    expect(receipt.effects[2]?.status).toBe('skipped');
-    expect(receipt.unmet.length).toBeGreaterThan(0);
-    expect(ctx.services.removeOwned).not.toHaveBeenCalled();
+    input.observation.ownership = ownership;
+    expect(preparePlatformLifecycle(input)).toMatchObject({ status: 'blocked', diagnostics: [{ code: 'deploymentOwnershipConflict' }] });
   });
 
   it('grants Pi trust in the selected agent root before publishing and registering a new project package', async () => {
@@ -804,10 +768,10 @@ describe('native platform lifecycle', () => {
   });
 
   it('retains Grok Agent packages and their related rules together', async () => {
-    const input = fixture('grok-cli');
+    const input = fixture('grok-directory');
     input.evidence.retainPackage = true;
     input.evidence.ownership[0]!.state = 'present';
-    input.observation = { ...input.observation, ownership: 'aw', package: 'present', registration: 'present' };
+    input.observation = { ...input.observation, ownership: 'aw', package: 'present', registration: 'not-applicable' };
     input.expected.components = [{ id: 'agent', name: 'agent', kind: 'agent', content: { description: 'Agent', prompt: 'Agent body' } },
       { id: 'instruction', name: 'instruction', kind: 'instruction', content: { title: 'Rules', content: 'New rules', coverage: ['main', 'plugin-agents'] } }];
     input.expected.unmet = [{ id: 'hook-gap', componentId: 'unsupported-hook', kind: 'hook', requiredFeatures: [], reasonCode: 'unsupported' }];
@@ -1158,35 +1122,34 @@ describe('platform inspection and native activation', () => {
     expect(runner.mock.calls[0]![0].cwd).not.toBe(project);
   });
 
-  // Wave 2 RED: Grok global auto-trust (--trust) and neutral cwd fallback when AW_HOME has .agents.
-  it('registers grok-cli with --trust and falls back to a neutral cwd when AW_HOME has .agents', async () => {
+  it('activates Grok user plugins losslessly and rechecks declared paths after planning', async () => {
     const ctx = await environment();
-    await fs.ensureDir(path.join(ctx.env.AW_HOME!, '.agents'));
-    const input = fixture('grok-cli');
-    input.binding.consumers[0]!.version = '1.0.77';
-    input.binding.consumers[0]!.entry = { kind: 'cli', executable: '/fake/grok', configRoot: path.join(ctx.cwd, '.grok') };
+    const host = path.join(ctx.cwd, '.grok');
+    const file = path.join(host, 'config.toml');
+    const input = fixture('grok-directory');
+    input.binding.consumers[0]!.entry = { kind: 'cli', executable: '/fake/grok', configRoot: host };
     const layout = await getDeploymentLayout(ctx, input.binding);
-    input.binding.physicalKey = layout.renderUnits[0]!.physicalKey;
-    input.observation.physicalKey = input.binding.physicalKey;
     input.evidence.layout = layout;
-    input.evidence.nativeIdentity = layout.nativeIdentity;
-    input.evidence.ownership = [{ state: 'absent', component: deploymentPackageComponent(input.binding, layout) }];
-    input.observation.grokScopeAuthorization = 'unknown';
-    const plan = prepared(input);
-    expect(plan.plan.effects.map((effect) => effect.kind)).toContain('register');
-    const calls: NativeCliInvocation[] = [];
-    const after = currentNativeObservation(input);
-    const runner = vi.fn(async (call: NativeCliInvocation) => {
-      calls.push(call);
-      return { exitCode: 0, stdout: '', stderr: '' };
-    });
-    const services = { ...createNativeLifecycleServices({ ...ctx, runner }, input.evidence),
-      verifyEvidence: vi.fn(async () => true), publishPackage: vi.fn(async () => confirmed) };
-    const receipt = await executePlatformLifecycle({ ...ctx, runner, inspect: vi.fn(async () => after), services }, plan);
-    expect(receipt.diagnostics.filter((entry) => entry.severity === 'error')).toEqual([]);
-    const installCall = calls.find((call) => call.args[0] === 'plugin' && call.args[1] === 'install');
-    expect(installCall?.args).toEqual(['plugin', 'install', layout.packageRoot, '--trust']);
-    expect(installCall?.cwd).not.toBe(path.join(ctx.env.AW_HOME!, 'runtime', 'user'));
+    const onWrite = vi.fn();
+    const services = createNativeLifecycleServices(ctx, input.evidence, undefined, undefined, undefined, onWrite);
+    const activate = (enabled: boolean) => services.setActivation(input.binding, layout.nativeIdentity, enabled);
+    const prior = '# keep\n[plugins]\nenabled=["other"]\ndisabled=["demo"]\n';
+    await fs.outputFile(file, prior);
+    expect(await activate(true)).toEqual(confirmed);
+    const enabled = await fs.readFile(file, 'utf8');
+    expect(enabled).toMatch(/enabled\s*=\s*\[.*"other".*"demo"/u);
+    expect(enabled).not.toMatch(/disabled\s*=\s*\[.*"demo"/u);
+    expect(onWrite).toHaveBeenCalledWith(expect.objectContaining({ filePath: file, previousRawText: prior, currentRawText: enabled }));
+    expect(await activate(true)).toEqual({ changed: false, mutation: 'none' });
+    expect(await activate(false)).toEqual(confirmed);
+    expect(await fs.readFile(file, 'utf8')).toMatch(/^# keep\n\[plugins\]\nenabled\s*=\s*\[.*"other"/u);
+    const conflict = '[plugins]\nenabled=["demo"]\ndisabled=["demo"]\n';
+    await fs.writeFile(file, conflict);
+    await expect(activate(true)).rejects.toMatchObject({ code: 'configurationActivationConflict', mutation: 'none' });
+    await fs.symlink(ctx.cwd, path.join(host, 'plugins'), 'junction');
+    await expect(activate(true)).rejects.toThrow(/directory|symbolic link/u);
+    expect(await fs.readFile(file, 'utf8')).toBe(conflict);
+    expect(onWrite).toHaveBeenCalledTimes(2);
   });
 
   // Wave 2 RED: Grok project trust-project -> publish-package -> activate, lossless [plugins] activation, and live inspect refusal.

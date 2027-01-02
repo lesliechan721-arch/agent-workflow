@@ -1,21 +1,18 @@
 import path from 'node:path';
 import { DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS } from '../constants.js';
-import { createSafeNeutralCwd, grokUserWorkspace } from '../intent/scope-context.js';
 import { NativeCliError, runNativeCliChecked, type NativeCliResult } from '../utils/native-cli.js';
 import { isCodexPluginConfigTransition } from '../utils/codex-config.js';
 import { readHostConfigText } from '../utils/plugin-config.js';
 import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
 import { installationInvocation } from './discovery.js';
-import { isGrokEnableConfigTransition } from './grok-permission-document.js';
-import { refreshPermissionSidecarHostDigest } from './permission-sidecar.js';
-import type { DeploymentBinding, DeploymentObservation, DeploymentReceipt, FrozenDeploymentPlan, InstallRoute, MutationContext, MutationOutcome, NativeIdentity, PlannedEffect, PreparationEvidence, PreparedDeployment } from './contracts.js';
+import type { DeploymentBinding, DeploymentObservation, DeploymentReceipt, FrozenDeploymentPlan, InstallRoute, MutationContext, MutationOutcome, PlannedEffect, PreparedDeployment } from './contracts.js';
 import type { PlatformDriverState } from './lifecycle.js';
 import { inspectDeployment, selectedNativeConsumer } from './inspection.js';
 import { removeRetirementMarketplaceEntry } from './retirement-native.js';
 
 export function nativeRoute(route: InstallRoute): boolean {
   return ['codex-marketplace', 'claude-marketplace', 'antigravity-cli', 'pi-package',
-    'copilot-marketplace', 'grok-cli'].includes(route);
+    'copilot-marketplace'].includes(route);
 }
 export function routeReload(route: InstallRoute): DeploymentReceipt['reload'] {
   if (route === 'generic-skills') return 'none';
@@ -51,18 +48,6 @@ export function piProjectRemovalConfirmed(plan: FrozenDeploymentPlan, receipt: D
       result.id === effect.id && result.status === 'applied' && result.mutation === 'confirmed'));
 }
 
-/** Grok uninstall can remove a whole repository, so the exact registration must be exclusive. */
-export function grokRegistrationOwned(binding: DeploymentBinding, evidence: PreparationEvidence,
-  before: DeploymentObservation, identity: NativeIdentity | null): boolean {
-  return binding.route === 'grok-cli' && binding.scope.kind === 'user' && before.registration === 'present'
-    && before.physicalKey === binding.physicalKey
-    && before.ownership === 'aw' && evidence.sharedReferences === 'none' && identity?.route === binding.route
-    && identity.sourceLocation === evidence.layout.packageRoot && !!identity.registrationId
-    && before.nativeIdentity?.packageId === identity.packageId
-    && before.nativeIdentity.registrationId === identity.registrationId
-    && before.nativeIdentity.sourceLocation === identity.sourceLocation;
-}
-
 /** Claude registrations are scoped; the other native registration routes are physical-package scoped. */
 export function nativeLifecycleEffectKey(binding: DeploymentBinding, effect: PlannedEffect): string | null {
   if (!['register', 'refresh', 'unregister'].includes(effect.kind)) return null;
@@ -88,22 +73,6 @@ export async function executeNativeLifecycle(ctx: MutationContext,
 
 /** Native verbs are fixed by the adapter, never supplied by a renderer. */
 async function executeNativeLifecycleEffect(ctx: MutationContext,
-  prepared: PreparedDeployment<PlatformDriverState>, effect: PlannedEffect): Promise<MutationOutcome> {
-  if (prepared.plan.binding.route === 'grok-cli') {
-    const env = ctx.env ?? process.env;
-    const workspace = await grokUserWorkspace(env, true);
-    if (workspace) return dispatchNativeEffect({ ...ctx, cwd: workspace }, prepared, effect);
-    const neutral = await createSafeNeutralCwd(env, true);
-    try {
-      return await dispatchNativeEffect({ ...ctx, cwd: neutral.executionCwd }, prepared, effect);
-    } finally {
-      await neutral.dispose();
-    }
-  }
-  return dispatchNativeEffect(ctx, prepared, effect);
-}
-
-async function dispatchNativeEffect(ctx: MutationContext,
   prepared: PreparedDeployment<PlatformDriverState>, effect: PlannedEffect): Promise<MutationOutcome> {
   const { binding, evidence } = prepared.plan;
   const { identity, product } = prepared.driverState;
@@ -163,26 +132,6 @@ async function dispatchNativeEffect(ctx: MutationContext,
         return { mutation: 'none', changed: false };
       }
       await run(['plugin', enabled ? 'enable' : 'disable', id, '--scope', scope]);
-    } else if (binding.route === 'grok-cli' && enabled) {
-      const grokConfigPath = product?.entry?.kind === 'cli'
-        ? path.join(await canonicalizePathThroughExistingAncestor(product.entry.configRoot), 'config.toml') : undefined;
-      const beforeText = grokConfigPath ? await readHostConfigText(grokConfigPath).catch(() => undefined) : undefined;
-      await run(['plugin', 'enable', identity.packageId]);
-      if (grokConfigPath && beforeText !== undefined) {
-        const afterText = await readHostConfigText(grokConfigPath).catch(() => undefined);
-        if (afterText !== undefined && afterText !== null && afterText !== beforeText
-          && isGrokEnableConfigTransition(beforeText, afterText, identity.packageId)) {
-          try {
-            const sidecar = await refreshPermissionSidecarHostDigest(ctx.env, 'grok', grokConfigPath, beforeText, afterText);
-            await ctx.onHostConfigWrite?.({
-              platform: 'grok', filePath: grokConfigPath, previousRawText: beforeText, currentRawText: afterText,
-              previousSidecarRaw: sidecar.previousSidecarRaw, currentSidecarRaw: sidecar.currentSidecarRaw,
-            });
-          } catch (error) {
-            throw Object.assign(error instanceof Error ? error : new Error(String(error)), { mutation: 'confirmed' });
-          }
-        }
-      }
     } else {
       await run(['plugin', enabled ? 'enable' : 'disable', identity.packageId]);
     }
@@ -269,37 +218,6 @@ async function dispatchNativeEffect(ctx: MutationContext,
         if (outcome.mutation === 'possible') throw Object.assign(new Error('activationUnknown'), { mutation: 'possible' });
       }
       break;
-    case 'grok-cli': {
-      const grokConfigPath = effect.kind !== 'unregister' && product?.entry?.kind === 'cli'
-        ? path.join(await canonicalizePathThroughExistingAncestor(product.entry.configRoot), 'config.toml') : undefined;
-      const beforeText = grokConfigPath ? await readHostConfigText(grokConfigPath).catch(() => undefined) : undefined;
-      if (effect.kind === 'unregister' || effect.kind === 'refresh') {
-        const current = await (ctx.inspect ? ctx.inspect(binding) : inspectDeployment(ctx, binding));
-        if (!grokRegistrationOwned(binding, evidence, current, identity)) blocked('nativeIdentityUnconfirmed');
-        await run(['plugin', 'uninstall', identity.packageId, '--confirm', ...(effect.kind === 'refresh' ? ['--keep-data'] : [])]);
-      }
-      // Local update can leave an old copy while claiming it is a live symlink.
-      // Refresh preserves native plugin data and retains the AW source on failure.
-      if (effect.kind !== 'unregister') {
-        await run(['plugin', 'install', evidence.layout.packageRoot, '--trust']);
-        if (grokConfigPath && beforeText !== undefined) {
-          const afterText = await readHostConfigText(grokConfigPath).catch(() => undefined);
-          if (afterText !== undefined && afterText !== null && afterText !== beforeText
-            && isGrokEnableConfigTransition(beforeText, afterText, identity.packageId)) {
-            try {
-              const sidecar = await refreshPermissionSidecarHostDigest(ctx.env, 'grok', grokConfigPath, beforeText, afterText);
-              await ctx.onHostConfigWrite?.({
-                platform: 'grok', filePath: grokConfigPath, previousRawText: beforeText, currentRawText: afterText,
-                previousSidecarRaw: sidecar.previousSidecarRaw, currentSidecarRaw: sidecar.currentSidecarRaw,
-              });
-            } catch (error) {
-              throw Object.assign(error instanceof Error ? error : new Error(String(error)), { mutation: 'confirmed' });
-            }
-          }
-        }
-      }
-      break;
-    }
     default: blocked('nativeRouteUnsupported');
   }
   return { mutation: confirmed ? 'confirmed' : 'none', changed: confirmed };

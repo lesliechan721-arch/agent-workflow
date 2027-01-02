@@ -24,8 +24,8 @@ import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import type { RelatedOpenCodeProjectBatch } from '../platforms/opencode-related-permissions.js';
 import { missingPermissionOwnershipWarning, pendingRelatedProjectNotices, relatedProjectPermissionNotices, reviewPermissionRemovals,
   updateHostPermissions, type PermissionRemovalReview } from '../platforms/permission-ownership.js';
-import { permissionConflict, permissionFailureNotice, refreshPermissionSidecarHostDigest } from '../platforms/permission-sidecar.js';
-import { applyGrokProjectPluginActivation } from '../platforms/grok-permission-document.js';
+import { permissionConflict, permissionFailureNotice, permissionFileFingerprint, refreshPermissionSidecarHostDigest } from '../platforms/permission-sidecar.js';
+import { applyGrokPluginActivation } from '../platforms/grok-permission-document.js';
 import { assertSafeFileMutationPath } from '../utils/safe-fs.js';
 import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
 import { getDeploymentLayout, getOpenCodePermissionRoot, hasSharedUserPackage, scopedPermissionPath } from '../platforms/layout.js';
@@ -168,6 +168,7 @@ import {
   inspectNativeMarketplaceRegistration,
   isNativeActivationOnlyTarget,
   recordPreparedGrokOfflineConfigWrite,
+  recordPreparedGrokOfflinePackageRemoval,
   recordPreparedGrokOfflineRuleRemoval,
   recordPreparedOfflinePermissionRemoval,
   recordPreparedPermissionWrite,
@@ -275,7 +276,7 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   nativePlannedRetirements?: readonly { pluginId: string; platform: PlatformName; scope: Scope }[];
   codexActivationMigrations?: ReadonlyMap<string, CodexActivationMigration>;
   /** A joint ordinary remove may authorize its exact Active native output child. */
-  ordinaryNativeRemoval?: { target: NativeExecutionInput['selectedTargets'][number]; catalog: CatalogOperationContext };
+  ordinaryNativeRemoval?: { targets: readonly NativeExecutionInput['selectedTargets'][number][]; catalog: CatalogOperationContext };
   nativeTargetExecution?: {
     produces?(identity: RebuildTargetIdentity): boolean;
     beforeApply(identity: RebuildTargetIdentity): Promise<CommandProducerResult[]>;
@@ -1011,6 +1012,7 @@ function cleanupMarketplaceIdentityWarnings(targets: readonly LiveCleanupTarget[
 }
 
 export interface OfflineNativeCleanupPreparation {
+  ordinaryNativeRemoval?: RebuildCommandRuntime['ordinaryNativeRemoval'];
   context: RebuildExecutionContext;
   platformSession: import('./rebuild-platform-integration.js').PlatformRebuildSession;
   invocationCwd?: string;
@@ -1025,26 +1027,36 @@ function offlineCleanupKey(target: Pick<LiveCleanupTarget, 'pluginId' | 'sourceI
   return [target.pluginId, target.sourceIdentity, target.platform, target.scope].join('\0');
 }
 
-function needsFrozenNativeRemoval(candidate: NonNullable<import('./offline-cleanup-evidence.js').OfflineCleanupPlanAction['recoveryCandidate']>): boolean {
-  return !['opencode-directory', 'antigravity-directory', 'grok-directory'].includes(candidate.binding.route);
+function authorizedNativeRemoval(removal: RebuildCommandRuntime['ordinaryNativeRemoval'],
+  pluginId: string, platform: string, scope: Scope): boolean {
+  return removal?.targets.some((item) => item.pluginId === pluginId && item.platform === platform && item.scope === scope) === true;
+}
+
+function needsFrozenNativeRemoval({ binding }: NonNullable<import('./offline-cleanup-evidence.js').OfflineCleanupPlanAction['recoveryCandidate']>,
+  removal: RebuildCommandRuntime['ordinaryNativeRemoval']): boolean {
+  if (binding.route === 'grok-directory') return authorizedNativeRemoval(removal, binding.plugin.pluginId, binding.platform, binding.scope.kind);
+  return binding.route !== 'opencode-directory' && binding.route !== 'antigravity-directory';
 }
 
 export async function verifyOrdinaryNativeRemovalCatalog(options: {
   removal: NonNullable<RebuildCommandRuntime['ordinaryNativeRemoval']>;
   env: NodeJS.ProcessEnv;
   runtime?: RebuildCommandRuntime;
-}): Promise<string> {
+}): Promise<Map<string, string>> {
   const { removal } = options;
   const readScope = options.runtime?.catalogReadScope ?? new CatalogPreparationReadScope({ env: options.env, signal: options.runtime?.signal });
   const current = await readScope.rebind(removal.catalog);
-  const { sourceId, pluginName } = parsePluginId(removal.target.pluginId);
-  const source = current.catalog.sources.find((entry) => entry.sourceId === sourceId)?.resolution;
-  if (!catalogOperationBindingsMatch(removal.catalog, current) || !source
-    || !source.manifest.entries.some((entry) => entry.name === pluginName)) {
-    throw new Error('operationReviewStale: Active Catalog binding changed before native removal.');
+  const identities = new Map<string, string>();
+  const stale = () => new Error('operationReviewStale: Active Catalog binding changed before native removal.');
+  if (!catalogOperationBindingsMatch(removal.catalog, current)) throw stale();
+  for (const { pluginId } of removal.targets) {
+    const { sourceId, pluginName } = parsePluginId(pluginId);
+    const source = current.catalog.sources.find((entry) => entry.sourceId === sourceId)?.resolution;
+    if (!source?.manifest.entries.some((entry) => entry.name === pluginName)) throw stale();
+    await CatalogPreparationReadScope.validateEntries(readScope, source);
+    identities.set(pluginId, source.sourceIdentity);
   }
-  await CatalogPreparationReadScope.validateEntries(readScope, source);
-  return source.sourceIdentity;
+  return identities;
 }
 
 function offlineCleanupPreparationKey(options: {
@@ -1058,13 +1070,13 @@ function offlineCleanupPreparationKey(options: {
     cwd: options.cwd,
     retirementNativePlatforms: options.retirementNativePlatforms ?? null,
     ordinaryNativeRemoval: options.ordinaryNativeRemoval
-      ? { target: options.ordinaryNativeRemoval.target, digest: options.ordinaryNativeRemoval.catalog.generationSetDigest }
+      ? { targets: options.ordinaryNativeRemoval.targets, digest: options.ordinaryNativeRemoval.catalog.generationSetDigest }
       : null,
     sharedReferenceView: options.runtime?.executionInput?.requirements.sharedReferenceView ?? options.runtime?.sharedReferenceView ?? null,
     preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills === true,
     evidence: options.evidence.map((target) => ({
       key: offlineCleanupKey(target),
-      candidates: target.plan.actions.flatMap((action) => action.recoveryCandidate && needsFrozenNativeRemoval(action.recoveryCandidate)
+      candidates: target.plan.actions.flatMap((action) => action.recoveryCandidate && needsFrozenNativeRemoval(action.recoveryCandidate, options.ordinaryNativeRemoval)
         ? [{ id: action.recoveryCandidate.binding.id, physicalKey: action.recoveryCandidate.binding.physicalKey,
             route: action.recoveryCandidate.binding.route, nativeIdentity: action.recoveryCandidate.nativeIdentity }]
         : []),
@@ -1072,14 +1084,23 @@ function offlineCleanupPreparationKey(options: {
   });
 }
 
+function nativeCleanupOwns(target: DesiredTarget | undefined, component: OwnedComponent): boolean {
+  return target?.ownedComponents.some((item) =>
+    'path' in component && 'path' in item ? component.path === item.path
+      : component.kind === 'shared-config' && item.kind === 'shared-config'
+        && JSON.stringify(component.locator) === JSON.stringify(item.locator)) === true;
+}
+
 function reviewCleanupPermissionRemovals(options: {
   evidence: readonly OfflineCleanupTargetEvidence[];
+  nativeTargets: OfflineNativeCleanupPreparation['targets'];
   cwd: string;
   env: NodeJS.ProcessEnv;
   invocationCwd: string;
 }) {
   const locators = options.evidence.flatMap((target) => target.plan.actions.flatMap(({ action, component }) =>
     action === 'removeOwnedOutput' && component?.kind === 'shared-config' && component.locator.kind === 'host-permissions'
+      && !nativeCleanupOwns(options.nativeTargets.get(offlineCleanupKey(target)), component)
       ? [component.locator] : []));
   return reviewPermissionRemovals({ cwd: options.cwd, env: options.env, invocationCwd: options.invocationCwd }, locators);
 }
@@ -1101,11 +1122,11 @@ async function prepareOfflineNativeCleanup(options: {
   ordinaryNativeRemoval?: RebuildCommandRuntime['ordinaryNativeRemoval'];
 }): Promise<OfflineNativeCleanupPreparation> {
   const removal = options.ordinaryNativeRemoval;
-  const activeRemovalSourceIdentity = removal
+  const activeRemovalSources = removal
     ? await verifyOrdinaryNativeRemovalCatalog({ removal, env: options.env, runtime: options.runtime })
     : undefined;
   const candidates = options.evidence.flatMap((target) => target.plan.actions.flatMap((action) =>
-    action.recoveryCandidate && needsFrozenNativeRemoval(action.recoveryCandidate) ? [action.recoveryCandidate] : []));
+    action.recoveryCandidate && needsFrozenNativeRemoval(action.recoveryCandidate, removal) ? [action.recoveryCandidate] : []));
   const context: RebuildExecutionContext = { ...options.runtime, env: options.env,
     confirmedCatalogRetirement: options.retirementNativePlatforms ? true : undefined,
     nativeCliRunner: options.runtime?.nativeCliRunner ?? getDefaultNativeCliRunner(),
@@ -1126,9 +1147,8 @@ async function prepareOfflineNativeCleanup(options: {
     const plugin = createSyntheticPlugin(evidence.pluginName, options.env);
     plugin.sourceId = evidence.sourceId; plugin.sourceIdentity = evidence.sourceIdentity; plugin.pluginId = evidence.pluginId;
     try {
-      const ordinaryRemove = removal && evidence.pluginId === removal.target.pluginId
-        && evidence.platform === removal.target.platform && evidence.scope === removal.target.scope
-        && evidence.sourceIdentity === activeRemovalSourceIdentity;
+      const ordinaryRemove = authorizedNativeRemoval(removal, evidence.pluginId, evidence.platform, evidence.scope)
+        && evidence.sourceIdentity === activeRemovalSources?.get(evidence.pluginId);
       const target = await integration.buildTarget({ sourceId: evidence.sourceId, sourceIdentity: evidence.sourceIdentity,
         pluginId: evidence.pluginId, plugin, platform: evidence.platform, scope: evidence.scope, cwd: options.cwd,
         // Select the adapter's remove operation only. The enclosing execution
@@ -1157,8 +1177,9 @@ async function prepareOfflineNativeCleanup(options: {
   // executed. Rebuilding the offline cleanup does not add a marketplace member.
   if (!migrating) await integration.sealMarketplaceGenerations([...targets.values()]);
   const invocationCwd = options.runtime?.invocationCwd ?? options.cwd;
-  const permissionRemovals = await reviewCleanupPermissionRemovals({ evidence: options.evidence, cwd: options.cwd, env: options.env, invocationCwd });
-  return { context, platformSession: context.platformRebuildSession!, integration, targets, warnings, deploymentExclusions, permissionRemovals, invocationCwd };
+  const permissionRemovals = await reviewCleanupPermissionRemovals({ evidence: options.evidence, nativeTargets: targets,
+    cwd: options.cwd, env: options.env, invocationCwd });
+  return { context, ordinaryNativeRemoval: removal, platformSession: context.platformRebuildSession!, integration, targets, warnings, deploymentExclusions, permissionRemovals, invocationCwd };
 }
 
 async function cleanupOfflineOwnedComponents(options: {
@@ -1286,11 +1307,6 @@ async function cleanupOfflineOwnedComponents(options: {
         ? await missingPermissionOwnershipWarning(cleanupContext, target.pluginId, target.scope, await scopedPermissionPath(cleanupContext, target.platform,
           target.scope === 'project' ? { kind: 'project', projectRoot: resolveRepoRootSync(options.cwd) } : { kind: 'user' }), target.platform)
         : undefined;
-      const nativeComponents = nativeTarget?.ownedComponents ?? [];
-      const nativeOwns = (component: OwnedComponent): boolean => nativeComponents.some((item) =>
-        'path' in component && 'path' in item ? component.path === item.path
-          : component.kind === 'shared-config' && item.kind === 'shared-config'
-            && JSON.stringify(component.locator) === JSON.stringify(item.locator));
       const activationAction = !nativeTarget && target.platform === 'codex'
         ? evidence?.plan.actions.find((action) =>
             action.action === 'removeNativeRegistration'
@@ -1327,7 +1343,7 @@ async function cleanupOfflineOwnedComponents(options: {
             allowedRoot: path.dirname(action.target), identity: parsed.identity };
         }
         if (!component) { preservedOutputs.push(action.target); continue; }
-        if (nativeTarget && nativeOwns(component)) continue;
+        if (nativeCleanupOwns(nativeTarget, component)) continue;
         if (component.identity.sourceId !== target.sourceId || component.identity.pluginId !== target.pluginId
           || component.identity.platform !== target.platform || component.identity.scope !== target.scope
           || component.identity.sourceIdentity !== target.sourceIdentity) {
@@ -1340,7 +1356,7 @@ async function cleanupOfflineOwnedComponents(options: {
         // Registered native payloads require their route's verified unregistration.
         // This offline path can revoke only independently owned files and directory-loaded packages.
         if (component.kind === 'owned-directory'
-          && ((action.recoveryCandidate && needsFrozenNativeRemoval(action.recoveryCandidate))
+          && ((action.recoveryCandidate && needsFrozenNativeRemoval(action.recoveryCandidate, options.nativePreparation?.ordinaryNativeRemoval))
             || ['codex', 'claude', 'copilot', 'pi'].includes(target.platform)
             || path.relative(path.join(resolveAwHome(options.env), 'platforms'), component.path).split(path.sep)[0] !== '..')) {
           preservedOutputs.push(component.path);
@@ -1434,58 +1450,59 @@ async function cleanupOfflineOwnedComponents(options: {
         target: desired,
         driver: integration.driver,
       });
-      if (target.platform === 'grok' && target.scope === 'project'
-        && result.status === 'succeeded' && !result.failures.length && !result.residual.length && !result.quarantined.length) {
-        const projectRoot = canonicalizePathThroughExistingAncestorSync(resolveRepoRootSync(options.cwd));
-        const pluginsRoot = canonicalizePathThroughExistingAncestorSync(path.join(projectRoot, '.grok', 'plugins'));
-        const removedGrokPackages = desired.ownedComponents.filter((component): component is Extract<OwnedComponent, { kind: 'owned-directory' }> =>
-          component.kind === 'owned-directory'
-          && result.removed.includes(component.path)
-          && path.dirname(canonicalizePathThroughExistingAncestorSync(component.path)) === pluginsRoot);
-        if (removedGrokPackages.length) {
-          const configPath = path.join(projectRoot, '.grok', 'config.toml');
-          await assertSafeFileMutationPath({ filePath: configPath, allowedRoot: projectRoot, label: 'Grok project deactivation' });
-          let currentRaw = await readHostConfigText(configPath);
-          if (currentRaw !== null) {
-            for (const component of removedGrokPackages) {
-              const previousRaw = currentRaw;
-              const updated = applyGrokProjectPluginActivation(previousRaw, component.identity.plugin, false);
-              if (!updated.changed) continue;
-              assertHostConfigSize(Buffer.byteLength(updated.content));
-              await atomicReplaceConfigFile({
-                filePath: configPath, allowedRoot: projectRoot, content: updated.content,
-                beforeRename: async () => { if (await readHostConfigText(configPath) !== previousRaw) throw new Error('operationReviewStale'); },
-              });
-              const sidecarUpdate = await refreshPermissionSidecarHostDigest(options.env, 'grok', configPath, previousRaw, updated.content);
-              if (options.preparedArtifactRenderResults) {
-                await recordPreparedGrokOfflineConfigWrite(
-                  options.preparedArtifactRenderResults,
-                  configPath, previousRaw, updated.content,
-                  sidecarUpdate.previousSidecarRaw, sidecarUpdate.currentSidecarRaw,
-                );
-              }
-              options.nativePreparation?.context.nativeObservationBatch?.invalidatePlatform('grok', 'inspect');
-              currentRaw = updated.content;
-            }
-          }
-        }
-      }
-      if (target.platform === 'grok' && options.preparedArtifactRenderResults
-        && result.status === 'succeeded' && !result.failures.length && !result.residual.length && !result.quarantined.length) {
-        const scopeRoot = target.scope === 'project'
-          ? canonicalizePathThroughExistingAncestorSync(resolveRepoRootSync(options.cwd))
-          : canonicalizePathThroughExistingAncestorSync(resolvePlatformConfigRoot('grok', cleanupContext));
-        const rulesRoot = canonicalizePathThroughExistingAncestorSync(
-          target.scope === 'project' ? path.join(scopeRoot, '.grok', 'rules') : path.join(scopeRoot, 'rules'),
-        );
+      if (target.platform === 'grok' && result.removed.length) {
+        cleanupMutation = 'confirmed';
+        const project = target.scope === 'project';
+        const rawRoot = project ? resolveRepoRootSync(options.cwd) : resolvePlatformConfigRoot('grok', cleanupContext);
+        const scopeRoot = canonicalizePathThroughExistingAncestorSync(rawRoot);
+        const grokRoot = project ? path.join(scopeRoot, '.grok') : scopeRoot;
+        const configPath = path.join(grokRoot, 'config.toml');
+        const sessions = options.preparedArtifactRenderResults;
+        const removal = { scope: target.scope, scopeRoot, pluginId: target.pluginId };
         for (const component of desired.ownedComponents) {
-          if (component.kind !== 'owned-text-file') continue;
-          const normalized = canonicalizePathThroughExistingAncestorSync(component.path);
-          if (path.dirname(normalized) !== rulesRoot) continue;
-          if (!result.removed.includes(component.path)) continue;
-          recordPreparedGrokOfflineRuleRemoval(options.preparedArtifactRenderResults, {
-            scope: target.scope, scopeRoot, pluginId: target.pluginId, rulePath: normalized,
-          });
+          if (!('path' in component) || !result.removed.includes(component.path)) continue;
+          const removedPath = canonicalizePathThroughExistingAncestorSync(component.path);
+          if (component.kind === 'owned-text-file' && path.dirname(removedPath) === path.join(grokRoot, 'rules') && sessions) {
+            recordPreparedGrokOfflineRuleRemoval(sessions, { ...removal, rulePath: removedPath });
+          }
+          if (component.kind !== 'owned-directory' || path.dirname(removedPath) !== path.join(grokRoot, 'plugins')) continue;
+          const packageName = component.identity.plugin;
+          if (sessions) recordPreparedGrokOfflinePackageRemoval(sessions, { ...removal, packageName, packageRoot: removedPath });
+          options.nativePreparation?.context.nativeObservationBatch?.invalidatePlatform('grok', 'inspect');
+          // Cleanup retains its deletion receipt even if the host cannot be edited.
+          try {
+            await assertSafeFileMutationPath({ filePath: path.join(rawRoot, ...(project ? ['.grok'] : []), 'config.toml'),
+              allowedRoot: rawRoot, label: 'Grok deactivation' });
+            const previousRaw = await readHostConfigText(configPath);
+            if (previousRaw === null) continue;
+            const updated = applyGrokPluginActivation(previousRaw, packageName, false);
+            if (!updated.changed) continue;
+            assertHostConfigSize(Buffer.byteLength(updated.content));
+            await atomicReplaceConfigFile({
+              filePath: configPath, allowedRoot: scopeRoot, content: updated.content,
+              beforeRename: async () => {
+                if (await readHostConfigText(configPath) !== previousRaw) throw new Error('operationPlanStale');
+              },
+            });
+            const sidecarUpdate = await refreshPermissionSidecarHostDigest(options.env, 'grok', configPath, previousRaw, updated.content);
+            advanced.set(configPath, permissionFileFingerprint(updated.content, sidecarUpdate.currentSidecarRaw));
+            if (sessions) await recordPreparedGrokOfflineConfigWrite(sessions, configPath, previousRaw, updated.content,
+              sidecarUpdate.previousSidecarRaw, sidecarUpdate.currentSidecarRaw);
+          } catch (error) {
+            const code = error instanceof Error && 'code' in error && error.code === 'configurationActivationConflict'
+              ? 'configurationActivationConflict' : error instanceof Error && error.message === 'operationPlanStale'
+                ? 'operationPlanStale' : error instanceof Error && 'reasonCode' in error ? 'hostConfigInvalid'
+                  : readSafeOperationError(error)?.code ?? 'nativeConfigurationUnreadable';
+            const message = 'The owned Grok directory was removed, but AW could not finish updating config.toml. '
+              + 'Cleanup can no longer verify ownership without the directory. '
+              + `Repair config.toml and manually remove any remaining "${packageName}" entries from [plugins].`;
+            const failure = { phase: 'cleanup.owned' as const, message: code + ': ' + message };
+            result = { ...result, status: 'failed', error: failure, failures: [...result.failures, failure],
+              residual: [...result.residual, configPath], cleanupNotices: [...result.cleanupNotices ?? [], {
+                code, message, severity: 'error', subject: { pluginId: target.pluginId, target: 'grok', scope: target.scope },
+                detail: { reasonCode: 'grokOfflineDeactivationResidual', path: configPath },
+              }] };
+          }
         }
       }
       if (nativeResult) {
@@ -1609,7 +1626,7 @@ async function previewOfflineOwnedComponents(options: {
   preview.warnings.push(...cleanupMarketplaceIdentityWarnings(options.targets));
   if (options.evidence) {
     preview.offlineCleanupPlans = options.evidence;
-    preview.operationPlan = createOfflineCleanupOperationPlan(options.evidence);
+    preview.operationPlan = createOfflineCleanupOperationPlan(options.evidence, undefined, [], [], options.nativePreparation);
   }
   const blockedTargets = [...(options.nativePreparation?.targets.values() ?? [])].flatMap((target) => {
     const receipts = target.platformDeployment?.blockedReceipts ?? [];
@@ -1645,7 +1662,7 @@ function createOfflineCleanupOperationPlan(
 ): OperationPlan {
   const reviewedActions = (target: OfflineCleanupTargetEvidence) => target.plan.actions.filter((action) => {
     const prepared = nativePreparation?.targets.get(offlineCleanupKey(target));
-    if (!prepared) return !action.recoveryCandidate || !needsFrozenNativeRemoval(action.recoveryCandidate);
+    if (!prepared) return !action.recoveryCandidate || !needsFrozenNativeRemoval(action.recoveryCandidate, nativePreparation?.ordinaryNativeRemoval);
     if (action.action === 'removeNativeRegistration') return false;
     const component = action.component;
     if (!component || !('path' in component) || !prepared.ownedComponents.some((item) => 'path' in item && item.path === component.path)) return true;
@@ -1667,7 +1684,8 @@ function createOfflineCleanupOperationPlan(
               ? path.dirname(action.target) : action.target,
             ownerFingerprint: target.targetFingerprint,
             ...(action.component?.kind === 'shared-config' && action.component.locator.kind === 'host-permissions'
-              ? { permissionRemoval: nativePreparation?.permissionRemovals.get(action.component.locator.ownerKey) } : {}),
+              && nativePreparation?.permissionRemovals.has(action.component.locator.ownerKey)
+              ? { permissionRemoval: nativePreparation.permissionRemovals.get(action.component.locator.ownerKey) } : {}),
           }]
         : action.activationScope === target.scope
           ? [{
@@ -3018,7 +3036,7 @@ async function runRebuildCommandInSession(
         });
       }
       const candidates = evidence.flatMap((target) => target.plan.actions.flatMap((action) =>
-        action.recoveryCandidate && needsFrozenNativeRemoval(action.recoveryCandidate) ? [action.recoveryCandidate] : []));
+        action.recoveryCandidate && needsFrozenNativeRemoval(action.recoveryCandidate, options.runtime?.ordinaryNativeRemoval) ? [action.recoveryCandidate] : []));
       const context: RebuildExecutionContext = {
         ...consumedCleanup.nativePreparation.context,
         ...options.runtime,
@@ -3037,7 +3055,7 @@ async function runRebuildCommandInSession(
       });
       const invocationCwd = options.runtime?.invocationCwd ?? options.commandOptions.cwd;
       const permissionRemovals = await reviewCleanupPermissionRemovals({
-        evidence, cwd: options.commandOptions.cwd, env: runtimeEnv, invocationCwd,
+        evidence, nativeTargets: consumedCleanup.nativePreparation.targets, cwd: options.commandOptions.cwd, env: runtimeEnv, invocationCwd,
       });
       nativePreparation = { ...consumedCleanup.nativePreparation, context, integration, permissionRemovals, invocationCwd };
     } else {
@@ -3061,14 +3079,9 @@ async function runRebuildCommandInSession(
         const fullNativeCoverage = evidence.every((targetEvidence) => {
           const nativeTarget = nativePreparation.targets.get(offlineCleanupKey(targetEvidence));
           if (!nativeTarget?.platformDeployment) return false;
-          const owned = nativeTarget.ownedComponents;
           return targetEvidence.plan.actions.every((action) => {
             if (action.action === 'removeNativeRegistration') return true;
-            const component = action.component;
-            if (!component) return false;
-            return owned.some((item) => 'path' in component && 'path' in item ? component.path === item.path
-              : component.kind === 'shared-config' && item.kind === 'shared-config'
-                && JSON.stringify(component.locator) === JSON.stringify(item.locator));
+            return !!action.component && nativeCleanupOwns(nativeTarget, action.component);
           });
         });
         LockedPreparedExecution.retainCleanupGroup(options.runtime.nativeObservationBatch, operationPlan, {
@@ -3969,7 +3982,9 @@ async function runRebuildCommandInSession(
 
           if (dependencyEnabled && hasForeignCollision) {
             action = 'block';
-            errorCode = invalidExclusive.length ? 'exclusiveOwnerEvidenceInvalid' : 'artifactCollision';
+            errorCode = invalidExclusive.length ? 'exclusiveOwnerEvidenceInvalid'
+              : platform === 'grok' && collisions.some(({ component }) => component.kind === 'owned-directory')
+                ? 'deploymentOwnershipConflict' : 'artifactCollision';
             const candidate = invalidExclusive.length === 1 && invalidExclusive[0]?.collision?.invalidOwnerRecord && collisions.length === 1
               ? invalidExclusive[0]!.component : undefined;
             if (candidate && 'path' in candidate) {

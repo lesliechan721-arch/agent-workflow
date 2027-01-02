@@ -593,7 +593,6 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
     case 'pi-package':
       await inspectPiDeployment(ctx, binding, layout, result);
       break;
-    case 'grok-cli':
     case 'grok-directory':
       await inspectGrokDeployment(ctx, binding, layout, result);
       break;

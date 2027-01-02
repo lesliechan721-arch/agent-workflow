@@ -390,7 +390,7 @@ export async function renderPackage(ctx, revision) {
     : platform === 'antigravity' ? revision === 1 ? '1.0.1' : '1.0.2' : `1.0.${revision}`;
   const binding = { id: 'qualification', platform,
     plugin: { sourceId: 'qualification', sourceIdentity: `sha256:${'a'.repeat(64)}`, pluginId: `qualification/${ctx.pluginName}`, version: packageVersion },
-    scope, route: { codex: 'codex-marketplace', claude: 'claude-marketplace', pi: 'pi-package', copilot: 'copilot-marketplace', opencode: 'opencode-directory', antigravity: ctx.scope === 'user' ? 'antigravity-cli' : 'antigravity-directory', grok: ctx.scope === 'user' ? 'grok-cli' : 'grok-directory' }[platform],
+    scope, route: { codex: 'codex-marketplace', claude: 'claude-marketplace', pi: 'pi-package', copilot: 'copilot-marketplace', opencode: 'opencode-directory', antigravity: ctx.scope === 'user' ? 'antigravity-cli' : 'antigravity-directory', grok: 'grok-directory' }[platform],
     consumers: [], physicalKey: 'qualification', activationKey: 'qualification', renderUnitIds: ['qualification'],
   };
   if (platform === 'antigravity') {

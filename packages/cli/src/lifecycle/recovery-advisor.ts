@@ -28,8 +28,6 @@ export function safeRecoveryDetail(detail: Diagnostic['detail']): Diagnostic['de
   };
 }
 
-export type DeploymentRecoveryContext = { receipt: RecoveryReceipt; target: RecoveryTarget };
-
 function matchesRecoveryPosition(subject: Diagnostic['subject'], target: Pick<RecoveryTarget, 'pluginId' | 'scope' | 'agent'>): boolean {
   return subject?.pluginId === target.pluginId && subject.target === target.agent && subject.scope === target.scope;
 }
@@ -40,31 +38,6 @@ function retryCommand(root: RecoveryRetryDisposition): string[] {
 
 function exactProjectRetry(root: RecoveryRetryDisposition): string {
   return `Inspect the Project location for ${root.pluginId} on ${root.agent} with aw plugin status --context project before deciding whether to run a project-context sync.`;
-}
-
-/** Native permissions belong to the physical provider. Only pending declared roots can authorize an AW retry. */
-export function nativeSourceRecovery(diagnostic: Diagnostic, diagnostics: readonly Diagnostic[], context?: DeploymentRecoveryContext) {
-  const { subject, detail } = diagnostic;
-  if (subject?.field !== 'nativeSource' || !detail) return;
-  if (subject.target !== 'grok' || diagnostic.code !== 'grokNativeInstallRecovery') return;
-  if (context && (context.receipt.unconfirmedSavedState || isRecoveryReviewStaleBeforeExecution(context.receipt)
-    || !matchesRecoveryPosition(subject, context.target)
-    || !context.receipt.remainingTargets.some((target) => matchesRecoveryPosition(subject, target)))) return;
-  const roots = context ? recoveryRetryDispositions(context.receipt, [context.target]) : [];
-  const location = (field: string): Diagnostic['detail'] => diagnostics.find((entry) => entry.subject?.field === field
-    && entry.subject.target === subject.target && entry.subject.pluginId === subject.pluginId && entry.subject.scope === subject.scope)?.detail;
-  const workspace = location('workspace')?.path;
-  const configRoot = location('nativeConfigRoot')?.path;
-  const source = detail.path;
-  const clientContext = `With the same Grok client and configuration root${configRoot ? ` ${JSON.stringify(configRoot)}` : ''}${workspace ? ` in workspace ${JSON.stringify(workspace)}` : ''}`;
-  const nativeStep = `${clientContext}, ${source
-    ? `check the current registration. If it is absent and you approve this source, run Grok with arguments ${JSON.stringify(['plugin', 'install', source, '--trust'])}. This grants Grok trust for the source. Keep any existing foreign or unverified registration and inspect it in Grok before retrying.`
-    : 'identify the exact retained AW source and check its registration in a fresh Review before making changes.'}`;
-  const retries = roots.map((root) => root.kind === 'exact-project' ? exactProjectRetry(root)
-    : `Then run ${retryCommand(root).join(' ')}.`);
-  const message = [nativeStep, 'Continue after verifying the native registration.',
-    ...(retries.length ? retries : ['Recheck the original location in AW before retrying.'])].join(' ');
-  return { message, roots };
 }
 
 /** Keep exact cleanup recovery locations attached to their actual target. */
@@ -85,6 +58,8 @@ function cleanupRecoveryActions(receipt: RecoveryReceipt): RecoveryCandidate[] {
         if (!Array.isArray(locations)) continue;
         for (const location of locations) {
           if (typeof location !== 'string' || !location) continue;
+          if (kind === 'residual' && target.blockers.some(({ detail }) =>
+            detail?.reasonCode === 'grokOfflineDeactivationResidual' && detail.path === location)) continue;
           const key = `${target.pluginId}\0${target.agent}\0${target.scope}\0${kind}\0${location}`;
           actions.set(key, { kind: 'manual', reasonCode: 'cleanupRecoveryLocation', subject: subjectFor(target), message: kind === 'quarantined'
             ? `${target.pluginId} (${target.agent}/${target.scope}): Inspect quarantined output at ${JSON.stringify(location)}. Restore any needed files manually before retrying; they were not restored.`
@@ -176,11 +151,8 @@ function configCandidates(issue: RecoveryIssue): RecoveryCandidate[] {
 function inventoryCandidate(issue: RecoveryIssue, issues: readonly RecoveryIssue[]): RecoveryCandidate | undefined {
   const { code, subject } = issue;
   const detail = safeRecoveryDetail(issue.detail);
-  if (!detail || ['workspace', 'nativeConfigRoot'].includes(subject?.field ?? '')) return;
+  if (!detail) return;
   const identity = issueLabel(subject);
-  const toDiagnostic = (value: RecoveryIssue): Diagnostic => ({ ...value, severity: 'error', message: '', detail: safeRecoveryDetail(value.detail) });
-  const native = subject?.field === 'nativeSource' && nativeSourceRecovery(toDiagnostic(issue), issues.map(toDiagnostic));
-  if (native) return manual(`${identity}: ${native.message}`, code, subject);
   if (code === 'nativeStateUnreadable' || detail.reasonCode.startsWith('config') || detail.reasonCode === 'permissionOwnershipRead') {
     const action = manual(`${identity}: Back up ${detail.path ? JSON.stringify(detail.path) : 'the affected configuration'} and inspect its format and permissions (${detail.reasonCode}). Repair only the invalid entries after review. Retain unrelated configuration, then run status for the same context and target.`, code, subject);
     return detail.reasonCode === 'permissionOwnershipRead' && detail.path
@@ -246,6 +218,27 @@ function isSourceRefreshFailed(issue: RecoveryIssue): boolean {
 
 function recoveryCandidates(issue: RecoveryIssue, issues: readonly RecoveryIssue[]): RecoveryCandidate[] {
   const { code, subject } = issue;
+  if (issue.detail?.reasonCode === 'grokOfflineDeactivationResidual') {
+    const configPath = safeRecoveryDetail(issue.detail)?.path;
+    const location = configPath ? ` (${configPath})` : '';
+    const manualAction = manual(
+      `${issueLabel(subject)}: The owned Grok directory was already removed, so retrying cleanup cannot verify ownership or edit [plugins]. Repair Grok config.toml${location} and manually remove any remaining entries for this plugin from [plugins].`,
+      'grokOfflineDeactivationResidual',
+      subject,
+    );
+    if (code === 'hostConfigInvalid') {
+      const { target, scope } = subject ?? {};
+      if (configPath && target && isPlatformTarget(target) && scope && isRecoverableHostConfigSlot(target, scope)) {
+        return [
+          { ...command(['aw', 'target', 'recover-config', target, '--scope', scope, '--apply'],
+            'Back up and reset the corrupted Grok config.toml, then rebuild active AW entries. Custom settings remain in the backup.', code, true, { target, scope }),
+            canonicalKey: 'command:' + JSON.stringify([code, target, scope, configPath]) },
+          manualAction,
+        ];
+      }
+    }
+    return [manualAction];
+  }
   if (code === 'hostConfigInvalid') {
     const { target, scope } = subject ?? {};
     const detail = safeRecoveryDetail(issue.detail);
@@ -299,14 +292,10 @@ function recoveryCandidates(issue: RecoveryIssue, issues: readonly RecoveryIssue
     if (code === 'grokProjectAuthorizationDenied') {
       return [manual(`${id}: Open this project in Grok and review its authorization. Grant trust only if you trust this workspace. Verify that Grok reports it as trusted, then recheck the same context in AW.`, code, subject)];
     }
-    const described = issues.some((entry) => entry.code === 'grokNativeInstallRecovery' && entry.subject?.field === 'nativeSource'
-      && (!subject?.pluginId || entry.subject.pluginId === subject.pluginId)
-      && (!subject?.target || entry.subject.target === subject.target)
-      && (!subject?.scope || entry.subject.scope === subject.scope));
-    return described ? [] : [manual(`${id}: Open the host and verify trust for this exact workspace or retained plugin source. Approve it only if you trust it, then verify the host reports it as trusted before retrying.`, code, subject)];
+    return [manual(`${id}: Open the host and verify trust for this exact workspace. Approve it only if you trust it, then verify the host reports it as trusted before retrying.`, code, subject)];
   }
   if (code === 'configurationActivationConflict') {
-    return [manual(`${id}: Review the host project configuration and remove the disabled entry for this plugin if you want AW to enable it, then retry syncing.`, code, subject)];
+    return [manual(`${id}: Resolve the conflicting enabled and disabled entries for this plugin in the selected Grok config.toml, then retry.`, code, subject)];
   }
   if (ownershipConflict.has(code)) {
     const action = manual(`${id}: Inspect the conflicting output in the host. If it is yours and should no longer be loaded, back it up and move it out of the scan location. Keep shared or foreign output until its owner confirms how to resolve the conflict. Recheck this location before syncing.`, code, subject);
@@ -793,16 +782,12 @@ function receiptRoots(receipt: RecoveryReceipt, diagnostics: readonly RecoveryIs
     const sourceId = position.pluginId.split('/', 1)[0];
     const sourceCauses = diagnostics.filter((entry) => entry.subject?.sourceId === sourceId && isSourceRefreshFailed(entry));
     const processCleanup = diagnostics.filter((entry) => entry.code === 'processCleanupUnconfirmed');
-    // The execution stage can establish an exact trust step even when the final status remains unconfirmed.
-    const exactNativeTrustStep = causes.some((issue) => issue.code === 'grokNativeInstallRecovery'
-      && issue.subject?.target === 'grok' && issue.subject.field === 'nativeSource'
-      && issuePosition(issue) && safeRecoveryDetail(issue.detail)?.path);
     // After a stale execution review, a fresh sync can prepare proven missing
     // output. Uncertainty about its preparation alone adds no prerequisite.
     const staleWithMissingOutput = causes.some(({ code }) => code === 'operationReviewStale')
       && (status?.own?.alignment.outputHealth === 'missing' || status?.dependencies.some((entry) =>
         entry.kind === 'bound' && entry.assessment.alignment.outputHealth === 'missing'));
-    const statusCauses = status ? rootCauses(status, receipt.finalGraph, !exactNativeTrustStep && !staleWithMissingOutput) : [];
+    const statusCauses = status ? rootCauses(status, receipt.finalGraph, !staleWithMissingOutput) : [];
     return { position, causes: [...processCleanup, ...sourceCauses, ...statusCauses, ...causes],
       ...(receipt.rebuildsRequestedRoots ? { mode: 'rebuild' as const } : {}) };
   });

@@ -620,7 +620,7 @@ export async function offlinePermissionComponents(
     if (!identity.pluginId || !identity.sourceId || !identity.sourceIdentity) continue;
     const binding: DeploymentBinding = { plugin: { pluginId: identity.pluginId, sourceId: identity.sourceId, sourceIdentity: identity.sourceIdentity,
       version: '0.0.0' }, platform, route: platform === 'opencode' ? 'opencode-directory'
-        : platform === 'grok' ? projectRoot ? 'grok-directory' : 'grok-cli' : 'antigravity-cli', scope,
+        : platform === 'grok' ? 'grok-directory' : 'antigravity-cli', scope,
       consumers: [{ id: 'offline', product: 'cli', version: null, availability: 'missing', reasonCodes: ['client-missing'],
         entry: { kind: 'directory', configRoot: hostConfigRoot } }], physicalKey: '', id: '', activationKey: '', renderUnitIds: [] };
     const component = permissionComponent(binding, settingsPath, await getInvocationPolicyPhysicalKey(ctx, binding));
