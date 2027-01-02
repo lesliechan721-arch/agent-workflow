@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { assertPublicTarget, assertStatusCounts, readPiPublicInventory, readPublicNativeState, readPublicRemovedNativeScope, writeGrokFixtureFolderDecisions } from './native-platform-public-state.mjs';
+import { assertPublicTarget, assertStatusCounts, readPiPublicInventory, readPublicNativeState, readPublicRemovedNativeScope } from './native-platform-public-state.mjs';
 import { fixedClientVersion, sha256 } from './native-platform-runtime.mjs';
 
 async function codexList(ctx, cwd, { entry, name = ctx.pluginName } = {}) {
@@ -263,42 +263,31 @@ async function qualifySharedProvider(ctx, pluginId, disableProjectProvider, rest
 }
 
 async function qualifyGrokForeignReplacement(ctx, pluginId) {
-  const originalSource = ctx.grokPublicSource;
-  const clone = path.join(ctx.root, 'grok-foreign-source');
+  const { SKILL_OWNER_MARKER } = await import('../../packages/cli/dist/src/utils/ownership.js');
+  const packageDir = ctx.grokPublicSource;
+  const markerPath = path.join(packageDir, SKILL_OWNER_MARKER);
+  const originalMarker = await fs.readFile(markerPath);
   const inventory = async () => {
-    const result = JSON.parse((await ctx.command(['plugin', 'list', '--json'], ctx.neutral)).stdout);
-    const matches = result.filter(item => item.name === ctx.pluginName);
+    const result = JSON.parse((await ctx.command(['inspect', '--json'], ctx.neutral)).stdout);
+    const matches = result.plugins.filter(item => item.name === ctx.pluginName && item.scope === 'user');
     assert.equal(matches.length, 1);
-    assert.equal(matches[0].status, 'installed');
+    assert.equal(path.relative(packageDir, matches[0].path), '');
     return matches[0];
   };
-  const initial = await inventory();
-  assert.equal(path.relative(initial.source, originalSource), '');
-  const workspace = await fs.realpath(path.join(ctx.env.AW_HOME, 'runtime', 'user'));
-  await writeGrokFixtureFolderDecisions(ctx.env, [[workspace, true]]);
-  const initialAuthorization = JSON.parse((await ctx.command(['inspect', '--json'], workspace)).stdout);
-  assert.equal(path.relative(workspace, initialAuthorization.cwd), '');
-  assert.equal(initialAuthorization.projectRoot, null);
-  assert.equal(initialAuthorization.projectTrusted, true, 'The User refresh fixture must have actual Grok authorization.');
-  await fs.mkdir(clone);
-  for (const directory of ['.grok-plugin', 'skills']) {
-    await fs.cp(path.join(originalSource, directory), path.join(clone, directory), { recursive: true });
-  }
-  const uninstall = () => ctx.command(['plugin', 'uninstall', ctx.pluginName, '--confirm'], ctx.neutral);
-  const install = (source) => ctx.command(['plugin', 'install', source, '--trust'], ctx.neutral);
-  await uninstall();
-  await install(clone);
+  await inventory();
+  await fs.rm(markerPath);
   try {
     const before = await inventory();
-    assert.equal(path.relative(before.source, clone), '');
     const target = await ctx.aw(['plugin', 'sync', pluginId, '--context', 'user', '--target', 'grok', '--yes'], ctx.neutral,
       { expectedExitCode: 3, expectedStatus: 'blocked' });
     const safety = target.data.nodeResults.find(item => item.pluginId === pluginId && item.target === 'grok' && item.scope === 'user');
-    assert(safety?.blockerCodes.some(code => ['deploymentOwnershipUnconfirmed', 'nativeIdentityUnconfirmed'].includes(code)),
-      'Grok refresh must refuse the registered plugin from another source.');
-    assert.deepEqual(await inventory(), before, 'The refused refresh must preserve the registered external source.');
-    return { projectTrusted: true, registeredSource: before.source, blocked: safety.blockerCodes };
-  } finally { await uninstall(); await install(originalSource); }
+    assert(safety?.blockerCodes.some(code => ['deploymentOwnershipConflict', 'deploymentOwnershipUnconfirmed', 'nativeIdentityUnconfirmed'].includes(code)),
+      'Grok sync must refuse replacing a user directory package without AW ownership.');
+    assert.deepEqual(await inventory(), before, 'The refused sync must preserve the foreign user directory.');
+    return { directory: before.path, blocked: safety.blockerCodes };
+  } finally {
+    await fs.writeFile(markerPath, originalMarker);
+  }
 }
 
 export async function qualifyPublicPlatformCases(ctx, { pluginId, ready, status }) {

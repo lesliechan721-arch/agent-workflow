@@ -1,4 +1,4 @@
-import { applyGrokProjectPluginActivation, applyGrokTrustedFolder } from '../../src/platforms/grok-permission-document.js';
+import { applyGrokPluginActivation, applyGrokTrustedFolder } from '../../src/platforms/grok-permission-document.js';
 import { grantHostProjectTrust, inspectHostProjectTrust } from '../../src/platforms/host-trust.js';
 import { assertGrokPermissionPath, grokProjectPermissionsAuthorized, inspectGrokPermissionConfig, parseGrokPermissionDocument } from '../../src/platforms/grok-permission-config.js';
 import { readPermissionSidecar, refreshPermissionSidecarHostDigest, type PermissionClaim } from '../../src/platforms/permission-sidecar.js';
@@ -25,7 +25,7 @@ const native = (action: PermissionClaim['effect'], pattern: string) => ({ action
 const nativeRules = (content: string) => getStaticTOMLValue(parseTOML(content)).permission;
 
 function grokBinding(host: string, name: string, scope: DeploymentBinding['scope'] = { kind: 'user' }): DeploymentBinding {
-  return { id: name, platform: 'grok', route: scope.kind === 'user' ? 'grok-cli' : 'grok-directory', scope,
+  return { id: name, platform: 'grok', route: 'grok-directory', scope,
     plugin: { pluginId: `catalog/${name}`, sourceId: 'catalog', sourceIdentity: 'sha256:' + 'a'.repeat(64), version: '1.0.0' },
     consumers: [{ id: 'cli', product: 'cli', version: '1.0.77', availability: 'available', reasonCodes: [],
       entry: { kind: 'cli', executable: process.execPath, configRoot: host } }], physicalKey: '', activationKey: '', renderUnitIds: [] };
@@ -455,21 +455,21 @@ it.each([
 ] as const)('moves only the selected Grok plugin and retains all comments in %j', (raw, foreign, retained) => {
   const source = raw + '[unrelated]\nx = 1 # preserved\n';
   const read = (content: string) => getStaticTOMLValue(parseTOML(content)).plugins;
-  const activated = applyGrokProjectPluginActivation(source, 'aw', true);
+  const activated = applyGrokPluginActivation(source, 'aw', true);
   expect(activated.changed).toBe(true);
   expect(read(activated.content)).toEqual({ ...retained, enabled: [...foreign, 'aw'] });
-  expect(applyGrokProjectPluginActivation(activated.content, 'aw', true)).toEqual({ ...activated, changed: false });
-  const removed = applyGrokProjectPluginActivation(activated.content, 'aw', false);
+  expect(applyGrokPluginActivation(activated.content, 'aw', true)).toEqual({ ...activated, changed: false });
+  const removed = applyGrokPluginActivation(activated.content, 'aw', false);
   expect(read(removed.content)).toEqual({ ...retained, enabled: foreign });
   expect(removed.content).toContain('[unrelated]\nx = 1 # preserved\n');
   expect(removed.content.match(/#.*/gu)).toEqual(source.match(/#.*/gu));
-  expect(applyGrokProjectPluginActivation(source, 'aw', false)).toEqual({ content: source, changed: false });
+  expect(applyGrokPluginActivation(source, 'aw', false)).toEqual({ content: source, changed: false });
 });
 
 it.each([true, false])('rejects ambiguous Grok activation before changing enabled=%s', (enabled) => {
-  expect(() => applyGrokProjectPluginActivation('[plugins]\nenabled=["aw"]\ndisabled=["aw"]', 'aw', enabled))
+  expect(() => applyGrokPluginActivation('[plugins]\nenabled=["aw"]\ndisabled=["aw"]', 'aw', enabled))
     .toThrow(expect.objectContaining({ code: 'configurationActivationConflict', mutation: 'none' }));
-  expect(() => applyGrokProjectPluginActivation('[plugins]\ndisabled = [1]', 'aw', enabled)).toThrow();
+  expect(() => applyGrokPluginActivation('[plugins]\ndisabled = [1]', 'aw', enabled)).toThrow();
 });
 
 it.each(['absent-config', 'manual-rules', 'decided-at-drift', 'explicit-denial', 'malformed-existing'] as const)(

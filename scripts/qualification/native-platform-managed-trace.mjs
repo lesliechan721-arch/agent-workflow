@@ -40,8 +40,7 @@ function nativeComponentCategory(client, args, mode) {
   if (matchesArgs(args, ['--version'])) return `${client}-version`;
   if (client === 'grok') {
     if (matchesArgs(args, ['--help'])) return 'grok-help';
-    if (matchesArgs(args, ['plugin', '--help'])) return 'grok-plugin-help';
-    if (matchesArgs(args, ['plugin', 'list', '--help'])) return 'grok-plugin-list-help';
+    if (matchesArgs(args, ['inspect', '--help'])) return 'grok-inspect-help';
   } else {
     if (matchesArgs(args, ['plugin', 'marketplace', 'list', '--json'])) return 'claude-marketplace-list';
     if (matchesArgs(args, ['plugin', 'list', '--json'])) return 'claude-plugin-list';

@@ -15,7 +15,7 @@ import { NativeCliError, type NativeCliRunner } from '../../src/utils/native-cli
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { createCodexNativeTestRuntime, createNativeDependencyCatalog } from '../helpers/write-command-fixture.js';
 import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
-import { installNativeTestDiscovery, isolateCodexAppDiscoveryQueries } from '../helpers/native-execution-fixture.js';
+import { grokDirectoryRunner, installNativeTestDiscovery, isolateCodexAppDiscoveryQueries } from '../helpers/native-execution-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
 
@@ -1063,38 +1063,13 @@ it('invalidates Grok status inventory reuse when Generic mutates in the same bat
   installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
   const grokHost = resolvePlatformConfigRoot('grok', { cwd, env });
 
-  const registered = new Map<string, { name: string; path: string; source: string }>();
   let inFinalStatus = false;
-  let finalGrokInspectOrListCalls = 0;
+  let finalGrokInspectCalls = 0;
   const reusedPlatforms: string[] = [];
-  const grokRunner: NativeCliRunner = async ({ args }) => {
-    const plugins = [...registered.values()];
-    if (args.includes('--version')) return { exitCode: 0, stdout: 'grok 1.0.77', stderr: '' };
-    if (args[0] === 'plugin' && args[1] === 'list') {
-      if (inFinalStatus) finalGrokInspectOrListCalls += 1;
-      return { exitCode: 0, stdout: JSON.stringify(plugins.map((plugin) =>
-        ({ ...plugin, repo_key: `team-${plugin.name}`, version: '1.0.0', status: 'installed' }))), stderr: '' };
-    }
-    if (args[0] === 'plugin' && args[1] === 'install') {
-      const sourcePath = args[2]!;
-      const manifest = await fs.readJson(path.join(sourcePath, '.grok-plugin', 'plugin.json')) as { name: string };
-      const grokInstalled = path.join(grokHost, 'installed-plugins', `team-${manifest.name}`);
-      await fs.copy(sourcePath, grokInstalled);
-      registered.set(manifest.name, { name: manifest.name, path: grokInstalled, source: sourcePath });
-      return { exitCode: 0, stdout: '', stderr: '' };
-    }
-    if (args[0] === 'plugin' && args[1] === 'enable') return { exitCode: 0, stdout: '', stderr: '' };
-    if (args[0] === 'inspect') {
-      if (inFinalStatus) finalGrokInspectOrListCalls += 1;
-      return { exitCode: 0, stdout: JSON.stringify({
-        grokVersion: '1.0.77',
-        projectRoot: null,
-        projectTrusted: true,
-        plugins: plugins.map(({ name, path: installed }) => ({ name, path: installed, scope: 'user', enabled: true })),
-        skills: [], agents: [], mcpServers: [],
-      }), stderr: '' };
-    }
-    throw new Error(`Unexpected Grok args: ${JSON.stringify(args)}`);
+  const inspect = grokDirectoryRunner(grokHost, cwd);
+  const grokRunner: NativeCliRunner = async (invocation) => {
+    if (inFinalStatus && invocation.args[0] === 'inspect') finalGrokInspectCalls += 1;
+    return inspect(invocation);
   };
 
   // Install Grok only first so Grok is healthy & unchanged.
@@ -1122,7 +1097,7 @@ it('invalidates Grok status inventory reuse when Generic mutates in the same bat
   });
   expect(syncRes.exitCode, syncRes.stdout).toBe(0);
   expect(reusedPlatforms).not.toContain('grok');
-  expect(finalGrokInspectOrListCalls).toBeGreaterThan(0);
+  expect(finalGrokInspectCalls).toBeGreaterThan(0);
 }, 30_000);
 
 // Test Value Gate (R2-1): when client discovery succeeds with a non-advisory

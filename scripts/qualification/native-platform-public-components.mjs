@@ -184,7 +184,7 @@ const componentTraceCategories = {
   'copilot-component-remove': ['copilot-plugin-list', 'copilot-marketplace-list', 'copilot-plugin-uninstall'],
   'copilot-component-install': ['copilot-plugin-list', 'copilot-marketplace-list', 'copilot-plugin-install'],
   'codex-component-install': ['codex-version', 'codex-plugin-list', 'codex-marketplace-list', 'windows-system-powershell'],
-  'grok-component-discovery': ['grok-version', 'grok-help', 'grok-plugin-help', 'grok-plugin-list-help'],
+  'grok-component-discovery': ['grok-version', 'grok-help', 'grok-inspect-help'],
   'claude-component-remove': ['claude-version', 'claude-plugin-list', 'claude-marketplace-list', 'claude-plugin-disable', 'claude-plugin-uninstall'],
 };
 
@@ -286,29 +286,6 @@ function componentProcessEvidence(error, response) {
     ...(confirmations ? { markerIdentityConfirmations: { ...observationFields(confirmations, 'source omitted'),
       records: rows(confirmations.records, 8).map(row => observationFields(row, 'rootPid pid startTime phase queryStartedAt queryCompletedAt deadline result')) } } : {}),
   };
-}
-
-// Recover only the trust requests actually observed in this isolated Catalog.
-export function grokTrustTargets(value, dependencies, alreadyAuthorized) {
-  const blocked = value.data.nodeResults.filter(target => target.blockerCodes.length);
-  const trustReasons = ['nativeTrustRequired', 'dependencyInstallFailed'];
-  if (!blocked.length || blocked.some(target => target.target !== 'grok' || target.scope !== 'user' ||
-      target.blockerCodes.some(code => !trustReasons.includes(code)) ||
-      target.blockerCodes.length > 1 && !(target.execution === 'not-run' && target.blockerCodes.includes('dependencyInstallFailed'))) ||
-      value.diagnostics.some(item => item.severity === 'error' && !trustReasons.includes(item.code))) return [];
-  const direct = blocked.filter(target => target.blockerCodes.length === 1 && target.blockerCodes[0] === 'nativeTrustRequired'
-    && target.execution !== 'not-run');
-  if (!direct.length || direct.some(target => !dependencies.has(target.pluginId) || alreadyAuthorized.has(target.pluginId))) return [];
-  const blockedIds = new Set(blocked.map(target => target.pluginId));
-  const explained = new Set(direct.map(target => target.pluginId));
-  for (let previous = -1; previous !== explained.size;) {
-    previous = explained.size;
-    for (const target of blocked) {
-      const causes = (dependencies.get(target.pluginId) ?? []).filter(id => blockedIds.has(id));
-      if (causes.length && causes.every(id => explained.has(id))) explained.add(target.pluginId);
-    }
-  }
-  return explained.size === blockedIds.size ? direct : [];
 }
 
 async function writeFixture(workspace, scaffold, spec, revision) {
@@ -443,27 +420,13 @@ async function grokUserRefresh(ctx, report, spec, observed, sync) {
   const awPackage = nativePackage(targetOf(observed, ctx, id));
   const workspace = await fs.realpath(path.join(ctx.env.AW_HOME, 'runtime', 'user'));
   const native = async (args, cwd = workspace) => JSON.parse(await runGrokCommand(ctx.env, cwd, args));
-  const registration = async () => grokUserRegistration(await native(['plugin', 'list', '--json']), ctx.env, spec.name, awPackage);
-  const trust = async allowed => {
-    // Only the qualification owns this empty Grok home. Give the calling
-    // project the opposite decision to detect accidental trust inheritance.
-    const entries = [[workspace, allowed], [ctx.project, !allowed]];
-    await writeGrokFixtureFolderDecisions(ctx.env, entries);
-    for (const [folder, trusted] of entries) {
-      const state = await native(['inspect', '--json'], folder);
-      assert.equal(state.grokVersion, clients.grok.version);
-      assert.equal(path.relative(folder, state.cwd), '');
-      if (folder === workspace) assert.equal(state.projectRoot, null);
-      assert.equal(state.projectTrusted, trusted, 'The native host must confirm the exact fixture folder decision.');
-    }
-  };
+  const registration = async () => grokUserRegistration(await native(['inspect', '--json']), ctx.env, spec.name, awPackage);
   const original = await registration();
   const files = spec.kinds.filter(kind => kind !== 'instruction').map(kind => ({ kind,
     file: nativePath(ctx, { id }, kind, original.path, kind === 'skill' ? spec.name + '-skill' : names[kind]) }));
   const readCopy = revision => Promise.all(files.map(({ kind, file }) => readInstalled(ctx, file, token(kind, revision))));
   const originalFiles = await readCopy(1);
   report.grokUserRefresh = { oldNativeFiles: originalFiles };
-  await trust(false);
   const changed = await sync();
   assert.deepEqual(changed.data.remainingTargets, []);
   assert.deepEqual(await registration(), original);
@@ -597,8 +560,8 @@ async function matrix(ctx, report, group, executeAw) {
       const personal = await aw(['plugin', 'install', ...ids, '--scope', 'user', '--context', 'user', '--target', 'grok', '--yes']);
       const personalSource = nativePackage(targetOf(personal, { ...ctx, scope: 'user' }, ids[0]));
       const workspace = path.join(ctx.env.AW_HOME, 'runtime', 'user');
-      const rows = JSON.parse(await runGrokCommand(ctx.env, workspace, ['plugin', 'list', '--json']));
-      const registration = grokUserRegistration(rows, ctx.env, prerequisite, personalSource);
+      const inspection = JSON.parse(await runGrokCommand(ctx.env, workspace, ['inspect', '--json']));
+      const registration = grokUserRegistration(inspection, ctx.env, prerequisite, personalSource);
       personalHook = await readGrokHook(ctx, prerequisite, 'user', registration.path);
     }
     const installed = await install(ids);
@@ -682,20 +645,12 @@ async function matrix(ctx, report, group, executeAw) {
       installFailures.push(row.failure);
     }
   };
-  if (platform === 'grok' && scope === 'user') {
-    for (const spec of inputs) {
-      const id = source + '/' + spec.name;
-      const { exitCode, value, failure: commandFailure } = await ctx.result(installArgs([id]));
-      await recordSpecCell(spec, exitCode, value, commandFailure);
-    }
-  } else {
-    const alreadyInstalled = ['opencode', 'generic'].includes(platform) ? new Set(['hook-only']) : new Set();
-    const batchSpecs = inputs.filter(spec => !alreadyInstalled.has(spec.name));
-    const batchIds = batchSpecs.map(spec => source + '/' + spec.name);
-    const { exitCode, value, failure: commandFailure } = await ctx.result(installArgs(batchIds));
-    for (const spec of batchSpecs) {
-      await recordSpecCell(spec, exitCode, value, commandFailure);
-    }
+  const alreadyInstalled = ['opencode', 'generic'].includes(platform) ? new Set(['hook-only']) : new Set();
+  const batchSpecs = inputs.filter(spec => !alreadyInstalled.has(spec.name));
+  const batchIds = batchSpecs.map(spec => source + '/' + spec.name);
+  const { exitCode, value, failure: commandFailure } = await ctx.result(installArgs(batchIds));
+  for (const spec of batchSpecs) {
+    await recordSpecCell(spec, exitCode, value, commandFailure);
   }
   if (installFailures.length) {
     assert.fail('Independent plugin installation failures: ' + installFailures.map(item => item.id).join(', '));
@@ -856,7 +811,7 @@ async function runSuite({ platform, scope, clientPath, traceEntry, grokBinary, s
       report.pluginScriptSupervision = 'outer-qualification-marker-at-managed-launch';
     }
     let componentTraceIndex = 0;
-    async function result(args, cwd = project, trustRetry) {
+    async function result(args, cwd = project) {
       // Trace the first real discovery in this fresh home. A later probe could
       // succeed and lose the reason target selection originally failed.
       const command = componentCommand(args, dependencies);
@@ -895,34 +850,6 @@ async function runSuite({ platform, scope, clientPath, traceEntry, grokBinary, s
         }
         if (discoveryTrace) report.targetDiscoveryTrace = await readManagedTrace(traceFile);
         if (traceMode) await recordComponentTrace(report, command, failure, traceFile, traceMode);
-      }
-      const { value, exitCode } = outcome;
-      const userCommand = scope === 'user' || ['project-inheritance', 'grok-user-hook-pair'].includes(suite)
-        && args[args.indexOf('--context') + 1] === 'user';
-      if (platform === 'grok' && userCommand && args[0] === 'plugin' && (args[1] === 'install' || trustRetry)
-        && value.status === 'partial' && exitCode === 4) {
-        const retry = trustRetry ?? { roots: value.data.request.plugins, authorized: new Set() };
-        const direct = grokTrustTargets(value, dependencies, retry.authorized);
-        if (!direct.length) return outcome;
-        assert(Array.isArray(retry.roots) && retry.roots.length);
-        for (const target of direct) {
-          const [provider, name] = target.pluginId.split('/');
-          const after = target.deploymentReceipts.find(item => item.after.ownership === 'aw' && item.after.registration === 'absent'
-            && item.after.nativeIdentity?.packageId === name)?.after;
-          assert.equal(after?.nativeIdentity.route, 'grok-cli');
-          const location = await fs.realpath(after.nativeIdentity.sourceLocation);
-          const parts = path.relative(env.AW_HOME, location).split(path.sep);
-          assert.deepEqual(parts.slice(0, 2), ['platforms', 'grok']);
-          assert.match(parts[2], /^[a-f0-9]{64}$/u);
-          assert.deepEqual(parts.slice(3), ['packages', provider, name]);
-          assert.equal(JSON.parse(await fs.readFile(path.join(location, '.agent-workflows-owner.json'), 'utf8')).pluginId, target.pluginId);
-          assert(value.diagnostics.some(diagnostic => diagnostic.code === 'grokNativeInstallRecovery'
-            && diagnostic.subject?.pluginId === target.pluginId && diagnostic.detail.path === location));
-          await runGrokCommand(env, path.join(env.AW_HOME, 'runtime', 'user'), ['plugin', 'install', location, '--trust']);
-          retry.authorized.add(target.pluginId);
-          (report.explicitFixtureTrust ??= []).push(target.pluginId);
-        }
-        return result(['plugin', 'sync', ...retry.roots, '--context', 'user', '--target', 'grok', '--yes'], cwd, retry);
       }
       return outcome;
     }

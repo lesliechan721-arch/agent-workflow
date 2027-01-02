@@ -303,17 +303,13 @@ export async function runScope(platform, scope, launcher, options = {}) {
         const expectedStatus = commandOptions.expectedStatus ?? 'success';
         const timeoutMs = commandOptions.timeoutMs ?? 60_000;
         if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 180_000) throw new Error('public-aw-invalid-timeout');
-        const bootstrapArgs = ['plugin', 'install', `qualification/${ctx.pluginName}`, '--scope', 'user', '--target', 'grok', '--yes'];
-        const trustBootstrap = options.publicAw && platform === 'grok' && scope === 'user'
-          && expectedExitCode === 4 && expectedStatus === 'partial'
-          && args.length === bootstrapArgs.length && args.every((arg, index) => arg === bootstrapArgs[index]);
         const expectedIncompleteStatus = options.publicAw && args[0] === 'plugin' && args[1] === 'status'
           && (expectedExitCode === 3 && expectedStatus === 'blocked' || expectedExitCode === 4 && expectedStatus === 'partial');
         const grokSyncArgs = ['plugin', 'sync', `qualification/${ctx.pluginName}`, '--context', 'user', '--target', 'grok', '--yes'];
         const expectedGrokSafetyBlock = options.publicAw && platform === 'grok' && scope === 'user'
           && (expectedExitCode === 3 && expectedStatus === 'blocked' || expectedExitCode === 4 && expectedStatus === 'partial')
           && args.length === grokSyncArgs.length && args.every((arg, index) => arg === grokSyncArgs[index]);
-        const expectedNonzero = trustBootstrap || expectedIncompleteStatus || expectedGrokSafetyBlock;
+        const expectedNonzero = expectedIncompleteStatus || expectedGrokSafetyBlock;
         if ((expectedExitCode !== 0 || expectedStatus !== 'success') && !expectedNonzero) {
           throw new Error('public-aw-unexpected-command-expectation');
         }

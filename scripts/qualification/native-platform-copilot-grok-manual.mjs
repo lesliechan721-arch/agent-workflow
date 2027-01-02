@@ -169,7 +169,7 @@ async function installedSkill(ctx) {
   assert.equal(plugins.length, 1, 'Grok must report one enabled User plugin.');
   assert.equal(skills.length, 1, 'Grok must discover exactly one installed plugin Skill.');
   assert.equal(skills[0].userInvocable, true, 'Grok must parse the installed Skill as user invocable.');
-  const file = await withinRoot(path.join(ctx.env.GROK_HOME, 'installed-plugins'), skills[0].source.path);
+  const file = await withinRoot(path.join(ctx.env.GROK_HOME, 'plugins'), skills[0].source.path);
   assert.equal(file, await fs.realpath(path.join(plugins[0].path, 'skills', ctx.skillName, 'SKILL.md')));
   return { name: skills[0].name, description: skills[0].description, file };
 }

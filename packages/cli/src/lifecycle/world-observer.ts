@@ -52,14 +52,18 @@ import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { inspectHostPermissionDelivery } from '../platforms/permission-ownership.js';
 import { readManagedCommandPackage } from '../utils/managed-command-store.js';
 import { canonicalizePathThroughExistingAncestorSync, getCodexHome } from '../utils/state-paths.js';
-import { artifactValueDigest } from '../utils/artifact-plan.js';
 import type { DeploymentBinding, DeploymentObservation, PluginIdentity, RenderUnit } from '../platforms/contracts.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
 import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, projectCopyCandidates, providerKey, selectedProviderKeys, type BoundProviderGraph, type CandidateBindings, type ProviderBindingEvidence, type ProviderKey } from './bound-graph.js';
 import { platformPlacementPolicy } from './platform-policy.js';
 
+export interface ObservedGrokUserSource {
+  readonly digest: string;
+  readonly packagePath: string;
+}
+
 type ObservedDeployment = NonNullable<RecoveryTarget['deploymentObservations']>[number] & {
-  grokUserSource?: { digest: string; registration: string };
+  grokUserSource?: ObservedGrokUserSource;
 };
 
 export interface NativeObservation {
@@ -568,7 +572,7 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             else delete observation.installedVersion;
             const packageProjection = detailed && live.package === 'present' && (live.packageOwnership ?? live.ownership) === 'aw'
               ? await inspectInstalledPackage(ctx, binding, live) : undefined;
-            if (binding.route === 'grok-cli' && packageProjection?.projection) {
+            if (binding.route === 'grok-directory' && binding.scope.kind === 'user' && packageProjection?.projection) {
               deployment.grokUserSource = verifiedGrokUserSource(live, packageProjection.projection);
             }
             if (live.package === 'absent') live.packageIntegrity = 'not-applicable';
@@ -940,7 +944,7 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
               if (registration === 'unknown') warn('nativeRegistrationUnconfirmed');
               if (requiredActivation === 'unknown') warn('nativeActivationUnconfirmed');
               if (requiredActivation === 'disabled') warn('nativeActivationDisabled');
-              if (requiredActivation === 'blocked') block(binding.route === 'grok-directory'
+              if (requiredActivation === 'blocked') block(binding.route === 'grok-directory' && binding.scope.kind === 'project'
                 ? 'grokProjectAuthorizationDenied' : 'nativeActivationBlocked');
             }
             if (ownershipConflict || supplementConflict) states.push('conflict');
@@ -1724,13 +1728,12 @@ function verifiedGrokUserSource(user: DeploymentObservation, projection: NativeP
   const native = user.prerequisites.nativeSources;
   const scope = native?.grokScopeEvidence;
   const identity = user.nativeIdentity;
-  if (user.ownership !== 'aw' || user.registration !== 'present' || !user.packageVersion
-    || user.packageIntegrity !== 'intact' || user.nativePackageIntegrity !== 'intact'
-    || !user.packageContentDigest || user.packageContentDigest !== user.nativePackageContentDigest
-    || !identity?.registrationId || native?.observation !== 'complete' || !scope || native.overlaps.includes(identity.packageId)) return;
+  if (user.ownership !== 'aw' || user.package !== 'present' || !user.packageVersion
+    || user.packageIntegrity !== 'intact' || user.packageContentDigest !== projection.contentDigest
+    || !identity || native?.observation !== 'complete' || !scope || native.overlaps.includes(identity.packageId)) return;
   const index = native.sources.findIndex((source) => source.name === identity.packageId && source.scope === 'user'
     && source.origin === 'native' && source.enabled && source.version === user.packageVersion
-    && path.basename(source.path) === identity.registrationId && path.basename(path.dirname(source.path)) === 'installed-plugins');
+    && source.path === identity.sourceLocation);
   const source = native.sources[index];
   if (!source) return;
   const effective = new Set(source.effectiveComponents);
@@ -1745,7 +1748,7 @@ function verifiedGrokUserSource(user: DeploymentObservation, projection: NativeP
     }
   }
   const digest = scope.sourceDigests[index];
-  return digest ? { digest, registration: artifactValueDigest([source.path, identity.sourceLocation]) } : undefined;
+  return digest ? { digest, packagePath: source.path } : undefined;
 }
 
 /** Check the Project slot and, after a User write, its effective provider. */
@@ -1787,7 +1790,7 @@ export function projectSkillCopy(user: ScopedObservation, project: RecoveryTarge
       if (native?.observation !== 'complete' || !scope || !name || native.overlaps.includes(name) || index < 0
         || !products.every((product) => userDeployments.some(({ products, grokUserSource }) =>
           products.some(({ id }) => id === product.id) && grokUserSource
-          && grokUserSource.registration === scope.userRegistrationDigest && grokUserSource.digest === scope.sourceDigests[index]))) return 'blocked';
+          && grokUserSource.packagePath === scope.userPackagePath && grokUserSource.digest === scope.sourceDigests[index]))) return 'blocked';
     }
   }
   return copy;

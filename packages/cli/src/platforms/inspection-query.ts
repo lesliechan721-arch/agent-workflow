@@ -325,7 +325,7 @@ export async function queryNativeDeployment(ctx: ReadContext, binding: Deploymen
   const env = ctx.env ?? process.env;
   const host = ctx.platform ?? process.platform;
   const arch = ctx.arch ?? process.arch;
-  const forGrok = binding.route === 'grok-cli';
+  const forGrok = binding.platform === 'grok';
   const neutral = binding.scope.kind === 'user' && !validatedUserCwd && !session ? await createSafeNeutralCwd(env, forGrok) : undefined;
   try {
     const cwd = binding.scope.kind === 'project' ? binding.scope.projectRoot

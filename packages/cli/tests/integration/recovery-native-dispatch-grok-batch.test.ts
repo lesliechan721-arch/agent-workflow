@@ -9,12 +9,14 @@ import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-
 import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
-import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
+import { grokDirectoryRunner, installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
-import type { LifecycleData } from '../../src/commands/public-lifecycle-result.js';
+import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
+import { runCliEntry } from '../helpers/cli-entry.js';
+import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 
 const removalNames = ['alpha', 'rule-only', 'beta', 'keep'] as const;
 
@@ -139,7 +141,6 @@ describe('Grok native recovery batch evidence', () => {
       let delayedUpgradeInspection = false;
       let externalChange = false;
       const nativeCliRunner = async ({ args, cwd: nativeCwd }: NativeCliInvocation) => {
-        if (args[0] === 'plugin' && args[1] === 'list') return { exitCode: 0, stdout: '[]', stderr: '' };
         if (args[0] !== 'inspect') throw new Error(`Unexpected Grok operation ${args.join(' ')}`);
         const project = nativeCwd === cwd;
         if (project && independentUpgrade && !delayedUpgradeInspection
@@ -297,7 +298,7 @@ describe('Grok native recovery batch evidence', () => {
       }
     }, 45_000);
 
-  it.each(['unchanged', 'external edit'] as const)('revalidates Grok User rules after a partial install with %s', async (scenario) => {
+  it.each(['unchanged', 'external edit'] as const)('revalidates Grok User rules after publishing a package with %s', async (scenario) => {
     installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
     const { env, layout } = getCurrentSourceTestIsolation();
     const cwd = layout.fixtureCwd;
@@ -324,40 +325,14 @@ describe('Grok native recovery batch evidence', () => {
     await setTargets({ cwd, env, scope: 'user' }, ['grok']);
     let firstCompleted = false;
     let edited = false;
-    const registered = new Map<string, { name: string; repo_key: string; path: string; source: string; version: string }>();
-    const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
-      let stdout = '';
-      if (args.includes('--version')) stdout = 'grok 1.0.77';
-      else if (args[0] === 'plugin' && args[1] === 'list') {
-        stdout = JSON.stringify([...registered.values()].map((entry) => ({ ...entry, status: 'installed' })));
-      } else if (args[0] === 'plugin' && args[1] === 'install') {
-        const sourcePath = args[2]!;
-        const manifest = await fs.readJson(path.join(sourcePath, '.grok-plugin/plugin.json')) as { name: string; version: string };
-        const installed = path.join(host, 'installed-plugins', 'local-' + manifest.name);
-        await fs.copy(sourcePath, installed);
-        registered.set(manifest.name, { name: manifest.name, repo_key: 'local-' + manifest.name, path: installed, source: sourcePath, version: manifest.version });
-      } else if (args[0] === 'plugin' && args[1] === 'enable') {
-        stdout = '';
-      } else if (args[0] === 'inspect') {
-        if (scenario === 'external edit' && firstCompleted && !edited) {
-          const content = await fs.readFile(firstRule, 'utf8');
-          await fs.writeFile(firstRule, content.replace('Use advisor.', 'Use altered.'));
-          edited = true;
-        }
-        const files = await fs.pathExists(rules) ? await fs.readdir(rules) : [];
-        const projectInstructions = await Promise.all(files.map(async (file) => {
-          const rule = path.join(rules, file);
-          const sizeBytes = (await fs.stat(rule)).size;
-          return { path: rule, scope: 'global', fileType: 'rules', sizeBytes, approxTokens: Math.floor(sizeBytes / 4) };
-        }));
-        const plugins = [...registered.values()].map(({ name, path: installed }) => ({ name, scope: 'user', path: installed, enabled: true }));
-        const skills = plugins.map(({ name, path: installed }) => ({
-          name, source: { type: 'plugin', plugin_name: name, path: path.join(installed, 'skills', name, 'SKILL.md') },
-        }));
-        stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: null, projectTrusted: true, plugins, skills,
-          agents: [], hooks: [], mcpServers: [], projectInstructions });
-      } else throw new Error('Unexpected Grok command: ' + JSON.stringify(args));
-      return { exitCode: 0, stdout, stderr: '' };
+    const inspect = grokDirectoryRunner(host, cwd);
+    const nativeCliRunner = async (invocation: NativeCliInvocation) => {
+      if (scenario === 'external edit' && firstCompleted && !edited) {
+        const content = await fs.readFile(firstRule, 'utf8');
+        await fs.writeFile(firstRule, content.replace('Use advisor.', 'Use altered.'));
+        edited = true;
+      }
+      return inspect(invocation);
     };
     const result = await runRecovery('install', names.map((name) => 'local/' + name),
       { cwd, env, cliVersion: '1.0.0', scope: 'user', context: 'user', targets: ['grok'], yes: true },
@@ -378,9 +353,7 @@ describe('Grok native recovery batch evidence', () => {
     }
   });
 
-  // A Grok User refresh changes the shared list even when a prior trust refusal
-  // already published the new AW source. Its untouched neighbor stays a no-op.
-  it.each(['trusted', 'retry after refusal', 'foreign registration', 'edited native copy'] as const)(
+  it.each(['unchanged', 'foreign source', 'edited package', 'foreign config'] as const)(
     'revalidates a Grok User batch refresh with %s', async (scenario) => {
       installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
       const { env, layout } = getCurrentSourceTestIsolation();
@@ -395,7 +368,7 @@ describe('Grok native recovery batch evidence', () => {
           manifest.version = '1.0.' + version;
           manifest.extensions = { agents: [{ name: 'reviewer', description: 'Review.', prompt: 'Check revision ' + version + '.' }],
             instructions: [{ name: 'guide', title: 'Guide', content: 'Keep revision ' + version + '.', coverage: ['main'] }] };
-          if (name === 'mixed' && version === (scenario === 'retry after refusal' ? 1 : 2)) {
+          if (name === 'mixed' && version === 2) {
             manifest.extensions.hooks = [{ id: 'start', event: 'session_start', feedback: 'notify', command: 'true' }];
           }
         } })));
@@ -408,101 +381,41 @@ describe('Grok native recovery batch evidence', () => {
       await updateSource();
       await setTargets({ cwd, env, scope: 'user' }, ['grok']);
 
-      const registered = new Map<string, { name: string; repo_key: string; path: string; source: string; status: string; version: string }>();
-      if (scenario === 'foreign registration') registered.set('manual', { name: 'manual', version: '1.0.0', status: 'installed',
-        repo_key: 'manual', path: path.join(host, 'installed-plugins/manual'), source: path.join(cwd, 'manual-source') });
-      const installCopy = async (source: string) => {
-        const { name, version } = await fs.readJson(path.join(source, '.grok-plugin/plugin.json'));
-        const key = 'local-' + name;
-        const installed = path.join(host, 'installed-plugins', key);
-        await fs.copy(source, installed);
-        registered.set(name, { name, repo_key: key, path: installed, source, status: 'installed', version });
-      };
-      const mutations: string[][] = [];
-      let refreshing = false;
-      let failNextInstall = false;
-      let editAfterRefresh = false;
-      let edited = false;
-      const mixedCopy = path.join(host, 'installed-plugins/local-mixed/agents/aw-local-mixed-reviewer.md');
-      const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
-        if (editAfterRefresh && !edited) {
-          edited = true;
-          const content = await fs.readFile(mixedCopy, 'utf8');
-          await fs.writeFile(mixedCopy, content.replace('revision 2.', 'revision X.'));
-        }
-        const list = [...registered.values()].sort((a, b) => a.name.localeCompare(b.name));
-        let stdout = '';
-        if (args[0] === 'plugin' && args[1] === 'list') stdout = JSON.stringify(list);
-        else if (args[0] === 'inspect') stdout = JSON.stringify({
-          grokVersion: '1.0.77', projectTrusted: true, projectRoot: null,
-          plugins: list.map(({ name, path: installed }) => ({ name, path: installed, enabled: true, scope: 'user' })),
-          agents: list.map(({ name, version, path: installed }) => ({ name: `aw-local-${name}-reviewer`, description: name === 'mixed' ? version : 'Review.',
-            source: { type: 'plugin', plugin_name: name, path: path.join(installed, `agents/aw-local-${name}-reviewer.md`) } })),
-          hooks: (await Promise.all(list.map(async (plugin) => {
-            const target = path.join(plugin.path, 'hooks/hooks.json');
-            return await fs.pathExists(target) ? [{ event: '(plugin)', hookType: 'file', target, matcher: null,
-              source: { type: 'plugin', plugin_name: plugin.name, path: plugin.path } }] : [];
-          }))).flat(),
-          mcpServers: [], skills: [],
-        });
-        else if (args.includes('--version')) stdout = 'grok 1.0.77';
-        else {
-          mutations.push([...args]);
-          if (args[1] === 'uninstall') {
-            expect(args).toEqual(['plugin', 'uninstall', 'mixed', '--confirm', '--keep-data']);
-            await fs.remove(registered.get('mixed')!.path);
-            registered.delete('mixed');
-          } else if (args[1] === 'install') {
-            if (failNextInstall) {
-              failNextInstall = false;
-              return { exitCode: 1, stdout: '', stderr: 'transient grok install failure' };
-            }
-            await installCopy(args[2]!);
-            if (refreshing && scenario === 'foreign registration') registered.get('manual')!.version = '2.0.0';
-          } else expect(['mixed', 'other']).toContain(args[2]);
-        }
-        return { exitCode: 0, stdout, stderr: '' };
-      };
+      const inspect = grokDirectoryRunner(host, cwd);
+      const mixed = path.join(host, 'plugins/aw-local-mixed/agents/aw-local-mixed-reviewer.md');
+      const other = path.join(host, 'plugins/aw-local-other/agents/aw-local-other-reviewer.md');
       const options = { cwd, env, cliVersion: '1.0.0', scope: 'user' as const, context: 'user' as const, targets: ['grok'], yes: true };
-      const initialInstall = await runPublicLifecycle('install', names.map((name) => 'local/' + name), options, { nativeCliRunner });
-      expect(initialInstall.status, JSON.stringify(initialInstall.diagnostics)).toBe('success');
-      mutations.length = 0;
-      refreshing = true;
-      const sync = () => runPublicLifecycle('sync', [], options, { nativeCliRunner });
-      expect((await sync()).status).toBe('success');
+      const initial = await runPublicLifecycle('install', names.map((name) => 'local/' + name), options, { nativeCliRunner: inspect });
+      expect(initial.status, JSON.stringify(initial.diagnostics)).toBe('success');
+      const otherMtime = (await fs.stat(other)).mtimeMs;
       await writeCatalog(2);
       await updateSource();
-      const otherRole = path.join(registered.get('other')!.path, 'agents/aw-local-other-reviewer.md');
-      const otherMtime = (await fs.stat(otherRole)).mtimeMs;
-      if (scenario === 'retry after refusal') {
-        failNextInstall = true;
-        const failed = await runPublicLifecycle('sync', ['local/mixed'], options, { nativeCliRunner });
-        expect(failed.diagnostics.map(({ code }) => code)).toContain('grokNativeInstallRecovery');
-        expect(await fs.pathExists(mixedCopy)).toBe(false);
-        mutations.length = 0;
-      }
-      if (scenario === 'edited native copy') {
-        const update = await runRecovery('sync', [], options, { nativeCliRunner, onInstallProgress: ({ completed }) => {
-          if (completed === 1) editAfterRefresh = true;
-        } });
-        expect(update.targetResults.find(({ pluginId }) => pluginId === 'local/other')?.blockers.map(({ code }) => code)).toContain('operationPlanStale');
-        expect(await fs.readFile(mixedCopy, 'utf8')).toContain('revision X.');
+      let completedFirst = false;
+      let injected = false;
+      const update = await runRecovery('sync', [], options, {
+        onInstallProgress: ({ completed }) => { if (completed === 1) completedFirst = true; },
+        nativeCliRunner: async (invocation) => {
+          if (completedFirst && !injected && scenario !== 'unchanged') {
+            injected = true;
+            if (scenario === 'edited package') await fs.writeFile(mixed, (await fs.readFile(mixed, 'utf8')).replace('revision 2.', 'revision X.'));
+            if (scenario === 'foreign source') await fs.outputJson(path.join(host, 'plugins/manual/.grok-plugin/plugin.json'), { name: 'manual', version: '1.0.0' });
+            if (scenario === 'foreign config') await fs.appendFile(path.join(host, 'config.toml'), '# external edit\n');
+          }
+          return inspect(invocation);
+        },
+      });
+      expect(update.targetResults.find(({ pluginId }) => pluginId === 'local/mixed')?.execution).toBe('applied');
+      if (scenario === 'unchanged') {
+        expect(update.ok, JSON.stringify(update.errors)).toBe(true);
+        expect(update.targetResults.find(({ pluginId }) => pluginId === 'local/other')?.execution).toBe('no-op');
       } else {
-        const update = await sync();
-        const foreign = scenario === 'foreign registration';
-        expect(update.data.nodeResults.map(({ execution, blockerCodes }) => ({ execution, blockerCodes }))).toEqual([
-          { execution: 'applied', blockerCodes: [] }, { execution: foreign ? 'failed' : 'no-op', blockerCodes: foreign ? ['operationPlanStale'] : [] },
-        ]);
-        if (!foreign) expect(update.data.remainingTargets).toEqual([]);
-        expect(await fs.readFile(mixedCopy, 'utf8')).toContain('revision 2.');
+        expect(injected).toBe(true);
+        expect(update.targetResults.find(({ pluginId }) => pluginId === 'local/other')?.blockers.map(({ code }) => code)).toContain('operationPlanStale');
       }
-      expect((await fs.stat(otherRole)).mtimeMs).toBe(otherMtime);
-      expect(mutations.map((args) => args[1])).toEqual(scenario === 'retry after refusal'
-        ? ['install', 'enable'] : ['uninstall', 'install', 'enable']);
-    });
+      expect(await fs.readFile(mixed, 'utf8')).toContain(scenario === 'edited package' ? 'revision X.' : 'revision 2.');
+      expect((await fs.stat(other)).mtimeMs).toBe(otherMtime);
+    }, 30_000);
 
-  // Read role-only text from both native package routes, and verify the same
-  // target's rules projection and quiet follow-up status.
   it.each(['user', 'project'] as const)('reports a complete Grok %s dynamic supplement projection ready', async (scope) => {
     installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
     const { env, layout } = getCurrentSourceTestIsolation();
@@ -510,7 +423,7 @@ describe('Grok native recovery batch evidence', () => {
     await fs.ensureDir(path.join(cwd, '.git'));
     const source = path.join(cwd, 'grok-dynamic-catalog');
     const host = resolvePlatformConfigRoot('grok', { cwd, env });
-    const installed = path.join(host, 'installed-plugins', 'local-demo');
+    const installed = path.join(host, 'plugins', 'aw-local-demo');
     const projectPackage = path.join(cwd, '.grok', 'plugins', 'aw-local-demo');
     const trace = path.join(cwd, 'grok-renderer-calls');
     const components = [
@@ -543,34 +456,9 @@ describe('Grok native recovery batch evidence', () => {
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
     await setTargets({ cwd, env, scope: 'user' }, ['grok']);
     const options = { cwd, env, cliVersion: '1.0.0', scope, context: scope, targets: ['grok'], yes: true };
-    let userSource: string | undefined;
-    const nativeCliRunner = async ({ command, args }: NativeCliInvocation) => {
-      expect(command).toBe(process.execPath);
-      let stdout: string;
-      if (args.includes('--version')) stdout = 'grok 1.0.77';
-      else if (args[0] === 'plugin' && args[1] === 'list') stdout = JSON.stringify(userSource ? [{
-        status: 'installed', name: 'demo', repo_key: 'local-demo', version: '1.0.0', path: installed, source: userSource,
-      }] : []);
-      else if (args[0] === 'inspect') {
-        const packageRoot = scope === 'user' ? userSource && installed : await fs.pathExists(projectPackage) ? projectPackage : undefined;
-        const reportedPath = process.platform === 'win32' && scope === 'project' ? packageRoot?.replace('\\plugins\\', '/plugins\\') : packageRoot;
-        stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: scope === 'project' ? cwd : null, projectTrusted: true, plugins: packageRoot ? [
-          { name: 'demo', scope, path: reportedPath, enabled: true },
-        ] : [], skills: [], agents: [], mcpServers: [] });
-      } else throw new Error('Unexpected automatic native mutation.');
-      return { exitCode: 0, stdout, stderr: '' };
-    };
+    const nativeCliRunner = grokDirectoryRunner(host, cwd);
     const result = await runPublicLifecycle('install', ['local/demo'], options, { nativeCliRunner });
-    if (scope === 'user') {
-      expect(result.status, JSON.stringify(result)).toBe('partial');
-      const receipt = (result.data as LifecycleData).nodeResults[0]?.deploymentReceipts?.[0];
-      expect(receipt, JSON.stringify(result)).toMatchObject({ after: { registration: 'absent' } });
-      userSource = receipt!.after.nativeIdentity!.sourceLocation;
-      await fs.copy(userSource, installed);
-      expect((await runPublicLifecycle('sync', ['local/demo'], options, { nativeCliRunner })).status).toBe('success');
-    } else {
-      expect(result.status, JSON.stringify(result)).toBe('success');
-    }
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe('success');
     const nativePackage = scope === 'user' ? installed : projectPackage;
     expect(await fs.readFile(path.join(nativePackage, 'agents/aw-local-demo-reviewer.md'), 'utf8')).toContain('Keep this inside the reviewer role.');
     const rules = scope === 'user' ? path.join(host, 'rules') : path.join(cwd, '.grok', 'rules');
@@ -597,20 +485,19 @@ describe('Grok native recovery batch evidence', () => {
     expect(await fs.readFile(trace, 'utf8')).toBe(rendered);
   });
 
-  // Test Value Gate: batch User removal must account for AW's own confirmed Grok
-  // uninstall, disable config transition, offline rule/permission cleanup, and
-  // disabled/overlap packages, while still rejecting external changes between targets.
+
   it.each([
     'mixed-batch',
     'rule-before-pkg',
     'disabled-and-overlap',
+    'enabled-and-overlap',
     'perm-only-then-pkg-with-perm',
     'tamper-installed-copy',
     'tamper-foreign-plugin',
     'tamper-config',
     'tamper-foreign-rule',
-    'tamper-reorder-list',
-    'tamper-possible-mutation',
+    'tamper-reorder-inspect',
+    'tamper-recreated-directory',
   ] as const)('revalidates Grok User batch removal under %s', async (scenario) => {
     installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
     const { env, layout } = getCurrentSourceTestIsolation();
@@ -638,319 +525,186 @@ describe('Grok native recovery batch evidence', () => {
     });
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
     await setTargets({ cwd, env, scope: 'user' }, ['grok']);
-
-    const registered = new Map<string, { name: string; repo_key: string; path: string; source: string; status: string; version: string; enabled: boolean }>();
-    const compatDir = path.join(cwd, 'compat-claude-alpha');
-    const foreignDir = path.join(host, 'installed-plugins', 'manual-foreign');
-    const foreignRulePath = path.join(rulesDir, 'manual-foreign-rule.md');
-    let reverseList = false;
-    let firstUninstalled = false;
-    let tampered = false;
-
-    const writeGrokPluginsSection = async (enabled: string[], disabled: string[]) => {
-      const existing = await fs.pathExists(configPath) ? await fs.readFile(configPath, 'utf8') : '';
-      const stripped = existing.replace(/\n?\[plugins\][\s\S]*$/u, '').trimEnd();
-      const lines = ['[plugins]'];
-      if (enabled.length) lines.push(`enabled = [${enabled.map((n) => JSON.stringify(n)).join(', ')}]`);
-      if (disabled.length) lines.push(`disabled = [${disabled.map((n) => JSON.stringify(n)).join(', ')}]`);
-      const next = (stripped ? stripped + '\n\n' : '') + lines.join('\n') + '\n';
-      await fs.outputFile(configPath, next);
-    };
-    const syncConfigPlugins = async () => {
-      const enabled = [...registered.values()].filter((p) => p.enabled).map((p) => p.name).sort();
-      const disabled = [...registered.values()].filter((p) => !p.enabled).map((p) => p.name).sort();
-      await writeGrokPluginsSection(enabled, disabled);
-    };
-    const installCopy = async (sourcePath: string, enabled = true) => {
-      const { name, version } = await fs.readJson(path.join(sourcePath, '.grok-plugin/plugin.json')) as { name: string; version: string };
-      const key = 'local-' + name;
-      const installed = path.join(host, 'installed-plugins', key);
-      await fs.copy(sourcePath, installed);
-      registered.set(name, { name, repo_key: key, path: installed, source: sourcePath, status: 'installed', version, enabled });
-      await syncConfigPlugins();
-    };
-    if (scenario === 'disabled-and-overlap') {
-      await fs.outputJson(path.join(compatDir, '.claude-plugin/plugin.json'), { name: 'alpha', version: '2.0.0' });
+    const root = (name: string) => path.join(host, 'plugins', 'aw-local-' + name);
+    const compat = path.join(cwd, '.claude', 'plugins', 'alpha');
+    if (scenario.endsWith('-and-overlap')) {
+      await fs.outputJson(path.join(compat, '.claude-plugin/plugin.json'), { name: 'alpha', version: '1.0.0' });
+      await fs.outputJson(path.join(compat, 'hooks/hooks.json'), { hooks: {} });
     }
-    const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
-      if (args.includes('--version')) return { exitCode: 0, stdout: 'grok 1.0.77', stderr: '' };
-      if (firstUninstalled && !tampered && scenario.startsWith('tamper-') && scenario !== 'tamper-possible-mutation') {
-        tampered = true;
-        if (scenario === 'tamper-installed-copy') {
-          const targetSkill = path.join(registered.get('beta')!.path, 'skills/beta/SKILL.md');
-          await fs.appendFile(targetSkill, '\nExternal tamper.\n');
-        } else if (scenario === 'tamper-foreign-plugin') {
-          await fs.outputJson(path.join(foreignDir, '.grok-plugin/plugin.json'), { name: 'manual-foreign', version: '1.0.0' });
-          registered.set('manual-foreign', {
-            name: 'manual-foreign', repo_key: 'manual-foreign', path: foreignDir,
-            source: path.join(cwd, 'manual-foreign-src'), status: 'installed', version: '1.0.0', enabled: true,
-          });
-        } else if (scenario === 'tamper-config') {
-          await fs.appendFile(configPath, '\n# external config edit\n[extra]\nflag = true\n');
-        } else if (scenario === 'tamper-foreign-rule') {
-          await fs.outputFile(foreignRulePath, '# Foreign rule\n');
-        } else if (scenario === 'tamper-reorder-list') {
-          reverseList = true;
-        }
-      }
-      let list = [...registered.values()].sort((a, b) => a.name.localeCompare(b.name));
-      if (reverseList) list = [...list].reverse();
-      if (args[0] === 'plugin' && args[1] === 'list') {
-        return {
-          exitCode: 0,
-          stdout: JSON.stringify(list.map(({ name, repo_key, path: p, source: s, status, version }) =>
-            ({ name, repo_key, path: p, source: s, status, version }))),
-          stderr: '',
-        };
-      }
-      if (args[0] === 'inspect') {
-        const ruleFiles = await fs.pathExists(rulesDir)
-          ? (await fs.readdir(rulesDir)).filter((f) => f.endsWith('.md')).sort() : [];
-        const projectInstructions = await Promise.all(ruleFiles.map(async (file) => {
-          const full = path.join(rulesDir, file);
-          const stat = await fs.stat(full);
-          return { scope: 'global', fileType: 'rules', path: full, size: stat.size };
-        }));
-        const plugins = [
-          ...list.map(({ name, path: installed, enabled }) => ({ name, path: installed, enabled, scope: 'user' })),
-          ...(scenario === 'disabled-and-overlap' ? [{ name: 'alpha', path: compatDir, enabled: true, scope: 'user' }] : []),
-        ];
-        const hooks = (await Promise.all(list.map(async (plugin) => {
-          const target = path.join(plugin.path, 'hooks/hooks.json');
-          return await fs.pathExists(target) ? [{
-            event: '(plugin)', hookType: 'file', target, matcher: null,
-            source: { type: 'plugin', plugin_name: plugin.name, path: plugin.path },
-          }] : [];
-        }))).flat();
-        const skills = list.map((plugin) => ({
-          name: plugin.name,
-          source: { type: 'plugin', plugin_name: plugin.name, path: path.join(plugin.path, 'skills', plugin.name, 'SKILL.md') },
-        }));
-        return {
-          exitCode: 0,
-          stdout: JSON.stringify({
-            grokVersion: '1.0.77', projectRoot: null, projectTrusted: true,
-            projectInstructions, plugins, hooks, skills, agents: [], mcpServers: [],
-          }),
-          stderr: '',
-        };
-      }
-      if (args[0] === 'plugin' && args[1] === 'disable') {
-        const targetName = args[2]!;
-        const entry = registered.get(targetName);
-        if (entry) entry.enabled = false;
-        // Mirror real grok 1.0.77: disable rewrites ~/.grok/config.toml [plugins] and uninstall leaves it.
-        const currentEnabled = [...registered.values()].filter((p) => p.enabled).map((p) => p.name).sort();
-        const existingCfg = await fs.pathExists(configPath) ? await fs.readFile(configPath, 'utf8') : '';
-        const prevDisabledMatch = existingCfg.match(/disabled\s*=\s*\[([^\]]*)\]/u);
-        const prevDisabled = prevDisabledMatch
-          ? prevDisabledMatch[1]!.split(',').map((s) => s.trim().replace(/^"|"$/gu, '')).filter(Boolean) : [];
-        const nextDisabled = prevDisabled.includes(targetName) ? prevDisabled : [...prevDisabled, targetName];
-        await writeGrokPluginsSection(currentEnabled, nextDisabled);
-        return { exitCode: 0, stdout: '', stderr: '' };
-      }
-      if (args[0] === 'plugin' && args[1] === 'uninstall') {
-        const targetName = args[2]!;
-        const entry = registered.get(targetName);
-        if (entry) {
-          await fs.remove(entry.path);
-          registered.delete(targetName);
-        }
-        if (targetName === 'alpha') firstUninstalled = true;
-        if (scenario === 'tamper-possible-mutation' && targetName === 'alpha') {
-          return { exitCode: 1, stdout: '', stderr: 'simulated uninstall failure after partial removal' };
-        }
-        return { exitCode: 0, stdout: '', stderr: '' };
-      }
-      throw new Error('Unexpected Grok invocation: ' + JSON.stringify(args));
-    };
-
+    const inspect = grokDirectoryRunner(host, cwd, { compatibility: [compat] });
     const options = { cwd, env, cliVersion: '1.0.0', scope: 'user' as const, context: 'user' as const, targets: ['grok'], yes: true };
-    if (isPermScenario) {
-      await fs.outputFile(configPath, '[permission]\nrules = [{ action = "ask", tool = "read", pattern = "notes/**" }]\n');
+    await fs.outputFile(configPath, '# user note\n[permission]\nrules = [{ action = "ask", tool = "read", pattern = "notes/**" }]\n');
+    const installed = await runPublicLifecycle('install', names.map((name) => 'local/' + name), options, { nativeCliRunner: inspect });
+    expect(installed.status, JSON.stringify(installed.diagnostics)).toBe('success');
+    const rule = path.join(rulesDir, 'aw-local-' + ruleName + '-only-rule.md');
+    if (!isPermScenario) expect(await fs.pathExists(rule)).toBe(true);
+    if (scenario === 'disabled-and-overlap') {
+      const text = await fs.readFile(configPath, 'utf8');
+      await fs.writeFile(configPath, text.replace(/enabled = .+/u, 'enabled = ["beta", "keep"]\ndisabled = ["alpha"]'));
     }
-    const packageNames = names.filter((name) => name !== ruleName && name !== 'perm-only');
-    const installedBatch = await runPublicLifecycle('install', names.map((name) => 'local/' + name), options, { nativeCliRunner });
-    const recoveryPaths = new Map<string, string>();
-    for (const diagnostic of installedBatch.diagnostics) {
-      if (diagnostic.code !== 'grokNativeInstallRecovery') continue;
-      const pluginId = diagnostic.subject?.pluginId;
-      const sourcePath = diagnostic.detail?.path;
-      if (typeof pluginId === 'string' && typeof sourcePath === 'string') {
-        recoveryPaths.set(pluginId, sourcePath);
+    let reexposed = false;
+    const toRemove = names.filter((name) => name !== 'keep').map((name) => 'local/' + name);
+    let tampered = false;
+    const nativeCliRunner = async (invocation: NativeCliInvocation) => {
+      if (scenario.startsWith('tamper-') && !tampered && !await fs.pathExists(root('alpha'))) {
+        tampered = true;
+        if (scenario === 'tamper-installed-copy') await fs.appendFile(path.join(root('beta'), 'skills/beta/SKILL.md'), 'tampered');
+        if (scenario === 'tamper-foreign-plugin') await fs.outputJson(path.join(host, 'plugins/manual/.grok-plugin/plugin.json'), { name: 'manual', version: '1.0.0' });
+        if (scenario === 'tamper-config') await fs.appendFile(configPath, '# external config edit\n');
+        if (scenario === 'tamper-foreign-rule') await fs.outputFile(path.join(rulesDir, 'manual.md'), '# Foreign rule\n');
+        if (scenario === 'tamper-recreated-directory') await fs.outputFile(path.join(root('alpha'), 'manual'), 'manual');
       }
-    }
-    for (const name of packageNames) {
-      const sourcePath = recoveryPaths.get('local/' + name);
-      expect(sourcePath, JSON.stringify(installedBatch.diagnostics)).toBeTruthy();
-      await installCopy(sourcePath!, !(scenario === 'disabled-and-overlap' && name === 'alpha'));
-    }
-    const syncNames = packageNames.filter((name) => !(scenario === 'disabled-and-overlap' && name === 'alpha'));
-    if (syncNames.length > 0) {
-      const synced = await runPublicLifecycle('sync', syncNames.map((name) => 'local/' + name), options, { nativeCliRunner });
-      expect(synced.status, JSON.stringify(synced.diagnostics)).toBe('success');
-    }
-
-    const ruleFilePath = path.join(rulesDir, `aw-local-${ruleName}-only-rule.md`);
-    if (!isPermScenario) expect(await fs.pathExists(ruleFilePath)).toBe(true);
-    const toRemove = isPermScenario
-      ? ['local/perm-only', 'local/pkg-perm']
-      : isRuleFirstScenario
-        ? ['local/alpha-rule', 'local/beta']
-        : ['local/alpha', 'local/rule-only', 'local/beta'];
+      const response = await inspect(invocation);
+      if (scenario.endsWith('-and-overlap') && invocation.args[0] === 'inspect') {
+        const { plugins, hooks } = JSON.parse(response.stdout);
+        if (plugins.some((row: { path: string }) => row.path === compat) && await fs.pathExists(root('beta'))) {
+          reexposed = hooks.some((hook: { target: string }) => hook.target === path.join(compat, 'hooks/hooks.json'));
+        }
+      }
+      if (tampered && scenario === 'tamper-reorder-inspect') {
+        const payload = JSON.parse(response.stdout);
+        payload.plugins.reverse();
+        return { ...response, stdout: JSON.stringify(payload) };
+      }
+      return response;
+    };
     const removed = await runRecovery('uninstall', toRemove, options, { nativeCliRunner });
     if (scenario.startsWith('tamper-')) {
+      expect(tampered).toBe(true);
       expect(removed.ok).toBe(false);
-      const betaTarget = removed.targetResults.find((t) => t.pluginId === 'local/beta');
-      expect(betaTarget?.execution, JSON.stringify({ target: betaTarget, blockers: removed.blockers, registered: [...registered.keys()] })).toBe('failed');
-      expect(betaTarget?.blockers.map((b) => b.code)).toContain('operationPlanStale');
-      expect(firstUninstalled).toBe(true);
-      if (scenario !== 'tamper-possible-mutation') expect(tampered).toBe(true);
-      expect(registered.has('beta')).toBe(true);
-      expect(await fs.pathExists(registered.get('beta')!.path)).toBe(true);
-      if (scenario === 'tamper-installed-copy') {
-        await expect(fs.readFile(path.join(registered.get('beta')!.path, 'skills/beta/SKILL.md'), 'utf8'))
-          .resolves.toContain('External tamper.');
-      } else if (scenario === 'tamper-foreign-plugin') {
-        await expect(fs.readJson(path.join(foreignDir, '.grok-plugin/plugin.json')))
-          .resolves.toEqual({ name: 'manual-foreign', version: '1.0.0' });
-      } else if (scenario === 'tamper-config') {
-        await expect(fs.readFile(configPath, 'utf8')).resolves.toContain('# external config edit');
-      } else if (scenario === 'tamper-foreign-rule') {
-        await expect(fs.readFile(foreignRulePath, 'utf8')).resolves.toBe('# Foreign rule\n');
-      }
-    } else {
-      expect(removed.ok, JSON.stringify({ blockers: removed.blockers, targets: removed.targetResults.map((t) => ({
-        id: t.pluginId, exec: t.execution, blockers: t.blockers, warnings: (t.backend as { warnings?: string[] } | undefined)?.warnings,
-      })) }, null, 2)).toBe(true);
-      if (isPermScenario) {
-        expect(registered.size).toBe(0);
-        const cfgText = await fs.readFile(configPath, 'utf8');
-        expect(cfgText).toContain('notes/**');
-        expect(cfgText).not.toContain('report perm-only-a');
-        expect(cfgText).not.toContain('report pkg-perm-a');
-      } else {
-        expect([...registered.keys()]).toEqual(['keep']);
-        expect(await fs.pathExists(ruleFilePath)).toBe(false);
-        if (scenario === 'disabled-and-overlap') {
-          expect(await fs.pathExists(path.join(compatDir, '.claude-plugin/plugin.json'))).toBe(true);
-        }
-      }
+      const beta = removed.targetResults.find((target) => target.pluginId === 'local/beta');
+      expect(beta?.execution).toBe('failed');
+      expect(beta?.blockers.map(({ code }) => code)).toContain('operationPlanStale');
+      expect(await fs.pathExists(root('beta'))).toBe(true);
+      if (scenario === 'tamper-installed-copy') expect(await fs.readFile(path.join(root('beta'), 'skills/beta/SKILL.md'), 'utf8')).toContain('tampered');
+      if (scenario === 'tamper-foreign-plugin') expect(await fs.readJson(path.join(host, 'plugins/manual/.grok-plugin/plugin.json'))).toEqual({ name: 'manual', version: '1.0.0' });
+      if (scenario === 'tamper-config') expect(await fs.readFile(configPath, 'utf8')).toContain('# external config edit');
+      if (scenario === 'tamper-foreign-rule') expect(await fs.readFile(path.join(rulesDir, 'manual.md'), 'utf8')).toBe('# Foreign rule\n');
+      if (scenario === 'tamper-recreated-directory') expect(await fs.readFile(path.join(root('alpha'), 'manual'), 'utf8')).toBe('manual');
+      return;
     }
-  }, 45_000);
+    expect(removed.ok, JSON.stringify(removed.errors)).toBe(true);
+    const text = await fs.readFile(configPath, 'utf8');
+    expect(text).toContain('# user note');
+    expect(text).toContain('notes/**');
+    expect(text).not.toContain('report perm-only-a');
+    expect(text).not.toContain('report pkg-perm-a');
+    expect(await fs.pathExists(rule)).toBe(false);
+    expect(await fs.readdir(path.join(host, 'plugins'))).toEqual(isPermScenario ? [] : ['aw-local-keep']);
+    const plugins = getStaticTOMLValue(parseTOML(text)).plugins;
+    expect(plugins).toMatchObject({ enabled: isPermScenario ? [] : ['keep'] });
+    if (scenario.endsWith('-and-overlap')) {
+      expect(reexposed).toBe(true);
+      expect(await fs.readJson(path.join(compat, 'hooks/hooks.json'))).toEqual({ hooks: {} });
+    }
+  }, 30_000);
 
-  // V-01: Real grok 1.0.122 `plugin install --trust` initializes/updates $GROK_HOME/config.toml
-  // (`[plugins].enabled`) and `configSources.layers`. Sibling #2 must accept this verified
-  // transition while still rejecting concurrent foreign edits with operationPlanStale.
-  it.each(['two-plain-fresh', 'perm-and-plain-fresh', 'concurrent-foreign-edit'] as const)(
-    'revalidates Grok User batch install when grok 1.0.122 updates config.toml (%s)', async (scenario) => {
-      installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
+  it.each(['compatibility', 'compatibility hook trust', 'legacy', 'activation', 'rebuild', 'joint', 'joint shadow',
+    'joint shadow compatibility', 'joint reordered skills', 'joint trust drift', 'compatibility drift'] as const)(
+    'accounts for directory publications across a Grok batch with %s', async (scenario) => {
+      const grokVersion = scenario === 'compatibility hook trust' ? '2.0.31' : '1.0.77';
+      installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath, grokVersion });
       const { env, layout } = getCurrentSourceTestIsolation();
       const cwd = await fs.realpath(layout.fixtureCwd);
-      const catalog = path.join(cwd, 'grok-v01-catalog');
-      const host = await fs.realpath(await fs.ensureDir(resolvePlatformConfigRoot('grok', { cwd, env })).then(() => resolvePlatformConfigRoot('grok', { cwd, env })));
-      const configPath = path.join(host, 'config.toml');
-      const names = ['plain-a', 'plain-b'] as const;
-      for (const name of names) {
-        const skill = path.join(catalog, 'plugins', name, 'skills', name);
-        await fs.outputFile(path.join(skill, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}.\n---\nUse ${name}.\n`);
-        await fs.outputFile(path.join(skill, 'README.md'), `Use ${name}.\n`);
-      }
-      await createDependencyCatalogSnapshotFixture(catalog, names.map((name) => ({
-        name,
-        dependencies: [],
-        configureManifest(manifest) {
-          manifest.platforms = ['grok'];
-          manifest.skills = './skills';
-          delete manifest.extensions;
-          if (scenario === 'perm-and-plain-fresh' && name === 'plain-a') {
-            manifest.extensions = { permissions: [{ name: 'report', allow: ['sample-a'] }] };
-          }
-        },
-      })));
-      const config = await readCatalogSourcesConfigSnapshot(env);
-      await replaceCatalogSourcesConfig({
-        config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] },
-        expectedDigest: config.digest, env,
-      });
+      await fs.ensureDir(path.join(cwd, '.git'));
+      const catalog = path.join(cwd, 'catalog');
+      const host = resolvePlatformConfigRoot('grok', { cwd, env });
+      await writeRemovalCatalog(catalog, removalNames, 'rule-only');
+      await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] },
+        expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest, env });
       await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
       await setTargets({ cwd, env, scope: 'user' }, ['grok']);
-
-      const registered = new Map<string, { name: string; repo_key: string; path: string; source: string; version: string }>();
-      let firstCompleted = false;
-      let foreignTampered = false;
-      const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
-        if (args.includes('--version')) return { exitCode: 0, stdout: 'grok 1.0.77', stderr: '' };
-        if (args[0] === 'plugin' && args[1] === 'list') {
-          return { exitCode: 0, stdout: JSON.stringify([...registered.values()].map((entry) => ({ ...entry, status: 'installed' }))), stderr: '' };
-        }
-        if (args[0] === 'plugin' && args[1] === 'install') {
-          const sourcePath = args[2]!;
-          const manifest = await fs.readJson(path.join(sourcePath, '.grok-plugin/plugin.json')) as { name: string; version: string };
-          const repoKey = `${manifest.name}-1234abcd`;
-          const installed = path.join(host, 'installed-plugins', repoKey);
-          await fs.copy(sourcePath, installed);
-          registered.set(manifest.name, { name: manifest.name, repo_key: repoKey, path: installed, source: sourcePath, version: manifest.version });
-          // Mirror real grok 1.0.122 creating/updating $GROK_HOME/config.toml with [plugins].enabled
-          const existing = await fs.pathExists(configPath) ? await fs.readFile(configPath, 'utf8') : '';
-          const enabled = [...registered.keys()];
-          const extraPerm = existing.includes('sample-a')
-            ? '\n[[permission.rules]]\naction = "allow"\ntool = "bash"\npattern = "sample-a"\n' : '';
-          await fs.outputFile(configPath, `[plugins]\nenabled = ${JSON.stringify(enabled)}\n${extraPerm}`);
-          return { exitCode: 0, stdout: `Installed 1 plugin(s): ${manifest.name}\n`, stderr: '' };
-        }
-        if (args[0] === 'plugin' && args[1] === 'enable') return { exitCode: 0, stdout: '', stderr: '' };
-        if (args[0] === 'inspect') {
-          if (scenario === 'concurrent-foreign-edit' && firstCompleted && !foreignTampered) {
-            foreignTampered = true;
-            await fs.appendFile(configPath, '\n[[permission.rules]]\naction = "deny"\ntool = "bash"\npattern = "foreign-rule"\n');
-          }
-          const configExists = await fs.pathExists(configPath);
-          const configRaw = configExists ? await fs.readFile(configPath, 'utf8') : '';
-          const ruleCount = (configRaw.match(/pattern = /gu) ?? []).length;
-          const plugins = [...registered.values()].map(({ name, path: installed }) => ({
-            name, scope: 'user', path: installed, enabled: true, trusted: true,
-          }));
-          const skills = plugins.map(({ name, path: installed }) => ({
-            name, source: { type: 'plugin', plugin_name: name, path: path.join(installed, 'skills', name, 'SKILL.md') },
-          }));
-          return {
-            exitCode: 0,
-            stderr: '',
-            stdout: JSON.stringify({
-              grokVersion: '1.0.77',
-              projectRoot: null,
-              projectTrusted: true,
-              plugins,
-              skills,
-              agents: [],
-              hooks: [],
-              mcpServers: [],
-              permissions: { sources: ruleCount ? [`${configPath} (config)`] : [], loaded: ruleCount },
-              configSources: { layers: configExists ? [{ role: 'user', path: configPath }] : [] },
-            }),
-          };
-        }
-        throw new Error(`Unexpected Grok command: ${JSON.stringify(args)}`);
-      };
-
-      const result = await runRecovery('install', ['local/plain-a', 'local/plain-b'],
-        { cwd, env, cliVersion: '1.0.0', scope: 'user', context: 'user', targets: ['grok'], yes: true },
-        { nativeCliRunner, onInstallProgress: ({ completed }) => { if (completed === 1) firstCompleted = true; } });
-      const first = result.targetResults.find(({ pluginId }) => pluginId === 'local/plain-a');
-      const second = result.targetResults.find(({ pluginId }) => pluginId === 'local/plain-b');
-      expect(first?.execution, JSON.stringify(result)).toBe('applied');
-      if (scenario === 'concurrent-foreign-edit') {
-        expect(foreignTampered).toBe(true);
-        expect(second?.blockers.map(({ code }) => code)).toContain('operationPlanStale');
-        expect(registered.has('plain-b')).toBe(false);
-      } else {
-        expect(result.ok, JSON.stringify(result)).toBe(true);
-        expect(second?.execution).toBe('applied');
-        expect(second?.blockers).toEqual([]);
-        expect(registered.has('plain-a')).toBe(true);
-        expect(registered.has('plain-b')).toBe(true);
+      const compat = path.join(cwd, '.claude/plugins/alpha');
+      const legacy = path.join(host, 'installed-plugins', 'local-alpha');
+      const previous = scenario === 'legacy' ? legacy : compat;
+      const manifest = path.join(previous, scenario === 'legacy' ? '.grok-plugin' : '.claude-plugin', 'plugin.json');
+      const prior = { name: 'alpha', version: '0.9.0' };
+      const hasPrior = scenario === 'legacy' || scenario.startsWith('compatibility') || scenario === 'joint shadow compatibility';
+      if (hasPrior) {
+        await fs.outputJson(manifest, prior);
+        await fs.outputJson(path.join(previous, 'hooks/hooks.json'), { hooks: {} });
+        await fs.outputFile(path.join(previous, 'skills/alpha/SKILL.md'), 'Prior skill.');
       }
+      const runner = grokDirectoryRunner(host, cwd, { compatibility: [compat], grokVersion });
+      const observedTrust = new Set<boolean>();
+      let trustDrift = false;
+      let reordered = false;
+      const inspect = async (invocation: NativeCliInvocation) => {
+        const response = await runner(invocation);
+        if (invocation.args[0] !== 'inspect') return response;
+        const payload = JSON.parse(response.stdout);
+        if (scenario === 'compatibility hook trust' && payload.projectRoot === null) {
+          for (const hook of payload.hooks) hook.waitsForFolderTrust = hook.source.path === compat;
+          payload.projectTrusted = !payload.hooks.some((hook: { waitsForFolderTrust: boolean }) => hook.waitsForFolderTrust);
+          observedTrust.add(payload.projectTrusted);
+        }
+        if (scenario === 'joint trust drift' && invocation.cwd === cwd && await fs.pathExists(root)) {
+          payload.projectTrusted = false;
+          trustDrift = true;
+        }
+        if (scenario === 'joint reordered skills' && invocation.cwd === cwd && payload.skills.length === 2) {
+          payload.skills.reverse();
+          reordered = true;
+        }
+        return { ...response, stdout: JSON.stringify(payload) };
+      };
+      const root = path.join(host, 'plugins/aw-local-alpha');
+      const config = path.join(host, 'config.toml');
+      const cli = (...args: string[]) => runCliEntry(['plugin', ...args, '--yes', '--json'], { cwd, env, nativeCliRunner: inspect });
+      if (scenario.startsWith('joint')) {
+        const userNames = ['alpha', 'rule-only', 'keep'];
+        await writeIntentFixture({ cwd, env, scope: 'user' }, { roots: userNames.map((name) => ({ pluginId: 'local/' + name })), targets: ['grok'] });
+        const shadow = scenario.startsWith('joint shadow');
+        await writeIntentFixture({ cwd, env, scope: 'project' }, { roots: (shadow ? ['alpha', 'beta'] : ['beta']).map((name) => ({ pluginId: 'local/' + name })), targets: ['grok'] });
+        const result = await cli('sync', '--context', 'project', '--target', 'grok');
+        if (scenario === 'joint reordered skills' || scenario === 'joint trust drift') {
+          expect(scenario === 'joint trust drift' ? trustDrift : reordered).toBe(true);
+          expect(result.stdout).toContain('operationPlanStale');
+          expect(await fs.pathExists(path.join(cwd, '.grok/plugins/aw-local-beta'))).toBe(false);
+          return;
+        }
+        expect(result.exitCode, result.stdout).toBe(0);
+        expect(await fs.pathExists(root)).toBe(true);
+        expect(await fs.pathExists(path.join(host, 'plugins/aw-local-keep'))).toBe(true);
+        expect(await fs.pathExists(path.join(host, 'rules/aw-local-rule-only-only-rule.md'))).toBe(true);
+        expect(await fs.pathExists(path.join(cwd, '.grok/plugins/aw-local-beta'))).toBe(true);
+        if (shadow) expect(await fs.pathExists(path.join(cwd, '.grok/plugins/aw-local-alpha'))).toBe(true);
+        if (hasPrior) expect(await fs.readJson(manifest)).toEqual(prior);
+        return;
+      }
+      const ids = ['local/alpha', 'local/beta'];
+      if (scenario === 'compatibility drift') {
+        let changed = false;
+        const result = await runRecovery('install', ['local/beta', 'local/keep'], {
+          cwd, env, cliVersion: '1.0.0', scope: 'user', context: 'user', targets: ['grok'], yes: true,
+        }, {
+          nativeCliRunner: async (invocation) => {
+            if (changed) await fs.outputJson(manifest, { ...prior, version: '2.0.0' });
+            return inspect(invocation);
+          },
+          onInstallProgress: ({ completed }) => { if (completed === 1) changed = true; },
+        });
+        expect(result.targetResults.find(({ pluginId }) => pluginId === 'local/keep')?.blockers.map(({ code }) => code)).toContain('operationPlanStale');
+        return;
+      }
+      if (scenario === 'activation') {
+        expect((await cli('install', ids[0]!, '--scope', 'user')).exitCode).toBe(0);
+        await fs.writeFile(config, '[plugins]\ndisabled = ["alpha"]\n');
+      }
+      const marker = path.join(root, '.agent-workflows-owner.json');
+      const unchanged = scenario === 'activation' ? (await fs.stat(marker)).mtimeMs : undefined;
+      const result = await cli('install', ...ids, '--scope', 'user');
+      if (scenario === 'compatibility hook trust') expect([...observedTrust]).toEqual([false, true]);
+      expect(result.exitCode, result.stdout).toBe(0);
+      if (scenario === 'activation') expect((await fs.stat(marker)).mtimeMs).toBe(unchanged);
+      if (scenario === 'rebuild') {
+        await fs.writeFile(config, '[plugins]\ndisabled = ["alpha"]\nenabled = ["beta"]\n');
+        const rebuilt = await cli('sync', '--context', 'user', '--target', 'grok', '--rebuild');
+        expect(rebuilt.exitCode, rebuilt.stdout).toBe(0);
+      }
+      const status = await runPublicPluginStatus([], { cwd, env, context: 'user' }, { nativeCliRunner: inspect });
+      expect(status.data).toMatchObject({ targetCounts: { ready: 2 }, allSatisfied: true, inSync: true });
+      expect(getStaticTOMLValue(parseTOML(await fs.readFile(config, 'utf8')))).toMatchObject({ plugins: { enabled: expect.arrayContaining(['alpha', 'beta']) } });
+      if (hasPrior) expect(await fs.readJson(manifest)).toEqual(prior);
     }, 30_000);
-
 });

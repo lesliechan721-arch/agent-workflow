@@ -39,23 +39,19 @@ describe('confirmation retries', () => {
     }
   });
 
-  it('plans trustHostPlugin for Grok user register/refresh including config-apply filtering', () => {
-    const deployment = (kind: 'register' | 'refresh'): FrozenDeploymentPlan => ({
-      binding: { id: 'grok-user', platform: 'grok', scope: { kind: 'user' }, route: 'grok-cli',
+  it('omits plugin trust for Grok user directory effects including config-apply filtering', () => {
+    const deployment = (kind: 'publish-package' | 'activate'): FrozenDeploymentPlan => ({
+      binding: { id: 'grok-user', platform: 'grok', scope: { kind: 'user' }, route: 'grok-directory',
         plugin: { sourceId: 'local', sourceIdentity: 'fixture', pluginId: 'local/demo', version: '1.0.0' },
         consumers: [], physicalKey: 'pkg', activationKey: 'grok', renderUnitIds: [] },
       operation: 'ensure', projections: [], expected: { components: [], unmet: [], omitted: [], sources: {} },
       evidence: { fingerprint: 'fixture', ownership: [], sharedReferences: 'none', nativeIdentity: null, contentMatches: false,
-        layout: { packageRoot: '/aw/packages/demo', activationPath: '/grok', supplementRoot: null, marketplaceName: null, marketplaceRoot: null } },
-      effects: [{ id: kind, kind, destination: '/aw/packages/demo', destructive: kind === 'refresh', physicalKey: 'pkg', componentIds: ['skill:demo'] }],
+        layout: { packageRoot: '/grok/plugins/aw-local-demo', activationPath: '/grok', supplementRoot: null, marketplaceName: null, marketplaceRoot: null } },
+      effects: [{ id: kind, kind, destination: kind === 'activate' ? '/grok/config.toml' : '/grok/plugins/aw-local-demo', destructive: false, physicalKey: 'pkg', componentIds: ['skill:demo'] }],
     });
-    for (const kind of ['register', 'refresh'] as const) {
+    for (const kind of ['publish-package', 'activate'] as const) {
       const effects = deploymentConfirmationEffects(deployment(kind));
-      expect(effects).toContainEqual({
-        code: 'trustHostPlugin', impact: 'selected-scope',
-        subject: { pluginId: 'local/demo', target: 'grok', scope: 'user' },
-        message: expect.stringContaining('/aw/packages/demo'),
-      });
+      expect(effects).toEqual([]);
       const fakePlan = {
         command: 'sync', options: { scope: 'user', existingOnly: true },
         receipt: { targetResults: [], requestedTargets: [], requestedRoots: [], nativeToolChanges: [] },
@@ -65,11 +61,7 @@ describe('confirmation retries', () => {
       const configApply = deriveConfirmation({
         kind: 'config-apply', plan: fakePlan, commandPackageEvidence: [], sharedTargets: [],
       });
-      expect(configApply.required).toBe(true);
-      expect(configApply.effects).toContainEqual(expect.objectContaining({
-        code: 'trustHostPlugin', impact: 'selected-scope',
-        subject: { pluginId: 'local/demo', target: 'grok', scope: 'user' },
-      }));
+      expect(configApply).toMatchObject({ required: false, effects: [] });
     }
   });
 

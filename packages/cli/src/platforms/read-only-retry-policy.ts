@@ -39,9 +39,8 @@ export function isReadOnlyInventoryQuery(
       && (args.length === 3 && args[1] === 'list'
         || args.length === 4 && args[1] === 'marketplace' && args[2] === 'list');
   }
-  if (route === 'grok-cli') {
-    return (args.length === 3 && args[0] === 'plugin' && args[1] === 'list' && args[2] === '--json')
-      || (args.length === 2 && args[0] === 'inspect' && args[1] === '--json');
+  if (route === 'grok-directory') {
+    return args.length === 2 && args[0] === 'inspect' && args[1] === '--json';
   }
   if (route === 'antigravity-cli') {
     return args.length === 3 && args[0] === 'plugin' && args[1] === 'list' && args[2] === '--json';

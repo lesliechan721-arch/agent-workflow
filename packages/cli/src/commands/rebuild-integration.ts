@@ -150,6 +150,13 @@ export function recordPreparedGrokProjectRetirement(results: PreparedArtifactRen
   return platform === true || combined === true;
 }
 
+export function recordPreparedGrokOfflinePackageRemoval(results: PreparedArtifactRenderResults,
+  removal: Parameters<PlatformRebuildSession['recordGrokOfflinePackageRemoval']>[0]): void {
+  for (const session of platformRebuildSessions.get(results)?.values() ?? []) {
+    session.recordGrokOfflinePackageRemoval(removal);
+  }
+}
+
 export function recordPreparedGrokOfflineRuleRemoval(results: PreparedArtifactRenderResults,
   removal: Parameters<PlatformRebuildSession['recordGrokOfflineRuleRemoval']>[0]): void {
   for (const session of platformRebuildSessions.get(results)?.values() ?? []) {

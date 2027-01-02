@@ -30,8 +30,8 @@ const messages: Record<string, string> = {
   piProjectTrustDenied: 'Pi is configured not to trust the selected project. Open this project in Pi and review /trust (or defaultProjectTrust in ~/.pi/agent/settings.json) before syncing.',
   piProjectTrustRequired: 'Pi has not trusted the selected project yet. Run aw plugin sync to review and confirm trusting this project, or run /trust in Pi.',
   codexProjectTrustDenied: 'Codex is configured not to trust the selected project. Open ~/.codex/config.toml and review trust_level for this project before syncing.',
-  configurationActivationConflict: 'The host configuration explicitly disables this plugin. Review and remove the disabled entry before syncing.',
-  grokConfigurationUnconfirmed: 'The Grok project configuration could not be verified. Check .grok/config.toml before syncing.',
+  configurationActivationConflict: 'This plugin is both enabled and disabled. Resolve the conflicting entries in the selected Grok config.toml and retry.',
+  grokConfigurationUnconfirmed: 'The Grok configuration could not be verified. Check config.toml and its permissions for the selected scope before retrying.',
   deploymentOwnershipConflict: 'The native deployment conflicts with another owner or registration.',
   platformPackageMissing: 'The required AW source package is missing.',
   nativeRegistrationMissing: 'The native client reports no required registration.',
@@ -58,11 +58,21 @@ const messages: Record<string, string> = {
 };
 
 export function uniqueLifecycleDiagnostics(entries: readonly Diagnostic[]): Diagnostic[] {
+  const offlineResidualKeys = new Set(entries
+    .filter(({ detail }) => detail?.reasonCode === 'grokOfflineDeactivationResidual')
+    .map(({ code, subject }) => JSON.stringify([code, subject?.pluginId, subject?.target, subject?.scope])));
+  const detailedHostConfigScopes = new Set(entries
+    .filter(({ code, detail }) => code === 'hostConfigInvalid' && Boolean(detail))
+    .map(({ subject }) => JSON.stringify([subject?.target, subject?.scope])));
   const unique = new Map<string, Diagnostic>();
   for (const entry of entries) {
     const { code, subject, detail } = entry;
+    if (!detail && (offlineResidualKeys.has(JSON.stringify([code, subject?.pluginId, subject?.target, subject?.scope]))
+      || code === 'hostConfigInvalid' && detailedHostConfigScopes.has(JSON.stringify([subject?.target, subject?.scope])))) continue;
     const key = code === 'hostConfigInvalid' && detail?.path
-      ? JSON.stringify([code, subject?.target, subject?.scope, detail.path]) : JSON.stringify(entry);
+      ? JSON.stringify([code, subject?.target, subject?.scope, detail.path,
+        ...(detail.reasonCode === 'grokOfflineDeactivationResidual' ? [detail.reasonCode, subject?.pluginId] : [])])
+      : JSON.stringify(entry);
     const prior = unique.get(key);
     if (!prior || prior.severity !== 'error' && entry.severity === 'error') unique.set(key, entry);
   }
@@ -76,12 +86,19 @@ export function publicDiagnostic(value: RecoveryDiagnostic | string, subject?: D
     && !/(?:\/(?:Users|home|tmp|private|var)\/|[A-Za-z]:[\\/])/u.test(sourceMessage)
     ? safePublicMessage(sourceMessage, code) : undefined;
   let detail = typeof value === 'string' ? undefined : safeRecoveryDetail(value.detail);
+  const combinedSubject: NonNullable<Diagnostic['subject']> = { ...(typeof value !== 'string' && value.pluginId ? { pluginId: value.pluginId } : {}),
+    ...(typeof value !== 'string' ? value.subject : {}), ...subject };
+  if (detail?.reasonCode === 'grokOfflineDeactivationResidual') {
+    const fallback = 'The owned Grok directory was removed, but AW could not finish updating config.toml. '
+      + 'Cleanup can no longer verify ownership without the directory. '
+      + 'Repair config.toml and manually remove any remaining entries for this plugin from [plugins].';
+    return { code, severity, message: publicMessage ?? fallback,
+      ...(Object.keys(combinedSubject).length ? { subject: combinedSubject } : {}), detail };
+  }
   if (code === 'hostConfigInvalid') {
     const { target, scope } = (typeof value !== 'string' && value.subject) || subject || {};
     return { code, severity: 'error', message: messages.hostConfigInvalid!, subject: { target, scope }, ...(detail ? { detail } : {}) };
   }
-  const combinedSubject: NonNullable<Diagnostic['subject']> = { ...(typeof value !== 'string' && value.pluginId ? { pluginId: value.pluginId } : {}),
-    ...(typeof value !== 'string' ? value.subject : {}), ...subject };
   if (code === 'permissionRelatedProjectUpdated' && typeof value !== 'string') {
     const permissionChanges = (value.detail?.permissionChanges ?? []).flatMap(({ change, effect, resource }) =>
       (change === 'add' || change === 'remove') && isOpenCodePermission({ action: 'shell', effect, resource })

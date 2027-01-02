@@ -513,4 +513,47 @@ describe('public domain result projection', () => {
       expect.objectContaining({ code: 'operationReviewStale', detail: { reasonCode: 'catalogGenerationStateInvalid' } }),
     ]);
   });
+
+  it('keeps per-plugin grokOfflineDeactivationResidual diagnostics and suppresses redundant detail-less hostConfigInvalid', async () => {
+    const { uniqueLifecycleDiagnostics } = await import('../../src/output/lifecycle-diagnostics.js');
+    const configPath = '/home/example/.grok/config.toml';
+    const syntax = {
+      code: 'hostConfigInvalid', severity: 'error' as const,
+      message: 'The host configuration is invalid. Repair the file or back it up and reset it to rebuild AW entries.',
+      subject: { target: 'grok', scope: 'user' as const },
+      detail: { reasonCode: 'hostConfigSyntaxInvalid', path: configPath, format: 'toml' as const, line: 1, column: 9 },
+    };
+    const alphaResidual = {
+      code: 'hostConfigInvalid', severity: 'error' as const,
+      message: 'Manually remove "alpha" from [plugins].',
+      subject: { pluginId: 'local/alpha', target: 'grok', scope: 'user' as const },
+      detail: { reasonCode: 'grokOfflineDeactivationResidual', path: configPath },
+    };
+    const betaResidual = {
+      code: 'hostConfigInvalid', severity: 'error' as const,
+      message: 'Manually remove "beta" from [plugins].',
+      subject: { pluginId: 'local/beta', target: 'grok', scope: 'user' as const },
+      detail: { reasonCode: 'grokOfflineDeactivationResidual', path: configPath },
+    };
+    const genericUser = {
+      code: 'hostConfigInvalid', severity: 'error' as const,
+      message: 'The host configuration is invalid. Repair the file or back it up and reset it to rebuild AW entries.',
+      subject: { target: 'grok', scope: 'user' as const },
+    };
+    const genericProject = {
+      code: 'hostConfigInvalid', severity: 'error' as const,
+      message: 'The host configuration is invalid. Repair the file or back it up and reset it to rebuild AW entries.',
+      subject: { target: 'grok', scope: 'project' as const },
+    };
+    const result = uniqueLifecycleDiagnostics([
+      genericUser,
+      syntax,
+      { ...syntax, severity: 'warning' as const },
+      { ...alphaResidual, severity: 'warning' as const },
+      alphaResidual,
+      betaResidual,
+      genericProject,
+    ]);
+    expect(result).toEqual([syntax, alphaResidual, betaResidual, genericProject]);
+  });
 });

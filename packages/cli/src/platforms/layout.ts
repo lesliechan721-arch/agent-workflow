@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { platformPlacementPolicy } from '../lifecycle/platform-policy.js';
 import { getGrokPermissionConfigPath } from './grok-permission-config.js';
 import { getAntigravityGlobalPermissionPath } from './antigravity-permissions.js';
@@ -52,7 +53,7 @@ export function getInstallRoute(platform: DeploymentBinding['platform'], scope: 
     case 'opencode': return 'opencode-directory';
     case 'pi': return 'pi-package';
     case 'copilot': return 'copilot-marketplace';
-    case 'grok': return scope.kind === 'user' ? 'grok-cli' : 'grok-directory';
+    case 'grok': return 'grok-directory';
     case 'generic': return 'generic-skills';
   }
 }
@@ -68,7 +69,23 @@ export function getManagedPlatformRoot(awRoot: string, platform: DeploymentBindi
 export async function getDeploymentLayout(ctx: ReadContext, binding: DeploymentBinding): Promise<DeploymentLayout> {
   const pluginName = getNativePackageName(binding.plugin);
   let resourceKey = getDeploymentResourceKey(binding.plugin);
-  const hostRoot = await canonicalNamespaceRoot(configRoot(binding));
+  const rawHostRoot = configRoot(binding);
+  if (binding.route === 'grok-directory') {
+    // Check the declared chain while symlinks are still visible. A marker
+    // beneath each directory makes the directory itself part of the check.
+    const project = binding.scope.kind === 'project' ? binding.scope.projectRoot : undefined;
+    if (project) {
+      await assertSafeFileMutationPath({ allowedRoot: rawHostRoot, filePath: path.join(rawHostRoot, 'trusted_folders.toml'),
+        label: 'Grok trust' });
+    }
+    const root = project ? path.join(project, '.grok') : rawHostRoot;
+    const allowedRoot = project ?? root;
+    for (const filePath of [path.join(root, 'config.toml'), path.join(root, 'plugins', resourceKey, SKILL_OWNER_MARKER),
+      path.join(root, 'rules', SKILL_OWNER_MARKER)]) {
+      await assertSafeFileMutationPath({ allowedRoot, filePath, label: 'Grok deployment' });
+    }
+  }
+  const hostRoot = await canonicalNamespaceRoot(rawHostRoot);
   const scope: ScopeRef = binding.scope.kind === 'project' ? { kind: 'project', projectRoot: await canonicalNamespaceRoot(binding.scope.projectRoot) } : { kind: 'user' };
   const home = resolveUserHome(ctx.env ?? process.env, ctx.platform);
   const scopeRoot = scope.kind === 'project' ? scope.projectRoot : home;
@@ -126,17 +143,11 @@ export async function getDeploymentLayout(ctx: ReadContext, binding: DeploymentB
       packageRoot = path.join(namespaceRoot, 'aw-packages', resourceKey);
       activationPath = path.join(namespaceRoot, 'settings.json');
       break;
-    case 'grok-cli':
-      if (scope.kind !== 'user') throw new Error('scope-unsupported');
-      supplementRoot = path.join(hostRoot, 'rules');
-      kinds = kinds.filter((kind) => kind !== 'instruction');
-      break;
     case 'grok-directory':
-      if (scope.kind !== 'project') throw new Error('scope-unsupported');
-      namespaceRoot = path.join(scopeRoot, '.grok', 'plugins');
+      activationPath = scope.kind === 'user' ? hostRoot : path.join(scopeRoot, '.grok');
+      namespaceRoot = path.join(activationPath, 'plugins');
       packageRoot = path.join(namespaceRoot, resourceKey);
-      activationPath = path.join(scopeRoot, '.grok');
-      supplementRoot = path.join(scopeRoot, '.grok', 'rules');
+      supplementRoot = path.join(activationPath, 'rules');
       kinds = kinds.filter((kind) => kind !== 'instruction');
       break;
     case 'generic-skills':
@@ -175,6 +186,11 @@ export async function getDeploymentLayout(ctx: ReadContext, binding: DeploymentB
         ? namespaceRoot
         : await canonicalizePathThroughExistingAncestor(activationPath);
   }
+  if (binding.route === 'grok-directory') {
+    const root = scope.kind === 'user' ? hostRoot : path.join(scopeRoot, '.grok');
+    if (activationPath !== root || !isPathInside(root, namespaceRoot, { allowEqual: false })
+      || !isPathInside(namespaceRoot, packageRoot, { allowEqual: false })) throw new Error('deploymentLayoutUnconfirmed');
+  }
   const physicalIdentity: PhysicalIdentity = { sourceIdentity: binding.plugin.sourceIdentity, pluginId: binding.plugin.pluginId,
     platform: binding.platform, route: binding.route, namespaceRoot, resourceKey };
   const physicalKey = getPhysicalKey(physicalIdentity);
@@ -183,6 +199,9 @@ export async function getDeploymentLayout(ctx: ReadContext, binding: DeploymentB
   let supplementIdentity: PhysicalIdentity | undefined;
   if (supplementRoot) {
     supplementRoot = await canonicalNamespaceRoot(supplementRoot);
+    if (binding.route === 'grok-directory' && !isPathInside(activationPath, supplementRoot, { allowEqual: false })) {
+      throw new Error('deploymentLayoutUnconfirmed');
+    }
     const supplementKinds: ComponentKind[] = binding.platform === 'codex' ? ['agent'] : ['instruction'];
     supplementIdentity = { ...physicalIdentity, namespaceRoot: supplementRoot, resourceKey: `${resourceKey}:${supplementKinds[0]}` };
     const supplementKey = getPhysicalKey(supplementIdentity);

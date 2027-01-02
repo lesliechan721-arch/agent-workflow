@@ -19,6 +19,43 @@ async function fixture(platform: ResolveRequest['discovery']['platform']) {
       installations: ['cli', 'app'].map((product) => ({ id: product, product: product as 'cli' | 'app', version: '1.0.0', availability: 'available', reasonCodes: [], entry: { kind: 'cli', executable: path.join(root, product), configRoot: path.join(root, `.${platform}`) } })) } };
   return { root, ctx, request };
 }
+it.each(['user', 'project'] as const)('uses the scoped Grok plugin directory for %s', async (scope) => {
+  const { ctx, request, root } = await fixture('grok');
+  if (scope === 'project') request.scope = { kind: 'project', projectRoot: path.join(root, 'project') };
+  const host = path.join(await fs.realpath(root), scope === 'project' ? 'project' : '', '.grok');
+  const { bindings: [binding] } = await resolveDeployments(ctx, request);
+  expect(binding?.route).toBe('grok-directory');
+  expect(await getDeploymentLayout(ctx, binding!)).toMatchObject({ activationPath: host,
+    packageRoot: path.join(host, 'plugins', 'aw-test-example'), supplementRoot: path.join(host, 'rules'),
+    nativeIdentity: { packageId: 'example' }, physicalIdentity: { namespaceRoot: path.join(host, 'plugins') } });
+});
+
+it.each(['user', 'project'] as const)('rejects linked Grok %s paths before resolving their targets', async (scope) => {
+  const { ctx, request, root } = await fixture('grok');
+  if (scope === 'project') request.scope = { kind: 'project', projectRoot: path.join(root, 'project') };
+  const host = path.join(root, scope === 'project' ? 'project' : '', '.grok');
+  const { bindings: [binding] } = await resolveDeployments(ctx, request);
+  const outside = path.join(root, 'outside');
+  await fs.ensureDir(outside);
+  for (const name of ['', 'plugins', 'plugins/aw-test-example', 'rules', 'config.toml']) {
+    const slot = path.join(host, name);
+    await fs.ensureDir(path.dirname(slot));
+    const file = name === 'config.toml' && process.platform !== 'win32';
+    if (file) await fs.outputFile(path.join(outside, name), '');
+    await fs.symlink(file ? path.join(outside, name) : outside, slot, file ? 'file' : 'junction');
+    await expect(getDeploymentLayout(ctx, binding!), name).rejects.toThrow();
+    await fs.unlink(slot);
+  }
+});
+
+it('refuses a linked Grok user trust root before resolving a project deployment', async () => {
+  const { ctx, request, root } = await fixture('grok');
+  request.scope = { kind: 'project', projectRoot: path.join(root, 'project') };
+  const { bindings: [binding] } = await resolveDeployments(ctx, request);
+  await fs.symlink(root, path.join(root, '.grok'), 'junction');
+  await expect(getDeploymentLayout(ctx, binding!)).rejects.toThrow();
+});
+
 it('resolves each product layout once and keeps all consumers on the shared render unit', async () => {
   const { ctx, request } = await fixture('opencode');
   await fs.ensureDir(ctx.env.AW_HOME);

@@ -8,7 +8,8 @@ import { preparePublicClientEntry, preparePublicClientPath, preparePublicClientP
 import { qualifyRemainingPlugins, shippedDynamicPlugins } from './native-platform-public-catalog.mjs';
 import { qualifyPublicPlatformCases, verifyCodexSharedProviderRemoval } from './native-platform-public-cases.mjs';
 import { assertPublicStatus, expectedOpenCodeObservation, readPublicRemovedNativeScope, readPublicNativeState, readDynamicConsumerContent } from './native-platform-public-state.mjs';
-import { componentReceiptEvidence, componentTraceMode, grokTrustTargets, recordComponentTrace, runComponentQualification, runComponentSuites } from './native-platform-public-components.mjs';
+import { componentReceiptEvidence, componentTraceMode, recordComponentTrace, runComponentQualification, runComponentSuites } from './native-platform-public-components.mjs';
+import { grokUserRegistration } from './native-platform-public-state.mjs';
 import { confirmedSharedRetention, verifyBatchFixtureRemoval, verifyFixtureRemoval } from './native-platform-public-removal.mjs';
 import { qualificationGroup } from './native-platform-qualification-group.mjs';
 import { executePublicAw } from './native-platform-public-process.mjs';
@@ -1576,26 +1577,18 @@ test('exposes both acquired clients in one isolated public PATH', async t => {
   } else assert.equal(pi, await fs.realpath(piEntry));
 });
 
-test('Grok only offers trust recovery for a fully explained dependency chain', () => {
-  const row = (pluginId, blocker) => ({ pluginId, scope: 'user', target: 'grok', blockerCodes: [blocker] });
-  const parent = row('official/agent-subagent', 'nativeTrustRequired');
-  const child = row('official/agent-explore', 'dependencyInstallFailed');
-  const grandchild = row('official/consumer', 'dependencyInstallFailed');
-  const value = { data: { nodeResults: [grandchild, child, parent] }, diagnostics: [] };
-  const edges = new Map([[parent.pluginId, []], [child.pluginId, [parent.pluginId]], [grandchild.pluginId, [child.pluginId]]]);
-  assert.deepEqual(grokTrustTargets(value, edges, new Set()), [parent]);
-  const propagated = { ...child, execution: 'not-run', blockerCodes: ['dependencyInstallFailed', 'nativeTrustRequired'] };
-  const mixed = { ...value, data: { nodeResults: [grandchild, propagated, parent] } };
-  assert.deepEqual(grokTrustTargets(mixed, edges, new Set()), [parent]);
-  assert.deepEqual(grokTrustTargets(mixed, new Map([...edges, [child.pluginId, []]]), new Set()), []);
-  assert.deepEqual(grokTrustTargets({ ...mixed, data: { nodeResults: [{ ...propagated, execution: 'partial' }, parent] } }, edges, new Set()), []);
-  assert.deepEqual(grokTrustTargets(value, edges, new Set([parent.pluginId])), []);
-  assert.deepEqual(grokTrustTargets(value, new Map([...edges, [child.pluginId, []]]), new Set()), []);
-  value.data.nodeResults.push(row('official/unrelated', 'operationPlanStale'));
-  assert.deepEqual(grokTrustTargets(value, edges, new Set()), []);
-  value.data.nodeResults.pop();
-  value.diagnostics.push({ code: 'portableWriteFailed', severity: 'error' });
-  assert.deepEqual(grokTrustTargets(value, edges, new Set()), []);
+test('Grok User registration reads grok inspect plugins directly under GROK_HOME/plugins', () => {
+  const env = { GROK_HOME: path.join(os.tmpdir(), 'grok-home') };
+  const resourceKey = 'aw-official-sample';
+  const packagePath = path.join(env.GROK_HOME, 'plugins', resourceKey);
+  const row = { name: 'sample', scope: 'user', enabled: true, path: packagePath };
+  assert.deepEqual(grokUserRegistration({ plugins: [row] }, env, 'sample', packagePath), {
+    key: resourceKey, path: packagePath, source: packagePath,
+  });
+  assert.throws(() => grokUserRegistration({ plugins: [{ ...row, scope: 'project' }] }, env, 'sample', packagePath), { code: 'ERR_ASSERTION' });
+  assert.throws(() => grokUserRegistration({ plugins: [{ ...row, enabled: false }] }, env, 'sample', packagePath), { code: 'ERR_ASSERTION' });
+  assert.throws(() => grokUserRegistration({ plugins: [{ ...row, path: path.join(env.GROK_HOME, 'installed-plugins', 'local-1') }] }, env, 'sample', packagePath), { code: 'ERR_ASSERTION' });
+  assert.throws(() => grokUserRegistration({ plugins: [row, row] }, env, 'sample', packagePath), { code: 'ERR_ASSERTION' });
 });
 
 function removalFixture(platform = 'codex', scope = 'user', {
