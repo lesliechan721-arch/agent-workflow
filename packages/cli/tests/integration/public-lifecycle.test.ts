@@ -5,6 +5,7 @@ import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { runCli } from '../../src/index.js';
 import { createCapturedCliIo, runCliEntry } from '../helpers/cli-entry.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import fs from 'fs-extra';
@@ -454,7 +455,7 @@ describe('public plugin lifecycle', () => {
       if (platform === 'grok') expect(command).toBe(process.execPath);
       const loaded = (await fs.readFile(file, 'utf8').catch(() => '')).includes('fixture-report check');
       const stdout = args.includes('--version') ? 'grok 1.0.77' : args[0] === 'inspect' ? JSON.stringify({
-        grokVersion: '1.0.77', projectTrusted: true, plugins: [], skills: [], agents: [], mcpServers: [],
+        grokVersion: '1.0.77', projectRoot: project, projectTrusted: true, plugins: [], skills: [], agents: [], mcpServers: [],
         permissions: { sources: loaded ? [file + ' (config)'] : [], loaded: Number(loaded) },
         configSources: { layers: loaded ? [{ role: 'project', path: file }] : [] },
       }) : '[]';
@@ -1638,7 +1639,7 @@ describe('public plugin lifecycle', () => {
     expect(saved).toMatchObject({ status: 'success', data: { schemaVersion: 3, nodeResults: [], rootResults: [] } });
     const shown=await runPublicPluginShow('team/demo', location);
     expect(shown.status).toBe('success'); expect(shown.data).toMatchObject({ pluginId: 'team/demo', version: '1.0.0' });
-    expect(JSON.stringify(shown)).not.toContain(location.env.AW_HOME!);
+    expectNoPathLeak(shown, location.env.AW_HOME!);
     await fs.remove(source);
     const listed=await runPublicPluginList({ ...location, requested: true });
     expect(listed.status).toBe('success'); expect(listed.data).toMatchObject({ items: [{ pluginId: 'team/demo', direct: true }] });

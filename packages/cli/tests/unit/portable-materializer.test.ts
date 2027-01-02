@@ -17,6 +17,7 @@ import * as portableCommands from '../../src/portable/commands.js';
 import { createScopeContext } from '../../src/intent/scope-context.js';
 import { preparePortableRecovery, type PortableRecoveryOptions } from '../../src/portable/recovery.js';
 import { getAuthoringPlatformCapabilities } from '../../src/review/platform-profile.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import { verifyPlatformComponentResources } from '../../src/utils/component-resources.js';
 import * as runtimeClosure from '../../src/utils/runtime-skill-closure.js';
 import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';
@@ -407,12 +408,12 @@ console.log(JSON.stringify({version:3,components:skill ? [{id:'owned',kind:'skil
 
     await expect(fs.readFile(path.join(materialized.rootDir, 'skills', 'catalog-skill', 'SKILL.md'), 'utf8'))
       .resolves.toContain('catalog-skill');
-    expect(JSON.stringify({
+    expectNoPathLeak({
       pluginId: materialized.pluginId,
       candidates: materialized.candidates,
       dependencyPluginIds: materialized.dependencyPluginIds,
       digest: materialized.digest,
-    })).not.toContain(snapshotRoot);
+    }, snapshotRoot);
     expect(JSON.stringify(materialized.candidates)).not.toContain('aw-catalog-generation-');
     await materialized.cleanup();
   });

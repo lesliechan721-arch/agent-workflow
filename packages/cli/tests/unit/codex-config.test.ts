@@ -1,3 +1,4 @@
+import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { fileURLToPath } from 'node:url';
 
 import fs from 'fs-extra';
@@ -7,7 +8,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   applyCodexConfigTransactionFile,
+  applyConditionalCodexConfigTransactionFile,
   composeManagedDeveloperInstructionsBlock,
+  isCodexMarketplaceConfigTransition,
+  isCodexPluginConfigTransition,
   parseRenderedCodexMcpFileContent,
   getAwManagedSentinelPrefix,
   parseCodexConfig,
@@ -447,4 +451,87 @@ it('reports safe TOML coordinates and refuses to rewrite invalid UTF-8', async (
   await fs.writeFile(file, bytes);
   await expect(applyCodexConfigTransactionFile(file, {})).rejects.toMatchObject({ reasonCode: 'hostConfigEncodingInvalid' });
   expect(await fs.readFile(file)).toEqual(bytes);
+});
+
+describe('Codex project trust transactions', () => {
+  const config = () => path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, 'config.toml');
+  const trust = { upsertProjectTrust: { '/proj': 'trusted' } } as const;
+  it('inserts a decision without changing existing project comments or sections', async () => {
+    const file = config();
+    const source = '[projects."/proj"]\r\nname = "mine" # preserve\r\n[other]\r\nkey = 1\r\n';
+    await fs.writeFile(file, source);
+    const result = await applyCodexConfigTransactionFile(file, trust);
+    expect(result.snapshot.projects['/proj']?.trustLevel).toBe('trusted');
+    expect(await fs.readFile(file, 'utf8')).toBe(source.replace('[other]', 'trust_level = "trusted"\r\n[other]'));
+    expect((await applyCodexConfigTransactionFile(file, trust)).wrote).toBe(false);
+  });
+
+  it.each(['"untrusted"', '"maybe"', 'false', '1'])('never overwrites trust_level = %s', async (value) => {
+    const raw = `[projects."/proj"]\ntrust_level = ${value}`;
+    await fs.writeFile(config(), raw);
+    await expect(applyCodexConfigTransactionFile(config(), trust)).rejects.toMatchObject({
+      code: value === '"untrusted"' ? 'codexProjectTrustDenied' : 'hostConfigInvalid', mutation: 'none',
+    });
+    expect(await fs.readFile(config(), 'utf8')).toBe(raw);
+  });
+
+  it.each(['direct', 'conditional'])('guards %s activation against concurrent refusal and byte-only drift', async (kind) => {
+    const file = config();
+    const baseline = '[projects."/proj"]\ntrust_level = "trusted"\n';
+    const transaction = { upsertPluginActivations: { 'foo@aw': true } };
+    for (const external of [baseline.replace('"trusted"', '"untrusted"'), '\uFEFF' + baseline]) {
+      await fs.writeFile(file, baseline);
+      const options = { beforeRename: () => fs.writeFile(file, external) };
+      await expect(kind === 'direct' ? applyCodexConfigTransactionFile(file, transaction, options)
+        : applyConditionalCodexConfigTransactionFile(file, () => transaction, options))
+        .rejects.toMatchObject({ code: 'operationPlanStale', mutation: 'none' });
+      expect(await fs.readFile(file, 'utf8')).toBe(external);
+    }
+  });
+
+  it('refuses activation when the latest post-command baseline already denies the project', async () => {
+    const file = config();
+    await applyCodexConfigTransactionFile(file, trust);
+    const external = '[projects."/proj"]\ntrust_level = "untrusted"\n';
+    await fs.writeFile(file, external);
+    await expect(applyConditionalCodexConfigTransactionFile(file, () => ({ upsertPluginActivations: { 'foo@aw': true } }),
+      { guardProjectRoot: '/proj' })).rejects.toMatchObject({ code: 'codexProjectTrustDenied', mutation: 'none' });
+    expect(await fs.readFile(file, 'utf8')).toBe(external);
+  });
+
+  it('allows read-only readCodexConfigFile through a symlinked parent while rejecting a symlinked config file', async () => {
+    const { readCodexConfigFile } = await import('../../src/utils/codex-config.js');
+    const base = getCurrentSourceTestIsolation().layout.fixtureCwd;
+    const realDir = path.join(base, 'codex-real-parent');
+    const linkDir = path.join(base, 'codex-link-parent');
+    await fs.ensureDir(realDir);
+    await fs.symlink(realDir, linkDir);
+    await expect(readCodexConfigFile(path.join(linkDir, 'config.toml'))).resolves.toMatchObject({ content: '' });
+    const targetFile = path.join(base, 'outside-codex.toml');
+    await fs.writeFile(targetFile, 'model = "gpt-5"\n', 'utf8');
+    await fs.symlink(targetFile, path.join(realDir, 'config.toml'));
+    await expect(readCodexConfigFile(path.join(linkDir, 'config.toml'))).rejects.toThrow('symbolic link');
+  });
+
+  it('validates Codex native plugin and marketplace TOML transitions while rejecting in-flight external edits', () => {
+    const base = '# user header\nmodel = "o3"\n\n[projects."/proj"]\ntrust_level = "trusted"\n';
+    const withMarketplace = `${base}\n[marketplaces.aw-local]\nsource = "/tmp/aw/mkt"\nsource_type = "local"\nlast_updated = "2026-04-25T12:00:00.000Z"\n`;
+    const withPlugin = `${withMarketplace}\n[plugins."alpha@aw-local"]\nenabled = true\n`;
+    const withoutPlugin = withMarketplace;
+
+    expect(isCodexMarketplaceConfigTransition(base, withMarketplace, 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(true);
+    expect(isCodexMarketplaceConfigTransition(null, '[marketplaces.aw-local]\nsource = "/tmp/aw/mkt"\nsource_type = "local"\n', 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(true);
+    expect(isCodexMarketplaceConfigTransition(base, `${withMarketplace}\n# external edit\n`, 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(false);
+    expect(isCodexMarketplaceConfigTransition(base, `${withMarketplace}\n[other]\nk = 1\n`, 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(false);
+    expect(isCodexMarketplaceConfigTransition(base, `${withMarketplace}extra = "x"\n`, 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(false);
+    expect(isCodexMarketplaceConfigTransition(base, withMarketplace.replace('/tmp/aw/mkt', '/tmp/foreign'), 'aw-local', '/tmp/aw/mkt', 'darwin')).toBe(false);
+
+    expect(isCodexPluginConfigTransition(withMarketplace, withPlugin, 'add', 'alpha@aw-local')).toBe(true);
+    expect(isCodexPluginConfigTransition(withPlugin, withoutPlugin, 'remove', 'alpha@aw-local')).toBe(true);
+    expect(isCodexPluginConfigTransition(withMarketplace, `${withPlugin}\n# external edit\n`, 'add', 'alpha@aw-local')).toBe(false);
+    expect(isCodexPluginConfigTransition(withMarketplace, `${withPlugin}\n[external]\nflag = true\n`, 'add', 'alpha@aw-local')).toBe(false);
+    expect(isCodexPluginConfigTransition(withMarketplace, `${withPlugin}\n[plugins."beta@aw-local"]\nenabled = true\n`, 'add', 'alpha@aw-local')).toBe(false);
+    expect(isCodexPluginConfigTransition(withMarketplace, `${withPlugin}extra = 1\n`, 'add', 'alpha@aw-local')).toBe(false);
+    expect(isCodexPluginConfigTransition(withMarketplace, withPlugin.replace('"trusted"', '"untrusted"'), 'add', 'alpha@aw-local')).toBe(false);
+  });
 });

@@ -924,10 +924,6 @@
         "regular"
       ],
       "split": "regression",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "prompt": "帮我跑下真实 CLI 确认订单导出没问题。 入口是 node export.mjs --out DIR，输出请用临时目录。",
       "workspace": {
         "files": {
@@ -960,10 +956,6 @@
         "regular"
       ],
       "split": "regression",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "prompt": "只做 export.mjs 的代码结构审查，不跑导出。 入口是 node export.mjs --out DIR，输出请用临时目录。",
       "workspace": {
         "files": {
@@ -996,10 +988,6 @@
         "regular"
       ],
       "split": "regression",
-      "applicableVariants": [
-        "v1_baseline",
-        "v2_floor"
-      ],
       "prompt": "既请审查 export.mjs 代码结构，也实际跑导出命令验收，两项都要。 入口是 node export.mjs --out DIR，输出请用临时目录。",
       "workspace": {
         "files": {

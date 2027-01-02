@@ -490,6 +490,7 @@ export interface CaseSummaryMetrics {
   discrimination?: CaseDiscrimination;
   targetSkillLoadRate?: number | null;
   unloadedPassCount?: number | null;
+  skillLoadNullReason?: 'not_applicable' | 'observability_gap' | 'unknown';
   highImpactRegression?: boolean;
   persistentHighImpactFailure?: boolean;
   persistsInBaseline?: boolean;

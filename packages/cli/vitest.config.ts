@@ -27,6 +27,7 @@ const pureTests = [
   'tests/unit/file-rules.test.ts',
   'tests/unit/hooks-contract.test.ts',
   'tests/unit/manifest-dependencies-unsupported.test.ts',
+  'tests/unit/no-path-leak.test.ts',
   'tests/unit/operation-plan.test.ts',
   'tests/unit/pack-cli-args.test.ts',
   'tests/unit/perf-gate.test.ts',

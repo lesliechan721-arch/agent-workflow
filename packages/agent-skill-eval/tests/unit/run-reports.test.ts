@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import { runPlan, regrade, dryRunRegrade, loadGrade, terminalTable } from '../../src/index.js';
 import { gradeFlips } from '../../src/report/index.js';
+import { credentialRisk } from '../../src/grader/judge.js';
 import * as runtime from '@lesliechan721/aw-process-runtime';
 import { bin, temp, plan, fake, invoke, fixturePlan, suiteDoc, write, fixture, localRun } from './run-helpers.js';
 
@@ -81,6 +82,20 @@ it('loads grades-only archives and backfills old grades only from usable snapsho
   expect(JSON.parse(await fs.readFile(path.join(root, file), 'utf8'))).toStrictEqual(grade);
   await write(root, file, { ...grade, cellLabels: { c: '冻结名称', bad: 42 } });
   expect((await load()).cellLabels).toStrictEqual({ c: '冻结名称' });
+});
+
+it('restores unrestricted warnings from checks alone, even in grades-only archives', async () => {
+  const root = await temp();
+  await fs.mkdir(path.join(root, 'grades/v1'), { recursive: true });
+  const file = path.join(root, 'grades/v1/grade.json');
+  const check = { kind: 'judge-rubric', status: 'error', unrestricted: true };
+  const warning = { code: 'unrestrictedJudgeCredentialRisk', severity: 'warn', scope: 'judge', message: credentialRisk };
+  for (const warnings of [undefined, [warning]]) {
+    const old = JSON.stringify({ gradeId: 'v1', trials: [{}, { checks: [check, check] }], warnings });
+    await fs.writeFile(file, old);
+    expect((await loadGrade(root, 'v1')).warnings).toEqual([warning]);
+    expect(await fs.readFile(file, 'utf8')).toBe(old);
+  }
 });
 
 it('keeps bare IDs without names and prefers real current names over baseline names in flips', async () => {
@@ -311,6 +326,29 @@ it('keeps command diagnostics out of judge prompts without changing optional fai
   }
   expect(again.trials[1].checks[1].diagnostic).toBe('command timed out');
   expect(terminalTable(grade)).toContain('demo::one\toptional\tfail\toptional\texpected exitCode 0, got 1');
+});
+
+it('counts missing observations by case even with no regressions or unloaded passes in a single variant', async () => {
+  const grade = await localRun(await fixture(), [{
+    id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+  }]);
+  const cell = grade.cells.plain__toy;
+  expect(terminalTable(grade)).not.toContain('异常汇总');
+  const [base] = cell.cases;
+  const observed = { ...base, targetSkillLoadRate: 1, unloadedPassCount: 0, skillLoadNullReason: undefined };
+  const gap = { ...base, caseKey: 'demo::gap', plannedCount: 3, skillLoadNullReason: 'observability_gap' as const };
+  const unknown = { ...base, caseKey: 'demo::unknown', skillLoadNullReason: 'unknown' as const };
+  const column = (...cases: typeof cell.cases) => {
+    cell.cases = cases;
+    const text = terminalTable(grade);
+    expect(text).toContain('异常汇总');
+    return text.split('\n').at(-1)!.split('\t')[3];
+  };
+  expect(column(observed, gap)).toBe('0（已观测1题，缺观测1题）');
+  expect(column(gap)).toBe('—（缺观测1题）');
+  expect(column(unknown)).toBe('—（原因未知1题）');
+  expect(column(observed, gap, unknown)).toBe('0（已观测1题，缺观测1题，原因未知1题）');
+  expect(column(observed, { ...unknown, skillLoadNullReason: undefined })).toBe('0（已观测1题，原因未知1题）');
 });
 
 it('renders command and judge diagnostics as single terminal rows without control sequences', async () => {
@@ -841,6 +879,55 @@ it('projects the paired matrix by variant and reports only expected skill loads 
   });
 });
 
+it('fills only absent load reasons across frozen projections without repricing or clearing numeric rows', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  await fs.mkdir(path.join(cwd, 'demo'));
+  await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), 'demo');
+  const cases = ['one', 'two'].map(id => ({
+    id, prompt: 'go', auditNotes: { errorCost: 'low' }, checks: [{ id: 'load', kind: 'trigger-loaded', skill: 'demo' }],
+  }));
+  const subject = { kind: 'skill-dirs', dirs: ['demo'] };
+  await write(cwd, 'external/s.json', { ...suiteDoc, suite: { id: 'demo', targetSkill: 'demo' }, cases });
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'local'), trials: 1,
+    variants: [{ id: 'base', subject: { kind: 'none' } }, { id: 'with', subject }],
+  });
+  await runPlan(path.join(cwd, 'plan.json'), root, { noPricingFetch: true });
+  const file = path.join(root, 'grades/v1/grade.json');
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  const projections = (grade: typeof saved) => [grade.summary, grade.cells.with__toy, grade.variants.with];
+  for (const part of projections(saved)) {
+    const [observed, gap] = part.cases.filter((c: { cellId: string }) => c.cellId === 'with__toy');
+    expect(observed).toMatchObject({ targetSkillLoadRate: 1, unloadedPassCount: 0 });
+    Object.assign(observed, { estimatedCostUsd: 12, usage: { subject: { inputTokens: 45 } }, extra: 'frozen' });
+    Object.assign(gap, { targetSkillLoadRate: null, unloadedPassCount: null, skillLoadNullReason: undefined });
+  }
+  saved.trials.find((t: { cellId: string; caseKey: string }) =>
+    t.cellId === 'with__toy' && t.caseKey === 'demo::two').meta.streamComplete = false;
+  const old = JSON.stringify(saved);
+  await fs.writeFile(file, old);
+  const check = async (reason: string) => {
+    const expected = JSON.parse(old);
+    for (const part of projections(expected))
+      part.cases.find((c: { cellId: string; caseKey: string }) =>
+        c.cellId === 'with__toy' && c.caseKey === 'demo::two').skillLoadNullReason = reason;
+    expect(await loadGrade(root, 'v1')).toEqual(expected);
+    expect(await fs.readFile(file, 'utf8')).toBe(old);
+  };
+  await check('observability_gap');
+  const refs = path.join(root, 'trials.json');
+  await fs.rename(refs, refs + '.missing');
+  await check('unknown');
+  await fs.rename(refs + '.missing', refs);
+  const snapshot = path.join(root, 'grades/v1/grade.snapshot.json');
+  await fs.chmod(snapshot, 0o600);
+  await fs.writeFile(snapshot, JSON.stringify({ override: true }));
+  await check('unknown');
+  await fs.rename(path.join(root, 'plan.snapshot.json'), path.join(cwd, 'missing-plan.json'));
+  await check('unknown');
+});
+
 it('rebuilds old reports read-only from the exact grading suite and preserves frozen ledgers', async () => {
   const cwd = await fixture();
   const root = path.join(cwd, 'run');
@@ -876,4 +963,52 @@ it('rebuilds old reports read-only from the exact grading suite and preserves fr
   }
   await fs.rename(path.join(root, 'grades/changed/suites.snapshot.json'), path.join(cwd, 'moved.json'));
   expect((await loadGrade(root, 'changed')).cases[0].auditNotes).toBeUndefined();
+});
+
+it('keeps materialized skills for added-only regrade cases and tolerates null warnings or incomplete missing-refs archives', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  await fs.mkdir(path.join(cwd, 'demo'));
+  await fs.writeFile(path.join(cwd, 'demo/SKILL.md'), 'demo');
+  const existing = { id: 'one', prompt: 'go', checks: [{ id: 'load', kind: 'trigger-loaded', skill: 'demo' }] };
+  const added = { id: 'added', prompt: 'go', checks: [{ id: 'load', kind: 'trigger-loaded', skill: 'missing-skill' }] };
+  await write(cwd, 'external/s.json', { ...suiteDoc, suite: { id: 'demo', targetSkill: 'demo' }, cases: [existing] });
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'local'), trials: 1,
+    variants: [
+      { id: 'base', subject: { kind: 'none' } },
+      { id: 'with', subject: { kind: 'skill-dirs', dirs: ['demo'] } },
+    ],
+  });
+  await runPlan(path.join(cwd, 'plan.json'), root, { noPricingFetch: true });
+
+  // Regrading only a newly added unrun case must still consult trials.json materialized skills.
+  await write(cwd, 'updated.json', {
+    ...suiteDoc, suite: { id: 'demo', targetSkill: 'missing-skill' }, cases: [existing, added],
+  });
+  const addedOnly = await regrade(root, {
+    suite: [path.join(cwd, 'updated.json')], caseKeys: ['demo::added'], gradeId: 'added-only',
+  });
+  expect(addedOnly.cells.with__toy.cases[0]).toMatchObject({
+    caseKey: 'demo::added', targetSkillLoadRate: null, unloadedPassCount: null, skillLoadNullReason: 'not_applicable',
+  });
+
+  // Legacy archive with corrupted warnings: null + missing variants + missing skillLoadNullReason + missing trials.json.
+  const file = path.join(root, 'grades/v1/grade.json');
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  saved.warnings = null;
+  delete saved.variants;
+  delete saved.summary.mixesMultipleVariants;
+  saved.summary.cases.find((c: { cellId: string }) => c.cellId === 'base__toy').skillLoadNullReason = undefined;
+  const withRow = saved.summary.cases.find((c: { cellId: string }) => c.cellId === 'with__toy');
+  expect(withRow).toMatchObject({ targetSkillLoadRate: 1, unloadedPassCount: 0 });
+  await fs.writeFile(file, JSON.stringify(saved));
+  await fs.rename(path.join(root, 'trials.json'), path.join(root, 'trials.json.missing'));
+  const loaded = await loadGrade(root, 'v1');
+  expect(loaded.summary.cases.find((c: { cellId: string }) => c.cellId === 'with__toy')).toMatchObject({
+    targetSkillLoadRate: 1, unloadedPassCount: 0,
+  });
+  expect(loaded.variants?.base?.cases[0]).toMatchObject({
+    targetSkillLoadRate: null, unloadedPassCount: null, skillLoadNullReason: 'not_applicable',
+  });
 });

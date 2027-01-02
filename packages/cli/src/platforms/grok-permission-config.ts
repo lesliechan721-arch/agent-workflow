@@ -1,6 +1,5 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { attachSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 
 import { assertRealFileParentWithinRoot, assertSafeFileMutationPath } from '../utils/safe-fs.js';
@@ -8,7 +7,7 @@ import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js
 import { assertTestReadablePath } from '../utils/test-path-fence.js';
 import type { ReadContext, ScopeRef } from './contracts.js';
 import { resolvePlatformConfigRoot } from './discovery.js';
-import { parseGrokPermissionDocument } from './grok-permission-document.js';
+import { parseGrokPermissionDocument, readGrokTrustedFolder } from './grok-permission-document.js';
 import { readGrokShellRule } from './grok-permissions.js';
 import type { OpenCodeLayerRule } from './opencode-permissions.js';
 import { permissionConflict } from './permission-sidecar.js';
@@ -28,10 +27,6 @@ interface GrokPermissionReview {
 export function getGrokPermissionConfigPath(ctx: ReadContext, scope: ScopeRef): string {
   const root = scope.kind === 'project' ? path.join(scope.projectRoot, '.grok') : resolvePlatformConfigRoot('grok', ctx);
   return path.join(root, 'config.toml');
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
 async function statIfExists(file: string): Promise<Awaited<ReturnType<typeof fs.lstat>> | undefined> {
@@ -59,13 +54,23 @@ function shellRules(source: string) {
   return [...document.permissions, ...document.compactRules].flatMap(readGrokShellRule);
 }
 
-async function projectTrust(hostConfigRoot: string, projectRoot: string): Promise<string | null> {
+export type GrokProjectTrustLayerEvidence =
+  | { state: 'granted'; canonical: string; decidedAt?: number }
+  | { state: 'planned-grant'; canonical: string };
+
+async function projectTrust(hostConfigRoot: string, projectRoot: string,
+  options?: { plannedGrant?: boolean; osPlatform?: NodeJS.Platform }): Promise<GrokProjectTrustLayerEvidence | null> {
   const source = await readTomlText(path.join(hostConfigRoot, 'trusted_folders.toml'));
-  if (source === undefined) return null;
-  const folders = record(record(getStaticTOMLValue(parseTOML(source)))?.folders);
   const canonical = await fs.realpath(projectRoot);
-  const decision = folders && Object.hasOwn(folders, canonical) ? record(folders[canonical]) : undefined;
-  return decision?.trusted === true && Number.isSafeInteger(decision.decided_at) ? JSON.stringify([canonical, decision.decided_at]) : null;
+  if (source === undefined) {
+    return options?.plannedGrant ? { state: 'planned-grant', canonical } : null;
+  }
+  const decision = readGrokTrustedFolder(source, canonical, options?.osPlatform);
+  if (decision?.trusted === false) return null;
+  if (decision?.trusted === true) {
+    return { state: 'granted', canonical, ...(decision.decidedAtSeconds === undefined ? {} : { decidedAt: decision.decidedAtSeconds }) };
+  }
+  return decision === undefined && options?.plannedGrant ? { state: 'planned-grant', canonical } : null;
 }
 
 export async function grokProjectPermissionsAuthorized(ctx: ReadContext, hostConfigRoot: string, projectRoot: string): Promise<boolean> {
@@ -73,16 +78,16 @@ export async function grokProjectPermissionsAuthorized(ctx: ReadContext, hostCon
   try {
     const expected = await canonicalizePathThroughExistingAncestor(resolvePlatformConfigRoot('grok', ctx));
     return path.isAbsolute(hostConfigRoot) && expected === await canonicalizePathThroughExistingAncestor(hostConfigRoot)
-      && await projectTrust(expected, projectRoot) !== null;
+      && await projectTrust(expected, projectRoot, { osPlatform: ctx.platform }) !== null;
   } catch {
     return false;
   }
 }
 
 export async function assertGrokPermissionPath(ctx: ReadContext, destination: string, hostConfigRoot: string,
-  projectRoot?: string): Promise<string | null> {
+  projectRoot?: string, options?: { plannedGrant?: boolean }): Promise<GrokProjectTrustLayerEvidence | null> {
   ctx.signal?.throwIfAborted();
-  let trust: string | null = null;
+  let trust: GrokProjectTrustLayerEvidence | null = null;
   try {
     const userRoot = await canonicalizePathThroughExistingAncestor(resolvePlatformConfigRoot('grok', ctx));
     if (!path.isAbsolute(hostConfigRoot) || userRoot !== await canonicalizePathThroughExistingAncestor(hostConfigRoot)) throw permissionConflict();
@@ -90,7 +95,7 @@ export async function assertGrokPermissionPath(ctx: ReadContext, destination: st
     if (projectRoot) {
       root = await fs.realpath(projectRoot);
       if (root !== projectRoot) throw permissionConflict();
-      trust = await projectTrust(userRoot, root);
+      trust = await projectTrust(userRoot, root, { ...options, osPlatform: ctx.platform });
       if (!trust) {
         const code = 'grokProjectAuthorizationDenied';
         throw attachSafeOperationError(Object.assign(new Error('Grok project authorization is required to change project permissions.'), { code }),
@@ -109,8 +114,9 @@ export async function assertGrokPermissionPath(ctx: ReadContext, destination: st
 }
 
 export async function readGrokPermissionLayers(ctx: ReadContext, destination: string, hostConfigRoot: string,
-  projectRoot: string | undefined, document: { compactRules: unknown[] }): Promise<OpenCodeLayerRule[]> {
-  const trust = await assertGrokPermissionPath(ctx, destination, hostConfigRoot, projectRoot);
+  projectRoot: string | undefined, document: { compactRules: unknown[] },
+  options?: { plannedGrant?: boolean }): Promise<OpenCodeLayerRule[]> {
+  const trust = await assertGrokPermissionPath(ctx, destination, hostConfigRoot, projectRoot, options);
   const rules: OpenCodeLayerRule[] = document.compactRules.map((rule) => ({ layer: 'higher', path: destination, rule }));
   if (trust) rules.push({ layer: 'higher', path: path.join(hostConfigRoot, 'trusted_folders.toml'), rule: { trust } });
   const sources = [path.join(hostConfigRoot, MANAGED_CONFIG), ...(projectRoot ? [path.join(hostConfigRoot, 'config.toml')] : [])];
@@ -172,7 +178,7 @@ export async function inspectGrokPermissionConfig(ctx: ReadContext, argvPrefixes
   if (trustFile) {
     try {
       const exactRoot = await fs.realpath(projectRoot);
-      if (await projectTrust(path.dirname(trustFile), exactRoot)) authorizedRoot = exactRoot;
+      if (await projectTrust(path.dirname(trustFile), exactRoot, { osPlatform: ctx.platform })) authorizedRoot = exactRoot;
     } catch {
       result.readFailures.push(trustFile);
     }

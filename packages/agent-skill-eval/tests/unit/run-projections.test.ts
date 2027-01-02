@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import { runPlan } from '../../src/index.js';
+import { credentialRisk } from '../../src/grader/judge.js';
 import { temp, bin, plan, invoke, fixturePlan, suiteDoc, write, fixture } from './run-helpers.js';
 
 it('rejects nested sensitive plugin config before opening even a missing suite or creating output', async () => {
@@ -86,6 +87,18 @@ it('freezes real executable AW projections and replays commands after removing t
   expect(report.exit, report.output).toBe(0);
   expect(report.data).toMatchObject({ gradeId: 'v2', compareGrade: { gradeId: 'v1' } });
   expect(report.data.trials[0].caseKey).toBe('demo::one');
+  const warnings = [{ code: 'unrestrictedJudgeCredentialRisk', scope: 'judge', severity: 'warn', message: credentialRisk }];
+  for (const grade of [first.data, report.data.compareGrade])
+    expect(grade.warnings ?? []).not.toContainEqual(expect.objectContaining({ code: warnings[0].code }));
+  const summary = JSON.parse(await fs.readFile(path.join(cwd, 'run/grades/v2/summary.json'), 'utf8'));
+  for (const grade of [again.data, summary, report.data]) expect(grade.warnings).toEqual(warnings);
+  for (const [current, base] of [['v2', 'v1'], ['v1', 'v2']]) {
+    const text = spawnSync(process.execPath, [bin, 'report', 'run', '--grade', current, '--compare-grade', base],
+      { cwd, encoding: 'utf8' });
+    expect(text.status, text.stdout).toBe(0);
+    expect(text.stdout.split(credentialRisk)).toHaveLength(2);
+    expect(text.stdout.split('v2\n')[1].split('v1\n')[0]).toContain(credentialRisk);
+  }
 });
 
 it('rejects shared Claude credentials on strict or conflicting host before starting a trial', async () => {

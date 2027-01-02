@@ -14,6 +14,7 @@ import { runCli } from '../../src/index.js';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
 import { readCatalogGenerationState } from '../../src/utils/catalog-generation-state.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import {
   setAtomicConfigBeforeRenameHookForTests,
   writePluginConfigStore,
@@ -101,7 +102,7 @@ describe('Catalog Workspace development source', () => {
         confirmation: { required: false, provided: false, effects: [] },
       }
     });
-    expect(JSON.stringify(activated.receipt)).not.toContain(workspaceRoot);
+    expectNoPathLeak(activated.receipt, workspaceRoot);
 
     const status = await jsonCommand(['dev', 'source', 'status', '--json'], workspaceRoot, env);
     expect(status.exitCode, status.stderr).toBe(0);
@@ -121,7 +122,7 @@ describe('Catalog Workspace development source', () => {
       }
     });
     expect(status.receipt.data.cache).toBeUndefined();
-    expect(JSON.stringify(status.receipt)).not.toContain(workspaceRoot);
+    expectNoPathLeak(status.receipt, workspaceRoot);
 
     const snapshotPath = path.join(workspaceRoot, '.aw', 'catalog');
     const storeRoot = path.join(env.AW_HOME!, 'catalog-store');
@@ -325,7 +326,7 @@ describe('Catalog Workspace development source', () => {
       diagnostics: [{ code: 'sourceConfigInvalid' }],
       data: { impact: null, confirmation: null }
     });
-    expect(JSON.stringify(invalid.receipt)).not.toContain(workspaceRoot);
+    expectNoPathLeak(invalid.receipt, workspaceRoot);
   });
 
   it('keeps a committed managed source after sync failure and succeeds when rerun', async () => {
@@ -550,7 +551,7 @@ describe('Catalog Workspace development source', () => {
           }
       }
     });
-    expect(JSON.stringify(blocked.receipt)).not.toContain(workspaceRoot);
+    expectNoPathLeak(blocked.receipt, workspaceRoot);
     expect((await readCatalogSourcesConfigSnapshot(env)).config.sources)
       .toContainEqual(expect.objectContaining({ id: sourceId }));
 

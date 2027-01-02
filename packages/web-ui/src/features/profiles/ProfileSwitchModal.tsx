@@ -519,7 +519,7 @@ export function ProfileSwitchModal({
         {sourceInvalid && <span>{pm.invalidSource}</span>}
       </div>}
       {phase === 'applying' || phase === 'retrying' || phase === 'upgrading' ? (
-        <OperationProgressView rows={progress} locale={locale} />
+        <OperationProgressView rows={progress} locale={locale} pluginDisplayNames={pluginDisplayNames} />
       ) : phase === 'previewing' ? null : phase === 'blocked' || phase === 'upgrade-previewing' || phase === 'upgrade-confirm' ? (
         <ProfileSwitchUpgradePanel
           phase={phase}

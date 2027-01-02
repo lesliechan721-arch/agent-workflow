@@ -354,10 +354,13 @@ export function projectProviderAssessment(target: ScopedObservation, node?: Boun
     || grokPermissionOnly && unit.package === 'absent' && unit.registration === 'absent'
     || target.content !== 'unknown' && unit.package === 'absent' && unit.supplements?.some(({ presence }) => presence === 'present') && !hasMissingPackage);
   const activationHealth: TargetAlignment['activationHealth'] =
-    codes.has('nativeActivationBlocked') || codes.has('grokProjectAuthorizationDenied') || codes.has('piProjectTrustDenied')
-      || deployments.some((unit) => unit.route === 'pi-package' && unit.platformObservation.after.piProjectTrust === 'denied')
+    codes.has('nativeActivationBlocked') || codes.has('grokProjectAuthorizationDenied')
+      || codes.has('piProjectTrustDenied') || codes.has('codexProjectTrustDenied')
+      || deployments.some((unit) => unit.platformObservation.after.hostProjectTrust === 'denied')
       || activationDeployments.some((unit) => unit.scopeActivation === 'blocked')
-      || deployments.some((unit) => unit.route === 'grok-directory' && unit.platformObservation.after.grokScopeAuthorization === 'denied') ? 'blocked'
+      || deployments.some((unit) => unit.route === 'grok-directory'
+        && unit.platformObservation.after.grokScopeAuthorization === 'denied'
+        && unit.platformObservation.after.hostProjectTrust !== 'required') ? 'blocked'
       : codes.has('nativeActivationDisabled') || activationDeployments.some((unit) => unit.scopeActivation === 'disabled')
         || codes.has('nativeRegistrationMissing') ? 'disabled'
         : hasNoActivation || target.agent === 'generic' || empty || excluded ? 'not-applicable'

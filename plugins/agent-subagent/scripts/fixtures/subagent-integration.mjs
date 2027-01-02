@@ -550,6 +550,55 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
       if (failed && !emitDiagnostics) {
         for (const value of phases) t.diagnostic(`AW_SUBAGENT_PARENT_PHASE ${JSON.stringify(value)}`);
       }
+      if (failed) {
+        const readPart = async (executionDirectory, name) => {
+          try { return { value: JSON.parse(await fs.readFile(path.join(executionDirectory, name), 'utf8')), error: null }; }
+          catch (error) { return { value: undefined, error: error?.code ?? (error instanceof SyntaxError ? 'SyntaxError' : 'readFailed') }; }
+        };
+        const parseFileDiagnostic = (message) => {
+          if (typeof message !== 'string') return null;
+          try {
+            const parsed = JSON.parse(message);
+            if (parsed?.operation === 'workerFile' && typeof parsed.syscall === 'string'
+              && typeof parsed.source === 'string' && typeof parsed.destination === 'string') {
+              return { operation: parsed.operation, syscall: parsed.syscall, source: parsed.source, destination: parsed.destination };
+            }
+          } catch {}
+          return null;
+        };
+        for (const run of handles) {
+          let runId;
+          try { ({ id: runId } = parseHandle(run)); } catch { continue; }
+          const entryDirectory = path.join(directory, '.aw-subagent', runId);
+          const entry = await fs.readFile(path.join(entryDirectory, 'current.json'), 'utf8')
+            .then((raw) => JSON.parse(raw)).catch(() => null);
+          if (!entry?.executionId || !/^[A-Za-z0-9_-]{22}$/.test(entry.executionId)) continue;
+          const executionDirectory = path.join(entryDirectory, 'executions', entry.executionId);
+          const [metaPart, snapshotPart, resultPart] = await Promise.all([
+            readPart(executionDirectory, 'owner.json'),
+            readPart(executionDirectory, 'snapshot.json'),
+            readPart(executionDirectory, 'final.json'),
+          ]);
+          t.diagnostic(`AW_SUBAGENT_RUN_STATE ${JSON.stringify({
+            runId,
+            snapshotState: snapshotPart.value?.state ?? null,
+            snapshotSequence: snapshotPart.value?.sequence ?? null,
+            awaitingParent: snapshotPart.value?.awaitingParent ?? null,
+            lastDeliveredSeq: snapshotPart.value?.lastDeliveredSeq ?? null,
+            stopRequested: metaPart.value?.stopRequested ?? null,
+            localTreeStopped: metaPart.value?.localTreeStopped ?? null,
+            finalState: resultPart.value?.state ?? null,
+            finalCode: resultPart.value?.code ?? null,
+            fileDiagnostic: parseFileDiagnostic(resultPart.value?.message),
+            backendExitCode: resultPart.value?.backendExitCode ?? null,
+            readErrors: {
+              ...(metaPart.error && metaPart.error !== 'ENOENT' ? { owner: metaPart.error } : {}),
+              ...(snapshotPart.error && snapshotPart.error !== 'ENOENT' ? { snapshot: snapshotPart.error } : {}),
+              ...(resultPart.error && resultPart.error !== 'ENOENT' ? { final: resultPart.error } : {}),
+            },
+          })}`);
+        }
+      }
       if (emitDiagnostics || failed) for (const scenario of scenarios) {
         const records = await fs.readFile(path.join(scenario.directory, 'phases.jsonl'), 'utf8').catch(() => '');
         for (const line of records.trim().split('\n').filter(Boolean)) {

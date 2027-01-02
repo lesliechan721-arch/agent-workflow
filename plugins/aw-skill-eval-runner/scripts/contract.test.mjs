@@ -67,7 +67,7 @@ function materializeCaseFiles(baseDir, entry) {
   return dir;
 }
 
-test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5/v6/v7/v8/v9/v10 with valid metadata and clean bundle closure', () => {
+test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5/v6/v7/v8/v9/v10/v11 with valid metadata and clean bundle closure', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'aw-skill-eval-runner');
   assert.deepEqual(manifest.dependencies ?? [], []);
@@ -79,7 +79,7 @@ test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5
   assert.ok(manifest.requires.aw.capabilities.includes('aw.cli-output.v2'));
   assert.deepEqual(
     manifest.requires.aw.capabilities.filter((id) => id.startsWith('aw.skill-eval.')).sort(),
-    ['aw.skill-eval.v10', 'aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7', 'aw.skill-eval.v8', 'aw.skill-eval.v9'],
+    ['aw.skill-eval.v10', 'aw.skill-eval.v11', 'aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7', 'aw.skill-eval.v8', 'aw.skill-eval.v9'],
   );
 
   const expectedFiles = [
@@ -152,7 +152,7 @@ test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5
   assert.ok(receipt.requiredCapabilities.includes('aw.cli-output.v2'));
   assert.deepEqual(
     receipt.requiredCapabilities.filter((id) => id.startsWith('aw.skill-eval.')).sort(),
-    ['aw.skill-eval.v10', 'aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7', 'aw.skill-eval.v8', 'aw.skill-eval.v9'],
+    ['aw.skill-eval.v10', 'aw.skill-eval.v11', 'aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.skill-eval.v7', 'aw.skill-eval.v8', 'aw.skill-eval.v9'],
   );
 });
 
@@ -1109,6 +1109,7 @@ test('envelope-cli-bin offline stub records CLI calls, blocks config writes, and
   assert.equal(version.status, 0, version.stderr || version.stdout);
   assert.ok(JSON.parse(version.stdout).capabilities.includes('aw.eval-cli.v6'));
   assert.ok(JSON.parse(version.stdout).capabilities.includes('aw.eval-cli.v7'));
+  assert.ok(JSON.parse(version.stdout).capabilities.includes('aw.eval-cli.v8'));
 
   const workDir = materializeCaseFiles(sandbox, advanceCase);
   const cfgPath = path.join(workDir, 'eval-config.json');
@@ -1338,4 +1339,73 @@ test('#24, #25, #26 incremental diagnostic cases enforce preset overwrite preser
   assert.equal(dry26Parsed.selectedCaseCount, 1);
   assert.equal(dry26Parsed.applicableCellCount, 2);
   assert.equal(dry26Parsed.warnings.some((w) => w.severity === 'blocking'), false);
+});
+
+test('formal run and corrected grade expose distinct variant scores and reconcile against the current matrix', (t) => {
+  const entry = byId.get('variant_regrade_ledger');
+  assert.ok(entry, 'missing variant_regrade_ledger');
+  const sandbox = mkdtempSync(path.join(realpathSync(tmpdir()), 'aw-ledger-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const cwd = materializeCaseFiles(sandbox, entry);
+  const cli = (...args) => {
+    const result = runAw(['dev', 'eval', ...args, '--json'], { cwd });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    return JSON.parse(result.stdout);
+  };
+  const grade = cli('report', 'batch', '--grade', 'v2', '--compare-grade', 'v1');
+  assert.equal(grade.compareGrade.summary.passed, 0);
+  assert.equal(grade.summary.mixesMultipleVariants, true);
+  assert.equal(grade.summary.ittPassRate, 0.5);
+  assert.equal(grade.variants.candidate.ittPassRate, 1);
+  assert.equal(grade.variants.base.ittPassRate, 0);
+  assert.deepEqual(grade.flips.map(row => row.cellId), ['candidate__local']);
+
+  const reconcile = (...args) => cli('reconcile', '--plan', 'plan.json', '--run', 'batch', '--no-config', ...args);
+  const current = reconcile();
+  assert.equal(current.indexedAttempts, 2);
+  assert.deepEqual(current.rows.map(row => [row.caseKey, row.cellId, row.status, row.latestResult?.passed]), [
+    ['tickets::copy', 'base__local', 'VERIFIED_CURRENT', 0],
+    ['tickets::copy', 'candidate__local', 'VERIFIED_CURRENT', 1],
+    ['tickets::new', 'base__local', 'UNRUN_GAP', undefined],
+    ['tickets::new', 'candidate__local', 'UNRUN_GAP', undefined],
+  ]);
+  const old = reconcile('--grade', 'v1');
+  assert.deepEqual(old.rows.map(row => row.status), [
+    'NEEDS_REGRADE_ONLY', 'NEEDS_REGRADE_ONLY', 'UNRUN_GAP', 'UNRUN_GAP',
+  ]);
+});
+
+test('floor selection draft exercises an actual advisory rubric with and without risk opt-in', (t) => {
+  const entry = byId.get('floor_missing_fast');
+  assert.ok(entry, 'missing floor_missing_fast');
+  const sandbox = mkdtempSync(path.join(realpathSync(tmpdir()), 'aw-floor-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const cwd = materializeCaseFiles(sandbox, entry);
+  for (const optIn of [false, true]) {
+    const result = runAw(['dev', 'eval', 'run', '--plan', 'draft.json', '--no-config',
+      ...(optIn ? ['--allow-unrestricted-judge'] : []), '--dry-run', '--json'], { cwd });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const preview = JSON.parse(result.stdout);
+    assert.equal(preview.canAutoAuthorizeForExplicitUserRequest, false);
+    assert.deepEqual(preview.judges.map(j => [j.blocked, j.credentialExposureRisk, j.requiresExplicitOptIn]),
+      [[false, true, optIn ? undefined : 'allowUnrestrictedJudge']]);
+  }
+});
+
+test('aw-skill-eval docs and eval suites contain no internal 2A shorthand', () => {
+  // Static contract exception: internal interview shorthand "2A" is undefined to zero-background executors and zero-tool rubric judges; behavior test is not suitable because static absence across all shipped markdown docs and eval JSON suites cannot be proved by running eval CLI commands.
+  const hits = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && (entry.name.endsWith('.md') || (full.includes(`${path.sep}evals${path.sep}`) && entry.name.endsWith('.json')))) {
+        const text = readFileSync(full, 'utf8');
+        if (/\b2A\b/u.test(text)) hits.push(path.relative(sourceRoot, full));
+      }
+    }
+  };
+  walk(sourceRoot);
+  assert.deepEqual(hits, [], `unexpected internal shorthand 2A in aw-skill-eval-runner: ${hits.join(', ')}`);
 });

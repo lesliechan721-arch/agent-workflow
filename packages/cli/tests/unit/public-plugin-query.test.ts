@@ -13,6 +13,7 @@ import { readCatalogGenerationState } from '../../src/utils/catalog-generation-s
 import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 // Test Value Gate: public inspection must distinguish declared static inputs from an unknown dynamic set without executing author code.
@@ -127,9 +128,8 @@ describe('public plugin component query', () => {
       dynamicComponents: { declared: true, state: 'unprepared', kinds: null, names: null, count: null, configKeys: ['mode'], scopes: ['user'] },
     });
     expect(await fs.pathExists(marker)).toBe(false);
-    const output = JSON.stringify(result);
     for (const removed of ['slashCommands', 'apps', 'artifacts']) expect(Object.keys((result.data as { components: object }).components)).not.toContain(removed);
-    expect(output).not.toContain(env.AW_HOME!);
-    expect(output).not.toContain('private-token-value');
+    expectNoPathLeak(result, env.AW_HOME!);
+    expect(JSON.stringify(result)).not.toContain('private-token-value');
   });
 });

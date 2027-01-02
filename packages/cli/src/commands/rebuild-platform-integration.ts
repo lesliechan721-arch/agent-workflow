@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
-import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { sealPermissionBatches } from './permission-batch.js';
 import { COMMAND_ROUTE_UNREACHABLE, HOST_PERMISSION_ADDITIONAL_IMPACT, publicHostPermissionResource } from '../output/component-delivery.js';
 import {
@@ -24,11 +23,12 @@ import { getPhysicalKey, identityDigest } from '../platforms/identity.js';
 import { antigravityLegacyProjectComponent, deploymentPackageComponent, inspectStaticSupplements, requiredDeploymentActivation } from '../platforms/inspection.js';
 import { hasCompleteDeliveryDeclaration, type PlatformDriverState } from '../platforms/lifecycle.js';
 import { piAgentConsumerDiagnostic, piProjectListContainsOnly, piProjectTrustTransitionMatches } from '../platforms/inspection-pi.js';
-import type { PiProjectTrustWrite } from '../platforms/pi-trust.js';
+import { copyHostProjectTrustEvidence, hostProjectTrustTransitionMatches, readHostProjectTrustEvidence, type HostProjectTrustWrite } from '../platforms/host-trust.js';
 import { inspectGrokInstalledCopy } from '../platforms/inspection-grok.js';
 import { grokRegistrationOwned, piProjectEmptyDeliveryObserved, piProjectRegistrationHidden, piProjectRemovalConfirmed, recoverablePiProjectPackage } from '../platforms/lifecycle-native.js';
-import { createNativeLifecycleServices } from '../platforms/lifecycle-native-services.js';
+import { createNativeLifecycleServices, type HostConfigWriteRecord } from '../platforms/lifecycle-native-services.js';
 import { grokProjectPermissionsAuthorized } from '../platforms/grok-permission-config.js';
+import { isGrokDisableConfigTransition } from '../platforms/grok-permission-document.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { hostPermissionFingerprint, missingPermissionOwnershipWarning, pendingRelatedProjectNotices, permissionComponent, permissionOwnerContentDigest, updateHostPermissions } from '../platforms/permission-ownership.js';
 import { permissionFileFingerprint, readPermissionSidecar } from '../platforms/permission-sidecar.js';
@@ -92,7 +92,11 @@ export function nativeInstallResources(plans: readonly FrozenDeploymentPlan[]): 
     const { binding, evidence } = plan;
     const { layout } = evidence;
     paths.add(layout.packageRoot);
-    for (const effect of plan.effects) if (effect.kind === 'trust-project') paths.add(effect.destination);
+    for (const effect of plan.effects) {
+      if (effect.kind === 'trust-project' || binding.route === 'grok-directory' && (effect.kind === 'activate' || effect.kind === 'deactivate')) {
+        paths.add(effect.destination);
+      }
+    }
     for (const project of evidence.permissionBatch?.relatedProjects ?? []) paths.add(project.path);
     for (const { component } of evidence.ownership) {
       if ('path' in component) paths.add(component.path);
@@ -202,37 +206,6 @@ async function readOptionalUtf8(file: string): Promise<string | null> {
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-function isGrokDisableConfigTransition(beforeText: string | null, afterText: string | null, packageName: string): boolean {
-  if (afterText === null || beforeText === afterText) return false;
-  try {
-    const beforeDoc = beforeText === null ? {} : getStaticTOMLValue(parseTOML(beforeText));
-    const afterDoc = getStaticTOMLValue(parseTOML(afterText));
-    if (!isPlainRecord(beforeDoc) || !isPlainRecord(afterDoc)) return false;
-    const { plugins: beforePluginsRaw, ...beforeRest } = beforeDoc;
-    const { plugins: afterPluginsRaw, ...afterRest } = afterDoc;
-    if (artifactValueDigest(beforeRest) !== artifactValueDigest(afterRest)) return false;
-    const beforePlugins = beforePluginsRaw === undefined ? {} : beforePluginsRaw;
-    const afterPlugins = afterPluginsRaw === undefined ? {} : afterPluginsRaw;
-    if (!isPlainRecord(beforePlugins) || !isPlainRecord(afterPlugins)) return false;
-    const { enabled: beforeEnabledRaw, disabled: beforeDisabledRaw, ...beforePluginRest } = beforePlugins;
-    const { enabled: afterEnabledRaw, disabled: afterDisabledRaw, ...afterPluginRest } = afterPlugins;
-    if (artifactValueDigest(beforePluginRest) !== artifactValueDigest(afterPluginRest)) return false;
-    const beforeEnabled = beforeEnabledRaw === undefined ? [] : beforeEnabledRaw;
-    const beforeDisabled = beforeDisabledRaw === undefined ? [] : beforeDisabledRaw;
-    const afterEnabled = afterEnabledRaw === undefined ? [] : afterEnabledRaw;
-    const afterDisabled = afterDisabledRaw === undefined ? [] : afterDisabledRaw;
-    if (![beforeEnabled, beforeDisabled, afterEnabled, afterDisabled].every(
-      (list) => Array.isArray(list) && list.every((entry) => typeof entry === 'string'),
-    )) return false;
-    const expectedEnabled = (beforeEnabled as string[]).filter((name) => name !== packageName);
-    const expectedDisabled = (beforeDisabled as string[]).includes(packageName)
-      ? (beforeDisabled as string[]) : [...(beforeDisabled as string[]), packageName];
-    return artifactValueDigest(afterEnabled) === artifactValueDigest(expectedEnabled)
-      && artifactValueDigest(afterDisabled) === artifactValueDigest(expectedDisabled);
-  } catch {
-    return false;
-  }
-}
 function matchesGrokComponentOrder(before: GrokOrderEntry[], after: GrokOrderEntry[], publishedRoots: ReadonlySet<string>): boolean {
   // Leave newly added or removed identities out of both sides. Every other
   // row, including a surviving component of an upgraded package, anchors order.
@@ -324,6 +297,15 @@ function piProjectInventoryKey(binding: DeploymentBinding, settingsPath: string)
   return product ? JSON.stringify([binding.scope.projectRoot, settingsPath, product.id]) : undefined;
 }
 
+async function hostProjectTrustKey(binding: DeploymentBinding): Promise<string | undefined> {
+  if (binding.scope.kind !== 'project'
+    || !['pi-package', 'codex-marketplace', 'copilot-marketplace', 'grok-directory'].includes(binding.route)) return undefined;
+  const entry = selectNativeProduct(binding.consumers)?.entry;
+  const rawConfigRoot = entry && entry.kind !== 'generic' ? entry.configRoot : null;
+  const configRoot = rawConfigRoot ? await canonicalizePathThroughExistingAncestor(rawConfigRoot) : null;
+  return JSON.stringify([binding.platform, configRoot, binding.scope.projectRoot]);
+}
+
 function packageDeliveryConfirmed(binding: DeploymentBinding, after: DeploymentObservation, contentDigest: string,
   requireIndependentActivation: boolean): boolean {
   return after.package === 'present' && ['aw', 'shared'].includes(after.ownership)
@@ -357,6 +339,12 @@ export function nativeDeploymentHasVerifiedComponentWrite(plan: FrozenDeployment
   });
 }
 
+function cloneObservation(observation: DeploymentObservation): DeploymentObservation {
+  const copy = structuredClone(observation);
+  copyHostProjectTrustEvidence(observation, copy);
+  return copy;
+}
+
 function recheckCopilotMarketplaceTimeout(receipt: DeploymentReceipt, fresh: DeploymentObservation): boolean {
   const { ownership, registration, diagnostics } = receipt.after;
   const [timeout] = diagnostics;
@@ -364,7 +352,7 @@ function recheckCopilotMarketplaceTimeout(receipt: DeploymentReceipt, fresh: Dep
     || timeout?.code !== 'nativeMarketplaceUnconfirmed' || timeout.detail?.reasonCode !== 'nativeCliTimedOut') return false;
   // Keep the local owner, marketplace, registration and activation from the same
   // read. Postcheck may annotate the receipt's components independently of rebase.
-  receipt.after = structuredClone(fresh);
+  receipt.after = cloneObservation(fresh);
   receipt.diagnostics = receipt.diagnostics.filter((entry) => entry !== timeout);
   receipt.diagnostics.push(...receipt.after.diagnostics);
   return true;
@@ -394,13 +382,13 @@ function checkRetainedCopilotDeactivation(prepared: PreparedDeployment<PlatformD
     if (confirmed(fresh)) {
       if (!unchanged && disabled(receipt.after) && recheckCopilotMarketplaceTimeout(receipt, fresh)) return;
       if (confirmed(receipt.after)) {
-        receipt.after = structuredClone(fresh);
+        receipt.after = cloneObservation(fresh);
         return;
       }
       // A healthy rebase cannot clear a different failure in the first read.
     } else {
       // Retain the first diagnostics alongside the latest independent observation.
-      receipt.after = structuredClone(fresh);
+      receipt.after = cloneObservation(fresh);
       receipt.diagnostics.push(...fresh.diagnostics);
     }
   } else if (unchanged && confirmed(receipt.after)) return;
@@ -463,9 +451,13 @@ async function ownedSupplements(binding: DeploymentBinding, root: string | null,
   }
   return result;
 }
-function readContext(context: RebuildExecutionContext, cwd: string, confirmedCatalogRetirement?: true): ReadContext {
+function readContext(context: RebuildExecutionContext, cwd: string, confirmedCatalogRetirement?: true,
+  allowGrokUntrustedProjectConfigRead?: true): ReadContext {
   return { cwd, invocationCwd: context.invocationCwd, env: context.env, runner: context.nativeCliRunner, signal: context.signal,
-    confirmedCatalogRetirement };
+    confirmedCatalogRetirement, ...(allowGrokUntrustedProjectConfigRead ? { allowGrokUntrustedProjectConfigRead: true as const } : {}) };
+}
+function grokUntrustedReadFlag(input: TargetInput): true | undefined {
+  return input.platform === 'grok' && input.scope === 'project' && ['ensure', 'reinstall'].includes(operation(input)) ? true : undefined;
 }
 function operation(input: TargetInput): 'ensure' | 'reinstall' | 'remove' | 'cleanup' {
   return input.command === 'uninstall' ? 'remove' : input.command === 'cleanup' ? 'cleanup'
@@ -643,7 +635,8 @@ export class PlatformRebuildSession {
   private readonly published = new Map<string, Promise<{ mutation: 'none' | 'confirmed' | 'possible'; changed: boolean }>>();
   private readonly nativeEffects = new Map<string, Promise<MutationOutcome>>();
   private readonly piProjectRegisteredRoots = new Map<string, Set<string>>();
-  private readonly piProjectTrustWrites = new Map<string, PiProjectTrustWrite>();
+  private readonly hostProjectTrustWrites = new Map<string, HostProjectTrustWrite>();
+  private readonly hostConfigWrites = new Map<string, Array<{ previousRawText: string | null; currentRawText: string }>>();
   // A sibling target can update the same permission file. Only the exact pair
   // of host and sidecar bytes confirmed by our own write inherits its baseline.
   private readonly permissionWrites = new Map<string, { previous: string; current: string }>();
@@ -661,25 +654,98 @@ export class PlatformRebuildSession {
       this.grokPermissionWrites.set(target, { previous: earlier && earlier.current === host.previous ? earlier.previous : host.previous, current: host.current });
     }
   }
-  private async recordGrokDisableConfigWrite(configPath: string, beforeText: string | null, afterText: string): Promise<void> {
-    const prevDigest = beforeText === null ? null : crypto.createHash('sha256').update(beforeText).digest('hex');
-    const nextDigest = crypto.createHash('sha256').update(afterText).digest('hex');
+  async recordGrokConfigTextWrite(configPath: string, beforeText: string | null, afterText: string,
+    previousSidecarRaw?: string | null, currentSidecarRaw?: string | null): Promise<void> {
+    const canonicalPath = path.join(await canonicalizePathThroughExistingAncestor(path.dirname(configPath)), path.basename(configPath));
+    const normalizedBefore = beforeText === null ? null : beforeText.replace(/^\uFEFF/u, '');
+    const normalizedAfter = afterText.replace(/^\uFEFF/u, '');
+    const prevDigest = normalizedBefore === null ? null : crypto.createHash('sha256').update(normalizedBefore).digest('hex');
+    const nextDigest = crypto.createHash('sha256').update(normalizedAfter).digest('hex');
     if (prevDigest !== nextDigest) {
-      const earlier = this.grokPermissionWrites.get(configPath);
-      this.grokPermissionWrites.set(configPath, {
+      const earlier = this.grokPermissionWrites.get(canonicalPath);
+      this.grokPermissionWrites.set(canonicalPath, {
         previous: earlier && earlier.current === prevDigest ? earlier.previous : prevDigest,
         current: nextDigest,
       });
     }
-    const sidecar = await readPermissionSidecar(this.context.env, 'grok', configPath).catch(() => undefined);
-    if (sidecar && !sidecar.unreadable && sidecar.raw !== null) {
-      const previous = permissionFileFingerprint(beforeText, sidecar.raw);
-      const current = permissionFileFingerprint(afterText, sidecar.raw);
+    if (previousSidecarRaw !== undefined && currentSidecarRaw !== undefined) {
+      const previous = permissionFileFingerprint(normalizedBefore, previousSidecarRaw);
+      const current = permissionFileFingerprint(normalizedAfter, currentSidecarRaw);
       if (previous !== current) {
-        const last = this.permissionWrites.get(configPath);
-        this.permissionWrites.set(configPath, { previous: last?.current === previous ? last.previous : previous, current });
+        const last = this.permissionWrites.get(canonicalPath);
+        this.permissionWrites.set(canonicalPath, { previous: last?.current === previous ? last.previous : previous, current });
+      }
+      return;
+    }
+    const sidecar = await readPermissionSidecar(this.context.env, 'grok', canonicalPath).catch(() => undefined);
+    if (sidecar && !sidecar.unreadable) {
+      const previous = permissionFileFingerprint(normalizedBefore, sidecar.raw);
+      const current = permissionFileFingerprint(normalizedAfter, sidecar.raw);
+      if (previous !== current) {
+        const last = this.permissionWrites.get(canonicalPath);
+        this.permissionWrites.set(canonicalPath, { previous: last?.current === previous ? last.previous : previous, current });
       }
     }
+  }
+  private async recordHostConfigWrite(write: HostConfigWriteRecord): Promise<void> {
+    this.context.nativeObservationBatch?.invalidatePlatform(write.platform, 'inspect');
+    const canonicalPath = path.join(await canonicalizePathThroughExistingAncestor(path.dirname(write.filePath)), path.basename(write.filePath));
+    const chain = this.hostConfigWrites.get(canonicalPath) ?? [];
+    chain.push({ previousRawText: write.previousRawText, currentRawText: write.currentRawText });
+    this.hostConfigWrites.set(canonicalPath, chain);
+    if (write.platform === 'grok') {
+      await this.recordGrokConfigTextWrite(canonicalPath, write.previousRawText, write.currentRawText,
+        write.previousSidecarRaw, write.currentSidecarRaw);
+    }
+  }
+  private recordHostProjectTrustWrite(key: string, write: HostProjectTrustWrite): void {
+    this.hostProjectTrustWrites.set(key, write);
+    if (write.platform === 'codex') {
+      const chain = this.hostConfigWrites.get(write.trustFilePath) ?? [];
+      chain.push({ previousRawText: write.previousRawText, currentRawText: write.currentRawText });
+      this.hostConfigWrites.set(write.trustFilePath, chain);
+    }
+  }
+  private codexConfigTransitionChainMatches(
+    filePath: string,
+    fromRawText: string | null,
+    toRawText: string | null,
+    requiredWrite?: HostProjectTrustWrite,
+  ): boolean {
+    if (toRawText === null) return false;
+    const writes = this.hostConfigWrites.get(filePath);
+    if (!writes?.length) return false;
+    for (let start = 0; start < writes.length; start++) {
+      if (writes[start]!.previousRawText !== fromRawText) continue;
+      let current: string | null = fromRawText;
+      let sawRequired = requiredWrite === undefined;
+      for (let index = start; index < writes.length; index++) {
+        const step = writes[index]!;
+        if (step.previousRawText !== current) break;
+        if (requiredWrite && step.previousRawText === requiredWrite.previousRawText && step.currentRawText === requiredWrite.currentRawText) {
+          sawRequired = true;
+        }
+        current = step.currentRawText;
+        if (current === toRawText && sawRequired) return true;
+      }
+    }
+    return false;
+  }
+  private codexTrustTransitionMatches(before: DeploymentObservation, after: DeploymentObservation, expectedTrust: HostProjectTrustWrite): boolean {
+    if (hostProjectTrustTransitionMatches(before, after, expectedTrust)) return true;
+    const previous = readHostProjectTrustEvidence(before);
+    const current = readHostProjectTrustEvidence(after);
+    return before.hostProjectTrust === 'required' && after.hostProjectTrust === 'trusted'
+      && previous !== undefined && current !== undefined
+      && previous.platform === 'codex' && current.platform === 'codex'
+      && previous.trustFilePath === expectedTrust.trustFilePath && current.trustFilePath === expectedTrust.trustFilePath
+      && previous.canonicalProjectRoot === expectedTrust.canonicalProjectRoot && current.canonicalProjectRoot === expectedTrust.canonicalProjectRoot
+      && this.codexConfigTransitionChainMatches(
+        expectedTrust.trustFilePath,
+        previous.rawTrustFileText,
+        current.rawTrustFileText,
+        expectedTrust,
+      );
   }
   private readonly grokPublications = new Map<string, GrokPublication>();
   private readonly grokProjectRetirements = new Map<string, GrokProjectRetirement>();
@@ -718,7 +784,9 @@ export class PlatformRebuildSession {
     private readonly adapterFor: typeof getAgentPluginAdapter = getAgentPluginAdapter) {}
   updateContext(context: RebuildExecutionContext): void {
     this.context = context;
-    for (const ctx of this.contexts) Object.assign(ctx, readContext(context, ctx.cwd, ctx.confirmedCatalogRetirement));
+    for (const ctx of this.contexts) {
+      Object.assign(ctx, readContext(context, ctx.cwd, ctx.confirmedCatalogRetirement, ctx.allowGrokUntrustedProjectConfigRead));
+    }
   }
   setOwnershipExecutor(executor: OwnedComponentExecutor): void { this.ownership = executor; }
   private root(): Promise<string> { return this.staging ??= createOrdinaryTempDir(os.tmpdir(), 'aw-deployment-'); }
@@ -755,26 +823,31 @@ export class PlatformRebuildSession {
     const priorSources = before.prerequisites.nativeSources;
     const identity = receipt.after.nativeIdentity;
     const registrationId = identity?.registrationId;
-    const refreshed = binding.route === 'grok-cli' && registrationId && bundle
-      && before.grokScopeAuthorization === 'granted' && receipt.after.grokScopeAuthorization === 'granted'
+    const registered = binding.route === 'grok-cli' && Boolean(registrationId && bundle)
+      && before.registration === 'absent' && (before.ownership === 'absent' || before.ownership === 'aw')
+      && grokRegistrationOwned(binding, prepared.plan.evidence, receipt.after, identity)
+      && receipt.after.nativePackageContentDigest === bundle!.contentDigest
+      && prepared.plan.effects.some((effect) => effect.kind === 'register' && receipt.effects.some((result) =>
+        result.id === effect.id && result.status === 'applied' && result.mutation === 'confirmed'));
+    const refreshed = binding.route === 'grok-cli' && Boolean(registrationId && bundle)
       && grokRegistrationOwned(binding, prepared.plan.evidence, before, identity)
       && grokRegistrationOwned(binding, prepared.plan.evidence, receipt.after, identity)
-      && receipt.after.nativePackageContentDigest === bundle.contentDigest
+      && receipt.after.nativePackageContentDigest === bundle!.contentDigest
       && prepared.plan.effects.some((effect) => effect.kind === 'refresh' && receipt.effects.some((result) =>
         result.id === effect.id && result.status === 'applied' && result.mutation === 'confirmed'));
-    // A previous refusal can leave the AW source up to date. Only the confirmed
-    // native refresh explains a change to the User inventory in this operation.
-    const installedRoot = refreshed ? path.join(scopeRoot, 'installed-plugins', registrationId) : undefined;
+    // A previous refusal can leave the AW source up to date. Only a confirmed
+    // native registration or refresh explains a change to the User inventory.
+    const installedRoot = (registered || refreshed) ? path.join(scopeRoot, 'installed-plugins', registrationId!) : undefined;
     const root = installedRoot ?? path.normalize(layout.packageRoot);
-    if (!incomplete.length && (refreshed || binding.route === 'grok-directory' && packagePublished) && priorSources?.observation === 'complete'
+    if (!incomplete.length && (registered || refreshed || binding.route === 'grok-directory' && packagePublished) && priorSources?.observation === 'complete'
       && receipt.after.package === 'present' && receipt.after.ownership === 'aw' && bundle
       && owner?.kind === 'owned-directory' && owner.path === layout.packageRoot && identity?.route === binding.route
       && identity.sourceLocation === layout.packageRoot) {
-      const newlyInstalled = binding.route === 'grok-directory' && before.package === 'absent' && before.ownership === 'absent'
+      const newlyInstalled = (registered || binding.route === 'grok-directory' && before.package === 'absent' && before.ownership === 'absent')
         && !priorSources.sources.some((source) => path.normalize(source.path) === root
           || source.name === identity.packageId && source.path !== shadowedUser?.installedRoot)
         && (!shadowedUser || !sources.sources.some((source) => source.path === shadowedUser.installedRoot));
-      const priorNativeDigest = before.package === 'present' && before.ownership === 'aw' && (refreshed || before.packageVersion)
+      const priorNativeDigest = !registered && before.package === 'present' && before.ownership === 'aw' && (refreshed || before.packageVersion)
         ? grokSourceDigest(priorSources, root, identity.packageId, scope, refreshed ? undefined : before.packageVersion) : undefined;
       const nativeDigest = grokSourceDigest(sources, root, identity.packageId, scope, binding.plugin.version);
       const knownHooks = !evidence.hookOrder.some((row) => row.sourceRoot === root) || prepared.plan.projections.some((projection) => projection.bundle
@@ -866,7 +939,7 @@ export class PlatformRebuildSession {
     if (this.staging) await fs.remove(await this.staging);
     this.staging = undefined;
     this.targets.clear(); this.resolutions.clear(); this.rawUnits.clear(); this.units.clear(); this.published.clear();
-    this.nativeEffects.clear(); this.piProjectRegisteredRoots.clear(); this.piProjectTrustWrites.clear(); this.exclusions.clear();
+    this.nativeEffects.clear(); this.piProjectRegisteredRoots.clear(); this.hostProjectTrustWrites.clear(); this.hostConfigWrites.clear(); this.exclusions.clear();
     this.grokPublications.clear();
     this.grokProjectRetirements.clear();
     this.grokRemovals.clear();
@@ -947,7 +1020,7 @@ export class PlatformRebuildSession {
       if (!captureOrdinary || !evidence || operation(input) !== 'ensure') return;
       evidence.captured ??= (async () => {
         const adapter = this.adapterFor(input.platform);
-        const ctx = this.readWindow(input, 'ordinary', readContext(this.context, input.cwd, this.retirementMode(input)));
+        const ctx = this.readWindow(input, 'ordinary', readContext(this.context, input.cwd, this.retirementMode(input), grokUntrustedReadFlag(input)));
         const discovery = await adapter.discover(ctx);
         const observations = new Map(await Promise.all(resolution.bindings.map(async (binding) =>
           [binding.id, await adapter.inspect(ctx, binding)] as const)));
@@ -1169,7 +1242,7 @@ export class PlatformRebuildSession {
   private async build(input: TargetInput, receiveInitialVerifier?: (check: () => Promise<void>) => void,
     baselineChecks?: Array<(batch?: NativeObservationBatch) => Promise<void>>): Promise<DesiredTarget> {
     const confirmedCatalogRetirement = this.retirementMode(input);
-    const ctx = readContext(this.context, input.cwd, confirmedCatalogRetirement);
+    const ctx = readContext(this.context, input.cwd, confirmedCatalogRetirement, grokUntrustedReadFlag(input));
     const resolution = await this.resolve(input);
     const captured = baselineChecks ? await resolution.ordinaryEvidence?.captured : undefined;
     const ordinaryCtx = captured ? ctx : this.readWindow(input, 'ordinary', ctx);
@@ -1188,7 +1261,7 @@ export class PlatformRebuildSession {
     });
     this.contexts.add(ctx);
     const observed = await Promise.all(resolution.bindings.map(async (binding) => ({ binding,
-      observation: captured ? structuredClone(captured.observations.get(binding.id)!) : await adapter.inspect(ordinaryCtx, binding),
+      observation: captured ? cloneObservation(captured.observations.get(binding.id)!) : await adapter.inspect(ordinaryCtx, binding),
       layout: await getDeploymentLayout(ctx, binding) })));
     const { ordinaryEvidence } = resolution;
     // A group freezes local input bytes at each target's usual point. Recheck the
@@ -1306,7 +1379,10 @@ export class PlatformRebuildSession {
       const projections: ProjectionResult[] = [];
       const hostEntry = entry.binding.consumers[0]?.entry;
       const hostRoot = hostEntry && hostEntry.kind !== 'generic' ? hostEntry.configRoot : undefined;
+      const grokPlannedProjectTrust = !removing && entry.binding.platform === 'grok' && entry.binding.scope.kind === 'project'
+        && entry.observation.hostProjectTrust === 'required' && Boolean(hostRoot);
       const grokProjectBlocked = entry.binding.platform === 'grok' && entry.binding.scope.kind === 'project'
+        && !grokPlannedProjectTrust
         && (entry.observation.grokScopeAuthorization !== 'granted' || !hostRoot
           || !await grokProjectPermissionsAuthorized(ctx, hostRoot, entry.binding.scope.projectRoot));
       for (const unit of units) {
@@ -1321,6 +1397,7 @@ export class PlatformRebuildSession {
           binding: entry.binding, renderUnit: unit.unit,
           capabilities: adapter.capabilities({ binding: entry.binding, renderUnit: unit.unit, profile: getQualifiedPlatformProfile(input.platform) }),
           components, resources, policy: unit.finalized.invocationPolicy.policy,
+          ...(grokPlannedProjectTrust ? { grokPlannedProjectTrust: true } : {}),
           ...(grokProjectBlocked ? { grokScopeAuthorization: 'denied' as const } : {}) });
         for (const notice of unit.finalized.invocationPolicy.diagnostics) {
           projection.diagnostics.push({ ...notice, subject: { ...notice.subject, scope: entry.binding.scope.kind } });
@@ -1387,7 +1464,7 @@ export class PlatformRebuildSession {
             if (component.kind === 'shared-config' && component.locator.kind === 'host-permissions') {
               const locator = component.locator;
               const plannedWrite = projections.some((projection) => projection.supplements.some((item) => item.destination === locator.settingsPath));
-              const fingerprint = await hostPermissionFingerprint(ctx, locator, plannedWrite);
+              const fingerprint = await hostPermissionFingerprint(ctx, locator, plannedWrite, { plannedGrant: grokPlannedProjectTrust });
               const last = this.permissionWrites.get(component.locator.settingsPath);
               return { ownership, fingerprint: last?.current === fingerprint ? last.previous : fingerprint };
             }
@@ -1453,34 +1530,62 @@ export class PlatformRebuildSession {
       const preparationObservation = confirmedCatalogRetirement || entry.binding.route === 'antigravity-cli' || antigravityProject
         ? mutableBaseline.observation : entry.observation;
       const piInventoryKey = piProjectInventoryKey(entry.binding, entry.layout.activationPath);
+      const trustKey = await hostProjectTrustKey(entry.binding);
+      const codexRawTrustContinuityMatches = (before: DeploymentObservation, after: DeploymentObservation): boolean => {
+        if (entry.binding.route !== 'codex-marketplace') return true;
+        const previous = readHostProjectTrustEvidence(before);
+        const current = readHostProjectTrustEvidence(after);
+        if (!previous || !current) return true;
+        if (previous.trustFilePath !== current.trustFilePath || previous.canonicalProjectRoot !== current.canonicalProjectRoot) return false;
+        if (previous.rawTrustFileText === current.rawTrustFileText) return true;
+        return this.codexConfigTransitionChainMatches(previous.trustFilePath, previous.rawTrustFileText, current.rawTrustFileText);
+      };
       const matchesMutable = (current: Awaited<ReturnType<typeof currentMutable>>): boolean => {
         const currentDigest = artifactValueDigest(current);
-        const key = piInventoryKey && ['ensure', 'reinstall'].includes(operation(input)) ? piInventoryKey : undefined;
-        const registered = key ? this.piProjectRegisteredRoots.get(key) : undefined;
-        const trustWrite = key && this.piProjectTrustWrites.get(key);
-        if (!registered && !trustWrite) return currentDigest === artifactValueDigest(mutableBaseline);
-        const before = mutableBaseline.observation;
-        const after = current.observation;
-        const observation = { ...before };
-        if (trustWrite) {
-          if (!piProjectTrustTransitionMatches(before, after, trustWrite)) return false;
-          const { configurationEvidence } = after.prerequisites.agentConsumers;
-          if (!configurationEvidence) return false;
-          const consumers = before.prerequisites.agentConsumers;
-          observation.piProjectTrust = 'trusted';
-          observation.prerequisites = { ...before.prerequisites, agentConsumers: {
-            ...consumers, configurationEvidence, candidates: consumers.candidates.map((candidate) => ({
-              ...candidate, configurationEvidence,
-              trust: candidate.scope.kind === 'project' && candidate.trust === 'required' ? 'trusted' : candidate.trust,
-            })),
-          } };
+        const baselineDigest = artifactValueDigest(mutableBaseline);
+        if (currentDigest === baselineDigest) {
+          return codexRawTrustContinuityMatches(mutableBaseline.observation, current.observation);
         }
-        // A confirmed grant also reveals local registrations already configured before the batch.
-        if (!(piProjectEmptyDeliveryObserved(entry.binding, before) || recoverablePiProjectPackage(entry.binding, before))) return false;
-        observation.registration = trustWrite && before.configuration?.activation === 'enabled' ? 'present' : 'absent';
-        if (after.registration !== observation.registration || !piProjectListContainsOnly(after, registered, trustWrite ? before : undefined)) return false;
-        observation.diagnostics = before.diagnostics.filter(({ code }) => code !== 'piProjectRegistrationNotVisible');
-        return currentDigest === artifactValueDigest({ ...mutableBaseline, observation });
+        const allowTrustTransition = ['ensure', 'reinstall'].includes(operation(input));
+        const trustWrite = allowTrustTransition && trustKey ? this.hostProjectTrustWrites.get(trustKey) : undefined;
+        if (entry.binding.route === 'pi-package') {
+          const key = piInventoryKey && allowTrustTransition ? piInventoryKey : undefined;
+          const registered = key ? this.piProjectRegisteredRoots.get(key) : undefined;
+          if (!registered && !trustWrite) return false;
+          const before = mutableBaseline.observation;
+          const after = current.observation;
+          const observation = { ...before };
+          if (trustWrite) {
+            if (!piProjectTrustTransitionMatches(before, after, trustWrite)) return false;
+            const { configurationEvidence } = after.prerequisites.agentConsumers;
+            if (!configurationEvidence) return false;
+            const consumers = before.prerequisites.agentConsumers;
+            observation.hostProjectTrust = 'trusted';
+            observation.prerequisites = { ...before.prerequisites, agentConsumers: {
+              ...consumers, configurationEvidence, candidates: consumers.candidates.map((candidate) => ({
+                ...candidate, configurationEvidence,
+                trust: candidate.scope.kind === 'project' && candidate.trust === 'required' ? 'trusted' : candidate.trust,
+              })),
+            } };
+          }
+          // A confirmed grant also reveals local registrations already configured before the batch.
+          if (!(piProjectEmptyDeliveryObserved(entry.binding, before) || recoverablePiProjectPackage(entry.binding, before))) return false;
+          observation.registration = trustWrite && before.configuration?.activation === 'enabled' ? 'present' : 'absent';
+          if (after.registration !== observation.registration || !piProjectListContainsOnly(after, registered, trustWrite ? before : undefined)) return false;
+          observation.diagnostics = before.diagnostics.filter(({ code }) => code !== 'piProjectRegistrationNotVisible');
+          return currentDigest === artifactValueDigest({ ...mutableBaseline, observation });
+        }
+        if (trustWrite && entry.binding.route === 'copilot-marketplace') {
+          if (!hostProjectTrustTransitionMatches(mutableBaseline.observation, current.observation, trustWrite)) return false;
+          const observation = { ...mutableBaseline.observation, hostProjectTrust: 'trusted' as const };
+          return currentDigest === artifactValueDigest({ ...mutableBaseline, observation });
+        }
+        if (trustWrite && entry.binding.route === 'codex-marketplace') {
+          if (!this.codexTrustTransitionMatches(mutableBaseline.observation, current.observation, trustWrite)) return false;
+          const observation = { ...mutableBaseline.observation, hostProjectTrust: 'trusted' as const };
+          return currentDigest === artifactValueDigest({ ...mutableBaseline, observation });
+        }
+        return false;
       };
       const matchesAfterGrokPublications = async (current: Awaited<ReturnType<typeof currentMutable>>): Promise<boolean> => {
         const { binding } = entry;
@@ -1493,15 +1598,29 @@ export class PlatformRebuildSession {
         const removals = scopeRoot && ['remove', 'cleanup'].includes(operation(input))
           ? [...this.grokRemovals.values()].filter(
               (item) => item.scope === binding.scope.kind && item.scopeRoot === scopeRoot && item.pluginId !== binding.plugin.pluginId) : [];
+        const projectTrustWrite = binding.route === 'grok-directory' && trustKey && ['ensure', 'reinstall'].includes(operation(input))
+          ? this.hostProjectTrustWrites.get(trustKey) : undefined;
         const baselineDigest = artifactValueDigest(mutableBaseline);
         if (artifactValueDigest(current) === baselineDigest) return true;
-        if (!scopeRoot || !publications.length && !retirements.length && !removals.length && !this.grokPermissionWrites.size) return false;
+        if (!scopeRoot || !publications.length && !retirements.length && !removals.length && !this.grokPermissionWrites.size && !projectTrustWrite) return false;
         const before = mutableBaseline.observation.prerequisites.nativeSources;
         const after = current.observation.prerequisites.nativeSources;
         const priorEvidence = before?.grokScopeEvidence;
         const scopeEvidence = after?.grokScopeEvidence;
         if (before?.observation !== 'complete' || after?.observation !== 'complete' || !scopeEvidence || !priorEvidence
           || scopeEvidence.scopeDigest !== priorEvidence.scopeDigest) return false;
+        let trustGranted = false;
+        if (projectTrustWrite && mutableBaseline.observation.hostProjectTrust === 'required'
+          && current.observation.hostProjectTrust === 'trusted') {
+          if (scopeEvidence.projectTrusted !== true
+            || (priorEvidence.projectTrusted !== false && priorEvidence.projectTrusted !== true)
+            || !hostProjectTrustTransitionMatches(mutableBaseline.observation, current.observation, projectTrustWrite)) {
+            return false;
+          }
+          trustGranted = true;
+        } else if (scopeEvidence.projectTrusted !== priorEvidence.projectTrusted) {
+          return false;
+        }
         let permissionChanged = false;
         if (scopeEvidence.permissionConfigs.length !== priorEvidence.permissionConfigs.length) return false;
         for (const [index, file] of scopeEvidence.permissionConfigs.entries()) {
@@ -1524,7 +1643,7 @@ export class PlatformRebuildSession {
         const instructions = [...scopeEvidence.instructions];
         const retiredSources = new Set<string>();
         const retiredRules = new Set<string>();
-        let adjusted = permissionChanged;
+        let adjusted = permissionChanged || trustGranted;
         for (const removal of removals) {
           ctx.signal?.throwIfAborted();
           if (removal.kind === 'package') {
@@ -1651,11 +1770,20 @@ export class PlatformRebuildSession {
             || !scopeEvidence.resourceOrder.every((order, index) => matchesGrokComponentOrder(previous.resourceOrder[index]!, order, publishedRoots))) return false;
         }
         const normalizedSources = { ...after, sources: sources.filter((_, index) => !addedSources.has(paths[index]!)),
-          configurationEvidence: before.configurationEvidence, grokScopeEvidence: { ...scopeEvidence, instructions, permissionConfigs: priorEvidence.permissionConfigs,
+          configurationEvidence: before.configurationEvidence, grokScopeEvidence: { ...scopeEvidence,
+            projectTrusted: priorEvidence.projectTrusted,
+            instructions, permissionConfigs: priorEvidence.permissionConfigs,
             permissionInventoryDigest: priorEvidence.permissionInventoryDigest, listOrder: priorEvidence.listOrder, hookOrder: priorEvidence.hookOrder,
             resourceOrder: priorEvidence.resourceOrder,
             sourceDigests: sourceDigests.filter((_, index) => !addedSources.has(paths[index]!)) } };
-        const observation = { ...current.observation, prerequisites: { ...current.observation.prerequisites, nativeSources: normalizedSources } };
+        const observation = {
+          ...current.observation,
+          ...(trustGranted ? {
+            hostProjectTrust: mutableBaseline.observation.hostProjectTrust,
+            grokScopeAuthorization: mutableBaseline.observation.grokScopeAuthorization,
+          } : {}),
+          prerequisites: { ...current.observation.prerequisites, nativeSources: normalizedSources },
+        };
         const remainingBeforeSources = before.sources.filter((_, index) => !retiredSources.has(priorPaths[index]!));
         const normalizedBeforeOverlaps = retiredSources.size
           ? [...new Set(remainingBeforeSources.filter((source) => remainingBeforeSources.some((other) => other !== source && other.name === source.name))
@@ -1695,7 +1823,8 @@ export class PlatformRebuildSession {
           && artifactValueDigest(await readCopilotUserActivationEntry()) !== artifactValueDigest(expectedUserActivationEntry.value)) {
           return 'deploymentObservationChanged';
         }
-        if (parallelNativeReads ? matchesMutable(current) : await matchesAfterGrokPublications(current)) return true;
+        if (entry.binding.route === 'grok-cli' || entry.binding.route === 'grok-directory'
+          ? await matchesAfterGrokPublications(current) : matchesMutable(current)) return true;
         if (current.references !== mutableBaseline.references) return 'deploymentReferencesChanged';
         if (artifactValueDigest(current.paths) !== artifactValueDigest(mutableBaseline.paths)) return 'deploymentPathsChanged';
         return 'deploymentObservationChanged';
@@ -1712,8 +1841,23 @@ export class PlatformRebuildSession {
         },
         acceptMarketplaceRegistration: async () => {
           const current = await currentMutable(executionRead());
-          if (artifactValueDigest(current) === artifactValueDigest(mutableBaseline)) return;
-          const withoutRegistration = { ...current, observation: { ...current.observation,
+          if (artifactValueDigest(current) === artifactValueDigest(mutableBaseline)) {
+            if (!codexRawTrustContinuityMatches(mutableBaseline.observation, current.observation)) {
+              throw new Error('operationPlanStale: deployment evidence changed during source registration.');
+            }
+            mutableBaseline = current;
+            return;
+          }
+          const trustWrite = entry.binding.route === 'codex-marketplace' && trustKey && ['ensure', 'reinstall'].includes(operation(input))
+            ? this.hostProjectTrustWrites.get(trustKey) : undefined;
+          const trustMatched = Boolean(trustWrite && this.codexTrustTransitionMatches(mutableBaseline.observation, current.observation, trustWrite));
+          if (!trustMatched && !codexRawTrustContinuityMatches(mutableBaseline.observation, current.observation)) {
+            throw new Error('operationPlanStale: deployment evidence changed during source registration.');
+          }
+          const normalizedCurrentObs = trustMatched
+            ? { ...current.observation, hostProjectTrust: mutableBaseline.observation.hostProjectTrust }
+            : current.observation;
+          const withoutRegistration = { ...current, observation: { ...normalizedCurrentObs,
             registration: mutableBaseline.observation.registration } };
           const onlyRegistration = mutableBaseline.observation.registration === 'absent' && current.observation.registration === 'present'
             && artifactValueDigest(withoutRegistration) === artifactValueDigest(mutableBaseline);
@@ -2139,7 +2283,7 @@ export class PlatformRebuildSession {
           if (!commandOnly || !currentVerification(executionVerification)) await verify();
           if (commandOnly) noWriteSettlement = executionVerification;
           return deployments.map(({ plan, driverState }) => ({
-            bindingId: plan.binding.id, effects: [], after: structuredClone(driverState.before),
+            bindingId: plan.binding.id, effects: [], after: cloneObservation(driverState.before),
             unmet: plan.expected.unmet.map((gap) => ({ ...gap, productIds: plan.binding.consumers.map(({ id }) => id) })),
             reload: 'none', diagnostics: [],
           }));
@@ -2164,11 +2308,12 @@ export class PlatformRebuildSession {
             this.context.nativeObservationBatch?.invalidatePlatform(input.platform, scope);
           };
           const piInventoryKey = piProjectInventoryKey(prepared.plan.binding, prepared.plan.evidence.layout.activationPath);
+          const trustKey = await hostProjectTrustKey(prepared.plan.binding);
           const nativeServices = () => createNativeLifecycleServices(executionRead(), prepared.plan.evidence, peers.length ? async () => {
             for (const peer of peers) await peer.assertStable();
           } : undefined, () => onMutation('inspect'), (write) => {
-            if (piInventoryKey) this.piProjectTrustWrites.set(piInventoryKey, write);
-          });
+            if (trustKey) this.recordHostProjectTrustWrite(trustKey, write);
+          }, (write) => this.recordHostConfigWrite(write));
           const grokDisablePackage = prepared.plan.binding.route === 'grok-cli'
             && ['remove', 'cleanup'].includes(prepared.plan.operation)
             && prepared.plan.effects.some((effect) => effect.kind === 'deactivate')
@@ -2181,7 +2326,9 @@ export class PlatformRebuildSession {
           let grokDisableConfigRecorded = false;
           const migration = options?.codexActivationMigration;
           const deactivatingForMigration = migration?.kind === 'deactivate-user' && migration.bindingId === prepared.plan.binding.id;
-          try { receipt = await adapter.lifecycle.execute({ ...ctx, onMutation, nativeEffects: this.nativeEffects,
+          try { receipt = await adapter.lifecycle.execute({ ...ctx, onMutation,
+            onHostConfigWrite: (write) => this.recordHostConfigWrite(write),
+            nativeEffects: this.nativeEffects,
             stopAfterFailedDeactivation: deactivatingForMigration,
             inspect: (binding) => adapter.inspect(executionRead(), binding), services: {
             trustProject: (binding) => nativeServices().trustProject(binding),
@@ -2196,8 +2343,14 @@ export class PlatformRebuildSession {
                 if (outcome.changed) {
                   const configFile = path.join(prepared.plan.evidence.layout.activationPath, 'config.toml');
                   const id = identity.registrationId!;
-                  await applyConditionalCodexConfigTransactionFile(configFile, (snapshot) =>
+                  const rollback = await applyConditionalCodexConfigTransactionFile(configFile, (snapshot) =>
                     snapshot.plugins[id]?.enabled === false ? { upsertPluginActivations: { [id]: true } } : null);
+                  if (rollback.wrote) {
+                    await this.recordHostConfigWrite({
+                      platform: 'codex', filePath: configFile,
+                      previousRawText: rollback.baselineContent, currentRawText: rollback.content,
+                    });
+                  }
                 }
                 throw Object.assign(error instanceof Error ? error : new Error(String(error)), { mutation: outcome.mutation });
               }
@@ -2249,9 +2402,14 @@ export class PlatformRebuildSession {
                 }
               } else if (component.kind === 'shared-config' && component.locator.kind === 'host-permissions') {
                 const locator = component.locator;
+                const grokTrustWrite = locator.platform === 'grok' && locator.projectRoot && trustKey
+                  ? this.hostProjectTrustWrites.get(trustKey) : undefined;
+                const grantedGrokTrust = grokTrustWrite?.platform === 'grok' && grokTrustWrite.decidedAtSeconds !== undefined
+                  ? { canonicalProjectRoot: grokTrustWrite.canonicalProjectRoot, decidedAtSeconds: grokTrustWrite.decidedAtSeconds }
+                  : undefined;
                 const changed = await updateHostPermissions(ctx, locator, await jsonObject(contribution.stagingPath),
                   (previous, current, target = locator.settingsPath, host) => this.recordPermissionWrite(locator.platform, target, previous, current, locator.platform === 'grok' ? host : undefined), batch,
-                  (notices) => appliedPermissionNotices.push(...notices), undefined, relatedProjectBatch);
+                  (notices) => appliedPermissionNotices.push(...notices), undefined, relatedProjectBatch, grantedGrokTrust);
                 return { mutation: changed ? 'confirmed' : 'none', changed };
               } else if (component.kind === 'shared-config' && component.locator.kind === 'claude-permissions') {
                 const content = await jsonObject(contribution.stagingPath);
@@ -2292,7 +2450,7 @@ export class PlatformRebuildSession {
                     && locator.platform === 'grok' && locator.settingsPath === grokDisableConfigPath) {
                     const midText = await readOptionalUtf8(grokDisableConfigPath);
                     if (midText !== null && isGrokDisableConfigTransition(grokDisableConfigBefore ?? null, midText, grokDisablePackage)) {
-                      await this.recordGrokDisableConfigWrite(grokDisableConfigPath, grokDisableConfigBefore ?? null, midText);
+                      await this.recordGrokConfigTextWrite(grokDisableConfigPath, grokDisableConfigBefore ?? null, midText);
                       grokDisableConfigRecorded = true;
                     }
                   }
@@ -2388,7 +2546,7 @@ export class PlatformRebuildSession {
               && receipt.effects.some((result) => result.id === effect.id && result.status === 'applied' && result.mutation === 'confirmed'))) {
             const afterText = await readOptionalUtf8(grokDisableConfigPath);
             if (afterText !== null && isGrokDisableConfigTransition(grokDisableConfigBefore ?? null, afterText, grokDisablePackage)) {
-              await this.recordGrokDisableConfigWrite(grokDisableConfigPath, grokDisableConfigBefore ?? null, afterText);
+              await this.recordGrokConfigTextWrite(grokDisableConfigPath, grokDisableConfigBefore ?? null, afterText);
               grokDisableConfigRecorded = true;
             }
           }

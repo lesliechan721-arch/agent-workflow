@@ -6,6 +6,7 @@ import { readNativeTool } from '../../packages/native-runtime/src/reader.mjs';
 const DEFAULT_TERMINATION_GRACE_MS = 1_000;
 const DEFAULT_CLEANUP_SETTLE_MS = 500;
 const DEFAULT_DESCENDANT_SNAPSHOT_TIMEOUT_MS = 500;
+const DARWIN_DESCENDANT_SNAPSHOT_TIMEOUT_MS = 5_000;
 const DEFAULT_DESCENDANT_MONITOR_INTERVAL_MS = 250;
 const TASKKILL_TIMEOUT_MS = 400;
 const TEST_RUN_ID_ENV = 'AW_TEST_RUN_ID';
@@ -599,10 +600,14 @@ function signalPosixIdentities(options) {
 
 function runPosixProcessTree(options, dependencies) {
   const metrics = options.metrics;
+  const platform = dependencies.platform ?? process.platform;
   const terminationGraceMs = options.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS;
   const cleanupSettleMs = options.cleanupSettleMs ?? DEFAULT_CLEANUP_SETTLE_MS;
-  const auditTimeoutMs = options.descendantSnapshotTimeoutMs ??
-    DEFAULT_DESCENDANT_SNAPSHOT_TIMEOUT_MS;
+  const auditTimeoutMs = options.descendantSnapshotTimeoutMs ?? (
+    platform === 'darwin'
+      ? DARWIN_DESCENDANT_SNAPSHOT_TIMEOUT_MS
+      : DEFAULT_DESCENDANT_SNAPSHOT_TIMEOUT_MS
+  );
   const killProcess = dependencies.killPosixProcess ??
     ((pid, signal) => process.kill(pid, signal));
   const killProcessGroup = dependencies.killPosixProcessGroup ??

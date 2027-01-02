@@ -26,7 +26,8 @@ export function selectedNativeConsumer(binding: DeploymentBinding,
 /** Only these routes need a native effective activation fact for installation. */
 export function requiredDeploymentActivation(binding: DeploymentBinding, observation: DeploymentObservation, requireIndependentProject = true):
 DeploymentObservation['consumers'][number]['activation'] {
-  if (binding.route === 'grok-directory' && observation.grokScopeAuthorization === 'denied') return 'blocked';
+  if (binding.route === 'grok-directory' && observation.grokScopeAuthorization === 'denied'
+    && observation.hostProjectTrust !== 'required') return 'blocked';
   if (['generic-skills', 'pi-package', 'antigravity-directory', 'opencode-directory'].includes(binding.route)) {
     return 'not-applicable';
   }

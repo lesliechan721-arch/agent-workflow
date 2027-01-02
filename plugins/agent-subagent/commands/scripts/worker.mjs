@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { atomicJson, atomicText, readJson, writeExclusiveText, updateOwnedText, fileFailureDiagnostic } from './runtime/files.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { atomicJson, atomicText, readJson, unlinkFile, writeExclusiveText, updateOwnedText, fileFailureDiagnostic } from './runtime/files.mjs';
 import { ADAPTER_PROTOCOL_VERSION, LIMITS, redact, fail } from './runtime/contracts.mjs';
 import { sanitizeDiagnostics, summarizeDiagnostics } from './runtime/diagnostics.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState } from './runtime/protocol.mjs';
@@ -116,7 +117,7 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
       await state(undefined, ({ lastDeliveredSeq }) => ({
         awaitingParent: false, lastDeliveredSeq: Math.max(lastDeliveredSeq ?? 0, ackSeq),
       }));
-      await fs.unlink(path.join(directory, 'outbox', name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+      await unlinkFile(path.join(directory, 'outbox', name));
       // A passive delivery can overlap a new explicit receive call.
       if (!adapterClosing() && !stopReason && !exited && bridge.isAwaitingParent()) await state(undefined, { awaitingParent: true });
     } else {
@@ -213,7 +214,7 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
     }
     const filesToRemove = preserveDraft ? ['answer.md'] : ['answer.md', 'draft.md'];
     for (const name of filesToRemove) {
-      await fs.unlink(path.join(directory, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+      await unlinkFile(path.join(directory, name));
     }
     if (!preserveDraft) draftBytes = 0;
     answer = preserveDraft && draftBytes > 0
@@ -499,8 +500,10 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
         }
         if (processes) {
           observationFailures = 0;
-          run.meta.processes = processes;
-          await atomicJson(path.join(directory, 'owner.json'), run.meta);
+          if (!isDeepStrictEqual(run.meta.processes, processes)) {
+            run.meta.processes = processes;
+            await atomicJson(path.join(directory, 'owner.json'), run.meta);
+          }
         }
       }
       if (stoppingAt !== undefined && now - stoppingAt >= localStopTimeoutMs) { markFault('localStopTimeout'); break; }

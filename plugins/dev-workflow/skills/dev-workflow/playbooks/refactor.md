@@ -2,6 +2,8 @@
 
 **铁律：结构变，有效行为不变。** 清理途中发现新需求或真实 bug，拆出去单独处理。重构先按第 1 节锁定行为基线，非既定多阶段混合路线改走 `playbooks/compose.md`。
 
+单段 AF 等价瘦身在隔离 worktree 验收：通用 AF 文档（如 `AGENTS.md` 或规则）按 `agent-content` 与通用消融协议（`audit-agent-content/references/ablation-protocol.md`）验收；仅 Skill 载体额外叠加 `agent-skill/references/ablation-acceptance.md`（非 Skill 文档不套用 `check-skill.mjs`）。负收益或高影响退化即弃候选分支，保留基线。
+
 ## 1. 先锁定行为基线，再动结构
 
 1. **定位真实负担**：说明这次到底要消除什么具体理解或迁移负担（追踪决定要跳几层、改一条规则要同步几处、要记多少隐藏状态）。行数变短本身不等于简化；代码已经清楚就直接报告并结束。

@@ -427,7 +427,7 @@ it('short circuits required failures, freezes early stop and never starts the ju
   });
   for (const result of [
     invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run'),
-    invoke(cwd, 'regrade', 'run'),
+    invoke(cwd, 'regrade', 'run', '--allow-unrestricted-judge'),
   ]) {
     expect(result.exit, result.output).toBe(0);
     expect(result.data.trials[0]).toMatchObject({
@@ -441,6 +441,7 @@ it('short circuits required failures, freezes early stop and never starts the ju
       ],
     });
     expect(result.data.summary.shortCircuitedCount).toBe(1);
+    expect(result.data).not.toHaveProperty('warnings');
     expect(result.data.resolvedJudges).toEqual([]);
     expect(result.data.trials[0].checks.at(-1)).not.toHaveProperty('resolvedJudge');
   }
@@ -1245,8 +1246,31 @@ it('preserves inherited permission and resume for mixed zero-tool advisory and r
   ]);
 });
 
+it('retains credential risk when resuming only an unrestricted error without a judge identity', async () => {
+  const { root, prompts, initial } = await permissionRun();
+  const file = 'grades/v1/grade.json';
+  const trial = initial.trials[0];
+  expect(trial.checks[0].unrestricted).toBe(true);
+  trial.status = 'error';
+  Object.assign(trial.checks[0], {
+    status: 'error', code: 'judgeFailed', diagnostic: judges.credentialRisk + ' invalid output',
+    resolvedJudge: undefined, resolvedJudgeBindingKey: undefined,
+  });
+  await write(root, file, { ...initial, warnings: undefined });
+  const resumed = await regrade(root, { resume: 'v1' });
+  expect(await prompts()).toBe(1);
+  expect(resumed.resolvedJudges).toEqual([]);
+  expect(resumed.warnings).toMatchObject([{ code: 'unrestrictedJudgeCredentialRisk' }]);
+  expect(JSON.parse(await fs.readFile(path.join(root, file), 'utf8')).warnings).toEqual(resumed.warnings);
+  const text = spawnSync(process.execPath, [bin, 'report', root, '--grade', 'v1'], { encoding: 'utf8' });
+  expect(text.status, text.stdout).toBe(0);
+  expect(text.stdout).toContain('judgeFailed\tinvalid output');
+  expect(text.stdout.split(judges.credentialRisk)).toHaveLength(2);
+});
+
 it('keeps frozen judge permission per target under a uniform override and checks mixed snapshots', async () => {
-  const { root, first, prompts } = await permissionRun(undefined, true);
+  const { root, first, prompts, initial } = await permissionRun(undefined, true);
+  expect(initial.warnings?.map(w => w.code).sort()).toEqual(['judgesDifferAcrossTargets', 'unrestrictedJudgeCredentialRisk']);
   const options = { judge: first };
   const preview = await dryRunRegrade(root, options);
   expect.soft(preview.judges).toMatchObject([{ targetId: 'a', blocked: false }, { targetId: 'b', ...optIn }]);
@@ -1269,7 +1293,9 @@ it('checks frozen judge permission against only the original endpoint, denying m
   expect(original.allowUnrestrictedJudge).toBe(true);
   expect((await dryRunRegrade(root)).judges[0]).not.toHaveProperty('requiresExplicitOptIn');
   expect((await regrade(root, { gradeId: 'matching' })).trials[0].checks[0].status).toBe('pass');
-  expect((await regrade(root, { resume: 'matching' })).trials[0].checks[0].status).toBe('pass');
+  const resumed = await regrade(root, { resume: 'matching' });
+  expect(resumed.trials[0].checks[0].status).toBe('pass');
+  expect(resumed.warnings).toMatchObject([{ code: 'unrestrictedJudgeCredentialRisk' }]);
   const changed = { ...original.judges[0], endpointDigest: digest('previous endpoint') };
   await fs.chmod(pathName, 0o600);
   for (const judges of [[], [changed], [...original.judges, changed]]) {

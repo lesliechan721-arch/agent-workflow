@@ -13,6 +13,7 @@ import { createCatalogRuntimeImportResolver } from '../../src/utils/catalog-runt
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
 import { computeAwCapabilitySetDigest, readPluginManifest, resolvePluginRequirements } from '../../src/utils/manifest.js';
 import type { PluginMeta } from '../../src/types.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 
 const tempRoots: string[] = [];
 
@@ -390,7 +391,7 @@ describe('catalog runtime projection', () => {
     for (const entry of result.runtimeProjection.skillRuntimeFiles) {
       expect(entry.targetDigest).toBe(entry.sourceDigest);
     }
-    expect(JSON.stringify(result.runtimeProjection)).not.toContain(root);
+    expectNoPathLeak(result.runtimeProjection, root);
     const runtimeManifest = await fs.readJson(path.join(outputRoot, '.agents-plugin', 'plugin.json'));
     expect(runtimeManifest.buildConfig?.buildImports).toBeUndefined();
     expect(runtimeManifest.buildConfig?.skillRuntimeFiles).toBeUndefined();

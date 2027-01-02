@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { CatalogManifestV7 } from '../../src/types.js';
 import { computeFragmentScriptClosureDigest } from '../../src/utils/fragment-script-digest.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import {
   catalogSourceImpactRequiresConfirmation,
   inspectCatalogSourceImpact,
@@ -262,8 +263,7 @@ describe('Catalog source impact inspection', () => {
         projectRecord: 'current',
       }),
     ]));
-    expect(JSON.stringify(impact)).not.toContain(isolation.layout.fixtureCwd);
-    expect(JSON.stringify(impact)).not.toContain(isolation.layout.awHomeDir);
+    expectNoPathLeak(impact, [isolation.layout.fixtureCwd, isolation.layout.awHomeDir]);
   });
 
   it('treats inventory errors as unknown impact for source removal', async () => {
@@ -301,7 +301,7 @@ describe('Catalog source impact inspection', () => {
       errors: [{ code: 'stateInventoryFailed', kind: 'nativeStateRead' }],
     });
     expect(JSON.stringify(impact)).not.toContain('secret');
-    expect(JSON.stringify(impact)).not.toContain(isolation.layout.fixtureCwd);
+    expectNoPathLeak(impact, isolation.layout.fixtureCwd);
   });
 
   it('projects user config profiles as one source reference and ignores historical project config', async () => {
@@ -345,9 +345,8 @@ describe('Catalog source impact inspection', () => {
     expect(impact.errors).toEqual([]);
     expect(catalogSourceImpactRequiresConfirmation(impact)).toBe(true);
     expect(await fs.readFile(historicalProjectPath, 'utf8')).toBe(historicalProjectBytes);
+    expectNoPathLeak(impact, [isolation.layout.awHomeDir, isolation.layout.fixtureCwd]);
     const projection = JSON.stringify(impact);
-    expect(projection).not.toContain(isolation.layout.awHomeDir);
-    expect(projection).not.toContain(isolation.layout.fixtureCwd);
     expect(projection).not.toContain('private-common-token');
     expect(projection).not.toContain('private-codex-token');
     expect(projection).not.toContain('historical-project-token');

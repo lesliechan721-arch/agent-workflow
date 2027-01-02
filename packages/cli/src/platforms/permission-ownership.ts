@@ -13,7 +13,8 @@ import type { DeploymentBinding, Diagnostic, ReadContext } from './contracts.js'
 import { canonicalizePathThroughExistingAncestorSync } from '../utils/state-paths.js';
 import { hostConfigDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 import { attachSafeOperationError } from '../utils/safe-operation-diagnostic.js';
-import { assertGrokPermissionPath, grokProjectPermissionsAuthorized, parseGrokPermissionDocument, readGrokPermissionLayers } from './grok-permission-config.js';
+import { assertGrokPermissionPath, grokProjectPermissionsAuthorized, parseGrokPermissionDocument, readGrokPermissionLayers,
+  type GrokProjectTrustLayerEvidence } from './grok-permission-config.js';
 import { grokPermissionResource, grokPrefixesOverlap, isGrokPermission, mergeGrokPermissions } from './grok-permissions.js';
 import { assertAntigravityGlobalPermissionPath, antigravityPermissionResources, antigravityPrefixesOverlap, isAntigravityPermission,
   parseAntigravityPermissionDocument, mergeAntigravityPermissions, supportsAntigravityGlobalPermissions } from './antigravity-permissions.js';
@@ -104,12 +105,18 @@ function ownerDecision(claims: PermissionClaim[], merged: Merged, matchesResourc
   return { effective, skipped };
 }
 
-function preparePermissionDocument(ctx: ReadContext, locator: PermissionLocator, host: string | null) {
+export interface GrantedGrokTrustEvidence {
+  readonly canonicalProjectRoot: string;
+  readonly decidedAtSeconds: number;
+}
+
+function preparePermissionDocument(ctx: ReadContext, locator: PermissionLocator, host: string | null,
+  options?: { plannedGrant?: boolean }) {
   try {
     if (locator.platform === 'grok') {
       const document = parseGrokPermissionDocument(host ?? '');
       return { document: document as PermissionDocument, resources: (claim: PermissionClaim) => [grokPermissionResource(claim)], isRule: isGrokPermission, agentRules: [],
-        chain: () => readGrokPermissionLayers(ctx, locator.settingsPath, locator.hostConfigRoot, locator.projectRoot, document),
+        chain: () => readGrokPermissionLayers(ctx, locator.settingsPath, locator.hostConfigRoot, locator.projectRoot, document, options),
         merge: (entries: PermissionClaim[], manual: unknown[], layers: OpenCodeLayerRule[]) =>
           mergeGrokPermissions(entries, manual, layers, ctx.platform) };
     }
@@ -130,9 +137,9 @@ function preparePermissionDocument(ctx: ReadContext, locator: PermissionLocator,
   } catch { throw permissionConflict(); }
 }
 
-async function assertScopedPermissionPath(ctx: ReadContext, locator: PermissionLocator) {
+async function assertScopedPermissionPath(ctx: ReadContext, locator: PermissionLocator, options?: { plannedGrant?: boolean }) {
   if (locator.platform === 'antigravity') await assertAntigravityGlobalPermissionPath(ctx, locator.settingsPath);
-  if (locator.platform === 'grok') await assertGrokPermissionPath(ctx, locator.settingsPath, locator.hostConfigRoot, locator.projectRoot);
+  if (locator.platform === 'grok') await assertGrokPermissionPath(ctx, locator.settingsPath, locator.hostConfigRoot, locator.projectRoot, options);
 }
 
 /** Check only this owner's declarations and the rules actually delivered at the last write. */
@@ -190,14 +197,15 @@ export async function inspectHostPermissionDelivery(ctx: ReadContext, binding: D
 }
 
 async function readReconciliation(ctx: ReadContext, locator: PermissionLocator, claims: PermissionClaim[] | undefined,
-  batch?: PermissionBatchOwners, reviewedProjects?: RelatedOpenCodeProject[], projectWrites?: RelatedOpenCodeProjectWrites) {
-  await assertScopedPermissionPath(ctx, locator);
+  batch?: PermissionBatchOwners, reviewedProjects?: RelatedOpenCodeProject[], projectWrites?: RelatedOpenCodeProjectWrites,
+  options?: { plannedGrant?: boolean }) {
+  await assertScopedPermissionPath(ctx, locator, options);
   const snapshot = await readPermissionSidecar(ctx.env, locator.platform, locator.settingsPath);
   const host = await readPermissionHost(snapshot.target);
   const previous = snapshot.state?.owners ?? {};
   const owners = replaceOwners(previous, { [locator.ownerKey]: claims ?? [] });
   const candidates = batch ? replaceOwners(owners, batch) : owners;
-  const dialect = preparePermissionDocument(ctx, locator, host);
+  const dialect = preparePermissionDocument(ctx, locator, host, options);
   const { document, resources } = dialect;
   const resourceKey = (configured: string) => locator.platform === 'opencode' ? openCodePermissionResourceKey(configured, ctx.platform) : configured;
   const matchesResource = (configured: string, claim: PermissionClaim) =>
@@ -210,7 +218,10 @@ async function readReconciliation(ctx: ReadContext, locator: PermissionLocator, 
       const restrictions = locator.platform === 'opencode' && locator.projectRoot
         ? await readOpenCodeUserRestrictions(ctx, locator.hostConfigRoot, snapshot.target) : [];
       return { otherRules, restrictions };
-    } catch { throw permissionConflict(); }
+    } catch (error) {
+      if ((error as { code?: string }).code === 'grokProjectAuthorizationDenied') throw error;
+      throw permissionConflict();
+    }
   };
   const layerState = await chain();
   const { entries: manual, retainedAfterDrift } = manualPermissionEntries(snapshot, host, document.permissions, document.permissionGroup);
@@ -315,8 +326,9 @@ async function readReconciliation(ctx: ReadContext, locator: PermissionLocator, 
   }
   const additionalImpacts = [...hostPermissionImpactDiagnostics(adjusted, locator.platform, scope, locator.settingsPath), ...layerNotices,
     ...relatedProjects.flatMap((project) => project.additionalImpacts ?? [])];
-  const reviewDigest = identityDigest({ manual, layerState, candidates, relatedProjects, projectConflicts,
+  const reviewDigestFor = (state: typeof layerState) => identityDigest({ manual, layerState: state, candidates, relatedProjects, projectConflicts,
     ...(final.adjusted?.length ? { adjusted: final.adjusted } : {}) });
+  const reviewDigest = reviewDigestFor(layerState);
   const preview = { skipped, adjusted, effective, affected, additionalImpacts, layerNotices, restorations: restorationNotices(final), reviewDigest, relatedProjects,
     ownershipDegraded: retainedAfterDrift || !snapshot.state && (snapshot.unreadable || snapshot.raw !== null || document.permissions.length > 0) };
   const allOwnersCommitted = identityDigest(owners) === identityDigest(candidates);
@@ -330,15 +342,16 @@ async function readReconciliation(ctx: ReadContext, locator: PermissionLocator, 
       permissions: [...merged.before, ...manual, ...merged.after], agentRules: dialect.agentRules },
     activeRestrictions, affected, allOwnersCommitted ? [...reviewedProjects ?? [], ...pending] : undefined)).writes;
   };
-  return { snapshot, host, document, manual, owners, merged, preview, appliedNotices: [
+  return { snapshot, host, document, manual, owners, merged, preview, layerState, reviewDigestFor, appliedNotices: [
     ...restorationNotices(merged), ...hostPermissionImpactDiagnostics(writtenAdjustments, locator.platform, scope, locator.settingsPath), ...layerNotices,
   ],
     allOwnersCommitted, liveProjectPlans, verifyChain: async () => {
     if (identityDigest(await chain()) !== identityDigest(layerState)) throw permissionConflict();
   } };
 }
-export async function previewPermissionBatch(ctx: ReadContext, locator: PermissionLocator, claims: PermissionClaim[], owners: PermissionBatchOwners) {
-  return (await readReconciliation(ctx, locator, claims, owners)).preview;
+export async function previewPermissionBatch(ctx: ReadContext, locator: PermissionLocator, claims: PermissionClaim[], owners: PermissionBatchOwners,
+  options?: { plannedGrant?: boolean }) {
+  return (await readReconciliation(ctx, locator, claims, owners, undefined, undefined, options)).preview;
 }
 export interface PermissionRemovalReview {
   fingerprint: string;
@@ -369,9 +382,10 @@ export async function reviewPermissionRemovals(ctx: ReadContext, locators: Permi
   }
   return reviews;
 }
-export async function previewHostPermissions(ctx: ReadContext, binding: DeploymentBinding, destination: string, permissions: PermissionClaim[]) {
+export async function previewHostPermissions(ctx: ReadContext, binding: DeploymentBinding, destination: string, permissions: PermissionClaim[],
+  options?: { plannedGrant?: boolean }) {
   const { locator } = permissionComponent(binding, destination, await getInvocationPolicyPhysicalKey(ctx, binding));
-  return (await readReconciliation(ctx, locator, permissions)).preview;
+  return (await readReconciliation(ctx, locator, permissions, undefined, undefined, undefined, options)).preview;
 }
 export const previewOpenCodePermissions = previewHostPermissions;
 
@@ -389,18 +403,40 @@ export async function permissionOwnerContentDigest(ctx: ReadContext, locator: Pe
   return 'sha256:' + createHash('sha256').update(JSON.stringify(mutation, null, 2) + '\n').digest('hex');
 }
 
-export async function hostPermissionFingerprint(ctx: ReadContext, locator: PermissionLocator, plannedWrite: boolean) {
+export async function hostPermissionFingerprint(ctx: ReadContext, locator: PermissionLocator, plannedWrite: boolean,
+  options?: { plannedGrant?: boolean }) {
   const snapshot = await readPermissionSidecar(ctx.env, locator.platform, locator.settingsPath);
   // An unrelated installation has no authority over an unowned host file.
   if (!plannedWrite && !snapshot.state?.owners[locator.ownerKey]) return 'unowned';
-  await assertScopedPermissionPath(ctx, locator);
+  await assertScopedPermissionPath(ctx, locator, options);
   return snapshot.unreadable ? 'unreadable' : permissionFileFingerprint(await readPermissionHost(snapshot.target), snapshot.raw);
+}
+
+function grokPlannedGrantReviewDigest(
+  planned: Awaited<ReturnType<typeof readReconciliation>>,
+  locator: PermissionLocator,
+  grantedGrokTrust: GrantedGrokTrustEvidence,
+): string | undefined {
+  if (locator.platform !== 'grok' || !locator.projectRoot) return undefined;
+  let matched = false;
+  const trustPath = path.join(locator.hostConfigRoot, 'trusted_folders.toml');
+  const otherRules = planned.layerState.otherRules.map((entry) => {
+    if (entry.path !== trustPath || !entry.rule || typeof entry.rule !== 'object' || !('trust' in entry.rule)) return entry;
+    const trust = (entry.rule as { trust?: GrokProjectTrustLayerEvidence }).trust;
+    if (trust?.state === 'granted' && trust.canonical === grantedGrokTrust.canonicalProjectRoot
+      && trust.decidedAt === grantedGrokTrust.decidedAtSeconds) {
+      matched = true;
+      return { ...entry, rule: { trust: { state: 'planned-grant' as const, canonical: trust.canonical } } };
+    }
+    return entry;
+  });
+  return matched ? planned.reviewDigestFor({ ...planned.layerState, otherRules }) : undefined;
 }
 
 export async function updateHostPermissions(ctx: ReadContext, locator: PermissionLocator, value?: unknown,
   onWrite?: PermissionWriteReceipt, batch?: ReviewedPermissionBatch,
   onNotices?: (notices: Diagnostic[]) => void, expectedFingerprint?: string,
-  projectBatch?: RelatedOpenCodeProjectBatch): Promise<boolean> {
+  projectBatch?: RelatedOpenCodeProjectBatch, grantedGrokTrust?: GrantedGrokTrustEvidence): Promise<boolean> {
   if (value !== undefined && !isHostPermissionMutation(value, locator.platform)) throw new Error('platformContributionUnsupported');
   if (value === undefined && !await hasPermissionOwner(ctx.env, locator)) {
     if (batch) throw permissionConflict();
@@ -410,8 +446,11 @@ export async function updateHostPermissions(ctx: ReadContext, locator: Permissio
   if (expectedFingerprint && expectedFingerprint !== permissionFileFingerprint(planned.host, planned.snapshot.raw)) throw permissionConflict();
   const review = batch ?? value;
   if (!batch && planned.preview.relatedProjects.length) throw permissionConflict();
-  if (review && (review.reviewDigest !== planned.preview.reviewDigest
-    || identityDigest(review.effective) !== identityDigest(planned.preview.effective))) throw permissionConflict();
+  if (review) {
+    const digestMatches = review.reviewDigest === planned.preview.reviewDigest
+      || (grantedGrokTrust !== undefined && review.reviewDigest === grokPlannedGrantReviewDigest(planned, locator, grantedGrokTrust));
+    if (!digestMatches || identityDigest(review.effective) !== identityDigest(planned.preview.effective)) throw permissionConflict();
+  }
   const projectPlans = await planned.liveProjectPlans(projectBatch ? [...projectBatch.pending.values()].map(({ review }) => review) : []);
   let changed: boolean;
   try {

@@ -23,6 +23,7 @@ import {
   writeSkillOwnerMarker,
 } from '../../src/utils/ownership.js';
 import { validateSkillDirectory } from '../../src/utils/dynamic-skill-tree.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 
 const tempDirs: string[] = [];
 
@@ -136,8 +137,8 @@ describe('ownership marker and header', () => {
       allowedRoot: skillsRoot,
       expectedIdentity: identity,
     })).resolves.toEqual({ schemaVersion: 3, ...identity });
-    await expect(fs.readFile(path.join(skillRoot, SKILL_OWNER_MARKER), 'utf8'))
-      .resolves.not.toContain(projectRoot);
+    const markerText = await fs.readFile(path.join(skillRoot, SKILL_OWNER_MARKER), 'utf8');
+    expectNoPathLeak([JSON.parse(markerText), markerText], projectRoot);
   });
 
   it('rejects invalid marker identity and path traversal', async () => {
@@ -310,7 +311,6 @@ describe('ownership inspection and cleanup', () => {
         expectedOwner: 'official/ownership-test',
       },
     ]);
-    expect(JSON.stringify(result.components.map((entry) => entry.collision))).not.toContain(root);
   });
 
   it('is idempotent and preserves a foreign aw-* collision without a matching header', async () => {

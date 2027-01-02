@@ -14,6 +14,7 @@ import {
 import { createCatalogStoreKey, resolveCatalogStoreLocation } from '../../src/utils/catalog-generation-store.js';
 import { readCatalogGenerationState } from '../../src/utils/catalog-generation-state.js';
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 const NOW = new Date('2026-09-02T12:00:00.000Z');
@@ -114,7 +115,7 @@ describe('Catalog immutable store maintenance', () => {
     expect(progress.filter(({ phase }) => phase === 'prune-cache').map(({ status, completed, total }) => [status, completed, total])).toEqual([
       ['start', 0, 1], ['update', 1, 1], ['done', 1, 1],
     ]);
-    expect(JSON.stringify(progress)).not.toContain(firstLocation.entryDir);
+    expectNoPathLeak(progress, firstLocation.entryDir);
     expect(pruned.deleted).toContainEqual(expect.objectContaining({ storeKey: firstLocation.storeKey }));
     expect(claimedPath).toBeDefined();
     await expect(fs.pathExists(firstLocation.entryDir)).resolves.toBe(false);
@@ -286,7 +287,7 @@ describe('Catalog immutable store maintenance', () => {
       expect.objectContaining({ status: 'error', generationReference: 'none', reason: 'unsafeSymlink', reclaimableBytes: null }),
       expect.objectContaining({ status: 'retained', generationReference: 'none', reason: 'unrecognizedStoreNode', reclaimableBytes: null }),
     ]));
-    expect(JSON.stringify(status)).not.toContain(env.AW_HOME!);
+    expectNoPathLeak(status, env.AW_HOME!);
 
     const dryRun = await catalogStorePrune({ env, now: NOW });
     expect(dryRun).toMatchObject({
@@ -442,7 +443,7 @@ describe('Catalog immutable store maintenance', () => {
       storeKey: failedClaimStoreKey,
       code: 'catalogStoreDeleteFailed',
     }));
-    expect(JSON.stringify(result)).not.toContain(locations[0]!.entryDir);
+    expectNoPathLeak(result, locations[0]!.entryDir);
     await expect(fs.pathExists(locations[0]!.entryDir)).resolves.toBe(false);
     await expect(fs.pathExists(failedClaimPath!)).resolves.toBe(true);
     await expect(fs.pathExists(locations[1]!.entryDir)).resolves.toBe(false);

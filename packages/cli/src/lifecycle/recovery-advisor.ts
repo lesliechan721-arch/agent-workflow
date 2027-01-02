@@ -57,16 +57,9 @@ export function nativeSourceRecovery(diagnostic: Diagnostic, diagnostics: readon
   const configRoot = location('nativeConfigRoot')?.path;
   const source = detail.path;
   const clientContext = `With the same Grok client and configuration root${configRoot ? ` ${JSON.stringify(configRoot)}` : ''}${workspace ? ` in workspace ${JSON.stringify(workspace)}` : ''}`;
-  let nativeStep: string;
-  if (detail.reasonCode === 'grokNativeRefreshWorkspaceTrust') {
-    nativeStep = workspace
-      ? `${clientContext}, keep the existing registered copy. If you approve this exact folder, grant folder trust in Grok. For Grok 1.0.77, review [folders.${JSON.stringify(workspace)}] in trusted_folders.toml, set trusted = true and decided_at to the current Unix timestamp in seconds, and preserve the other entries. From this workspace run grok inspect --json and verify projectRoot is null and projectTrusted is true. AW checks both your saved folder decision and the runtime result.`
-      : 'Keep the existing registered copy. Check $AW_HOME/runtime/user and its ancestors for links or project configuration. Restore a safe User workspace, then review the same target again for its exact Grok folder trust step.';
-  } else {
-    nativeStep = `${clientContext}, ${source
-      ? `check the current registration. If it is absent and you approve this source, run Grok with arguments ${JSON.stringify(['plugin', 'install', source, '--trust'])}. This grants Grok trust for the source. Keep any existing foreign or unverified registration and inspect it in Grok before retrying.`
-      : 'identify the exact retained AW source and check its registration in a fresh Review before making changes.'}`;
-  }
+  const nativeStep = `${clientContext}, ${source
+    ? `check the current registration. If it is absent and you approve this source, run Grok with arguments ${JSON.stringify(['plugin', 'install', source, '--trust'])}. This grants Grok trust for the source. Keep any existing foreign or unverified registration and inspect it in Grok before retrying.`
+    : 'identify the exact retained AW source and check its registration in a fresh Review before making changes.'}`;
   const retries = roots.map((root) => root.kind === 'exact-project' ? exactProjectRetry(root)
     : `Then run ${retryCommand(root).join(' ')}.`);
   const message = [nativeStep, 'Continue after verifying the native registration.',
@@ -235,7 +228,7 @@ const suppressedRetry = new Set([
   'stateInventoryFailed', 'forceCleanupPathUnavailable', 'sourceIdentityMismatch', 'intentUnreadable',
   'dependencyContractInvalid', 'deliveryUnsupported', 'providerUnobserved', 'nativeStateUnreadable', 'awCapabilityUnsupported',
   'codexSystemCliUnsupported', 'codexCliNotFound', 'sourceMissing', 'sourceActiveUnavailable', 'grokProjectAuthorizationDenied',
-  'piProjectTrustDenied', 'hostConfigInvalid',
+  'piProjectTrustDenied', 'codexProjectTrustDenied', 'configurationActivationConflict', 'hostConfigInvalid',
 ]);
 
 function permissionOwnershipDegraded({ code, detail }: RecoveryIssue): boolean {
@@ -299,6 +292,9 @@ function recoveryCandidates(issue: RecoveryIssue, issues: readonly RecoveryIssue
     if (code === 'piProjectTrustDenied') {
       return [manual(`${id}: Open this project in Pi and run /trust (or review defaultProjectTrust in ~/.pi/agent/settings.json) if you want to trust this workspace, then retry syncing.`, code, subject)];
     }
+    if (code === 'codexProjectTrustDenied') {
+      return [manual(`${id}: Open ~/.codex/config.toml and review trust_level for this project if you want to trust this workspace, then retry syncing.`, code, subject)];
+    }
     if (code === 'piProjectTrustRequired') return [];
     if (code === 'grokProjectAuthorizationDenied') {
       return [manual(`${id}: Open this project in Grok and review its authorization. Grant trust only if you trust this workspace. Verify that Grok reports it as trusted, then recheck the same context in AW.`, code, subject)];
@@ -308,6 +304,9 @@ function recoveryCandidates(issue: RecoveryIssue, issues: readonly RecoveryIssue
       && (!subject?.target || entry.subject.target === subject.target)
       && (!subject?.scope || entry.subject.scope === subject.scope));
     return described ? [] : [manual(`${id}: Open the host and verify trust for this exact workspace or retained plugin source. Approve it only if you trust it, then verify the host reports it as trusted before retrying.`, code, subject)];
+  }
+  if (code === 'configurationActivationConflict') {
+    return [manual(`${id}: Review the host project configuration and remove the disabled entry for this plugin if you want AW to enable it, then retry syncing.`, code, subject)];
   }
   if (ownershipConflict.has(code)) {
     const action = manual(`${id}: Inspect the conflicting output in the host. If it is yours and should no longer be loaded, back it up and move it out of the scan location. Keep shared or foreign output until its owner confirms how to resolve the conflict. Recheck this location before syncing.`, code, subject);
@@ -377,7 +376,7 @@ export function preferLocatedOwnershipConflicts<T extends RecoveryIssue>(issues:
 }
 
 function trustIssue({ code, detail }: RecoveryIssue): boolean {
-  return code === 'grokProjectAuthorizationDenied' || code === 'piProjectTrustDenied'
+  return code === 'grokProjectAuthorizationDenied' || code === 'piProjectTrustDenied' || code === 'codexProjectTrustDenied'
     || [code, detail?.reasonCode].some((reason) => reason && /trust[-_ ]?required|trustMissing|TrustRequired|workspaceNotTrusted/u.test(reason));
 }
 

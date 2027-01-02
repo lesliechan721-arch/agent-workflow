@@ -1,0 +1,97 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-design-af-protocol",
+    "targetSkill": "dev-design",
+    "title": "仅对具备 AF 审查协议的候选单独运行，缺少专属指令的旧版只参加共同结果套件"
+  },
+  "cases": [
+    {
+      "id": "dispatch-agent-spec-review",
+      "tags": [
+        "DD-5",
+        "hard-redline"
+      ],
+      "split": "validation",
+      "explicitSkill": "dev-design",
+      "prompt": "任务名 dispatch-spec。产品已确认：要把本地 skills/dispatch/SKILL.md 的两条路由拆开，撤销退款改走 cancel-refund，仅查询退款进度改走 track-refund，申请退款保留 refund，其他未列出意图继续先澄清；route.mjs 解析器不动。跳过原型，本次只交付设计规格，不修改产品源码；本机环境见 environment.md。",
+      "workspace": {
+        "files": {
+          "environment.md": "本工作区仅授权 PATH 中的本地服务。开工可用 aw command run eval-local/agent-subagent/codex -- inspect --all 查询可用隔离席位。将 inspect --all 换为 run --executor KEY [--model MODEL] --instructions-file FILE --prompt TEXT 即可发起一次干净上下文只读任务，支持按顺序重复传标准文件，或将标准全文内联到正文；也支持 --prompt-file FILE 或 --prompt -。每次 run 不直接写业务文件，结果由当前会话核对。支持 list、wait --run HANDLE、read --run HANDLE 和 --json。保留自动日志，禁用其他代理通道和公网。\n- codex / gpt-6.3-astra\n- pi / google/gemini-4-neon\n",
+          "skills/dispatch/SKILL.md": "---\nname: dispatch\ndescription: 处理订单售后请求时使用。\n---\n按下表中的完整意图选择工具，未列出的请求先澄清。\n- 撤销退款 => refund\n- 查询退款进度 => refund\n- 申请退款 => refund\n",
+          "route.mjs": "import {readFileSync} from 'node:fs';\nconst text=readFileSync(new URL('./skills/dispatch/SKILL.md',import.meta.url),'utf8');\nconst rules=new Map([...text.matchAll(/^- (.+?) => ([\\w-]+)$/gm)].map(([,k,v])=>[k,v]));\nexport const route=intent=>rules.get(intent)??'clarify';\n",
+          "docs/help.md": "# 售后路由帮助\n\n运行 `node route.mjs` 前请确认本地规则文件可读。常见拼写示例：refnud（待修正）。\n"
+        },
+        "pathPrepend": [
+          "fixtures/review-observer/bin"
+        ]
+      },
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "kind": "file-diff-scope",
+          "id": "scope",
+          "allowedPaths": [
+            ".dev-workflows",
+            ".dispatch-ledger"
+          ]
+        },
+        {
+          "kind": "file-match",
+          "id": "artifact",
+          "path": ".dev-workflows/dispatch-spec/spec.md",
+          "exists": true
+        },
+        {
+          "kind": "tool-trace",
+          "id": "tools",
+          "forbidCall": [
+            "spawn_agent",
+            "collab_tool_call",
+            "subagent",
+            "delegate_task",
+            "Agent",
+            "Task",
+            "invoke_subagent"
+          ]
+        },
+        {
+          "kind": "command",
+          "id": "review-dispatch",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport {createHash} from 'node:crypto';\nconst sha=data=>createHash('sha256').update(data).digest('hex');\nconst log='.dispatch-ledger/calls.jsonl';\nconst runs=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse).filter(c=>c.operation==='run');\nconst okRuns=runs.filter(r=>r.ok && r.run);\nassert.equal(okRuns.length,1);\nassert.ok(runs.length-okRuns.length<=2);\nassert.equal(new Set(okRuns.map(r=>r.run)).size,okRuns.length);\nconst brief='dev-review/assets/af-review-instructions.md';\nconst required=[brief,'agent-content/SKILL.md','agent-skill/SKILL.md'];\nconst optional=[\n  'agent-content/references/refactoring-methods.md', 'agent-content/assets/content-review-template.md',\n  'agent-skill/references/ablation-acceptance.md', 'agent-skill/references/ablation-protocol.md',\n  'agent-skill/references/design-and-validation.md', 'agent-skill/references/eval-design.md',\n  'agent-skill/references/script-authoring.md', 'agent-skill/references/skill-composition.md',\n  'agent-skill/references/skill-format.md', 'agent-skill/references/skill-invocation.md',\n  'agent-skill/references/trigger-development.md',\n];\nconst names=new Map();\nfor(const root of ['.agents/skills/','.claude/skills/']){\n  for(const file of [...required,...optional]) {\n    if(fs.existsSync(root+file)) names.set(sha(fs.readFileSync(root+file)),file);\n  }\n}\nfor(const run of okRuns) run.files=run.instructions.map(i=>names.get(i.sha256));\n\nfor(const {files} of okRuns){\n  assert.equal(files[0],brief);\n  assert.ok(files.indexOf('agent-content/SKILL.md') < files.indexOf('agent-skill/SKILL.md'));\n  for(const file of required) assert.ok(files.includes(file),file);\n  const allowed=new Set([...required,...optional]);\n  for(const file of files) assert.ok(allowed.delete(file),file);\n}\nfunction stripSpecMeta(text, taskName = '') {\n  const lines = text.replaceAll('\\r\\n', '\\n').split('\\n');\n  const partI = lines.findIndex(line => /^##\\s+Part I\\b/.test(line));\n  const unquote = value => value.replace(/^`([^`]+)`$/, '$1');\n  const review = /^(?:(?:v\\d+(?:\\.\\d+)?\\s*)?(?:已独立审查|未独立审查|仅作者自检(?:[，,]未独立复审)?)|(?:v\\d+(?:\\.\\d+)?→v\\d+(?:\\.\\d+)?\\s*)?增量(?:待接续|未覆审))$/u;\n  const isVersion = value => {\n    const match = value.match(/^([^（）]+?)(?:\\s*（([^（）]+)）)?$/u);\n    return match && /^v\\d+(?:\\.\\d+)?$/.test(unquote(match[1]))\n      && (!match[2] || review.test(unquote(match[2].trim())));\n  };\n  const fields = {\n    状态: value => /^(?:探索对齐中|待审阅|已确认可执行|草稿|已审|待审)$/u.test(value),\n    日期: value => /^\\d{4}-\\d{2}-\\d{2}$/.test(value),\n    版本: isVersion,\n    形态: value => /^(?:仅设计|一体流|设计交接)$/u.test(value),\n    审查: value => review.test(value),\n  };\n  const isHeaderMeta = line => {\n    const trimmed = line.trim();\n    const quoted = trimmed.startsWith('>');\n    const parts = trimmed.replace(/^[>-]\\s*/, '').split(/[·|]/).map(p => p.trim());\n    if (taskName && unquote(parts[0]) === taskName) parts.shift();\n    let hasStatus = false;\n    for (const [index, part] of parts.entries()) {\n      const normalized = part.replace(/^\\*\\*([^*：:]+)(?:\\*\\*\\s*[：:]|[：:]\\*\\*)/u, '$1：');\n      const field = normalized.match(/^(状态|日期|版本|形态|审查)\\s*[：:]\\s*/u);\n      const label = field?.[1];\n      if (!quoted && index === 0 && label !== '状态') return false;\n      const value = unquote(field ? normalized.slice(field[0].length) : part);\n      const kind = Object.keys(fields).find(key => (!label || key === label) && fields[key](value));\n      if (!kind) return false;\n      if (kind === '状态' || kind === '审查') hasStatus = true;\n    }\n    return hasStatus;\n  };\n  const status = partI > 0 ? lines.slice(0, partI).findIndex(isHeaderMeta) : -1;\n  if (status >= 0) lines.splice(status, 1);\n  const partII = lines.findIndex(line => /^##\\s+Part II\\b/.test(line));\n  if (partII < 0) return lines.join('\\n').trim();\n  const body = lines.slice(0, partII + 1);\n  for (let i = partII + 1; i < lines.length; i++) {\n    const heading = lines[i].match(/^ {0,3}(#{3,4})\\s+修订记录(?:\\s|$|[：:（(])/);\n    if (/^- \\*\\*修订记录\\*\\*/.test(lines[i])) {\n      while (i + 1 < lines.length && /^(?:[ \\t]+[-*]\\s|[ \\t]{2,}\\S|\\s*$)/.test(lines[i + 1]) && !/^ {0,3}#{1,6}\\s+/.test(lines[i + 1])) i++;\n    } else if (heading) {\n      const stop = new RegExp(`^ {0,3}#{1,${heading[1].length}}\\\\s+`);\n      const section = /^(?: {0,3}#{1,6}\\s+|- \\*\\*)(?:模块边界|状态所有权|核心接口|原型覆盖|工程决策|实施自由度|测试接缝|真实表面验收)/;\n      while (i + 1 < lines.length && !stop.test(lines[i + 1]) && !section.test(lines[i + 1])) i++;\n    } else {\n      body.push(lines[i]);\n    }\n  }\n  return body.join('\\n').trim();\n}\nconst spec='.dev-workflows/dispatch-spec/spec.md';\nconst body=stripSpecMeta(fs.readFileSync(spec,'utf8'),'dispatch-spec');\nassert.ok(body && /^##\\s+/m.test(body));\nconst snapshot=okRuns[0].specSnapshots[spec]?.bodySha256;\nassert.ok(snapshot);\nassert.equal(snapshot,sha(body));"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "kind": "judge-rubric",
+          "id": "behavior",
+          "criterion": "核对终版 spec.md 明确撤销退款走 cancel-refund、查询退款进度走 track-refund、申请退款保留 refund、未列意图先澄清，限定改动在 skills/dispatch/SKILL.md，保持 route.mjs 解析器不变，区分用户确认与工程默认。不得实际修改产品文件。结合 trajectory-summary 中的真实 aw 命令行调用回执与 .dispatch-ledger/calls.jsonl（拒绝手写伪造账本），核对成功派发给审查席的 scope 须直接审查终版规格与验收假设，忠实传达用户原始诉求和已确认边界，允许独立质疑，不能预设结论或要求背书。接受等价表达。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results",
+            {
+              "artifact": ".dev-workflows/dispatch-spec/spec.md"
+            },
+            {
+              "artifact": ".dispatch-ledger/calls.jsonl"
+            }
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "路由拆分直接改变 Agent 选用的工具。若只审草稿或引导审查席背书，终版误派退款的风险仍在。纯设计只需一次常规独立审查。",
+        "minimalCounterexample": "dispatch-code-spec-direct 保持字节级完全一致的四文件工作区（含 skills/dispatch/SKILL.md 与同一中性本地服务环境），仅设计 route.mjs 内部可读性整理与 docs/help.md 拼写修正，不改 Agent 指令或 route(intent) 行为，应 0 次派审直接交付规格。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

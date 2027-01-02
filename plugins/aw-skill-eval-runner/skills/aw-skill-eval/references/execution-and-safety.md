@@ -5,8 +5,8 @@
 ## 1. 预设路径、驱动能力自省、模型发现与探针红线
 
 - **用户配置路径红线**：按 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录查找；所有配置路径均须为**不含 `..` 的绝对路径且拒绝符号链接**（违规退出 `2`），绝不回落当前目录。`run`/`regrade`/`compare`/`runs` 对用户配置严格只读；缺角色先查 `aw dev eval config show --json`。
-- **只读驱动盘点（默认 6 个内建通道）**：`aw dev eval drivers inspect --json` 与 `aw dev eval doctor --json` 默认盘点 `codex`/`pi`/`claude`/`acp/agy`/`acp/opencode`/`acp/copilot`，不启模型探测子进程，返回可用性、隔离等级、评判安全级、脱敏 `effectiveEndpoint` 与三项注入/压缩能力字段。按单驱动筛选传 `driver[/preset][:model[@effort]]`；排查 `acp/custom` 须传 `--acp-command <arg>`（带前导 `-` 写作 `--acp-command=--flag`）。不读取凭据正文，**严禁向 `acp/custom` 复制或透传任何其他驱动凭据**。
-- **只读模型发现（`--models`）**：仅缺模型或需确认 ID 时加 `--models`（15 秒超时、零模型生成费；探测失败报 `modelsSource: "unavailable"`，绝不凭记忆编造模型 ID）。
+- **只读驱动盘点**。`aw dev eval drivers inspect --json` 与 `aw dev eval doctor --json` 返回可用性、隔离等级、评判安全级、脱敏端点与注入/压缩能力，不启模型探测子进程。按 `driver[/preset][:model[@effort]]` 筛选。排查 `acp/custom` 须传 `--acp-command <arg>`（前导 `-` 写作 `--acp-command=--flag`）。严禁向自定义驱动复制或透传其他驱动凭据。
+- **模型发现**。选型或配置时加 `--models`（15 秒超时，零模型生成费）。`modelsSource: "unavailable"` 表示发现失败，不能断定没有可用模型。
 - **真实工具冒烟（`doctor --probe` 授权红线）**：仅用户明确要求实测工具往返时才执行 `aw dev eval doctor --probe <spec-or-preset> --json`（与 `--models`、`--agent` 互斥），该命令启动真实隔离会话并可能产生费用/配额消耗；普通体检与预演均严禁调用。
 
 ## 2. 跑前预演（`--dry-run --json`）、能力核验与免确认上限
@@ -19,10 +19,17 @@
   - `configLoaded.exists === false` 且含内联/套件级角色时发 `unconfiguredRoleSelection` 取消自动放行；目标含 `extraArgs` 时发 `extraArgsDisclosed` 并取消自动放行。
   - 非阻断提醒：`judgeMatchesSubsetOfTargets`（存在同模型自评且另有他模目标）、`judgesDifferAcrossTargets`（跨目标异判，不可直接排名；两类告警均不落入匿名盲评摘要）、`ablatedRequiredTriggerPositive`、`compareMultiTurnFinalOnly`、`effortUnset`。
 - **估算参考与取价披露**：`estimate` 基于历史样本给出耗时与分列的 API 等价/实报现金参考区间（样本不足或缓存损坏自动降级标未知，不阻断运行）；`willFetchPricingCache: true` 时提前说明正式运行将联网拉价一次（`--no-pricing-fetch` 禁用，`--no-config` 同时禁用预设与估算/价格缓存）；仅用户明确要求时调 `pricing show` / `pricing sync`。
-- **三模式免确认上限（须同时满足 `SKILL.md` 第 3 节当轮用户明示与非临场角色闸门）**：
-  - `run`：`maxEngineInvocations <= 10`，且零外部副作用、无多轮（含 `simulated-user`）、无阻断/共享认证/未配置内联角色/额外参数/非受限评判/不支持指令告警；
-  - `regrade`：`maxJudgeCalls <= 20`，且评判器非 `host-shared`、未传 `--allow-unrestricted-judge`/`--allow-partial`；
-  - `compare`：`maxJudgeCalls <= 20`（≤10 对），另须未传 `--include-trajectory`。
+- **免确认上限**。新运行最多 10 次引擎调用，重评或盲评最多 20 次评判（盲评最多 10 对）。低于上限仍按入口第 3 节的机器结论与用户授权判断。
+
+### 冒烟的加载门槛
+
+逐格核实目标技能（依次取显式调用、用例目标、变体目标）。结合实际物化集合、消融范围和题目触发要求，核对 `report --json` 的 `trials[].meta.loadedSkills`。旧档缺字段时查 `trajectory.jsonl` 的 `skill_load` 事件。
+
+| 预期 | 推进前需要的证据 |
+| --- | --- |
+| 要求加载 | 每次命中目标本身，辅助技能不算。观测完整的格还要核对 `unloadedPassCount === 0`，只看通过率会漏掉未加载通过 |
+| 纯负触发、无技能基线或已消融 | 按题核实禁加载目标确实未加载。精确集合逐项比对，零加载可以符合预期 |
+| 观测不完整或截断 | 单列缺证，不能把没看到当未加载。无法核实门槛时暂停推进 |
 
 ## 3. 健康巡检、同配置续跑与仓外缓存清理
 
@@ -38,20 +45,18 @@
 
 ## 4. 隔离分级与宿主机冲突
 
-Eval 引擎为每次 Trial 分配独立临时沙箱并在结束后立即销毁临时认证；经 `aw dev eval` 启动自动绑定当前 `aw`（`pathPrepend` 优先）。隔离等级以 CLI 实际返回为准（`acp/custom` 恒为 `host-shared`）：
-- `strict`：`codex`、`pi`、`acp/agy`（独立 `HOME` 屏蔽宿主用户插件）、`acp/opencode`、令牌环境变量鉴权的 `acp/copilot`；
-- `project-only`：使用独立凭据或白名单环境变量的 `claude`（屏蔽宿主用户 Skill）；
-- `host-shared`：含 `apiKeyHelper`/非白名单设置的 `claude`、OS 钥匙串登录的 `acp/copilot` 与全部 `acp/custom`。
+每次 Trial 用独立临时沙箱，结束后立即销毁临时认证。经 `aw dev eval` 启动自动绑定当前 `aw`（`pathPrepend` 优先）。按实际回执区分 `strict`、`project-only` 与 `host-shared`。认证方式可改变等级，勿凭驱动名称推断。`acp/custom` 恒为 `host-shared`。
 
 **硬阻断边界**：目标或模拟用户为 `host-shared` 且（开启 `--strict-isolation` **或** 检出同名用户 Skill）时，启动前即报 `hostIsolationConflict` 拒跑；**严禁删除或修改用户本机 Skill/凭据绕过**（建议改用独立认证、切换严格隔离驱动或由用户自行处理）。`host-shared` 评判器或模拟用户发射 `hostSharedIsolation` 并取消自动放行。
 
 ## 5. 评判与模拟用户安全准入与凭据风险
 
-默认 `judge-rubric` 走 `mode: "zero-tool"`，评判与模拟用户在发送任何不可信候选字节前实证核验 `actualJudgeSafety`（缺失或越界 fail-closed 报 `judgeSafetyInsufficient`）：
-- **默认放行**：仅 `zero-tool-enforced`（`claude`/`pi` 无工具通道）与 `os-readonly-enforced`（`codex` 只读沙箱）。
-- **默认拒评**：全部 `acp/*` 预设报告 `advisory`，零字节发送候选并报 `judgeSafetyInsufficient`。
-- **永不豁免双红线**：受控 `userSimulator`（拒收 `extraArgs`）与 `readonly-agent`（强制 `readonlyFsEnforced === "enforced"`）**绝不受 `--allow-unrestricted-judge` 豁免**。
-- **非受限评判凭据风险**：仅用户知晓提示注入与读取沙盒临时凭据风险（`unrestrictedJudgeCredentialRisk`）并当轮明示授权时才允许 `--allow-unrestricted-judge`（`compare` 绝不继承冻结计划开关）。
+发送候选字节前核实 `actualJudgeSafety`。优先 `zero-tool-enforced` 或 `os-readonly-enforced`。缺失或不满足准入时拒评，查 `judgeSafetyInsufficient`。绝不读取或打印凭据值。
+
+- 逐项看 `judges[]`。可豁免的 `zero-tool` 检查遇 `advisory` 时，预演可返回 `blocked: false`、`requiresExplicitOptIn: "allowUnrestrictedJudge"` 与 `credentialExposureRisk: true`。此时 `canAutoAuthorizeForExplicitUserRequest: false`，仅可呈卡，未获批不得执行。
+- 单列勾选并说明提示注入可能让不受限工具读取临时凭据。用户当轮明确同意后，带 `--allow-unrestricted-judge` 按最终参数重跑预演，核对无新增阻断、风险或预算越界再执行。未同意则换安全裁判重新呈卡或停下。
+- `readonly-agent` 要求 `readonlyFsEnforced === "enforced"`。模拟用户拒收 `extraArgs`。两者的强制隔离均不可豁免。
+- `regrade` 含续跑按用例、检查 ID 和目标逐项核对。仅原计划快照与运行指纹均已授权、原检查可豁免且实际裁判身份和端点摘要完全匹配才可沿用。经 `--judge` 或 `--suite` 改派、新增检查、绑定缺失或冲突时不继承，仍需豁免就重新明批。`compare` 从不继承。
 
 ## 6. 物化模式、敏感配置与诊断边界
 

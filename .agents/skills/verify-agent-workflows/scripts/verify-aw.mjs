@@ -7510,6 +7510,41 @@ async function runEvalSurface(ctx) {
       'dev', 'eval', 'config', 'set-judge', 'safe-judge',
       '--agent', 'pi:fixture-judge', '--default', '--config', managedCfg, '--json',
     ], { env: emptyPathEnv, expectedExit: 0 });
+    // E15d0-E15d3: config set-profile & unset target/judge profile reference protection (3d79d1059).
+    const setProfile = JSON.parse(execNode('E15d0-dev-eval-config-set-profile', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'set-profile', 'fast-profile',
+      '--target', 'fast-pi:safe-judge', '--default-judge', 'safe-judge',
+      '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    const cfgWithProfile = JSON.parse(fs.readFileSync(managedCfg, 'utf8'));
+    if (setProfile.configPath !== managedCfg
+      || cfgWithProfile.profiles?.['fast-profile']?.defaultJudge !== 'safe-judge'
+      || cfgWithProfile.profiles?.['fast-profile']?.targets?.[0]?.ref !== 'fast-pi'
+      || cfgWithProfile.profiles?.['fast-profile']?.targets?.[0]?.judge !== 'safe-judge') {
+      throw new AssertionFailure('E15d0 config set-profile did not persist target/judge bindings', { setProfile, cfgWithProfile });
+    }
+    const cfgBytesBeforeProfileUnsetReject = fs.readFileSync(managedCfg, 'utf8');
+    const unsetProfileTarget = JSON.parse(execNode('E15d1-dev-eval-config-unset-profile-target-reject', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'unset', 'target', 'fast-pi', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 2 }).res.stdout);
+    const unsetProfileJudge = JSON.parse(execNode('E15d2-dev-eval-config-unset-profile-judge-reject', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'unset', 'judge', 'safe-judge', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 2 }).res.stdout);
+    if (unsetProfileTarget.code !== 'invalidConfig'
+      || unsetProfileJudge.code !== 'invalidConfig'
+      || fs.readFileSync(managedCfg, 'utf8') !== cfgBytesBeforeProfileUnsetReject) {
+      throw new AssertionFailure('E15d1-E15d2 unset target/judge referenced by profile must exit 2 invalidConfig without mutating config', {
+        unsetProfileTarget,
+        unsetProfileJudge,
+      });
+    }
+    execNode('E15d3-dev-eval-config-unset-profile', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'unset', 'profile', 'fast-profile', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 });
+    const cfgAfterProfileUnset = JSON.parse(fs.readFileSync(managedCfg, 'utf8'));
+    if (cfgAfterProfileUnset.profiles && Object.hasOwn(cfgAfterProfileUnset.profiles, 'fast-profile')) {
+      throw new AssertionFailure('E15d3 config unset profile did not remove fast-profile', cfgAfterProfileUnset);
+    }
     const unsetReferencedJudge = JSON.parse(execNode('E15d-dev-eval-config-unset-referenced-judge-reject', ctx.cliEntry, [
       'dev', 'eval', 'config', 'unset', 'judge', 'safe-judge', '--config', managedCfg, '--json',
     ], { env: emptyPathEnv, expectedExit: 3 }).res.stdout);
@@ -7797,6 +7832,57 @@ async function runEvalSurface(ctx) {
       || crossJudgeDry.judges?.length !== 2
       || !crossJudgeDry.judges.every((j) => j.source === 'target' && typeof j.targetId === 'string')) {
       throw new AssertionFailure('E16i2 per-target cross-judging dry-run missing target judge bindings or judgesDifferAcrossTargets warning', crossJudgeDry);
+    }
+
+    // E16j1-E16j2: Advisory judge zero-tool dry-run opt-in round-trip (3d79d1059).
+    const advisoryProbeLog = path.join(sandbox.root, 'advisory-probe-calls.log');
+    const advisoryProbeScript = path.join(sandbox.root, 'advisory-probe.mjs');
+    fs.writeFileSync(advisoryProbeScript, `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(advisoryProbeLog)}, 'invoked\\n');\n`, 'utf8');
+    const advisoryPlanPath = path.join(sandbox.root, 'advisory-judge-plan.json');
+    writeJson(advisoryPlanPath, {
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: crossJudgeSuitePath,
+      trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+      targets: [{ id: 'target-pi', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture-fast', effort: 'low' } }],
+      grader: {
+        defaultJudge: {
+          driver: 'acp',
+          acpPreset: 'custom',
+          acpCommand: [process.execPath, advisoryProbeScript],
+          model: 'advisory-fixture',
+        },
+      },
+    });
+    const advisoryBlockedDry = JSON.parse(execNode('E16j1-dev-eval-advisory-judge-dry-run-blocked', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', advisoryPlanPath, '--no-config', '--no-pricing-fetch', '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    const advisoryJudgeBefore = advisoryBlockedDry.judges?.[0];
+    if (advisoryJudgeBefore?.judgeSafety !== 'advisory'
+      || advisoryJudgeBefore.blocked !== false
+      || advisoryJudgeBefore.credentialExposureRisk !== true
+      || advisoryJudgeBefore.requiresExplicitOptIn !== 'allowUnrestrictedJudge'
+      || !advisoryBlockedDry.blockingReasons?.includes('judgeSafetyInsufficient')
+      || !String(advisoryBlockedDry.humanSummary ?? '').includes('--allow-unrestricted-judge')
+      || advisoryBlockedDry.canAutoAuthorizeForExplicitUserRequest !== false
+      || fs.existsSync(advisoryProbeLog)) {
+      throw new AssertionFailure('E16j1 advisory judge dry-run without opt-in must require explicit opt-in with zero tool calls', advisoryBlockedDry);
+    }
+    const advisoryOptInDry = JSON.parse(execNode('E16j2-dev-eval-advisory-judge-dry-run-opt-in', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', advisoryPlanPath, '--allow-unrestricted-judge',
+      '--no-config', '--no-pricing-fetch', '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    const advisoryJudgeAfter = advisoryOptInDry.judges?.[0];
+    if (advisoryJudgeAfter?.judgeSafety !== 'advisory'
+      || advisoryJudgeAfter.blocked !== false
+      || advisoryJudgeAfter.credentialExposureRisk !== true
+      || advisoryJudgeAfter.requiresExplicitOptIn !== undefined
+      || !advisoryOptInDry.warnings?.some((w) => w.code === 'unrestrictedJudgeCredentialRisk' && w.scope === 'judge')
+      || !advisoryOptInDry.blockingReasons?.includes('allowUnrestrictedJudge')
+      || advisoryOptInDry.blockingReasons?.includes('judgeSafetyInsufficient')
+      || advisoryOptInDry.canAutoAuthorizeForExplicitUserRequest !== false
+      || fs.existsSync(advisoryProbeLog)) {
+      throw new AssertionFailure('E16j2 advisory judge dry-run with --allow-unrestricted-judge must clear judgeSafetyInsufficient/requiresExplicitOptIn, keep credential risk & zero tool calls', advisoryOptInDry);
     }
 
     // E17a-E17d: 20-call safe offline regrade threshold, humanSummary parity, 21-call confirm gate & host-shared judge boundary.
@@ -8161,17 +8247,19 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E20f3 run with unsupported compaction target must exit 2 compactionUnsupported before creating output', compactBlocked);
     }
 
-    // E21: the same local Pi protocol shim plays the subject and a deliberately position-biased judge.
+    // E21: the same local Pi protocol shim plays the subject, a rubric grader, and a deliberately position-biased compare judge.
     const shimDir = path.join(sandbox.root, 'offline-bin');
     fs.mkdirSync(shimDir);
     const pi = path.join(shimDir, 'pi');
     const judgePromptLog = path.join(shimDir, 'judge-prompts.log');
+    const gitEnvLog = path.join(shimDir, 'git-env.json');
     const piOutput = (text) => [
       JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } }),
       JSON.stringify({ type: 'agent_end' }),
     ].join('\n');
     const subjectOutput = JSON.stringify(piOutput('Which option?'));
-    const judgeOutput = JSON.stringify(piOutput(JSON.stringify({ winner: 'first', rationale: 'First candidate', keyDifferences: [] })));
+    const compareJudgeOutput = JSON.stringify(piOutput(JSON.stringify({ winner: 'first', rationale: 'First candidate', keyDifferences: [] })));
+    const rubricJudgeOutput = JSON.stringify(piOutput(JSON.stringify({ verdict: 'pass', score: 5, evidence: 'Offline rubric passed' })));
     const shimEnv = { ...emptyPathEnv, PATH: shimDir };
     if (process.platform === 'win32') {
       // Windows Job rejects .cmd and .bat launchers. Compile the fixed response with the inbox .NET compiler.
@@ -8181,15 +8269,30 @@ async function runEvalSurface(ctx) {
       shimEnv.SystemRoot = systemRoot;
       fs.writeFileSync(pi + '.cs', `using System;
 using System.IO;
+using System.Collections.Generic;
 class Probe {
   static void Main(string[] args) {
     if (Array.IndexOf(args, "--version") >= 0) { Console.WriteLine("pi 1.0.0"); return; }
     string input = Console.In.ReadToEnd();
     bool isJudge = Array.IndexOf(args, "--no-tools") >= 0;
+    if (!isJudge) {
+      var pairs = new List<string>();
+      string countStr = Environment.GetEnvironmentVariable("GIT_CONFIG_COUNT") ?? "0";
+      int count = 0; int.TryParse(countStr, out count);
+      for (int i = 0; i < count; i++) {
+        string k = Environment.GetEnvironmentVariable("GIT_CONFIG_KEY_" + i) ?? "";
+        string v = Environment.GetEnvironmentVariable("GIT_CONFIG_VALUE_" + i) ?? "";
+        pairs.Add("\\"" + k + "=" + v + "\\"");
+      }
+      File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "git-env.json"), "[" + string.Join(",", pairs) + "]");
+    }
     if (isJudge) {
       File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "judge-prompts.log"), input + "\\n---END---\\n");
+      bool isCompare = input.Contains("keyDifferences") || input.Contains("winner");
+      Console.WriteLine(isCompare ? ${compareJudgeOutput} : ${rubricJudgeOutput});
+      return;
     }
-    Console.WriteLine(isJudge ? ${judgeOutput} : ${subjectOutput});
+    Console.WriteLine(${subjectOutput});
   }
 }`);
       const build = runCmd(compiler, ['/nologo', '/out:pi.exe', 'pi.cs'], { cwd: shimDir, env: shimEnv });
@@ -8208,10 +8311,21 @@ if (process.argv.includes('--version')) {
   process.stdin.on('data', (chunk) => { input += chunk; });
   process.stdin.on('end', () => {
     const isJudge = process.argv.includes('--no-tools');
+    if (!isJudge) {
+      const count = Number(process.env.GIT_CONFIG_COUNT || 0);
+      const pairs = [];
+      for (let i = 0; i < count; i += 1) {
+        pairs.push(String(process.env['GIT_CONFIG_KEY_' + i] || '') + '=' + String(process.env['GIT_CONFIG_VALUE_' + i] || ''));
+      }
+      fs.writeFileSync(path.join(__dirname, 'git-env.json'), JSON.stringify(pairs), 'utf8');
+    }
     if (isJudge) {
       fs.appendFileSync(path.join(__dirname, 'judge-prompts.log'), input + '\\n---END---\\n', 'utf8');
+      const isCompare = input.includes('keyDifferences') || input.includes('winner');
+      console.log(isCompare ? ${compareJudgeOutput} : ${rubricJudgeOutput});
+      return;
     }
-    console.log(isJudge ? ${judgeOutput} : ${subjectOutput});
+    console.log(${subjectOutput});
   });
 }
 `, { mode: 0o755 });
@@ -8253,6 +8367,94 @@ if (process.argv.includes('--version')) {
       || !summaryCells.every((cell) => cell.plannedCount === 1 && cell.completionRate === 1
         && typeof cell.ittPassRate === 'number' && cell.usage?.subject && cell.usage?.grader)) {
       throw new AssertionFailure('E21b single run report missing ITT primary metric, cellLabels, loadedSkills, completionRate or usage buckets', singleReport);
+    }
+
+    // E21c: Verify Eval isolated child environment disables Git auto-maintenance & background detach (8031a1468).
+    const recordedGitPairs = fs.existsSync(gitEnvLog) ? JSON.parse(fs.readFileSync(gitEnvLog, 'utf8')) : [];
+    for (const requiredGitPair of ['gc.auto=0', 'gc.autoDetach=false', 'maintenance.auto=false', 'maintenance.autoDetach=false']) {
+      if (!recordedGitPairs.includes(requiredGitPair)) {
+        throw new AssertionFailure(`E21c isolated Eval environment missing Git anti-detach setting "${requiredGitPair}"`, { recordedGitPairs });
+      }
+    }
+    steps.push({ id: 'E21c-git-auto-maintenance-disabled-env', status: 'pass', recordedGitPairs });
+
+    // E21d1-E21d4: regrade --case exact filtering, subset scope, invalid key rejection & --resume selection lock (653316706).
+    const subsetSuitePath = path.join(sandbox.root, 'subset-regrade-suite.json');
+    const subsetPlanPath = path.join(sandbox.root, 'subset-regrade-plan.json');
+    const frozenTwoCaseDir = path.join(evalOutputs, 'frozen-regrade-two-cases');
+    writeJson(subsetSuitePath, {
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'subset-suite', targetSkill: 'probe-skill' },
+      cases: ['c1', 'c2'].map((id) => ({
+        id,
+        prompt: `Prompt for ${id}`,
+        checks: [{ id: 'rubric-1', kind: 'judge-rubric', required: true, criterion: 'Quality check', evidence: ['final-output'] }],
+      })),
+    });
+    writeJson(subsetPlanPath, {
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: subsetSuitePath,
+      trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+      targets: [{ id: 'fast-pi', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture-fast', effort: 'low' } }],
+      grader: { defaultJudge: { driver: 'pi', model: 'fixture-judge', effort: 'low' } },
+    });
+    devEval('E21d0-seed-two-case-frozen-run', [
+      'run', '--plan', subsetPlanPath, '--no-config', '--no-pricing-fetch', '--out', frozenTwoCaseDir,
+    ], 0, shimEnv);
+
+    const regradeSubsetDry = devEval('E21d1-regrade-case-subset-dry-run', [
+      'regrade', frozenTwoCaseDir, '--case', 'subset-suite::c1', '--no-config', '--dry-run',
+    ], 0);
+    if (regradeSubsetDry.regradeJobCount !== 1
+      || regradeSubsetDry.regradeScope?.kind !== 'subset'
+      || JSON.stringify(regradeSubsetDry.regradeScope?.selectedCaseKeys) !== JSON.stringify(['subset-suite::c1'])
+      || regradeSubsetDry.regradeScope?.selectedCaseCount !== 1
+      || regradeSubsetDry.regradeScope?.coveredRunCaseCount !== 1
+      || regradeSubsetDry.regradeScope?.totalRunCaseCount !== 2
+      || regradeSubsetDry.regradeScope?.addedCaseCount !== 0) {
+      throw new AssertionFailure('E21d1 regrade --case dry-run regradeScope/jobCount mismatch', regradeSubsetDry);
+    }
+    const regradeBadCaseShort = devEval('E21d2a-regrade-case-invalid-format-exit2', [
+      'regrade', frozenTwoCaseDir, '--case', 'c1', '--no-config', '--dry-run',
+    ], 2);
+    const regradeBadCaseMissing = devEval('E21d2b-regrade-case-unmatched-exit2', [
+      'regrade', frozenTwoCaseDir, '--case', 'subset-suite::missing', '--no-config', '--dry-run',
+    ], 2);
+    if (regradeBadCaseShort.code !== 'invalidArguments' || regradeBadCaseMissing.code !== 'invalidArguments') {
+      throw new AssertionFailure('E21d2 invalid/unmatched regrade --case keys must exit 2 invalidArguments', {
+        regradeBadCaseShort,
+        regradeBadCaseMissing,
+      });
+    }
+    const regradeSubsetExec = devEval('E21d3-regrade-case-subset-execute', [
+      'regrade', frozenTwoCaseDir, '--case', 'subset-suite::c1', '--grade-id', 'g-sub', '--no-config',
+    ], 0, shimEnv);
+    const subsetGradeDisk = readJson(frozenTwoCaseDir, 'grades/g-sub/grade.json');
+    if (regradeSubsetExec.scope?.kind !== 'subset'
+      || JSON.stringify(regradeSubsetExec.scope?.selectedCaseKeys) !== JSON.stringify(['subset-suite::c1'])
+      || subsetGradeDisk.scope?.kind !== 'subset'
+      || subsetGradeDisk.scope?.coveredRunCaseCount !== 1
+      || subsetGradeDisk.scope?.totalRunCaseCount !== 2
+      || subsetGradeDisk.trials?.length !== 1
+      || subsetGradeDisk.trials[0]?.caseKey !== 'subset-suite::c1') {
+      throw new AssertionFailure('E21d3 real offline regrade --case subset grade.json mismatch', {
+        regradeSubsetExec,
+        subsetGradeDisk,
+      });
+    }
+    const regradeResumeMismatch = devEval('E21d4a-regrade-case-resume-mismatch-exit2', [
+      'regrade', frozenTwoCaseDir, '--resume', 'g-sub', '--case', 'subset-suite::c2', '--no-config', '--dry-run',
+    ], 2, shimEnv);
+    const regradeResumeMatch = devEval('E21d4b-regrade-case-resume-match-dry-run', [
+      'regrade', frozenTwoCaseDir, '--resume', 'g-sub', '--case', 'subset-suite::c1', '--no-config', '--dry-run',
+    ], 0, shimEnv);
+    if (regradeResumeMismatch.code !== 'resumeConfigMismatch'
+      || regradeResumeMatch.estimatedCalls?.maxJudgeCalls !== 0) {
+      throw new AssertionFailure('E21d4 regrade --case --resume binding check failed', {
+        regradeResumeMismatch,
+        regradeResumeMatch,
+      });
     }
     for (const dir of cross) {
       createFrozenRunFixture(dir, 1);
@@ -8444,6 +8646,43 @@ if (process.argv.includes('--version')) {
       if (before !== snapshot([evalOutputs])) {
         throw new AssertionFailure('E26 status modified frozen outputs', mode);
       }
+    }
+
+    // E26b1-E26b3: Read-only reconcile against frozen runs (3d79d1059).
+    const reconcileNoRun = devEval('E26b1-reconcile-missing-run-exit2', [
+      'reconcile', '--plan', interactionPlan, '--no-config',
+    ], 2);
+    if (reconcileNoRun.code !== 'invalidArguments') {
+      throw new AssertionFailure('E26b1 reconcile without --run must exit 2 invalidArguments', reconcileNoRun);
+    }
+    const beforeReconcileSingle = snapshot([single]);
+    const reconcileCurrent = devEval('E26b2-reconcile-verified-current-readonly', [
+      'reconcile', '--plan', interactionPlan, '--run', single, '--no-config',
+    ], 0);
+    if (reconcileCurrent.indexedAttempts !== 2
+      || !Array.isArray(reconcileCurrent.rows) || reconcileCurrent.rows.length !== 2
+      || !reconcileCurrent.rows.every((r) => r.status === 'VERIFIED_CURRENT' && r.matchedAttempts === 1 && r.regradableAttempts === 0 && r.requiredTrials === 1)
+      || beforeReconcileSingle !== snapshot([single])) {
+      throw new AssertionFailure('E26b2 reconcile VERIFIED_CURRENT mismatch or mutated frozen run', reconcileCurrent);
+    }
+    const gapPlanPath = path.join(sandbox.root, 'reconcile-gap-plan.json');
+    const gapPlanObj = JSON.parse(fs.readFileSync(interactionPlan, 'utf8'));
+    gapPlanObj.trials = 2;
+    gapPlanObj.variants.push({ id: 'unrun', label: '未跑变体', subject: { kind: 'none' } });
+    writeJson(gapPlanPath, gapPlanObj);
+    const reconcileGap = devEval('E26b3-reconcile-stale-and-unrun-gap-readonly', [
+      'reconcile', '--plan', gapPlanPath, '--run', single, '--no-config',
+    ], 0);
+    const staleRows = (reconcileGap.rows ?? []).filter((r) => r.status === 'STALE_NEED_RERUN');
+    const unrunRows = (reconcileGap.rows ?? []).filter((r) => r.status === 'UNRUN_GAP');
+    if (reconcileGap.indexedAttempts !== 2
+      || staleRows.length !== 2
+      || !staleRows.every((r) => r.matchedAttempts === 1 && r.requiredTrials === 2 && r.drifted?.includes('insufficientTrials'))
+      || unrunRows.length !== 1
+      || unrunRows[0]?.cellId !== 'unrun__offline'
+      || unrunRows[0]?.matchedAttempts !== 0
+      || beforeReconcileSingle !== snapshot([single])) {
+      throw new AssertionFailure('E26b3 reconcile STALE_NEED_RERUN / UNRUN_GAP mismatch or mutated frozen run', reconcileGap);
     }
 
     // E27a-E27d: Strict --resume config lock on frozen run + explicit doctor --probe error/isolation boundaries.
@@ -8955,6 +9194,45 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
     });
     fs.mkdirSync(path.join(cmdDir, 'commands'));
     fs.writeFileSync(path.join(cmdDir, 'commands', 'run.mjs'), 'console.log("ok");\n');
+
+    const grokPermDir = writeProbe('grok-perm-probe', {
+      kind: 'host',
+      platforms: ['generic', 'grok'],
+      skills: './skills',
+      requires: {
+        aw: {
+          capabilities: [
+            'aw.managed-commands.v3',
+            'aw.managed-commands-generic.v1',
+            'aw.plugin-i18n.v1',
+          ],
+        },
+      },
+      command: {
+        sourceDir: './commands',
+        mode: 'static',
+        routes: {
+          subcommands: [{ name: 'ping', runner: 'node', entry: 'cli.mjs', args: ['ping'] }],
+        },
+      },
+      extensions: {
+        permissions: [
+          {
+            name: 'grok-perm-probe-read',
+            allow: [{ argsPrefix: ['ping'] }],
+          },
+        ],
+      },
+    }, 'Grok Perm Probe', 'Verify project trust and permission details', 'Grok 权限探针', '验证项目授信与权限说明细节');
+    fs.mkdirSync(path.join(grokPermDir, 'skills', 'grok-perm-skill'), { recursive: true });
+    fs.writeFileSync(path.join(grokPermDir, 'skills', 'grok-perm-skill', 'README.md'), '# Grok Perm Skill\n', 'utf8');
+    fs.writeFileSync(
+      path.join(grokPermDir, 'skills', 'grok-perm-skill', 'SKILL.md'),
+      '---\nname: grok-perm-skill\ndescription: Grok trust and permission probe skill\n---\n\nRun `{{aw.command}} ping`.\n',
+      'utf8',
+    );
+    fs.mkdirSync(path.join(grokPermDir, 'commands'), { recursive: true });
+    fs.writeFileSync(path.join(grokPermDir, 'commands', 'cli.mjs'), 'console.log("pong");\n', 'utf8');
 
     execStep('U02b-plugin-validate-i18n', [
       'dev', 'plugin', 'validate', pluginDir, '--workspace-root', ws, '--json',
@@ -9945,6 +10223,7 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       name: '@lesliechan721/aw',
       version: ver,
       type: 'module',
+      bin: { aw: 'dist/index.js' },
     });
     writeSelfUpdateVersion('1.0.0');
     fs.cpSync(path.join(cliPkgRoot, 'dist'), path.join(selfUpdatePkgDir, 'dist'), {
@@ -10259,21 +10538,124 @@ if (args[0] === 'root' && args.includes('-g')) {
       }
       steps.push({ id: 'U06f7-api-cli-update-restart-required-409-guard', status: 'pass' });
 
-      const suShutRes = await fetch(updateUiSession.url.origin + '/api/session/shutdown', {
-        method: 'POST',
+      // U06f7b-U06f8: SSE /api/session/events presence, real POST /api/cli-update/restart IPC handoff (aw.ui.handoff.v1),
+      // optional Chromium #restarted= toast once (no replay on reload), and shutdown of restarted child (e9adae6b3).
+      const sseController = new AbortController();
+      const sseRes = await fetch(updateUiSession.url.origin + '/api/session/events', {
         headers: suAuthHeaders,
+        signal: sseController.signal,
+      });
+      const sseContentType = sseRes.headers.get('content-type') ?? '';
+      const sseReader = sseRes.body?.getReader();
+      if (sseRes.status !== 200 || !sseContentType.includes('text/event-stream') || !sseReader) {
+        throw new AssertionFailure('U06f7b GET /api/session/events failed SSE handshake', {
+          status: sseRes.status,
+          sseContentType,
+        });
+      }
+      const firstSseChunk = await sseReader.read();
+      const firstSseText = new TextDecoder().decode(firstSseChunk.value ?? new Uint8Array());
+      if (!firstSseText.includes(': connected')) {
+        throw new AssertionFailure('U06f7b SSE stream missing initial ": connected" comment', { firstSseText });
+      }
+      steps.push({ id: 'U06f7b-api-session-events-sse', status: 'pass' });
+
+      const restartRes = await fetch(updateUiSession.url.origin + '/api/cli-update/restart', {
+        method: 'POST',
+        headers: { ...suAuthHeaders, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const restartJson = await restartRes.json();
+      const restartedUrl = typeof restartJson?.url === 'string' ? new URL(restartJson.url) : null;
+      const restartedToken = restartedUrl?.hash.startsWith('#token=') ? restartedUrl.hash.slice('#token='.length) : '';
+      if (restartRes.status !== 200
+        || restartJson?.version !== '1.2.0'
+        || !restartedUrl
+        || !restartedToken
+        || restartedUrl.port === updateUiSession.url.port
+        || restartedToken === suToken) {
+        throw new AssertionFailure('U06f7c POST /api/cli-update/restart failed IPC handoff contract', {
+          status: restartRes.status,
+          restartJson,
+          oldPort: updateUiSession.url.port,
+        });
+      }
+      // Wait for old SSE stream to close after handoff and verify old port refuses bootstrap while new port serves v1.2.0
+      await sseReader.read().catch(() => {});
+      sseController.abort();
+      let oldPortStillOpen = true;
+      try {
+        await fetch(updateUiSession.url.origin + '/api/bootstrap', { headers: suAuthHeaders });
+      } catch {
+        oldPortStillOpen = false;
+      }
+      const newAuthHeaders = { Authorization: `Bearer ${restartedToken}`, Origin: restartedUrl.origin };
+      const newBootRes = await fetch(restartedUrl.origin + '/api/bootstrap', { headers: newAuthHeaders });
+      const newBootJson = await newBootRes.json();
+      if (oldPortStillOpen
+        || newBootRes.status !== 200
+        || newBootJson?.cli?.version !== '1.2.0'
+        || newBootJson?.cli?.upgradeState?.kind !== 'none') {
+        throw new AssertionFailure('U06f7c restarted aw ui server failed port-swap/version/idle-state verification', {
+          oldPortStillOpen,
+          newBootStatus: newBootRes.status,
+          newCli: newBootJson?.cli,
+        });
+      }
+      steps.push({ id: 'U06f7c-api-cli-update-restart-ipc-handoff', status: 'pass', oldPort: updateUiSession.url.port, newPort: restartedUrl.port });
+
+      if (ctx.opts.browser) {
+        const restartAbProbe = runCmd('agent-browser', ['--version'], { cwd: sandbox.project, env: process.env, timeoutMs: 10_000 });
+        if (restartAbProbe.exitCode === 0) {
+          const restartAbSession = `aw-verify-ui-restart-${ctx.runId}`;
+          try {
+            const redirectUrl = `${restartedUrl.origin}/#token=${restartedToken}&restarted=1.2.0`;
+            await runAbAsync(restartAbSession, ['open', redirectUrl]);
+            await runAbAsync(restartAbSession, ['wait', '--load', 'networkidle']);
+            await runAbAsync(restartAbSession, ['wait', '--fn',
+              `Array.from(document.querySelectorAll('[role="status"]')).some((el) => (el.textContent || '').includes('1.2.0'))`]);
+            const toastBeforeReload = JSON.parse(JSON.parse(await runAbAsync(restartAbSession, ['eval', '--stdin'], {
+              stdin: `JSON.stringify({
+                hash: location.hash,
+                statuses: Array.from(document.querySelectorAll('[role="status"]')).map((el) => (el.textContent || '').trim()),
+              })`,
+            })));
+            if (toastBeforeReload.hash !== '' || !toastBeforeReload.statuses.some((s) => s.includes('1.2.0'))) {
+              throw new AssertionFailure('U06f7d #restarted= toast missing or hash not stripped', toastBeforeReload);
+            }
+            await runAbAsync(restartAbSession, ['reload']);
+            await runAbAsync(restartAbSession, ['wait', '--load', 'networkidle']);
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            const toastAfterReload = JSON.parse(JSON.parse(await runAbAsync(restartAbSession, ['eval', '--stdin'], {
+              stdin: `JSON.stringify({
+                statuses: Array.from(document.querySelectorAll('[role="status"]')).map((el) => (el.textContent || '').trim()),
+              })`,
+            })));
+            if (toastAfterReload.statuses.some((s) => s.includes('1.2.0'))) {
+              throw new AssertionFailure('U06f7d #restarted= toast must not replay after reload', toastAfterReload);
+            }
+            steps.push({ id: 'U06f7d-restarted-toast-once-no-replay', status: 'pass' });
+          } finally {
+            await runAbAsync(restartAbSession, ['close'], { timeout: 10_000 }).catch(() => {});
+          }
+        }
+      }
+
+      const suShutRes = await fetch(restartedUrl.origin + '/api/session/shutdown', {
+        method: 'POST',
+        headers: newAuthHeaders,
       });
       const suShutJson = await suShutRes.json();
       const suClosed = await updateUiSession.closed;
       if (suShutRes.status !== 200 || suShutJson?.accepted !== true || suClosed.code !== 0) {
-        throw new AssertionFailure('U06f8 upgraded aw ui session shutdown failed', {
+        throw new AssertionFailure('U06f8 restarted aw ui session shutdown failed', {
           status: suShutRes.status,
           suShutJson,
           suClosed,
         });
       }
       updateUiSession = null;
-      steps.push({ id: 'U06f8-api-cli-update-session-shutdown', status: 'pass', exitCode: suClosed.code });
+      steps.push({ id: 'U06f8-api-cli-update-restarted-session-shutdown', status: 'pass', exitCode: suClosed.code });
     } finally {
       if (updateUiSession) {
         try { updateUiSession.child.kill('SIGTERM'); } catch { /* ignore */ }
@@ -10378,10 +10760,13 @@ if (args[0] === 'root' && args.includes('-g')) {
               }
             }
           }
-          const versionBtn = document.querySelector('aside button[aria-haspopup="dialog"]');
+          const footerDialogBtns = Array.from(document.querySelectorAll('aside footer button[aria-haspopup="dialog"]'));
+          const versionBtn = footerDialogBtns.find((btn) => /^v\d+\.\d+\.\d+/u.test((btn.querySelector('span')?.textContent || '').trim()));
+          const quitBtn = footerDialogBtns.find((btn) => /退出控制台|Quit console/u.test((btn.innerText || btn.textContent || '').trim()));
           let versionPill = null;
+          let quitPill = null;
           if (!versionBtn) {
-            issues.push('sidebar version button (aside button[aria-haspopup="dialog"]) missing');
+            issues.push('sidebar version button (aside footer button[aria-haspopup="dialog"] with vX.Y.Z) missing');
           } else {
             const btnStyle = getComputedStyle(versionBtn);
             const span = versionBtn.querySelector('span');
@@ -10414,17 +10799,33 @@ if (args[0] === 'root' && args.includes('-g')) {
               issues.push(`sidebar version pill overflowed or wrapped: ${JSON.stringify(versionPill)}`);
             }
           }
+          if (!quitBtn) {
+            issues.push('sidebar explicit quit button missing');
+          } else {
+            const qRect = quitBtn.getBoundingClientRect();
+            const vRect = versionBtn ? versionBtn.getBoundingClientRect() : null;
+            quitPill = {
+              text: (quitBtn.innerText || quitBtn.textContent || '').trim(),
+              width: qRect.width,
+              height: qRect.height,
+              top: qRect.top,
+              belowVersionTier: vRect ? qRect.top >= vRect.bottom - 1 : true,
+            };
+            if (quitBtn.scrollWidth > quitBtn.clientWidth + 1 || qRect.height <= 0 || !quitPill.belowVersionTier) {
+              issues.push(`sidebar two-tier footer quit button layout drift: ${JSON.stringify(quitPill)}`);
+            }
+          }
           return {
             lang: document.documentElement.lang,
             viewport: `${innerWidth}x${innerHeight}`,
             overflowX: document.documentElement.scrollWidth > innerWidth,
             cardCount: cards.length,
             cjkCardCount: cards.filter((text) => /[\u4e00-\u9fff]/.test(text)).length,
-            cards, commandActions, commandWarning, truncated, versionPill, issues,
+            cards, commandActions, commandWarning, truncated, versionPill, quitPill, issues,
           };
         }
         const checks = [];
-        const checkCards = async (viewport, lang) => {
+        const checkCards = async (viewport, lang, { expectTruncated = true } = {}) => {
           const chinese = lang === 'zh-CN';
           const name = chinese ? '多语言探针' : 'I18n Probe';
           const command = chinese ? '命令探针' : 'Command Probe';
@@ -10447,7 +10848,7 @@ if (args[0] === 'root' && args.includes('-g')) {
             throw new AssertionFailure(`${phase} ${snap.issues.join('; ')}`, snap);
           }
           if (snap.viewport !== viewport || snap.lang !== lang || snap.overflowX !== false
-            || snap.cardCount < 3 || !snap.truncated || !snap.cards.some((c) => c.includes(name))
+            || snap.cardCount < 3 || (expectTruncated && !snap.truncated) || !snap.cards.some((c) => c.includes(name))
             || (!chinese && snap.cjkCardCount !== 0)) {
             throw new AssertionFailure(`${phase} failed viewport/overflow/localized cards/truncation check`, snap);
           }
@@ -10468,8 +10869,17 @@ if (args[0] === 'root' && args.includes('-g')) {
         await checkCards('1440x900', flippedLang);
         await runAbAsync(abSession, ['set', 'viewport', '960', '760']);
         await checkCards('960x760', flippedLang);
+        await runAbAsync(abSession, ['set', 'viewport', '900', '760']);
+        await checkCards('900x760', flippedLang, { expectTruncated: false });
+        await runAbAsync(abSession, ['set', 'viewport', '390', '844']);
+        await checkCards('390x844', flippedLang, { expectTruncated: false });
+        await runAbAsync(abSession, ['set', 'viewport', '960', '760']);
         await toggle();
         await checkCards('960x760', initialLang);
+        await runAbAsync(abSession, ['set', 'viewport', '900', '760']);
+        await checkCards('900x760', initialLang, { expectTruncated: false });
+        await runAbAsync(abSession, ['set', 'viewport', '390', '844']);
+        await checkCards('390x844', initialLang, { expectTruncated: false });
 
         // U07f: Real headless Chromium Workspace/Proxy/Config Profiles E2E
         await runAbAsync(abSession, ['set', 'viewport', '1440', '900']);
@@ -11173,17 +11583,264 @@ if (args[0] === 'root' && args.includes('-g')) {
         }
         steps.push({ id: 'U07e2c-config-workspace-residual-key-cleanup', status: 'pass' });
 
+        // U07h1: Project-context global corrupted host-config reset modal -> AI handoff context/target separation,
+        // live credential + U+2028 line-separator redaction & copy zero file side-effects (b2404283b).
+        const handoffSecretCanary = 'sk-handoff9876543210';
+        const secretProjName = `proj-token=${handoffSecretCanary}-\u2028tail`;
+        const secretProjDir = path.join(sandbox.root, secretProjName);
+        fs.mkdirSync(secretProjDir, { recursive: true });
+        const secretGitInit = runCmd('git', ['init', '-q'], { cwd: secretProjDir, env: sandbox.env });
+        if (secretGitInit.exitCode !== 0) {
+          throw new AssertionFailure('U07h1 git init failed for credential-redaction probe project', secretGitInit);
+        }
+        const globalCodexCfgPath = path.join(sandbox.env.CODEX_HOME, 'config.toml');
+        const globalCodexCorruptRaw = 'model = "gpt-5"\n[broken-global-codex\n';
+        fs.writeFileSync(globalCodexCfgPath, globalCodexCorruptRaw, 'utf8');
+        const globalCodexShaBefore = sha256File(globalCodexCfgPath);
+        const quarantineRoot = path.join(sandbox.env.AW_HOME, 'quarantine');
+        const quarantineCountBefore = fs.existsSync(quarantineRoot) ? walkRelativeFiles(quarantineRoot).length : 0;
+        execStep('U07h1a-enable-codex-for-global-corrupt-probe', [
+          'target', 'set', 'generic', 'codex', '--context', 'user', '--force', '--json',
+        ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+        const resolveSecretProjRes = await fetch(uiSession.url.origin + '/api/projects/resolve', {
+          method: 'POST',
+          headers: { ...authHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: secretProjDir, addedVia: 'manual' }),
+        });
+        if (resolveSecretProjRes.status !== 200) {
+          throw new AssertionFailure('U07h1 failed to register/select probe project via POST /api/projects/resolve', {
+            status: resolveSecretProjRes.status,
+            body: await resolveSecretProjRes.text(),
+          });
+        }
+        await runAbAsync(abSession, ['reload']);
+        await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await evalJson(`(() => {
+          const dlg = document.querySelector('dialog[open]');
+          if (!dlg) return JSON.stringify({ dismissed: false });
+          const later = Array.from(dlg.querySelectorAll('button'))
+            .find((b) => /^(稍后处理|Later|关闭|Close)$/u.test((b.innerText || b.textContent || '').trim()));
+          later?.click();
+          return JSON.stringify({ dismissed: Boolean(later) });
+        })()`);
+        await waitFn(`Boolean(document.querySelector('main')) && Array.from(document.querySelectorAll('main button[aria-expanded]')).some((b) => /待处理异常|Issues to resolve/u.test((b.innerText || b.textContent || '').trim()))`, 30_000);
+        const expandAttention = await evalJson(`(() => {
+          const btn = Array.from(document.querySelectorAll('main button[aria-expanded]'))
+            .find((b) => /待处理异常|Issues to resolve/u.test((b.innerText || b.textContent || '').trim()));
+          if (!btn) return JSON.stringify({ found: false });
+          if (btn.getAttribute('aria-expanded') !== 'true') btn.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!expandAttention.found) throw new AssertionFailure('U07h1 GridAttentionBar toggle not found', expandAttention);
+        await waitFn(`Array.from(document.querySelectorAll('main button[aria-haspopup="dialog"]')).some((b) => /Codex.*(恢复配置|备份并重置恢复|Recover settings|Back up & reset)/u.test((b.getAttribute('aria-label') || b.innerText || '').trim()))`, 30_000);
+        const openGlobalRecover = await evalJson(`(() => {
+          const btn = Array.from(document.querySelectorAll('main button[aria-haspopup="dialog"]'))
+            .find((b) => /Codex.*(恢复配置|备份并重置恢复|Recover settings|Back up & reset)/u.test((b.getAttribute('aria-label') || b.innerText || '').trim()));
+          if (!btn) return JSON.stringify({ found: false });
+          btn.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!openGlobalRecover.found) throw new AssertionFailure('U07h1 global Codex recovery trigger not found', openGlobalRecover);
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /交给 Agent 处理|Ask an Agent/u.test((b.innerText || b.textContent || '').trim()))`, 30_000);
+        await clickButton(['交给 Agent 处理', 'Ask an Agent'], { rootSelector: 'dialog[open]', exact: false });
+        await waitFn(`Boolean(document.querySelector('dialog[open] pre[aria-label="脱敏求助提示词"], dialog[open] pre[aria-label="Sanitized troubleshooting prompt"]'))`);
+        const expandPromptBtn = await evalJson(`(() => {
+          const btn = Array.from(document.querySelectorAll('dialog[open] button'))
+            .find((b) => /^(查看完整提示词|View full prompt)$/u.test((b.innerText || b.textContent || '').trim()));
+          if (btn) btn.click();
+          return JSON.stringify({ expanded: Boolean(btn) });
+        })()`);
+        if (expandPromptBtn.expanded) {
+          await waitFn(`Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /^(收起提示词|Hide full prompt)$/u.test((b.innerText || b.textContent || '').trim()))`);
+        }
+        const handoffPromptText = await evalJson(`JSON.stringify(document.querySelector('dialog[open] pre[aria-label="脱敏求助提示词"], dialog[open] pre[aria-label="Sanitized troubleshooting prompt"]')?.textContent || '')`);
+        if (!/(?:- 上下文：当前项目（|- Context: Current project \()/u.test(handoffPromptText)
+          || !/(?:Codex · 全局|Codex · Global)/u.test(handoffPromptText)
+          || !handoffPromptText.includes('config.toml')
+          || !handoffPromptText.includes('[redacted]')
+          || handoffPromptText.includes(handoffSecretCanary)
+          || /[\u2028\u2029]/u.test(handoffPromptText)) {
+          throw new AssertionFailure('U07h1 live AI handoff prompt failed context/target separation or credential/U+2028 redaction', {
+            handoffPromptText,
+          });
+        }
+        await clickButton(['复制提示词', 'Copy prompt'], { rootSelector: 'dialog[open]' });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const quarantineCountAfter = fs.existsSync(quarantineRoot) ? walkRelativeFiles(quarantineRoot).length : 0;
+        if (sha256File(globalCodexCfgPath) !== globalCodexShaBefore || quarantineCountAfter !== quarantineCountBefore) {
+          throw new AssertionFailure('U07h1 copying AI handoff prompt mutated global config or created quarantine files', {
+            shaChanged: sha256File(globalCodexCfgPath) !== globalCodexShaBefore,
+            quarantineCountBefore,
+            quarantineCountAfter,
+          });
+        }
+        await clickButton(['取消', 'Cancel', '关闭', 'Close'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]')`);
+        fs.rmSync(globalCodexCfgPath, { force: true });
+        execStep('U07h1b-restore-generic-target', [
+          'target', 'set', 'generic', '--context', 'user', '--json',
+        ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+        steps.push({ id: 'U07h1-ai-handoff-context-separation-redaction-and-zero-side-effect', status: 'pass' });
+
+        // U07h2: Real Grok project-scope install preview/execute -> L1 auto-trust + L2 Changes concrete trust path,
+        // post-execution L1 omits preflight card while L2 Permissions tab retains applied changeHostPermissions (b2404283b).
+        let trustAndPermissionDetailsE2E = { status: 'skipped' };
+        const targetsProbeRes = await fetch(uiSession.url.origin + '/api/targets', { headers: authHeaders });
+        const targetsProbeJson = await targetsProbeRes.json();
+        const grokAvailable = (targetsProbeJson?.result?.data?.availability ?? [])
+          .some((t) => t.id === 'grok' && t.availability === 'available');
+        if (!grokAvailable) {
+          trustAndPermissionDetailsE2E = { status: 'verified-unreachable', reason: 'grok CLI unavailable on PATH' };
+          steps.push({ id: 'U07h2-details-drawer-trust-and-permissions', status: 'verified-unreachable' });
+        } else {
+          execStep('U07h2a-enable-project-grok-target', [
+            'target', 'set', 'generic', 'grok', '--context', 'project', '--json',
+          ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+          const resolveMainProjRes = await fetch(uiSession.url.origin + '/api/projects/resolve', {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: sandbox.project, addedVia: 'manual' }),
+          });
+          if (resolveMainProjRes.status !== 200) {
+            throw new AssertionFailure('U07h2 failed to select sandbox.project via POST /api/projects/resolve', {
+              status: resolveMainProjRes.status,
+              body: await resolveMainProjRes.text(),
+            });
+          }
+          await runAbAsync(abSession, ['reload']);
+          await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
+          await waitFn(`Array.from(document.querySelectorAll('main article')).some((a) => /Grok 权限探针|Grok Perm Probe/u.test(a.innerText || ''))`, 30_000);
+          await clickButton(['Grok 权限探针', 'Grok Perm Probe'], { rootSelector: 'main' });
+          await waitFn(`/Grok 权限探针|Grok Perm Probe/u.test(document.querySelector('main h1')?.textContent || '')`);
+          await clickButton(['安装', 'Install'], { rootSelector: 'main' });
+          await waitFn(`Boolean(document.querySelector('dialog[open] input[name="location"][value="project"]'))`, 30_000);
+          await evalJson(`(() => {
+            const radio = document.querySelector('dialog[open] input[name="location"][value="project"]');
+            if (!radio) return JSON.stringify({ found: false });
+            radio.click();
+            return JSON.stringify({ found: true, checked: radio.checked });
+          })()`);
+          await waitFn(`Boolean(document.querySelector('dialog[open]')) && /将自动完成|Will run automatically/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 30_000);
+          const preExecL1Text = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
+          if (preExecL1Text.includes('permissions.grok-perm-probe-read')) {
+            throw new AssertionFailure('U07h2 L1 preview leaked internal permissions field name', { preExecL1Text });
+          }
+          // Expand L2 details drawer -> Changes tab must display concrete trust target paths (projectRoot & trusted_folders.toml)
+          const openPreviewDrawer = await evalJson(`(() => {
+            const dlg = document.querySelector('dialog[open]');
+            const btn = dlg && Array.from(dlg.querySelectorAll('button[aria-expanded="false"]'))
+              .find((b) => /查看详情|View details/u.test((b.innerText || b.textContent || '').trim()));
+            if (!btn) return JSON.stringify({ found: false });
+            btn.click();
+            return JSON.stringify({ found: true });
+          })()`);
+          if (!openPreviewDrawer.found) throw new AssertionFailure('U07h2 preview details drawer toggle not found', openPreviewDrawer);
+          await waitFn(`Boolean(document.querySelector('dialog[open] [role="tabpanel"]'))`);
+          const previewDrawerText = await evalJson(`JSON.stringify(document.querySelector('dialog[open] [role="tabpanel"]')?.innerText || '')`);
+          if (!previewDrawerText.includes(sandbox.project) || !previewDrawerText.includes('trusted_folders.toml')) {
+            throw new AssertionFailure('U07h2 preview Changes tab missing concrete projectRoot or trusted_folders.toml path', {
+              previewDrawerText,
+              expectedProject: sandbox.project,
+            });
+          }
+          // Confirm install -> wait for completion -> L1 must NOT re-show preflight card, L2 Permissions tab must retain applied rules
+          await clickButton(['确认安装', '确认执行', 'Confirm install', 'Confirm & run'], { rootSelector: 'dialog[open]' });
+          await waitFn(`/已完成|Completed/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);
+          const postExecL1Text = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
+          if (/将自动完成|Will run automatically/u.test(postExecL1Text)) {
+            throw new AssertionFailure('U07h2 post-execution L1 must not repeat "将自动完成 / Will run automatically" preflight card', { postExecL1Text });
+          }
+          const openPostDrawer = await evalJson(`(() => {
+            const dlg = document.querySelector('dialog[open]');
+            const btn = dlg && Array.from(dlg.querySelectorAll('button[aria-expanded="false"]'))
+              .find((b) => /查看详情|View details/u.test((b.innerText || b.textContent || '').trim()));
+            if (!btn) return JSON.stringify({ found: false });
+            btn.click();
+            return JSON.stringify({ found: true });
+          })()`);
+          if (!openPostDrawer.found) throw new AssertionFailure('U07h2 post-execution details drawer toggle not found', openPostDrawer);
+          await waitFn(`Boolean(document.querySelector('dialog[open] [role="tablist"]'))`);
+          await clickButton(['权限说明', 'Permissions'], { rootSelector: 'dialog[open] [role="tablist"]', exact: false });
+          await waitFn(`(document.querySelector('dialog[open] [role="tabpanel"]')?.innerText || '').includes('config.toml')`);
+          const postPermTabText = await evalJson(`JSON.stringify(document.querySelector('dialog[open] [role="tabpanel"]')?.innerText || '')`);
+          const grokTrustFile = path.join(sandbox.env.GROK_HOME, 'trusted_folders.toml');
+          const grokPermFile = path.join(sandbox.project, '.grok', 'config.toml');
+          if (!postPermTabText.includes('.grok')
+            || !/allow/i.test(postPermTabText)
+            || !fs.existsSync(grokTrustFile)
+            || !fs.existsSync(grokPermFile)) {
+            throw new AssertionFailure('U07h2 post-execution L2 Permissions tab missing retained rules or Grok disk files missing', {
+              postPermTabText,
+              grokTrustFileExists: fs.existsSync(grokTrustFile),
+              grokPermFileExists: fs.existsSync(grokPermFile),
+            });
+          }
+          await clickButton(['关闭', 'Close', '完成', 'Done'], { rootSelector: 'dialog[open]' });
+          await waitFn(`!document.querySelector('dialog[open]')`);
+          trustAndPermissionDetailsE2E = { status: 'pass', host: 'grok' };
+          steps.push({ id: 'U07h2-details-drawer-trust-and-permissions', status: 'pass', host: 'grok' });
+        }
+
+        // Return to user context & dirty a ConfigWorkspace draft, then verify single-layer merged draft exit dialog (e9adae6b3)
+        await fetch(uiSession.url.origin + '/api/ui-state', {
+          method: 'PATCH',
+          headers: { ...authHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ activeProjectRoot: null }),
+        });
+        await runAbAsync(abSession, ['reload']);
+        await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
+        await waitFn(`Array.from(document.querySelectorAll('main article')).some((a) => /多语言探针|I18n Probe/u.test(a.innerText || ''))`, 30_000);
+        await clickButton(['多语言探针', 'I18n Probe'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('main [role="tablist"]'))`);
+        await clickButton(['配置', 'Configure'], { rootSelector: 'main [role="tablist"]' });
+        await waitFn(`Boolean(document.querySelector('main input[aria-label="执行模式"], main input[aria-label="Execution Mode"]'))`);
+        await setControlValue('main input[aria-label="执行模式"], main input[aria-label="Execution Mode"]', 'unsaved-quit-draft');
+        // Click explicit sidebar Quit button -> MUST open single-layer dialog combining quit confirmation & [role="alert"] draft warning
+        await clickButton(['退出控制台', 'Quit console'], { rootSelector: 'aside footer' });
+        await waitFn(`document.querySelectorAll('dialog[open]').length === 1 && Boolean(document.querySelector('dialog[open] [role="alert"]'))`);
+        const draftQuitCheck = await evalJson(`JSON.stringify({
+          dialogCount: document.querySelectorAll('dialog[open]').length,
+          dialogText: document.querySelector('dialog[open]')?.innerText || '',
+          alertText: document.querySelector('dialog[open] [role="alert"]')?.innerText || '',
+        })`);
+        if (draftQuitCheck.dialogCount !== 1
+          || !/退出本地控制台|Quit local console/u.test(draftQuitCheck.dialogText)
+          || !/未保存的配置或方案修改将丢失|Unsaved configuration or profile changes will be lost/u.test(draftQuitCheck.alertText)) {
+          throw new AssertionFailure('U07g single-layer draft exit confirmation modal failed assertions', draftQuitCheck);
+        }
+        // Cancel first -> server must remain alive
+        await clickButton(['取消', 'Cancel'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]')`);
+        const aliveAfterCancel = await fetch(uiSession.url.origin + '/api/bootstrap', { headers: authHeaders });
+        if (aliveAfterCancel.status !== 200) {
+          throw new AssertionFailure('U07g cancelling draft quit unexpectedly stopped aw ui server', { status: aliveAfterCancel.status });
+        }
+
         steps.push({ id: 'U07f-config-profiles-chromium-e2e', status: 'pass', retainedRevisions: retainedRevisions.length });
         const errParsed = JSON.parse(await runAbAsync(abSession, ['errors', '--json']));
         const pageErrors = Array.isArray(errParsed) ? errParsed : (errParsed?.data?.errors ?? errParsed?.errors);
         if (!Array.isArray(pageErrors) || pageErrors.length !== 0) {
           throw new AssertionFailure('U07c expected an empty Chromium page error list', errParsed);
         }
+
+        // Now confirm quit through the single-layer draft exit dialog -> UI transitions to stopped screen & server exits 0!
+        await clickButton(['退出控制台', 'Quit console'], { rootSelector: 'aside footer' });
+        await waitFn(`document.querySelectorAll('dialog[open]').length === 1 && Boolean(document.querySelector('dialog[open] [role="alert"]'))`);
+        await clickButton(['确认退出', 'Quit console', 'Confirm quit', 'Quit'], { rootSelector: 'dialog[open]' });
+        await waitFn(`/AW 本地控制台已退出|AW local console stopped/u.test(document.body.innerText || '')`, 20_000);
+        const uiQuitClosed = await uiSession.closed;
+        if (uiQuitClosed.code !== 0) {
+          throw new AssertionFailure('U07g confirming draft quit did not exit aw ui cleanly with code 0', uiQuitClosed);
+        }
+        uiSession = null;
+        steps.push({ id: 'U07g-single-layer-draft-quit-dialog', status: 'pass', exitCode: uiQuitClosed.code });
+
         await runAbAsync(abSession, ['close'], { timeout: 10_000 });
         abSession = null;
         browserE2E = {
           status: 'pass',
-          viewports: ['1440x900', '960x760'],
+          viewports: ['1440x900', '960x760', '900x760', '390x844'],
           checks,
           localeToggle: {
             initial: initialLang,
@@ -11191,6 +11848,7 @@ if (args[0] === 'root' && args.includes('-g')) {
             restored: checks.at(-1).lang,
             enCjkCards: checks.find((check) => check.lang === 'en').cjkCardCount,
           },
+          trustAndPermissionDetailsE2E,
           pageErrors: pageErrors.length,
           uiCheck,
         };
@@ -11198,22 +11856,24 @@ if (args[0] === 'root' && args.includes('-g')) {
       }
     }
 
-    // U06e: Graceful shutdown via POST /api/session/shutdown -> exit 0
-    const shutRes = await fetch(uiSession.url.origin + '/api/session/shutdown', {
-      method: 'POST',
-      headers: authHeaders,
-    });
-    const shutJson = await shutRes.json();
-    const closed = await uiSession.closed;
-    if (shutRes.status !== 200 || shutJson?.accepted !== true || closed.code !== 0) {
-      throw new AssertionFailure('U06e graceful /api/session/shutdown failed', {
-        status: shutRes.status,
-        shutJson,
-        closed,
+    // U06e: Graceful shutdown via POST /api/session/shutdown -> exit 0 (when not already exited by U07g UI quit)
+    if (uiSession) {
+      const shutRes = await fetch(uiSession.url.origin + '/api/session/shutdown', {
+        method: 'POST',
+        headers: authHeaders,
       });
+      const shutJson = await shutRes.json();
+      const closed = await uiSession.closed;
+      if (shutRes.status !== 200 || shutJson?.accepted !== true || closed.code !== 0) {
+        throw new AssertionFailure('U06e graceful /api/session/shutdown failed', {
+          status: shutRes.status,
+          shutJson,
+          closed,
+        });
+      }
+      uiSession = null;
+      steps.push({ id: 'U06e-graceful-shutdown', status: 'pass', exitCode: closed.code });
     }
-    uiSession = null;
-    steps.push({ id: 'U06e-graceful-shutdown', status: 'pass', exitCode: closed.code });
 
     const report = { status: 'pass', stepCount: steps.length, steps, browserE2E };
     writeJson(path.join(evidenceSubdir, 'web-console.json'), report);

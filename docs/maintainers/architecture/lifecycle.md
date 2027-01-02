@@ -12,7 +12,7 @@
 
 日常命令位于 `aw plugin`：`list`、`show`、`install`、`remove`、`sync`（可加 `--rebuild`）、`status`、`config`。平台偏好由 `aw target` 管理。`install` 必须显式提供非空插件列表和 `--scope`；`remove` 必须提供 `--scope`，仅在 `--only outputs --scope project` 时允许省略插件列表（且禁止 `--force`），其余模式与 `--scope user` 仍须提供非空插件列表；`--scope project --context user` 写前拒绝。`sync`/`status` 使用 context；显式指定宿主插件的 `remove --only outputs` 使用物理清理 scope 和显式 `--target`；省略插件列表的 `remove --only outputs --scope project` 未传 `--target` 时读取本机偏好中已启用的 `targets`（损坏报 `deploymentPreferencesInvalid`，为空报 `noTargetsEnabled`），显式传 `--target` 时仅清理所选平台并可绕过缺失或损坏偏好。独立命令插件（`kind: "command"`）仅允许 `--scope user`（`--scope project` 或写入 Project Intent 加锁前报 `commandPluginUserScopeOnly`），在 `BoundProviderGraph` 中表达为单一无平台 User 节点，不依赖 `aw target set`（零 targets 可安装、`remove --only outputs` 无需 `--target`），不触发任何宿主 CLI 探测或宿主文件写入，与 `<AW_HOME>/commands/packages/<pkg-id>/` 保持 1-to-1 生命周期；同一 `<source>/<plugin>` 跨版本切换 `kind` 时拒绝原地转换（`pluginKindConflict`）。`--target` 只过滤当前执行，不修改偏好。宿主插件普通 install 在保存需求前检查平台，空 targets 返回 `noTargetsEnabled`；仅保存需求使用 `--only requirements`。
 
-公开命令、模式组合、确认和输出字段的完整合同见 [CLI 参考](../../reference/cli.md)。CLI 始终非交互，重要副作用通过冻结 Review 计划与 `--yes` 确认。公共结果通过 `status/data/diagnostics/nextActions` 输出，生命周期将内部 intent/agent 投影为 requirements/target，保留节点执行、根状态与实际变化。内部回执和业务存储格式保持独立。
+公开命令、模式组合、确认和输出字段的完整合同见 [CLI 参考](../../reference/cli.md)。CLI 始终非交互，重要副作用通过冻结 Review 计划与 `--yes` 确认。公共结果通过 `status/data/diagnostics/nextActions` 输出，生命周期将内部 intent/agent 投影为 requirements/target，保留节点执行、根状态与实际变化；`target.{set,exclude,include}` 在 `--apply` 实际执行以及 `--dry-run` / 未确认 / 计划阻断的顶层回执中均统一复用共享诊断与恢复投影规则，保留 `target.reasons` 与 `hostConfigInvalid` 精确 `detail.path`，并在推导恢复建议前剔除已被定位目标 blocker 解释的汇总 `receipt.errors`。内部回执和业务存储格式保持独立。
 所有强配置在现有 AW_HOME mutation lock 下原子提交。Review 冻结两份声明、偏好、来源、配置与输出证据，执行锁内重读；stale 不写。依赖提供者失败阻止相关消费者，独立目标继续。共享 Native 包体及 activation 分别观察和报告，不扫描历史项目，不把共享刷新说成更新了其它项目的独立包。
 
 平台 adapter 在执行第一个写入动作前复核部署证据。如果在此处发现变化，部署回执的 `operationPlanStale.detail.reasonCode` 标出证据类别，包括客户端发现、部署观察、共享引用、路径、市场或其它安装输入。读取失败时记录 `deploymentEvidenceReadFailed`。子进程清理无法确认时优先记录 `processCleanupUnconfirmed`。
@@ -72,7 +72,7 @@ cleanup 从本次精确部署的 owner/native observation 与恢复候选取得�
 
 `OperationPlan` 用于 Review、stale fingerprint 比较和回执。在同一把 `AW_HOME` 写锁内按依赖顺序调度各动作节点，包括原生目标、Portable 输出、共享市场封口、脚本屏障与托管命令包。读取并发上限为 4；在单一资源冲突准入表内，本地文件写入（Portable、托管命令包、`package-staging` 等）上限为 2，跨独立原生宿主的外部写入上限解耦至 4（总活跃写槽位不超过 4，全部按进程可用核心数下调且各至少为 1；同平台跨 scope、共享目录与命令包目录仍由统一 `nativeInstallResources` 路径/key 互斥保护，实际子进程数由 `limitInstallNativeRunner` 独立限流）。每项工作沿用对应的 rebuild、adapter 或 writer。命中声明平台的部署共用一个命令包候选及其冻结路由。最终回执按计划顺序归并，各目标保留实际执行和读回结果。命令包撤销和显式维护见[包维护与配置应用](../../reference/managed-commands.md#包维护与配置应用)。
 
-独立宿主的登记、独占的包目录和位于不同目的地的 Portable Skill 可以同时写入。每个写入步骤一起领取实际涉及的目录、文件和宿主登记库。路径别名、父目录替换及同一设置文件的读改写共用相应资源。需要扫描多个宿主的现有登记时，读取会等这些位置的写入结束，以免把正在更新的清单当作损坏。一个位置被占用时，可以先执行已经就绪的其它位置。调度状态随命令结束而释放。
+独立宿主的登记、独占的包目录和位于不同目的地的 Portable Skill 可以同时写入。每个写入步骤一起领取实际涉及的目录、文件和宿主登记库（统一 `nativeInstallResources` 锁资源覆盖全部 `trust-project` 信任文件与 `grok-directory` `activate`/`deactivate` 写入的 `<project>/.grok/config.toml`）。路径别名、父目录替换及同一设置文件的读改写共用相应资源。单目标的冻结效应按 `trust-project` → `publish-package` → `register`/`refresh` → `activate` → `write-supplement` 顺序执行（授信未就绪阻断后续依赖效应），确认影响涵盖跨平台项目授信 `trustHostProject`（Pi / Codex / Copilot / Grok）与 Grok 全局插件授信 `trustHostPlugin`（两者同步纳入 `config-apply` 确认过滤）。同批多插件执行中，`PlatformRebuildSession` 通过 `hostProjectTrustWrites` 与有序配置写盘序列精确核销 Pi / Codex / Copilot / Grok 项目授信、Codex 规范市场登记与激活恢复，以及 Grok 三类合法迁移（`grok-cli` 首次 `register --trust`、`grok-cli` 刷新、`grok-directory` 首次 `projectTrusted` 翻转与 `.grok/config.toml` 激活/权限指纹推进，含离线移除去激活与权限侧车 `hostDigest` 同步推进），同批兄弟目标不触发 `operationPlanStale`，外来并发改动仍严格阻断。需要扫描多个宿主的现有登记时，读取会等这些位置的写入结束，以免把正在更新的清单当作损坏。一个位置被占用时，可以先执行已经就绪的其它位置。调度状态随命令结束而释放。
 
 收到中断时停止派发，收拢已经开始的操作，再释放本次持有的资源。回执保留已保存的声明、已验证的目标和待恢复的精确位置。已经发出但无法确认结果的写入保留未知影响，未开始的目标记为 `not-run`。进程退出取决于子进程清理结果，见 [CLI 退出码](../../reference/cli.md#3-状态与进程退出码)。
 
@@ -163,7 +163,7 @@ discover、prepare、materialize、原生 mutation 与 postcheck 的错误只阻
 
 包、登记、有效启用、组件和加载事实各自保留。单插件与分组后置检查都要求对应路由的交付事实，包括 Grok 所需的信任状态。Pi 的执行扩展及 OpenCode 的可选运行观测按各自证据报告。组件缺口保留 `requiredFeatures` 的具体 feature/values、缺口 ID 和可用的 `componentId`，例如缺少 Hook 阻断或一个 Instructions audience。无能力要求的真正未满足项使用空数组。
 
-原生动作回执与后续只读状态分开：Pi Project remove 的精确成功确认可完成本次撤销及专属包清理，即使有效 list 未显示 Project 段；registration 仍保留 unknown。命令、清单与归属边界见[状态证据](config-and-status.md#31-只读观察)。Grok 首次 User 来源须先由用户显式原生授信，目录信任和 AW --yes 均不能代替。
+原生动作回执与后续只读状态分开：Pi Project remove 的精确成功确认可完成本次撤销及专属包清理，即使有效 list 未显示 Project 段；registration 仍保留 unknown。命令、清单与归属边界见[状态证据](config-and-status.md#31-只读观察)。Grok 全局（`grok-cli`）经 `trustHostPlugin` 确认后由 AW 通过 `grok plugin install --trust` 自动完成首次安装或刷新；Grok 项目（`grok-directory`）经 `trustHostProject` 确认后先写入 `trusted_folders.toml` 并立即运行非缓存 `grok inspect --json` 核实双重授权成立，再激活 `.grok/config.toml` 的 `[plugins].enabled` 与写入权限规则；各平台的显式拒信与损坏信任文件均严格 fail-closed，绝不覆盖。
 
 完整声明只缺平台能力时，适用组件照常交付，缺口随同结果报告。所有项都跳过时保留需求，完成零项交付。已完成或无适用项的目标在输入、能力和现场证据相同时无需重新写入。配置、版本、能力变化或实际产物漂移会重新求值。真正缺少依赖或资源、renderer 失败、权限拒绝及原生写入失败仍保留未完成与恢复路径。
 

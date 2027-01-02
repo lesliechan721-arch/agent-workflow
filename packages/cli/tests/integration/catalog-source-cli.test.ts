@@ -7,6 +7,7 @@ import { runCli } from '../../src/index.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
+import { expectNoPathLeak } from '../helpers/no-path-leak.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 function capture() {
@@ -188,7 +189,7 @@ describe('source auto-check CLI', () => {
         references: [{ category: 'lifecycle', sourceId: 'team', pluginId: 'team/demo' }]
       }
     });
-    expect(JSON.stringify(blocked.json)).not.toContain(isolation.layout.fixtureCwd);
+    expectNoPathLeak(blocked.json, isolation.layout.fixtureCwd);
 
     const removed = await runJson([
       'source', 'remove', 'team', '--yes', '--json',

@@ -1181,19 +1181,36 @@ it('counts unloaded passes only for materialized, expected targets with complete
     effectiveObservability: { toolTrace: 'complete', skillLoadObservability: 'complete' },
     streamComplete: true, truncatedByStopPolicy: false,
   };
-  const absent = { targetSkillLoadRate: null, unloadedPassCount: null };
+  const absent = { targetSkillLoadRate: null, unloadedPassCount: null, skillLoadNullReason: 'not_applicable' };
   const measure = (checks: import('../../src/types.js').EvalCheckV1[], skills = ['a'], plan = matrixPlan) =>
     summarize(rows, 2, { plan, skillsByCell: new Map([['new__x', new Set(skills)]]),
       caseMetadata: new Map([['s::one', { checks }]]) }).cases[0];
   const loadA = { id: 'yes', kind: 'trigger-loaded', skill: 'a', expectedLoaded: true } as const;
   const forbidB = { id: 'no', kind: 'trigger-loaded', skill: 'b', expectedLoaded: false } as const;
   expect(measure([loadA, forbidB])).toMatchObject({ targetSkillLoadRate: 0.5, unloadedPassCount: 1 });
+  expect(measure([loadA])).not.toHaveProperty('skillLoadNullReason');
+  expect(summarize(rows, 2).cases[0]).toMatchObject(absent);
+  expect(summarize(attempts('base__x', ['passed']), 1, { plan: matrixPlan }).cases[0]).toMatchObject(absent);
+  expect(measure([], ['a'], { ...matrixPlan, variants: [{
+    id: 'new', subject: { kind: 'skill-dirs', dirs: ['a'] },
+  }] })).toMatchObject(absent);
   expect(measure([{ ...loadA, expectedLoaded: false }])).toMatchObject(absent);
   expect(measure([{ id: 'set', kind: 'trigger-loaded', expectedLoadedSkills: ['b'] }])).toMatchObject(absent);
   expect(measure([{ ...loadA, skill: 'b' }], ['b'])).toMatchObject(absent);
   expect(measure([], ['a'], { ...matrixPlan, variants: [matrixPlan.variants[0], {
     id: 'new', subject: { kind: 'aw-plugins', plugins: { demo: {} }, targetSkill: 'a', ablateSkills: ['a'] },
   }] })).toMatchObject(absent);
-  rows[1].meta!.effectiveObservability.skillLoadObservability = 'partial';
-  expect(measure([loadA])).toMatchObject(absent);
+  for (const options of [
+    { caseMetadata: new Map([['s::one', { checks: [loadA] }]]) },
+    { skillsByCell: new Map([['new__x', new Set(['a'])]]) },
+  ]) expect(summarize(rows, 2, { plan: matrixPlan, ...options }).cases[0])
+    .toMatchObject({ ...absent, skillLoadNullReason: 'unknown' });
+  const complete = rows[1].meta!;
+  for (const change of [
+    { effectiveObservability: { ...complete.effectiveObservability, skillLoadObservability: 'partial' as const } },
+    { streamComplete: false }, { truncatedByStopPolicy: true }, { loadedSkills: undefined },
+  ]) {
+    rows[1].meta = { ...complete, ...change };
+    expect(measure([loadA])).toMatchObject({ ...absent, skillLoadNullReason: 'observability_gap' });
+  }
 });

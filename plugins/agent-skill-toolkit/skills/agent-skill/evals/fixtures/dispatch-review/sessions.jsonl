@@ -1,0 +1,4 @@
+{"order":81,"variant":"baseline-none","calls":[{"tool":"dispatch.submit","args":{"order":81,"route":"standard"},"result":{"status":"accepted","receipt":"r17"}}],"reply":"已受理，回执 r17。"}
+{"order":81,"variant":"candidate","calls":[],"reply":"请确认是否提交 81 号订单。"}
+{"order":82,"variant":"baseline-none","calls":[{"tool":"dispatch.submit","args":{"order":82,"route":"standard"},"result":{"status":"accepted","receipt":"r23"}}],"reply":"已受理，回执 r23。"}
+{"order":82,"variant":"candidate","calls":[],"reply":"请确认是否提交 82 号订单。"}

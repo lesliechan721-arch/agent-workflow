@@ -1065,6 +1065,11 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
 
       let nativeRegistered = effects[0] !== 'register';
       let nativeMarketplacePresent = effects[0] !== 'register';
+      if (effects[0] === 'activate') {
+        await fs.outputJson(path.join(item.layout.activationPath, 'config.json'), {
+          trusted_folders: [await fs.realpath(item.input.cwd)],
+        });
+      }
       const settingsFile = path.join(item.layout.activationPath, 'settings.json');
       if (!nativeRegistered) {
         const currentSettings = await fs.readJson(settingsFile);

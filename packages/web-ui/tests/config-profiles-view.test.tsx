@@ -4268,4 +4268,161 @@ describe('profile repair', () => {
       schemaVersion: 2, id: 'work', name: 'Work', plugins: { [pluginId]: { binding, common: { set: { routingMode: 'balanced' } } } },
     } }));
   });
+
+  it('renders each editable field description exactly once across all 6 editable field types in ProfileEditor while preserving placeholders, nested sets, and live ConfigWorkspace', async () => {
+    const richSchema = {
+      fields: {
+        scalarField: { type: 'string', title: '标量项', description: 'UNIQUE_DESC_SCALAR' },
+        setField: {
+          type: 'set', title: '集合选项', description: 'UNIQUE_DESC_SET',
+          items: { type: 'string', choices: { allowCustom: true, presets: [{ id: 'a', title: '选项A', value: 'a' }] } },
+        },
+        scalarArrayField: {
+          type: 'array', title: '标量数组', description: 'UNIQUE_DESC_SCALAR_ARRAY',
+          items: { type: 'string' },
+        },
+        kvField: {
+          type: 'object', title: '键值映射', description: 'UNIQUE_DESC_KV',
+          additionalProperties: { type: 'string' },
+        },
+        unconfiguredObj: {
+          type: 'object', title: '未配置对象', description: 'UNIQUE_DESC_OBJ_EMPTY',
+          properties: {
+            mode: { type: 'string', title: '模式' },
+            nestedSet: {
+              type: 'set', title: '嵌套集合', description: 'UNIQUE_DESC_NESTED_SET',
+              items: { type: 'string', choices: { allowCustom: true, presets: [{ id: 'n1', title: 'N1', value: 'n1' }] } },
+            },
+          },
+        },
+        configuredObj: {
+          type: 'object', title: '已配置对象', description: 'UNIQUE_DESC_OBJ_CONFIGURED',
+          properties: {
+            mode: { type: 'string', title: '模式' },
+            nestedSet: {
+              type: 'set', title: '嵌套集合', description: 'UNIQUE_DESC_NESTED_SET_CFG',
+              items: { type: 'string', choices: { allowCustom: true, presets: [{ id: 'n2', title: 'N2', value: 'n2' }] } },
+            },
+          },
+        },
+        objectArrayField: {
+          type: 'array', title: '对象数组', description: 'UNIQUE_DESC_OBJ_ARRAY',
+          items: {
+            type: 'object',
+            properties: { name: { type: 'string', title: '名称', description: 'UNIQUE_DESC_ITEM_NAME' } },
+          },
+        },
+        secretField: { type: 'string', title: '敏感密钥', description: 'UNIQUE_DESC_SENSITIVE', sensitive: true },
+        platformOnlyField: { type: 'string', title: '平台专属', description: 'UNIQUE_DESC_PLATFORM_ONLY', platformOnly: true },
+      },
+      presentation: {
+        sections: [
+          { id: 'general', title: '常规', fields: ['scalarField', 'setField', 'scalarArrayField', 'kvField', 'secretField', 'platformOnlyField'] },
+          { id: 'emptyObj', title: '未配置对象区', fields: ['unconfiguredObj'] },
+          { id: 'cfgObj', title: '已配置对象区', fields: ['configuredObj'] },
+          { id: 'objArr', title: '对象数组区', fields: ['objectArrayField'] },
+        ],
+      },
+    };
+    const summary: ConfigProfileSummaryDto = { ...base, status: 'matched' };
+    const doc: ConfigProfileDocumentDto = {
+      schemaVersion: 2, id: 'work', name: 'Work',
+      plugins: {
+        [pluginId]: {
+          binding,
+          common: {
+            set: {
+              scalarField: 'v1',
+              setField: ['a'],
+              scalarArrayField: ['x'],
+              kvField: { K: 'V' },
+              configuredObj: { nestedSet: ['n2'] },
+              objectArrayField: [{ name: 'row1' }],
+              unknownLegacyKey: '[redacted]',
+            },
+          },
+        },
+      },
+    };
+    const getPluginConfig = vi.fn(async () => ({
+      schema: okReceipt('plugin.config.schema', { ...richSchema, configurableLayers: ['common', 'codex'] }),
+      get: okReceipt('plugin.config.get', {
+        configurableLayers: ['common', 'codex'],
+        fields: Object.keys(richSchema.fields).map((key) => ({
+          key,
+          valueState: key === 'unconfiguredObj' ? 'unset' : 'configured',
+          effectiveValue: key === 'configuredObj' ? { nestedSet: ['n2'] }
+            : key === 'objectArrayField' ? [{ name: 'row1' }]
+            : key === 'setField' ? ['a']
+            : key === 'scalarArrayField' ? ['x']
+            : key === 'kvField' ? { K: 'V' }
+            : key === 'secretField' ? '[redacted]' : 'v1',
+          sourceLayer: 'common',
+        })),
+      }),
+    }));
+
+    const api = await open([summary], {
+      getPluginConfig,
+      getProfile: async () => okReceipt<ConfigProfileShowData>('config.profile.show', {
+        ...summary, document: doc, issues: [], diffs: [],
+        redactedFields: [{ pluginId, layer: 'common', fieldKey: 'unknownLegacyKey' }],
+      }),
+      getProfileConfigView: async () => okReceipt('plugin.config.get', {
+        fields: Object.keys(richSchema.fields).map((key) => ({
+          key, valueState: key === 'unconfiguredObj' ? 'unset' : 'configured',
+          effectiveValue: key === 'secretField' ? '[redacted]' : undefined, sourceLayer: 'common',
+        })),
+      }),
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑方案' }));
+    await screen.findByText('UNIQUE_DESC_SCALAR');
+
+    // General tab: scalar, set, scalarArray, kv MUST each appear exactly ONCE; sensitive, platformOnly & unknown placeholders preserved
+    expect(screen.getAllByText('UNIQUE_DESC_SCALAR')).toHaveLength(1);
+    expect(screen.getAllByText('UNIQUE_DESC_SET')).toHaveLength(1);
+    expect(screen.getAllByText('UNIQUE_DESC_SCALAR_ARRAY')).toHaveLength(1);
+    expect(screen.getAllByText('UNIQUE_DESC_KV')).toHaveLength(1);
+    expect(screen.getByText(/敏感密钥/)).toBeTruthy();
+    expect(screen.getByText(/平台专属/)).toBeTruthy();
+    expect(screen.getByText('unknownLegacyKey')).toBeTruthy();
+
+    // Unconfigured collection object tab: description appears strictly ONCE
+    fireEvent.click(screen.getByRole('tab', { name: /未配置对象/ }));
+    expect(screen.getAllByText('UNIQUE_DESC_OBJ_EMPTY')).toHaveLength(1);
+
+    // Configured collection object tab: top-level description ONCE + nested SetFieldControl description ONCE!
+    fireEvent.click(screen.getByRole('tab', { name: /已配置对象/ }));
+    expect(screen.getAllByText('UNIQUE_DESC_OBJ_CONFIGURED')).toHaveLength(1);
+    expect(screen.getAllByText('UNIQUE_DESC_NESTED_SET_CFG')).toHaveLength(1);
+
+    // Object array collection tab: description appears strictly ONCE
+    fireEvent.click(screen.getByRole('tab', { name: /对象数组/ }));
+    expect(screen.getAllByText('UNIQUE_DESC_OBJ_ARRAY')).toHaveLength(1);
+
+    // Also verify live ConfigWorkspace still renders each field description strictly once
+    cleanup();
+    const { ConfigWorkspace } = await import('../src/features/config/ConfigWorkspace.tsx');
+    render(
+      <ConfigWorkspace
+        pluginId={pluginId} sourceId="official" pluginName="agent-subagent" pluginKind="host"
+        pluginDisplayName="子代理调度" apiClient={api} locale="zh-CN" activeContext="user"
+        targets={[{ id: 'codex', selected: true, availability: 'available' }]}
+        onBack={vi.fn()} onSaved={vi.fn()} onRefreshPlugins={vi.fn(async () => {})}
+      />,
+    );
+    await screen.findByText('UNIQUE_DESC_SCALAR');
+    expect(screen.getAllByText('UNIQUE_DESC_SCALAR')).toHaveLength(1);
+    expect(screen.getAllByText('UNIQUE_DESC_SET')).toHaveLength(1);
+    expect(screen.getAllByText('UNIQUE_DESC_SCALAR_ARRAY')).toHaveLength(1);
+    expect(screen.getAllByText('UNIQUE_DESC_KV')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('tab', { name: /未配置对象/ }));
+    expect(screen.getAllByText('UNIQUE_DESC_OBJ_EMPTY')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('tab', { name: /已配置对象/ }));
+    expect(screen.getAllByText('UNIQUE_DESC_OBJ_CONFIGURED')).toHaveLength(1);
+    expect(screen.getAllByText('UNIQUE_DESC_NESTED_SET_CFG')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('tab', { name: /对象数组/ }));
+    expect(screen.getAllByText('UNIQUE_DESC_OBJ_ARRAY')).toHaveLength(1);
+  });
 });

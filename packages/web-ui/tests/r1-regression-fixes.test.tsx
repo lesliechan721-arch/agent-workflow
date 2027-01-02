@@ -250,7 +250,8 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         nextActions: [],
       },
     });
-    expect((await screen.findByText(/A blocked/)).closest('details')?.open).toBe(false);
+    expect(await screen.findByText(/blockedA/)).toBeTruthy();
+    expect(screen.queryByText(/A blocked/)).toBeNull();
 
     // User clicks manual "Preview again" on A -> starts aPreview2
     previewLifecycle.mockReturnValueOnce(aPreview2.promise);
@@ -298,7 +299,8 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         nextActions: [],
       },
     });
-    expect((await screen.findByText(/B blocked/)).closest('details')?.open).toBe(false);
+    expect(await screen.findByText(/blockedB/)).toBeTruthy();
+    expect(screen.queryByText(/B blocked/)).toBeNull();
 
     // Now A's manual re-preview resolves late with confirmable success -> MUST be discarded!
     aPreview2.resolve({
@@ -321,7 +323,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText(/B blocked/)).toBeTruthy();
+      expect(screen.getByText(/blockedB/)).toBeTruthy();
       expect(screen.queryByText(/Stale effect from A/)).toBeNull();
       expect(screen.queryByRole('button', { name: 'Confirm & run' })).toBeNull();
     });
@@ -503,7 +505,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Install selected & continue' }));
     const confirmDialog = await screen.findByRole('dialog');
     const warning = within(confirmDialog).getByText('Additional impact');
-    const plugin = within(confirmDialog).getByText('Decision Kit (official/decision-kit)');
+    const plugin = within(confirmDialog).getByText('Decision Kit');
     const routine = within(confirmDialog).getByRole('button', { name: /Routine changes/, expanded: false });
     expect(warning.compareDocumentPosition(plugin) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(plugin.compareDocumentPosition(routine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -875,7 +877,8 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     expect(screen.queryByRole('button', { name: 'Install' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Status unknown' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Issues to resolve.*1/, expanded: false }));
-    expect(screen.getByText(/pluginIntentStateInvalid/).closest('details')?.open).toBe(false);
+    expect(screen.getByRole('region', { name: 'Get help from an Agent' }).textContent).toContain('pluginIntentStateInvalid');
+    expect(screen.getByText(/Intent file damaged/).closest('details')?.open).toBe(false);
 
     rerenderGrid(
       <PluginsGridView
@@ -993,7 +996,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm & run' }));
     await screen.findByText('Completed');
     expect(screen.queryByText('Unconfirmed')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Execution details.*1/, expanded: false }));
+    fireEvent.click(screen.getByRole('button', { name: /View details.*1/, expanded: false }));
     expect(screen.getByText(/Up to date/i)).toBeTruthy();
 
     // 4) OperationProgressModal: remove target retry MUST include only: 'outputs'

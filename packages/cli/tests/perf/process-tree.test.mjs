@@ -1368,6 +1368,78 @@ describe('performance gate process tree cleanup', () => {
     expect(malformedError.cause).toBeUndefined();
   });
 
+  itOnPosix('allows slow default POSIX cleanup audit on darwin while keeping non-darwin POSIX and explicit overrides bounded', async () => {
+    const delayedAudit = (delayMs, onAbort) => (_rootPid, _runId, _treeId, signal) => new Promise((resolve, reject) => {
+      const abort = () => {
+        clearTimeout(timer);
+        onAbort?.();
+        reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
+      };
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener('abort', abort, { once: true });
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', abort);
+        resolve({
+          rootIdentity: null,
+          descendants: [],
+          identitiesByPid: new Map(),
+          owned: [],
+        });
+      }, delayMs);
+    });
+
+    const darwinResult = await runProcessTree({
+      label: 'darwin slow audit fixture',
+      command: process.execPath,
+      args: ['-e', 'process.exit(7)'],
+      env: process.env,
+      timeoutMs: 5_000,
+      allowNonZeroExitCode: true,
+    }, {
+      platform: 'darwin',
+      auditPosixProcessTree: delayedAudit(650),
+    });
+    expect(darwinResult.exitCode).toBe(7);
+
+    let linuxAborted = false;
+    const linuxError = await runProcessTree({
+      label: 'linux default audit fixture',
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+      env: process.env,
+      timeoutMs: 5_000,
+    }, {
+      platform: 'linux',
+      auditPosixProcessTree: delayedAudit(650, () => {
+        linuxAborted = true;
+      }),
+    }).then(() => null, (error) => error);
+    expect(linuxError).toBeInstanceOf(Error);
+    expect(linuxError.message).toContain('linux default audit fixture cleanup could not verify process-tree ownership: Process-tree operation exceeded 500ms.');
+    expect(linuxAborted).toBe(true);
+
+    let overrideAborted = false;
+    const overrideError = await runProcessTree({
+      label: 'darwin explicit override fixture',
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+      env: process.env,
+      timeoutMs: 5_000,
+      descendantSnapshotTimeoutMs: 50,
+    }, {
+      platform: 'darwin',
+      auditPosixProcessTree: delayedAudit(650, () => {
+        overrideAborted = true;
+      }),
+    }).then(() => null, (error) => error);
+    expect(overrideError).toBeInstanceOf(Error);
+    expect(overrideError.message).toContain('darwin explicit override fixture cleanup could not verify process-tree ownership: Process-tree operation exceeded 50ms.');
+    expect(overrideAborted).toBe(true);
+  });
+
   it('preserves multi-byte UTF-8 stdout and stderr split across chunks without replacement characters', async () => {
     const sample = '中文测试边界🚀多字节UTF8校验';
     const largeJson = JSON.stringify(

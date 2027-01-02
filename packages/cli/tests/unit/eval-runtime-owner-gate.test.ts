@@ -20,6 +20,7 @@ const runnerCapabilities = [
   'aw.skill-eval.v8',
   'aw.skill-eval.v9',
   'aw.skill-eval.v10',
+  'aw.skill-eval.v11',
   'aw.cli-output.v2',
 ]
 
@@ -31,7 +32,7 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
     '---',
     'name: aw-skill-eval',
     'description: Validate, inspect, dry-run, execute, regrade, blind-compare, report, and triage AW Agent Skill Evals.',
-    'compatibility: Requires aw supporting aw.skill-eval.v10 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
+    'compatibility: Requires aw supporting aw.skill-eval.v11 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval supporting aw.eval-cli.v8.',
     '---',
     '',
     '```sh',
@@ -255,6 +256,10 @@ describe('Eval runtime owner gate', () => {
     'aw dev eval config set-target <name> --platform <platform> --agent <spec> [--tier <tier>...] [--label <text>] [--default] [--no-default] [--config <file>] [--json]',
     'aw dev eval config set-judge <name> --agent <spec> [--label <text>] [--default] [--config <file>] [--json]',
     'aw dev eval config set-default-judge <preset-or-spec> [--config <file>] [--json]',
+    'aw dev eval config set-profile cross --target a:judge-b --target b:judge-a',
+    'aw dev eval config unset profile <name>',
+    'aw dev eval run --plan - --profile <name> --dry-run --json',
+    'aw dev eval reconcile --plan <plan.json> --run <run-dir> --run <other-dir> --json',
     'aw dev eval config unset target <name> [--config <file>] [--json]',
     'aw dev eval config unset judge <name> [--config <file>] [--json]',
     'aw dev eval config unset default-judge [--config <file>] [--json]',
@@ -339,6 +344,7 @@ describe('Eval runtime owner gate', () => {
     'aw dev eval check --json',
     'aw skill eval check <plugin>',
     'aw dev eval config show [--config <file> | --no-config] --json',
+    'aw dev eval config unset profile',
     'aw dev eval config unset (target <name> | judge <name>) --json',
     'aw-skill-eval spec validate <spec>',
     'aw-skill-eval audit validate <audit> --spec <spec>',
@@ -422,11 +428,11 @@ describe('Eval runtime owner gate', () => {
       await expect(assertRunnerSkillBundle(root)).rejects.toThrow(missing)
     }
 
-    for (const extra of ['aw.skill-eval.v3', 'aw.skill-eval.v11']) {
+    for (const extra of ['aw.skill-eval.v3', 'aw.skill-eval.v12']) {
       await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
         requiredCapabilities: [extra, ...runnerCapabilities],
       })
-      await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v10')
+      await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v11')
     }
 
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {

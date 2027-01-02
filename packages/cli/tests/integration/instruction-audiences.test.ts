@@ -86,7 +86,7 @@ it.each([
       } else if (args[0] === 'inspect') {
         const reportedPath = process.platform === 'win32' ? grokPackage.replace('\\plugins\\', '/plugins\\') : grokPackage;
         const activeRoot = grokInventory === 'foreign' ? foreignRoot : await fs.pathExists(grokPackage) ? reportedPath : undefined;
-        stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true, skills: [], agents: [], mcpServers: [],
+        stdout = JSON.stringify({ grokVersion: '1.0.77', projectRoot: scope === 'project' ? cwd : null, projectTrusted: true, skills: [], agents: [], mcpServers: [],
           plugins: activeRoot ? [{ name: 'demo', scope, path: activeRoot, enabled: true }] : [] });
       } else throw new Error(`Unexpected Grok request ${args.join(' ')}`);
     } else if (args.join(' ') === 'plugin marketplace list --json') {

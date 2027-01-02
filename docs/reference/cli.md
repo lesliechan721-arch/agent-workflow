@@ -77,7 +77,7 @@ aw plugin remove official/agent-subagent --scope user --only requirements
 
 `aw target list` 列出 codex、claude、antigravity、opencode、pi、copilot、grok、generic。每项保留显示名、已选状态、发现的产品面、安装入口、版本、可用性、原因码和恢复指引。`availability[].minimumVersion` 与 CLI 的版本门槛同源，grok 和 generic 为 `null`。`installations[].entry` 按 `kind` 提供 CLI 的 `executable/configRoot`、目录型产品的 `configRoot` 或通用输出的 `root`，不可确认时为 `null`。可用性为 `available | missing | unsupported | unknown | notApplicable`；generic 为“通用输出，无需客户端”，可直接手动选择。
 
-目标变更命令 `target set|exclude|include` 的 `--dry-run` 必须与 `--apply` 合用，按候选策略预览交付与确认影响，保留当前偏好和输出。
+目标变更命令 `target set|exclude|include` 的 `--dry-run` 必须与 `--apply` 合用，按候选策略预览交付与确认影响，保留当前偏好和输出。无论带 `--apply` 实际执行还是 `--dry-run` / 未确认 / 计划阻断（无 `apply` 子回执的顶层回执），三者均统一投影目标诊断与恢复建议——保留 `target.reasons`、`hostConfigInvalid` 的精确 `detail.path`、`warnings`、`forceRetry`、`confirmationRetryAllowed`、`dryRun` 零写入 `changes` 与 `preferencesChanged`，并在推导 `nextActions` 前剔除已被定位目标 blocker 解释的汇总 `receipt.errors`，避免重复生成无作用域兜底动作。
 
 `aw target set ...` 在保存前检查新增选择。新增 missing、unsupported 或 unknown 且没有 `--force` 时，整体不保存，返回 blocked/3，并列出需强制选择的项及重试命令。非法 ID 始终为参数错误/2。保留已有选择、取消选择及 `--none` 不因可用性受阻；先取消再选择属于新增。本机部署偏好文件损坏（`invalid`，如包含未知目标 ID 或非法 JSON）时，非空选择保持 fail-closed 拒绝写入，显式运行 `aw target set --none`（可配合 `--apply`）在写锁内原子重建空偏好（`targets: []`, `exclusions: []`）；文件不可读或路径不安全（如符号链接）仍严格拒绝；有效偏好执行 `--none` 继续保留既有 `exclusions`。
 
@@ -212,7 +212,7 @@ effects 只描述本次请求拟执行的重要影响，不表示已经发生。
 
 退役的共享影响从冻结的部署动作投影，撤销共享原生登记、删除共享包或市场条目的对应 effects 使用 `impact: 'shared'`，英文 message 说明其他项目可能失去使用能力，而其需求声明继续保留。
 
-重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote`。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。插件生命周期和配置应用从同一份冻结计划推导确认。如果新配置使 renderer 撤回已有的受管输出，带 `--apply` 的配置写命令会在保存配置前列出 `removeOwnedOutput` 并要求确认。`config reset --apply` 在同一份确认中列出配置删除和候选刷新影响。准备候选可运行隔离的 renderer，带 `--yes` 的调用在写锁内重新准备和核验。跨范围恢复或共享依赖包更新的 effect 用 `actionLevel` 说明升级、启用、修复或首次安装的动作，适用时给出 `versionChange` 与已知的 `affectedLocalConsumers`。其他项目未观察。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
+重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote`、`trustHostProject`（Pi / Codex / Copilot / Grok 项目授信，同一项目与信任文件只提示一次）与 `trustHostPlugin`（Grok 全局自动授信安装/刷新，同纳入 `config-apply` 确认过滤）。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。插件生命周期和配置应用从同一份冻结计划推导确认。如果新配置使 renderer 撤回已有的受管输出，带 `--apply` 的配置写命令会在保存配置前列出 `removeOwnedOutput` 并要求确认。`config reset --apply` 在同一份确认中列出配置删除和候选刷新影响。准备候选可运行隔离的 renderer，带 `--yes` 的调用在写锁内重新准备和核验。跨范围恢复或共享依赖包更新的 effect 用 `actionLevel` 说明升级、启用、修复或首次安装的动作，适用时给出 `versionChange` 与已知的 `affectedLocalConsumers`。其他项目未观察。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
 
 缺少确认时返回 `status: blocked`、`confirmationRequired`，并给出非空 effects；生命周期 `changes` 各项均为 none。传入 `--yes` 后重新按当前证据计算和校验，不能把上次 JSON 当作执行许可。成功或 partial 的 `changes` 继续报告实际结果，不能从 effects 推断已完成的变化。
 
@@ -259,7 +259,7 @@ aw plugin config suggestions official/agent-subagent defaultPool.candidates --pl
 
 `set`、`patch`、`suggestions` 及显式选择平台的 `apply` 使用插件支持、本机已启用且未被该插件排除的目标。不可配置平台返回 `configPlatformNotEnabled`，缺少公共字段时写入或请求公共建议返回 `configCommonLayerUnavailable`，均为 `blocked`、退出 3。可用 `get`、`schema` 查看历史层，用 `unset` 清除指定旧键，或用 `reset --platform <target>` 清除停用平台保存的整层值。重新启用目标会重新检查保留的配置。安装或同步全部候选目标因缺少或无效配置受阻且没有业务变更时退出 3；有完成部分或业务变更（例如 `sync --refresh` 已启用新的 Active）时退出 4。
 
-`plugin.status` 的物理事实位于 `inventory[].targetResults[].own.deployments[]`，依赖的同类证据位于绑定条目的 `assessment.deployments[]`。生命周期的 `nodeResults` 保留实际执行及各部署回执，`postAssessment` 表达写后状态。产品面的登记、启用、加载、归属和组件是独立证据。部署的 `platformObservation` 以 `bindingId`、`products` 和 `after` 保存宿主观察，其中 `after` 保留专有字段，例如 Codex 的独立 `scopeActivation` 和 Grok 的 `grokScopeAuthorization`。各路由字段的含义见[平台状态证据](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
+`plugin.status` 的物理事实位于 `inventory[].targetResults[].own.deployments[]`，依赖的同类证据位于绑定条目的 `assessment.deployments[]`。生命周期的 `nodeResults` 保留实际执行及各部署回执，`postAssessment` 表达写后状态。产品面的登记、启用、加载、归属和组件是独立证据。部署的 `platformObservation` 以 `bindingId`、`products` 和 `after` 保存宿主观察，其中 `after` 保留专有字段，例如跨平台项目授信四态 `hostProjectTrust`（`trusted | required | denied | unknown`，覆盖 Pi / Codex / Copilot / Grok）、Codex 的独立 `scopeActivation` 和 Grok 的 `grokScopeAuthorization`。各路由字段的含义见[平台状态证据](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
 
 七个原生目标的 User 和 Project 安装会交付当前入口可保真表达的组件，并报告其余能力缺口。`generic` 在宿主组件维度交付作者提供的通用 Skill 和资源，并在插件有效 `command.platforms` 含 `generic`（`aw.managed-commands-generic.v1`）时绑定本机共享托管命令包（支持 `common` 与 `platform` 级运行配置快照，跳过宿主审批权限投影）。适用组件全部交付后，仅有能力提示的目标仍正常完成。所有请求项都因能力缺口跳过时，目标仍可为 `summary: "ready"`，并在对齐状态中标记 `capabilityOnlyEmpty`。需求仍保留，安装或同步可以返回 `success`、退出码 0。真实依赖缺失、无效声明、写入失败或冲突继续按实际结果报告。
 
@@ -349,6 +349,9 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 | `permissionOwnershipDegraded` | 无法核验规则的归属或配置路径，保留相关现有规则。 |
 | `permissionConfigurationConflict` | 宿主配置位置或内容无法安全更新，或 Review 后的规则证据发生变化。 |
 | `permissionOwnershipWriteFailed` | 宿主配置已变化，归属记录未保存成功。 |
+| `codexProjectTrustDenied` | Codex 配置中当前项目已显式标记为 `trust_level = "untrusted"`，AW 严格拦截且绝不覆盖。 |
+| `configurationActivationConflict` | 宿主配置中同一插件存在冲突的启用与禁用条目（如 Grok `.grok/config.toml` 同时出现在 `[plugins].enabled` 与 `disabled`），需人工消歧后再同步。 |
+| `grokConfigurationUnconfirmed` | 无法验证 Grok 项目配置（`.grok/config.toml`），同步中止并保留原文件。 |
 | `permissionRelatedProjectUpdated` | OpenCode Project 配置中已写入的变更。`detail.path` 指向配置，`detail.permissionChanges` 记录实际增删的动作、规则效果和公开匹配范围。归属记录未保存时，同一路径也会报告待恢复。 |
 | `permissionRelatedProjectUpdateIncomplete` | OpenCode 权限更新未完成。`detail.path` 指向一个未完成的项目配置。因中断暂停时，`detail.reasonCode` 为 `operationInterrupted`。 |
 | `hostPermissionRestored` | 卸载后另一 owner 的有效规则得以恢复，回执保留受影响的插件和范围。 |
@@ -391,7 +394,7 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 
 下一步命令提供非空 `argv` 数组、英文 `reason` 和布尔值 `requiresConfirmation`。状态与操作回执按失败原因排序并去重，来源、配置或提供者等前置步骤排在消费者重试之前。独立 `plugin config apply` 仅缺少确认时，重试命令保留已解析的插件、上下文、平台、目标和脚本超时。它是建议数据，不是执行授权。由 AW 根据可信业务事实构造，不接受插件 stderr 中嵌入的任意命令。不得自动加入 `--yes`；需要确认时用 requiresConfirmation 表达。不能安全生成命令时返回 manual 说明，不能给假定可安全重试的命令。
 
-状态诊断为 `sourceActiveUnavailable` 时，对已确定且缺少可用 Active 的已配置来源建议 `aw source sync <sourceId>`。`sourceMissing` 时先人工添加或恢复原来源。Grok 拒绝项目授权时，先在 Grok 核对并恢复该项目的授信，再从同一上下文复查状态。
+状态诊断为 `sourceActiveUnavailable` 时，对已确定且缺少可用 Active 的已配置来源建议 `aw source sync <sourceId>`。`sourceMissing` 时先人工添加或恢复原来源。Pi、Codex 或 Grok 显式拒绝项目信任时（`piProjectTrustDenied`、`codexProjectTrustDenied`、`grokProjectAuthorizationDenied`），先在对应宿主中核对并恢复该项目的授信决定，再从同一上下文复查状态或重新同步。
 
 清理失败的 manual 说明保留该插件、平台和 scope 的实际隔离文件及残留位置，供用户定位恢复；不得借用其他目标的位置，也不能把隔离或保留写成已恢复、已删除。无法安全认领的旧产物须指出具体原因、备份对象、需核对的精确配置引用、移到宿主扫描目录之外的方法及同范围 status 重查。配置引用不确定时要求人工核对，不断言可以删除；不删除整个宿主目录或共享 store，也不把已失败的同一 force 命令作为唯一下一步。
 

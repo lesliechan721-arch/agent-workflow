@@ -108,13 +108,13 @@ function stats(rows: GradedTrial[], costs: ReturnType<typeof sumCosts>) {
     failed,
     unscoredCount: count('unscored'),
     errorCount: count('error'),
-    shortCircuitedCount: rows.filter((r) => r.checks.some((c) => c.status === 'skipped-short-circuit')).length,
+    shortCircuitedCount: rows.filter((r) => r.checks?.some((c) => c.status === 'skipped-short-circuit')).length,
     ...medians(rows),
     hostShared: rows.some((r) => r.meta?.isolation === 'host-shared'),
     usage: {
       subject,
       userSimulator: sumUsage(rows.map((r) => r.meta?.usage?.userSimulator)),
-      grader: sumUsage(rows.flatMap((r) => r.checks.map((c) => c.usage))),
+      grader: sumUsage(rows.flatMap((r) => r.checks?.map((c) => c.usage) ?? [])),
     },
   };
 }
@@ -136,28 +136,34 @@ function failureKind(row: CaseSummary): CaseSummaryMetrics['highImpactFailureKin
   return missing ? 'error_or_unscored' : undefined;
 }
 
+type LoadMetrics = Pick<CaseSummaryMetrics, 'targetSkillLoadRate' | 'unloadedPassCount' | 'skillLoadNullReason'>;
+
 function loadMetrics(group: GradedTrial[], metadata: CaseMetadata | undefined,
-  subject: Plan['variants'][number]['subject'] | undefined, skills?: ReadonlySet<string>) {
-  const unknown = { targetSkillLoadRate: null, unloadedPassCount: null };
-  if (!subject || subject.kind === 'none' || !metadata?.checks) return unknown;
+  subject: Plan['variants'][number]['subject'] | undefined, skills?: ReadonlySet<string>): LoadMetrics {
+  const absent = (skillLoadNullReason: NonNullable<LoadMetrics['skillLoadNullReason']>) =>
+    ({ targetSkillLoadRate: null, unloadedPassCount: null, skillLoadNullReason });
+  if (!subject || subject.kind === 'none') return absent('not_applicable');
+  // An archived audit note alone cannot establish whether the grading suite named a target.
+  if (!metadata?.checks && !metadata?.explicitSkill && !metadata?.targetSkill) return absent('unknown');
   const target = metadata.explicitSkill ?? metadata.targetSkill ?? subject.targetSkill;
-  if (!target || !skills?.has(target) || (subject.kind === 'aw-plugins' && subject.ablateSkills?.includes(target)))
-    return unknown;
-  if (metadata.checks.some(check => check.kind === 'trigger-loaded' && (check.expectedLoadedSkills
+  if (!target || (skills !== undefined && !skills.has(target)) ||
+      (subject.kind === 'aw-plugins' && subject.ablateSkills?.includes(target))) return absent('not_applicable');
+  if (metadata.checks?.some(check => check.kind === 'trigger-loaded' && (check.expectedLoadedSkills
     ? !check.expectedLoadedSkills.includes(target) : check.skill === target && check.expectedLoaded === false)))
-    return unknown;
+    return absent('not_applicable');
+  if (!metadata.checks || !skills) return absent('unknown');
   let loaded = 0;
   let unloadedPassCount = 0;
   for (const { status, meta } of group) {
     if (meta?.effectiveObservability?.skillLoadObservability !== 'complete' || !meta.streamComplete ||
-        meta.truncatedByStopPolicy || !Array.isArray(meta.loadedSkills)) return unknown;
+        meta.truncatedByStopPolicy || !Array.isArray(meta.loadedSkills)) return absent('observability_gap');
     if (meta.loadedSkills.includes(target)) loaded++;
     else if (status === 'passed') unloadedPassCount++;
   }
   return { targetSkillLoadRate: loaded / group.length, unloadedPassCount };
 }
 
-function groupKey({ cellId, caseKey }: Pick<GradedTrial, 'cellId' | 'caseKey'>) {
+export function groupKey({ cellId, caseKey }: Pick<GradedTrial, 'cellId' | 'caseKey'>) {
   return JSON.stringify([cellId, caseKey]);
 }
 
@@ -200,18 +206,27 @@ type PrimaryMetric = NonNullable<NonNullable<Plan['metrics']>['primary']>;
 type CaseSummary = CaseSummaryMetrics & ReturnType<typeof stats> & ReturnType<typeof passMetrics> &
   { caseKey: string; cellId: string; primaryMetric: PrimaryMetric };
 
-function matrix(rows: GradedTrial[], k: number, options: SummaryOptions, frozen?: Summary) {
-  const previous = new Map(frozen?.cases?.map(row => [groupKey(row), row]));
-  const { plan, pricing, caseMetadata, skillsByCell } = options;
+export function groupTrials(rows: GradedTrial[], { plan, caseMetadata, skillsByCell }: SummaryOptions) {
   const subjects = new Map(plan?.variants.map(v => [v.id, v.subject]));
   const byCell = new Map(plan?.cells.map(c => [c.id, subjects.get(c.variant)]));
-  const primaryMetric = plan?.metrics?.primary ?? 'itt';
   const groups = new Map<string, GradedTrial[]>();
   for (const r of rows) {
     const key = groupKey(r);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(r);
   }
+  const loads = (group: GradedTrial[]) => {
+    const { caseKey, cellId } = group[0];
+    return loadMetrics(group, caseMetadata?.get(caseKey), byCell.get(cellId), skillsByCell?.get(cellId));
+  };
+  return { groups, loads };
+}
+
+function matrix(rows: GradedTrial[], k: number, options: SummaryOptions, frozen?: Summary) {
+  const previous = new Map(frozen?.cases?.map(row => [groupKey(row), row]));
+  const { plan, pricing } = options;
+  const primaryMetric = plan?.metrics?.primary ?? 'itt';
+  const { groups, loads } = groupTrials(rows, options);
   const cases = [...groups.values()].map((group): CaseSummary => {
     const { caseKey, cellId } = group[0];
     // Historical pricing and cash attribution belong to the frozen grade.
@@ -225,7 +240,7 @@ function matrix(rows: GradedTrial[], k: number, options: SummaryOptions, frozen?
     return {
       ...old, caseKey, cellId, primaryMetric, ...numbers, ...passMetrics(numbers.completedCount, numbers.passed, k),
       ...(old?.usage && { usage: old.usage }),
-      ...loadMetrics(group, caseMetadata?.get(caseKey), byCell.get(cellId), skillsByCell?.get(cellId)),
+      ...(old?.targetSkillLoadRate !== undefined && old.unloadedPassCount !== undefined ? {} : loads(group)),
     };
   });
   const pairs = pairCases(cases, options);
